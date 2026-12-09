@@ -59,7 +59,7 @@ Every subcommand accepts `-h` or `--help`. Each one runs as a single call that g
 - `export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]` — Exports a table, graph, layout, or project. Supported targets include SVG, PDF, EMF, PNG, TIFF, CSV, TSV, JSON, data-only `.pzfx`, data-only `.prism`, `.curvebook`, and `.curvebook.d`.
 - `bench <file> [--json]` — Times parsing, recalculation, scene compilation, and export for a project file.
 - `perf [--json] [--require-release]` — Runs synthetic checks against the performance budgets.
-- `mcp [--control-port <port>] [--workdir <dir>] [--control-token <token>]` — Starts the stdio [MCP server](mcp.md).
+- `mcp [--control-port <port>] [--workdir <dir>] [--control-token-file <path>]` — Starts the stdio [MCP server](mcp.md).
 
 The [CLI Reference Registry](../registry/cli.html) lists the full flags, defaults, and option descriptions for every subcommand.
 

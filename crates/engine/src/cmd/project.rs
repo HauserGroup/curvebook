@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::{
-    DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint, ProjectDocument, SheetId, SheetOrigin,
-    validate_project_cells, validate_title,
+    DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint,
+    ProjectDocument, SheetId, SheetOrigin, validate_project_cells, validate_title,
 };
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
@@ -445,15 +445,21 @@ fn merge_imported_document_with_remap_and_warnings(
     let added_cells = imported.total_allocated_cells()?;
     validate_project_cells(existing_cells, added_cells)?;
     let existing_asset_ids: HashSet<&str> = doc.image_assets.iter().map(|a| a.asset_id.as_str()).collect();
+    let existing_asset_bytes = doc.image_assets.iter().fold(0usize, |acc, a| acc.saturating_add(a.bytes.len()));
     let mut added_asset_ids: HashSet<&str> = HashSet::new();
+    let mut added_asset_bytes = 0usize;
     for asset in &imported.image_assets {
-        if !existing_asset_ids.contains(asset.asset_id.as_str()) {
-            added_asset_ids.insert(asset.asset_id.as_str());
+        if !existing_asset_ids.contains(asset.asset_id.as_str()) && added_asset_ids.insert(asset.asset_id.as_str()) {
+            added_asset_bytes = added_asset_bytes.saturating_add(asset.bytes.len());
         }
     }
     let total_assets = doc.image_assets.len().saturating_add(added_asset_ids.len());
     if total_assets > MAX_PROJECT_IMAGE_ASSETS {
         return Err(EngineError::from(DocError::TooManyImageAssets { count: total_assets, max: MAX_PROJECT_IMAGE_ASSETS }));
+    }
+    let total_asset_bytes = existing_asset_bytes.saturating_add(added_asset_bytes);
+    if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+        return Err(EngineError::from(DocError::ImageAssetsTooLarge { total_bytes: total_asset_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES }));
     }
 
     curvebook_doc::pin_unscoped_info_hooks_in_document(&mut imported);

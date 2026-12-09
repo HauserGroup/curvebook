@@ -16,11 +16,42 @@ use curvebook_doc::{
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::{explicit_fit_budget_exceeded, implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
+use crate::dsl::{MAX_DSL_PARAMETERS, explicit_fit_budget_exceeded, implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
 use crate::error::{FitError, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::results::SolverConfig;
 use crate::types::{DataPoint, DatasetSeries, HookContext, per_dataset_parameter_key, validated_replicate_moments};
+
+/// Maximum number of parameters permitted on a single [`ParametricModel`].
+pub const MAX_MODEL_PARAMETERS: usize = MAX_DSL_PARAMETERS;
+/// Maximum total free parameter slots across all fitted datasets in nonlinear regression.
+pub const MAX_FIT_FREE_PARAMETERS: usize = 2_048;
+/// Maximum total free parameter slots in plot-function-only evaluation mode.
+pub const MAX_PLOT_ONLY_FREE_PARAMETERS: usize = 1_024;
+
+pub(crate) fn try_alloc_square_f64_matrix(dim: usize, fill: f64, max_dim: usize, context: &'static str) -> Result<Vec<Vec<f64>>, FitError> {
+    if dim > max_dim {
+        return Err(FitError::InvalidParameter {
+            name: "parameters",
+            reason: format!("{context} free parameter count ({dim}) exceeds maximum matrix dimension ({max_dim})"),
+        });
+    }
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    rows.try_reserve_exact(dim).map_err(|err| FitError::InvalidParameter {
+        name: "parameters",
+        reason: format!("failed to allocate {context} {dim}x{dim} matrix rows ({err})"),
+    })?;
+    for _ in 0..dim {
+        let mut row: Vec<f64> = Vec::new();
+        row.try_reserve_exact(dim).map_err(|err| FitError::InvalidParameter {
+            name: "parameters",
+            reason: format!("failed to allocate {context} {dim}x{dim} matrix row ({err})"),
+        })?;
+        row.resize(dim, fill);
+        rows.push(row);
+    }
+    Ok(rows)
+}
 
 #[derive(Debug, Clone)]
 pub(in crate::solver) struct FreeSlot {
@@ -129,6 +160,16 @@ impl ParameterLayout {
         ds_ordinal_offset: usize,
     ) -> Result<Self, FitError> {
         let param_names = model.param_names();
+        if param_names.len() > MAX_MODEL_PARAMETERS {
+            return Err(FitError::InvalidParameter {
+                name: "parameters",
+                reason: format!(
+                    "Model `{}` defines {} parameters, exceeding maximum supported model parameter count ({MAX_MODEL_PARAMETERS})",
+                    model.id(),
+                    param_names.len()
+                ),
+            });
+        }
         validate_rules_and_mandatory_constants(model, param_names, rules)?;
 
         let p_model = param_names.len();
@@ -262,6 +303,16 @@ impl ParameterLayout {
                     bind_local_parameter(&init_ctx, &default_init, &mut bindings, &mut free_slots, &mut fixed_constants);
                 }
             }
+        }
+
+        if free_slots.len() > MAX_FIT_FREE_PARAMETERS {
+            return Err(FitError::InvalidParameter {
+                name: "parameters",
+                reason: format!(
+                    "Total free parameter count ({}) exceeds maximum supported free parameters ({MAX_FIT_FREE_PARAMETERS})",
+                    free_slots.len()
+                ),
+            });
         }
 
         // Merge model default relational constraints (e.g. DSL `[Constraints]`) with caller-supplied constraints.

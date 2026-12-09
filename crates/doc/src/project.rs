@@ -8,10 +8,10 @@ use crate::SheetSection;
 use crate::analysis::{AnalysisKind, ParameterScope};
 use crate::archetypes::{DataSetColumn, TableArchetype, XColumnMode};
 use crate::cell::{Cell, CellValue};
-use crate::error::{CURRENT_SCHEMA_VERSION, DocError, MAX_SHEETS_PER_PROJECT, validate_title};
+use crate::error::{CURRENT_SCHEMA_VERSION, DocError, MAX_PROJECT_CELL_TEXT_BYTES, MAX_SHEETS_PER_PROJECT, validate_title};
 use crate::graph::{GraphAnnotation, GraphSheet};
 use crate::ids::{FloatingNote, HookSource, SheetId};
-use crate::image::{MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset};
+use crate::image::{MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset};
 use crate::info::{ConstantValue, InfoSheet};
 use crate::layout::{LayoutItem, LayoutSheet};
 use crate::links::DataSheet;
@@ -170,6 +170,22 @@ impl ProjectDocument {
         Ok(total)
     }
 
+    /// Total UTF-8 byte length of variable-size cell text summed across all `data_sheets` and
+    /// `result_sheets`, enforced against [`MAX_PROJECT_CELL_TEXT_BYTES`].
+    pub fn total_cell_text_bytes(&self) -> Result<usize, DocError> {
+        let mut total = 0usize;
+        for ds in &self.data_sheets {
+            total = total.saturating_add(archetype_cell_text_bytes(&ds.archetype));
+        }
+        for rs in &self.result_sheets {
+            total = total.saturating_add(result_sheet_cell_text_bytes(rs));
+        }
+        if total > MAX_PROJECT_CELL_TEXT_BYTES {
+            return Err(DocError::ProjectCellTextTooLarge { total_bytes: total, max_bytes: MAX_PROJECT_CELL_TEXT_BYTES });
+        }
+        Ok(total)
+    }
+
     /// Validate structural project limits during deserialization while permitting legacy `.prism`
     /// sheet IDs awaiting format-level sanitization before full [`Self::validate`].
     pub fn validate_structural_limits(&self) -> Result<(), DocError> {
@@ -179,8 +195,13 @@ impl ProjectDocument {
             return Err(DocError::TooManySheets { count: total_sheets, max: MAX_SHEETS_PER_PROJECT });
         }
         self.total_allocated_cells()?;
-        if self.image_assets.len() > crate::image::MAX_PROJECT_IMAGE_ASSETS {
-            return Err(DocError::TooManyImageAssets { count: self.image_assets.len(), max: crate::image::MAX_PROJECT_IMAGE_ASSETS });
+        self.total_cell_text_bytes()?;
+        if self.image_assets.len() > MAX_PROJECT_IMAGE_ASSETS {
+            return Err(DocError::TooManyImageAssets { count: self.image_assets.len(), max: MAX_PROJECT_IMAGE_ASSETS });
+        }
+        let total_image_bytes = self.image_assets.iter().fold(0usize, |acc, a| acc.saturating_add(a.bytes.len()));
+        if total_image_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(DocError::ImageAssetsTooLarge { total_bytes: total_image_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
         }
         let mut seen = std::collections::BTreeSet::new();
         for id in self
@@ -326,6 +347,10 @@ impl ProjectDocument {
         self.ensure_can_insert(&sheet.id)?;
         let existing_cells = self.total_allocated_cells()?;
         crate::error::validate_project_cells(existing_cells, sheet.archetype.allocated_cell_slots())?;
+        let next_text = self.total_cell_text_bytes()?.saturating_add(archetype_cell_text_bytes(&sheet.archetype));
+        if next_text > MAX_PROJECT_CELL_TEXT_BYTES {
+            return Err(DocError::ProjectCellTextTooLarge { total_bytes: next_text, max_bytes: MAX_PROJECT_CELL_TEXT_BYTES });
+        }
         if self.active_sheet_id.is_none() {
             self.active_sheet_id = Some(sheet.id.clone());
             self.family_anchor_sheet_id = Some(sheet.id.clone());
@@ -348,6 +373,10 @@ impl ProjectDocument {
         if let Some(ds) = &sheet.analyzable_data {
             let existing_cells = self.total_allocated_cells()?;
             crate::error::validate_project_cells(existing_cells, ds.archetype.allocated_cell_slots())?;
+        }
+        let next_text = self.total_cell_text_bytes()?.saturating_add(result_sheet_cell_text_bytes(&sheet));
+        if next_text > MAX_PROJECT_CELL_TEXT_BYTES {
+            return Err(DocError::ProjectCellTextTooLarge { total_bytes: next_text, max_bytes: MAX_PROJECT_CELL_TEXT_BYTES });
         }
         self.result_sheets.push(sheet);
         Ok(())
@@ -464,7 +493,7 @@ impl ProjectDocument {
     }
 
     /// Insert `asset` if its content-addressed `asset_id` is not already registered, enforcing
-    /// [`MAX_PROJECT_IMAGE_ASSETS`]. Returns the canonical `asset_id` on success.
+    /// [`MAX_PROJECT_IMAGE_ASSETS`] and [`MAX_PROJECT_IMAGE_ASSET_BYTES`]. Returns the canonical `asset_id` on success.
     pub fn upsert_image_asset(&mut self, asset: ProjectImageAsset) -> Result<String, DocError> {
         if let Some(existing) = self.image_asset(&asset.asset_id) {
             if existing.media_type != asset.media_type || existing.pixel_size != asset.pixel_size || existing.bytes != asset.bytes {
@@ -480,6 +509,11 @@ impl ProjectDocument {
         let next = self.image_assets.len().saturating_add(1);
         if next > MAX_PROJECT_IMAGE_ASSETS {
             return Err(DocError::TooManyImageAssets { count: next, max: MAX_PROJECT_IMAGE_ASSETS });
+        }
+        let existing_total = self.image_assets.iter().fold(0usize, |acc, a| acc.saturating_add(a.bytes.len()));
+        let next_total = existing_total.saturating_add(asset.bytes.len());
+        if next_total > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(DocError::ImageAssetsTooLarge { total_bytes: next_total, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
         }
         let id = asset.asset_id.clone();
         self.image_assets.push(asset);
@@ -1007,4 +1041,58 @@ fn first_non_finite_result_float(res: &ResultSheet) -> Option<String> {
         return Some(format!("{}.{field}", res.id.as_str()));
     }
     first_non_finite_nonlinear_bounds(&res.analysis.kind, &res.id).or_else(|| first_non_finite_notes_float(&res.floating_notes, res.id.as_str()))
+}
+
+fn cell_text_len(cell: &Cell) -> usize {
+    match &cell.value {
+        CellValue::Text(s) => s.len(),
+        CellValue::Empty | CellValue::Number(_) => 0,
+    }
+}
+
+fn cell_rows_text_bytes(rows: &[Vec<Cell>]) -> usize {
+    rows.iter().fold(0usize, |acc, row| row.iter().fold(acc, |inner, cell| inner.saturating_add(cell_text_len(cell))))
+}
+
+fn dataset_columns_text_bytes(cols: &[DataSetColumn]) -> usize {
+    cols.iter().fold(0usize, |acc, col| acc.saturating_add(cell_rows_text_bytes(&col.cells)))
+}
+
+fn archetype_cell_text_bytes(arch: &TableArchetype) -> usize {
+    match arch {
+        TableArchetype::Xy(t) => cell_rows_text_bytes(&t.x_cells).saturating_add(dataset_columns_text_bytes(&t.data_sets)),
+        TableArchetype::Column(t) => dataset_columns_text_bytes(&t.data_sets),
+        TableArchetype::Grouped(t) => dataset_columns_text_bytes(&t.data_sets),
+        TableArchetype::Contingency(t) => dataset_columns_text_bytes(&t.data_sets),
+        TableArchetype::Survival(t) => {
+            let time_bytes = t.times.iter().fold(0usize, |acc, cell| acc.saturating_add(cell_text_len(cell)));
+            time_bytes.saturating_add(dataset_columns_text_bytes(&t.cohorts))
+        }
+        TableArchetype::PartsOfWhole(t) => dataset_columns_text_bytes(&t.data_sets),
+        TableArchetype::MultipleVariables(t) => {
+            t.variables.iter().fold(0usize, |acc, var| var.cells.iter().fold(acc, |inner, cell| inner.saturating_add(cell_text_len(cell))))
+        }
+        TableArchetype::Nested(t) => t.groups.iter().fold(0usize, |acc, grp| acc.saturating_add(cell_rows_text_bytes(&grp.cells))),
+    }
+}
+
+fn result_cell_text_len(cell: &ResultCell) -> usize {
+    match cell {
+        ResultCell::Text(s) => s.len(),
+        ResultCell::Number { prefix, units, .. } => prefix.as_deref().map_or(0, str::len).saturating_add(units.as_deref().map_or(0, str::len)),
+        ResultCell::PValue { formatted, stars, .. } => formatted.len().saturating_add(stars.len()),
+        ResultCell::Empty | ResultCell::Integer(_) | ResultCell::ConfidenceInterval { .. } | ResultCell::Boolean(_) => 0,
+    }
+}
+
+fn result_sheet_cell_text_bytes(rs: &ResultSheet) -> usize {
+    let mut total = rs.analyzable_data.as_ref().map_or(0usize, |ds| archetype_cell_text_bytes(&ds.archetype));
+    for tab in &rs.tabs {
+        for row in &tab.rows {
+            for cell in row {
+                total = total.saturating_add(result_cell_text_len(cell));
+            }
+        }
+    }
+    total
 }

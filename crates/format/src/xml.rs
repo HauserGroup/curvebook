@@ -35,8 +35,14 @@ use entities::decode_xml_entity_name;
 
 use crate::error::FormatError;
 
-/// Default maximum XML payload size in bytes (64 MiB).
+/// Default maximum raw XML payload size in bytes (64 MiB).
 pub const MAX_XML_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default maximum estimated structural DOM heap allocation in bytes (64 MiB).
+pub const MAX_XML_DOM_BYTES: usize = 64 * 1024 * 1024;
+
+/// Per-string allocator and metadata overhead charged for non-empty retained XML strings.
+const XML_STRING_HEAP_OVERHEAD_BYTES: usize = 16;
 
 /// Maximum raw XML payload size in bytes permitted when opaque-body skipping is enabled (128 MiB).
 pub const MAX_XML_OPAQUE_BYTES: usize = 128 * 1024 * 1024;
@@ -45,7 +51,8 @@ pub const MAX_XML_OPAQUE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_XML_DEPTH: usize = 128;
 
 /// Default maximum number of non-whitespace XML nodes (elements, attributes, text, CDATA) in a
-/// single document.
+/// single document. In addition to this node cap, retained DOM allocations are bounded by
+/// [`MAX_XML_DOM_BYTES`].
 pub const MAX_XML_NODES: usize = 2_000_000;
 
 /// Security limits for XML parsing.
@@ -63,9 +70,17 @@ impl Default for XmlLimits {
 }
 
 /// Configuration for [`parse_xml_bytes_with_options`] and [`parse_xml_with_options`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// In addition to raw input, depth, and node limits in [`XmlLimits`], the parser enforces a
+/// structural DOM heap budget (`max_dom_bytes`, defaulting to [`MAX_XML_DOM_BYTES`]) across all
+/// retained element names, attributes, text nodes (including whitespace-only text), and backing
+/// vector growth.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XmlParseOptions {
     pub limits: XmlLimits,
+    /// Maximum estimated structural DOM heap allocation in bytes (must be in
+    /// `1..=MAX_XML_DOM_BYTES`; defaults to [`MAX_XML_DOM_BYTES`]).
+    pub max_dom_bytes: usize,
     /// When `true`, stop parsing immediately after the root element closes and report any
     /// remaining non-whitespace bytes in [`ParsedXml::trailing_bytes`] without decoding them.
     /// When `false` (default), trailing content or multiple root elements remain errors.
@@ -76,11 +91,24 @@ pub struct XmlParseOptions {
     pub opaque_elements: Vec<String>,
 }
 
+impl Default for XmlParseOptions {
+    fn default() -> Self {
+        Self { limits: XmlLimits::default(), max_dom_bytes: MAX_XML_DOM_BYTES, stop_after_root: false, opaque_elements: Vec::new() }
+    }
+}
+
 impl XmlParseOptions {
     /// Replace security limits.
     #[must_use]
     pub const fn with_limits(mut self, limits: XmlLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Configure the maximum estimated structural DOM heap allocation in bytes.
+    #[must_use]
+    pub const fn with_max_dom_bytes(mut self, max_dom_bytes: usize) -> Self {
+        self.max_dom_bytes = max_dom_bytes;
         self
     }
 
@@ -103,7 +131,8 @@ impl XmlParseOptions {
     }
 
     /// Validate that the configured byte cap respects the 64 MiB default ceiling (or up to
-    /// 128 MiB when at least one opaque element name is configured).
+    /// 128 MiB when at least one opaque element name is configured) and that `max_dom_bytes`
+    /// is within `1..=MAX_XML_DOM_BYTES`.
     pub fn validate(&self) -> Result<(), FormatError> {
         let has_opaque = self.opaque_elements.iter().any(|name| !name.is_empty());
         let ceiling = if has_opaque { MAX_XML_OPAQUE_BYTES } else { MAX_XML_BYTES };
@@ -116,6 +145,12 @@ impl XmlParseOptions {
                     ceiling,
                     if has_opaque { "enabled" } else { "disabled" }
                 ),
+            });
+        }
+        if self.max_dom_bytes == 0 || self.max_dom_bytes > MAX_XML_DOM_BYTES {
+            return Err(FormatError::XmlParse {
+                offset: 0,
+                reason: format!("configured XML DOM heap budget {} must be in 1..={MAX_XML_DOM_BYTES}", self.max_dom_bytes),
             });
         }
         Ok(())
@@ -317,7 +352,7 @@ pub fn parse_xml(input: &str) -> Result<XmlElement, FormatError> {
 
 /// Parse an XML string enforcing explicit [`XmlLimits`].
 pub fn parse_xml_with_limits(input: &str, limits: XmlLimits) -> Result<XmlElement, FormatError> {
-    let options = XmlParseOptions { limits, stop_after_root: false, opaque_elements: Vec::new() };
+    let options = XmlParseOptions { limits, max_dom_bytes: MAX_XML_DOM_BYTES, stop_after_root: false, opaque_elements: Vec::new() };
     parse_str_inner(input, &options, false).map(|parsed| parsed.root)
 }
 
@@ -392,12 +427,18 @@ struct ActiveOpaque {
     depth: usize,
 }
 
+const fn string_heap_cost(len: usize) -> usize {
+    if len == 0 { 0 } else { len.saturating_add(XML_STRING_HEAP_OVERHEAD_BYTES) }
+}
+
 struct XmlTreeBuilder<'opts> {
     limits: XmlLimits,
     stop_after_root: bool,
     opaque_elements: &'opts [String],
     dom_bytes_cap: usize,
     dom_bytes_used: usize,
+    dom_heap_bytes_cap: usize,
+    dom_heap_bytes_used: usize,
     node_count: usize,
     stack: Vec<XmlElement>,
     pending_text: String,
@@ -420,6 +461,8 @@ impl<'opts> XmlTreeBuilder<'opts> {
             opaque_elements: &options.opaque_elements,
             dom_bytes_cap: options.limits.max_bytes.min(MAX_XML_BYTES),
             dom_bytes_used: 0,
+            dom_heap_bytes_cap: options.max_dom_bytes,
+            dom_heap_bytes_used: 0,
             node_count: 0,
             stack: Vec::new(),
             pending_text: String::new(),
@@ -446,6 +489,31 @@ impl<'opts> XmlTreeBuilder<'opts> {
         Ok(())
     }
 
+    fn charge_dom_heap_bytes(&mut self, added: usize, offset: usize) -> Result<(), FormatError> {
+        let next = self.dom_heap_bytes_used.saturating_add(added);
+        if next > self.dom_heap_bytes_cap {
+            return Err(FormatError::XmlParse {
+                offset,
+                reason: format!("parsed XML DOM heap memory {next} bytes exceeds budget {} bytes", self.dom_heap_bytes_cap),
+            });
+        }
+        self.dom_heap_bytes_used = next;
+        Ok(())
+    }
+
+    fn charge_vec_growth_parts<T>(&mut self, old_len: usize, old_cap: usize, offset: usize) -> Result<(), FormatError> {
+        if old_len == old_cap {
+            let next_cap = if old_cap == 0 { 4 } else { old_cap.saturating_mul(2) };
+            let added = next_cap.saturating_sub(old_cap).saturating_mul(std::mem::size_of::<T>());
+            self.charge_dom_heap_bytes(added, offset)?;
+        }
+        Ok(())
+    }
+
+    fn charge_vec_growth<T>(&mut self, vec: &Vec<T>, offset: usize) -> Result<(), FormatError> {
+        self.charge_vec_growth_parts::<T>(vec.len(), vec.capacity(), offset)
+    }
+
     fn bump_node_count(&mut self, offset: usize, kind: &str) -> Result<(), FormatError> {
         self.node_count += 1;
         if self.node_count > self.limits.max_nodes {
@@ -463,8 +531,12 @@ impl<'opts> XmlTreeBuilder<'opts> {
             if !is_xml_whitespace_only(&text) {
                 self.bump_node_count(offset, "text node")?;
             }
-            if let Some(parent) = self.stack.last_mut() {
-                parent.children.push(XmlNode::Text(text));
+            if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
+                self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+                self.charge_dom_heap_bytes(string_heap_cost(text.len()), offset)?;
+                if let Some(parent) = self.stack.last_mut() {
+                    parent.children.push(XmlNode::Text(text));
+                }
             }
         }
         Ok(())
@@ -486,6 +558,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
             return Err(FormatError::XmlParse { offset, reason: String::from("empty XML tag name") });
         }
         self.charge_dom_bytes(name.len(), offset)?;
+        self.charge_dom_heap_bytes(string_heap_cost(name.len()), offset)?;
 
         let attrs = self.read_attributes(start, offset)?;
         Ok(XmlElement { name: name.to_owned(), attrs, children: Vec::new() })
@@ -510,19 +583,25 @@ impl<'opts> XmlTreeBuilder<'opts> {
             let decoded = decode_xml_entities(&attr_norm, offset)?;
             validate_decoded_xml10_chars(&decoded, offset)?;
             self.charge_dom_bytes(key.len().saturating_add(decoded.len()), offset)?;
+            self.charge_vec_growth(&attrs, offset)?;
+            self.charge_dom_heap_bytes(string_heap_cost(key.len()).saturating_add(string_heap_cost(decoded.len())), offset)?;
             attrs.push((key.to_owned(), decoded));
         }
 
         Ok(attrs)
     }
 
-    fn attach_completed_element(&mut self, element: XmlElement) -> EventStep {
-        if let Some(parent) = self.stack.last_mut() {
-            parent.children.push(XmlNode::Element(element));
-            EventStep::Continue
+    fn attach_completed_element(&mut self, element: XmlElement, offset: usize) -> Result<EventStep, FormatError> {
+        if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
+            self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+            if let Some(parent) = self.stack.last_mut() {
+                parent.children.push(XmlNode::Element(element));
+            }
+            Ok(EventStep::Continue)
         } else {
+            self.charge_dom_heap_bytes(std::mem::size_of::<XmlElement>(), offset)?;
             self.root = Some(element);
-            if self.stop_after_root { EventStep::StopAtRoot } else { EventStep::Continue }
+            Ok(if self.stop_after_root { EventStep::StopAtRoot } else { EventStep::Continue })
         }
     }
 
@@ -563,8 +642,12 @@ impl<'opts> XmlTreeBuilder<'opts> {
         self.flush_pending_text(offset)?;
         self.bump_node_count(offset, "CDATA node")?;
         self.charge_dom_bytes(eol_norm.len(), offset)?;
-        if let Some(parent) = self.stack.last_mut() {
-            parent.children.push(XmlNode::Text(eol_norm.into_owned()));
+        if let Some((old_len, old_cap)) = self.stack.last().map(|parent| (parent.children.len(), parent.children.capacity())) {
+            self.charge_vec_growth_parts::<XmlNode>(old_len, old_cap, offset)?;
+            self.charge_dom_heap_bytes(string_heap_cost(eol_norm.len()), offset)?;
+            if let Some(parent) = self.stack.last_mut() {
+                parent.children.push(XmlNode::Text(eol_norm.into_owned()));
+            }
         }
         Ok(())
     }
@@ -622,7 +705,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
         }
         let body_bytes = tag_start_offset.saturating_sub(active.body_start);
         self.skipped_opaque.push(SkippedOpaqueElement { name: active.element.name.clone(), body_bytes });
-        Ok(self.attach_completed_element(active.element))
+        self.attach_completed_element(active.element, offset)
     }
 
     fn handle_event(
@@ -652,7 +735,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
                 if self.is_opaque_tag(&el.name) {
                     self.skipped_opaque.push(SkippedOpaqueElement { name: el.name.clone(), body_bytes: 0 });
                 }
-                Ok(self.attach_completed_element(el))
+                self.attach_completed_element(el, diag_offset)
             }
             Event::End(end) => {
                 self.flush_pending_text(diag_offset)?;
@@ -667,7 +750,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
                         reason: format!("mismatched closing tag `</{close_name}>`, expected `</{}>`", el.name),
                     });
                 }
-                Ok(self.attach_completed_element(el))
+                self.attach_completed_element(el, diag_offset)
             }
             Event::Text(text) => {
                 self.handle_text(text.as_ref(), diag_offset)?;

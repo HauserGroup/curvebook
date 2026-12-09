@@ -14,23 +14,64 @@ use crate::dsl::limits::{MAX_CACHED_ODE_KNOTS, MAX_CACHED_ODE_TRAJECTORIES, MAX_
 pub(in crate::dsl) struct OdeFitBudgetState {
     pub(in crate::dsl) used_steps: usize,
     pub(in crate::dsl) max_steps: usize,
+    pub(in crate::dsl) step_report_max: usize,
     pub(in crate::dsl) used_vm_ops: usize,
     pub(in crate::dsl) max_vm_ops: usize,
+    pub(in crate::dsl) vm_report_max: usize,
     pub(in crate::dsl) exceeded: bool,
+    pub(in crate::dsl) exceeded_report_steps: usize,
 }
 
 std::thread_local! {
     static ACTIVE_ODE_BUDGET: RefCell<Option<OdeFitBudgetState>> = const { RefCell::new(None) };
+    static ODE_BUDGET_CAP_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
 }
 
 /// RAII scope bounding total adaptive RK45 steps and VM operations across a single nonlinear fit execution.
 pub(crate) struct OdeFitBudgetGuard {
     pub(in crate::dsl) prev: Option<OdeFitBudgetState>,
+    clamped_steps: bool,
+    clamped_vm_ops: bool,
 }
 
 impl Drop for OdeFitBudgetGuard {
     fn drop(&mut self) {
         let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
+            if let Ok(mut cell) = slot.try_borrow_mut() {
+                let child = *cell;
+                *cell = match (self.prev, child) {
+                    (Some(mut parent), Some(c)) => {
+                        parent.used_steps = parent.used_steps.saturating_add(c.used_steps);
+                        parent.used_vm_ops = parent.used_vm_ops.saturating_add(c.used_vm_ops);
+                        let child_exceeded_steps = c.exceeded && self.clamped_steps && c.used_steps > c.max_steps;
+                        let child_exceeded_vm = c.exceeded && self.clamped_vm_ops && c.used_vm_ops > c.max_vm_ops;
+                        if !parent.exceeded {
+                            if child_exceeded_steps || parent.used_steps > parent.max_steps {
+                                parent.exceeded = true;
+                                parent.exceeded_report_steps = parent.step_report_max;
+                            } else if child_exceeded_vm || parent.used_vm_ops > parent.max_vm_ops {
+                                parent.exceeded = true;
+                                parent.exceeded_report_steps = parent.vm_report_max;
+                            }
+                        }
+                        Some(parent)
+                    }
+                    (prev, _) => prev,
+                };
+            }
+        });
+    }
+}
+
+/// RAII test hook capping the per-fit ODE step budget on the current thread.
+#[doc(hidden)]
+pub struct OdeFitBudgetOverrideGuard {
+    prev: Option<usize>,
+}
+
+impl Drop for OdeFitBudgetOverrideGuard {
+    fn drop(&mut self) {
+        let _ = ODE_BUDGET_CAP_OVERRIDE.try_with(|slot| {
             if let Ok(mut cell) = slot.try_borrow_mut() {
                 *cell = self.prev;
             }
@@ -38,15 +79,68 @@ impl Drop for OdeFitBudgetGuard {
     }
 }
 
-pub(crate) fn enter_ode_fit_budget(max_steps: usize) -> OdeFitBudgetGuard {
+/// Temporarily cap the fit-wide ODE adaptive RK45 step budget on the current thread (intended for tests).
+#[doc(hidden)]
+pub fn enter_ode_fit_budget_override(limit: usize) -> OdeFitBudgetOverrideGuard {
     let mut prev = None;
-    let max_vm_ops = max_steps.saturating_mul(ODE_VM_OPS_PER_NOMINAL_STEP);
-    let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
+    let _ = ODE_BUDGET_CAP_OVERRIDE.try_with(|slot| {
         if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = cell.replace(OdeFitBudgetState { used_steps: 0, max_steps, used_vm_ops: 0, max_vm_ops, exceeded: false });
+            prev = cell.replace(limit);
         }
     });
-    OdeFitBudgetGuard { prev }
+    OdeFitBudgetOverrideGuard { prev }
+}
+
+pub(crate) fn enter_ode_fit_budget(max_steps: usize) -> OdeFitBudgetGuard {
+    let mut effective_steps = max_steps;
+    let _ = ODE_BUDGET_CAP_OVERRIDE.try_with(|slot| {
+        if let Ok(cell) = slot.try_borrow()
+            && let Some(cap) = *cell
+        {
+            effective_steps = effective_steps.min(cap);
+        }
+    });
+    let effective_vm_ops = effective_steps.saturating_mul(ODE_VM_OPS_PER_NOMINAL_STEP);
+    let mut prev = None;
+    let mut clamped_steps = false;
+    let mut clamped_vm_ops = false;
+    let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
+        if let Ok(mut cell) = slot.try_borrow_mut() {
+            prev = *cell;
+            let state = if let Some(parent) = prev {
+                let parent_rem_steps = if parent.exceeded { 0 } else { parent.max_steps.saturating_sub(parent.used_steps) };
+                let parent_rem_vm_ops = if parent.exceeded { 0 } else { parent.max_vm_ops.saturating_sub(parent.used_vm_ops) };
+                clamped_steps = parent.exceeded || effective_steps >= parent_rem_steps;
+                clamped_vm_ops = parent.exceeded || effective_vm_ops >= parent_rem_vm_ops;
+                let step_report_max = if clamped_steps { parent.step_report_max } else { effective_steps };
+                let vm_report_max = if clamped_vm_ops { parent.vm_report_max } else { effective_steps };
+                let exceeded_report_steps = if parent.exceeded { parent.exceeded_report_steps } else { step_report_max };
+                OdeFitBudgetState {
+                    used_steps: 0,
+                    max_steps: effective_steps.min(parent_rem_steps),
+                    step_report_max,
+                    used_vm_ops: 0,
+                    max_vm_ops: effective_vm_ops.min(parent_rem_vm_ops),
+                    vm_report_max,
+                    exceeded: parent.exceeded,
+                    exceeded_report_steps,
+                }
+            } else {
+                OdeFitBudgetState {
+                    used_steps: 0,
+                    max_steps: effective_steps,
+                    step_report_max: effective_steps,
+                    used_vm_ops: 0,
+                    max_vm_ops: effective_vm_ops,
+                    vm_report_max: effective_steps,
+                    exceeded: false,
+                    exceeded_report_steps: effective_steps,
+                }
+            };
+            *cell = Some(state);
+        }
+    });
+    OdeFitBudgetGuard { prev, clamped_steps, clamped_vm_ops }
 }
 
 pub(crate) fn ode_fit_budget_exceeded() -> Option<usize> {
@@ -56,7 +150,7 @@ pub(crate) fn ode_fit_budget_exceeded() -> Option<usize> {
             && let Some(state) = *cell
             && state.exceeded
         {
-            out = Some(state.max_steps);
+            out = Some(state.exceeded_report_steps);
         }
     });
     out
@@ -68,13 +162,22 @@ fn consume_ode_fit_step_internal(nominal_vm_ops: usize) -> bool {
         if let Ok(mut cell) = slot.try_borrow_mut()
             && let Some(state) = cell.as_mut()
         {
-            let next_vm_ops = state.used_vm_ops.saturating_add(nominal_vm_ops);
-            if state.exceeded || state.used_steps >= state.max_steps || (nominal_vm_ops > 0 && next_vm_ops > state.max_vm_ops) {
-                state.exceeded = true;
+            if state.exceeded {
                 allowed = false;
             } else {
-                state.used_steps += 1;
+                let next_steps = state.used_steps.saturating_add(1);
+                let next_vm_ops = state.used_vm_ops.saturating_add(nominal_vm_ops);
+                state.used_steps = next_steps;
                 state.used_vm_ops = next_vm_ops;
+                if next_steps > state.max_steps {
+                    state.exceeded = true;
+                    state.exceeded_report_steps = state.step_report_max;
+                    allowed = false;
+                } else if nominal_vm_ops > 0 && next_vm_ops > state.max_vm_ops {
+                    state.exceeded = true;
+                    state.exceeded_report_steps = state.vm_report_max;
+                    allowed = false;
+                }
             }
         }
     });
@@ -95,12 +198,16 @@ pub(in crate::dsl) fn consume_ode_fit_vm_ops(ops: usize) -> bool {
         if let Ok(mut cell) = slot.try_borrow_mut()
             && let Some(state) = cell.as_mut()
         {
-            let next_vm_ops = state.used_vm_ops.saturating_add(ops);
-            if state.exceeded || next_vm_ops > state.max_vm_ops {
-                state.exceeded = true;
+            if state.exceeded {
                 allowed = false;
             } else {
+                let next_vm_ops = state.used_vm_ops.saturating_add(ops);
                 state.used_vm_ops = next_vm_ops;
+                if next_vm_ops > state.max_vm_ops {
+                    state.exceeded = true;
+                    state.exceeded_report_steps = state.vm_report_max;
+                    allowed = false;
+                }
             }
         }
     });
@@ -678,4 +785,49 @@ fn integrate_rk45_segment_src(
 
     let rem = (t_end - t) * dir;
     if rem <= end_tol || rem <= eps_tol { Rk45Outcome::Reached { y } } else { Rk45Outcome::IntrinsicFailed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_ode_fit_budget_guards_propagate_steps_and_vm_ops_without_resetting() {
+        let _outer = enter_ode_fit_budget(10);
+        {
+            let _child1 = enter_ode_fit_budget(1_000);
+            for _ in 0..4 {
+                assert!(consume_ode_fit_rk_step());
+                assert!(consume_ode_fit_vm_ops(20));
+            }
+            assert_eq!(ode_fit_budget_exceeded(), None);
+        }
+        assert_eq!(ode_fit_budget_exceeded(), None);
+
+        {
+            let _tight_child = enter_ode_fit_budget(2);
+            assert!(consume_ode_fit_rk_step());
+            assert!(consume_ode_fit_rk_step());
+            assert!(!consume_ode_fit_rk_step());
+            assert_eq!(ode_fit_budget_exceeded(), Some(2));
+        }
+        // Outer consumed 4 + 3 = 7 of 10 steps so far.
+        assert_eq!(ode_fit_budget_exceeded(), None);
+
+        {
+            let _child3 = enter_ode_fit_budget(1_000);
+            assert!(consume_ode_fit_rk_step());
+            assert!(consume_ode_fit_rk_step());
+            assert!(consume_ode_fit_rk_step());
+            assert!(!consume_ode_fit_rk_step());
+            assert_eq!(ode_fit_budget_exceeded(), Some(10));
+        }
+        assert_eq!(ode_fit_budget_exceeded(), Some(10));
+
+        {
+            let _child4 = enter_ode_fit_budget(1_000);
+            assert_eq!(ode_fit_budget_exceeded(), Some(10));
+            assert!(!consume_ode_fit_rk_step());
+        }
+    }
 }

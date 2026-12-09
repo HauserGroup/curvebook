@@ -11,10 +11,12 @@ mod cmd_run_batch;
 mod error;
 mod sandbox;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use error::{CliError, EXIT_OK};
+
+const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4096;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -112,7 +114,7 @@ fn run_mcp(args: &[String]) -> Result<(), CliError> {
         None => curvebook_mcp::McpServerState::new(),
     };
     if let Some(ref token) = cfg.control_token {
-        state.set_control_token(Some(token)).map_err(|err| CliError::Usage(format!("invalid --control-token: {err}")))?;
+        state.set_control_token(Some(token)).map_err(|err| CliError::Usage(format!("invalid --control-token-file: {err}")))?;
     }
     if let Some(ref workdir) = cfg.workdir {
         state.set_workdir(Some(workdir)).map_err(|err| CliError::Runtime(format!("MCP workdir setup failed: {err}")))?;
@@ -125,8 +127,27 @@ fn parse_mcp_args(args: &[String]) -> Result<McpCliConfig, CliError> {
     parse_mcp_args_with_env(args, &|_| None)
 }
 
+fn read_control_token_file(path: &Path) -> Result<String, CliError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        curvebook_platform::private_fs::verify_private_secret_dir(parent, "--control-token-file directory", true)
+            .map_err(|err| CliError::Usage(format!("unsafe --control-token-file `{}`: {err}", path.display())))?;
+    }
+    let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
+        .map_err(|err| CliError::Usage(format!("failed to read --control-token-file `{}`: {err}", path.display())))?
+    else {
+        return Err(CliError::Usage(format!("--control-token-file `{}` does not exist", path.display())));
+    };
+    let text = std::str::from_utf8(&buf).map_err(|_| CliError::Usage(format!("--control-token-file `{}` is not valid UTF-8", path.display())))?;
+    let auth = curvebook_platform::ControlAuth::from_token(text.trim())
+        .map_err(|err| CliError::Usage(format!("invalid --control-token-file `{}`: {err}", path.display())))?;
+    Ok(auth.as_str().to_owned())
+}
+
 fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<McpCliConfig, CliError> {
-    const MCP_USAGE: &str = "usage: curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-token <token>]";
+    const MCP_USAGE: &str = "usage: curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-token-file <path>]";
+    const FORBIDDEN_CLI_TOKEN_MSG: &str = "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use --control-token-file <path>, CURVEBOOK_CONTROL_TOKEN, or control-<port>.token";
     let mut cfg = McpCliConfig::default();
     let mut idx = 0usize;
     while idx < args.len() {
@@ -139,14 +160,20 @@ fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<
             idx += 1;
             let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from(MCP_USAGE)))?;
             cfg.control_port = Some(parse_control_port_value(raw)?);
-        } else if let Some(raw) = arg.strip_prefix("--control-token=") {
-            let auth = curvebook_platform::ControlAuth::from_token(raw).map_err(|err| CliError::Usage(format!("invalid --control-token: {err}")))?;
-            cfg.control_token = Some(auth.as_str().to_owned());
-        } else if arg == "--control-token" {
+        } else if arg == "--control-token" || arg.starts_with("--control-token=") {
+            return Err(CliError::Usage(String::from(FORBIDDEN_CLI_TOKEN_MSG)));
+        } else if let Some(raw) = arg.strip_prefix("--control-token-file=") {
+            if raw.trim().is_empty() {
+                return Err(CliError::Usage(String::from("--control-token-file= requires a non-empty file path")));
+            }
+            cfg.control_token = Some(read_control_token_file(Path::new(raw))?);
+        } else if arg == "--control-token-file" {
             idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from(MCP_USAGE)))?;
-            let auth = curvebook_platform::ControlAuth::from_token(raw).map_err(|err| CliError::Usage(format!("invalid --control-token: {err}")))?;
-            cfg.control_token = Some(auth.as_str().to_owned());
+            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--control-token-file requires a file path")))?;
+            if raw.trim().is_empty() {
+                return Err(CliError::Usage(String::from("--control-token-file requires a non-empty file path")));
+            }
+            cfg.control_token = Some(read_control_token_file(Path::new(raw))?);
         } else if let Some(raw) = arg.strip_prefix("--workdir=") {
             if raw.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--workdir= requires a non-empty directory path")));
@@ -253,18 +280,11 @@ mod tests {
         })
         .unwrap_err();
         assert!(matches!(combined_env_err, CliError::Usage(ref msg) if msg.contains("--workdir") && msg.contains("--control-port")));
-        assert_eq!(
-            parse_mcp_args(&[String::from("--control-token"), String::from("secret-tok")]).unwrap(),
-            super::McpCliConfig { control_port: None, workdir: None, control_token: Some(String::from("secret-tok")) }
-        );
-        assert_eq!(
-            parse_mcp_args(&[String::from("--control-port=49155"), String::from("--control-token=tok-2")]).unwrap(),
-            super::McpCliConfig { control_port: Some(49155), workdir: None, control_token: Some(String::from("tok-2")) }
-        );
         let usage = super::cli_catalog::format_usage();
         assert!(!usage.contains("--gui-only"));
+        assert!(!usage.contains("--control-token <token>"));
         assert!(usage.contains("mcp [--control-port <port>] [--workdir <dir>]"));
-        assert!(usage.contains("--control-token <token>"));
+        assert!(usage.contains("--control-token-file <path>"));
         assert!(usage.contains(super::cli_catalog::CLI_DOCS_URL));
         for cmd in super::cli_catalog::CLI_COMMANDS {
             let sub_help = super::cli_catalog::format_subcommand_help(cmd.id).unwrap();
@@ -285,8 +305,13 @@ mod tests {
             vec!["--workdir", "   "],
             vec!["--control-token"],
             vec!["--control-token="],
+            vec!["--control-token", "secret-tok"],
+            vec!["--control-token=secret-tok"],
             vec!["--control-token", "   "],
             vec!["--control-token", "has space"],
+            vec!["--control-token-file"],
+            vec!["--control-token-file="],
+            vec!["--control-token-file", "   "],
             vec!["--gui-only"],
             vec!["--gui-only=true"],
             vec!["--unknown"],
@@ -297,6 +322,48 @@ mod tests {
             assert!(matches!(err, CliError::Usage(_)), "expected Usage for {owned:?}, got {err:?}");
             assert_eq!(err.exit_code(), EXIT_USAGE_OR_POLICY);
         }
+    }
+
+    #[test]
+    fn mcp_control_token_file_loads_private_file_and_rejects_unsafe_paths() {
+        let tok_dir = std::env::temp_dir().join(format!("cb_cli_mcp_tok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tok_dir);
+        std::fs::create_dir_all(&tok_dir).unwrap();
+        let tok_file = tok_dir.join("secret.token");
+        std::fs::write(&tok_file, "secret-tok\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tok_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(
+            parse_mcp_args(&[String::from("--control-token-file"), tok_file.display().to_string()]).unwrap(),
+            super::McpCliConfig { control_port: None, workdir: None, control_token: Some(String::from("secret-tok")) }
+        );
+        assert_eq!(
+            parse_mcp_args(&[String::from("--control-port=49155"), format!("--control-token-file={}", tok_file.display())]).unwrap(),
+            super::McpCliConfig { control_port: Some(49155), workdir: None, control_token: Some(String::from("secret-tok")) }
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let sym = tok_dir.join("sym.token");
+            std::os::unix::fs::symlink(&tok_file, &sym).unwrap();
+            assert!(matches!(
+                parse_mcp_args(&[String::from("--control-token-file"), sym.display().to_string()]),
+                Err(CliError::Usage(ref msg)) if msg.contains("symlink")
+            ));
+            for bad_mode in [0o644u32, 0o660u32] {
+                let perm_file = tok_dir.join(format!("perm_{bad_mode:o}.token"));
+                std::fs::write(&perm_file, "secret-tok\n").unwrap();
+                std::fs::set_permissions(&perm_file, std::fs::Permissions::from_mode(bad_mode)).unwrap();
+                assert!(matches!(
+                    parse_mcp_args(&[String::from("--control-token-file"), perm_file.display().to_string()]),
+                    Err(CliError::Usage(ref msg)) if msg.contains("0600")
+                ));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tok_dir);
     }
 
     #[test]

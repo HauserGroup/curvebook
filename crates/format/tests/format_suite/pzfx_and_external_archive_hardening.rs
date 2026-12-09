@@ -20,8 +20,8 @@ use curvebook_doc::{
 };
 use curvebook_format::{
     CsvOptions, FormatError, ImportWarning, ImportWarningKind, MAX_EXTERNAL_INDEX_SHEET_ATTRS, MAX_EXTERNAL_INDEX_SHEET_REFS, MAX_IMPORT_WARNINGS,
-    XmlLimits, export_datasheet_to_csv, import_csv_to_datasheet, import_prism_bytes, import_pzfx_str, ingest_image_asset, parse_xml,
-    parse_xml_with_limits, validate_project_document,
+    MAX_XML_BYTES, MAX_XML_NODES, XmlLimits, export_datasheet_to_csv, import_csv_to_datasheet, import_prism_bytes, import_pzfx_str,
+    ingest_image_asset, parse_xml, parse_xml_with_limits, validate_project_document,
 };
 use serde_json::{Value, json};
 
@@ -855,4 +855,35 @@ fn external_archive_index_bounds_import_warnings_and_emits_single_suppression_su
         "summary should cite retention limit: {}",
         last.message
     );
+}
+
+#[test]
+fn pzfx_import_rejects_shallow_xml_element_flood_via_dom_heap_budget() {
+    let count = 700_000_usize;
+    let mut body = String::with_capacity(count * 4);
+    for _ in 0..count {
+        body.push_str("<a/>");
+    }
+    let flood_xml = pzfx_doc(&body);
+    assert!(flood_xml.len() < MAX_XML_BYTES / 16);
+    assert!(count + 1 < MAX_XML_NODES);
+
+    let err = import_pzfx_str(&flood_xml).expect_err("shallow <a/> flood in .pzfx must be rejected by DOM heap budget");
+    assert!(
+        matches!(err, FormatError::XmlParse { ref reason, .. } if reason.contains("DOM heap") && reason.contains("budget")),
+        "expected DOM heap budget error for .pzfx flood, got {err:?}"
+    );
+
+    // Ordinary `.pzfx` tables continue to import cleanly under the same DOM heap budget.
+    let normal_xml = pzfx_doc(
+        r#"<TableSequence>
+  <Table ID="tbl-1" TableType="XY"><Title>Dose Response</Title>
+    <XColumn><Title>Dose</Title><Subcolumn><d>1</d><d>10</d><d>100</d></Subcolumn></XColumn>
+    <YColumn><Title>Response</Title><Subcolumn><d>5.5</d><d>52.0</d><d>94.5</d></Subcolumn></YColumn>
+  </Table>
+</TableSequence>"#,
+    );
+    let report = import_pzfx_str(&normal_xml).expect("ordinary .pzfx should import cleanly");
+    assert_eq!(report.document.data_sheets.len(), 1);
+    assert_eq!(report.document.data_sheets[0].title, "Dose Response");
 }

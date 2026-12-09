@@ -70,5 +70,5 @@ These 7 JSON-lines actions form the **semantic agent harness** for live desktop 
 
 - Never binds to `0.0.0.0` or `::`; loopback (`127.0.0.1` / `::1` via `validate_loopback_addr`) only (`cargo xtask telemetry`).
 - Disabled by default unless `--control <port>` (`1..=65535`) or `CURVEBOOK_CONTROL_PORT` is explicitly set.
-- Requires bearer-token authentication (`ControlAuth`, via `--control-token` / `CURVEBOOK_CONTROL_TOKEN` or an auto-generated session token) supplied via `"auth"` handshake or per-request `"token"`.
+- Requires bearer-token authentication (`ControlAuth`, via `--control-token-file <path>`, `CURVEBOOK_CONTROL_TOKEN`, or an auto-generated `control-<port>.token` session token; raw `--control-token` CLI arguments are rejected) supplied via `"auth"` handshake or per-request `"token"`. Environment variables avoid cross-user `argv` exposure in process listings, but do not protect a secret from hostile processes running under the same user account.
 - Rejects HTTP request lines (`403 Forbidden`) and bounds line framing (`MAX_PRE_AUTH_CONTROL_LINE_BYTES = 64 KiB` prior to authentication, promoted to `MAX_CONTROL_LINE_BYTES = 16 MiB` after either an `"auth"` handshake or a valid per-request `"token"` frame on the connection, with a 2s TCP idle timeout; clients sending a first frame larger than 64 KiB must authenticate first via `"auth"`).

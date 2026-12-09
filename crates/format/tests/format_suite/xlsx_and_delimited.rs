@@ -1378,3 +1378,40 @@ fn cb_088_and_cb_143_xlsx_date_systems_and_stray_far_cells() {
     let z5000_rep = import_xlsx_bytes(&z5000_xlsx).unwrap();
     assert!(z5000_rep.warnings.iter().any(|w| w.message.contains("Z5000")), "expected Z5000 warning: {:?}", z5000_rep.warnings);
 }
+
+#[test]
+fn xlsx_bounded_diagnostics_reports_exact_counts_and_first_samples_for_thousands_of_cells() {
+    use std::fmt::Write as _;
+
+    const DATA_ROWS: usize = 2_000;
+    let mut rows = String::with_capacity(DATA_ROWS * 120);
+    rows.push_str(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Err</t></is></c><c r="B1" t="inlineStr"><is><t>Num</t></is></c><c r="C1" t="inlineStr"><is><t>Bool</t></is></c></row>"#,
+    );
+    for idx in 0..DATA_ROWS {
+        let r = idx + 2;
+        let err_val = if idx == 0 { "#DIV/0!" } else { "#VALUE!" };
+        let num_val = if idx == 0 { "not_a_number" } else { "NaN" };
+        let _ = write!(
+            rows,
+            r#"<row r="{r}"><c r="A{r}" t="e"><v>{err_val}</v></c><c r="B{r}"><v>{num_val}</v></c><c r="C{r}" t="b"><v>maybe</v></c></row>"#
+        );
+    }
+
+    let bytes = xlsx_single_sheet_zip("Data", &rows);
+    let report = import_xlsx_bytes(&bytes).expect("import workbook with thousands of diagnostic cells");
+
+    let expected_error_warning = format!("worksheet `Data` contained {DATA_ROWS} error cell(s) (first: A2=#DIV/0!)");
+    let expected_coerced_warning = format!("worksheet `Data` had {} non-finite/non-numeric value(s) kept as text (first: B2)", DATA_ROWS * 2);
+
+    assert!(
+        report.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message == expected_error_warning),
+        "expected exact error-cell warning `{expected_error_warning}`, got {:?}",
+        report.warnings
+    );
+    assert!(
+        report.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message == expected_coerced_warning),
+        "expected exact coerced-value warning `{expected_coerced_warning}`, got {:?}",
+        report.warnings
+    );
+}

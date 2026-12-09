@@ -350,7 +350,7 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     },
     CliCommandSpec {
         id: "mcp",
-        usage_line: "mcp [--control-port <port>] [--workdir <dir>] [--control-token <token>]",
+        usage_line: "mcp [--control-port <port>] [--workdir <dir>] [--control-token-file <path>]",
         summary: "run the Model Context Protocol (MCP) server over stdio (`--workdir` and `--control-port` are mutually exclusive)",
         positionals: &[],
         flags: &[
@@ -369,11 +369,11 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
                 description: "Confine all MCP file/command paths strictly within directory `<dir>` (mutually exclusive with `--control-port`, which attaches to an external desktop host).",
             },
             CliFlagSpec {
-                long: "--control-token",
+                long: "--control-token-file",
                 short: None,
-                value_placeholder: Some("<token>"),
+                value_placeholder: Some("<path>"),
                 default_value: "CURVEBOOK_CONTROL_TOKEN env or control-<port>.token",
-                description: "Bearer token used to authenticate against a `--control` desktop listener.",
+                description: "Read the bearer token for a `--control` desktop listener from a private file (`0600` on Unix; overrides `CURVEBOOK_CONTROL_TOKEN`).",
             },
         ],
     },

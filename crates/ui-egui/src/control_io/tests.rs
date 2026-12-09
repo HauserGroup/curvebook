@@ -1287,3 +1287,118 @@ fn workspace_presets_family_navigation_axes_and_ui_diagnostics_routing() -> Resu
     assert_eq!(app.egui_views.trailing_studio.results_tab, ResultsStudioTab::Assumptions);
     Ok(())
 }
+
+#[test]
+fn control_client_pool_evicts_oldest_pre_auth_and_caps_authenticated_independently() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{ControlClientPool, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_CLIENTS};
+
+    let pool = ControlClientPool::new();
+    let evicted_hooks_called = Arc::new(AtomicUsize::new(0));
+
+    // Fill pre-auth queue to cap (16); none evicted yet.
+    let mut pre_auth_slots = Vec::new();
+    for _ in 0..MAX_PRE_AUTH_CONTROL_CLIENTS {
+        let counter = Arc::clone(&evicted_hooks_called);
+        let slot = pool
+            .admit_pre_auth(Some(Box::new(move || {
+                counter.fetch_add(1, Ordering::AcqRel);
+            })))
+            .expect("pre-auth admission must succeed while authenticated pool is empty");
+        assert!(!slot.is_evicted());
+        pre_auth_slots.push(slot);
+    }
+    assert_eq!(pool.pre_auth_count(), MAX_PRE_AUTH_CONTROL_CLIENTS);
+    assert_eq!(evicted_hooks_called.load(Ordering::Acquire), 0);
+
+    // Admitting one more evicts the oldest pre-auth slot and invokes its hook outside the lock.
+    let mut newest = pool.admit_pre_auth(None).expect("pre-auth admission must evict oldest rather than fail");
+    assert!(pre_auth_slots[0].is_evicted());
+    assert!(!pre_auth_slots[1].is_evicted());
+    assert_eq!(evicted_hooks_called.load(Ordering::Acquire), 1);
+    assert_eq!(pool.pre_auth_count(), MAX_PRE_AUTH_CONTROL_CLIENTS);
+
+    // Evicted slot cannot promote; newest slot promotes idempotently.
+    assert!(!pre_auth_slots[0].promote_to_authenticated());
+    assert!(newest.promote_to_authenticated());
+    assert!(newest.promote_to_authenticated(), "promotion must be idempotent");
+    assert_eq!(pool.authenticated_count(), 1);
+    assert_eq!(pool.pre_auth_count(), MAX_PRE_AUTH_CONTROL_CLIENTS - 1);
+
+    drop(pre_auth_slots);
+    assert_eq!(pool.pre_auth_count(), 0);
+
+    // Fill remaining authenticated slots up to MAX_AUTHENTICATED_CONTROL_CLIENTS (32).
+    let mut authed = vec![newest];
+    for _ in 1..MAX_AUTHENTICATED_CONTROL_CLIENTS {
+        let mut slot = pool.admit_pre_auth(None).expect("admission succeeds below authenticated cap");
+        assert!(slot.promote_to_authenticated());
+        authed.push(slot);
+    }
+    assert_eq!(pool.authenticated_count(), MAX_AUTHENTICATED_CONTROL_CLIENTS);
+    assert!(pool.admit_pre_auth(None).is_err(), "authenticated cap must reject new admissions");
+
+    // Releasing one authenticated slot immediately allows a new admission + promotion.
+    drop(authed.pop());
+    assert_eq!(pool.authenticated_count(), MAX_AUTHENTICATED_CONTROL_CLIENTS - 1);
+    let mut next = pool.admit_pre_auth(None).expect("freed authenticated slot allows admission");
+    assert!(next.promote_to_authenticated());
+    assert_eq!(pool.authenticated_count(), MAX_AUTHENTICATED_CONTROL_CLIENTS);
+    drop(next);
+    drop(authed);
+    assert_eq!(pool.authenticated_count(), 0);
+}
+
+#[test]
+fn read_bounded_control_line_with_eviction_observes_evicted_and_hard_deadline() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{self, BufRead, Read};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::{ControlLineReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_eviction};
+
+    struct WouldBlockReader;
+    impl Read for WouldBlockReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(5));
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "idle"))
+        }
+    }
+    impl BufRead for WouldBlockReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            std::thread::sleep(Duration::from_millis(5));
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "idle"))
+        }
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    let shutdown = AtomicBool::new(false);
+    let evicted = AtomicBool::new(true);
+    let mut reader = WouldBlockReader;
+    let status = read_bounded_control_line_with_eviction(
+        &mut reader,
+        MAX_PRE_AUTH_CONTROL_LINE_BYTES,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+        None,
+        &shutdown,
+        Some(&evicted),
+    )?;
+    assert_eq!(status, ControlLineReadStatus::Shutdown);
+
+    evicted.store(false, Ordering::Release);
+    let hard_deadline = Instant::now() + Duration::from_millis(30);
+    let status = read_bounded_control_line_with_eviction(
+        &mut reader,
+        MAX_PRE_AUTH_CONTROL_LINE_BYTES,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+        Some(hard_deadline),
+        &shutdown,
+        Some(&evicted),
+    )?;
+    assert_eq!(status, ControlLineReadStatus::IdleTimeout);
+    Ok(())
+}

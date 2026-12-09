@@ -1299,3 +1299,128 @@ fn r1_x2_02_mean_sd_sem_cv_n_match_raw_replicates_linear_and_nonlinear() {
         assert!(simple_linear_regression(&bad, &SimpleLinearOptions::default()).is_err());
     }
 }
+
+#[test]
+fn solver_enforces_parameter_and_covariance_matrix_dimension_caps() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_fit::{CompiledDslModel, MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS};
+
+    struct CustomParamCountModel {
+        id: &'static str,
+        params: Vec<String>,
+        eval_calls: AtomicUsize,
+        init_calls: AtomicUsize,
+    }
+
+    impl CustomParamCountModel {
+        fn new(id: &'static str, count: usize) -> Self {
+            Self { id, params: (0..count).map(|i| format!("theta_{i}")).collect(), eval_calls: AtomicUsize::new(0), init_calls: AtomicUsize::new(0) }
+        }
+    }
+
+    impl ParametricModel for CustomParamCountModel {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn name(&self) -> &str {
+            self.id
+        }
+        fn category(&self) -> EquationCategory {
+            EquationCategory::UserDefined
+        }
+        fn param_names(&self) -> &[String] {
+            &self.params
+        }
+        fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+            self.eval_calls.fetch_add(1, Ordering::Relaxed);
+            Some(x.first().copied().unwrap_or(0.0) + params.iter().sum::<f64>())
+        }
+        fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
+            self.init_calls.fetch_add(1, Ordering::Relaxed);
+            vec![1.0; self.params.len()]
+        }
+    }
+
+    assert_eq!(MAX_MODEL_PARAMETERS, 64);
+    assert_eq!(MAX_PLOT_ONLY_FREE_PARAMETERS, 1_024);
+    assert_eq!(MAX_FIT_FREE_PARAMETERS, 2_048);
+
+    let single_ds = [series_xy(0, "A", &[0.0, 1.0, 2.0, 3.0], &[1.0, 3.0, 5.0, 7.0])];
+
+    // 1. Custom ParametricModels with > 64 parameters fail immediately before evaluation or matrix allocation.
+    for count in [65_usize, 2_000] {
+        for plot_only in [false, true] {
+            let model = CustomParamCountModel::new("oversized_custom", count);
+            let cfg = SolverConfig { plot_function_only: plot_only, ..cfg_fast() };
+            let err = fit_nonlinear(&model, &single_ds, &HookContext::default(), &cfg).expect_err("oversized custom model must be rejected");
+            match err {
+                FitError::InvalidParameter { name, reason } => {
+                    assert_eq!(name, "parameters");
+                    assert!(reason.contains(&count.to_string()) && reason.contains("64"), "unexpected reason: {reason}");
+                }
+                other => panic!("expected InvalidParameter for count={count} plot_only={plot_only}, got {other:?}"),
+            }
+            assert_eq!(model.init_calls.load(Ordering::Relaxed), 0, "must reject before initial_guess");
+            assert_eq!(model.eval_calls.load(Ordering::Relaxed), 0, "must reject before eval");
+        }
+    }
+
+    // 2. `plot_function_only: true` rejects k_free > 1,024 (e.g. 64 datasets x 20-parameter model = 1,280 > 1,024),
+    //    while permitting <= 1,024 (e.g. 51 datasets x 20 = 1,020 <= 1,024).
+    let terms_20: Vec<String> = (1..=20).map(|i| if i == 1 { format!("X * p{i}") } else { format!("p{i}") }).collect();
+    let model_20 = CompiledDslModel::compile("m20", &format!("Y = {}", terms_20.join(" + "))).unwrap();
+    let make_many_ds = |n: usize| -> Vec<_> { (0..n).map(|d| series_xy(d, &format!("DS{d}"), &[0.0, 1.0], &[19.0, 20.0])).collect() };
+
+    let plot_fast = SolverConfig { plot_function_only: true, curve_overlay_segments: 0, ..cfg_fast() };
+    let ok_1020 = fit_nonlinear(&model_20, &make_many_ds(51), &HookContext::default(), &plot_fast).expect("1,020 plot-only free slots within cap");
+    assert_eq!(ok_1020.k_free, 1_020);
+    assert_eq!(ok_1020.covariance.covariance_matrix.len(), 1_020);
+    assert_eq!(ok_1020.covariance.correlation_matrix.len(), 1_020);
+
+    let err_1280 =
+        fit_nonlinear(&model_20, &make_many_ds(64), &HookContext::default(), &plot_fast).expect_err("1,280 > 1,024 plot-only free slots must fail");
+    match err_1280 {
+        FitError::InvalidParameter { name, reason } => {
+            assert_eq!(name, "parameters");
+            assert!(reason.contains("1280") && reason.contains("1024"), "unexpected reason: {reason}");
+        }
+        other => panic!("expected InvalidParameter for 1,280 plot-only params, got {other:?}"),
+    }
+
+    // 3. Regression layout cap (`MAX_FIT_FREE_PARAMETERS = 2,048`) and direct `compute_covariance_diagnostics` guard.
+    let err_2060 =
+        fit_nonlinear(&model_20, &make_many_ds(103), &HookContext::default(), &cfg_fast()).expect_err("2,060 > 2,048 free slots must fail");
+    assert!(
+        matches!(err_2060, FitError::InvalidParameter { name: "parameters", ref reason } if reason.contains("2060") && reason.contains("2048")),
+        "got {err_2060:?}"
+    );
+
+    let dummy_j = DenseMatrix::zeros(1, 1).unwrap();
+    let cov_err = compute_covariance_diagnostics(&dummy_j, 1.0, 1, &vec![0.0; MAX_FIT_FREE_PARAMETERS + 1], ConfidenceLevel::DEFAULT_95)
+        .expect_err("direct covariance call > 2,048 must fail");
+    assert!(matches!(cov_err, FitError::InvalidParameter { name: "parameters", .. }), "got {cov_err:?}");
+
+    // 4. Small built-in fits continue to work in both regression and plot_function_only modes.
+    let builtin_line = get_builtin_model("straight_line").unwrap();
+    let fit_reg = fit_with(builtin_line.as_ref(), &single_ds, &cfg_fast());
+    assert_eq!(fit_reg.status, FitStatus::Converged);
+    // oracle: analytical (y = 1 + 2*x through (0,1), (1,3), (2,5), (3,7))
+    assert_approx_eq(param_val(&fit_reg, "YIntercept"), 1.0, 1e-10, 1e-10, "built-in regression YIntercept");
+    assert_approx_eq(param_val(&fit_reg, "Slope"), 2.0, 1e-10, 1e-10, "built-in regression Slope");
+
+    let fit_plot = fit_with(
+        builtin_line.as_ref(),
+        &single_ds,
+        &SolverConfig {
+            plot_function_only: true,
+            parameter_rules: vec![rule_local_init("YIntercept", 1.0), rule_local_init("Slope", 2.0)],
+            ..cfg_fast()
+        },
+    );
+    assert_eq!(fit_plot.status, FitStatus::Converged);
+    assert_eq!(fit_plot.k_free, 2);
+    assert_eq!(fit_plot.covariance.covariance_matrix.len(), 2);
+    // oracle: analytical (exact line evaluation has zero RSS)
+    assert_approx_eq(fit_plot.rss, 0.0, 1e-12, 1e-12, "built-in plot_function_only RSS");
+}

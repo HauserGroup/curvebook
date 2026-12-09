@@ -106,9 +106,10 @@ pub use versioned::{
 };
 pub use xlsx::{XlsxImportOptions, XlsxSheetInfo, import_xlsx_bytes, import_xlsx_bytes_with_options, list_xlsx_sheets};
 pub use xml::{
-    MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, ParsedXml, SkippedOpaqueElement, XmlElement, XmlEncoding, XmlLimits, XmlNode,
-    XmlParseOptions, XmlWriter, decode_windows_1252_lossy, decode_xml_entities, detect_xml_encoding, extract_xml_decl_encoding, find_xml_tag_end,
-    local_name, parse_xml, parse_xml_bytes, parse_xml_bytes_with_options, parse_xml_tag_header, parse_xml_with_limits, parse_xml_with_options,
+    MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_DOM_BYTES, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, ParsedXml, SkippedOpaqueElement, XmlElement, XmlEncoding,
+    XmlLimits, XmlNode, XmlParseOptions, XmlWriter, decode_windows_1252_lossy, decode_xml_entities, detect_xml_encoding, extract_xml_decl_encoding,
+    find_xml_tag_end, local_name, parse_xml, parse_xml_bytes, parse_xml_bytes_with_options, parse_xml_tag_header, parse_xml_with_limits,
+    parse_xml_with_options,
 };
 pub use zip::{
     MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipArchive, ZipEntryClass, ZipEntryInfo, ZipIndex, ZipLimits, ZipReadOptions,

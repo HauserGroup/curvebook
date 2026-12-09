@@ -18,11 +18,23 @@ pub const MAX_IMAGE_ASSET_BYTES: usize = 32 * 1024 * 1024;
 /// Hard ceiling on decoded image width or height in pixels (`16,384 px`).
 pub const MAX_IMAGE_DIM_PX: u32 = 16_384;
 
-/// Hard ceiling on decoded pixel count per image asset and per compiled layout (`8192 × 8192`).
+/// Hard ceiling on cumulative layout/scene decoded pixel budget and per-image pixel ceiling (`8192 × 8192`),
+/// paired with [`MAX_IMAGE_DECODED_BYTES`].
 pub const MAX_IMAGE_PIXELS: u64 = 67_108_864;
+
+/// Hard ceiling on decoded raster byte size per image (`64 MiB`).
+pub const MAX_IMAGE_DECODED_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Decoder scanline/zlib scratch headroom (`4 MiB`) added on top of [`MAX_IMAGE_DECODED_BYTES`]
+/// so exact `64 MiB` images (such as `4096 × 4096` RGBA8) decode reliably while `Limits::max_alloc`
+/// stays capped at `68 MiB`.
+pub const MAX_IMAGE_DECODER_SCRATCH_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Maximum number of deduplicated content-addressed image assets retained per project.
 pub const MAX_PROJECT_IMAGE_ASSETS: usize = 256;
+
+/// Hard ceiling on aggregate deduplicated encoded image asset bytes per project (`128 MiB`).
+pub const MAX_PROJECT_IMAGE_ASSET_BYTES: usize = 128 * 1024 * 1024;
 
 /// Supported permissive-policy embedded raster image formats (`PNG`, `JPEG`, `TIFF`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

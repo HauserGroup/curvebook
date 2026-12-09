@@ -81,6 +81,7 @@ use curvebook_math::special::ln_choose;
 use curvebook_math::sum::{NeumaierSum, pearson_r};
 
 use crate::error::FitError;
+use crate::solver::{MAX_FIT_FREE_PARAMETERS, try_alloc_square_f64_matrix};
 use crate::types::{DataPoint, validated_replicate_moments};
 
 /// Asymptotic covariance, standard errors, symmetric CIs, correlation matrix, and parameter dependency
@@ -294,7 +295,8 @@ pub struct RoutDetectionResult {
 /// above `0.9999` marks the fit ambiguous.
 ///
 /// # Errors
-/// Returns [`FitError::Math`] if matrix allocation or linear algebra fails.
+/// Returns [`FitError::InvalidParameter`] if `theta.len()` exceeds [`crate::MAX_FIT_FREE_PARAMETERS`],
+/// or [`FitError::Math`] if matrix allocation or linear algebra fails.
 pub fn compute_covariance_diagnostics(
     j_mat: &DenseMatrix,
     rss: f64,
@@ -382,6 +384,8 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
             ambiguous: false,
         });
     }
+    let mut cov_vec = try_alloc_square_f64_matrix(p, 0.0, MAX_FIT_FREE_PARAMETERS, "covariance")?;
+    let mut corr_vec = try_alloc_square_f64_matrix(p, 0.0, MAX_FIT_FREE_PARAMETERS, "correlation")?;
 
     let nrows = j_mat.nrows();
     let mut col_norms = vec![0.0_f64; p];
@@ -433,8 +437,6 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
     let mut se = Vec::with_capacity(p);
     let mut ci_lo = Vec::with_capacity(p);
     let mut ci_hi = Vec::with_capacity(p);
-    let mut cov_vec = vec![vec![0.0; p]; p];
-    let mut corr_vec = vec![vec![0.0; p]; p];
 
     for i in 0..p {
         let se_i = if sigma2.is_finite() {

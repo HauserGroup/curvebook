@@ -942,3 +942,86 @@ fn pathless_return_bytes_save_preserves_dirty_state_and_disk_file() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn live_control_server_closes_after_three_pre_auth_failures() -> Result<(), Box<dyn std::error::Error>> {
+    let Some((listener, addr)) = bind_loopback_probe_listener()? else { return Ok(()) };
+    let (rt, win_id) = open_host_window(false, false, None, 960.0, 640.0)?;
+    let auth = ControlAuth::generate()?;
+    let (mut server_guard, channel) = start_live_control_server_on_listener(listener, auth.clone())?;
+    let ctx = new_egui_context();
+    let mut app = CurveBookNativeApp::new(rt, win_id, None).with_live_control(channel);
+
+    let token_owned = auth.as_str().to_owned();
+    let client = std::thread::spawn(move || -> Result<(), String> {
+        {
+            let (mut r, mut w) = connect_loopback_rw(addr)?;
+            for idx in 1..=3 {
+                let resp =
+                    send_json_line(&mut w, &mut r, &json!({"id": format!("live-bad-{idx}"), "method": "auth", "params": {"token": "wrong-secret"}}))
+                        .map_err(|e| e.to_string())?;
+                assert_eq!(resp["ok"], json!(false));
+                assert_eq!(resp.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+            }
+            let _ = w.write_all(b"{\"id\":\"live-bad-4\",\"method\":\"ping\"}\n");
+            let _ = w.flush();
+            let mut fourth = String::new();
+            match r.read_line(&mut fourth) {
+                Ok(0) => {}
+                Err(err) if matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof) => {}
+                Ok(n) => return Err(format!("expected live control EOF after 3 auth failures, got {n} bytes: {fourth:?}")),
+                Err(err) => return Err(format!("unexpected read error on 4th live attempt: {err}")),
+            }
+        }
+        {
+            let (mut r, mut w) = connect_loopback_rw(addr)?;
+            let quit = send_ok(&mut w, &mut r, &json!({"id": "q", "method": "app.quit", "token": token_owned}))?;
+            assert_eq!(quit["result"]["quit"], json!(true));
+        }
+        Ok(())
+    });
+
+    assert!(drive_live_window_until_quit(&mut app, &ctx, Duration::from_secs(10)));
+    client.join().map_err(|_| "live auth failure client panicked")??;
+    app.finish_exit();
+    server_guard.stop();
+    Ok(())
+}
+
+#[test]
+fn live_control_server_pre_auth_saturation_does_not_block_legitimate_client() -> Result<(), Box<dyn std::error::Error>> {
+    let Some((listener, addr)) = bind_loopback_probe_listener()? else { return Ok(()) };
+    let (rt, win_id) = open_host_window(false, false, None, 960.0, 640.0)?;
+    let auth = ControlAuth::generate()?;
+    let (mut server_guard, channel) = start_live_control_server_on_listener(listener, auth.clone())?;
+    let ctx = new_egui_context();
+    let mut app = CurveBookNativeApp::new(rt, win_id, None).with_live_control(channel);
+
+    let token_owned = auth.as_str().to_owned();
+    let client = std::thread::spawn(move || -> Result<(), String> {
+        let mut unauth_sockets = Vec::with_capacity(32);
+        for _ in 0..32 {
+            let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+            unauth_sockets.push(s);
+        }
+        std::thread::sleep(Duration::from_millis(80));
+
+        let start = Instant::now();
+        let (mut r, mut w) = connect_loopback_rw(addr)?;
+        let auth_resp = send_ok(&mut w, &mut r, &json!({"id": "la1", "method": "auth", "params": {"token": token_owned}}))?;
+        assert_eq!(auth_resp["result"]["authenticated"], json!(true));
+        let ping_resp = send_ok(&mut w, &mut r, &json!({"id": "lp1", "method": "ping"}))?;
+        assert_eq!(ping_resp["ok"], json!(true));
+        assert!(start.elapsed() < Duration::from_millis(1200), "legitimate live client must succeed promptly under pre-auth saturation");
+        let quit_resp = send_ok(&mut w, &mut r, &json!({"id": "lq1", "method": "app.quit"}))?;
+        assert_eq!(quit_resp["result"]["quit"], json!(true));
+        drop(unauth_sockets);
+        Ok(())
+    });
+
+    assert!(drive_live_window_until_quit(&mut app, &ctx, Duration::from_secs(10)));
+    client.join().map_err(|_| "live saturation client panicked")??;
+    app.finish_exit();
+    server_guard.stop();
+    Ok(())
+}

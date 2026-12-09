@@ -43,7 +43,7 @@ Do not combine `--workdir` with `--control-port` (or `CURVEBOOK_CONTROL_PORT`). 
 Live-attach mode uses these flags and environment variables:
 
 - `--control-port <port>` / `CURVEBOOK_CONTROL_PORT`: The loopback TCP control port, from `1` to `65535`. The command-line flag takes precedence over the environment variable.
-- `--control-token <token>` / `CURVEBOOK_CONTROL_TOKEN`: The bearer token for authentication. Prefer the environment variable, or let the server find the token automatically in the `control-<port>.token` file that `curvebook --control <port>` writes for each port.
+- `--control-token-file <path>` / `CURVEBOOK_CONTROL_TOKEN`: The bearer token for authentication. Pass a private token file (`0600` on Unix) via `--control-token-file <path>`, set `CURVEBOOK_CONTROL_TOKEN`, or let the server find the token automatically in the `control-<port>.token` file that `curvebook --control <port>` writes for each port. Passing a raw `--control-token` argument on the command line is rejected. Note that environment variables avoid cross-user `argv` exposure in process listings, but do not protect a secret from hostile processes running under the same user account.
 - `CURVEBOOK_CONFIG_DIR`: Changes the configuration folder in which the server looks for `control-<port>.token`.
 - `CURVEBOOK_CONTROL_IO_TIMEOUT_MS`: The read and write timeout for the loopback TCP connection, in milliseconds (`100` to `600000`). By default, the timeout is 30 s for standard requests and 120 s for heavy commands (`doc.export`, `command.batch`, `engine.execute`, imports, and renders). Opening the TCP connection always uses a fixed 2 s timeout.
 

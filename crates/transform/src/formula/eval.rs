@@ -14,14 +14,78 @@ use crate::formula::parser::{
     BinaryOp, Expr, FrameBound, NullsOrder, OrderByExpr, SortDirection, UnaryOp, VarRef, WindowFrame, WindowSpec, parse_formula,
 };
 
-/// Upper memory budget (64 MiB) for broadcasting a single string value across `N` rows.
-const MAX_MATERIALIZED_TEXT_BYTES: usize = 64 * 1024 * 1024;
+/// Upper memory budget (64 MiB) for materialized text values across calculated-column formula evaluations.
+pub const MAX_MATERIALIZED_TEXT_BYTES: usize = 64 * 1024 * 1024;
+/// Upper retained memory budget (64 MiB) across deduplicated window `PARTITION BY` and `ORDER BY` key columns.
+const MAX_WINDOW_KEY_BYTES: usize = 64 * 1024 * 1024;
+/// Batched key-comparison flush stride for metering and cancellation inside `sort_partitions`.
+const SORT_OP_CHARGE_BATCH: usize = 512;
 /// Default deterministic seed for formula `gauss(...)` and `rnd(...)` calls without an explicit seed.
 const DEFAULT_FORMULA_RNG_SEED: u64 = 0x4355_5256_4542_4F4B;
 /// Hard aggregate row-operation ceiling for a single calculated-column formula evaluation.
 pub const MAX_FORMULA_ROW_OPS: usize = 50_000_000;
 /// Cooperative cancellation polling stride inside formula row loops.
 pub const FORMULA_CANCEL_CHECK_INTERVAL: usize = 4_096;
+
+/// Shared aggregate row-operation and retained text-byte budget across one or more
+/// calculated-column formula evaluations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormulaEvalBudget {
+    /// Maximum cumulative row-level operations allowed across evaluations sharing this budget.
+    pub max_row_ops: usize,
+    /// Maximum cumulative UTF-8 text bytes allowed across evaluations sharing this budget.
+    pub max_text_bytes: usize,
+    ops_used: usize,
+    text_bytes_used: usize,
+}
+
+impl FormulaEvalBudget {
+    /// Construct a fresh [`FormulaEvalBudget`] with explicit operation and text-byte ceilings.
+    #[must_use]
+    pub const fn new(max_row_ops: usize, max_text_bytes: usize) -> Self {
+        Self { max_row_ops, max_text_bytes, ops_used: 0, text_bytes_used: 0 }
+    }
+
+    /// Cumulative row-level operations charged so far.
+    #[must_use]
+    pub const fn ops_used(&self) -> usize {
+        self.ops_used
+    }
+
+    /// Cumulative retained UTF-8 text bytes charged so far.
+    #[must_use]
+    pub const fn text_bytes_used(&self) -> usize {
+        self.text_bytes_used
+    }
+
+    /// Charge `ops` row-level operations against [`Self::max_row_ops`].
+    pub fn charge_ops(&mut self, ops: usize) -> Result<(), TransformError> {
+        let next = self.ops_used.saturating_add(ops);
+        self.ops_used = next;
+        if next > self.max_row_ops {
+            return Err(TransformError::FormulaWorkLimitExceeded { ops: next, limit: self.max_row_ops });
+        }
+        Ok(())
+    }
+
+    /// Charge `bytes` UTF-8 bytes of retained formula text output against [`Self::max_text_bytes`].
+    pub fn charge_text_bytes(&mut self, bytes: usize) -> Result<(), TransformError> {
+        let next = self.text_bytes_used.saturating_add(bytes);
+        if next > self.max_text_bytes {
+            return Err(TransformError::InvalidSpec {
+                message: format!("formula text output ({next} cumulative bytes) exceeds maximum text memory budget ({} bytes)", self.max_text_bytes),
+            });
+        }
+        self.text_bytes_used = next;
+        Ok(())
+    }
+}
+
+impl Default for FormulaEvalBudget {
+    fn default() -> Self {
+        Self::new(MAX_FORMULA_ROW_OPS, MAX_MATERIALIZED_TEXT_BYTES)
+    }
+}
 
 fn eq_text_case_insensitive(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
@@ -55,17 +119,27 @@ fn next_rng_seed(base_seed: u64, counter: &mut u64) -> u64 {
     if idx == 0 { base_seed } else { base_seed ^ idx.wrapping_mul(0x9E37_79B9_7F4A_7C15) }
 }
 
-fn broadcast_formula_value(val: FormulaValue, n: usize) -> Result<Vec<FormulaValue>, TransformError> {
+fn broadcast_formula_value(
+    val: FormulaValue,
+    n: usize,
+    charge_broadcast_ops: bool,
+    rt: &mut EvalRuntime<'_>,
+) -> Result<Vec<FormulaValue>, TransformError> {
     if let FormulaValue::Text(ref s) = val {
         let total_bytes = s.len().saturating_mul(n);
-        if total_bytes > MAX_MATERIALIZED_TEXT_BYTES {
+        let remaining_bytes = rt.remaining_text_bytes();
+        if total_bytes > remaining_bytes {
             return Err(TransformError::InvalidSpec {
                 message: format!(
-                    "formula text broadcast ({} bytes across {n} rows = {total_bytes} bytes) exceeds maximum memory budget ({MAX_MATERIALIZED_TEXT_BYTES} bytes)",
-                    s.len()
+                    "formula text broadcast ({} bytes across {n} rows = {total_bytes} bytes) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                    s.len(),
+                    rt.max_text_bytes()
                 ),
             });
         }
+    }
+    if charge_broadcast_ops && n > 1 {
+        rt.charge_ops(n)?;
     }
     Ok(vec![val; n])
 }
@@ -617,14 +691,16 @@ fn normalize_col_len(mut vals: Vec<FormulaValue>, n: usize) -> Vec<FormulaValue>
 /// Conservatively estimate aggregate row-level operations for evaluating `expr` over `row_count` rows.
 ///
 /// Counts every column-producing or column-consuming AST operation (`Unary`, `Binary`, `Call`,
-/// `WindowCall`, and non-scalar `Var` references) iteratively and multiplies by `row_count` using
-/// saturating arithmetic so oversized repeated-reference formulas can be rejected before allocation.
+/// `WindowCall`, and non-scalar `Var` references) iteratively, multiplies by `row_count`, and adds
+/// `O(N * ceil(log2(N)) * K)` key-comparison work for every `WindowCall` carrying `K` `ORDER BY`
+/// keys using saturating arithmetic so oversized formulas can be rejected before allocation.
 #[must_use]
 pub fn estimate_formula_row_ops(expr: &Expr, row_count: usize) -> usize {
     if row_count == 0 {
         return 0;
     }
     let mut op_nodes = 0_usize;
+    let mut extra_ops = 0_usize;
     let mut stack = vec![expr];
     while let Some(node) = stack.pop() {
         match node {
@@ -663,6 +739,11 @@ pub fn estimate_formula_row_ops(expr: &Expr, row_count: usize) -> usize {
                     stack.push(f);
                 }
                 if let Some(w) = window {
+                    if !w.order_by.is_empty() && row_count > 1 {
+                        let log2_ceil = (usize::BITS - (row_count - 1).leading_zeros()) as usize;
+                        let sort_ops = row_count.saturating_mul(log2_ceil).saturating_mul(w.order_by.len());
+                        extra_ops = extra_ops.saturating_add(sort_ops);
+                    }
                     for p in &w.partition_by {
                         stack.push(p);
                     }
@@ -681,7 +762,7 @@ pub fn estimate_formula_row_ops(expr: &Expr, row_count: usize) -> usize {
             }
         }
     }
-    op_nodes.saturating_mul(row_count)
+    op_nodes.saturating_mul(row_count).saturating_add(extra_ops)
 }
 
 /// Evaluate a parsed [`Expr`] across every row `0..ctx.row_count()` in `O(N)` vectorized passes.
@@ -696,27 +777,52 @@ pub fn eval_column_expr_cancellable(
     ctx: &dyn FormulaContext,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
+    let mut budget = FormulaEvalBudget::default();
+    eval_column_expr_with_budget(expr, ctx, cancelled, &mut budget)
+}
+
+/// Evaluate a parsed [`Expr`] across every row `0..ctx.row_count()` against a shared
+/// [`FormulaEvalBudget`], enforcing cumulative row-operation and retained text-byte limits
+/// alongside cooperative cancellation polling.
+pub fn eval_column_expr_with_budget(
+    expr: &Expr,
+    ctx: &dyn FormulaContext,
+    cancelled: Option<&AtomicBool>,
+    budget: &mut FormulaEvalBudget,
+) -> Result<Vec<FormulaValue>, TransformError> {
     ctx.validate_context()?;
-    let mut rt = EvalRuntime::new(cancelled);
-    rt.check_cancelled()?;
-    let estimated = estimate_formula_row_ops(expr, ctx.row_count());
-    if estimated > MAX_FORMULA_ROW_OPS {
-        return Err(TransformError::FormulaWorkLimitExceeded { ops: estimated, limit: MAX_FORMULA_ROW_OPS });
+    if cancelled.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+        return Err(TransformError::Cancelled);
     }
-    eval_column_expr_with_runtime(expr, ctx, &mut rt)
+    let estimated = estimate_formula_row_ops(expr, ctx.row_count());
+    let projected_ops = budget.ops_used().saturating_add(estimated);
+    if projected_ops > budget.max_row_ops {
+        return Err(TransformError::FormulaWorkLimitExceeded { ops: projected_ops, limit: budget.max_row_ops });
+    }
+    let values = {
+        let mut rt = EvalRuntime::new(cancelled, budget);
+        rt.check_cancelled()?;
+        eval_column_expr_with_runtime(expr, ctx, &mut rt)?
+    };
+    let retained_text_bytes = values.iter().fold(0usize, |acc, v| match v {
+        FormulaValue::Text(s) => acc.saturating_add(s.len()),
+        _ => acc,
+    });
+    budget.charge_text_bytes(retained_text_bytes)?;
+    Ok(values)
 }
 
 struct EvalRuntime<'a> {
     rng_counter: u64,
     col_cache: HashMap<usize, Rc<Vec<FormulaValue>>>,
     x_col_cache: Option<Rc<Vec<FormulaValue>>>,
-    ops_used: usize,
+    budget: &'a mut FormulaEvalBudget,
     cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'a> EvalRuntime<'a> {
-    fn new(cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { rng_counter: 0, col_cache: HashMap::new(), x_col_cache: None, ops_used: 0, cancelled }
+    fn new(cancelled: Option<&'a AtomicBool>, budget: &'a mut FormulaEvalBudget) -> Self {
+        Self { rng_counter: 0, col_cache: HashMap::new(), x_col_cache: None, budget, cancelled }
     }
 
     fn check_cancelled(&self) -> Result<(), TransformError> {
@@ -735,11 +841,15 @@ impl<'a> EvalRuntime<'a> {
 
     fn charge_ops(&mut self, ops: usize) -> Result<(), TransformError> {
         self.check_cancelled()?;
-        self.ops_used = self.ops_used.saturating_add(ops);
-        if self.ops_used > MAX_FORMULA_ROW_OPS {
-            return Err(TransformError::FormulaWorkLimitExceeded { ops: self.ops_used, limit: MAX_FORMULA_ROW_OPS });
-        }
-        Ok(())
+        self.budget.charge_ops(ops)
+    }
+
+    fn remaining_text_bytes(&self) -> usize {
+        self.budget.max_text_bytes.saturating_sub(self.budget.text_bytes_used())
+    }
+
+    fn max_text_bytes(&self) -> usize {
+        self.budget.max_text_bytes
     }
 
     fn load_column(&mut self, col_idx: usize, n: usize, ctx: &dyn FormulaContext) -> Result<Option<Rc<Vec<FormulaValue>>>, TransformError> {
@@ -778,11 +888,12 @@ enum EvalSlot {
 }
 
 impl EvalSlot {
-    fn into_column(self, n: usize) -> Result<Vec<FormulaValue>, TransformError> {
+    fn into_shared_column(self, n: usize, rt: &mut EvalRuntime<'_>) -> Result<Rc<Vec<FormulaValue>>, TransformError> {
         match self {
-            Self::Scalar(v) => broadcast_formula_value(v, n),
-            Self::Column(col) => Ok(normalize_col_len(col, n)),
-            Self::SharedColumn(rc) => Ok(normalize_col_len((*rc).clone(), n)),
+            Self::SharedColumn(rc) if rc.len() == n => Ok(rc),
+            Self::SharedColumn(rc) => Ok(Rc::new(normalize_col_len((*rc).clone(), n))),
+            Self::Column(col) => Ok(Rc::new(normalize_col_len(col, n))),
+            Self::Scalar(v) => Ok(Rc::new(broadcast_formula_value(v, n, true, rt)?)),
         }
     }
 }
@@ -794,6 +905,15 @@ enum EvalStep<'a> {
 }
 
 fn eval_column_expr_with_runtime(expr: &Expr, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
+    let rc = eval_column_expr_shared_with_runtime(expr, ctx, rt)?;
+    Ok(Rc::try_unwrap(rc).unwrap_or_else(|shared| (*shared).clone()))
+}
+
+fn eval_column_expr_shared_with_runtime(
+    expr: &Expr,
+    ctx: &dyn FormulaContext,
+    rt: &mut EvalRuntime<'_>,
+) -> Result<Rc<Vec<FormulaValue>>, TransformError> {
     let n = ctx.row_count();
     let mut steps = vec![EvalStep::Visit(expr)];
     let mut stack: Vec<EvalSlot> = Vec::new();
@@ -938,7 +1058,10 @@ fn eval_column_expr_with_runtime(expr: &Expr, ctx: &dyn FormulaContext, rt: &mut
             }
         }
     }
-    stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })?.into_column(n)
+    stack
+        .pop()
+        .ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })?
+        .into_shared_column(n, rt)
 }
 
 fn eval_var_ref(vref: &VarRef, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<EvalSlot, TransformError> {
@@ -1351,10 +1474,12 @@ fn eval_concatenate_call(
             }
         }
         total_bytes = total_bytes.saturating_add(buf.len());
-        if total_bytes > MAX_MATERIALIZED_TEXT_BYTES {
+        let remaining_bytes = rt.remaining_text_bytes();
+        if total_bytes > remaining_bytes {
             return Err(TransformError::InvalidSpec {
                 message: format!(
-                    "`{lower}` output ({total_bytes} bytes across {n} rows) exceeds maximum text memory budget ({MAX_MATERIALIZED_TEXT_BYTES} bytes)"
+                    "`{lower}` output ({total_bytes} bytes across {n} rows) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                    rt.max_text_bytes()
                 ),
             });
         }
@@ -1447,16 +1572,51 @@ impl PartitionKeyPart {
 }
 
 struct OrderKeyColumn {
-    values: Vec<FormulaValue>,
+    values: Rc<Vec<FormulaValue>>,
     direction: SortDirection,
     nulls: NullsOrder,
+}
+
+#[derive(Default)]
+struct WindowKeyBudget {
+    // Hold `Rc` clones for the duration of key materialization so temporary key buffers cannot be
+    // freed and have their heap addresses reused before deduplication finishes.
+    seen: HashMap<usize, Rc<Vec<FormulaValue>>>,
+    retained_bytes: usize,
+}
+
+impl WindowKeyBudget {
+    fn record(&mut self, rc: &Rc<Vec<FormulaValue>>, rt: &EvalRuntime<'_>) -> Result<(), TransformError> {
+        self.retained_bytes = self.retained_bytes.saturating_add(std::mem::size_of::<Rc<Vec<FormulaValue>>>());
+        let ptr = Rc::as_ptr(rc) as usize;
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.seen.entry(ptr) {
+            let elem_bytes = rc.len().saturating_mul(std::mem::size_of::<FormulaValue>());
+            let mut text_bytes = 0_usize;
+            for (r, v) in rc.iter().enumerate() {
+                if r > 0 {
+                    rt.check_cancelled_periodic(r)?;
+                }
+                if let FormulaValue::Text(s) = v {
+                    text_bytes = text_bytes.saturating_add(s.len());
+                }
+            }
+            self.retained_bytes = self.retained_bytes.saturating_add(elem_bytes).saturating_add(text_bytes);
+            entry.insert(Rc::clone(rc));
+        }
+        if self.retained_bytes > MAX_WINDOW_KEY_BYTES {
+            return Err(TransformError::InvalidSpec {
+                message: format!("window key columns ({} bytes) exceed maximum memory budget ({MAX_WINDOW_KEY_BYTES} bytes)", self.retained_bytes),
+            });
+        }
+        Ok(())
+    }
 }
 
 fn eval_where_mask(filter: Option<&Expr>, n: usize, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Option<Vec<bool>>, TransformError> {
     let Some(fexpr) = filter else {
         return Ok(None);
     };
-    let vals = eval_column_expr_with_runtime(fexpr, ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(fexpr, ctx, rt)?;
     let mut mask = Vec::with_capacity(n);
     for r in 0..n {
         rt.check_cancelled_periodic(r)?;
@@ -1471,6 +1631,7 @@ fn build_partitions(
     n: usize,
     ctx: &dyn FormulaContext,
     rt: &mut EvalRuntime<'_>,
+    key_budget: &mut WindowKeyBudget,
 ) -> Result<Vec<Vec<usize>>, TransformError> {
     if partition_by.is_empty() {
         let rows: Vec<usize> = match where_mask {
@@ -1480,10 +1641,15 @@ fn build_partitions(
         return Ok(if rows.is_empty() && n == 0 { Vec::new() } else { vec![rows] });
     }
 
-    let key_cols: Vec<Vec<FormulaValue>> = partition_by.iter().map(|e| eval_column_expr_with_runtime(e, ctx, rt)).collect::<Result<_, _>>()?;
+    let mut key_cols: Vec<Rc<Vec<FormulaValue>>> = Vec::with_capacity(partition_by.len());
+    for expr in partition_by {
+        let col = eval_column_expr_shared_with_runtime(expr, ctx, rt)?;
+        key_budget.record(&col, rt)?;
+        key_cols.push(col);
+    }
+
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    if key_cols.len() == 1 {
-        let col0 = &key_cols[0];
+    if let [col0] = key_cols.as_slice() {
         let mut index_by_key: HashMap<PartitionKeyPart, usize> = HashMap::new();
         for r in 0..n {
             rt.check_cancelled_periodic(r)?;
@@ -1496,7 +1662,9 @@ fn build_partitions(
                 continue;
             };
             if let Some(&gid) = index_by_key.get(&key) {
-                groups[gid].push(r);
+                if let Some(grp) = groups.get_mut(gid) {
+                    grp.push(r);
+                }
             } else {
                 let gid = groups.len();
                 index_by_key.insert(key, gid);
@@ -1518,7 +1686,9 @@ fn build_partitions(
                 continue;
             };
             if let Some(&gid) = index_by_key.get(&key) {
-                groups[gid].push(r);
+                if let Some(grp) = groups.get_mut(gid) {
+                    grp.push(r);
+                }
             } else {
                 let gid = groups.len();
                 index_by_key.insert(key, gid);
@@ -1529,19 +1699,32 @@ fn build_partitions(
     Ok(groups)
 }
 
-fn eval_order_columns(order_by: &[OrderByExpr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<OrderKeyColumn>, TransformError> {
-    order_by
-        .iter()
-        .map(|o| {
-            let values = eval_column_expr_with_runtime(&o.expr, ctx, rt)?;
-            Ok(OrderKeyColumn { values, direction: o.direction, nulls: o.nulls })
-        })
-        .collect()
+fn eval_order_columns(
+    order_by: &[OrderByExpr],
+    ctx: &dyn FormulaContext,
+    rt: &mut EvalRuntime<'_>,
+    key_budget: &mut WindowKeyBudget,
+) -> Result<Vec<OrderKeyColumn>, TransformError> {
+    let mut cols = Vec::with_capacity(order_by.len());
+    for o in order_by {
+        let values = eval_column_expr_shared_with_runtime(&o.expr, ctx, rt)?;
+        key_budget.record(&values, rt)?;
+        cols.push(OrderKeyColumn { values, direction: o.direction, nulls: o.nulls });
+    }
+    Ok(cols)
+}
+
+fn is_missing_for_order(v: &FormulaValue) -> bool {
+    match v {
+        FormulaValue::Number(x) => !x.is_finite(),
+        FormulaValue::Text(_) => false,
+        FormulaValue::Missing => true,
+    }
 }
 
 fn cmp_formula_value_for_order(a: &FormulaValue, b: &FormulaValue, dir: SortDirection, nulls: NullsOrder) -> Ordering {
-    let a_missing = !a.is_valid();
-    let b_missing = !b.is_valid();
+    let a_missing = is_missing_for_order(a);
+    let b_missing = is_missing_for_order(b);
     match (a_missing, b_missing) {
         (true, true) => return Ordering::Equal,
         (true, false) => return if nulls == NullsOrder::First { Ordering::Less } else { Ordering::Greater },
@@ -1577,13 +1760,129 @@ fn cmp_row_order(r_a: usize, r_b: usize, order_cols: &[OrderKeyColumn]) -> Order
     Ordering::Equal
 }
 
-fn sort_partitions(partitions: &mut [Vec<usize>], order_cols: &[OrderKeyColumn]) {
+fn cmp_row_order_metered(
+    r_a: usize,
+    r_b: usize,
+    order_cols: &[OrderKeyColumn],
+    pending_ops: &mut usize,
+    rt: &mut EvalRuntime<'_>,
+) -> Result<Ordering, TransformError> {
+    for col in order_cols {
+        *pending_ops = pending_ops.saturating_add(1);
+        if *pending_ops >= SORT_OP_CHARGE_BATCH {
+            let charge = *pending_ops;
+            *pending_ops = 0;
+            rt.charge_ops(charge)?;
+        }
+        let va = col.values.get(r_a).unwrap_or(&FormulaValue::Missing);
+        let vb = col.values.get(r_b).unwrap_or(&FormulaValue::Missing);
+        let ord = cmp_formula_value_for_order(va, vb, col.direction, col.nulls);
+        if ord != Ordering::Equal {
+            return Ok(ord);
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
+fn merge_pass(
+    src: &[usize],
+    dst: &mut [usize],
+    width: usize,
+    order_cols: &[OrderKeyColumn],
+    pending_ops: &mut usize,
+    rt: &mut EvalRuntime<'_>,
+) -> Result<(), TransformError> {
+    let m = src.len();
+    let mut left = 0_usize;
+    while left < m {
+        let mid = left.saturating_add(width).min(m);
+        let right = mid.saturating_add(width).min(m);
+        if mid >= right {
+            if let (Some(s_tail), Some(d_tail)) = (src.get(left..right), dst.get_mut(left..right)) {
+                d_tail.copy_from_slice(s_tail);
+            }
+            left = right;
+            continue;
+        }
+        let (mut i, mut j, mut out_idx) = (left, mid, left);
+        while i < mid && j < right {
+            let (&r_a, &r_b) = match (src.get(i), src.get(j)) {
+                (Some(a), Some(b)) => (a, b),
+                _ => break,
+            };
+            let cmp = cmp_row_order_metered(r_a, r_b, order_cols, pending_ops, rt)?;
+            if cmp != Ordering::Greater {
+                if let Some(slot) = dst.get_mut(out_idx) {
+                    *slot = r_a;
+                }
+                i += 1;
+            } else {
+                if let Some(slot) = dst.get_mut(out_idx) {
+                    *slot = r_b;
+                }
+                j += 1;
+            }
+            out_idx += 1;
+        }
+        if i < mid
+            && let (Some(s_rem), Some(d_rem)) = (src.get(i..mid), dst.get_mut(out_idx..right))
+        {
+            d_rem.copy_from_slice(s_rem);
+        } else if j < right
+            && let (Some(s_rem), Some(d_rem)) = (src.get(j..right), dst.get_mut(out_idx..right))
+        {
+            d_rem.copy_from_slice(s_rem);
+        }
+        left = right;
+    }
+    Ok(())
+}
+
+/// Stably sort each window partition in place by `order_cols` using an iterative bottom-up
+/// two-way merge sort with per-key comparison metering and cooperative cancellation polling.
+///
+/// # Reference
+/// Knuth, D. E. (1998), *The Art of Computer Programming*, Vol. 3: *Sorting and Searching*,
+/// 2nd ed., Addison-Wesley, §5.2.4 (*Sorting by Merging*).
+fn sort_partitions(partitions: &mut [Vec<usize>], order_cols: &[OrderKeyColumn], rt: &mut EvalRuntime<'_>) -> Result<(), TransformError> {
     if order_cols.is_empty() {
-        return;
+        return Ok(());
     }
+    let max_len = partitions.iter().map(Vec::len).max().unwrap_or(0);
+    if max_len < 2 {
+        rt.check_cancelled()?;
+        return Ok(());
+    }
+    let mut scratch = vec![0_usize; max_len];
     for part in partitions {
-        part.sort_by(|&a, &b| cmp_row_order(a, b, order_cols));
+        let m = part.len();
+        if m < 2 {
+            rt.check_cancelled()?;
+            continue;
+        }
+        let Some(buf) = scratch.get_mut(..m) else {
+            continue;
+        };
+        let mut pending_ops = 0_usize;
+        let mut width = 1_usize;
+        let mut in_scratch = false;
+        while width < m {
+            if in_scratch {
+                merge_pass(buf, part.as_mut_slice(), width, order_cols, &mut pending_ops, rt)?;
+            } else {
+                merge_pass(part.as_slice(), buf, width, order_cols, &mut pending_ops, rt)?;
+            }
+            in_scratch = !in_scratch;
+            width = width.saturating_mul(2);
+        }
+        if in_scratch {
+            part.as_mut_slice().copy_from_slice(buf);
+        }
+        if pending_ops > 0 {
+            rt.charge_ops(pending_ops)?;
+        }
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2042,7 +2341,7 @@ fn try_eval_aggregate_call(
     let Some(wspec) = window else {
         let all_rows: Vec<usize> = (0..n).collect();
         let val = compute_agg_over_rows(&op, &all_rows, where_mask.as_deref(), &vals, conds.as_deref());
-        return Ok(Some(broadcast_formula_value(val, n)?));
+        return Ok(Some(broadcast_formula_value(val, n, false, rt)?));
     };
 
     let resolved_frame = wspec.frame.as_ref().map(|f| ResolvedFrame::resolve(f, ctx, rt)).transpose()?;
@@ -2050,12 +2349,10 @@ fn try_eval_aggregate_call(
     // framing so excluded rows evaluate to `Missing` rather than participating in positional offsets.
     // Without `ROWS`, `WHERE` remains non-destructive and broadcasts the filtered partition aggregate.
     let partition_mask = if resolved_frame.is_some() { where_mask.as_deref() } else { None };
-    let mut partitions = build_partitions(&wspec.partition_by, partition_mask, n, ctx, rt)?;
-    let order_cols = eval_order_columns(&wspec.order_by, ctx, rt)?;
-    sort_partitions(&mut partitions, &order_cols);
+    let prep = prepare_partitions_and_order(&wspec.partition_by, &wspec.order_by, partition_mask, n, ctx, rt)?;
 
     let mut out = vec![FormulaValue::Missing; n];
-    for part in &partitions {
+    for part in &prep.partitions {
         rt.check_cancelled()?;
         let Some(frame) = resolved_frame else {
             // `ORDER BY` without an explicit `ROWS` clause evaluates over the full partition.
@@ -2725,6 +3022,22 @@ struct PreparedPartitions {
     order_cols: Vec<OrderKeyColumn>,
 }
 
+fn prepare_partitions_and_order(
+    partition_by: &[Expr],
+    order_by: &[OrderByExpr],
+    partition_mask: Option<&[bool]>,
+    n: usize,
+    ctx: &dyn FormulaContext,
+    rt: &mut EvalRuntime<'_>,
+) -> Result<PreparedPartitions, TransformError> {
+    let mut key_budget = WindowKeyBudget::default();
+    let mut partitions = build_partitions(partition_by, partition_mask, n, ctx, rt, &mut key_budget)?;
+    let order_cols = eval_order_columns(order_by, ctx, rt, &mut key_budget)?;
+    drop(key_budget);
+    sort_partitions(&mut partitions, &order_cols, rt)?;
+    Ok(PreparedPartitions { partitions, order_cols })
+}
+
 fn prepare_filtered_partitions(
     filter: Option<&Expr>,
     window: Option<&WindowSpec>,
@@ -2735,10 +3048,7 @@ fn prepare_filtered_partitions(
     let where_mask = eval_where_mask(filter, n, ctx, rt)?;
     let partition_by = window.map_or(&[][..], |w| w.partition_by.as_slice());
     let order_by = window.map_or(&[][..], |w| w.order_by.as_slice());
-    let mut partitions = build_partitions(partition_by, where_mask.as_deref(), n, ctx, rt)?;
-    let order_cols = eval_order_columns(order_by, ctx, rt)?;
-    sort_partitions(&mut partitions, &order_cols);
-    Ok(PreparedPartitions { partitions, order_cols })
+    prepare_partitions_and_order(partition_by, order_by, where_mask.as_deref(), n, ctx, rt)
 }
 
 fn try_eval_window_call(

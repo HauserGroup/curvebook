@@ -1042,3 +1042,53 @@ fn mcp_export_supports_pptx_and_docx_inline_and_to_disk() -> TestResult {
     )?;
     Ok(())
 }
+
+#[test]
+fn mcp_inline_export_rejects_oversized_uncompressed_tiff_and_allows_workdir_output_path() -> TestResult {
+    let dir = TempDir::new_canonical("mcp-tiff-budget")?;
+    let mut state = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    run_command_steps(
+        &mut state,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay", "kind": "xy", "rows": 3, "cols": 1, "auto_graph": true })),
+            ("table.setXCells", json!({ "sheet_id": "d1", "values": [1.0, 2.0, 3.0] })),
+            ("table.setCells", json!({ "sheet_id": "d1", "rows": [[2.0], [4.0], [6.0]] })),
+        ],
+    )?;
+
+    // Oversized inline uncompressed TIFF without output_path must be rejected immediately before
+    // raster allocation across explicit dual-axis, single-axis, and high-DPI requests.
+    for (label, args) in [
+        ("explicit_8192x8192", json!({ "format": "tiff", "width_px": 8192, "height_px": 8192, "tiff_compression": "none" })),
+        ("single_axis_width_8192", json!({ "format": "tiff", "width_px": 8192, "tiff_compression": "none" })),
+        ("single_axis_height_8192", json!({ "format": "tiff", "height_px": 8192, "tiff_compression": "none" })),
+        ("high_dpi_2400", json!({ "format": "tiff", "dpi": 2400, "tiff_compression": "none" })),
+    ] {
+        let res = call_tool(&mut state, "export", args).map_err(|e| format!("{label}: unexpected protocol error: {e:?}"))?;
+        assert!(res.is_error, "{label}: oversized inline uncompressed TIFF must return isError: true");
+        let sc = res.structured_content.as_ref().ok_or("missing structured_content")?;
+        assert_eq!(sc["code"], "resource_limit", "{label}: expected resource_limit");
+        assert!(sc["remediation"].as_str().is_some_and(|r| r.contains("output_path")), "{label}: remediation must advise passing output_path: {sc}");
+    }
+
+    // An uncompressed TIFF above MAX_INLINE_EXPORT_BYTES (2048x1536 RGB ~= 9 MiB) succeeds when writing to a guarded output_path.
+    let disk = call_ok_json(
+        &mut state,
+        "export",
+        json!({
+            "format": "tiff",
+            "width_px": 2048,
+            "height_px": 1536,
+            "tiff_compression": "none",
+            "output_path": "large_uncompressed.tiff"
+        }),
+    )?;
+    assert_eq!(disk["exported"], true);
+    assert_eq!(disk["format"], "tiff");
+    let written = disk["bytes_written"].as_u64().ok_or("bytes_written")?;
+    assert!(written > curvebook_mcp::MAX_INLINE_EXPORT_BYTES as u64, "expected disk TIFF > MAX_INLINE_EXPORT_BYTES, got {written}");
+    let out_file = dir.child("large_uncompressed.tiff");
+    assert!(out_file.is_file(), "TIFF file must exist on disk");
+    assert_eq!(std::fs::metadata(&out_file).map_err(|e| e.to_string())?.len(), written);
+    Ok(())
+}
