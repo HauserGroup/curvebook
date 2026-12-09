@@ -28,11 +28,14 @@ import sys
 
 import numpy as np
 import scipy
-from scipy import optimize, stats
+from scipy import integrate, optimize, stats
 import statsmodels
+import statsmodels.api as sm
 from statsmodels.stats.diagnostic import lilliefors, normal_ad
 from statsmodels.stats.inter_rater import cohens_kappa
 from statsmodels.stats.multitest import multipletests
+from statsmodels.stats.oneway import anova_oneway
+from statsmodels.stats.proportion import power_proportions_2indep
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
@@ -279,6 +282,120 @@ def update_scipy_statsmodels_oracles() -> None:
             "anova_low_eta2_ci_lo": eta2_low_lo,
             "anova_low_eta2_ci_hi": eta2_low_hi,
         },
+    )
+
+    # 9. GLM / OLS Huber-White sandwich covariance HC0 & HC1 (statsmodels.api.OLS)
+    sw_inp = oracle_io.get_inputs(cf, "glm_sandwich_hc0_hc1")
+    x_sw = np.column_stack([np.ones(len(sw_inp["x"])), np.asarray(sw_inp["x"], dtype=float)])
+    y_sw = np.asarray(sw_inp["y"], dtype=float)
+    fit_hc0 = sm.OLS(y_sw, x_sw).fit(cov_type="HC0")
+    fit_hc1 = sm.OLS(y_sw, x_sw).fit(cov_type="HC1")
+    oracle_io.set_expected_many(
+        cf,
+        "glm_sandwich_hc0_hc1",
+        {
+            "resid": [float(v) for v in fit_hc0.resid],
+            "hc0": [[float(v) for v in row] for row in fit_hc0.cov_params()],
+            "hc1": [[float(v) for v in row] for row in fit_hc1.cov_params()],
+        },
+    )
+
+    # 10. Brown-Forsythe F* & Satterthwaite df2 + Welch one-way ANOVA (statsmodels.stats.oneway)
+    bf_inp = oracle_io.get_inputs(cf, "brown_forsythe_f_star_satterthwaite")
+    het_groups = [np.asarray(g, dtype=float) for g in bf_inp["het_groups"]]
+    bal_groups = [np.asarray(g, dtype=float) for g in bf_inp["bal_groups"]]
+    welch_het = anova_oneway(het_groups, use_var="unequal")
+    bf_het = anova_oneway(het_groups, use_var="bf")
+    df1_het = len(het_groups) - 1
+    ord_bal = stats.f_oneway(*bal_groups)
+    bf_bal = anova_oneway(bal_groups, use_var="bf")
+    df1_bal = len(bal_groups) - 1
+    oracle_io.set_expected_many(
+        cf,
+        "brown_forsythe_f_star_satterthwaite",
+        {
+            "het_welch_w": float(welch_het.statistic),
+            "het_welch_df1": float(welch_het.df_num),
+            "het_welch_df2": float(welch_het.df_denom),
+            "het_welch_p": float(welch_het.pvalue),
+            "het_bf_f_star": float(bf_het.statistic),
+            "het_bf_df1": float(df1_het),
+            "het_bf_df2": float(bf_het.df_denom),
+            "het_bf_p": float(stats.f.sf(float(bf_het.statistic), df1_het, float(bf_het.df_denom))),
+            "bal_ordinary_f": float(ord_bal.statistic),
+            "bal_bf_df2": float(bf_bal.df_denom),
+            "bal_bf_p": float(stats.f.sf(float(bf_bal.statistic), df1_bal, float(bf_bal.df_denom))),
+        },
+    )
+
+    # 11. Two-proportion pooled-null / unpooled-alt normal power (statsmodels.stats.proportion)
+    tp_inp = oracle_io.get_inputs(cf, "two_proportions_pooled_null_unpooled_alt_51_3")
+    p1_tp = float(tp_inp["p1"])
+    p2_tp = float(tp_inp["p2"])
+    alpha_tp = float(tp_inp["alpha"])
+    n1_tp = int(tp_inp["n1"])
+    n2_tp = int(tp_inp["n2"])
+    tp_res = power_proportions_2indep(
+        diff=p1_tp - p2_tp,
+        prop2=p2_tp,
+        nobs1=n1_tp,
+        ratio=n2_tp / n1_tp,
+        alpha=alpha_tp,
+        value=0,
+        alternative="two-sided",
+        return_results=True,
+    )
+    oracle_io.set_expected(cf, "two_proportions_pooled_null_unpooled_alt_51_3", float(tp_res.power))
+
+    # 12. Exact unconditional Welch two-sample t-test power (Jan & Shieh 2011 Eq. 3 via scipy.integrate.quad over B in (0, 1))
+    def welch_exact_scipy(n1: float, n2: float, diff: float, sd1: float, sd2: float, alpha: float, tail: str = "two-sided") -> tuple[float, float, float, float]:
+        nu1, nu2 = n1 - 1.0, n2 - 1.0
+        v1, v2 = (sd1 * sd1) / n1, (sd2 * sd2) / n2
+        df0 = (v1 + v2) ** 2 / (v1 * v1 / nu1 + v2 * v2 / nu2)
+        delta = diff / math.sqrt(v1 + v2)
+        w1, w2 = v1 / (v1 + v2), v2 / (v1 + v2)
+        nu_tot = nu1 + nu2
+        crit0 = float(stats.t.ppf(1.0 - alpha / 2.0 if tail == "two-sided" else 1.0 - alpha, df0))
+
+        def integrand(b: float) -> float:
+            a1 = w1 * b / nu1
+            a2 = w2 * (1.0 - b) / nu2
+            s_a = a1 + a2
+            nu_hat = (s_a * s_a) / ((a1 * a1) / nu1 + (a2 * a2) / nu2)
+            scale_t = math.sqrt(nu_tot * s_a)
+            if tail == "two-sided":
+                c = float(stats.t.ppf(1.0 - alpha / 2.0, nu_hat)) * scale_t
+                p = float(stats.nct.sf(c, nu_tot, delta) + stats.nct.cdf(-c, nu_tot, delta))
+            elif tail == "greater":
+                c = float(stats.t.ppf(1.0 - alpha, nu_hat)) * scale_t
+                p = float(stats.nct.sf(c, nu_tot, delta))
+            else:
+                c = float(stats.t.ppf(1.0 - alpha, nu_hat)) * scale_t
+                p = float(stats.nct.cdf(-c, nu_tot, delta))
+            return p * float(stats.beta.pdf(b, 0.5 * nu1, 0.5 * nu2))
+
+        pwr, _ = integrate.quad(integrand, 0.0, 1.0, epsabs=1e-12, epsrel=1e-11)
+        return float(df0), float(delta), crit0, float(pwr)
+
+    w_inp = oracle_io.get_inputs(cf, "welch_unpaired_t_power_n5_n25")
+    w_df, w_ncp, w_crit, w_pwr = welch_exact_scipy(
+        float(w_inp["n1"]), float(w_inp["n2"]), float(w_inp["mean_diff"]), float(w_inp["sd1"]), float(w_inp["sd2"]), float(w_inp["alpha"])
+    )
+    oracle_io.set_expected_many(
+        cf,
+        "welch_unpaired_t_power_n5_n25",
+        {"df": w_df, "ncp": w_ncp, "crit": w_crit, "power": w_pwr},
+    )
+
+    w2_inp = oracle_io.get_inputs(cf, "welch_unpaired_t_exact_small_and_onesided")
+    _, _, _, p_n2 = welch_exact_scipy(2.0, 2.0, 3.0, 1.0, 2.0, 0.05, "two-sided")
+    _, _, _, p_6_10 = welch_exact_scipy(6.0, 10.0, 1.5, 1.0, 3.0, 0.05, "two-sided")
+    _, _, _, p_gt = welch_exact_scipy(6.0, 10.0, 1.5, 1.0, 3.0, 0.05, "greater")
+    _, _, _, p_lt = welch_exact_scipy(6.0, 10.0, -1.5, 1.0, 3.0, 0.05, "less")
+    oracle_io.set_expected_many(
+        cf,
+        "welch_unpaired_t_exact_small_and_onesided",
+        {"n2_n2_two_sided": p_n2, "n6_n10_two_sided": p_6_10, "n6_n10_greater": p_gt, "n6_n10_less": p_lt},
     )
 
     oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))

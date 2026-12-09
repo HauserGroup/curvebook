@@ -520,7 +520,7 @@ fn oracle_harmonic_and_quadratic_mean_cis() {
 
 #[test]
 fn oracle_brown_forsythe_f_star_and_satterthwaite_df() {
-    let file = legacy_oracles();
+    let file = CaseFile::from_json_str("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json")).unwrap();
 
     let g1 = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3];
     let g2 = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1];
@@ -820,6 +820,17 @@ fn oracle_baptista_pike_lloyd_kmeans_and_type6_quantiles() {
             ("bp_zero_b_lo", bp_zero_b.0.into()),
         ],
     );
+
+    // Published D1 oracles: Baptista & Pike (1977) AS 115 Table 2 (Fisher twins) and
+    // Fagerland, Lydersen & Laake (2015) Table 6 (Perondi et al. 2004, symmetric-row tie at OR=1).
+    let as115_95 = baptista_pike_or_ci(2, 15, 10, 3, conf_95()).unwrap();
+    let as115_99 = baptista_pike_or_ci(2, 15, 10, 3, conf_99).unwrap();
+    file.assert_case(
+        "baptista_pike_as115_1977_table2",
+        &[("ci95_lo", as115_95.0.into()), ("ci95_hi", as115_95.1.into()), ("ci99_lo", as115_99.0.into()), ("ci99_hi", as115_99.1.into())],
+    );
+    let perondi_95 = baptista_pike_or_ci(7, 27, 1, 33, conf_95()).unwrap();
+    file.assert_case("baptista_pike_fagerland_2015_table6", &[("ci95_lo", perondi_95.0.into()), ("ci95_hi", perondi_95.1.into())]);
 
     // 13b. Fixed-centre Lloyd k-means
     let km_x = vec![

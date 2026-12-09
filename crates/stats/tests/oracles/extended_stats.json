@@ -628,114 +628,6 @@
       ]
     },
     {
-      "id": "brown_forsythe_f_star_satterthwaite",
-      "kind": "regression",
-      "source": "R 4.5.2 stats::oneway.test(var.equal=FALSE) + Brown-Forsythe (1974b) F* / Satterthwaite df formula mirror",
-      "notes": "Welch W/df/p come from stats::oneway.test; Brown-Forsythe F* and Satterthwaite df2 are direct-formula mirrors in base R (Rule 1 classification: regression).",
-      "inputs": {},
-      "assertions": [
-        {
-          "name": "het_welch_w",
-          "expected": 1383.102180147434,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-08,
-            "rel_tol": 1.0000000000000001e-09
-          }
-        },
-        {
-          "name": "het_welch_df1",
-          "expected": 3,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0
-          }
-        },
-        {
-          "name": "het_welch_df2",
-          "expected": 10.124470300778,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-09,
-            "rel_tol": 1.0000000000000001e-09
-          }
-        },
-        {
-          "name": "het_welch_p",
-          "expected": 1.597405155454e-13,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-17,
-            "rel_tol": 9.9999999999999995e-07
-          }
-        },
-        {
-          "name": "het_bf_f_star",
-          "expected": 89.887067108390994,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-09,
-            "rel_tol": 1.0000000000000001e-09
-          }
-        },
-        {
-          "name": "het_bf_df1",
-          "expected": 3,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 0
-          }
-        },
-        {
-          "name": "het_bf_df2",
-          "expected": 6.5979536651049999,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-09,
-            "rel_tol": 1.0000000000000001e-09
-          }
-        },
-        {
-          "name": "het_bf_p",
-          "expected": 1.004349798359e-05,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 9.9999999999999995e-08
-          }
-        },
-        {
-          "name": "bal_ordinary_f",
-          "expected": 63.891708967851002,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-09,
-            "rel_tol": 1.0000000000000001e-09
-          }
-        },
-        {
-          "name": "bal_bf_df2",
-          "expected": 7.5041774201780003,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-09,
-            "rel_tol": 1.0000000000000001e-09
-          }
-        },
-        {
-          "name": "bal_bf_p",
-          "expected": 1.0719660730419999e-05,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 9.9999999999999995e-08
-          }
-        }
-      ]
-    },
-    {
       "id": "mean_sd_gmean_cis_r_t_test",
       "kind": "tool",
       "source": "R 4.5.2 stats::t.test(x), exp(t.test(log(x))$conf.int), and qchisq SD CI",
@@ -1929,6 +1821,80 @@
             "kind": "approx",
             "abs_tol": 0.001,
             "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "baptista_pike_as115_1977_table2",
+      "kind": "published",
+      "source": "Baptista & Pike (1977) Algorithm AS 115, Applied Statistics (JRSS-C) 26(2):214-220, p. 215 Table 2 (Fisher twins: a=2, b=15, c=10, d=3; 95% and 99% exact conditional Sterne CIs)",
+      "inputs": {
+        "a": 2,
+        "b": 15,
+        "c": 10,
+        "d": 3
+      },
+      "assertions": [
+        {
+          "name": "ci95_lo",
+          "expected": 0.0049940000000000002,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.00014999999999999999
+          }
+        },
+        {
+          "name": "ci95_hi",
+          "expected": 0.36170000000000002,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.00014999999999999999
+          }
+        },
+        {
+          "name": "ci99_lo",
+          "expected": 0.00199,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.00025000000000000001
+          }
+        },
+        {
+          "name": "ci99_hi",
+          "expected": 0.49859999999999999,
+          "comparator": {
+            "kind": "rel",
+            "tol": 0.00014999999999999999
+          }
+        }
+      ]
+    },
+    {
+      "id": "baptista_pike_fagerland_2015_table6",
+      "kind": "published",
+      "source": "Fagerland, Lydersen & Laake (2015) Stat. Methods Med. Res. 24(2):224-254, Section 7.3.4 Table 6 (Perondi et al. 2004 epinephrine trial: a=7, b=27, c=1, d=33; 95% Baptista-Pike exact conditional CI)",
+      "inputs": {
+        "a": 7,
+        "b": 27,
+        "c": 1,
+        "d": 33
+      },
+      "assertions": [
+        {
+          "name": "ci95_lo",
+          "expected": 1,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0050000000000000001
+          }
+        },
+        {
+          "name": "ci95_hi",
+          "expected": 195,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.5
           }
         }
       ]

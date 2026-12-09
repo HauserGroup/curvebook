@@ -4,38 +4,43 @@
   "versions": {
     "R": "4.6.1"
   },
-  "notes": "Welch & two-proportion power formula checks (marked regression per Rule 1 / R28.5 §4 #8) and Newcombe (2006) Part 2 Method 5 exact score p-value migrated bit-for-bit under Rule 6 from crates/stats/tests/core_suite/power_and_roc.rs.",
+  "notes": "Newcombe (2006) Part 2 Method 5 exact score p-value migrated bit-for-bit under Rule 6 from crates/stats/tests/core_suite/power_and_roc.rs.",
   "cases": [
-    {
-      "id": "welch_unpaired_t_power_n5_n25",
-      "kind": "regression",
-      "source": "Derivation note (white-box formula check per Rule 1): R 4.6.1 Welch-Satterthwaite df, ncp = diff / sqrt(v1 + v2), qt(0.975, df), and pt(-crit, df, ncp) + pt(crit, df, ncp, lower.tail = FALSE)",
-      "inputs": { "n1": 5.0, "n2": 25.0, "mean_diff": 10.0, "sd1": 10.0, "sd2": 1.0, "alpha": 0.05 },
-      "assertions": [
-        { "name": "df", "expected": 4.016013322658279, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "ncp", "expected": 2.233835258044689, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "crit", "expected": 2.77208448336145, "comparator": { "kind": "abs", "tol": 1e-10 } },
-        { "name": "power", "expected": 0.4015021, "comparator": { "kind": "abs", "tol": 1e-6 } }
-      ]
-    },
-    {
-      "id": "two_proportions_pooled_null_unpooled_alt_51_3",
-      "kind": "regression",
-      "source": "Derivation note (white-box formula check per Rule 1): R 4.6.1 pooled-null / unpooled-alt two-proportion normal power at (n1 = 51, n2 = 3)",
-      "inputs": { "p1": 0.001, "p2": 0.20, "alpha": 0.05, "target_power": 0.70, "ratio": 0.05 },
-      "expected": 0.701269,
-      "comparator": { "kind": "abs", "tol": 1e-5 }
-    },
     {
       "id": "roc_newcombe_score_pvalue_null_05",
       "kind": "exact",
       "source": "Newcombe (2006) Part 2 Method 5 exact score variance at null AUC = 0.5 (21/1200; P = 2 * Phi(-0.25 / sqrt(0.0175)))",
       "inputs": {
-        "controls": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
-        "cases": [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 4.5, -1.0, -2.0]
+        "controls": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0
+        ],
+        "cases": [
+          10.0,
+          11.0,
+          12.0,
+          13.0,
+          14.0,
+          15.0,
+          16.0,
+          4.5,
+          -1.0,
+          -2.0
+        ]
       },
       "expected": 0.05878172135535886,
-      "comparator": { "kind": "abs", "tol": 1e-12 }
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-12
+      }
     }
   ]
 }

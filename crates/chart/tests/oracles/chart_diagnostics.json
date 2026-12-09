@@ -4,7 +4,7 @@
   "versions": {
     "R": "4.6.1"
   },
-  "notes": "Chart diagnostic oracle values regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim.",
+  "notes": "Chart diagnostic oracle values regenerated under pinned R 4.6.1.",
   "cases": [
     {
       "id": "qq_points_use_blom_positions",
@@ -35,88 +35,6 @@
             "tol": 2.2204460492503131e-16
           },
           "notes": "Matches original f64::EPSILON tolerance."
-        }
-      ]
-    },
-    {
-      "id": "forest_pooled_fixed_effect_linear",
-      "kind": "regression",
-      "source": "Inverse-variance fixed-effect hand derivation (Borenstein et al. 2009 ch. 11) with R 4.5.2 qnorm(0.975) = 1.959963984540054; W = (1, 4), M = (1*2 + 4*1)/5 = 1.2, SE_M = sqrt(1/5)",
-      "inputs": {
-        "z_95": 1.959963984540054,
-        "estimates": [2, 1],
-        "se": [1, 0.5]
-      },
-      "settings": {
-        "on_log_scale": false,
-        "confidence_level": 0.94999999999999996
-      },
-      "notes": "Rule 1 mirror honesty: explicit inverse-variance hand derivation using R 4.5.2 qnorm(0.975).",
-      "assertions": [
-        {
-          "name": "estimate",
-          "expected": 1.2,
-          "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
-          }
-        },
-        {
-          "name": "lower",
-          "expected": 0.32347745942341899,
-          "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
-          }
-        },
-        {
-          "name": "upper",
-          "expected": 2.076522540576581,
-          "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
-          }
-        }
-      ]
-    },
-    {
-      "id": "forest_pooled_fixed_effect_ratio",
-      "kind": "regression",
-      "source": "Inverse-variance fixed-effect hand derivation on log scale (Borenstein et al. 2009 ch. 5 & 11) with R 4.5.2 qnorm(0.975) = 1.959963984540054; pooled log OR = 0.8 ln 2, OR = 2^0.8",
-      "inputs": {
-        "z_95": 1.959963984540054,
-        "estimates": [1, 2],
-        "log_se": [1, 0.5]
-      },
-      "settings": {
-        "on_log_scale": true,
-        "confidence_level": 0.94999999999999996
-      },
-      "notes": "Rule 1 mirror honesty: explicit inverse-variance hand derivation on log scale using R 4.5.2 qnorm(0.975).",
-      "assertions": [
-        {
-          "name": "estimate",
-          "expected": 1.741101126592248,
-          "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
-          }
-        },
-        {
-          "name": "lower",
-          "expected": 0.72469471459250301,
-          "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
-          }
-        },
-        {
-          "name": "upper",
-          "expected": 4.1830484919782762,
-          "comparator": {
-            "kind": "abs",
-            "tol": 9.9999999999999998e-13
-          }
         }
       ]
     },
@@ -194,25 +112,6 @@
           }
         }
       ]
-    },
-    {
-      "id": "forest_raw_table_pooled_ci_label",
-      "kind": "regression",
-      "source": "Inverse-variance fixed-effect hand derivation (Borenstein et al. 2009 ch. 11) with R 4.5.2 qnorm(0.975) = 1.959963984540054 formatted to 2 decimals",
-      "inputs": {
-        "z_95": 1.959963984540054,
-        "estimates": [2, 1],
-        "se": [1, 0.5]
-      },
-      "settings": {
-        "confidence_level": 0.94999999999999996,
-        "display_decimals": 2
-      },
-      "notes": "Rule 1 mirror honesty: explicit inverse-variance hand derivation formatted as forest plot CI label.",
-      "expected": "1.20 [0.32, 2.08]",
-      "comparator": {
-        "kind": "exact"
-      }
     }
   ]
 }

@@ -402,13 +402,15 @@ rout_p0 <- 2.0 * stats::pt(-rout_t0, df = n_rout - 1L)
 rout_t1 <- abs(42.0 - mu_rout) / rsdr
 rout_p1 <- 2.0 * stats::pt(-rout_t1, df = n_rout - 1L)
 
-cid <- "normality_shapiro_wilk_and_rout"
+cid <- "normality_shapiro_wilk"
 cf_desc <- oracle_set_expected(cf_desc, cid, unname(sw_skew$statistic), "skew25_w")
 cf_desc <- oracle_set_expected(cf_desc, cid, unname(sw_skew$p.value), "skew25_p")
 cf_desc <- oracle_set_expected(cf_desc, cid, unname(sw_norm$statistic), "norm12_w")
 cf_desc <- oracle_set_expected(cf_desc, cid, unname(sw_norm$p.value), "norm12_p")
 cf_desc <- oracle_set_expected(cf_desc, cid, vapply(sw_small, function(z) unname(z$statistic), numeric(1L)), "small_w")
 cf_desc <- oracle_set_expected(cf_desc, cid, vapply(sw_small, function(z) unname(z$p.value), numeric(1L)), "small_p")
+
+cid <- "rout_cauchy_irls_r_mirror"
 cf_desc <- oracle_set_expected(cf_desc, cid, mu_rout, "rout_center")
 cf_desc <- oracle_set_expected(cf_desc, cid, rsdr, "rout_rsdr")
 cf_desc <- oracle_set_expected(cf_desc, cid, rout_t0, "rout_t0")
@@ -893,20 +895,22 @@ fr_mat <- rbind(
 )
 fr_res <- stats::friedman.test(fr_mat)
 
-cid <- "kruskal_wallis_dunn_friedman_with_ties"
+cid <- "kruskal_wallis_friedman_with_ties"
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(kw_res$statistic), "kw_h")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(kw_res$parameter), "kw_df")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(kw_res$p.value), "kw_asymp_p")
 cf_anova <- oracle_set_expected(cf_anova, cid, kw_ex, "kw_exact_p")
+cf_anova <- oracle_set_expected(cf_anova, cid, unname(fr_res$statistic), "friedman_q")
+cf_anova <- oracle_set_expected(cf_anova, cid, unname(fr_res$parameter), "friedman_df")
+cf_anova <- oracle_set_expected(cf_anova, cid, unname(fr_res$p.value), "friedman_p")
+
+cid <- "dunn_rank_sum_ties_r_mirror"
 cf_anova <- oracle_set_expected(cf_anova, cid, dunn_se, "dunn_se0")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(dunn_z), "dunn_z")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(dunn_raw_p), "dunn_raw_p")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(dunn_bonf_p), "dunn_bonf_p")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(dunn_sidak_p[1L]), "dunn_sidak_0")
 cf_anova <- oracle_set_expected(cf_anova, cid, unname(dunn_sidak_p[2L]), "dunn_sidak_1")
-cf_anova <- oracle_set_expected(cf_anova, cid, unname(fr_res$statistic), "friedman_q")
-cf_anova <- oracle_set_expected(cf_anova, cid, unname(fr_res$parameter), "friedman_df")
-cf_anova <- oracle_set_expected(cf_anova, cid, unname(fr_res$p.value), "friedman_p")
 
 # Case 3.3: issue_72_kruskal_wallis_exact_and_dunn
 cid <- "issue_72_kruskal_wallis_exact_and_dunn"

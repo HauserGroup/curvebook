@@ -3,7 +3,7 @@
 #
 # Uses bundled base R `stats` only (no external CRAN packages). Updates the 3 `tool`
 # cases (Blom Q-Q plotting positions, MLR covariate forest CI labels, and 4x4 Pearson
-# correlation heatmap annotations), leaving the 3 `regression` cases untouched.
+# correlation heatmap annotations).
 #
 # Usage:
 #   Rscript crates/chart/tests/reference/chart_diagnostics_legacy_oracles.R [path/to/case_file.json]
@@ -72,7 +72,7 @@ cf <- oracle_load_case_file(case_path)
 }
 
 cf$generator <- "crates/chart/tests/reference/chart_diagnostics_legacy_oracles.R"
-cf$notes <- "Chart diagnostic oracle values regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim."
+cf$notes <- "Chart diagnostic oracle values regenerated under pinned R 4.6.1."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)
 cat(sprintf("Updated %s (R %s)\n", case_path, cf$versions[["R"]]))

@@ -835,12 +835,12 @@ mod tests {
     }
 
     #[test]
-    fn pooled_fixed_effect_matches_inverse_variance_hand_derivation() {
+    fn pooled_fixed_effect_matches_statsmodels_meta_analysis() {
         let oracles = CaseFile::from_json_str(
-            "crates/chart/tests/oracles/chart_diagnostics.json",
-            include_str!("../../../tests/oracles/chart_diagnostics.json"),
+            "crates/chart/tests/oracles/forest_meta_oracles.json",
+            include_str!("../../../tests/oracles/forest_meta_oracles.json"),
         )
-        .expect("load legacy chart oracles");
+        .expect("load forest meta-analysis oracles");
         let lin_case = oracles.case("forest_pooled_fixed_effect_linear").expect("linear case");
         let z = lin_case.input_f64(&oracles.file, "z_95").expect("z_95");
         let lin_est = lin_case.input_f64_vec(&oracles.file, "estimates").expect("estimates");
