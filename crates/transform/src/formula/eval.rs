@@ -3171,10 +3171,6 @@ fn eval_window_rank(
     Ok(out)
 }
 
-fn frame_finite_nums(part: &[usize], lo: usize, hi: usize, vals: &[FormulaValue]) -> Vec<f64> {
-    part.get(lo..=hi).unwrap_or(&[]).iter().filter_map(|&idx| vals.get(idx).and_then(FormulaValue::as_finite_f64)).collect()
-}
-
 fn eval_window_standardize(
     lower: &str,
     args: &[Expr],
@@ -3214,13 +3210,36 @@ fn eval_window_standardize(
                 }
             }
         } else {
-            let nums = frame_finite_nums(part, 0, part.len().saturating_sub(1), &vals);
+            let mut nums = Vec::with_capacity(part.len());
+            for (pos, &r) in part.iter().enumerate() {
+                rt.check_cancelled_periodic(pos)?;
+                if let Some(x) = vals.get(r).and_then(FormulaValue::as_finite_f64) {
+                    nums.push(x);
+                }
+            }
+            let Ok(moments) = sum::SummaryMoments::from_slice(&nums) else {
+                continue;
+            };
+            let sd = if standardize {
+                let Ok(s) = moments.sample_sd() else {
+                    continue;
+                };
+                if s == 0.0 || !s.is_finite() {
+                    continue;
+                }
+                Some(s)
+            } else {
+                None
+            };
             for (pos, &r) in part.iter().enumerate() {
                 rt.check_cancelled_periodic(pos)?;
                 if let Some(x) = vals.get(r).and_then(FormulaValue::as_finite_f64)
                     && let Some(slot) = out.get_mut(r)
                 {
-                    *slot = compute_center_or_z(x, &nums, standardize);
+                    *slot = match sd {
+                        Some(s) => FormulaValue::from_f64((x - moments.mean) / s),
+                        None => FormulaValue::from_f64(x - moments.mean),
+                    };
                 }
             }
         }
@@ -3443,19 +3462,6 @@ fn eval_window_rolling(
         }
     }
     Ok(out)
-}
-
-fn compute_center_or_z(x: f64, nums: &[f64], standardize: bool) -> FormulaValue {
-    let Ok(moments) = sum::SummaryMoments::from_slice(nums) else {
-        return FormulaValue::Missing;
-    };
-    if !standardize {
-        return FormulaValue::from_f64(x - moments.mean);
-    }
-    let Ok(sd) = moments.sample_sd() else {
-        return FormulaValue::Missing;
-    };
-    if sd == 0.0 || !sd.is_finite() { FormulaValue::Missing } else { FormulaValue::from_f64((x - moments.mean) / sd) }
 }
 
 fn compute_center_or_z_from_agg(x: f64, agg: MomentsAgg, standardize: bool) -> FormulaValue {
@@ -4310,5 +4316,83 @@ mod tests {
         let expr2 = parse_formula("ibeta(500, 500, X) + ibeta(500, 500, Y)").unwrap();
         let res2 = eval_column_expr_with_limit(&expr2, &ctx2, 50_000, Some(&cancelled2));
         assert!(matches!(res2, Err(TransformError::Cancelled)), "expected mid-formula cancellation, got {res2:?}");
+    }
+
+    #[test]
+    fn unframed_center_standardize_zscore_are_linear_and_accurate() {
+        let n = 100_000_usize;
+        let x_cells: Vec<Cell> = (1..=n).map(|i| Cell::number(i as f64)).collect();
+        let g_cells: Vec<Cell> = (0..n).map(|i| Cell::text(if i < n / 2 { "A" } else { "B" })).collect();
+        let big = th::mv_sheet("eval-std-linear", &[("X", None, x_cells), ("G", None, g_cells)]);
+
+        let mean = ((n + 1) as f64) * 0.5;
+        let sd = (((n as f64) * ((n + 1) as f64)) / 12.0).sqrt();
+
+        let centered = eval_s("center(X)", &big);
+        let standardized = eval_s("standardize(X)", &big);
+        let zscored = eval_s("zscore(X)", &big);
+
+        for idx in [0, n / 2 - 1, n / 2, n - 1] {
+            let x = (idx + 1) as f64;
+            th::assert_close(centered[idx].as_finite_f64().unwrap(), x - mean, 1e-12);
+            th::assert_close(standardized[idx].as_finite_f64().unwrap(), (x - mean) / sd, 1e-12);
+            th::assert_close(zscored[idx].as_finite_f64().unwrap(), (x - mean) / sd, 1e-12);
+        }
+
+        // Partitioned unframed variant: two equal halves [1..=50_000] and [50_001..=100_000].
+        let half = n / 2;
+        let half_sd = (((half as f64) * ((half + 1) as f64)) / 12.0).sqrt();
+        let mean_a = ((half + 1) as f64) * 0.5;
+        let mean_b = (half as f64) + mean_a;
+        let part_c = eval_s("center(X) OVER (PARTITION BY G)", &big);
+        let part_z = eval_s("standardize(X) OVER (PARTITION BY G)", &big);
+        th::assert_close(part_c[0].as_finite_f64().unwrap(), 1.0 - mean_a, 1e-12);
+        th::assert_close(part_z[0].as_finite_f64().unwrap(), (1.0 - mean_a) / half_sd, 1e-12);
+        th::assert_close(part_c[half].as_finite_f64().unwrap(), ((half + 1) as f64) - mean_b, 1e-12);
+        th::assert_close(part_z[half].as_finite_f64().unwrap(), (((half + 1) as f64) - mean_b) / half_sd, 1e-12);
+
+        // Edge cases: constant column, single-element partition, and missing values.
+        let edge = th::mv_sheet(
+            "eval-std-edge",
+            &[
+                ("Const", None, th::nums(&[5.0, 5.0, 5.0, 5.0])),
+                ("Val", None, vec![Cell::number(10.0), Cell::number(20.0), Cell::empty(), Cell::number(42.0)]),
+                ("Grp", None, th::texts(&["A", "A", "A", "Solo"])),
+            ],
+        );
+        assert_eq!(eval_s("center(Const)", &edge), vec![FormulaValue::Number(0.0); 4]);
+        assert_eq!(eval_s("standardize(Const)", &edge), vec![FormulaValue::Missing; 4]);
+        assert_eq!(eval_s("zscore(Const)", &edge), vec![FormulaValue::Missing; 4]);
+
+        let c_edge = eval_s("center(Val) OVER (PARTITION BY Grp)", &edge);
+        th::assert_close(c_edge[0].as_finite_f64().unwrap(), -5.0, 1e-12);
+        th::assert_close(c_edge[1].as_finite_f64().unwrap(), 5.0, 1e-12);
+        assert_eq!(c_edge[2], FormulaValue::Missing);
+        th::assert_close(c_edge[3].as_finite_f64().unwrap(), 0.0, 1e-12);
+
+        let z_edge = eval_s("standardize(Val) OVER (PARTITION BY Grp)", &edge);
+        let sd_a = 50.0_f64.sqrt();
+        th::assert_close(z_edge[0].as_finite_f64().unwrap(), -5.0 / sd_a, 1e-12);
+        th::assert_close(z_edge[1].as_finite_f64().unwrap(), 5.0 / sd_a, 1e-12);
+        assert_eq!(z_edge[2], FormulaValue::Missing);
+        assert_eq!(z_edge[3], FormulaValue::Missing);
+    }
+
+    #[test]
+    fn unframed_standardize_and_center_cancel_promptly() {
+        use std::sync::atomic::AtomicBool;
+
+        use super::{TableEvalContext, eval_column_expr_cancellable};
+
+        let n = 100_000_usize;
+        let big = th::mv_sheet("eval-std-cancel", &[("X", None, (1..=n).map(|i| Cell::number(i as f64)).collect())]);
+        let ctx = TableEvalContext::new(&big, None);
+        let cancelled = AtomicBool::new(true);
+
+        for expr in ["standardize(X)", "center(X)", "zscore(X)"] {
+            let ast = parse_formula(expr).unwrap();
+            let err = eval_column_expr_cancellable(&ast, &ctx, Some(&cancelled));
+            assert!(matches!(err, Err(TransformError::Cancelled)), "{expr}: expected Cancelled, got {err:?}");
+        }
     }
 }
