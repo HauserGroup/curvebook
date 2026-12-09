@@ -1303,13 +1303,18 @@ impl<'a> StreamCtx<'a, '_> {
                 continue;
             }
             let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let line_width = measure_selectable_text_width_pt(&visual_line, text.font_size_pt, self.embedded_info, self.embedded_ttf);
+            let prepared_spans: Vec<PreparedSpan<'_>> = visual_line
+                .spans
+                .iter()
+                .map(|span| prepare_selectable_span(span, text.color, text.font_size_pt, self.embedded_info, self.embedded_ttf))
+                .collect();
+            let line_width: f64 = prepared_spans.iter().map(|p| p.width_pt).sum();
             state.pen_u = anchor_offset_x(text.anchor, line_width);
             state.line_v = (line_idx as f64) * line_step;
             state.pending_underlines.clear();
 
-            for span in &visual_line.spans {
-                self.emit_selectable_span(span, &mut state)?;
+            for prepared in &prepared_spans {
+                self.emit_prepared_selectable_span(prepared, &mut state)?;
             }
 
             self.close_selectable_block(&mut state);
@@ -1364,14 +1369,15 @@ impl<'a> StreamCtx<'a, '_> {
         state.active_italic_slant = false;
     }
 
-    fn emit_selectable_span(&mut self, span: &RichSpan, state: &mut SelectableTextState) -> Result<(), PdfError> {
+    fn emit_prepared_selectable_span(&mut self, prepared: &PreparedSpan<'_>, state: &mut SelectableTextState) -> Result<(), PdfError> {
+        let span = prepared.span;
         if span.text.is_empty() {
             return Ok(());
         }
-        let span_color = span.color.unwrap_or(state.base_color);
+        let span_color = prepared.color;
         if span_color.a == 0 {
             self.close_selectable_block(state);
-            state.pen_u += measure_span_width_pt(span, state.font_size_pt, self.embedded_info, self.embedded_ttf);
+            state.pen_u += prepared.width_pt;
             return Ok(());
         }
 
@@ -1386,10 +1392,10 @@ impl<'a> StreamCtx<'a, '_> {
         let want_bold_stroke = span.weight == SpanWeight::Bold && !ttf_is_bold;
         let want_italic_slant = span.slope == SpanSlope::Italic && !ttf_is_italic;
 
-        for seg in split_span_into_pdf_segments(span, state.font_size_pt, self.embedded_info) {
+        for seg in &prepared.segments {
             match seg {
-                SpanPdfSegment::PdfText { font, bytes, width_pt } => {
-                    let is_ttf = font == PdfFontId::EmbeddedTrueType;
+                PreparedPdfSegment::PdfText { font, bytes, width_pt } => {
+                    let is_ttf = *font == PdfFontId::EmbeddedTrueType;
                     let style = SpanPdfStyle {
                         color: span_color,
                         size_pt: span_size,
@@ -1398,20 +1404,20 @@ impl<'a> StreamCtx<'a, '_> {
                         italic_slant: is_ttf && want_italic_slant,
                     };
                     let seg_u_start = state.pen_u;
-                    self.emit_pdf_text_segment(font, &bytes, style, state)?;
-                    state.pen_u += width_pt;
+                    self.emit_pdf_text_segment(*font, bytes, style, state)?;
+                    state.pen_u += *width_pt;
                     if !state.pen_u.is_finite() {
                         return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text pen position") });
                     }
-                    if span.underline && width_pt > 0.0 {
+                    if span.underline && *width_pt > 0.0 {
                         let v0 = state.line_v - span_rise + span_size * 0.12;
                         let v1 = state.line_v - span_rise + span_size * 0.18;
                         state.push_underline(seg_u_start, state.pen_u, v0, v1, span_color);
                     }
                     self.check_raw_stream_budget()?;
                 }
-                SpanPdfSegment::Outlined(slice) => {
-                    self.emit_outlined_segment(&slice, span, span_size, state)?;
+                PreparedPdfSegment::Outlined { glyphs, width_pt } => {
+                    self.emit_prepared_outlined_segment(glyphs, *width_pt, span_size, state)?;
                     self.check_raw_stream_budget()?;
                 }
             }
@@ -1479,10 +1485,15 @@ impl<'a> StreamCtx<'a, '_> {
         Ok(())
     }
 
-    fn emit_outlined_segment(&mut self, slice: &str, span: &RichSpan, span_size: f64, state: &mut SelectableTextState) -> Result<(), PdfError> {
+    fn emit_prepared_outlined_segment(
+        &mut self,
+        glyphs: &[PositionedGlyphOutline],
+        width_pt: f64,
+        span_size: f64,
+        state: &mut SelectableTextState,
+    ) -> Result<(), PdfError> {
         // Close any active `BT ... ET` and outer alpha `q ... Q` before emitting vector glyph outlines.
         self.close_selectable_block(state);
-        let (glyphs, width_pt) = build_outlined_fallback_glyphs(slice, span, state.font_size_pt, self.embedded_ttf);
         let xform = TextOutlineTransform {
             ax: state.anchor_pt.x,
             ay: state.anchor_pt.y,
@@ -1492,7 +1503,7 @@ impl<'a> StreamCtx<'a, '_> {
             sin_a: state.sin_a,
             page_h: self.page_h,
         };
-        for glyph in &glyphs {
+        for glyph in glyphs {
             self.emit_single_outlined_glyph(glyph, state.base_color, span_size, &xform)?;
         }
         state.pen_u += width_pt;
@@ -1883,6 +1894,52 @@ fn winansi_char_width_pt(
     }
 }
 
+enum PreparedPdfSegment {
+    PdfText { font: PdfFontId, bytes: Vec<u8>, width_pt: f64 },
+    Outlined { glyphs: Vec<PositionedGlyphOutline>, width_pt: f64 },
+}
+
+struct PreparedSpan<'a> {
+    span: &'a RichSpan,
+    color: Rgba8,
+    width_pt: f64,
+    segments: Vec<PreparedPdfSegment>,
+}
+
+fn prepare_selectable_span<'a>(
+    span: &'a RichSpan,
+    base_color: Rgba8,
+    base_font_size_pt: f64,
+    embedded_info: Option<&TrueTypeFontInfo>,
+    embedded_ttf: Option<&TrueTypeFont<'_>>,
+) -> PreparedSpan<'a> {
+    let color = span.color.unwrap_or(base_color);
+    if span.text.is_empty() {
+        return PreparedSpan { span, color, width_pt: 0.0, segments: Vec::new() };
+    }
+    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_info);
+    let mut width_pt = 0.0_f64;
+    let mut segments = Vec::with_capacity(if color.a == 0 { 0 } else { raw_segs.len() });
+    for seg in raw_segs {
+        match seg {
+            SpanPdfSegment::PdfText { font, bytes, width_pt: seg_w } => {
+                width_pt += seg_w;
+                if color.a > 0 {
+                    segments.push(PreparedPdfSegment::PdfText { font, bytes, width_pt: seg_w });
+                }
+            }
+            SpanPdfSegment::Outlined(slice) => {
+                let (glyphs, seg_w) = build_outlined_fallback_glyphs(&slice, span, base_font_size_pt, embedded_ttf);
+                width_pt += seg_w;
+                if color.a > 0 {
+                    segments.push(PreparedPdfSegment::Outlined { glyphs, width_pt: seg_w });
+                }
+            }
+        }
+    }
+    PreparedSpan { span, color, width_pt, segments }
+}
+
 fn build_outlined_fallback_glyphs(
     slice: &str,
     span: &RichSpan,
@@ -1894,10 +1951,6 @@ fn build_outlined_fallback_glyphs(
         outline_visual_rich_text_rotated_with_fonts_and_ttf(&single_span, 0.0, 0.0, base_font_size_pt, 0.0, SystemFontSet::global(), embedded_ttf);
     let pen_x = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
     (glyphs, pen_x)
-}
-
-fn outlined_slice_width_pt(slice: &str, span: &RichSpan, base_font_size_pt: f64, embedded_ttf: Option<&TrueTypeFont<'_>>) -> f64 {
-    build_outlined_fallback_glyphs(slice, span, base_font_size_pt, embedded_ttf).1
 }
 
 /// Adobe Type 1 Symbol font encoding map (PDF Reference Appendix D.4).
@@ -2116,33 +2169,6 @@ fn anchor_offset_x(anchor: TextAnchor, total_width: f64) -> f64 {
         TextAnchor::Middle => -0.5 * total_width,
         TextAnchor::End => -total_width,
     }
-}
-
-fn measure_span_width_pt(
-    span: &RichSpan,
-    base_font_size_pt: f64,
-    embedded_info: Option<&TrueTypeFontInfo>,
-    embedded_ttf: Option<&TrueTypeFont<'_>>,
-) -> f64 {
-    let mut total = 0.0;
-    for seg in split_span_into_pdf_segments(span, base_font_size_pt, embedded_info) {
-        match seg {
-            SpanPdfSegment::PdfText { width_pt, .. } => total += width_pt,
-            SpanPdfSegment::Outlined(slice) => {
-                total += outlined_slice_width_pt(&slice, span, base_font_size_pt, embedded_ttf);
-            }
-        }
-    }
-    total
-}
-
-fn measure_selectable_text_width_pt(
-    rich: &RichText,
-    base_font_size_pt: f64,
-    embedded_info: Option<&TrueTypeFontInfo>,
-    embedded_ttf: Option<&TrueTypeFont<'_>>,
-) -> f64 {
-    rich.spans.iter().map(|span| measure_span_width_pt(span, base_font_size_pt, embedded_info, embedded_ttf)).sum()
 }
 
 fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {

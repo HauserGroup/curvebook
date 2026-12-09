@@ -687,3 +687,35 @@ fn r2_s09_03_equation_segments_preserve_math_multiplication_braces_and_script_fr
     assert!(matches!(&mixed[1], EquationSegment::Fraction { .. }));
     Ok(())
 }
+
+#[test]
+fn preferred_ttf_and_combining_mark_outline_cache_parity_and_no_aba() {
+    // 1. Combining mark mapped in preferred_ttf (1 contour) caches and scales cleanly across sizes/slants.
+    let macron_bytes = build_synthetic_glyf_sfnt("MacronOne", 0x0304, 1);
+    let macron_ttf = TrueTypeFont::parse_checked(&macron_bytes).expect("parse macron ttf");
+    let cleanroom = SystemFontSet::cleanroom_only();
+    let rich_plain = RichText::plain("x\u{0304}x\u{0304}");
+    let out_12 = outline_visual_rich_text_rotated_with_fonts_and_ttf(&rich_plain, 0.0, 0.0, 12.0, 0.0, &cleanroom, Some(&macron_ttf));
+    let out_24 = outline_visual_rich_text_rotated_with_fonts_and_ttf(&rich_plain, 0.0, 0.0, 24.0, 0.0, &cleanroom, Some(&macron_ttf));
+    assert_eq!(out_12.len(), 4);
+    assert_eq!(out_12[1].commands.len(), 5, "preferred_ttf combining mark must emit 1-contour triangle (5 cmds)");
+    assert_eq!(out_12[3].commands.len(), 5, "second combining mark hit must emit identical contour count");
+    assert_eq!(out_24[1].commands.len(), 5, "24pt cached combining mark must rescale cleanly");
+    assert_ne!(out_12[1].commands, out_24[1].commands, "24pt materialized outline must scale coordinates from unit-em cache");
+
+    // 2. Two distinct synthetic fonts with different contour counts parsed sequentially must never ABA-collide.
+    let mut reusable_buf = build_synthetic_glyf_sfnt("OneContour", 0x0041, 1);
+    let len1 = {
+        let ttf1 = TrueTypeFont::parse_checked(&reusable_buf).expect("parse 1-contour font");
+        outline_ttf_glyph(&ttf1, 'A', 0.0, 0.0, 12.0, false).expect("1-contour A").len()
+    };
+    let three_contour = build_synthetic_glyf_sfnt("ThreeContour", 0x0041, 3);
+    reusable_buf.clear();
+    reusable_buf.extend_from_slice(&three_contour);
+    let len3 = {
+        let ttf3 = TrueTypeFont::parse_checked(&reusable_buf).expect("parse 3-contour font");
+        outline_ttf_glyph(&ttf3, 'A', 0.0, 0.0, 12.0, false).expect("3-contour A").len()
+    };
+    assert_eq!(len1, 5);
+    assert_eq!(len3, 15, "distinct TrueTypeFont parsed into same buffer must not return stale cached outline");
+}
