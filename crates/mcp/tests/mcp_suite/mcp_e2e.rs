@@ -496,6 +496,78 @@ fn rv14_atomic_command_batch_reports_persisted_filesystem_side_effects_accuratel
 }
 
 #[test]
+fn atomic_command_batch_preserves_dirty_state_when_project_save_diverges_from_rollback() {
+    let dir = TempDir::new("mcp-r30-12-atomic-save-dirty").expect("temp dir");
+    let proj_path = dir.child("study.curvebook");
+    let proj_str = proj_path.display().to_string();
+
+    let mut state = McpServerState::new();
+    for (id, cmd, params) in [
+        (1, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 })),
+        (2, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })),
+        (3, "project.save", json!({ "path": proj_str })),
+    ] {
+        call_rpc_tool(&mut state, id, "command_run", json!({ "command_id": cmd, "params": params })).expect(cmd);
+    }
+    assert!(!state.session().is_dirty(), "session must start clean after initial project.save");
+
+    let batch_fail = call_rpc_tool(
+        &mut state,
+        4,
+        "command_batch",
+        json!({
+            "atomic": true,
+            "commands": [
+                { "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 } },
+                { "command_id": "project.save", "params": { "path": proj_str } },
+                { "command_id": "table.setCell", "params": { "sheet_id": "missing-sheet", "row": 0, "col": 0, "value": 1.0 } }
+            ]
+        }),
+    )
+    .expect("atomic batch");
+    assert_eq!(batch_fail["isError"], json!(true));
+    let sc = &batch_fail["structuredContent"];
+    assert_eq!(
+        (
+            &sc["atomic"],
+            &sc["session_rolled_back"],
+            &sc["filesystem_side_effects_persisted"],
+            &sc["rolled_back"],
+            &sc["dirty"],
+            &sc["persisted_filesystem_steps"][0]["index"],
+            &sc["persisted_filesystem_steps"][0]["command_id"],
+            &sc["completed_before_failure"][1]["outcome"]["dirty"],
+        ),
+        (&json!(true), &json!(true), &json!(true), &json!(false), &json!(true), &json!(1), &json!("project.save"), &json!(true))
+    );
+    assert!(state.session().is_dirty(), "rolled-back MCP session must report dirty when disk diverges from memory");
+
+    // Project-level doc_inspect must report dirty: true while sheet inspection confirms rollback to 10.0.
+    let proj_inspect = first_text_json(&call_rpc_tool(&mut state, 5, "doc_inspect", json!({})).expect("project inspect")).expect("inspect json");
+    assert_eq!(proj_inspect["dirty"], json!(true));
+    let sheet_inspect =
+        first_text_json(&call_rpc_tool(&mut state, 6, "doc_inspect", json!({ "sheet_id": "d1", "include_cells": true })).expect("sheet inspect"))
+            .expect("sheet inspect json");
+    let preview = sheet_inspect["csv_preview"].as_str().expect("csv_preview");
+    assert!(preview.contains("10") && !preview.contains("42"), "in-memory sheet preview must reflect rollback: {preview}");
+
+    // Disk holds the persisted mutated value (42.0).
+    let mut verifier = curvebook_engine::Session::new();
+    verifier.execute("project.open", json!({ "path": proj_str })).expect("open persisted file");
+    let ds = verifier.document().data_sheet(&curvebook_doc::SheetId::new("d1")).expect("d1");
+    let curvebook_doc::TableArchetype::Column(tbl) = &ds.archetype else {
+        panic!("expected column table");
+    };
+    assert_eq!(tbl.data_sets[0].cells[0][0].value, curvebook_doc::CellValue::Number(42.0));
+
+    // Saving again reconciles cleanly without false conflict and clears dirty.
+    let resave =
+        call_rpc_tool(&mut state, 7, "command_run", json!({ "command_id": "project.save", "params": { "path": proj_str } })).expect("resave");
+    assert_ne!(resave["isError"], json!(true));
+    assert!(!state.session().is_dirty());
+}
+
+#[test]
 fn rv18_notifications_cancelled_and_registry_abort_commands_batches_and_imports() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};

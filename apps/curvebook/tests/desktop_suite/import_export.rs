@@ -535,6 +535,126 @@ fn desktop_host_open_promoted_archive_recomputes_live_surfaces_warnings_and_trac
 }
 
 #[test]
+fn native_archive_loader_warnings_surface_in_startup_and_os_open_banners() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-native-archive-warnings")?;
+
+    // Build a project containing both:
+    // 1. a PartsOfWhole Donut graph (rewritten on disk to legacy `Waffle10x10` to trigger an archive loader warning), and
+    // 2. a legacy `MultipleRowTTests` result sheet using unsupported `Dunnett` multiplicity (to trigger engine normalization).
+    let mut doc = ProjectDocument::new("Native Loader Warnings")?;
+    let parts_ds = DataSheet::new("d-parts", "Parts", TableArchetype::PartsOfWhole(curvebook_doc::PartsOfWholeTable::new(1, 3)?))?;
+    doc.add_data_sheet(parts_ds)?;
+    let mut g_parts = curvebook_doc::GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    g_parts.series[0].gdo =
+        curvebook_doc::GraphicalDataObject::PartsOfWhole { layout: curvebook_doc::PartsOfWholeLayout::Donut, show_center_total: true };
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new("g-parts"),
+        title: String::from("Parts Graph"),
+        initialized: true,
+        spec: g_parts,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })?;
+    let mut mr_spec = curvebook_doc::MultipleRowTestsSpec::default();
+    mr_spec.multiplicity.method = curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("r-mr", "d-parts", AnalysisKind::MultipleRowTTests(mr_spec))?)?)?;
+
+    let crc32_ieee = |data: &[u8]| -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    };
+
+    // Packed `.curvebook` with legacy `Waffle10x10` rewritten in document.json + updated manifest CRC.
+    let packed_path = dir.child("legacy_packed.curvebook");
+    let saved_bytes = curvebook_format::save_project_bytes(&doc)?;
+    let orig_zip = curvebook_format::ZipArchive::from_bytes(&saved_bytes)?;
+    let legacy_doc_text = std::str::from_utf8(orig_zip.get("document.json").expect("document.json"))?.replace("\"Donut\"", "\"Waffle10x10\"");
+    let mut manifest: serde_json::Value = serde_json::from_str(orig_zip.get_utf8("manifest.json")?.expect("manifest.json"))?;
+    manifest["document_crc32"] = json!(crc32_ieee(legacy_doc_text.as_bytes()));
+    let mut zw = curvebook_format::ZipWriter::new();
+    for (name, bytes) in orig_zip.iter() {
+        if name != "manifest.json" && name != "document.json" {
+            zw.add_file(name, bytes.to_vec())?;
+        }
+    }
+    zw.add_file("manifest.json", serde_json::to_vec(&manifest)?)?;
+    zw.add_file("document.json", legacy_doc_text.clone().into_bytes())?;
+    fs::write(&packed_path, zw.finish()?)?;
+
+    // Unpacked `.curvebook.d` with the same legacy `Waffle10x10` + engine normalization warning.
+    let unpacked_path = dir.child("legacy_unpacked.curvebook.d");
+    curvebook_format::save_project_unpacked_dir(&doc, &unpacked_path)?;
+    let unpacked_doc_text = fs::read_to_string(unpacked_path.join("document.json"))?.replace("\"Donut\"", "\"Waffle10x10\"");
+    let mut unpacked_manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(unpacked_path.join("manifest.json"))?)?;
+    unpacked_manifest["document_crc32"] = json!(crc32_ieee(unpacked_doc_text.as_bytes()));
+    fs::write(unpacked_path.join("document.json"), unpacked_doc_text)?;
+    fs::write(unpacked_path.join("manifest.json"), serde_json::to_vec(&unpacked_manifest)?)?;
+
+    for target in [&packed_path, &unpacked_path] {
+        // 1. CLI / startup loader returns both archive loader and engine normalization warnings.
+        let (_session, startup_warnings) = curvebook::desktop_host::open_document_from_files_with_warnings(std::slice::from_ref(target))?;
+        let sw = startup_warnings.expect("native archive warnings must be returned at startup");
+        assert_eq!(sw.command_id, Some("project.open"));
+        assert!(
+            sw.warnings.iter().any(|w| w.message.contains("Waffle10x10") && w.message.contains("Donut")),
+            "missing archive loader warning for {}: {:?}",
+            target.display(),
+            sw.warnings
+        );
+        assert!(
+            sw.warnings.iter().any(|w| w.message.contains("MultipleRowTTests") && w.message.contains("Dunnett")),
+            "missing engine normalization warning for {}: {:?}",
+            target.display(),
+            sw.warnings
+        );
+
+        // 2. DesktopHostRuntime::open_window surfaces both warnings in the window's ImportWarnings dialog.
+        let mut startup_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let startup_wid = startup_rt.open_window(Some(target.clone()), ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+        let startup_win = startup_rt.window(startup_wid)?;
+        assert!(matches!(startup_win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportWarnings));
+        assert!(
+            startup_win.app().import_warnings.warnings.iter().any(|w| w.message.contains("Waffle10x10")),
+            "startup banner missing loader warning for {}: {:?}",
+            target.display(),
+            startup_win.app().import_warnings.warnings
+        );
+        assert!(
+            startup_win.app().import_warnings.warnings.iter().any(|w| w.message.contains("MultipleRowTTests")),
+            "startup banner missing normalization warning for {}: {:?}",
+            target.display(),
+            startup_win.app().import_warnings.warnings
+        );
+
+        // 3. OS-open (`handle_os_open_file`) surfaces both warnings in the target window banner.
+        let (mut os_rt, os_wid, _) = spawn_runtime_with_adapter(Session::new())?;
+        let _ = os_rt.handle_os_open_file(os_wid, target.clone(), false)?;
+        let os_win = os_rt.window(os_wid)?;
+        assert!(matches!(os_win.app().canvas_dialogs.active_dialog, ActiveDialog::ImportWarnings));
+        assert!(
+            os_win.app().import_warnings.warnings.iter().any(|w| w.message.contains("Waffle10x10")),
+            "OS-open banner missing loader warning for {}: {:?}",
+            target.display(),
+            os_win.app().import_warnings.warnings
+        );
+        assert!(
+            os_win.app().import_warnings.warnings.iter().any(|w| w.message.contains("MultipleRowTTests")),
+            "OS-open banner missing normalization warning for {}: {:?}",
+            target.display(),
+            os_win.app().import_warnings.warnings
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn export_figure_modal_all_formats_write_files_and_preserve_options() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDirGuard::new("cb-export-modal")?;
     let (rt, w1, adapter) = open_rich_export_window(None)?;

@@ -171,7 +171,12 @@ pub fn open_project_json_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDoc
 
 /// Load and validate a `.cbtemplate` archive from raw bytes.
 pub fn open_template_bytes(bytes: &[u8]) -> Result<ProjectDocument, FormatError> {
-    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, _)| doc)
+    open_template_bytes_with_warnings(bytes).map(|(doc, _)| doc)
+}
+
+/// Load and validate a `.cbtemplate` archive from raw bytes, returning non-fatal load warnings.
+pub fn open_template_bytes_with_warnings(bytes: &[u8]) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    open_archive_bytes_with_options(bytes, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, warnings)| (doc, warnings))
 }
 
 /// Load a `.cbtemplate` (or `.curvebook`) archive and instantiate a clean [`ProjectDocument`]

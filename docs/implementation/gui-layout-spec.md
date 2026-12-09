@@ -33,9 +33,9 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 | (o o o) [Logo]                              Project Title •                                   [Search ⌘K][Split]|  38 pt  macOS merged title strip (V3.7)
 | [File Edit View Insert Analyze Change Arrange Family Window Help] (Win/Linux: below native title bar)          |  28 pt  in-window menu bar (not on macOS)
 +-----------------------------------------------------------------------------------------------------------------+
-|  .-----------------------------------------------------------------------------------------------------------.  |  98 pt* captioned-group toolbar band
-|  | File   | Sheet  | Undo | Clipboard | Analysis   | Change               | Arrange | Draw | ... | Help   |  |  (40 pt compact one-row when H < 560 pt)
-|  | New Op | New Dl | U  R | Cut Cp Ps | Anz Pm Cln | Type Graph Axes Pt   | Aln Ord | P  S | ... | Help v |  |  + trailing [Search ⌘K][Split] on Win/Linux
+|  .-----------------------------------------------------------------------------------------------------------.  |  106 pt* captioned-group toolbar band
+|  | File   | Sheet  | Undo | Clipboard | Analysis   | Change               | Arrange | Draw | ... | Help   |  |  (44 pt compact one-row when H < 560 pt)
+|  | [Save] | New Dl | U  R | [Paste] C | [Anz] Q Cl | Type Graph Axes Pt   | Aln Ord | P  S | ... | Help v |  |  + trailing [Search ⌘K][Split] on Win/Linux
 |  '-----------------------------------------------------------------------------------------------------------'  |
 +-----------------------+-----------------------------------------------+-----------------------------------------+
 | Project Navigator [<<]| [Dose-Response v]      | [4PL Curve Fit v] [x]| Graph Inspector · 4PL Fit     [Pin][>>] |  32 pt* Shared Panel Header Baseline
@@ -56,18 +56,18 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 | [<<][< >][Gal][D|I|R|G|L][Sheet v][Link OK] | Quick-Stats / Pointer Coords      | [CVD][Rul][- Fit v +][>>]      |  26 pt  Tier 3: 11-Slot Status Footer
 +-----------------------------------------------------------------------------------------------------------------+
    240 pt (180-380 pt)                Protected Flexible Center Stage                  280 pt (220-420 pt)
-   * Standard two-row captioned-group toolbar band: 98 pt card on a 4 pt margin (106 pt Tier 2 total; V4.8).
-     Compact one-row mode (window height < 560 pt or user setting): 40 pt card on a 4 pt margin (48 pt Tier 2 total).
-     Combined top chrome: 144 pt standard / 86 pt compact on macOS (38 pt merged strip, V3.7);
-     134 pt standard / 76 pt compact on Windows/Linux (28 pt in-window menu bar).
+   * Standard two-row captioned-group toolbar band: 106 pt card on a 4 pt margin (114 pt Tier 2 total; V4.8, R31.7).
+     Compact one-row mode (window height < 560 pt or user setting): 44 pt card on a 4 pt margin (52 pt Tier 2 total).
+     Combined top chrome: 152 pt standard / 90 pt compact on macOS (38 pt merged strip, V3.7);
+     142 pt standard / 80 pt compact on Windows/Linux (28 pt in-window menu bar).
      Default dock state: Navigator open, Inspector collapsed to its 36 pt rail (interface-design I4.6).
 ```
 
 ```mermaid
 flowchart TB
-    subgraph TopChrome["Top Window Chrome (144 pt macOS / 134 pt Win & Linux standard; 86 / 76 pt compact)"]
+    subgraph TopChrome["Top Window Chrome (152 pt macOS / 142 pt Win & Linux standard; 90 / 80 pt compact)"]
         AppBar["Top Strip / Menu Strip (38 pt macOS merged title strip when host_draws_menu_bar == true; 28 pt 10-menu bar when false)"]
-        ToolbarBand["Captioned-Group Toolbar Band (98 pt two-row / 40 pt compact on 4 pt margin) — Deterministic Group Collapse + More ▾"]
+        ToolbarBand["Captioned-Group Toolbar Band (106 pt two-row / 44 pt compact on 4 pt margin) — Deterministic Group Collapse + More ▾"]
     end
 
     subgraph Body["Three-Column Workspace Body (Shared 32 pt panel header baseline; RTL unscheduled / unlikely per R8.12)"]
@@ -182,7 +182,7 @@ To prevent split-pane focus, Navigator selection, and Inspector controls from fi
 
 ### 3.1 10-Menu Hierarchy, OS-Adaptive Placement & Merged macOS Top Strip (`38 pt` macOS / `28 pt` In-Window)
 
-> **Top Chrome heights.** On every platform, the captioned-group toolbar band sits on a `4 pt` (`space_xs`) backdrop margin above and below (`98 pt` card = `106 pt` Tier 2 total in standard two-row mode; `40 pt` card = `48 pt` Tier 2 total in compact one-row mode below `560 pt` window height or when selected in Settings; [`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). On Windows and Linux (`host_draws_menu_bar == false`), the `28 pt` in-window 10-menu bar sits above it (`134 pt` standard / `76 pt` compact combined top chrome under the native title bar). On macOS (`host_draws_menu_bar == true`), menus live in the native macOS `NSMenu` bar (`muda`) and the window title bar merges into a `38 pt` top strip (`144 pt` standard / `86 pt` compact combined top chrome; [`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)).
+> **Top Chrome heights.** On every platform, the captioned-group toolbar band sits on a `4 pt` (`space_xs`) backdrop margin above and below (`106 pt` card = `114 pt` Tier 2 total in standard two-row mode; `44 pt` card = `52 pt` Tier 2 total in compact one-row mode below `560 pt` window height or when selected in Settings; [`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). On Windows and Linux (`host_draws_menu_bar == false`), the `28 pt` in-window 10-menu bar sits above it (`142 pt` standard / `80 pt` compact combined top chrome under the native title bar). On macOS (`host_draws_menu_bar == true`), menus live in the native macOS `NSMenu` bar (`muda`) and the window title bar merges into a `38 pt` top strip (`152 pt` standard / `90 pt` compact combined top chrome; [`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)).
 
 - **10-Menu Hierarchy (`R20.9`, `R29.12`, `R31.2`):** Shared across native macOS `NSMenu` (`host_draws_menu_bar == true`) and the `28 pt` in-window `egui::MenuBar` (`host_draws_menu_bar == false`, Windows, Linux, FreeBSD, `--in-window-menus`, and headless/test mode) with automated `command_id`/enablement parity:
   `File` · `Edit` · `View` · `Insert` · `Analyze` · `Change` · `Arrange` · `Family` · `Window` · `Help`
@@ -202,13 +202,13 @@ To prevent split-pane focus, Navigator selection, and Inspector controls from fi
   - **Help:** `Cite CurveBook`, `Send Feedback`, manual entry *(backed in `R31.5`)* · `About CurveBook` *(Windows/Linux)*.
 - **Merged macOS Top Strip (`V3.7`, `38 pt`):** When `host_draws_menu_bar == true`, the macOS viewport uses `with_fullsize_content_view(true)`, `with_titlebar_shown(false)`, and `with_title_shown(false)`, reserves leading space for traffic lights (dropped in fullscreen), and centres the document title with a reserved `•` dirty slot (`V4.12`) and AccessKit `Role::TitleBar` (keeping `ViewportCommand::Title` synced). `Home`, `New`, `Undo`, `Redo`, `Pane`/`Split`, and `Search` live in the Tier-2 captioned toolbar band across all platforms. Empty strip space triggers `ViewportCommand::StartDrag` on drag and `ViewportCommand::Maximized` / `Minimize` on double-click per macOS user preference. On Windows/Linux, the active project title + `•` indicator sits on the trailing side of the `28 pt` in-window menu bar.
 
-### 3.2 Captioned-Group Toolbar Band (`98 pt` Two-Row / `40 pt` Compact on `4 pt` Margin)
+### 3.2 Captioned-Group Toolbar Band (`106 pt` Two-Row / `44 pt` Compact on `4 pt` Margin)
 
 Contextual and core workbench controls sit in a **captioned-group toolbar band** on one Tier-1 card (`elevation_strip`) with a `4 pt` (`space_xs`) backdrop margin above and below. Within the active display mode, the band keeps an identical height and position across every sheet kind (`V4.8`).
 
-- **Two Fixed Height Modes (`V4.8`):**
-  1. **Standard Two-Row Band (`98 pt` card, `106 pt` Tier 2 total):** Groups share an `18 pt` caption lane and two rows of `32 × 32 pt` cells on a `4 pt` gap. Every cell centers a `20 pt` glyph. Only split buttons span two cells, with separate targets for the default action and its options. Dividers sit in the `12 pt` inter-group gutters.
-  2. **Compact One-Row Band (`40 pt` card, `48 pt` Tier 2 total):** Activated automatically when window height is below **`560 pt`** (`compact_toolbar_max_h_pt`), or explicitly via Settings. Group captions become accessible names and tooltips on one-cell group pickers.
+- **Two Fixed Height Modes (`V4.8`, `R31.7`):**
+  1. **Standard Two-Row Band (`106 pt` card, `114 pt` Tier 2 total):** Groups share an `18 pt` caption lane and two rows of `36 × 36 pt` cells on a `4 pt` gap (`76 pt` body height). Every standard cell centers a `22 pt` glyph (`24 pt` for non-anchor landmark heroes). **Save**, **Paste**, and **Analyze** render as leading `60 × 76 pt` labelled two-row anchor buttons (`32 pt` glyph in the upper `48 pt` half; label or `Label ▾` split trigger in the lower `28 pt` half; `V7.6`, `V8.1`, `D17`). Single-row split buttons (`New ▾`, and `Save ▾`/`Paste ▾` after dropping anchor labels at narrow widths) pair a `36 × 36 pt` default target with a `24 × 36 pt` options chevron. Dividers sit in the `12 pt` inter-group gutters.
+  2. **Compact One-Row Band (`44 pt` card, `52 pt` Tier 2 total):** Activated automatically when window height is below **`560 pt`** (`compact_toolbar_max_h_pt`), or explicitly via Settings. Group captions become accessible names and tooltips on `36 × 36 pt` one-cell group pickers separated by `8 pt` dividers.
 - **OS Placement of `Home`, `Pane`, and `Search`:** On **all platforms** (macOS, Windows, and Linux), the leading **`Home`** group (`CurveBook mark` + `Home`), the 2×2 **`Pane`** group (`Navigator`, `Inspector`, `Split`, `Family`), and the trailing single-icon **`Search`** (`Cmd/Ctrl+K`) button sit in the Tier-2 captioned toolbar band. On **macOS**, the `38 pt` merged top strip (`V3.7`) carries traffic lights and the centered document title + `•` dirty dot.
 - **Backed-Only Group Presence (`R31.5` gating):** Every visible toolbar control MUST be backed by a CurveBook command; unbacked entries are omitted rather than shown permanently disabled (context-dependent disabling with a reason tooltip per `I4.7` is valid). Any group whose controls are all unbacked (`Arrange` on `GraphSheet`, `Draw` on `LayoutSheet`, `Text` on `GraphSheet`/`LayoutSheet`) is omitted until its first control lands.
 - **Zero Internal Duplicates (`U10`):** No command may appear in two groups within the same toolbar band (for example, on `MultipleVariables`, `fx` and `Sort` live solely in `Data`, never repeated in `Change`).
@@ -715,10 +715,10 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
 
 | Token | Logical Value | Scaling & Ergonomic Rule |
 |---|---|---|
-| `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window 10-menu bar on Windows/Linux (`134 pt` standard / `76 pt` compact combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`, `R31.2`) |
-| `chrome.top_strip_h` | `38 pt` (`host_draws_menu_bar == true`, macOS) | Merged title strip (`144 pt` standard / `86 pt` compact combined top chrome): traffic lights (dropped in fullscreen) and centred document title with reserved `•` slot ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
+| `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window 10-menu bar on Windows/Linux (`142 pt` standard / `80 pt` compact combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`, `R31.2`, `R31.7`) |
+| `chrome.top_strip_h` | `38 pt` (`host_draws_menu_bar == true`, macOS) | Merged title strip (`152 pt` standard / `90 pt` compact combined top chrome): traffic lights (dropped in fullscreen) and centred document title with reserved `•` slot ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
 | `chrome.card_margin` | `4 pt` (`space_xs`) | Backdrop margin above and below the captioned-group toolbar card |
-| `chrome.action_strip_h` | `98 pt` standard / `40 pt` compact | Captioned-group toolbar band (`106 pt` Tier 2 total in standard two-row mode; `48 pt` in compact one-row mode when window height `< 560 pt` or set in Settings; identical across contexts per `V4.8`) |
+| `chrome.action_strip_h` | `106 pt` standard / `44 pt` compact | Captioned-group toolbar band (`114 pt` Tier 2 total in standard two-row mode with `36 pt` cells & `60 × 76 pt` anchors; `52 pt` in compact one-row mode when window height `< 560 pt` or set in Settings; identical across contexts per `V4.8`, `R31.7`) |
 | `chrome.compact_toolbar_max_h` | `560 pt` | Window height breakpoint switching the toolbar band automatically from two-row to compact one-row mode (`V4.8`) |
 | `chrome.panel_header_h` | `32 pt` | Shared top header baseline across Navigator, Center Split panes, and Trailing Studio with `1 pt` bottom `divider`; validated at default and `ui_scale > 1.0` |
 | `chrome.status_bar_h` | `26 pt` | Fixed single-line footer with borderless ghost controls and aligned numerals for quick-stats & zoom |

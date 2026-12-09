@@ -827,6 +827,100 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
 }
 
 #[test]
+fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_non_nested_pairs() -> BoxRes {
+    use crate::helpers::{make_commit_driver, seed_xy_app};
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec};
+
+    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
+    let ys = [100.0, 74.0, 55.0, 42.0, 33.0, 26.0, 21.0, 15.0];
+    let (mut app, sheet_id) = seed_xy_app(&xs, &ys);
+    let rs_id = SheetId::new(
+        app.execute_command(
+            "analysis.run",
+            json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "one_phase_decay" }),
+        )?
+        .payload["sheet_id"]
+            .as_str()
+            .ok_or("missing result sheet id")?,
+    );
+    assert!(app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id));
+
+    // Seed a non-nested F-test comparison (`one_phase_decay` vs `straight_line`) and confirm modal OK is blocked
+    // and non-nested alternative equation radios are disabled.
+    if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
+        && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
+    {
+        nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("straight_line") });
+        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
+        nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
+    }
+
+    let mut driver = make_commit_driver(app);
+    driver.click_widget_id("fit.tab.compare")?;
+
+    let ok_blocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(!ok_blocked.enabled, "modal.ok must be disabled for non-nested ExtraSumOfSquaresF comparison");
+
+    let sc = driver.state().dialog_rect_pt.ok_or("dialog rect")?.center();
+    let scroll_to = |drv: &mut curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, ShellTestState>,
+                     wid: &str|
+     -> Result<bool, Box<dyn std::error::Error>> {
+        for _ in 0..48 {
+            if let Some(w) = drv.frame_meta().find_by_widget_id(wid) {
+                return Ok(w.enabled);
+            }
+            drv.wheel_at(sc, egui::vec2(0.0, -240.0))?;
+        }
+        Err(format!("widget `{wid}` not found after scrolling").into())
+    };
+    let scroll_top =
+        |drv: &mut curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, ShellTestState>| -> Result<(), Box<dyn std::error::Error>> {
+            for _ in 0..48 {
+                drv.wheel_at(sc, egui::vec2(0.0, 240.0))?;
+            }
+            Ok(())
+        };
+
+    // Under ExtraSumOfSquaresF, nested `two_phase_decay` is enabled while non-nested `straight_line` is disabled.
+    assert!(scroll_to(&mut driver, "fit.cmp.alt.two_phase_decay")?, "nested two_phase_decay must be enabled under F-test");
+    assert!(!scroll_to(&mut driver, "fit.cmp.alt.straight_line")?, "non-nested straight_line must be disabled under F-test");
+
+    // Switching to AICc clears the blocking alert and enables `straight_line` for comparison.
+    scroll_top(&mut driver)?;
+    driver.click_widget_id("fit.cmp.aicc")?;
+    let ok_aicc = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(ok_aicc.enabled, "modal.ok must be enabled once switched to AICc");
+    assert!(scroll_to(&mut driver, "fit.cmp.alt.straight_line")?, "straight_line must be enabled under AICc");
+    driver.click_widget_id("fit.cmp.alt.straight_line")?;
+    assert!(matches!(
+        &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        AnalysisKind::NonlinearRegression(nl)
+            if nl.comparison_method == Some(ModelComparisonMethod::Aicc)
+                && matches!(
+                    &nl.comparison,
+                    Some(ModelComparisonSpec::Aicc { alternative_equation_id }) if alternative_equation_id == "straight_line"
+                )
+    ));
+
+    // Switching back to LRT auto-selects a verified nested partner (not `straight_line`) and keeps modal.ok enabled.
+    scroll_top(&mut driver)?;
+    driver.click_widget_id("fit.cmp.lrt")?;
+    assert!(matches!(
+        &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        AnalysisKind::NonlinearRegression(nl)
+            if nl.comparison_method == Some(ModelComparisonMethod::LikelihoodRatioTest)
+                && matches!(
+                    &nl.comparison,
+                    Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id })
+                        if curvebook_fit::builtin_nesting_relation("one_phase_decay", alternative_equation_id).is_some()
+                )
+    ));
+    let ok_lrt = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(ok_lrt.enabled, "modal.ok must be enabled after LRT auto-selects a nested partner");
+    Ok(())
+}
+
+#[test]
 fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes {
     use crate::common::set_textbox;
     use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app};

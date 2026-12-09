@@ -2,7 +2,7 @@
 
 Claimable engineering roadmap for **CurveBook**, organized by current horizon rather than historical milestone number. Verified capabilities, live counts, and known limits live in [`STATUS.md`](STATUS.md); completed items live in the [archive index](#completed-roadmap-items) and [Roadmap History](history/roadmap.md).
 
-**Baseline (`2026-12-08`):** `v0.1.0-alpha.1` (2026-11-17) and Beta releases `v0.1.0-beta.1`–`v0.1.0-beta.3` (latest `8edde39c`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273)) are shipped across GitHub Releases, the Homebrew tap ([`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)), the Microsoft Store ([`9PJ2H7W5LDWJ`](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), [`R8.9`](history/roadmap/r8.md#r89-windows-msix-packaging--microsoft-store-distribution)), the official MCP Registry (`io.github.HauserGroup/curvebook@0.1.0-beta.3`, [`R14.5`](history/roadmap/r14.md#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)), and `curvebook.org`. All **Beta** gates are complete (`egui 0.37` desktop shell with `65 / 65` five-stage workflows, `17` locales with native-reviewed `es` and `da`, schema `v11`, `15` live-recompute `.prism` designs, modern statistics & publication graphics incl. pure-Rust `.pptx`/`.docx` export, and `R28`–`R31.6` verification, declutter, and shell polish); see [`STATUS.md`](STATUS.md) and the [archive index](#completed-roadmap-items) for full commit history.
+**Baseline (`2026-12-09`):** `v0.1.0-alpha.1` (2026-11-17) and Beta releases `v0.1.0-beta.1`–`v0.1.0-beta.3` (latest `8edde39c`, Zenodo DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273)) are shipped across GitHub Releases, the Homebrew tap ([`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta)), the Microsoft Store ([`9PJ2H7W5LDWJ`](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), [`R8.9`](history/roadmap/r8.md#r89-windows-msix-packaging--microsoft-store-distribution)), the official MCP Registry (`io.github.HauserGroup/curvebook@0.1.0-beta.3`, [`R14.5`](history/roadmap/r14.md#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)), and `curvebook.org`. All **Beta** gates are complete (`egui 0.37` desktop shell with `65 / 65` five-stage workflows, `17` locales with native-reviewed `es` and `da`, schema `v11`, `15` live-recompute `.prism` designs, modern statistics & publication graphics incl. pure-Rust `.pptx`/`.docx` export, and `R28`–`R31.8` verification, declutter, and shell polish); see [`STATUS.md`](STATUS.md) and the [archive index](#completed-roadmap-items) for full commit history.
 
 ---
 
@@ -21,8 +21,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Audit correctness & hardening (`R30`)** | **P1:** [`R30.10`](#r3010-explicit-nesting-guard-for-f-test-and-likelihood-ratio-model-comparisons), [`R30.11`](#r3011-likelihood-consistent-fitting-or-criteria-gating-for-predicted-response-irls-weighting), [`R30.12`](#r3012-preserve-dirty-state-after-failed-atomic-batch-with-persisted-writes) · **P2–P3:** [`R30.13`](#r3013-atomic-opensave-fingerprinting-unpacked-writer-lock-and-single-pass-save-bookkeeping), [`R30.14`](#r3014-empty-numeric-xlsx-formula-cache-detection-and-native-archive-warning-propagation), [`R30.15`](#r3015-incremental-desktop-command-journaling-for-replayable-edits), [`R30.16`](#r3016-linear-time-sheet-id-indexing-for-dependency-graph-construction) | Independent (`R30.13` builds on [`R30.1`](history/roadmap/r30.md#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) done) | Current focus (P1 first) |
-| **Desktop shell & toolbar icons** | [`R31.7`](#r317-larger-toolbar-cells-and-anchor-buttons), [`R31.8`](#r318-material-glyphs-for-dock-footer-and-navigator-chrome) | [`R31.6`](history/roadmap/r31.md#r316-material-symbols-toolbar-glyphs-3-tone-landmarks-and-tighter-dropdowns) (done) | Current focus |
+| **Audit correctness & hardening (`R30`)** | **P1:** [`R30.11`](#r3011-likelihood-consistent-fitting-or-criteria-gating-for-predicted-response-irls-weighting) · **P2–P3:** [`R30.13`](#r3013-atomic-opensave-fingerprinting-unpacked-writer-lock-and-single-pass-save-bookkeeping), [`R30.15`](#r3015-incremental-desktop-command-journaling-for-replayable-edits) | Independent (`R30.13` builds on [`R30.1`](history/roadmap/r30.md#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) done) | Current focus (P1 first) |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | [`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping), [`R17.9`](history/roadmap/r17.md#r179-word-and-powerpoint-export), [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles), [`R10.33`](history/roadmap/r10.md#r1033-live-link-import-reshape-persistence--export-figure-polish) done | Current focus |
 | **1.0 signing & desktop QA** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24`; Windows signing account for `R8.11` | **1.0 gate** |
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
@@ -39,14 +38,6 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 Findings from the 2026-12-08 engineering review (`2484e814`, `AUD-01`–`AUD-10`), prioritized **P1 → P2 → P3**.
 
-### R30.10 Explicit nesting guard for F-test and likelihood-ratio model comparisons
-Owner: open · Status: todo · Priority: **P1** · Was: code audit 2026-12-08 (`AUD-01`) · Depends on: none · Gate: none (post-Beta)
-
-Comparing arbitrary non-nested equation pairs (for example, a straight line versus a one-phase exponential decay) currently emits extra-sum-of-squares *F*-test and likelihood-ratio *p*-values based only on residual degrees of freedom and fit ordering, which do not establish model nesting.
-
-- [ ] **Require explicit nesting (`crates/fit/src/solver/comparison.rs`, `crates/ui-egui/src/egui_shell/fit_modal/compare.rs`):** Require a verified nesting relationship (such as parameter sharing/constraints on the same equation or an explicit nested-pair declaration) before computing extra-sum-of-squares *F*-test or likelihood-ratio *p*-values; reject or withhold those *p*-values for non-nested equation pairs while keeping AICc comparison available.
-- [ ] **Verification (`D1`):** Add regression tests in `crates/fit` and desktop fit-modal tests confirming non-nested pairs (straight line vs. one-phase decay) cannot produce *F*-test or LRT *p*-values while valid nested pairs and AICc comparisons continue to match reference values.
-
 ### R30.11 Likelihood-consistent fitting or criteria gating for predicted-response IRLS weighting
 Owner: open · Status: todo · Priority: **P1** · Was: code audit 2026-12-08 (`AUD-02`) · Depends on: none · Gate: none (post-Beta)
 
@@ -54,14 +45,6 @@ Fixed-weight IRLS updates for predicted-response weighting do not in general max
 
 - [ ] **Align likelihood and estimator (`crates/fit/src/solver/irls.rs`, `crates/fit/src/diagnostics.rs`):** Either optimize the stated prediction-dependent Gaussian log-likelihood directly when AICc/BIC/LRT are requested, or explicitly withhold likelihood-based criteria (AICc, BIC, LRT) with a typed diagnostic for fixed-weight IRLS mode.
 - [ ] **Verification (`D1`):** Add an independent numerical-optimization oracle test (including the synthetic straight-line predicted-response weighting case) verifying either true maximum-likelihood optimality or consistent withholding across engine, methods report, and UI surfaces.
-
-### R30.12 Preserve dirty state after failed atomic batch with persisted writes
-Owner: open · Status: todo · Priority: **P1** · Was: code audit 2026-12-08 (`AUD-03`) · Depends on: none · Gate: none (post-Beta)
-
-When an atomic `command_batch` fails after an earlier step wrote to disk (such as `project.save`), rolling back in-memory session state can leave the restored document diverging from the saved file while still reporting clean (`dirty: false`).
-
-- [ ] **Mark divergent restored session dirty (`crates/engine/src/services/batch.rs`):** Retain the persisted-write failure report (`filesystem_side_effects_persisted: true`) and mark the rolled-back session dirty (and invalidate/reconcile saved fingerprint expectations) whenever in-memory project content differs from what was written to disk.
-- [ ] **Verification:** Add headless engine and MCP `command_batch` regression tests reproducing the save-then-fail sequence and asserting `dirty: true` when in-memory state diverges from disk.
 
 ### R30.13 Atomic open/save fingerprinting, unpacked writer lock, and single-pass save bookkeeping
 Owner: open · Status: todo · Priority: **P2–P3** · Was: code audit 2026-12-08 (`AUD-04`, `AUD-05`, `AUD-10`) · Depends on: [`R30.1`](history/roadmap/r30.md#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) (done) · Gate: none (post-Beta)
@@ -73,15 +56,6 @@ Tighten the shared open/save fingerprint and write-guard path so opened bytes, f
 - [ ] **Eliminate redundant post-save hash pass (`AUD-10`, `crates/engine/src/lib.rs`):** Install the writer-provided fingerprint directly during save bookkeeping instead of rereading and hashing the newly written file before overwriting it with the writer's fingerprint.
 - [ ] **Verification:** Add concurrency, external-modification race, and single-pass fingerprint regression tests across packed and unpacked saves/opens.
 
-### R30.14 Empty numeric `.xlsx` formula-cache detection and native archive warning propagation
-Owner: open · Status: todo · Priority: **P2–P3** · Was: code audit 2026-12-08 (`AUD-06`, `AUD-07`) · Depends on: [`R17.6`](history/roadmap/r17.md#r176-report-xlsx-formulas-without-stored-results) (done) · Gate: none (post-Beta)
-
-Ensure spreadsheet and native archive loader warnings are never dropped or under-reported.
-
-- [ ] **Fix empty numeric `.xlsx` formula cache accounting (`AUD-06`, `crates/format/src/xlsx.rs`):** Count only usable typed cached values as stored formula results, and emit `MissingCachedValue` warnings when a numeric formula cell has an empty `<v/>` / blank cache that imports as an empty cell.
-- [ ] **Propagate native archive loader warnings on desktop open (`AUD-07`, `crates/format/src/registry.rs`, `apps/curvebook/src/desktop_host/file_ops.rs`):** Preserve packed and unpacked native archive loader warnings through `FormatRegistry` adapters and desktop startup / OS-open flows alongside existing engine normalization warnings.
-- [ ] **Verification:** Add format-suite regression tests for four-formula `.xlsx` workbooks with empty numeric caches and desktop-host tests verifying native archive loader warnings surface in startup/open banners.
-
 ### R30.15 Incremental desktop command journaling for replayable edits
 Owner: open · Status: todo · Priority: **P2** · Was: code audit 2026-12-08 (`AUD-08`) · Depends on: [`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (done) · Gate: none (post-Beta)
 
@@ -89,28 +63,6 @@ With crash recovery attached, the desktop intent path currently clones session s
 
 - [ ] **Use incremental command journal entries (`apps/curvebook/src/desktop_host/session.rs`):** Append replayable desktop edits to the command journal instead of checkpointing the entire project on the UI thread, preserving rollback-safe error semantics from [`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) and reserving full checkpoints for non-replayable boundaries or bounded compaction.
 - [ ] **Recovery-enabled perf guard (`crates/ui-egui/tests/anova_and_1m_perf.rs` / `apps/curvebook/tests/`):** Add a desktop performance regression test measuring single-edit latency on a 1M-cell project with crash recovery enabled, plus crash-replay verification of journaled edits.
-
-### R30.16 Linear-time sheet-ID indexing for dependency graph construction
-Owner: open · Status: todo · Priority: **P3** · Was: code audit 2026-12-08 (`AUD-09`) · Depends on: none · Gate: none (post-Beta)
-
-Dependency graph construction currently resolves each sheet by linearly scanning sheet vectors, causing quadratic scaling with sheet count (~0.45 ms at 100 sheets, ~3.05 ms at 400 sheets in test-profile probes before analysis runs).
-
-- [ ] **Index sheets once per build (`crates/engine/src/dag/topo.rs`, `crates/doc/src/project.rs`):** Build a single `SheetId` lookup index per graph construction pass and reuse adjacency data where practical to achieve linear-time DAG construction.
-- [ ] **Verification:** Add correctness and scaling regression tests in `crates/engine` covering multi-hundred-sheet projects with cross-sheet dependencies and verifying identical topological ordering.
-
----
-
-## Current focus — Desktop shell placement & navigation (R31)
-
-### R31.7 Larger toolbar cells and anchor buttons
-Owner: open · Status: todo · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.6`](history/roadmap/r31.md#r316-material-symbols-toolbar-glyphs-3-tone-landmarks-and-tighter-dropdowns) (done) · Gate: none
-
-- [ ] Adopt the handoff's `22 pt` glyphs in `36 pt` cells and `60 × 76 pt` labelled anchor buttons for Save, Paste, and Analyze (`D17`), updating the toolbar grid test, the `F5.3` top-chrome budget, and collapse fitting.
-
-### R31.8 Material glyphs for dock, footer, and navigator chrome
-Owner: open · Status: todo · Was: ribbon icon handoff 2026-12-06 · Depends on: [`R31.6`](history/roadmap/r31.md#r316-material-symbols-toolbar-glyphs-3-tone-landmarks-and-tighter-dropdowns) (done) · Gate: none
-
-- [ ] Move the remaining duotone chrome to Material Symbols, then delete `IconPalette::toolbar_duotone`, the duotone registry column, the Solar subset, and the unused Phosphor `*-duotone.svg` files.
 
 ---
 
@@ -315,5 +267,5 @@ Each milestone links to its archive file and verification records.
 | [R27 Interface declutter](history/roadmap/r27.md#r27-interface-declutter) | [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back) |
 | [R28 Verification guards](history/roadmap/r28.md#r28-verification-guards) | [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.21`](history/roadmap/r28.md#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) |
 | [R29 A calm, tidy desktop](history/roadmap/r29.md#r29-a-calm-tidy-desktop) | [`R29.1`](history/roadmap/r29.md#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.15`](history/roadmap/r29.md#r2915-three-platform-renders-for-every-visual-change) |
-| [R30 Audit P1 & high-impact correctness fixes](history/roadmap/r30.md#r30-audit-p1--high-impact-correctness-fixes) | [`R30.1`](history/roadmap/r30.md#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points)–[`R30.8`](history/roadmap/r30.md#r308-startup-error-dialog-deduplication-and-headless-display-guard) |
-| [R31 Desktop shell placement & navigation](history/roadmap/r31.md#r31-desktop-shell-placement--navigation) | [`R31.1`](history/roadmap/r31.md#r311-docs-first-shell-placement--design-language-amendment)–[`R31.6`](history/roadmap/r31.md#r316-material-symbols-toolbar-glyphs-3-tone-landmarks-and-tighter-dropdowns) |
+| [R30 Audit P1 & high-impact correctness fixes](history/roadmap/r30.md#r30-audit-p1--high-impact-correctness-fixes) | [`R30.1`](history/roadmap/r30.md#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points)–[`R30.8`](history/roadmap/r30.md#r308-startup-error-dialog-deduplication-and-headless-display-guard), [`R30.10`](history/roadmap/r30.md#r3010-explicit-nesting-guard-for-f-test-and-likelihood-ratio-model-comparisons), [`R30.12`](history/roadmap/r30.md#r3012-preserve-dirty-state-after-failed-atomic-batch-with-persisted-writes), [`R30.14`](history/roadmap/r30.md#r3014-empty-numeric-xlsx-formula-cache-detection-and-native-archive-warning-propagation), [`R30.16`](history/roadmap/r30.md#r3016-linear-time-sheet-id-indexing-for-dependency-graph-construction) |
+| [R31 Desktop shell placement & navigation](history/roadmap/r31.md#r31-desktop-shell-placement--navigation) | [`R31.1`](history/roadmap/r31.md#r311-docs-first-shell-placement--design-language-amendment)–[`R31.8`](history/roadmap/r31.md#r318-material-glyphs-for-dock-footer-and-navigator-chrome) |

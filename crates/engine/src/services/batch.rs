@@ -136,6 +136,89 @@ fn outcome_has_written_path(outcome: &CommandOutcome) -> bool {
     outcome.payload.get("path").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
 }
 
+struct AtomicBatchRollbackState {
+    persisted_filesystem_steps: Vec<(usize, String)>,
+    /// Post-write fingerprint captured when a `project.save` step wrote to `baseline.file_path`.
+    /// Outer `Some` indicates `baseline.file_path` was overwritten during the batch; inner `Option`
+    /// reconciles to the latest post-save fingerprint (or invalidates to `None` if unavailable).
+    latest_same_path_save_fp: Option<Option<curvebook_platform::FileFingerprint>>,
+    /// Whether the latest persisted `project.save` targeting `baseline.file_path` wrote content
+    /// differing from `baseline.doc` (ignoring sheet selection).
+    same_path_save_diverges: bool,
+    /// Whether any other persisted filesystem write (e.g. `project.save` to a different/new path
+    /// or a file export) ran while in-memory project content differed from `baseline.doc`.
+    other_persisted_write_diverges: bool,
+}
+
+impl AtomicBatchRollbackState {
+    fn new() -> Self {
+        Self {
+            persisted_filesystem_steps: Vec::new(),
+            latest_same_path_save_fp: None,
+            same_path_save_diverges: false,
+            other_persisted_write_diverges: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_step_success(
+        &mut self,
+        idx: usize,
+        command_id: &str,
+        writes_fs_hint: bool,
+        outcome: &CommandOutcome,
+        prev_clean_epoch: u64,
+        session: &Session,
+        baseline: &Session,
+    ) {
+        let wrote_fs = writes_fs_hint || outcome_has_written_path(outcome);
+        if !wrote_fs {
+            return;
+        }
+        self.persisted_filesystem_steps.push((idx, command_id.to_owned()));
+
+        let content_diverges_from_baseline = !crate::docs_equal_ignoring_selection(&session.doc, &baseline.doc);
+        let saved_project_to_disk = session.clean_epoch != prev_clean_epoch || command_id == "project.save";
+        let wrote_baseline_project_file = saved_project_to_disk
+            && matches!(
+                (baseline.file_path.as_deref(), session.file_path.as_deref()),
+                (Some(base_path), Some(cur_path)) if curvebook_platform::paths_refer_to_same_file(base_path, cur_path)
+            );
+
+        if wrote_baseline_project_file {
+            self.latest_same_path_save_fp = Some(session.file_fingerprint.clone());
+            self.same_path_save_diverges = content_diverges_from_baseline;
+        } else if content_diverges_from_baseline {
+            self.other_persisted_write_diverges = true;
+        }
+    }
+
+    fn rollback_and_fail(
+        self,
+        session: &mut Session,
+        baseline: Session,
+        failed_index: usize,
+        failed_command_id: String,
+        error: EngineError,
+        completed_before_failure: Vec<CommandOutcome>,
+    ) -> Box<BatchStepFailure> {
+        *session = baseline;
+        if let Some(reconciled_fp) = self.latest_same_path_save_fp {
+            session.file_fingerprint = reconciled_fp;
+        }
+        if self.same_path_save_diverges || self.other_persisted_write_diverges {
+            session.dirty = true;
+        }
+        Box::new(BatchStepFailure {
+            failed_index,
+            failed_command_id,
+            error,
+            completed_before_failure,
+            persisted_filesystem_steps: self.persisted_filesystem_steps,
+        })
+    }
+}
+
 impl Session {
     /// Execute a slice of [`BatchCommandStep`]s atomically against `self`.
     ///
@@ -150,7 +233,9 @@ impl Session {
     ///
     /// # Errors
     /// Returns [`BatchStepFailure`] describing the failing step, prior outcomes, and any non-revertible
-    /// host filesystem writes after restoring `self` to its exact pre-batch state.
+    /// host filesystem writes after restoring `self` to its pre-batch document and history state. When
+    /// earlier persisted filesystem writes diverged from the restored in-memory document, `self` is
+    /// marked dirty and any saved baseline-path fingerprint is reconciled with the persisted file.
     pub fn execute_batch_atomic(
         &mut self,
         steps: &[BatchCommandStep],
@@ -169,84 +254,48 @@ impl Session {
     ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>> {
         let baseline = self.clone();
         let mut outcomes = Vec::with_capacity(steps.len());
-        let mut persisted_filesystem_steps: Vec<(usize, String)> = Vec::new();
-        let mut latest_same_path_fp: Option<curvebook_platform::FileFingerprint> = None;
+        let mut rollback = AtomicBatchRollbackState::new();
         let mut cumulative_outcome_bytes: usize = 0;
 
         for (idx, step) in steps.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
-                *self = baseline;
-                if let Some(fp) = latest_same_path_fp {
-                    self.file_fingerprint = Some(fp);
-                }
-                return Err(Box::new(BatchStepFailure {
-                    failed_index: idx,
-                    failed_command_id: step.command_id.clone(),
-                    error: EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", step.command_id))
-                        .with_retryable(true)
-                        .with_details(json!({ "command_id": step.command_id })),
-                    completed_before_failure: outcomes,
-                    persisted_filesystem_steps,
-                }));
+                let error = EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", step.command_id))
+                    .with_retryable(true)
+                    .with_details(json!({ "command_id": step.command_id }));
+                return Err(rollback.rollback_and_fail(self, baseline, idx, step.command_id.clone(), error, outcomes));
             }
             let writes_fs_hint = command_step_writes_filesystem(&step.command_id, &step.params);
+            let prev_clean_epoch = self.clean_epoch;
             match self.execute_with_caller(&step.command_id, step.params.clone(), caller, cancelled) {
                 Ok(outcome) => {
-                    if writes_fs_hint || outcome_has_written_path(&outcome) {
-                        persisted_filesystem_steps.push((idx, step.command_id.clone()));
-                    }
-                    if let (Some(base_path), Some(cur_path)) = (baseline.file_path.as_deref(), self.file_path.as_deref())
-                        && curvebook_platform::paths_refer_to_same_file(base_path, cur_path)
-                        && let Some(ref cur_fp) = self.file_fingerprint
-                    {
-                        latest_same_path_fp = Some(cur_fp.clone());
-                    }
+                    rollback.record_step_success(idx, &step.command_id, writes_fs_hint, &outcome, prev_clean_epoch, self, &baseline);
                     let remaining = max_outcome_bytes.saturating_sub(cumulative_outcome_bytes);
                     let Some(outcome_bytes) = serialized_json_len_bounded(&outcome, remaining) else {
                         let completed_count = outcomes.len();
                         drop(outcome);
-                        *self = baseline;
-                        if let Some(fp) = latest_same_path_fp {
-                            self.file_fingerprint = Some(fp);
-                        }
-                        return Err(Box::new(BatchStepFailure {
-                            failed_index: idx,
-                            failed_command_id: step.command_id.clone(),
-                            error: EngineError::with_code(
-                                ErrorCode::ResourceLimit,
-                                format!(
-                                    "atomic batch outcome size exceeds maximum {max_outcome_bytes} byte budget at step {idx} (`{}`)",
-                                    step.command_id
-                                ),
-                            )
-                            .with_remediation(
-                                "Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.",
-                            )
-                            .with_details(json!({
-                                "command_id": step.command_id,
-                                "failed_index": idx,
-                                "completed_count": completed_count,
-                                "max_outcome_bytes": max_outcome_bytes,
-                            })),
-                            completed_before_failure: Vec::new(),
-                            persisted_filesystem_steps,
+                        let error = EngineError::with_code(
+                            ErrorCode::ResourceLimit,
+                            format!(
+                                "atomic batch outcome size exceeds maximum {max_outcome_bytes} byte budget at step {idx} (`{}`)",
+                                step.command_id
+                            ),
+                        )
+                        .with_remediation(
+                            "Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.",
+                        )
+                        .with_details(json!({
+                            "command_id": step.command_id,
+                            "failed_index": idx,
+                            "completed_count": completed_count,
+                            "max_outcome_bytes": max_outcome_bytes,
                         }));
+                        return Err(rollback.rollback_and_fail(self, baseline, idx, step.command_id.clone(), error, Vec::new()));
                     };
                     cumulative_outcome_bytes = cumulative_outcome_bytes.saturating_add(outcome_bytes);
                     outcomes.push(outcome);
                 }
                 Err(error) => {
-                    *self = baseline;
-                    if let Some(fp) = latest_same_path_fp {
-                        self.file_fingerprint = Some(fp);
-                    }
-                    return Err(Box::new(BatchStepFailure {
-                        failed_index: idx,
-                        failed_command_id: step.command_id.clone(),
-                        error,
-                        completed_before_failure: outcomes,
-                        persisted_filesystem_steps,
-                    }));
+                    return Err(rollback.rollback_and_fail(self, baseline, idx, step.command_id.clone(), error, outcomes));
                 }
             }
         }
@@ -327,5 +376,166 @@ mod tests {
         let committed = session.execute_batch_atomic_with_budget(&steps, Caller::Mcp, &cancel, exact_bytes).unwrap();
         assert_eq!(committed.len(), 3);
         assert!(session.document().data_sheet(&SheetId::new("d-exact")).is_some());
+    }
+
+    fn first_column_cell_number(session: &Session, sheet_id: &str) -> Option<f64> {
+        let ds = session.document().data_sheet(&SheetId::new(sheet_id))?;
+        match &ds.archetype {
+            curvebook_doc::TableArchetype::Column(tbl) => match tbl.data_sets[0].cells[0][0].value {
+                curvebook_doc::CellValue::Number(v) => Some(v),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn atomic_batch_marks_dirty_and_reconciles_fingerprint_when_persisted_save_diverges_on_error() {
+        let dir = curvebook_testkit::TempDirGuard::new("batch-dirty-error").expect("temp dir");
+        let path = dir.path().join("study.curvebook");
+        let path_str = path.to_string_lossy().into_owned();
+        let cancel = AtomicBool::new(false);
+
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 })).unwrap();
+        session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).unwrap();
+        session.execute("project.save", json!({ "path": path_str })).unwrap();
+        assert!(!session.is_dirty());
+        let fp_before = session.file_fingerprint().cloned();
+        assert!(fp_before.is_some());
+
+        let failure = session
+            .execute_batch_atomic(
+                &[
+                    BatchCommandStep::new("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 })),
+                    BatchCommandStep::new("project.save", json!({ "path": path_str })),
+                    BatchCommandStep::new("table.setCell", json!({ "sheet_id": "missing-sheet", "row": 0, "col": 0, "value": 1.0 })),
+                ],
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("failing step must roll back batch");
+
+        assert_eq!(failure.failed_index, 2);
+        assert_eq!(failure.failed_command_id, "table.setCell");
+        assert_eq!(failure.persisted_filesystem_steps, vec![(1, String::from("project.save"))]);
+        assert_eq!(first_column_cell_number(&session, "d1"), Some(10.0), "in-memory document must roll back");
+        assert!(session.is_dirty(), "rolled-back session must be dirty when disk diverges from memory");
+        assert_ne!(session.file_fingerprint(), fp_before.as_ref(), "saved fingerprint must reconcile to the persisted batch write");
+
+        // Disk holds the mutated value (42.0) written by step 1.
+        let mut from_disk = Session::new();
+        from_disk.execute("project.open", json!({ "path": path_str })).unwrap();
+        assert_eq!(first_column_cell_number(&from_disk, "d1"), Some(42.0));
+
+        // Saving the rolled-back session succeeds cleanly (no false external_modification conflict)
+        // and restores 10.0 to disk while clearing dirty.
+        session.execute("project.save", json!({ "path": path_str })).unwrap();
+        assert!(!session.is_dirty());
+        let mut restored = Session::new();
+        restored.execute("project.open", json!({ "path": path_str })).unwrap();
+        assert_eq!(first_column_cell_number(&restored, "d1"), Some(10.0));
+    }
+
+    #[test]
+    fn atomic_batch_marks_dirty_when_persisted_save_diverges_on_budget_overflow() {
+        let dir = curvebook_testkit::TempDirGuard::new("batch-dirty-budget").expect("temp dir");
+        let path = dir.path().join("budget_study.curvebook");
+        let path_str = path.to_string_lossy().into_owned();
+        let cancel = AtomicBool::new(false);
+
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 })).unwrap();
+        session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).unwrap();
+        session.execute("project.save", json!({ "path": path_str })).unwrap();
+        assert!(!session.is_dirty());
+
+        let set_step = BatchCommandStep::new("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 77.0 }));
+        let save_step = BatchCommandStep::new("project.save", json!({ "path": path_str, "return_bytes": true }));
+
+        // Measure step 0 bytes so step 1 (project.save with inline bytes) overflows the budget.
+        let mut probe = session.clone();
+        let set_out = probe.execute_with_caller(&set_step.command_id, set_step.params.clone(), Caller::Mcp, &cancel).unwrap();
+        let set_bytes = serialized_json_len_bounded(&set_out, usize::MAX).unwrap();
+
+        let failure = session
+            .execute_batch_atomic_with_budget(&[set_step, save_step], Caller::Mcp, &cancel, set_bytes + 8)
+            .expect_err("oversized save outcome must trigger budget rollback");
+        assert_eq!(failure.error.code, ErrorCode::ResourceLimit);
+        assert_eq!(failure.failed_index, 1);
+        assert_eq!(failure.persisted_filesystem_steps, vec![(1, String::from("project.save"))]);
+        assert_eq!(first_column_cell_number(&session, "d1"), Some(10.0));
+        assert!(session.is_dirty(), "budget overflow rollback after divergent project.save must mark session dirty");
+
+        // Subsequent save reconciles cleanly without false external_modification conflict.
+        session.execute("project.save", json!({ "path": path_str })).unwrap();
+        assert!(!session.is_dirty());
+    }
+
+    #[test]
+    fn atomic_batch_dirty_state_distinguishes_divergent_vs_non_divergent_persisted_writes() {
+        let dir = curvebook_testkit::TempDirGuard::new("batch-dirty-cases").expect("temp dir");
+        let existing_path = dir.path().join("existing.curvebook");
+        let existing_str = existing_path.to_string_lossy().into_owned();
+        let new_path = dir.path().join("new_out.curvebook");
+        let new_str = new_path.to_string_lossy().into_owned();
+        let cancel = AtomicBool::new(false);
+
+        // Case 1: Unsaved clean session (file_path = None) mutates, saves to a new path, then fails.
+        let mut unsaved = Session::from_document(ProjectDocument::new("Unsaved").unwrap());
+        assert!(!unsaved.is_dirty() && unsaved.file_path().is_none());
+        let err_new = unsaved
+            .execute_batch_atomic(
+                &[
+                    BatchCommandStep::new("sheet.createData", json!({ "sheet_id": "d-new", "title": "New", "kind": "column", "rows": 2, "cols": 1 })),
+                    BatchCommandStep::new("project.save", json!({ "path": new_str })),
+                    BatchCommandStep::new("nonexistent.cmd", json!({})),
+                ],
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("must fail");
+        assert_eq!(err_new.persisted_filesystem_steps, vec![(1, String::from("project.save"))]);
+        assert!(unsaved.document().data_sheet(&SheetId::new("d-new")).is_none());
+        assert!(unsaved.file_path().is_none());
+        assert!(unsaved.is_dirty(), "unsaved session must become dirty when persisted save wrote divergent content");
+
+        // Case 2: Clean saved session runs project.save BEFORE any mutation, then mutates and fails.
+        // Because disk received the unchanged baseline document, in-memory state matches disk.
+        let mut saved = Session::new();
+        saved.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 })).unwrap();
+        saved.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 5.0 })).unwrap();
+        saved.execute("project.save", json!({ "path": existing_str })).unwrap();
+        assert!(!saved.is_dirty());
+
+        let err_same = saved
+            .execute_batch_atomic(
+                &[
+                    BatchCommandStep::new("project.save", json!({ "path": existing_str })),
+                    BatchCommandStep::new("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 })),
+                    BatchCommandStep::new("nonexistent.cmd", json!({})),
+                ],
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("must fail");
+        assert_eq!(err_same.persisted_filesystem_steps, vec![(0, String::from("project.save"))]);
+        assert_eq!(first_column_cell_number(&saved, "d1"), Some(5.0));
+        assert!(!saved.is_dirty(), "clean session must remain clean when persisted save matched baseline content");
+
+        // Case 3: Inline project.save (return_bytes: true, no path) never writes to disk.
+        let err_inline = saved
+            .execute_batch_atomic(
+                &[
+                    BatchCommandStep::new("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 123.0 })),
+                    BatchCommandStep::new("project.save", json!({ "return_bytes": true })),
+                    BatchCommandStep::new("nonexistent.cmd", json!({})),
+                ],
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("must fail");
+        assert!(err_inline.persisted_filesystem_steps.is_empty());
+        assert!(!saved.is_dirty(), "in-memory project.save without disk write must keep clean state on rollback");
     }
 }

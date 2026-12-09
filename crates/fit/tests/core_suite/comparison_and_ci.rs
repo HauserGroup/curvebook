@@ -121,6 +121,172 @@ fn fa_sec07_06_compare_models_rejects_unconverged_and_objective_reversal() {
 }
 
 #[test]
+fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_aicc() {
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ResultCell};
+    use curvebook_fit::diagnostics::compare_models_aicc;
+    use curvebook_fit::solver::{SynchronizedComparisonRequest, compare_models_question, compare_models_synchronized};
+
+    let hooks = HookContext::default();
+    let xs = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| 12.0 + 88.0 * (-0.35 * x).exp()).collect();
+    let ds = [series_xy(0, "Decay", &xs, &ys)];
+
+    let line = get_builtin_model("straight_line").unwrap();
+    let decay = get_builtin_model("one_phase_decay").unwrap();
+    let cfg = SolverConfig { compute_profile_ci: false, ..SolverConfig::default() };
+    let fit_line = fit_with(line.as_ref(), &ds, &cfg);
+    let fit_decay = fit_with(decay.as_ref(), &ds, &cfg);
+    assert_eq!((fit_line.status, fit_decay.status), (FitStatus::Converged, FitStatus::Converged));
+
+    // Non-nested `straight_line` vs `one_phase_decay` (both directions) must never produce F-test or LRT p-values.
+    for (primary_model, primary_fit, alt_model) in [(line.as_ref(), &fit_line, decay.as_ref()), (decay.as_ref(), &fit_decay, line.as_ref())] {
+        for (spec, method) in [
+            (
+                ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: alt_model.id().to_owned() },
+                ModelComparisonMethod::ExtraSumOfSquaresF,
+            ),
+            (
+                ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: alt_model.id().to_owned() },
+                ModelComparisonMethod::LikelihoodRatioTest,
+            ),
+        ] {
+            let err = compare_models(primary_fit, alt_model, &ds, &hooks, &cfg, &spec).unwrap_err();
+            assert!(matches!(&err, FitError::InvalidParameter { name: "comparison", reason } if reason.contains("NotNested")));
+
+            let checked = compare_models_checked(primary_fit, alt_model, &ds, &hooks, &cfg, &spec).unwrap();
+            assert!(!checked.is_applicable() && matches!(checked.outcome, ModelComparisonOutcome::NotNested { .. }));
+
+            let (_, sync_res) = compare_models_synchronized(&SynchronizedComparisonRequest {
+                primary_model,
+                primary_fit,
+                alt_model,
+                datasets: &ds,
+                hooks: &hooks,
+                config: &cfg,
+                spec: &spec,
+            })
+            .unwrap();
+            assert!(!sync_res.is_applicable() && matches!(sync_res.outcome, ModelComparisonOutcome::NotNested { .. }));
+
+            let q_res = compare_models_question(
+                primary_model,
+                primary_fit,
+                &ds,
+                &hooks,
+                &cfg,
+                method,
+                &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_model.id().to_owned() },
+                false,
+                None,
+            )
+            .unwrap();
+            assert!(!q_res.outcome.is_applicable() && matches!(q_res.outcome, ModelComparisonOutcome::NotNested { .. }));
+        }
+    }
+
+    // End-to-end `execute_analysis` emits no numeric p-value and records a violated nesting checklist item.
+    let sheet = xy_sheet_single("xy-non-nested", "NonNested", "Decay", &xs, &ys);
+    for comp_spec in [
+        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "one_phase_decay".to_owned() },
+        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "one_phase_decay".to_owned() },
+    ] {
+        let rs = exec_nl(&sheet, NonlinearFitSpec { comparison: Some(comp_spec), ..NonlinearFitSpec::new("straight_line") });
+        assert!(rs.checklist.iter().any(|c| c.assumption == "Model comparison nesting" && c.status == ChecklistStatus::Violated));
+        let cmp_tab = rs.tabs.iter().find(|t| t.kind == curvebook_doc::ResultTabKind::ModelComparison).expect("comparison tab");
+        let p_idx = cmp_tab.row_labels.iter().position(|l| l == "P value").expect("P value row");
+        assert_eq!(cmp_tab.rows[p_idx][0], ResultCell::Text(String::from("Not applicable")));
+    }
+
+    // AICc remains available for the exact same non-nested pair and matches `compare_models_aicc` reference values.
+    let aicc_spec = ModelComparisonSpec::Aicc { alternative_equation_id: "one_phase_decay".to_owned() };
+    let (alt_decay, aicc_out) = compare_models(&fit_line, decay.as_ref(), &ds, &hooks, &cfg, &aicc_spec).unwrap();
+    let ModelComparisonOutcome::Aicc(aicc) = aicc_out else { panic!("expected Aicc, got {aicc_out:?}") };
+    let expected_aicc = compare_models_aicc(fit_line.weighted_ss, fit_line.k_free, alt_decay.weighted_ss, alt_decay.k_free, fit_line.n_obs).unwrap();
+    assert!((aicc.aicc_a - expected_aicc.aicc_a).abs() < 1e-12);
+    assert!((aicc.aicc_b - expected_aicc.aicc_b).abs() < 1e-12);
+    assert!((aicc.delta_aicc - expected_aicc.delta_aicc).abs() < 1e-12);
+    assert_eq!(aicc.preferred_index, 1);
+}
+
+#[test]
+fn nested_equation_pairs_and_same_equation_questions_preserve_f_and_lrt_and_reject_df_reversal() {
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ParameterRule, ParameterScope};
+    use curvebook_fit::solver::compare_models_question;
+
+    let hooks = HookContext::default();
+    let xs = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| 12.0 + 88.0 * (-0.35 * x).exp()).collect();
+    let ds = [series_xy(0, "Decay", &xs, &ys)];
+
+    let line = get_builtin_model("straight_line").unwrap();
+    let decay = get_builtin_model("one_phase_decay").unwrap();
+    let poly2 = get_builtin_model("polynomial_2").unwrap();
+    let cfg = SolverConfig { compute_profile_ci: false, ..SolverConfig::default() };
+    let fit_line = fit_with(line.as_ref(), &ds, &cfg);
+    let fit_decay = fit_with(decay.as_ref(), &ds, &cfg);
+
+    let (_, f_nested) = compare_models(
+        &fit_line,
+        poly2.as_ref(),
+        &ds,
+        &hooks,
+        &cfg,
+        &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
+    )
+    .unwrap();
+    assert!(matches!(f_nested, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if f.df_num == 1 && f.p_value.is_finite() && f.p_value < 0.01));
+
+    let (_, lrt_nested) = compare_models(
+        &fit_line,
+        poly2.as_ref(),
+        &ds,
+        &hooks,
+        &cfg,
+        &ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "polynomial_2".to_owned() },
+    )
+    .unwrap();
+    assert!(
+        matches!(lrt_nested, ModelComparisonOutcome::LikelihoodRatioTest(lrt) if lrt.df_diff == 1 && lrt.p_value.is_finite() && lrt.p_value < 0.01)
+    );
+
+    let q_theo = compare_models_question(
+        decay.as_ref(),
+        &fit_decay,
+        &ds,
+        &hooks,
+        &cfg,
+        ModelComparisonMethod::ExtraSumOfSquaresF,
+        &ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Plateau"), theoretical_value: 0.0 },
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(q_theo.outcome, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if f.df_num == 1 && f.preferred_complex_model && f.p_value < 1e-4)
+    );
+
+    let mut over_constrained = cfg.clone();
+    over_constrained.parameter_rules.push(ParameterRule {
+        name: String::from("B2"),
+        scope: ParameterScope::Constant(1.0),
+        initial_override: None,
+        lower_bound: None,
+        upper_bound: None,
+    });
+    assert!(matches!(
+        compare_models(
+            &fit_line,
+            poly2.as_ref(),
+            &ds,
+            &hooks,
+            &over_constrained,
+            &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "polynomial_2".to_owned() },
+        ),
+        Err(FitError::InvalidParameter { name: "comparison", .. })
+    ));
+}
+
+#[test]
 fn r1_s03_06_robust_cauchy_suppresses_parametric_inference_and_comparisons() {
     let model = dsl_compile("Y = A*exp(-K*X)");
     let (xs, ys) = ([0.0, 1.0, 2.0, 4.0, 8.0, 12.0], [100.0, 74.1, 54.9, 30.1, 9.1, 2.7]);

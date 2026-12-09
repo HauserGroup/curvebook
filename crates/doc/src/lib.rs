@@ -119,7 +119,7 @@ pub use links::{
     transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
-pub use project::{LegacyLinkRef, NamedCheckpoint, ProjectDocument, SheetFolderKind};
+pub use project::{LegacyLinkRef, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex};
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
