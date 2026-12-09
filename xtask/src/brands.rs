@@ -3,18 +3,17 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::Path;
 
-use flate2::read::{GzDecoder, ZlibDecoder};
-
 use crate::rust_lex::{ExtractedLiteral, RustLexer, count_newlines};
+pub use crate::scan_util::DistScanStats;
 use crate::scan_util::{
-    TomlEntry, ZIP_CONTAINER_EXTS, extract_html_tag_name, find_html_comment_end, find_html_raw_close_tag_start, find_html_tag_close, looks_like_zip,
-    lower_ext, norm_rel, parse_html_tag_attributes, parse_toml_entries, report_gate_result, walk_dist_files, words_has,
+    MAX_DIST_SCAN_BYTES, TomlEntry, ZipOpenError, archive_leaf_name, decode_text_or_skip, extract_html_tag_name, find_html_comment_end,
+    find_html_raw_close_tag_start, find_html_tag_close, inflate_gzip_bounded, inflate_zlib_bounded, is_zip_container, lower_ext, norm_rel,
+    open_zip_at_depth, parse_html_tag_attributes, parse_toml_entries, path_contains_dir, run_repo_and_dist_gate, visit_ascii_graphic_runs,
+    visit_ascii_runs_with_nul_fallback, visit_zip_comments, walk_dist_entries, words_has,
 };
 use crate::text_decode::{decode_utf8_or_utf16, decode_utf16, decode_xml_html_entities};
-use crate::zip_read::{ZipArchive, ZipLimits};
 
 pub(crate) const BRANDS: &str = "graphpad dotmatics prism instat statmate jmp spss minitab originlab originpro sigmaplot systat statistica xlstat";
 pub(crate) const PRE_RENAME_ASSET_BRANDS: &str = "lumencraft";
@@ -53,8 +52,6 @@ const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
     "png jpg jpeg gif webp bmp tif tiff ico icns avif svgz pdf eps icc icm cur ani ase aco ttf otf ttc woff woff2 eot pfb mp4 wav mp3";
-const MAX_DIST_FILE_BYTES: usize = 256 * 1024 * 1024;
-const MAX_GZIP_INFLATE_BYTES: usize = 1_048_576;
 const MAX_SVG_DATA_URI_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,31 +67,13 @@ impl std::fmt::Display for BrandHit {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DistScanStats {
-    pub files: usize,
-    pub archive_entries: usize,
-}
-
 pub fn run(root: &Path) -> Result<(), String> {
-    let files = crate::repo_files(root)?;
-    let mut hits = scan_repo_checked(root, &files)?;
-    let dist_stats = root.join("dist").exists().then(|| scan_dist_artefacts_with_stats(&root.join("dist"))).transpose()?.map(|(s, dh)| {
-        hits.extend(dh);
-        s
-    });
-    report_gate_result(
-        || match dist_stats {
-            Some(s) => format!(
-                "brands: 0 unapproved brand or suite mentions across {} tracked files and {} dist/ files ({} archive entries)",
-                files.len(),
-                s.files,
-                s.archive_entries
-            ),
-            None => format!("brands: 0 unapproved brand or suite mentions across {} tracked files", files.len()),
-        },
+    run_repo_and_dist_gate(
+        root,
+        scan_repo_checked,
+        scan_dist_artefacts_with_stats,
+        "brands: 0 unapproved brand or suite mentions",
         "unapproved brand/suite mention(s)",
-        &hits,
     )
 }
 
@@ -102,19 +81,19 @@ pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>,
     let (mut hits, mut errs) = (Vec::new(), Vec::new());
     for path in files.iter().filter(|p| !skip_path(p)) {
         scan_tracked_path_name(path, &mut hits);
-        let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&root.join(path), MAX_DIST_FILE_BYTES)
+        let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&root.join(path), MAX_DIST_SCAN_BYTES)
             .map_err(|e| errs.push(format!("cannot scan {path}: {e}")))
         else {
             continue;
         };
         let ext = lower_ext(path);
         let handled = try_scan_doc_binary_metadata(path, &ext, &bytes, false, &mut hits).unwrap_or_else(|e| (errs.push(e), true).1);
-        if looks_like_zip(&bytes) || ZIP_CONTAINER_EXTS.contains(&ext.as_str()) {
+        if is_zip_container(path, &bytes, &[]) {
             if let Err(e) = scan_zip_container_bytes(path, &bytes, 0, &mut DistScanStats::default(), &mut hits) {
                 errs.push(e);
             }
         } else if !handled {
-            match decode_text_file(path, &bytes) {
+            match decode_text_or_skip(path, &bytes, is_binary_asset_ext(path)) {
                 Ok(Some(text)) => {
                     if let Err(e) = scan_file_checked(path, &text, &mut hits) {
                         errs.push(e);
@@ -132,9 +111,6 @@ pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>,
     Ok(hits)
 }
 
-fn path_contains_dir(t: &str, dir: &str) -> bool {
-    t == dir || t.starts_with(&format!("{dir}/")) || t.contains(&format!("/{dir}/")) || t.ends_with(&format!("/{dir}"))
-}
 pub(crate) fn is_plan_prism_path(path: &str) -> bool {
     path_contains_dir(&norm_rel(path), PLAN_PRISM_SCOPE)
 }
@@ -226,24 +202,8 @@ pub(crate) fn mask_attributed_upstream_url<'a>(path: &str, text: &'a str, allow_
     Cow::Owned(out)
 }
 
-fn read_bounded<R: Read>(r: R) -> Result<Vec<u8>, ()> {
-    let mut out = Vec::new();
-    r.take((MAX_GZIP_INFLATE_BYTES + 1) as u64).read_to_end(&mut out).map_err(|_| ())?;
-    (out.len() <= MAX_GZIP_INFLATE_BYTES).then_some(out).ok_or(())
-}
-
-pub(crate) fn inflate_gzip_bounded(gz: &[u8]) -> Result<Vec<u8>, ()> {
-    read_bounded(GzDecoder::new(gz))
-}
-
-fn inflate_zlib_bounded(zlib: &[u8]) -> Result<Vec<u8>, ()> {
-    read_bounded(ZlibDecoder::new(zlib))
-}
-
 fn is_macos_ds_store(path: &str, bytes: &[u8]) -> bool {
-    let fname = path.replace('\\', "/");
-    let leaf = fname.rsplit(['/', '!']).next().unwrap_or(fname.as_str());
-    matches!(leaf, "DS_Store" | ".DS_Store") && bytes.starts_with(b"\x00\x00\x00\x01Bud1")
+    matches!(archive_leaf_name(path), "DS_Store" | ".DS_Store") && bytes.starts_with(b"\x00\x00\x00\x01Bud1")
 }
 
 fn detect_icon_magic(bytes: &[u8]) -> Option<&'static str> {
@@ -285,22 +245,7 @@ fn latin1_to_string(bytes: &[u8]) -> String {
 }
 
 fn scan_binary_ascii_runs(source: &str, line: usize, bytes: &[u8], out: &mut Vec<BrandHit>) {
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        if !(bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
-            idx += 1;
-            continue;
-        }
-        let start = idx;
-        while idx < bytes.len() && (bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
-            idx += 1;
-        }
-        if idx - start >= 3
-            && let Ok(run) = std::str::from_utf8(&bytes[start..idx])
-        {
-            check_single_string_with_extra(source, line, run, PrismPolicy::Strict, true, out);
-        }
-    }
+    visit_ascii_graphic_runs(bytes, 3, |run| check_single_string_with_extra(source, line, run, PrismPolicy::Strict, true, out));
 }
 
 fn scan_metadata_blob(source: &str, idx: usize, payload: &[u8], out: &mut Vec<BrandHit>) {
@@ -311,11 +256,7 @@ fn scan_metadata_blob(source: &str, idx: usize, payload: &[u8], out: &mut Vec<Br
         let xml = String::from_utf8_lossy(payload);
         scan_xml_text_fragment(source, idx, &xml, false, out);
     }
-    scan_binary_ascii_runs(source, idx, payload, out);
-    if payload.contains(&0) {
-        let stripped: Vec<u8> = payload.iter().copied().filter(|&b| b != 0).collect();
-        scan_binary_ascii_runs(source, idx, &stripped, out);
-    }
+    visit_ascii_runs_with_nul_fallback(payload, 3, |run| check_single_string_with_extra(source, idx, run, PrismPolicy::Strict, true, out));
 }
 
 pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
@@ -881,17 +822,14 @@ fn try_scan_doc_binary_metadata(path: &str, ext: &str, bytes: &[u8], allow_packa
         "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "avif" => hits.extend(check_raster_metadata_checked(path, kind, bytes)?),
         "pdf" => hits.extend(check_pdf_metadata_checked(path, bytes)?),
         "ds_store" => {
-            let ascii_runs: String = bytes.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
-            let nul_stripped: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
-            let utf16_ascii: String = nul_stripped.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '\n' }).collect();
             let from = hits.len();
-            scan_strict_label_words(path, &ascii_runs, allow_packaged, hits);
-            scan_strict_label_words(path, &utf16_ascii, allow_packaged, hits);
+            visit_ascii_runs_with_nul_fallback(bytes, 3, |run| scan_strict_label_words(path, run, allow_packaged, hits));
             dedup_tail_hits(hits, from);
         }
         "svgz" => {
             let raw = inflate_gzip_bounded(bytes).map_err(|()| format!("cannot scan {path}: corrupt or oversized .svgz gzip payload"))?;
-            let svg = decode_text_file(path, &raw)?.ok_or_else(|| format!("cannot scan {path}: .svgz payload is not valid UTF-8/UTF-16 SVG text"))?;
+            let svg = decode_text_or_skip(path, &raw, true)?
+                .ok_or_else(|| format!("cannot scan {path}: .svgz payload is not valid UTF-8/UTF-16 SVG text"))?;
             let from = hits.len();
             scan_suite_lines_with_scope(path, &svg, allow_packaged, hits);
             hits.extend(check_svg_metadata_checked(path, &svg)?);
@@ -946,14 +884,6 @@ fn scan_tracked_path_name(path: &str, out: &mut Vec<BrandHit>) {
 
 fn is_binary_asset_ext(path: &str) -> bool {
     words_has(BINARY_ASSET_EXT, &lower_ext(path))
-}
-fn decode_text_file(path: &str, bytes: &[u8]) -> Result<Option<String>, String> {
-    match decode_utf8_or_utf16(bytes) {
-        Ok(Some(text)) => Ok(Some(text)),
-        Err(err) => Err(format!("cannot scan {path}: {err}")),
-        Ok(None) if is_binary_asset_ext(path) => Ok(None),
-        Ok(None) => Err(format!("cannot scan {path}: file is not valid UTF-8 or UTF-16")),
-    }
 }
 fn skip_path(path: &str) -> bool {
     words_has(SELF_SCANNER_PATHS, &norm_rel(path))
@@ -2249,20 +2179,18 @@ fn scan_dir_files(
     include_adapted: bool,
     check_forbidden: bool,
 ) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    let files = walk_dist_files(dir)?;
-    let (mut stats, mut hits) = (DistScanStats { files: files.len(), archive_entries: 0 }, Vec::new());
-    for rel in files {
-        let display = display_prefix.map_or_else(|| rel.clone(), |p| format!("{p}/{rel}"));
-        if check_forbidden && is_forbidden_bundled_dir(&rel) {
-            let brand = if is_corpus_path(&rel) { "corpus" } else { "prism" };
+    let (mut stats, mut hits) = (DistScanStats::default(), Vec::new());
+    stats.files = walk_dist_entries(dir, |rel, full| {
+        let display = display_prefix.map_or_else(|| rel.to_owned(), |p| format!("{p}/{rel}"));
+        if check_forbidden && is_forbidden_bundled_dir(rel) {
+            let brand = if is_corpus_path(rel) { "corpus" } else { "prism" };
             hits.push(BrandHit { path: display, line: 1, brand });
-            continue;
+            return Ok(());
         }
-        scan_strict_label_words(&display, &rel, include_adapted, &mut hits);
-        let bytes =
-            curvebook_platform::fs::read_regular_file_bytes(&dir.join(&rel), MAX_DIST_FILE_BYTES).map_err(|e| format!("read file {rel}: {e}"))?;
-        scan_dist_bytes(&display, &bytes, 0, &mut stats, &mut hits)?;
-    }
+        scan_strict_label_words(&display, rel, include_adapted, &mut hits);
+        let bytes = curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES).map_err(|e| format!("read file {rel}: {e}"))?;
+        scan_dist_bytes(&display, &bytes, 0, &mut stats, &mut hits)
+    })?;
     Ok((stats, hits))
 }
 
@@ -2303,16 +2231,13 @@ fn scan_zip_container_bytes(
     stats: &mut DistScanStats,
     hits: &mut Vec<BrandHit>,
 ) -> Result<(), String> {
-    if depth >= 2 {
-        return Err(format!("{display_path}: nested archive depth exceeded (max depth 2)"));
-    }
-    let zip = ZipArchive::from_bytes_with_limits(bytes, ZipLimits::default()).map_err(|e| format!("cannot inspect archive `{display_path}`: {e}"))?;
-    if !zip.archive_comment().is_empty() {
-        scan_strict_label_words(&format!("{display_path}#comment"), &String::from_utf8_lossy(zip.archive_comment()), true, hits);
-    }
-    for (name, comment) in zip.entry_comments() {
-        scan_strict_label_words(&format!("{display_path}!{name}#comment"), &String::from_utf8_lossy(comment), true, hits);
-    }
+    let zip = open_zip_at_depth(bytes, depth).map_err(|err| match err {
+        ZipOpenError::MaxDepth => format!("{display_path}: nested archive depth exceeded (max depth 2)"),
+        ZipOpenError::Invalid(e) => format!("cannot inspect archive `{display_path}`: {e}"),
+    })?;
+    visit_zip_comments(display_path, &zip, |cpath, comment| {
+        scan_strict_label_words(cpath, &String::from_utf8_lossy(comment), true, hits);
+    });
     for (name, entry_bytes) in zip.iter() {
         stats.archive_entries += 1;
         let entry_path = format!("{display_path}!{name}");
@@ -2330,14 +2255,14 @@ fn scan_zip_container_bytes(
 fn scan_dist_bytes(display_path: &str, bytes: &[u8], depth: usize, stats: &mut DistScanStats, hits: &mut Vec<BrandHit>) -> Result<(), String> {
     let ext = lower_ext(display_path);
     let scanned_doc = try_scan_doc_binary_metadata(display_path, &ext, bytes, true, hits)?;
-    let is_zip = looks_like_zip(bytes) || ZIP_CONTAINER_EXTS.contains(&ext.as_str());
+    let is_zip = is_zip_container(display_path, bytes, &[]);
     if is_zip {
         scan_zip_container_bytes(display_path, bytes, depth, stats, hits)?;
     }
     if scanned_doc || is_zip {
         return Ok(());
     }
-    let text = match decode_text_file(display_path, bytes) {
+    let text = match decode_text_or_skip(display_path, bytes, is_binary_asset_ext(display_path)) {
         Ok(Some(s)) => s,
         Ok(None) => return Ok(()),
         Err(err) => return if is_native_binary_blob(display_path, bytes) { Ok(()) } else { Err(err) },
@@ -2374,7 +2299,7 @@ pub(crate) fn scan_compliance_text(display_path: &str, text: &str) -> Vec<BrandH
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan_util::test_support::{TestDir, to_utf16_bytes};
+    use crate::scan_util::test_support::{TestDir, to_utf16_bytes, zip_bytes};
 
     type RustCase = (&'static str, &'static str, &'static [(usize, &'static str)]);
     fn scan(path: &str, text: &str) -> Vec<BrandHit> {
@@ -2480,9 +2405,7 @@ mod tests {
             scan_repo_checked(dir.path(), &files).unwrap(),
             vec![hit("packaging/windows/app.rc", 1, "graphpad"), hit("crates/ui-egui/src/PrismStyle.rs", 1, "prism")]
         );
-        let mut zw = crate::zip_read::TestZipWriter::new();
-        zw.add_file("meta.txt", b"OriginPro".to_vec()).unwrap();
-        dir.write_bytes("dist/book.zip", &zw.finish().unwrap());
+        dir.write_bytes("dist/book.zip", &zip_bytes(&[("meta.txt", b"OriginPro")]));
         dir.write("dist/docs/audit/leak.md", "x");
         let dh = scan_dist_artefacts(&dir.join("dist")).unwrap();
         assert!(dh.iter().any(|h| h.brand == "originpro") && dh.iter().any(|h| h.path == "docs/audit/leak.md"));
@@ -2522,9 +2445,7 @@ mod tests {
 
         let dist_dir = TestDir::new("brands-corpus-dist");
         dist_dir.write("app/corpus/data.txt", "clean");
-        let mut zw = crate::zip_read::TestZipWriter::new();
-        zw.add_file("corpus/data.txt", b"clean".to_vec()).unwrap();
-        dist_dir.write_bytes("pkg.zip", &zw.finish().unwrap());
+        dist_dir.write_bytes("pkg.zip", &zip_bytes(&[("corpus/data.txt", b"clean")]));
         let dist_hits = super::scan_dist_artefacts(dist_dir.path()).unwrap();
         assert!(dist_hits.iter().any(|h| h.path == "app/corpus/data.txt" && h.brand == "corpus"), "{dist_hits:?}");
         assert!(dist_hits.iter().any(|h| h.path == "pkg.zip!corpus/data.txt" && h.brand == "corpus"), "{dist_hits:?}");
@@ -2575,9 +2496,7 @@ mod tests {
         let dist = TestDir::new("brands-pzfx-root-dist");
         dist.write("docs/readme.txt", &format!("{root}\n"));
         dist.write("docs-site/guide.html", &format!("<p>{root}</p>\n"));
-        let mut zw = crate::zip_read::TestZipWriter::new();
-        zw.add_file("meta.txt", root.as_bytes().to_vec()).unwrap();
-        dist.write_bytes("bundle.zip", &zw.finish().unwrap());
+        dist.write_bytes("bundle.zip", &zip_bytes(&[("meta.txt", root.as_bytes())]));
         let mut elf = b"\x7FELF\x00\x00".to_vec();
         elf.extend_from_slice(root.as_bytes());
         elf.push(0);

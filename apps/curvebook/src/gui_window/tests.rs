@@ -80,7 +80,7 @@ impl GuiHarness {
         self.req_tx
             .as_ref()
             .ok_or_else(|| String::from("live control not enabled"))?
-            .send(LiveControlRequest { raw_bytes, auth: self.auth.clone(), conn_authenticated: true, reply_tx: tx })
+            .send(LiveControlRequest { raw_bytes, auth: self.auth.clone(), conn_authenticated: true, evicted: None, reply_tx: tx })
             .map_err(|e| e.to_string())?;
         for _ in 0..24 {
             let _ = self.step(Vec::new());

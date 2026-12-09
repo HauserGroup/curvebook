@@ -15,7 +15,7 @@ For a standard installation or to set up an AI assistant, start with [Install Cu
 Start the desktop app with `--control <port>` to open a loopback TCP listener on `127.0.0.1:<port>` that accepts JSON lines. You can also add `--window` or set `CURVEBOOK_CONTROL_TOKEN`. CurveBook never listens on a non-loopback network address.
 
 - Framing: Send one UTF-8 JSON object per line, ending with `\n`. Each line can be up to 16 MiB.
-- Authentication: Supply the bearer token either in an `"auth"` handshake or in a `"token"` field on each request. The token comes from `CURVEBOOK_CONTROL_TOKEN`, `--control-token`, or the `control-<port>.token` file.
+- Authentication: Supply the bearer token either in an `"auth"` handshake or in a `"token"` field on each request. The token comes from `--control-token-file <path>` (a private regular file, `0600` on Unix), `CURVEBOOK_CONTROL_TOKEN`, or the auto-generated `control-<port>.token` file. Passing a raw token via `--control-token` on the command line is rejected. Note that `CURVEBOOK_CONTROL_TOKEN` avoids cross-user `argv` exposure in process listings, but environment variables do not protect a secret from hostile processes running under the same user account.
 - Method name: Each request names its method in `"method"` or in the alias `"op"`.
 
 An example request and its response:

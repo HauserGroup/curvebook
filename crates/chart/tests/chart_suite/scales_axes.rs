@@ -734,7 +734,7 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
         scene
             .primitives
             .iter()
-            .any(|p| matches!(p, ScenePrimitive::Path { fill: Some(FillPaint { color }), stroke: None, .. } if color.a > 0 && color.a <= 64))
+            .any(|p| matches!(p, ScenePrimitive::Path { fill: Some(FillPaint { color, .. }), stroke: None, .. } if color.a > 0 && color.a <= 64))
     );
     // Oval/ellipse emits CubicTo commands
     assert!(

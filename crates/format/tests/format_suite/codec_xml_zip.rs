@@ -6,9 +6,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use curvebook_format::xml::{is_valid_xml10_char, lookup_named_xml_entity};
 use curvebook_format::{
-    FormatError, MAX_XML_BYTES, MAX_XML_OPAQUE_BYTES, SkippedOpaqueElement, XmlElement, XmlEncoding, XmlLimits, XmlNode, XmlParseOptions, XmlWriter,
-    ZipArchive, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions, classify_zip_entry_name, decode_cp437, detect_xml_encoding, parse_xml,
-    parse_xml_bytes, parse_xml_bytes_with_options, parse_xml_with_limits, parse_xml_with_options, sanitize_zip_path, sanitize_zip_path_with_options,
+    FormatError, MAX_XML_BYTES, MAX_XML_DOM_BYTES, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, SkippedOpaqueElement, XmlElement, XmlEncoding, XmlLimits,
+    XmlNode, XmlParseOptions, XmlWriter, ZipArchive, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions, classify_zip_entry_name, decode_cp437,
+    detect_xml_encoding, parse_xml, parse_xml_bytes, parse_xml_bytes_with_options, parse_xml_with_limits, parse_xml_with_options, sanitize_zip_path,
+    sanitize_zip_path_with_options,
 };
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -263,6 +264,96 @@ fn xml_whitespace_only_text_nodes_exempt_from_max_nodes_but_count_bytes_and_pres
     // Mixed-content inter-element space is still preserved!
     let mixed = parse_xml("<Title><b>Alpha</b> <i>Beta</i></Title>").unwrap();
     assert_eq!(mixed.plain_text(), "Alpha Beta");
+}
+
+#[test]
+fn xml_dom_heap_budget_rejects_shallow_element_flood_under_default_limits() {
+    // 700,000 tiny `<a/>` siblings are ~2.8 MiB raw XML and 700,001 nodes (both well below
+    // MAX_XML_BYTES = 64 MiB and MAX_XML_NODES = 2_000_000), yet their retained Vec<XmlNode>
+    // backing storage + String allocations exceed MAX_XML_DOM_BYTES (64 MiB).
+    let count = 700_000_usize;
+    let mut xml = String::with_capacity(count * 4 + 16);
+    xml.push_str("<r>");
+    for _ in 0..count {
+        xml.push_str("<a/>");
+    }
+    xml.push_str("</r>");
+
+    assert!(xml.len() < MAX_XML_BYTES / 16);
+    assert!(count + 1 < MAX_XML_NODES);
+
+    let err = parse_xml(&xml).expect_err("shallow <a/> flood must be rejected by DOM heap budget");
+    assert!(
+        matches!(err, FormatError::XmlParse { ref reason, .. } if reason.contains("DOM heap") && reason.contains("budget")),
+        "expected DOM heap budget error, got {err:?}"
+    );
+}
+
+#[test]
+fn xml_dom_heap_budget_validates_bounds_and_charges_elements_attrs_whitespace_and_cdata() {
+    // Invalid max_dom_bytes configurations are rejected before parsing.
+    assert!(matches!(
+        parse_xml_with_options("<r/>", &XmlParseOptions::default().with_max_dom_bytes(0)),
+        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap budget")
+    ));
+    assert!(matches!(
+        parse_xml_with_options("<r/>", &XmlParseOptions::default().with_max_dom_bytes(MAX_XML_DOM_BYTES + 1)),
+        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap budget")
+    ));
+
+    // 1. Tiny elements: raw XML is tiny, but children Vec<XmlNode> growth + name strings exceed 1 KiB.
+    let mut tiny_elems = String::from("<r>");
+    for _ in 0..16 {
+        tiny_elems.push_str("<a/>");
+    }
+    tiny_elems.push_str("</r>");
+    let tight = XmlParseOptions::default().with_max_dom_bytes(1024);
+    assert!(tiny_elems.len() < 128);
+    assert!(matches!(
+        parse_xml_with_options(&tiny_elems, &tight),
+        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+    ));
+    assert!(parse_xml_with_options(&tiny_elems, &XmlParseOptions::default().with_max_dom_bytes(4096)).is_ok());
+
+    // 2. Dense attributes: attrs Vec<(String, String)> growth + key/value strings exceed 1 KiB.
+    let mut dense_attrs = String::from("<r");
+    for i in 0..24 {
+        dense_attrs.push_str(&format!(" a{i}=\"{i}\""));
+    }
+    dense_attrs.push_str("/>");
+    assert!(dense_attrs.len() < 256);
+    assert!(matches!(
+        parse_xml_with_options(&dense_attrs, &tight),
+        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+    ));
+    assert!(parse_xml_with_options(&dense_attrs, &XmlParseOptions::default().with_max_dom_bytes(8192)).is_ok());
+
+    // 3. Whitespace-only text nodes: exempt from max_nodes, but still charge children Vec growth
+    //    and String heap overhead against max_dom_bytes.
+    let mut ws_xml = String::from("<r>");
+    for _ in 0..8 {
+        ws_xml.push_str(" <a/>");
+    }
+    ws_xml.push_str(" </r>");
+    let ws_budget = XmlParseOptions::default().with_limits(XmlLimits { max_bytes: 4096, max_depth: 16, max_nodes: 9 }).with_max_dom_bytes(1024);
+    assert!(matches!(
+        parse_xml_with_options(&ws_xml, &ws_budget),
+        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+    ));
+    let ws_ok = XmlParseOptions::default().with_limits(XmlLimits { max_bytes: 4096, max_depth: 16, max_nodes: 9 }).with_max_dom_bytes(4096);
+    assert!(parse_xml_with_options(&ws_xml, &ws_ok).is_ok());
+
+    // 4. CDATA nodes also charge children Vec growth + String heap overhead.
+    let mut cdata_xml = String::from("<r>");
+    for _ in 0..16 {
+        cdata_xml.push_str("<![CDATA[x]]>");
+    }
+    cdata_xml.push_str("</r>");
+    assert!(matches!(
+        parse_xml_with_options(&cdata_xml, &tight),
+        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+    ));
+    assert!(parse_xml_with_options(&cdata_xml, &XmlParseOptions::default().with_max_dom_bytes(4096)).is_ok());
 }
 
 #[test]

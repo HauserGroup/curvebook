@@ -203,6 +203,9 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::ChangeGraphType { .. } => {
                     let close = act != "apply";
                     let intents = app.canvas_dialogs.change_graph_type.commit_intents(app.document());
+                    if intents.is_empty() {
+                        return Err(bad_input("no graph preset selected for Change Graph Type"));
+                    }
                     let res = commit_many_intents_opt_close(app, intents, close)?;
                     if close {
                         super::graph_modals::reset_graph_modal_on_close(&mut app.egui_views.graph_modals);
@@ -325,7 +328,8 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::ImportReshape => {
                     let payload = crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::Reshape)?;
                     app.canvas_dialogs.close_dialog();
-                    Ok(json!({ "action": act, "mutated": true, "payload": payload }))
+                    clear_modal_text_buffers(app);
+                    Ok(json!({ "action": act, "command_id": "ui.importReshape.commit", "mutated": true, "payload": payload }))
                 }
                 ActiveDialog::ImportDataPreview => {
                     if app.grid.import.destination == crate::import_state::SpreadsheetImportDestination::OpenAsNewProject && app.session.is_dirty() {
@@ -334,8 +338,13 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                         app.egui_views.app_modals.unsaved_changes_open = true;
                         return Ok(json!({ "action": act, "prompted_unsaved": true }));
                     }
-                    let payload = crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::DataPreview)?;
-                    Ok(json!({ "action": act, "mutated": true, "payload": payload }))
+                    let out = crate::import_state::commit_spreadsheet_import_preview(app)?;
+                    clear_modal_text_buffers(app);
+                    let (cmd_id, payload) = match out {
+                        crate::egui_shell::UiIntentOutcome::Engine { command_id, outcome } => (Some(command_id), Some(outcome.payload)),
+                        _ => (Some(String::from("ui.import.data.open")), None),
+                    };
+                    Ok(json!({ "action": act, "command_id": cmd_id, "mutated": true, "payload": payload }))
                 }
                 ActiveDialog::ExcludeWithReason { .. } => {
                     let intent = app.canvas_dialogs.exclude_with_reason.commit_intent().map_err(bad_input)?;
@@ -345,6 +354,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     let submit = app.canvas_dialogs.print.submit_to_os;
                     let out = app.execute_print_dialog_spool(submit).map_err(bad_input)?;
                     app.canvas_dialogs.close_dialog();
+                    clear_modal_text_buffers(app);
                     Ok(json!({
                         "action": act,
                         "printed": submit,
@@ -382,6 +392,8 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     let doc = app.document().clone();
                     app.canvas_dialogs.checkpoints.name_draft = format!("Checkpoint {}", doc.checkpoints.len() + 1);
                     app.canvas_dialogs.checkpoints.note_draft.clear();
+                    app.interaction.text_field_buffers.remove("checkpoints.name");
+                    app.interaction.text_field_buffers.remove("checkpoints.note");
                     Ok(outcome.payload)
                 }
                 ActiveDialog::ResultViewer { .. }
@@ -406,6 +418,22 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
     }
 }
 
+fn commit_power_wizard_create(app: &mut UiApp, action: &str) -> Result<Value, EngineError> {
+    let created = app.execute_power_wizard_create()?;
+    let state_copy = app.canvas_dialogs.power_wizard.clone();
+    app.power_wizards_by_sheet.insert(created.result_sheet_id.clone(), state_copy);
+    app.canvas_dialogs.close_dialog();
+    app.sync_views();
+    Ok(json!({
+        "action": action,
+        "created": true,
+        "result_sheet_id": created.result_sheet_id.as_str(),
+        "graph_sheet_id": created.graph_sheet_id.as_ref().map(SheetId::as_str),
+        "data_sheet_id": created.data_sheet_id.as_str(),
+        "info_sheet_id": created.info_sheet_id.as_ref().map(SheetId::as_str),
+    }))
+}
+
 fn commit_power_wizard_action(app: &mut UiApp, action: &str) -> Result<Value, EngineError> {
     match action {
         "next" => {
@@ -416,7 +444,7 @@ fn commit_power_wizard_action(app: &mut UiApp, action: &str) -> Result<Value, En
             let prev = app.canvas_dialogs.power_wizard.go_back().map_err(disabled_err)?;
             Ok(json!({ "action": "back", "stage": prev.label(), "stage_index": prev.index() }))
         }
-        "create" | "ok" => crate::control_io::host_routing::commit_power_wizard_create(app, action),
+        "create" | "ok" => commit_power_wizard_create(app, action),
         _ => Err(button_not_found(action)),
     }
 }
@@ -424,22 +452,26 @@ fn commit_power_wizard_action(app: &mut UiApp, action: &str) -> Result<Value, En
 fn commit_format_points_action(app: &mut UiApp) -> Result<Value, EngineError> {
     sync_format_points_fallback_targets(app);
     let count = app.canvas_dialogs.format_points.selected_points.len();
-    let outcomes = app.execute_atomic_group(|app| {
+    let (last_cmd, outcomes) = app.execute_atomic_group(|app| {
+        let mut last_cmd = None;
         let mut out_payloads = Vec::new();
         if let Some(intent) = app.canvas_dialogs.format_points.build_commit_intent() {
             let out = app.execute_command(&intent.command_id, intent.params)?;
+            last_cmd = Some(intent.command_id);
             out_payloads.push(out.payload);
         }
         let scene = app.canvas_dialogs.format_points.graph_sheet_id.as_ref().and_then(|gid| app.session().render_sheet_scene(gid).ok());
         let row_label_intents = app.canvas_dialogs.format_points.build_row_label_intents_for_scene(app.document(), scene.as_ref());
         for intent in row_label_intents {
             let out = app.execute_command(&intent.command_id, intent.params)?;
+            last_cmd = Some(intent.command_id);
             out_payloads.push(out.payload);
         }
-        Ok::<Vec<Value>, EngineError>(out_payloads)
+        Ok::<(Option<String>, Vec<Value>), EngineError>((last_cmd, out_payloads))
     })?;
     app.canvas_dialogs.close_dialog();
-    Ok(json!({ "action": "ok", "formatted_count": count, "outcomes": outcomes }))
+    clear_modal_text_buffers(app);
+    Ok(json!({ "action": "ok", "command_id": last_cmd, "formatted_count": count, "outcomes": outcomes }))
 }
 
 fn resolve_ext01_equation(doc: &ProjectDocument, analyze: &AnalyzeDialogState, src_id: &SheetId, mv_x_columns: &[usize]) -> Option<String> {
@@ -1148,23 +1180,29 @@ fn commit_single_intent(app: &mut UiApp, intent: Option<curvebook_tools::ToolCom
     let out = app.execute_command(&i.command_id, i.params)?;
     if close {
         app.canvas_dialogs.close_dialog();
+        clear_modal_text_buffers(app);
     }
     Ok(json!({ "action": "ok", "command_id": i.command_id, "mutated": out.mutated, "payload": out.payload }))
 }
 
 fn commit_many_intents_opt_close(app: &mut UiApp, intents: Vec<curvebook_tools::ToolCommandIntent>, close: bool) -> Result<Value, EngineError> {
-    let payloads = app.execute_atomic_group(|app| {
+    let (last_cmd, payloads) = app.execute_atomic_group(|app| {
+        let mut last_cmd = None;
         let mut out_payloads = Vec::with_capacity(intents.len());
         for i in intents {
             let out = app.execute_command(&i.command_id, i.params)?;
+            last_cmd = Some(i.command_id);
             out_payloads.push(out.payload);
         }
-        Ok::<Vec<Value>, EngineError>(out_payloads)
+        Ok::<(Option<String>, Vec<Value>), EngineError>((last_cmd, out_payloads))
     })?;
     if close {
         app.canvas_dialogs.close_dialog();
+        clear_modal_text_buffers(app);
     }
-    Ok(json!({ "action": if close { "ok" } else { "apply" }, "count": payloads.len(), "closed": close, "payloads": payloads }))
+    Ok(
+        json!({ "action": if close { "ok" } else { "apply" }, "command_id": last_cmd, "count": payloads.len(), "closed": close, "payloads": payloads }),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

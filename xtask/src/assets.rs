@@ -10,13 +10,13 @@ use crate::brands::{
     is_forbidden_bundled_dir, is_plan_prism_path, mask_attributed_upstream_url, scan_binary_or_svg_asset_metadata_checked,
 };
 use crate::scan_util::{
-    ZIP_CONTAINER_EXTS, contains_ascii_word, format_error_list, is_md_table_separator, is_regular_file, iter_markdown_lines_outside_fences,
-    looks_like_zip, lower_ext, split_md_table_cells, walk_dist_files, words_has,
+    MAX_DIST_SCAN_BYTES, ZipOpenError, archive_leaf_name, contains_ascii_word, format_error_list, is_md_table_separator, is_regular_file,
+    is_zip_container, iter_markdown_lines_outside_fences, lower_ext, open_zip_at_depth, read_non_symlink_regular_bytes, split_md_table_cells,
+    walk_dist_entries, words_has,
 };
-use crate::zip_read::{ZipArchive, ZipLimits};
 
 const FONT_EXT: &str = "ttf otf ttc otc woff woff2 eot pfb pfa dfont sfnt bdf pcf fon fnt";
-const EXTRA_ZIP_ARCHIVE_EXT: &str = "docx odt jar whl";
+const EXTRA_ZIP_ARCHIVE_EXTS: &[&str] = &["docx", "odt", "jar", "whl"];
 const VISUAL_ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz avif pdf eps cur ani";
 const ORIGINAL_PROVENANCE_PREFIXES: &str =
     "assets/app-icon/ assets/ui/ assets/icons/ assets/diagrams/ assets/schematics/ assets/thumbnails/ assets/screenshots/ docs/images/";
@@ -28,7 +28,6 @@ const PROVENANCE_SUITE_BRANDS: &[&str] = &["artcraft", "storytold", "storyteller
 const ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz avif pdf eps icc icm cur ani ase aco gpl ttf otf ttc otc woff woff2 eot pfb pfa dfont sfnt bdf pcf fon fnt curvebook cbtemplate prism pzfx pzf xlsx mp4 wav mp3";
 const ALLOWED_ASSET_LICENCES: &str = "MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Zlib Unicode-3.0 CC0-1.0 LicenseRef-Public-Domain CC-BY-4.0 CC-BY-SA-4.0 OFL-1.1 Ubuntu-font-1.0 Bitstream-Vera";
 const ATTRIBUTION_REQUIRED_LICENCES: &[&str] = &["CC-BY-4.0", "CC-BY-SA-4.0"];
-const MAX_DIST_ASSET_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AssetRow {
@@ -63,9 +62,6 @@ pub fn has_font_magic(bytes: &[u8]) -> bool {
     false
 }
 
-fn is_zip_archive_ext(ext: &str) -> bool {
-    ZIP_CONTAINER_EXTS.contains(&ext) || words_has(EXTRA_ZIP_ARCHIVE_EXT, ext)
-}
 #[must_use]
 pub fn is_asset(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -371,21 +367,19 @@ fn check_document_prose(doc_name: &str, text: &str, allow_packaged: bool) -> Res
 }
 
 fn scan_repo_zip_for_fonts(display_path: &str, bytes: &[u8], depth: usize, errors: &mut Vec<String>) {
-    if depth >= 2 {
-        return errors.push(format!("{display_path}: nested archive depth exceeded while inspecting for bundled fonts"));
-    }
-    match ZipArchive::from_bytes_with_limits(bytes, ZipLimits::default()) {
+    match open_zip_at_depth(bytes, depth) {
         Ok(zip) => {
             for (name, entry_bytes) in zip.iter() {
                 let nested = format!("{display_path}!{name}");
                 if is_font_file(name) || has_font_magic(entry_bytes) {
                     errors.push(format!("{nested}: bundled font file forbidden by zero-bundled-fonts policy"));
-                } else if is_zip_archive_ext(&lower_ext(name)) || looks_like_zip(entry_bytes) {
+                } else if is_zip_container(name, entry_bytes, EXTRA_ZIP_ARCHIVE_EXTS) {
                     scan_repo_zip_for_fonts(&nested, entry_bytes, depth + 1, errors);
                 }
             }
         }
-        Err(err) => errors.push(format!("{display_path}: corrupt ZIP archive while checking bundled fonts: {err}")),
+        Err(ZipOpenError::MaxDepth) => errors.push(format!("{display_path}: nested archive depth exceeded while inspecting for bundled fonts")),
+        Err(ZipOpenError::Invalid(err)) => errors.push(format!("{display_path}: corrupt ZIP archive while checking bundled fonts: {err}")),
     }
 }
 
@@ -457,8 +451,8 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
         let ext = lower_ext(path);
         let is_meta_ext =
             matches!(ext.as_str(), "svg" | "svgz" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" | "ico" | "icns" | "avif");
-        let is_arch = is_zip_archive_ext(&ext);
-        let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&full, MAX_DIST_ASSET_BYTES) else {
+        let is_arch = is_zip_container(path, &[], EXTRA_ZIP_ARCHIVE_EXTS);
+        let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(&full, MAX_DIST_SCAN_BYTES) else {
             errors.push(format!(
                 "{path}: {}",
                 if is_arch || is_meta_ext || is_asset(path) {
@@ -473,7 +467,7 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
             errors.push(format!("{path}: committed font binary (font magic header) forbidden by zero-bundled-fonts policy"));
             continue;
         }
-        if is_arch || looks_like_zip(&bytes) {
+        if is_zip_container(path, &bytes, EXTRA_ZIP_ARCHIVE_EXTS) {
             scan_repo_zip_for_fonts(path, &bytes, 0, &mut errors);
         }
         if is_meta_ext || detect_binary_asset_magic(&bytes).is_some() {
@@ -528,34 +522,34 @@ pub(crate) fn load_repo_asset_catalog(root: &Path) -> Result<RepoAssetCatalog, S
             verify_third_party_base_icon(row, &attr_rows)?;
         }
         reject_symlink_path_components(root, &row.path, "ASSETS.md attributed file")?;
-        let full = root.join(&row.path);
-        let meta = std::fs::symlink_metadata(&full).map_err(|e| format!("ASSETS.md attributed file `{}`: {e}", row.path))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(format!("ASSETS.md attributed file `{}` must be a regular non-symlink file", row.path));
-        }
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(&full, MAX_DIST_ASSET_BYTES)
-            .map_err(|e| format!("ASSETS.md attributed file `{}`: {e}", row.path))?;
-        allowed_sha256.insert(crate::release_scan::sha256_bytes(&bytes));
+        let bytes = read_non_symlink_regular_bytes(&root.join(&row.path), MAX_DIST_SCAN_BYTES, &format!("ASSETS.md attributed file `{}`", row.path))?;
+        allowed_sha256.insert(curvebook_platform::sha256::sha256_bytes(&bytes));
     }
     Ok(RepoAssetCatalog { allowed_sha256 })
 }
 
-pub(crate) fn scan_dist_artefacts(catalog: &RepoAssetCatalog, dist_dir: &Path) -> Result<(usize, Vec<String>), String> {
-    let rel_files = walk_dist_files(dist_dir)?;
-    let (mut checked, mut violations) = (0usize, Vec::new());
-    for rel in rel_files {
-        if is_corpus_path(&rel) {
-            violations.push(format!("{rel}: bundled `corpus/` directory is forbidden"));
-            continue;
-        }
-        if is_forbidden_bundled_dir(&rel) {
-            violations.push(format!("{rel}: bundled reference or historical audit directory is forbidden"));
-            continue;
-        }
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(&dist_dir.join(&rel), MAX_DIST_ASSET_BYTES)
-            .map_err(|e| format!("read dist file `{rel}`: {e}"))?;
-        scan_dist_asset_bytes(catalog, &rel, &bytes, 0, &mut checked, &mut violations);
+fn check_forbidden_bundled_entry(rel: &str, display_path: &str, violations: &mut Vec<String>) -> bool {
+    if is_corpus_path(rel) {
+        violations.push(format!("{display_path}: bundled `corpus/` directory is forbidden"));
+        true
+    } else if is_forbidden_bundled_dir(rel) {
+        violations.push(format!("{display_path}: bundled reference or historical audit directory is forbidden"));
+        true
+    } else {
+        false
     }
+}
+
+pub(crate) fn scan_dist_artefacts(catalog: &RepoAssetCatalog, dist_dir: &Path) -> Result<(usize, Vec<String>), String> {
+    let (mut checked, mut violations) = (0usize, Vec::new());
+    walk_dist_entries(dist_dir, |rel, full| {
+        if !check_forbidden_bundled_entry(rel, rel, &mut violations) {
+            let bytes =
+                curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES).map_err(|e| format!("read dist file `{rel}`: {e}"))?;
+            scan_dist_asset_bytes(catalog, rel, &bytes, 0, &mut checked, &mut violations);
+        }
+        Ok(())
+    })?;
     violations.sort();
     violations.dedup();
     Ok((checked, violations))
@@ -577,42 +571,34 @@ fn scan_dist_asset_bytes(
     if is_asset(display_path) {
         *checked += 1;
         check_asset_embedded_metadata(display_path, bytes, violations);
-        if !catalog.allowed_sha256.contains(&crate::release_scan::sha256_bytes(bytes)) {
+        if !catalog.allowed_sha256.contains(&curvebook_platform::sha256::sha256_bytes(bytes)) {
             violations
                 .push(format!("{display_path}: unattributed asset in release package (SHA-256 does not match any attributed entry in ASSETS.md)"));
         }
     } else if detect_binary_asset_magic(bytes).is_some() {
         check_asset_embedded_metadata(display_path, bytes, violations);
     }
-    if is_zip_archive_ext(&lower_ext(display_path)) || looks_like_zip(bytes) {
-        if depth >= 2 {
-            return violations.push(format!("{display_path}: nested archive depth exceeded (max depth 2)"));
-        }
-        match ZipArchive::from_bytes_with_limits(bytes, ZipLimits::default()) {
+    if is_zip_container(display_path, bytes, EXTRA_ZIP_ARCHIVE_EXTS) {
+        match open_zip_at_depth(bytes, depth) {
             Ok(zip) => {
                 for (name, entry_bytes) in zip.iter() {
                     let nested = format!("{display_path}!{name}");
-                    if is_corpus_path(name) {
-                        violations.push(format!("{nested}: bundled `corpus/` directory is forbidden"));
-                        continue;
-                    }
-                    if is_forbidden_bundled_dir(name) {
-                        violations.push(format!("{nested}: bundled reference or historical audit directory is forbidden"));
-                    } else {
+                    if !check_forbidden_bundled_entry(name, &nested, violations) {
                         scan_dist_asset_bytes(catalog, &nested, entry_bytes, depth + 1, checked, violations);
                     }
                 }
             }
-            Err(err) => violations.push(format!("{display_path}: cannot inspect nested archive: {err}")),
+            Err(ZipOpenError::MaxDepth) => violations.push(format!("{display_path}: nested archive depth exceeded (max depth 2)")),
+            Err(ZipOpenError::Invalid(err)) => violations.push(format!("{display_path}: cannot inspect nested archive: {err}")),
         }
     }
 }
 
 fn check_bundled_attribution_doc(display_path: &str, bytes: &[u8], violations: &mut Vec<String>) {
-    let entry = display_path.rsplit('!').next().unwrap_or(display_path);
-    let Some(name) = Path::new(entry).file_name().and_then(|n| n.to_str()).filter(|n| matches!(*n, "ASSETS.md" | "ATTRIBUTION.md" | "NOTICE")) else {
+    let name = archive_leaf_name(display_path);
+    if !matches!(name, "ASSETS.md" | "ATTRIBUTION.md" | "NOTICE") {
         return;
-    };
+    }
     let Ok(text) = std::str::from_utf8(bytes) else {
         return violations.push(format!("{display_path}: bundled {name} is not valid UTF-8"));
     };
@@ -634,12 +620,10 @@ fn check_bundled_attribution_doc(display_path: &str, bytes: &[u8], violations: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan_util::test_support::TestDir;
+    use crate::scan_util::test_support::{TestDir, zip_bytes};
 
     fn zip_single(name: &str, body: &[u8]) -> Vec<u8> {
-        let mut zw = crate::zip_read::TestZipWriter::new();
-        zw.add_file(name, body.to_vec()).unwrap();
-        zw.finish().unwrap()
+        zip_bytes(&[(name, body)])
     }
 
     #[test]
@@ -809,7 +793,7 @@ mod tests {
         let dist = TestDir::new("assets-raster-dist");
         dist.write_bytes("app/ok.png", &clean_png);
         dist.write_bytes("app/poly.bin", &bad_png);
-        let cat = RepoAssetCatalog { allowed_sha256: BTreeSet::from([crate::release_scan::sha256_bytes(&clean_png)]) };
+        let cat = RepoAssetCatalog { allowed_sha256: BTreeSet::from([curvebook_platform::sha256::sha256_bytes(&clean_png)]) };
         let (_, dist_errs) = scan_dist_artefacts(&cat, dist.path()).unwrap();
         assert!(dist_errs.iter().any(|e| e.contains("poly.bin") && e.contains("originpro")), "{dist_errs:?}");
         assert!(!dist_errs.iter().any(|e| e.contains("ok.png")), "clean attributed PNG must pass dist scan: {dist_errs:?}");

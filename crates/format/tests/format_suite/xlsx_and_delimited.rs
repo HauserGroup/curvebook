@@ -1378,3 +1378,94 @@ fn cb_088_and_cb_143_xlsx_date_systems_and_stray_far_cells() {
     let z5000_rep = import_xlsx_bytes(&z5000_xlsx).unwrap();
     assert!(z5000_rep.warnings.iter().any(|w| w.message.contains("Z5000")), "expected Z5000 warning: {:?}", z5000_rep.warnings);
 }
+
+#[test]
+fn xlsx_bounded_diagnostics_reports_exact_counts_and_first_samples_for_thousands_of_cells() {
+    use std::fmt::Write as _;
+
+    const DATA_ROWS: usize = 2_000;
+    let mut rows = String::with_capacity(DATA_ROWS * 120);
+    rows.push_str(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Err</t></is></c><c r="B1" t="inlineStr"><is><t>Num</t></is></c><c r="C1" t="inlineStr"><is><t>Bool</t></is></c></row>"#,
+    );
+    for idx in 0..DATA_ROWS {
+        let r = idx + 2;
+        let err_val = if idx == 0 { "#DIV/0!" } else { "#VALUE!" };
+        let num_val = if idx == 0 { "not_a_number" } else { "NaN" };
+        let _ = write!(
+            rows,
+            r#"<row r="{r}"><c r="A{r}" t="e"><v>{err_val}</v></c><c r="B{r}"><v>{num_val}</v></c><c r="C{r}" t="b"><v>maybe</v></c></row>"#
+        );
+    }
+
+    let bytes = xlsx_single_sheet_zip("Data", &rows);
+    let report = import_xlsx_bytes(&bytes).expect("import workbook with thousands of diagnostic cells");
+
+    let expected_error_warning = format!("worksheet `Data` contained {DATA_ROWS} error cell(s) (first: A2=#DIV/0!)");
+    let expected_coerced_warning = format!("worksheet `Data` had {} non-finite/non-numeric value(s) kept as text (first: B2)", DATA_ROWS * 2);
+
+    assert!(
+        report.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message == expected_error_warning),
+        "expected exact error-cell warning `{expected_error_warning}`, got {:?}",
+        report.warnings
+    );
+    assert!(
+        report.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message == expected_coerced_warning),
+        "expected exact coerced-value warning `{expected_coerced_warning}`, got {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn xlsx_small_cell_range_ignores_twenty_thousand_out_of_range_cells() -> TestResult {
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Dense" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+
+    let mut ws = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>X</t></is></c><c r="B1" t="inlineStr"><is><t>Y</t></is></c></row>
+<row r="2"><c r="A2"><v>1.5</v></c><c r="B2"><v>2.5</v></c></row>
+<row r="6"><c r="A6" t="inlineStr"><is><t>BorderComp</t></is></c></row>"#,
+    );
+    for r in 10..2010 {
+        ws.push_str(&format!(r#"<row r="{r}">"#));
+        for (c_idx, col) in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"].iter().enumerate() {
+            ws.push_str(&format!(r#"<c r="{col}{r}"><v>{c_idx}</v></c>"#));
+        }
+        ws.push_str("</row>");
+    }
+    ws.push_str(r#"</sheetData><mergeCells count="1"><mergeCell ref="A6:B6"/></mergeCells></worksheet>"#);
+
+    let bytes = build_zip_str_entries(&[("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", wb_rels), ("xl/worksheets/sheet1.xml", &ws)]);
+
+    let rep = import_xlsx_bytes_with_options(
+        &bytes,
+        &XlsxImportOptions { cell_range: Some(String::from("A1:B2")), has_header: true, ..XlsxImportOptions::default() },
+    )?;
+    let ds = rep.document.data_sheets.first().ok_or("missing sheet")?;
+    let TableArchetype::Xy(xy) = &ds.archetype else {
+        return Err(format!("expected Xy table, got {:?}", ds.archetype).into());
+    };
+    assert_eq!(xy.x_title, "X");
+    assert_eq!(xy.x_cells.first().and_then(|r| r.first()), Some(&Cell::number(1.5)));
+    assert_eq!(xy.data_sets.len(), 1);
+    assert_eq!(xy.data_sets.first().map(|d| d.title.as_str()), Some("Y"));
+    assert_eq!(xy.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()), Some(&Cell::number(2.5)));
+
+    let rep_merge = import_xlsx_bytes_with_options(
+        &bytes,
+        &XlsxImportOptions { cell_range: Some(String::from("B6:C6")), has_header: false, fill_merged_cells: true, ..XlsxImportOptions::default() },
+    )?;
+    let ds_merge = rep_merge.document.data_sheets.first().ok_or("missing merge sheet")?;
+    assert_eq!(ds_merge.archetype.row_count(), 1);
+    assert_eq!(ds_merge.archetype.column_count(), 2);
+    assert_eq!(ds_merge.cell(CellCoord::new(0, 0, 0)), Some(&Cell::text("BorderComp")));
+    assert_eq!(ds_merge.cell(CellCoord::new(0, 1, 0)), Some(&Cell::empty()));
+    Ok(())
+}

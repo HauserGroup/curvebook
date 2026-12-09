@@ -112,8 +112,7 @@ fn auc_invalid_fixed_baseline_error_renders_once() {
 fn randomize_groups_high_weights_with_permuted_block_never_panics_or_collapses() {
     use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
     use super::{StatsModalsEguiState, render_dialogs_r9_modal};
-    use crate::dialogs_canvas::ActiveDialog;
-    use crate::dialogs_r9::{RandomizationSchemeKind, RandomizeGroupsDialogState};
+    use crate::dialogs_canvas::{ActiveDialog, RandomizationSchemeKind, RandomizeGroupsDialogState};
 
     let mut rg = RandomizeGroupsDialogState::default();
     rg.set_groups_from_str("Control:50, Treatment:50").unwrap();

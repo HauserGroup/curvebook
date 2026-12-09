@@ -30,10 +30,11 @@ use std::sync::atomic::Ordering;
 
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, SheetId, SubcolumnMode, TableKind, validate_project_cells};
 use curvebook_engine::services::{
-    ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportOptionsSpec,
-    PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, RasterMetadata, compile_visual_scene_for_sheet, export_document_artifact,
-    finalize_import_report, import_registered_path, load_validated_ttf_font_bytes, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space,
-    parse_pdf_version, parse_tiff_compression, resolve_open_importer, resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag,
+    ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat,
+    ExportArtifactRequest, ExportOptionsSpec, ExportTarget, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, RasterMetadata,
+    RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, finalize_import_report, import_registered_path,
+    load_validated_ttf_font_bytes, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression,
+    resolve_open_importer, resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag,
 };
 use curvebook_engine::services::{pdf_color_space_str, pdf_version_str, tiff_compression_str};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
@@ -57,6 +58,9 @@ use crate::tools::{
     ContentBlock, McpLogLevel, McpServerState, ToolCallError, ToolCallResult, encode_base64, optional_bool, optional_non_empty_str,
     optional_u32_bounded, required_non_empty_str,
 };
+
+/// Maximum raw artifact byte size returned inline by MCP `export` when `output_path` is omitted (6 MiB).
+pub const MAX_INLINE_EXPORT_BYTES: usize = 6 * 1024 * 1024;
 
 const MAX_LIVE_INLINE_ARCHIVE_BYTES: usize = ((crate::tools::MAX_CONTROL_RESPONSE_BYTES - 65_536) / 4) * 3;
 const MAX_LIVE_INLINE_CSV_BYTES: usize = 8 * 1024 * 1024;
@@ -1778,6 +1782,18 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
 
     state.emit_progress(0, Some(1), Some("export:start"));
     let result = if let Some(port) = state.control_port() {
+        if resolved_path.is_none()
+            && format == DocumentExportFormat::Tiff
+            && let Err(err) = validate_inline_uncompressed_tiff_dimensions(
+                spec.width_px,
+                spec.height_px,
+                spec.tiff_compression,
+                spec.transparent_bg,
+                spec.grayscale,
+            )
+        {
+            return Ok(errors::result_from_payload(&err));
+        }
         let mut live_params = json!({
             "format": format_str,
             "sheet_id": spec.sheet_id.as_ref().map(SheetId::as_str),
@@ -1843,6 +1859,20 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
             let Some(b64) = remote.get("data_base64").and_then(Value::as_str) else {
                 return Ok(errors::result_from_code(ErrorCode::InternalError, "live doc.export response missing data_base64"));
             };
+            let trimmed_b64_len = b64.trim().len();
+            let max_inline_b64_len = (MAX_INLINE_EXPORT_BYTES / 3 + 2) * 4;
+            if trimmed_b64_len > max_inline_b64_len {
+                let payload = StructuredErrorPayload::new(
+                    ErrorCode::ResourceLimit,
+                    format!(
+                        "inline `{format_str}` export base64 payload ({trimmed_b64_len} chars) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} raw bytes"
+                    ),
+                )
+                .with_remediation(
+                    "Pass `output_path` to write the export to disk, or use `tiff_compression: \"lzw\"` or smaller dimensions for inline responses.",
+                );
+                return Ok(errors::result_from_payload(&payload));
+            }
             let bytes = match decode_base64(b64) {
                 Ok(b) => b,
                 Err(err) => return Ok(errors::result_from_code(ErrorCode::InternalError, format!("invalid base64 from live doc.export: {err}"))),
@@ -1877,6 +1907,11 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
             Ok(req) => req,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
+        if resolved_path.is_none()
+            && let Err(err) = validate_inline_export_request_budget(doc, &req)
+        {
+            return Ok(errors::result_from_payload(&err));
+        }
         let cancel = state.current_cancel_token();
         let artifact = match export_document_artifact(doc, &req, Some(&cancel), "export") {
             Ok(art) => art,
@@ -1970,12 +2005,85 @@ fn write_atomic_export(dest: &Path, format: &str, target_id: &str, bytes: &[u8])
     }))
 }
 
+fn validate_inline_uncompressed_tiff_dimensions(
+    width_px: Option<u32>,
+    height_px: Option<u32>,
+    compression: TiffCompression,
+    transparent_bg: bool,
+    grayscale: bool,
+) -> Result<(), StructuredErrorPayload> {
+    if compression != TiffCompression::None {
+        return Ok(());
+    }
+    let (Some(w), Some(h)) = (width_px, height_px) else {
+        return Ok(());
+    };
+    let bytes_per_pixel: u64 = if grayscale {
+        1
+    } else if transparent_bg {
+        4
+    } else {
+        3
+    };
+    let estimated_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(bytes_per_pixel);
+    if estimated_bytes > MAX_INLINE_EXPORT_BYTES as u64 {
+        return Err(StructuredErrorPayload::new(
+            ErrorCode::ResourceLimit,
+            format!(
+                "inline uncompressed TIFF export ({w}x{h} px, estimated {estimated_bytes} bytes) exceeds inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"
+            ),
+        )
+        .with_remediation(
+            "Pass `output_path` to write the TIFF to disk, or use `tiff_compression: \"lzw\"` or smaller `width_px`/`height_px` dimensions for inline responses.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_inline_export_request_budget(doc: &ProjectDocument, req: &ExportArtifactRequest) -> Result<(), StructuredErrorPayload> {
+    let ExportArtifactFormat::Tiff { width_px, height_px, dpi, compression, sizing, transparent_bg, grayscale } = req.format else {
+        return Ok(());
+    };
+    if compression != TiffCompression::None {
+        return Ok(());
+    }
+    if let (Some(w), Some(h)) = (width_px, height_px) {
+        return validate_inline_uncompressed_tiff_dimensions(Some(w), Some(h), compression, transparent_bg, grayscale);
+    }
+    let sheet_id_opt = match &req.target {
+        ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id)) => Some(id.as_str()),
+        ExportTarget::AutoOrExplicit(None) => None,
+    };
+    let Ok((target_id, _)) = resolve_preview_sheet_id(doc, sheet_id_opt) else {
+        return Ok(());
+    };
+    let Ok(scene) = compile_visual_scene_for_sheet(doc, &target_id) else {
+        return Ok(());
+    };
+    let default_dpi = match sizing {
+        RasterSizingPolicy::CapToLimits { default_dpi } => default_dpi,
+        RasterSizingPolicy::StrictLimits => DEFAULT_PREVIEW_DPI,
+    };
+    let target = curvebook_render::RenderTargetSpec::from_scene_capped(&scene, width_px, height_px, dpi.unwrap_or(default_dpi));
+    validate_inline_uncompressed_tiff_dimensions(Some(target.width_px), Some(target.height_px), compression, transparent_bg, grayscale)
+}
+
 fn format_inline_export_result(
     format: &str,
     target_id: &str,
     bytes: &[u8],
     raster_meta: Option<RasterMetadata>,
 ) -> Result<ToolCallResult, ToolCallError> {
+    if bytes.len() > MAX_INLINE_EXPORT_BYTES {
+        let payload = StructuredErrorPayload::new(
+            ErrorCode::ResourceLimit,
+            format!("inline `{format}` export ({} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes", bytes.len()),
+        )
+        .with_remediation(
+            "Pass `output_path` to write the export to disk, or use `tiff_compression: \"lzw\"` or smaller dimensions for inline responses.",
+        );
+        return Ok(errors::result_from_payload(&payload));
+    }
     match format {
         "svg" | "csv" | "tsv" => {
             let text = String::from_utf8(bytes.to_vec()).map_err(|err| ToolCallError::Execution(format!("UTF-8 export decode failed: {err}")))?;
@@ -2147,7 +2255,11 @@ mod tests {
     use curvebook_format::ImportOptions;
     use serde_json::json;
 
-    use super::{MAX_LIVE_INLINE_ARCHIVE_BYTES, build_live_report_import_params};
+    use super::{
+        MAX_INLINE_EXPORT_BYTES, MAX_LIVE_INLINE_ARCHIVE_BYTES, build_live_report_import_params, format_inline_export_result,
+        validate_inline_uncompressed_tiff_dimensions,
+    };
+    use curvebook_render::TiffCompression;
 
     #[test]
     fn live_report_import_prefers_path_and_rejects_oversized_inline_fallback_before_base64() {
@@ -2186,5 +2298,31 @@ mod tests {
         assert_eq!(params["split_by_column"], 0);
         assert_eq!(params["row_match"], json!({ "column": 1, "equals": "ChA", "drop_column": false }));
         assert_eq!(params["extract_preamble_info"], true);
+    }
+
+    #[test]
+    fn format_inline_export_result_rejects_oversized_payload_before_base64() {
+        let oversized = vec![0x41_u8; MAX_INLINE_EXPORT_BYTES + 1];
+        for fmt in ["tiff", "png", "svg"] {
+            let res = format_inline_export_result(fmt, "g1", &oversized, None).expect("structured error result");
+            assert!(res.is_error, "{fmt} payload above MAX_INLINE_EXPORT_BYTES must return isError");
+            let sc = res.structured_content.as_ref().expect("structured_content");
+            assert_eq!(sc["code"], "resource_limit");
+            assert!(sc["remediation"].as_str().is_some_and(|r| r.contains("output_path")), "remediation for {fmt} should mention output_path: {sc}");
+        }
+    }
+
+    #[test]
+    fn validate_inline_uncompressed_tiff_dimensions_enforces_bpp_budget() {
+        let err = validate_inline_uncompressed_tiff_dimensions(Some(8192), Some(8192), TiffCompression::None, false, false)
+            .expect_err("8192x8192 RGB uncompressed TIFF must be rejected");
+        assert_eq!(err.code, ErrorCode::ResourceLimit);
+        assert!(err.remediation.as_deref().is_some_and(|r| r.contains("output_path")));
+
+        // 2048x1024 RGBA (4 bpp) = 8 MiB > 6 MiB -> rejected; same dimensions grayscale (1 bpp) = 2 MiB -> allowed.
+        assert!(validate_inline_uncompressed_tiff_dimensions(Some(2048), Some(1024), TiffCompression::None, true, false).is_err());
+        assert!(validate_inline_uncompressed_tiff_dimensions(Some(2048), Some(1024), TiffCompression::None, false, true).is_ok());
+        // LZW-compressed TIFF is not pre-rejected by the uncompressed pixel-byte estimate.
+        assert!(validate_inline_uncompressed_tiff_dimensions(Some(8192), Some(8192), TiffCompression::Lzw, false, false).is_ok());
     }
 }

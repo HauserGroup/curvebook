@@ -124,7 +124,7 @@ pub(super) fn render_brand_home_grid_column(
             logo_icon_rect.center(),
             logo_icon_rect.width(),
             IconId::CurveBookMark,
-            IconWeight::Duotone,
+            IconWeight::Regular,
             brand_pal,
         );
         let ak_about = about_label.to_owned();
@@ -299,7 +299,7 @@ pub(super) fn render_brand_home_button(
         paint_easter_egg_home_icon(ui.painter(), rect.center(), icon_pt, egg, enabled, cutout, tokens);
     } else {
         let brand_pal = IconPalette::brand_duotone(tokens, fg, enabled);
-        paint_icon_with_palette_at(ui.painter(), rect.center(), icon_pt, IconId::CurveBookMark, IconWeight::Duotone, brand_pal);
+        paint_icon_with_palette_at(ui.painter(), rect.center(), icon_pt, IconId::CurveBookMark, IconWeight::Regular, brand_pal);
     }
 
     let ak_label = home_label.to_owned();

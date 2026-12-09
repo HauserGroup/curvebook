@@ -185,7 +185,7 @@ fn wf14_human_friedman_diagnostics_banner_and_cmd_t() -> TestRes {
     ensure(run.frame_meta().find_by_widget_id("result.diagnostic_banner.remediate").is_none(), "WF-14 QOL-7 banner must not render auto-remediate")?;
     ensure(!effective_menu_item_enabled("ui.result.applyRemediation", true), "QOL-7 applyRemediation menu state must be disabled")?;
     ensure(
-        filter_palette_commands(run.app(), "Remediation", 10).iter().all(|c| !c.enabled || c.command_id != "ui.result.applyRemediation"),
+        filter_palette_commands(run.app(), "Remediation", 10).iter().all(|c| !c.enabled || c.id != "ui.result.applyRemediation"),
         "QOL-7 command palette must disable/omit ui.result.applyRemediation",
     )?;
     run.click("menu.analyze")?;

@@ -13,6 +13,7 @@ pub mod control_auth;
 pub mod fs;
 #[cfg(feature = "confined-fs")]
 pub mod path_guard;
+pub mod private_fs;
 pub mod process;
 pub mod sha256;
 pub mod sync;
@@ -33,6 +34,11 @@ pub use fs::{
 pub use path_guard::PATH_PARAM_KEYS;
 #[cfg(feature = "confined-fs")]
 pub use path_guard::{PathResolver, WorkdirGuard, ensure_regular_file};
+pub use private_fs::{
+    ControlTokenDir, WindowsPrivateObjectKind, control_token_file_path, ensure_private_secret_dir, parse_whoami_user_sid_csv,
+    read_private_secret_file, resolve_control_token_dir_with_env, validate_windows_private_sddl, verify_private_secret_dir,
+    verify_private_secret_dir_checked, write_private_secret_file,
+};
 pub use process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
 pub use process::{local_host_fingerprint, reveal_in_file_manager};
 pub use sha256::{Sha256, sha256_bytes, sha256_hex};

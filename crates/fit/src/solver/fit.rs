@@ -8,7 +8,6 @@
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode, OutlierHandling, ReplicateFitMode, WeightingScheme};
-use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_isf};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
@@ -17,10 +16,7 @@ use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_covariance_diagnostics, compute_deviance_profile_likelihood_cis_checked,
     compute_hougaard_skewness_into, compute_poisson_covariance_diagnostics, compute_profile_likelihood_cis_checked,
 };
-use crate::dsl::{
-    DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_explicit_fit_budget,
-    enter_implicit_fit_budget, enter_ode_fit_budget,
-};
+use crate::dsl::SharedFitBudget;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay};
@@ -33,8 +29,8 @@ use crate::solver::inference::{
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, is_hard_fit_abort, obs_replicate_count,
-    uses_replicate_summary_moments, uses_shared_global,
+    MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS, ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort,
+    is_hard_fit_abort, obs_replicate_count, try_alloc_square_f64_matrix, uses_replicate_summary_moments, uses_shared_global,
 };
 use crate::solver::lm::{LmRunOutput, eval_predictions_into, solve_with_warm_start};
 use crate::solver::profile::{solve_profile_subproblem, solve_profile_subproblem_poisson};
@@ -72,12 +68,19 @@ pub fn fit_nonlinear_cancellable(
     if datasets.is_empty() {
         return Err(FitError::EmptyInput);
     }
-    let scale = datasets.len().clamp_or_lo(1, 4);
-    let _ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT.saturating_mul(scale));
-    let _implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT.saturating_mul(scale));
-    let _explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT.saturating_mul(scale));
+    let p_model = model.param_names().len();
+    if p_model > MAX_MODEL_PARAMETERS {
+        return Err(FitError::InvalidParameter {
+            name: "parameters",
+            reason: format!(
+                "Model `{}` defines {p_model} parameters, exceeding maximum supported model parameter count ({MAX_MODEL_PARAMETERS})",
+                model.id()
+            ),
+        });
+    }
+    let fit_budget = SharedFitBudget::enter_default();
     if config.plot_function_only {
-        return fit_plot_function_only(model, datasets, hooks, config, cancelled);
+        return fit_plot_function_only(model, datasets, hooks, config, &fit_budget, cancelled);
     }
 
     let outlier_handling = config.effective_outlier_handling();
@@ -126,7 +129,7 @@ pub fn fit_nonlinear_cancellable(
 
     let layout = ParameterLayout::build_with_constraints(model, active_datasets, hooks, &config.parameter_rules, &config.relational_constraints)?;
     if active_datasets.len() > 1 && !uses_shared_global(&config.parameter_rules) && !layout.free_slots.iter().any(|s| s.is_shared) {
-        return fit_independent_datasets(model, active_datasets, hooks, config, layout, cancelled);
+        return fit_independent_datasets(model, active_datasets, hooks, config, layout, &fit_budget, cancelled);
     }
     let k_free = layout.k_free();
     let use_rep_moments = uses_replicate_summary_moments(config);
@@ -137,7 +140,9 @@ pub fn fit_nonlinear_cancellable(
         return Err(FitError::InsufficientData { required: min_required, actual: n_total_obs });
     }
 
-    fit_single_or_shared(model, active_datasets, config, layout, obs, cancelled)
+    let res = fit_single_or_shared(model, active_datasets, config, layout, obs, cancelled)?;
+    fit_budget.check_exceeded()?;
+    Ok(res)
 }
 
 pub(in crate::solver) fn fit_plot_function_only(
@@ -145,11 +150,19 @@ pub(in crate::solver) fn fit_plot_function_only(
     datasets: &[DatasetSeries],
     hooks: &HookContext,
     config: &SolverConfig,
+    budget: &SharedFitBudget,
     cancelled: Option<&AtomicBool>,
 ) -> Result<NonlinearFitResult, FitError> {
     check_fit_abort(cancelled)?;
+    budget.check_exceeded()?;
     let layout = ParameterLayout::build_with_constraints(model, datasets, hooks, &config.parameter_rules, &config.relational_constraints)?;
     let k_free = layout.k_free();
+    if k_free > MAX_PLOT_ONLY_FREE_PARAMETERS {
+        return Err(FitError::InvalidParameter {
+            name: "parameters",
+            reason: format!("plot-function-only free parameter count ({k_free}) exceeds maximum matrix dimension ({MAX_PLOT_ONLY_FREE_PARAMETERS})"),
+        });
+    }
     let theta: Vec<f64> = layout.u_to_theta(&layout.u_init());
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
@@ -195,6 +208,7 @@ pub(in crate::solver) fn fit_plot_function_only(
 
     for (ds_local_idx, ds) in datasets.iter().enumerate() {
         check_fit_abort(cancelled)?;
+        budget.check_exceeded()?;
         let ds_params = layout.expand_params(&theta, ds_local_idx);
         let eval_ds_idx = layout.model_ds_index(ds_local_idx);
         derived_scalars.push(model.derived_transforms_for_dataset(&ds_params, eval_ds_idx));
@@ -305,6 +319,8 @@ pub(in crate::solver) fn fit_plot_function_only(
             centered_poly_eval: None,
             curve_overlay: Some(overlay),
         });
+        budget.check_exceeded()?;
+        check_fit_abort(cancelled)?;
     }
 
     if total_obs == 0 && datasets.iter().any(|d| !d.points.is_empty()) {
@@ -334,6 +350,15 @@ pub(in crate::solver) fn fit_plot_function_only(
     let r_squared = compute_r_squared(raw_rss, tss, y_vals_all.len());
     let adj_r_squared = compute_adj_r_squared(r_squared, total_obs, df);
     let rmse = compute_rmse(raw_rss, total_obs);
+
+    let (covariance_matrix, correlation_matrix) = if is_robust {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            try_alloc_square_f64_matrix(k_free, 0.0, MAX_PLOT_ONLY_FREE_PARAMETERS, "plot-function-only")?,
+            try_alloc_square_f64_matrix(k_free, 0.0, MAX_PLOT_ONLY_FREE_PARAMETERS, "plot-function-only")?,
+        )
+    };
 
     Ok(NonlinearFitResult {
         equation_id: model.id().to_owned(),
@@ -368,8 +393,8 @@ pub(in crate::solver) fn fit_plot_function_only(
             standard_errors: vec![f64::NAN; k_free],
             symmetric_ci_lower: vec![f64::NAN; k_free],
             symmetric_ci_upper: vec![f64::NAN; k_free],
-            covariance_matrix: if is_robust { Vec::new() } else { vec![vec![0.0; k_free]; k_free] },
-            correlation_matrix: if is_robust { Vec::new() } else { vec![vec![0.0; k_free]; k_free] },
+            covariance_matrix,
+            correlation_matrix,
             dependencies: if is_robust { vec![f64::NAN; k_free] } else { vec![0.0; k_free] },
             numerical_rank: 0,
             ambiguous: false,

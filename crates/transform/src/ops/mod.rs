@@ -20,12 +20,12 @@ pub use row_stats::{execute_row_statistics, quantile_type6_sorted};
 
 use std::collections::HashSet;
 
+pub use curvebook_doc::enforce_summary_mode_matrix;
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellExclusionNote, ChecklistItem, ChecklistStatus, DataSheet, DocError, HookSource, InfoSheet, MAX_TITLE_BYTES,
     PartsOfWholeTable, PharmacologyTransformPreset, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
-    SimulationMode, SummaryModeSupport, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole, VariableSource,
-    parse_column_title_numeric_hook, summary_mode_row_for_spec,
+    SimulationMode, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole, VariableSource, parse_column_title_numeric_hook,
 };
 
 use crate::error::TransformError;
@@ -193,37 +193,6 @@ impl TransformOutput {
         sheet.tabs.push(self.summary_tab);
         sheet.scalars = self.scalars;
         Ok(sheet)
-    }
-}
-
-/// Enforce the canonical `curvebook-doc` summary-mode support matrix ([`curvebook_doc::SUMMARY_MODE_MATRIX`])
-/// for transform, spline/LOWESS, and AUC operations invoked against `Column`, `Xy`, or `Grouped` tables.
-///
-/// Leaves incompatible table archetypes (`!kind.is_compatible_with(table_kind)`) to return
-/// [`TransformError::IncompatibleTable`] downstream, and returns [`TransformError::UnsupportedSubcolumnMode`]
-/// for every refused pre-summarized cell.
-pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Result<(), TransformError> {
-    let table_kind = sheet.archetype.kind();
-    if !kind.is_compatible_with(table_kind) {
-        return Ok(());
-    }
-    let Some(mode) = sheet.archetype.primary_subcolumn_mode() else {
-        return Ok(());
-    };
-    if !mode.is_pre_summarized() {
-        return Ok(());
-    }
-    let Some(row) = summary_mode_row_for_spec(kind, table_kind) else {
-        return Ok(());
-    };
-    let Some(verdict) = row.support_for(mode) else {
-        return Ok(());
-    };
-    match verdict {
-        SummaryModeSupport::Supported(_) => Ok(()),
-        SummaryModeSupport::Refused(reason) => {
-            Err(TransformError::UnsupportedSubcolumnMode { operation: row.label, table_kind, mode, reason: reason.message() })
-        }
     }
 }
 

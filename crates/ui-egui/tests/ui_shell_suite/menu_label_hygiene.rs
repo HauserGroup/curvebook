@@ -163,11 +163,10 @@ fn i6_ellipsis_toggle_eponym_and_palette_verbatim_labels() -> Result<(), String>
     let palette_rows = filter_palette_commands(&app, "", 512);
     assert!(!palette_rows.is_empty(), "command palette must surface commands");
     for row in &palette_rows {
-        if let Some(&menu_label) = menu_labels.get(row.command_id.as_str())
+        if let Some(&menu_label) = menu_labels.get(row.id)
             && row.label != menu_label
         {
-            errors
-                .push(format!("I6.1: command palette `{}` label `{}` does not match menu label `{menu_label}` verbatim", row.command_id, row.label));
+            errors.push(format!("I6.1: command palette `{}` label `{}` does not match menu label `{menu_label}` verbatim", row.id, row.label));
         }
     }
 

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use curvebook_doc::{DocError, SubcolumnMode, SummaryPointError, TableKind};
+use curvebook_doc::{DocError, SubcolumnMode, SummaryModeViolation, SummaryPointError, TableKind};
 use curvebook_math::MathError;
 
 /// Error produced by formula parsing/evaluation, table transformations, curve calculus, or imports.
@@ -161,5 +161,11 @@ impl From<MathError> for TransformError {
 impl From<SummaryPointError> for TransformError {
     fn from(value: SummaryPointError) -> Self {
         Self::SummaryPoint(value)
+    }
+}
+
+impl From<SummaryModeViolation> for TransformError {
+    fn from(value: SummaryModeViolation) -> Self {
+        Self::UnsupportedSubcolumnMode { operation: value.label, table_kind: value.table_kind, mode: value.mode, reason: value.reason.message() }
     }
 }

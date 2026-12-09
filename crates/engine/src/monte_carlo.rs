@@ -53,6 +53,18 @@ pub const MAX_MC_PREVIEW_ROWS: usize = 1_000;
 /// Maximum retained iterations materialized into [`ResultSheet::analyzable_data`].
 pub const MAX_MC_ANALYZABLE_ROWS: usize = 10_000;
 
+/// Maximum number of tracked scalars permitted in a single Monte Carlo run (`64`).
+pub const MAX_MC_TRACKED_SCALARS: usize = MonteCarloSpec::MAX_TRACKED_SCALARS;
+
+/// Maximum number of hit rules permitted in a single Monte Carlo run (`64`).
+pub const MAX_MC_HIT_RULES: usize = MonteCarloSpec::MAX_HIT_RULES;
+
+/// Maximum total scalar samples (`iterations * tracked_scalars`) permitted in a single Monte Carlo run (`2_000_000`).
+pub const MAX_MC_TOTAL_SAMPLES: usize = MonteCarloSpec::MAX_TOTAL_SAMPLES;
+
+/// Maximum sample storage byte budget across `all_samples` and partition vectors (`32_000_000` bytes).
+pub const MAX_MC_SAMPLE_BYTES: usize = MAX_MC_TOTAL_SAMPLES * 2 * std::mem::size_of::<f64>();
+
 /// Execution error separating cooperative cancellation from domain/validation failures.
 #[derive(Debug)]
 pub(crate) enum MonteCarloExecError {
@@ -145,6 +157,7 @@ pub(crate) fn execute_monte_carlo_analysis(
     }
 
     let tracked = resolve_tracked_scalars(doc, mc, &chain_ids)?;
+    validate_sample_budget(mc.iterations, tracked.len())?;
     validate_hit_rules(&mc.hit_rules, tracked.len())?;
 
     let exclude_flagged = mc.exclude_flagged_fits
@@ -350,6 +363,31 @@ fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), MonteCarloExecE
     Ok(())
 }
 
+fn validate_sample_budget(iterations: usize, scalar_count: usize) -> Result<(), MonteCarloExecError> {
+    if scalar_count > MAX_MC_TRACKED_SCALARS {
+        return Err(MonteCarloExecError::Domain(format!(
+            "Monte Carlo `tracked_scalars` count ({scalar_count}) exceeds safety limit ({MAX_MC_TRACKED_SCALARS})"
+        )));
+    }
+    let Some(total_samples) = iterations.checked_mul(scalar_count) else {
+        return Err(MonteCarloExecError::Domain(format!(
+            "Monte Carlo sample count ({iterations} iterations x {scalar_count} scalars) overflows safety budget ({MAX_MC_TOTAL_SAMPLES})"
+        )));
+    };
+    if total_samples > MAX_MC_TOTAL_SAMPLES {
+        return Err(MonteCarloExecError::Domain(format!(
+            "Monte Carlo total tracked samples ({iterations} iterations x {scalar_count} scalars = {total_samples}) exceeds safety budget ({MAX_MC_TOTAL_SAMPLES}); reduce `iterations` or `tracked_scalars`"
+        )));
+    }
+    let sample_bytes = total_samples.checked_mul(2).and_then(|n| n.checked_mul(std::mem::size_of::<f64>()));
+    if sample_bytes.is_none_or(|bytes| bytes > MAX_MC_SAMPLE_BYTES) {
+        return Err(MonteCarloExecError::Domain(format!(
+            "Monte Carlo sample storage ({total_samples} samples) exceeds safety byte budget ({MAX_MC_SAMPLE_BYTES} bytes); reduce `iterations` or `tracked_scalars`"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_monte_carlo_spec(doc: &ProjectDocument, existing: &ResultSheet, mc: &MonteCarloSpec) -> Result<(), MonteCarloExecError> {
     if mc.iterations == 0 || mc.iterations > MonteCarloSpec::MAX_ITERATIONS {
         return Err(MonteCarloExecError::Domain(format!(
@@ -358,6 +396,13 @@ fn validate_monte_carlo_spec(doc: &ProjectDocument, existing: &ResultSheet, mc: 
             MonteCarloSpec::MAX_ITERATIONS
         )));
     }
+    if mc.hit_rules.len() > MAX_MC_HIT_RULES {
+        return Err(MonteCarloExecError::Domain(format!(
+            "Monte Carlo `hit_rules` count ({}) exceeds safety limit ({MAX_MC_HIT_RULES})",
+            mc.hit_rules.len()
+        )));
+    }
+    validate_sample_budget(mc.iterations, mc.tracked_scalars.len())?;
     if let Some(ref ds_id) = mc.downstream_result_sheet_id {
         if *ds_id == existing.id {
             return Err(MonteCarloExecError::Domain(format!(
@@ -394,6 +439,12 @@ fn validate_monte_carlo_spec(doc: &ProjectDocument, existing: &ResultSheet, mc: 
 }
 
 fn validate_hit_rules(rules: &[MonteCarloHitRule], scalar_count: usize) -> Result<(), MonteCarloExecError> {
+    if rules.len() > MAX_MC_HIT_RULES {
+        return Err(MonteCarloExecError::Domain(format!(
+            "Monte Carlo `hit_rules` count ({}) exceeds safety limit ({MAX_MC_HIT_RULES})",
+            rules.len()
+        )));
+    }
     for (idx, rule) in rules.iter().enumerate() {
         if rule.scalar_index >= scalar_count {
             return Err(MonteCarloExecError::Domain(format!(
@@ -1958,4 +2009,195 @@ fn opt_num_cell(value: Option<f64>) -> ResultCell {
 
 fn scalar_entry(key: &str, value: f64, units: Option<&str>) -> ResultScalarEntry {
     ResultScalarEntry { key: key.to_owned(), data_set_index: None, value, units: units.map(str::to_owned) }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveSpec, MonteCarloTrackedScalar};
+
+    fn fixture_with_downstream() -> (ProjectDocument, DataSheet, SheetId) {
+        let mut doc = ProjectDocument::new("mc-budget-test").unwrap();
+        let mut col = ColumnTable::new(ColumnDesignHint::default(), 1, 8).unwrap();
+        if let Some(ds_col) = col.data_sets.first_mut() {
+            for (r, row) in ds_col.cells.iter_mut().enumerate() {
+                if let Some(cell) = row.first_mut() {
+                    #[allow(clippy::cast_precision_loss)]
+                    {
+                        *cell = Cell::number((r + 1) as f64);
+                    }
+                }
+            }
+        }
+        let src_id = SheetId::new("ds-src");
+        let source_ds = DataSheet::new(src_id.clone(), "Source", TableArchetype::Column(col)).unwrap();
+        doc.data_sheets.push(source_ds.clone());
+
+        let down_id = SheetId::new("res-desc");
+        let down_spec = AnalysisSpec::new(down_id.clone(), src_id, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+        let down_rs = ResultSheet::new(down_spec).unwrap();
+        doc.result_sheets.push(down_rs);
+
+        (doc, source_ds, down_id)
+    }
+
+    fn tracked_mean(count: usize, down_id: &SheetId) -> Vec<MonteCarloTrackedScalar> {
+        (0..count)
+            .map(|idx| MonteCarloTrackedScalar {
+                label: format!("Mean_{idx}"),
+                result_sheet_id: Some(down_id.clone()),
+                parameter_key: String::from("Mean"),
+                data_set_index: Some(0),
+            })
+            .collect()
+    }
+
+    fn mc_result_sheet(source_id: &SheetId, mc: MonteCarloSpec) -> ResultSheet {
+        let spec = AnalysisSpec::new(SheetId::new("res-mc"), source_id.clone(), AnalysisKind::MonteCarloSimulation(mc)).unwrap();
+        ResultSheet::new(spec).unwrap()
+    }
+
+    #[test]
+    fn sample_budget_constants_match_doc_limits() {
+        assert_eq!(MAX_MC_TRACKED_SCALARS, 64);
+        assert_eq!(MAX_MC_HIT_RULES, 64);
+        assert_eq!(MAX_MC_TOTAL_SAMPLES, 2_000_000);
+        assert_eq!(MAX_MC_SAMPLE_BYTES, 32_000_000);
+        assert!(matches!(validate_sample_budget(usize::MAX, 2), Err(MonteCarloExecError::Domain(_))));
+    }
+
+    #[test]
+    fn hostile_tracked_scalars_exceeding_count_limit_rejected_before_iterations() {
+        let (doc, source_ds, down_id) = fixture_with_downstream();
+        for scalar_count in [5_000_usize, 65_usize] {
+            let mc = MonteCarloSpec {
+                seed: 7,
+                iterations: MonteCarloSpec::MAX_ITERATIONS,
+                downstream_result_sheet_id: Some(down_id.clone()),
+                tracked_scalars: tracked_mean(scalar_count, &down_id),
+                hit_rules: Vec::new(),
+                exclude_flagged_fits: false,
+            };
+            let existing = mc_result_sheet(&source_ds.id, mc);
+            // Passing a pre-set cancellation flag proves validation fails before entering the iteration loop.
+            let cancelled = AtomicBool::new(true);
+            let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, Some(&cancelled));
+            assert!(
+                matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("tracked_scalars")),
+                "expected Domain rejection for {scalar_count} tracked_scalars, got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hostile_total_samples_exceeding_budget_rejected_before_iterations() {
+        let (doc, source_ds, down_id) = fixture_with_downstream();
+        let mc = MonteCarloSpec {
+            seed: 7,
+            iterations: MonteCarloSpec::MAX_ITERATIONS,
+            downstream_result_sheet_id: Some(down_id.clone()),
+            tracked_scalars: tracked_mean(21, &down_id),
+            hit_rules: Vec::new(),
+            exclude_flagged_fits: false,
+        };
+        let existing = mc_result_sheet(&source_ds.id, mc);
+        let cancelled = AtomicBool::new(true);
+        let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, Some(&cancelled));
+        assert!(
+            matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("safety budget")),
+            "expected Domain budget rejection for 100_000 x 21 samples, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn hit_rules_exceeding_limit_rejected_cleanly() {
+        let (doc, source_ds, down_id) = fixture_with_downstream();
+        let hit_rules = (0..65)
+            .map(|_| MonteCarloHitRule { scalar_index: 0, op: MonteCarloHitOp::GreaterOrEqual, threshold: 0.0, upper_threshold: None })
+            .collect();
+        let mc = MonteCarloSpec {
+            seed: 7,
+            iterations: 10,
+            downstream_result_sheet_id: Some(down_id.clone()),
+            tracked_scalars: tracked_mean(1, &down_id),
+            hit_rules,
+            exclude_flagged_fits: false,
+        };
+        let existing = mc_result_sheet(&source_ds.id, mc);
+        let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, None);
+        assert!(
+            matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("hit_rules")),
+            "expected Domain rejection for 65 hit_rules, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn boundary_validate_spec_exact_budget_passes_and_plus_one_fails() {
+        let (doc, source_ds, down_id) = fixture_with_downstream();
+        let hit_rules = (0..MAX_MC_HIT_RULES)
+            .map(|_| MonteCarloHitRule { scalar_index: 0, op: MonteCarloHitOp::GreaterOrEqual, threshold: 0.0, upper_threshold: None })
+            .collect();
+
+        let mc_exact = MonteCarloSpec {
+            seed: 42,
+            iterations: MonteCarloSpec::MAX_ITERATIONS,
+            downstream_result_sheet_id: Some(down_id.clone()),
+            tracked_scalars: tracked_mean(20, &down_id),
+            hit_rules,
+            exclude_flagged_fits: false,
+        };
+        let existing_exact = mc_result_sheet(&source_ds.id, mc_exact.clone());
+        assert!(validate_monte_carlo_spec(&doc, &existing_exact, &mc_exact).is_ok());
+
+        let mc_over = MonteCarloSpec {
+            seed: 42,
+            iterations: MonteCarloSpec::MAX_ITERATIONS,
+            downstream_result_sheet_id: Some(down_id.clone()),
+            tracked_scalars: tracked_mean(21, &down_id),
+            hit_rules: Vec::new(),
+            exclude_flagged_fits: false,
+        };
+        let existing_over = mc_result_sheet(&source_ds.id, mc_over.clone());
+        assert!(matches!(validate_monte_carlo_spec(&doc, &existing_over, &mc_over), Err(MonteCarloExecError::Domain(_))));
+    }
+
+    #[test]
+    fn boundary_64_tracked_scalars_with_compact_iterations_succeeds() {
+        let (doc, source_ds, down_id) = fixture_with_downstream();
+        let mc = MonteCarloSpec {
+            seed: 42,
+            iterations: 10,
+            downstream_result_sheet_id: Some(down_id.clone()),
+            tracked_scalars: tracked_mean(MAX_MC_TRACKED_SCALARS, &down_id),
+            hit_rules: vec![MonteCarloHitRule { scalar_index: 0, op: MonteCarloHitOp::GreaterOrEqual, threshold: 0.0, upper_threshold: None }],
+            exclude_flagged_fits: false,
+        };
+        let existing = mc_result_sheet(&source_ds.id, mc);
+        let result = execute_monte_carlo_analysis(&doc, &existing, &source_ds, None).expect("64 tracked scalars x 10 iterations should succeed");
+        assert_eq!(result.status, ResultStatus::UpToDate);
+        assert_eq!(result.lookup_scalar("RetainedIterations", None), Some(10.0));
+        let summary_all = result.tabs.iter().find(|t| t.id == "mc-summary-all").expect("mc-summary-all tab");
+        assert_eq!(summary_all.rows.len(), MAX_MC_TRACKED_SCALARS);
+    }
+
+    #[test]
+    fn cooperative_cancellation_returns_cancelled_error() {
+        let (doc, source_ds, down_id) = fixture_with_downstream();
+        let mc = MonteCarloSpec {
+            seed: 42,
+            iterations: 10,
+            downstream_result_sheet_id: Some(down_id.clone()),
+            tracked_scalars: tracked_mean(1, &down_id),
+            hit_rules: Vec::new(),
+            exclude_flagged_fits: false,
+        };
+        let existing = mc_result_sheet(&source_ds.id, mc);
+        let cancelled = AtomicBool::new(true);
+        let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, Some(&cancelled));
+        assert!(
+            matches!(res, Err(MonteCarloExecError::Cancelled(ref err)) if err.code == ErrorCode::Cancelled),
+            "expected Cancelled error, got {res:?}"
+        );
+    }
 }

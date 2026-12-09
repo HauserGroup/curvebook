@@ -122,11 +122,20 @@ fn r1_s11_01_and_s06_03_binary_default_launch_and_control_recovery() -> Result<(
     let Some(port) = reserve_ephemeral_port()? else {
         return Ok(());
     };
-    let token_path = data_dir.join(format!("control-{port}.token"));
+    let portable_token_path = data_dir.join(format!("control-{port}.token"));
+    let private_cfg_dir = dir.child("private-control-cfg");
+    let token_path = private_cfg_dir.join(format!("control-{port}.token"));
     let mut guard = ChildGuard(
-        Command::new(bin).env("HOME", dir.path()).args(["--portable-dir"]).arg(dir.path()).args(["--control", &port.to_string()]).spawn()?,
+        Command::new(bin)
+            .env("HOME", dir.path())
+            .env("CURVEBOOK_CONFIG_DIR", &private_cfg_dir)
+            .args(["--portable-dir"])
+            .arg(dir.path())
+            .args(["--control", &port.to_string()])
+            .spawn()?,
     );
     let token = wait_for_token_file(&mut guard.0, &token_path, Duration::from_secs(10))?;
+    assert!(!portable_token_path.exists(), "control token must not be created inside portable curvebook-data directory");
 
     let Some((mut r, mut w)) = tcp_connect_loopback(SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2))? else {
         return Ok(());

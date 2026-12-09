@@ -8,10 +8,10 @@ use serde_json::Value;
 
 use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable,
-    InfoConstant, InfoSheet, LinkSource, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS,
-    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, RectPt,
-    SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableColumn, VariableRole, XColumnMode,
-    XyTable, is_valid_asset_id, remap_document_sheet_references,
+    InfoConstant, InfoSheet, LinkSource, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSET_BYTES,
+    MAX_PROJECT_IMAGE_ASSETS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable,
+    ProjectDocument, RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableColumn,
+    VariableRole, XColumnMode, XyTable, is_valid_asset_id, remap_document_sheet_references,
 };
 
 use crate::archive::{
@@ -1800,6 +1800,7 @@ fn precheck_migrated_image_assets(migrated: &serde_json::Value) -> Result<(), Fo
         return Err(FormatError::Doc(curvebook_doc::DocError::TooManyImageAssets { count: raw_assets.len(), max: MAX_PROJECT_IMAGE_ASSETS }));
     }
     let mut seen_ids = HashSet::with_capacity(raw_assets.len());
+    let mut total_inline_bytes = 0_usize;
     for entry in raw_assets {
         if let Some(asset_id) = entry.get("asset_id").and_then(serde_json::Value::as_str)
             && !seen_ids.insert(asset_id)
@@ -1825,6 +1826,13 @@ fn precheck_migrated_image_assets(migrated: &serde_json::Value) -> Result<(), Fo
                         limit_bytes: MAX_IMAGE_ASSET_BYTES,
                     });
                 }
+                total_inline_bytes = total_inline_bytes.saturating_add(decoded_len);
+                if total_inline_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+                    return Err(FormatError::Doc(curvebook_doc::DocError::ImageAssetsTooLarge {
+                        total_bytes: total_inline_bytes,
+                        max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
+                    }));
+                }
             }
         }
     }
@@ -1836,6 +1844,7 @@ fn hydrate_embedded_image_assets(zip_index: &mut ZipIndex<'_>, root_prefix: &str
         return Err(FormatError::Doc(curvebook_doc::DocError::TooManyImageAssets { count: doc.image_assets.len(), max: MAX_PROJECT_IMAGE_ASSETS }));
     }
     let mut seen_ids = HashSet::with_capacity(doc.image_assets.len());
+    let mut total_asset_bytes = 0_usize;
     for asset in &mut doc.image_assets {
         if !is_valid_asset_id(&asset.asset_id) {
             return Err(FormatError::UnsupportedFormat { reason: format!("invalid image asset identifier `{}`", asset.asset_id) });
@@ -1860,9 +1869,23 @@ fn hydrate_embedded_image_assets(zip_index: &mut ZipIndex<'_>, root_prefix: &str
                     limit_bytes: MAX_IMAGE_ASSET_BYTES,
                 });
             }
+            total_asset_bytes = total_asset_bytes.saturating_add(bytes.len());
+            if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+                return Err(FormatError::Doc(curvebook_doc::DocError::ImageAssetsTooLarge {
+                    total_bytes: total_asset_bytes,
+                    max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
+                }));
+            }
             validate_image_asset_parts(&asset.asset_id, asset.media_type, asset.pixel_size, &bytes)?;
             asset.bytes = bytes;
         } else {
+            total_asset_bytes = total_asset_bytes.saturating_add(asset.bytes.len());
+            if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+                return Err(FormatError::Doc(curvebook_doc::DocError::ImageAssetsTooLarge {
+                    total_bytes: total_asset_bytes,
+                    max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
+                }));
+            }
             validate_image_asset_parts(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)?;
             if let Some(archived) = entry_bytes
                 && archived != asset.bytes

@@ -2,13 +2,16 @@
 //! variables in `MultipleVariablesTable` (`docs/implementation/data-tables-and-transforms.md` §4).
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use curvebook_doc::{DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, VariableSource, default_column_label};
+use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, VariableSource, default_column_label};
 
 use crate::error::TransformError;
-use crate::formula::eval::{MultipleVariablesContext, eval_column_expr_cancellable, is_builtin_constant, resolve_mv_column};
+use crate::formula::eval::{
+    FormulaContext, FormulaEvalBudget, FormulaValue, MultipleVariablesContext, estimate_formula_row_ops, eval_column_expr_with_budget,
+    is_builtin_constant, resolve_ident_mv_column, resolve_mv_column,
+};
 use crate::formula::parser::{Expr, FrameBound, VarRef, parse_formula};
 
 /// Referenced dependency target extracted statically from a formula AST.
@@ -130,6 +133,59 @@ pub fn evaluate_calculated_variables_cancellable(
     info_sheet: Option<&InfoSheet>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<usize>, TransformError> {
+    let mut budget = FormulaEvalBudget::default();
+    evaluate_calculated_variables_with_budget(table, info_sheet, cancelled, &mut budget)
+}
+
+struct StagedMultipleVariablesContext<'a> {
+    table: &'a MultipleVariablesTable,
+    info_sheet: Option<&'a InfoSheet>,
+    staged: &'a HashMap<usize, Vec<Cell>>,
+}
+
+impl FormulaContext for StagedMultipleVariablesContext<'_> {
+    fn validate_context(&self) -> Result<(), TransformError> {
+        Ok(self.table.validate()?)
+    }
+
+    fn row_count(&self) -> usize {
+        self.table.row_count()
+    }
+
+    fn resolve_column_index(&self, name: &str) -> Option<usize> {
+        resolve_mv_column(self.table, name)
+    }
+
+    fn resolve_column_index_exact(&self, name: &str) -> Option<usize> {
+        resolve_ident_mv_column(self.table, name)
+    }
+
+    fn column_count(&self) -> usize {
+        self.table.variables.len()
+    }
+
+    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+        if let Some(cells) = self.staged.get(&col_idx) {
+            return Some(cells.iter().map(FormulaValue::from_cell).collect());
+        }
+        let var = self.table.variables.get(col_idx)?;
+        Some(var.cells.iter().map(FormulaValue::from_cell).collect())
+    }
+
+    fn resolve_info_constant(&self, name: &str) -> Option<FormulaValue> {
+        MultipleVariablesContext { table: self.table, info_sheet: self.info_sheet }.resolve_info_constant(name)
+    }
+}
+
+/// Evaluate all `VariableSource::Calculated` columns in `table` in deterministic topological order
+/// against a shared [`FormulaEvalBudget`], staging outputs transactionally so zero partial column
+/// mutations are committed if any column fails or is cancelled.
+pub fn evaluate_calculated_variables_with_budget(
+    table: &mut MultipleVariablesTable,
+    info_sheet: Option<&InfoSheet>,
+    cancelled: Option<&AtomicBool>,
+    budget: &mut FormulaEvalBudget,
+) -> Result<Vec<usize>, TransformError> {
     if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(TransformError::Cancelled);
     }
@@ -138,6 +194,18 @@ pub fn evaluate_calculated_variables_cancellable(
         return Ok(Vec::new());
     }
 
+    let row_count = table.row_count();
+    let mut total_estimated_ops = budget.ops_used();
+    for &col_idx in &order {
+        if let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) {
+            total_estimated_ops = total_estimated_ops.saturating_add(estimate_formula_row_ops(expr, row_count));
+        }
+    }
+    if total_estimated_ops > budget.max_row_ops {
+        return Err(TransformError::FormulaWorkLimitExceeded { ops: total_estimated_ops, limit: budget.max_row_ops });
+    }
+
+    let mut staged: HashMap<usize, Vec<Cell>> = HashMap::with_capacity(order.len());
     for &col_idx in &order {
         if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Err(TransformError::Cancelled);
@@ -146,22 +214,30 @@ pub fn evaluate_calculated_variables_cancellable(
             continue;
         };
         let evaluated = {
-            let ctx = MultipleVariablesContext { table, info_sheet };
-            eval_column_expr_cancellable(expr, &ctx, cancelled)?
+            let ctx = StagedMultipleVariablesContext { table, info_sheet, staged: &staged };
+            eval_column_expr_with_budget(expr, &ctx, cancelled, budget)?
         };
-        if let Some(var) = table.variables.get_mut(col_idx) {
-            let prev_excluded: Vec<bool> = var.cells.iter().map(|c| c.excluded).collect();
-            var.cells = evaluated
+        if let Some(var) = table.variables.get(col_idx) {
+            let cells: Vec<Cell> = evaluated
                 .into_iter()
                 .enumerate()
                 .map(|(r, val)| {
                     let mut cell = val.into_cell();
-                    if prev_excluded.get(r).copied().unwrap_or(false) {
+                    if var.cells.get(r).is_some_and(|prev| prev.excluded) {
                         cell.excluded = true;
                     }
                     cell
                 })
                 .collect();
+            staged.insert(col_idx, cells);
+        }
+    }
+
+    for &col_idx in &order {
+        if let Some(cells) = staged.remove(&col_idx)
+            && let Some(var) = table.variables.get_mut(col_idx)
+        {
+            var.cells = cells;
         }
     }
 
@@ -216,12 +292,24 @@ pub fn evaluate_data_sheet_calculated_variables_cancellable(
     info_sheet: Option<&InfoSheet>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<usize>, TransformError> {
+    let mut budget = FormulaEvalBudget::default();
+    evaluate_data_sheet_calculated_variables_with_budget(sheet, info_sheet, cancelled, &mut budget)
+}
+
+/// Evaluate calculated variables on a [`DataSheet`] if its archetype is `MultipleVariables`
+/// against a shared [`FormulaEvalBudget`], polling `cancelled` cooperatively during evaluation.
+pub fn evaluate_data_sheet_calculated_variables_with_budget(
+    sheet: &mut DataSheet,
+    info_sheet: Option<&InfoSheet>,
+    cancelled: Option<&AtomicBool>,
+    budget: &mut FormulaEvalBudget,
+) -> Result<Vec<usize>, TransformError> {
     sheet.ensure_mutable()?;
     if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(TransformError::Cancelled);
     }
     match &mut sheet.archetype {
-        TableArchetype::MultipleVariables(mv) => evaluate_calculated_variables_cancellable(mv, info_sheet, cancelled),
+        TableArchetype::MultipleVariables(mv) => evaluate_calculated_variables_with_budget(mv, info_sheet, cancelled, budget),
         _ => Ok(Vec::new()),
     }
 }

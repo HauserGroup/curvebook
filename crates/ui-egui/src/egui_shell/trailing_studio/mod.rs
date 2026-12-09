@@ -371,7 +371,7 @@ fn layout_item_bounds_ref(item: &LayoutItem) -> Option<RectPt> {
     }
 }
 
-fn layout_item_bounds_mut_ref(item: &mut LayoutItem) -> Option<&mut RectPt> {
+pub(super) fn layout_item_bounds_mut_ref(item: &mut LayoutItem) -> Option<&mut RectPt> {
     match item {
         LayoutItem::LiveGraph { bounds_pt, .. } | LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
             Some(bounds_pt)
@@ -380,11 +380,31 @@ fn layout_item_bounds_mut_ref(item: &mut LayoutItem) -> Option<&mut RectPt> {
     }
 }
 
-fn clamp_mv_max_radius_pt_shared(min_radius_pt: f64, max_val: f64) -> (f64, f64) {
+pub(super) fn clamp_mv_max_radius_pt(min_radius_pt: f64, max_val: f64) -> (f64, f64) {
     let lo = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
     let hi_cap = lo.max(36.0);
     let hi = if max_val.is_finite() { max_val.clamp_or_lo(lo, hi_cap) } else { hi_cap };
     (lo, hi)
+}
+
+fn dummy_pending_edit(op: &PendingStudioEditOp) -> PendingStudioEdit {
+    PendingStudioEdit {
+        control_id: "",
+        context: StudioEditContextKey {
+            target_sheet_id: None,
+            surface: StudioContextSurface::GraphInspector,
+            graph_tab: GraphStudioTab::Data,
+            series_index: 0,
+            apply_all_series: false,
+            axis_target: 1,
+            axis_segment: 0,
+        },
+        op: op.clone(),
+        last_input_time: 0.0,
+        is_stepper: false,
+        flush_failed_once: false,
+        reset_timer_on_next_frame: false,
+    }
 }
 
 fn apply_op_to_axis(axis: &mut AxisSpec, segment_index: usize, field: &str, value: f64) -> bool {
@@ -449,7 +469,7 @@ pub(super) fn overlay_pending_multivariate(
                 out.size = SizeChannelMapping::Variable { column, min_radius_pt: active_min, max_radius_pt: active_max };
             }
             ("mv_max_radius", SizeChannelMapping::Variable { column, min_radius_pt, .. }) => {
-                let (lo, hi) = clamp_mv_max_radius_pt_shared(min_radius_pt, *value);
+                let (lo, hi) = clamp_mv_max_radius_pt(min_radius_pt, *value);
                 out.size = SizeChannelMapping::Variable { column, min_radius_pt: lo, max_radius_pt: hi };
             }
             _ => {}
@@ -598,23 +618,7 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                 }
                 "mv_constant_radius" | "mv_min_radius" | "mv_max_radius" => {
                     let base = gs.spec.multivariate.as_ref()?;
-                    let dummy = PendingStudioEdit {
-                        control_id: "",
-                        context: StudioEditContextKey {
-                            target_sheet_id: None,
-                            surface: StudioContextSurface::GraphInspector,
-                            graph_tab: GraphStudioTab::Data,
-                            series_index: 0,
-                            apply_all_series: false,
-                            axis_target: 1,
-                            axis_segment: 0,
-                        },
-                        op: op.clone(),
-                        last_input_time: 0.0,
-                        is_stepper: false,
-                        flush_failed_once: false,
-                        reset_timer_on_next_frame: false,
-                    };
+                    let dummy = dummy_pending_edit(op);
                     let next = overlay_pending_multivariate(&gs.id, base, Some(&dummy));
                     if next == *base {
                         return None;
@@ -623,23 +627,7 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                 }
                 "volcano_p_threshold" | "volcano_fc_cutoff" | "volcano_top_n" | "volcano_ns_alpha" => {
                     let base = &gs.spec.volcano;
-                    let dummy = PendingStudioEdit {
-                        control_id: "",
-                        context: StudioEditContextKey {
-                            target_sheet_id: None,
-                            surface: StudioContextSurface::GraphInspector,
-                            graph_tab: GraphStudioTab::Data,
-                            series_index: 0,
-                            apply_all_series: false,
-                            axis_target: 1,
-                            axis_segment: 0,
-                        },
-                        op: op.clone(),
-                        last_input_time: 0.0,
-                        is_stepper: false,
-                        flush_failed_once: false,
-                        reset_timer_on_next_frame: false,
-                    };
+                    let dummy = dummy_pending_edit(op);
                     let next = overlay_pending_volcano(&gs.id, base, Some(&dummy));
                     if next == *base {
                         return None;
@@ -687,23 +675,7 @@ fn apply_pending_op_to_staged_doc(doc: &mut ProjectDocument, op: &PendingStudioE
             let Some(gs) = doc.graph_sheet_mut(sheet_id) else {
                 return;
             };
-            let dummy = PendingStudioEdit {
-                control_id: "",
-                context: StudioEditContextKey {
-                    target_sheet_id: None,
-                    surface: StudioContextSurface::GraphInspector,
-                    graph_tab: GraphStudioTab::Data,
-                    series_index: 0,
-                    apply_all_series: false,
-                    axis_target: 1,
-                    axis_segment: 0,
-                },
-                op: op.clone(),
-                last_input_time: 0.0,
-                is_stepper: false,
-                flush_failed_once: false,
-                reset_timer_on_next_frame: false,
-            };
+            let dummy = dummy_pending_edit(op);
             if *field == "heatmap_cell_gap" {
                 gs.spec.heatmap_labels = overlay_pending_heatmap_labels(sheet_id, gs.spec.heatmap_labels, Some(&dummy));
             } else if let Some(mv) = gs.spec.multivariate.as_ref() {

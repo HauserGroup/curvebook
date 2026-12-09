@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::{
-    DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint, ProjectDocument, SheetId, SheetOrigin,
-    validate_project_cells, validate_title,
+    DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint,
+    ProjectDocument, SheetId, SheetOrigin, validate_project_cells, validate_title,
 };
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, sync_info_linked_data_sheets};
-use crate::cmd::{CommandSpec, Ctx};
+use crate::cmd::{Caller, CommandSpec, Ctx};
 use crate::services::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
     format_import_or_archive_warning, format_pzfx_export_warning, normalize_loaded_document,
@@ -445,15 +445,21 @@ fn merge_imported_document_with_remap_and_warnings(
     let added_cells = imported.total_allocated_cells()?;
     validate_project_cells(existing_cells, added_cells)?;
     let existing_asset_ids: HashSet<&str> = doc.image_assets.iter().map(|a| a.asset_id.as_str()).collect();
+    let existing_asset_bytes = doc.image_assets.iter().fold(0usize, |acc, a| acc.saturating_add(a.bytes.len()));
     let mut added_asset_ids: HashSet<&str> = HashSet::new();
+    let mut added_asset_bytes = 0usize;
     for asset in &imported.image_assets {
-        if !existing_asset_ids.contains(asset.asset_id.as_str()) {
-            added_asset_ids.insert(asset.asset_id.as_str());
+        if !existing_asset_ids.contains(asset.asset_id.as_str()) && added_asset_ids.insert(asset.asset_id.as_str()) {
+            added_asset_bytes = added_asset_bytes.saturating_add(asset.bytes.len());
         }
     }
     let total_assets = doc.image_assets.len().saturating_add(added_asset_ids.len());
     if total_assets > MAX_PROJECT_IMAGE_ASSETS {
         return Err(EngineError::from(DocError::TooManyImageAssets { count: total_assets, max: MAX_PROJECT_IMAGE_ASSETS }));
+    }
+    let total_asset_bytes = existing_asset_bytes.saturating_add(added_asset_bytes);
+    if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+        return Err(EngineError::from(DocError::ImageAssetsTooLarge { total_bytes: total_asset_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES }));
     }
 
     curvebook_doc::pin_unscoped_info_hooks_in_document(&mut imported);
@@ -724,6 +730,28 @@ pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) 
     Ok(outcome)
 }
 
+/// Maximum raw archive/export byte size allowed for inline `return_bytes: true` responses from
+/// `Caller::Mcp` (`6 MiB` raw -> `~8 MiB` base64), checked before base64 encoding.
+const MAX_MCP_INLINE_RETURN_BYTES: usize = 6 * 1024 * 1024;
+
+fn check_mcp_inline_return_budget(caller: Caller, return_bytes: bool, command_id: &str, raw_bytes_len: usize) -> Result<(), EngineError> {
+    if return_bytes && caller == Caller::Mcp && raw_bytes_len > MAX_MCP_INLINE_RETURN_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!(
+                "`{command_id}` inline `return_bytes` payload ({raw_bytes_len} raw bytes) exceeds maximum MCP inline budget of {MAX_MCP_INLINE_RETURN_BYTES} bytes"
+            ),
+        )
+        .with_remediation("Pass a guarded `path` with `return_bytes: false` to avoid oversized inline payloads.")
+        .with_details(json!({
+            "command_id": command_id,
+            "bytes_len": raw_bytes_len,
+            "max_inline_bytes": MAX_MCP_INLINE_RETURN_BYTES,
+        })));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveProjectParams {
@@ -769,6 +797,7 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
     }
 
     let bytes_len = archive_bytes.len();
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes_len)?;
     let encoded = if return_bytes { Some(encode_base64(&archive_bytes)) } else { None };
     Ok(CommandOutcome::read_only(
         "project.save",
@@ -797,6 +826,7 @@ pub struct SaveTemplateParams {
 pub(crate) fn exec_project_save_template(ctx: &mut Ctx<'_>, parsed: SaveTemplateParams) -> Result<CommandOutcome, EngineError> {
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let bytes = save_template_bytes(&ctx.session.doc)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.saveTemplate", bytes.len())?;
     if let Some(ref path) = parsed.path {
         let _ = ctx.session.write_guarded_template(path, &bytes)?;
     }
@@ -832,6 +862,7 @@ pub(crate) fn exec_project_export_pzfx(ctx: &mut Ctx<'_>, parsed: ExportPzfxPara
     }
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let report = export_pzfx_bytes(&ctx.session.doc)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.exportPzfx", report.bytes.len())?;
     if let Some(ref path) = parsed.path {
         let _ = ctx.session.write_guarded_export(path, &report.bytes, "pzfx")?;
     }
@@ -883,6 +914,7 @@ pub(crate) fn exec_project_export_prism(ctx: &mut Ctx<'_>, parsed: ExportPrismPa
     let _ = parsed.experimental;
     let report = export_prism_bytes(&ctx.session.doc)?;
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.exportPrism", report.bytes.len())?;
     if let Some(ref path) = parsed.path {
         let _ = ctx.session.write_guarded_export(path, &report.bytes, DESC_PRISM.id)?;
     }

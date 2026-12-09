@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use curvebook_doc::{
-    CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset,
-    RectPt as DocRectPt,
+    CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
+    MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt,
 };
 use curvebook_text::parse_markup;
-use image::{ImageFormat, ImageReader, Limits};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::scene::{
     ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint, TextAnchor,
@@ -26,7 +26,7 @@ fn bounded_reader(bytes: &[u8], kind: ImageMimeKind) -> ImageReader<Cursor<&[u8]
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIM_PX);
     limits.max_image_height = Some(MAX_IMAGE_DIM_PX);
-    limits.max_alloc = Some(MAX_IMAGE_PIXELS.saturating_mul(16));
+    limits.max_alloc = Some(MAX_IMAGE_DECODED_BYTES.saturating_add(MAX_IMAGE_DECODER_SCRATCH_BYTES));
     let mut reader = ImageReader::with_format(Cursor::new(bytes), image_format_for_mime(kind));
     reader.limits(limits);
     reader
@@ -47,9 +47,10 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     if sniffed != asset.media_type {
         return Err(format!("embedded image asset `{}` declares {:?} but magic bytes indicate {:?}", asset.asset_id, asset.media_type, sniffed));
     }
-    let (w, h) = bounded_reader(&asset.bytes, asset.media_type)
-        .into_dimensions()
+    let decoder = bounded_reader(&asset.bytes, asset.media_type)
+        .into_decoder()
         .map_err(|err| format!("failed to probe image asset `{}` dimensions: {err}", asset.asset_id))?;
+    let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX {
         return Err(format!("embedded image `{}` dimensions {w}x{h} exceed limit {MAX_IMAGE_DIM_PX}", asset.asset_id));
     }
@@ -57,9 +58,15 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     if pixels > MAX_IMAGE_PIXELS {
         return Err(format!("embedded image `{}` pixel count {pixels} exceeds limit {MAX_IMAGE_PIXELS}", asset.asset_id));
     }
-    let decoded = bounded_reader(&asset.bytes, asset.media_type)
-        .decode()
-        .map_err(|err| format!("failed to decode embedded image `{}`: {err}", asset.asset_id))?;
+    let decoder_bytes = decoder.total_bytes();
+    if decoder_bytes > MAX_IMAGE_DECODED_BYTES {
+        return Err(format!("embedded image `{}` decoded byte size {decoder_bytes} exceeds limit {MAX_IMAGE_DECODED_BYTES}", asset.asset_id));
+    }
+    let rgba_bytes = pixels.saturating_mul(4);
+    if rgba_bytes > MAX_IMAGE_DECODED_BYTES {
+        return Err(format!("embedded image `{}` RGBA8 byte size {rgba_bytes} exceeds limit {MAX_IMAGE_DECODED_BYTES}", asset.asset_id));
+    }
+    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|err| format!("failed to decode embedded image `{}`: {err}", asset.asset_id))?;
     let rgba = decoded.into_rgba8();
     Ok(((rgba.width(), rgba.height()), rgba.into_raw()))
 }
@@ -256,7 +263,7 @@ mod tests {
     };
     use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 
-    use super::{DecodedImageCache, EmbeddedImageDrawSpec, emit_embedded_image_primitive_cached};
+    use super::{DecodedImageCache, EmbeddedImageDrawSpec, decode_asset_rgba8, emit_embedded_image_primitive_cached};
     use crate::scene::{ChartScene, ScenePrimitive};
 
     fn make_png_bytes(w: u32, h: u32) -> Vec<u8> {
@@ -264,6 +271,67 @@ mod tests {
         let mut buf = Vec::new();
         PngEncoder::new(Cursor::new(&mut buf)).write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8).expect("encode png");
         buf
+    }
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc: u32 = 0xffff_ffff;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn push_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(&chunk_type);
+        out.extend_from_slice(data);
+        let crc = png_crc32(out.get(start..).expect("chunk slice"));
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    fn make_header_only_png(w: u32, h: u32, color_type: u8) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.push(8); // bit depth
+        ihdr.push(color_type);
+        ihdr.push(0); // compression
+        ihdr.push(0); // filter
+        ihdr.push(0); // interlace
+        push_png_chunk(&mut out, *b"IHDR", &ihdr);
+        push_png_chunk(&mut out, *b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn decode_asset_rgba8_rejects_oversized_8192x8192_png_before_allocation_and_accepts_normal_png() {
+        for color_type in [6u8, 0u8] {
+            let bytes = make_header_only_png(8192, 8192, color_type);
+            let asset =
+                ProjectImageAsset { asset_id: content_addressed_asset_id(&bytes), media_type: ImageMimeKind::Png, pixel_size: (8192, 8192), bytes };
+            let err = decode_asset_rgba8(&asset).expect_err("8192x8192 PNG must be rejected before pixel buffer allocation");
+            assert!(
+                err.contains("exceeds limit") || err.contains("Memory limit exceeded") || err.contains("failed to probe"),
+                "unexpected error for 8192x8192 PNG (color_type={color_type}): {err}"
+            );
+        }
+
+        let normal_bytes = make_png_bytes(64, 48);
+        let normal_asset = ProjectImageAsset {
+            asset_id: content_addressed_asset_id(&normal_bytes),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (64, 48),
+            bytes: normal_bytes,
+        };
+        let ((w, h), rgba) = decode_asset_rgba8(&normal_asset).expect("ordinary 64x48 PNG must decode");
+        assert_eq!((w, h), (64, 48));
+        assert_eq!(rgba.len(), 64 * 48 * 4);
     }
 
     #[test]

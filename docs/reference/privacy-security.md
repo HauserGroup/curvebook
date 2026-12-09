@@ -31,7 +31,7 @@ CurveBook's binaries (`curvebook`, `curvebook-cli`) and core libraries contain n
 When you enable the control socket with `--control <port>` (or `CURVEBOOK_CONTROL_PORT`, with a port from `1` to `65535`):
 
 - CurveBook binds only to IPv4 loopback (`127.0.0.1:<port>`), never to `0.0.0.0` or an external network interface.
-- Every request needs a bearer token, which CurveBook checks in constant time. Set the token in `CURVEBOOK_CONTROL_TOKEN` rather than passing `--control-token` on the command line. Tokens given on the command line appear in process listings, and CurveBook warns when you use one.
+- Every request needs a bearer token, which CurveBook checks in constant time. Supply the token through the auto-generated `control-<port>.token` file, a private `--control-token-file <path>` (`0600` on Unix), or `CURVEBOOK_CONTROL_TOKEN`. CurveBook rejects raw `--control-token` command-line arguments so bearer secrets are never exposed in process listings. Using `CURVEBOOK_CONTROL_TOKEN` avoids cross-user `argv` exposure in process listings, but environment variables do not protect a secret from hostile processes running under the same user account.
 
 ---
 

@@ -82,10 +82,10 @@ pub use delimited::{
     parse_delimited_field_cell, parse_delimited_token, scan_delimited,
 };
 pub use error::{
-    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELLS, MAX_RESULT_TAB_CELLS, MAX_ROWS,
-    MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode, truncate_utf8_to_bytes,
-    validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows, validate_sheet_cells,
-    validate_subcolumns, validate_title, validate_title_with_mode,
+    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,
+    MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode,
+    truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
+    validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
 };
 pub use graph::{
     AdditionalTick, AnnotationShapeKind, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle,
@@ -104,8 +104,9 @@ pub use ids::{
     extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
 };
 pub use image::{
-    CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSETS,
-    ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id, sha256_bytes,
+    CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
+    MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
+    sha256_bytes,
 };
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
@@ -131,8 +132,10 @@ pub use result::{
     format_significant_digits, resolve_result_excluded_cell_count,
 };
 pub use result_builder::{
-    KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
-    p_cell_opt_stars, text_cell,
+    KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
+    append_observation_accounting_checklist, bool_cell, checklist_item, checklist_item_with_remediation, ci_cell, count_cell,
+    enforce_summary_mode_matrix, finite_ci_cell, int_cell, is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
+    p_cell_opt_stars, record_omitted_row_reason, text_cell, u64_count_cell,
 };
 pub use schema::{
     AdditionalProperties, DRAFT_2020_12_SCHEMA_URI, JsonSchema, PROJECT_DOCUMENT_SCHEMA_ID, SchemaLiteral, SchemaNode, SchemaObject, SchemaType,

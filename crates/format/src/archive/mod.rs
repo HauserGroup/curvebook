@@ -15,7 +15,7 @@ use std::path::Path;
 
 use curvebook_doc::{
     AnalysisKind, CURRENT_SCHEMA_VERSION, CloneDataSheetOptions, GraphAnnotation, ImageMimeKind, LayoutItem, MAX_IMAGE_ASSET_BYTES,
-    MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, is_valid_asset_id, validate_title,
+    MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, is_valid_asset_id, validate_title,
 };
 
 use crate::error::FormatError;
@@ -67,6 +67,13 @@ pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum cumulative uncompressed bytes permitted across all entries inside a native `.curvebook`,
 /// `.cbtemplate`, or `.curvebook.d/` archive (`256 MiB`).
 pub const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum uncompressed byte length permitted for `manifest.json` inside a native `.curvebook`,
+/// `.cbtemplate`, or `.curvebook.d/` archive (`4 MiB`).
+///
+/// Generously accommodates the maximum valid manifest (`4,096` sheets + `256` image assets) while
+/// bounding metadata decompression and deserialization memory before semantic limits run.
+pub const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Canonical [`ZipLimits`] shared across native `.curvebook`, `.cbtemplate`, and `.curvebook.d/`
 /// save, reopen, and post-import validation paths.
@@ -305,6 +312,14 @@ fn reject_legacy_archive_magic(format: &str) -> Result<(), FormatError> {
 }
 
 pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<ArchiveManifest, FormatError> {
+    let manifest_limit = usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX);
+    if (manifest_text.len() as u64) > MAX_MANIFEST_BYTES {
+        return Err(FormatError::FileTooLarge {
+            path: String::from(MANIFEST_PATH),
+            actual_bytes: Some(manifest_text.len() as u64),
+            limit_bytes: manifest_limit,
+        });
+    }
     if let Ok(peek) = serde_json::from_str::<ManifestHeaderPeek>(manifest_text) {
         if let Some(format) = peek.format.as_deref() {
             reject_legacy_archive_magic(format)?;
@@ -319,12 +334,14 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
         return Err(FormatError::UnsupportedFormat { reason: format!("unexpected archive format `{}`", manifest.format) });
     }
     ensure_schema_version_supported(manifest.schema_version)?;
+    validate_title(&manifest.title)?;
     if manifest.sheets.len() > crate::zip::MAX_ZIP_ENTRIES {
         return Err(FormatError::ZipBomb {
             reason: format!("manifest sheet count {} exceeds limit {}", manifest.sheets.len(), crate::zip::MAX_ZIP_ENTRIES),
         });
     }
     for entry in &manifest.sheets {
+        validate_title(&entry.title)?;
         if let Some(csv_path) = &entry.csv_path {
             validate_sheet_csv_path(csv_path)?;
         }
@@ -334,6 +351,7 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
     }
     let mut seen_asset_ids = HashSet::with_capacity(manifest.assets.len());
     let mut seen_asset_paths = HashSet::with_capacity(manifest.assets.len());
+    let mut total_asset_bytes = 0_usize;
     for entry in &manifest.assets {
         validate_asset_path(&entry.path, &entry.asset_id, entry.media_type)?;
         if entry.byte_len > MAX_IMAGE_ASSET_BYTES as u64 {
@@ -348,6 +366,14 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
         }
         if !seen_asset_paths.insert(entry.path.as_str()) {
             return Err(FormatError::DuplicateEntry { path: entry.path.clone() });
+        }
+        let entry_len = usize::try_from(entry.byte_len).unwrap_or(usize::MAX);
+        total_asset_bytes = total_asset_bytes.saturating_add(entry_len);
+        if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(FormatError::Doc(curvebook_doc::DocError::ImageAssetsTooLarge {
+                total_bytes: total_asset_bytes,
+                max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
+            }));
         }
     }
     Ok(manifest)

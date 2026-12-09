@@ -92,13 +92,14 @@ fn eval_predictions_with_flat_params(
         for &idx in order {
             let rec = &obs[idx];
             if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                if (eval_count & 255) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+                if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
                     return false;
                 }
                 eval_count += 1;
                 let start = rec.ds_local_idx * p_m;
                 let ds_arg = layout.model_ds_index(rec.ds_local_idx);
                 let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
+                    let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();
                     return false;
                 };
                 if !pred.is_finite() {
@@ -114,13 +115,14 @@ fn eval_predictions_with_flat_params(
         let mut eval_count = 0_usize;
         for (dst, rec) in y_hat_out.iter_mut().zip(obs.iter()) {
             if slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                if (eval_count & 255) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+                if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
                     return false;
                 }
                 eval_count += 1;
                 let start = rec.ds_local_idx * p_m;
                 let ds_arg = layout.model_ds_index(rec.ds_local_idx);
                 let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
+                    let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();
                     return false;
                 };
                 if !pred.is_finite() {
@@ -137,13 +139,14 @@ fn eval_predictions_with_flat_params(
     let mut order: Vec<usize> = obs.iter().enumerate().filter(|(_, rec)| slot_ds.is_none_or(|d| d == rec.ds_local_idx)).map(|(i, _)| i).collect();
     order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
     for (eval_count, idx) in order.into_iter().enumerate() {
-        if (eval_count & 255) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
+        if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
             return false;
         }
         let rec = &obs[idx];
         let start = rec.ds_local_idx * p_m;
         let ds_arg = layout.model_ds_index(rec.ds_local_idx);
         let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
+            let _ = is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some();
             return false;
         };
         if !pred.is_finite() {
@@ -305,7 +308,7 @@ fn try_analytical_jacobian_subset(
     let mut g_orig_k = vec![0.0_f64; k_free];
     let mut g_u_k = vec![0.0_f64; k_free];
     for (i, rec) in obs.iter().enumerate() {
-        if (i & 255) == 0 && is_cancelled(cancelled) {
+        if (i & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
             return None;
         }
         grad_buf.fill(0.0);

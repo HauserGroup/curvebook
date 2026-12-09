@@ -12,7 +12,7 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, TooltipMode};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::LocalePreset;
@@ -791,6 +791,52 @@ impl<'a> FormCtx<'a> {
         if copy_resp.clicked() {
             self.ui.ctx().copy_text(message.to_owned());
         }
+    }
+
+    /// Render a self-recording workspace switch row with standard modal-active disabled reason.
+    pub fn workspace_switch_row(&mut self, widget_id: &str, label: &str, checked: bool, tooltip: Option<&str>, enabled: bool) -> bool {
+        let disabled_reason = (!enabled).then_some(crate::i18n::tr(self.tokens.locale, "studio.disabled.modal_dialog_active"));
+        ui_kit::switch_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            SwitchRowSpec {
+                widget_id,
+                label,
+                checked,
+                tooltip,
+                enabled,
+                disabled_reason,
+                font_size: self.tokens.metrics.font_ui_body_pt,
+                row_height: self.tokens.metrics.min_hit_target_pt,
+                z_layer: self.z_layer,
+                value: Value::Bool(checked),
+                tooltip_mode: TooltipMode::Standard,
+            },
+        )
+    }
+
+    /// Render a self-recording workspace checkbox row with standard modal-active disabled reason.
+    pub fn workspace_checkbox_row(&mut self, widget_id: &str, label: &str, checked: bool, enabled: bool) -> bool {
+        let disabled_reason = (!enabled).then_some(crate::i18n::tr(self.tokens.locale, "studio.disabled.modal_dialog_active"));
+        ui_kit::choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ChoiceRowSpec {
+                widget_id,
+                label,
+                checked,
+                is_radio: false,
+                enabled,
+                disabled_reason,
+                font_size: self.tokens.metrics.font_ui_body_pt,
+                row_height: self.tokens.metrics.min_hit_target_pt,
+                z_layer: self.z_layer,
+                value: Value::Bool(checked),
+                tooltip_mode: TooltipMode::Standard,
+            },
+        )
     }
 }
 

@@ -6,9 +6,10 @@
 use std::io::Cursor;
 
 use curvebook_doc::{
-    ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
+    ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS,
+    ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
 };
-use image::{ImageFormat, ImageReader, Limits};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 
 use crate::error::FormatError;
 
@@ -24,7 +25,7 @@ fn bounded_decode_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIM_PX);
     limits.max_image_height = Some(MAX_IMAGE_DIM_PX);
-    limits.max_alloc = Some(MAX_IMAGE_PIXELS.saturating_mul(16));
+    limits.max_alloc = Some(MAX_IMAGE_DECODED_BYTES.saturating_add(MAX_IMAGE_DECODER_SCRATCH_BYTES));
     limits
 }
 
@@ -61,6 +62,21 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), FormatError> {
     Ok(())
 }
 
+fn validate_decoder_budget(width: u32, height: u32, native_decoded_bytes: u64, media_type: ImageMimeKind) -> Result<(), FormatError> {
+    validate_dimensions(width, height)?;
+    let rgba8_bytes = u64::from(width).saturating_mul(u64::from(height)).saturating_mul(4);
+    if native_decoded_bytes > MAX_IMAGE_DECODED_BYTES || rgba8_bytes > MAX_IMAGE_DECODED_BYTES {
+        let required = native_decoded_bytes.max(rgba8_bytes);
+        return Err(FormatError::UnsupportedFormat {
+            reason: format!(
+                "{} decoded raster size {required} bytes ({width}x{height}) exceeds limit {MAX_IMAGE_DECODED_BYTES} bytes",
+                media_type.mime_type()
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Sniff, validate, bounded-decode, and content-address raw PNG/JPEG/TIFF image bytes.
 ///
 /// Rejects empty inputs, inputs exceeding [`MAX_IMAGE_ASSET_BYTES`], SVG/XML documents (explicitly
@@ -88,16 +104,17 @@ pub fn ingest_image_asset(bytes: &[u8]) -> Result<ProjectImageAsset, FormatError
         reason: String::from("unrecognized image signature; supported formats are PNG, JPEG, and TIFF"),
     })?;
 
-    let (width, height) = bounded_reader(bytes, media_type)
-        .into_dimensions()
+    let decoder = bounded_reader(bytes, media_type)
+        .into_decoder()
         .map_err(|err| FormatError::UnsupportedFormat { reason: format!("failed to read {} header dimensions: {err}", media_type.mime_type()) })?;
-    validate_dimensions(width, height)?;
+    let (width, height) = decoder.dimensions();
+    let decoded_bytes = decoder.total_bytes();
+    validate_decoder_budget(width, height, decoded_bytes, media_type)?;
 
     // Decode upfront to reject truncated or corrupt image bitstreams before storing them in a project.
-    let decoded = bounded_reader(bytes, media_type)
-        .decode()
+    let decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(|err| FormatError::UnsupportedFormat { reason: format!("corrupt {} image payload: {err}", media_type.mime_type()) })?;
-    if decoded.width() != width || decoded.height() != height {
+    if (decoded.width(), decoded.height()) != (width, height) {
         return Err(FormatError::UnsupportedFormat {
             reason: format!(
                 "{} header dimensions {width}x{height} disagree with decoded {}x{}",
@@ -107,6 +124,7 @@ pub fn ingest_image_asset(bytes: &[u8]) -> Result<ProjectImageAsset, FormatError
             ),
         });
     }
+    drop(decoded);
 
     Ok(ProjectImageAsset { asset_id: content_addressed_asset_id(bytes), media_type, pixel_size: (width, height), bytes: bytes.to_vec() })
 }
@@ -145,10 +163,11 @@ pub(crate) fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKi
             reason: format!("image asset `{asset_id}` declares {media_type:?} but magic bytes are {sniffed:?}"),
         });
     }
-    let (width, height) = bounded_reader(bytes, media_type)
-        .into_dimensions()
+    let decoder = bounded_reader(bytes, media_type)
+        .into_decoder()
         .map_err(|err| FormatError::UnsupportedFormat { reason: format!("image asset `{asset_id}` header could not be decoded: {err}") })?;
-    validate_dimensions(width, height)?;
+    let (width, height) = decoder.dimensions();
+    validate_decoder_budget(width, height, decoder.total_bytes(), media_type)?;
     if (width, height) != pixel_size {
         return Err(FormatError::UnsupportedFormat {
             reason: format!(

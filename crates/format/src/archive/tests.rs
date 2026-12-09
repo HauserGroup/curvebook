@@ -706,3 +706,104 @@ fn open_project_unpacked_dir_with_warnings_and_bytes_counts_only_manifest_entrie
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn oversized_compressible_manifest_rejected_before_deserialization() {
+    use super::{MAX_MANIFEST_BYTES, ensure_existing_unpacked_dir_not_newer, open_project_bytes, parse_and_validate_manifest, save_project_bytes};
+    use crate::error::FormatError;
+    use crate::zip::{ZipArchive, ZipWriter};
+
+    let mut doc = ProjectDocument::new("Manifest Budget").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 1.0)).unwrap();
+    let valid_bytes = save_project_bytes(&doc).unwrap();
+    let parsed = ZipArchive::from_bytes(&valid_bytes).unwrap();
+    let base_manifest = parsed.get(MANIFEST_PATH).unwrap();
+    let doc_bytes = parsed.get(DOCUMENT_PATH).unwrap().to_vec();
+    let csv_bytes = parsed.get("sheets/sheet-a.csv").unwrap().to_vec();
+
+    // Pad `manifest.json` with highly compressible trailing whitespace to exceed MAX_MANIFEST_BYTES.
+    let target_len = usize::try_from(MAX_MANIFEST_BYTES).unwrap() + 1024;
+    let mut oversized_manifest = base_manifest.to_vec();
+    oversized_manifest.resize(target_len, b' ');
+
+    // Direct call to `parse_and_validate_manifest` rejects with FileTooLarge before JSON parsing.
+    let oversized_text = std::str::from_utf8(&oversized_manifest).unwrap();
+    assert!(matches!(parse_and_validate_manifest(oversized_text), Err(FormatError::FileTooLarge { .. })));
+
+    // Oversized title in manifest (project title and sheet title) is rejected by `validate_title`.
+    let oversized_title = "X".repeat(curvebook_doc::MAX_TITLE_BYTES + 1);
+    let bad_title_manifest = String::from_utf8(base_manifest.to_vec()).unwrap().replace("Manifest Budget", &oversized_title);
+    assert!(matches!(parse_and_validate_manifest(&bad_title_manifest), Err(FormatError::Doc(curvebook_doc::DocError::TitleTooLong { .. }))));
+    let bad_sheet_title_manifest =
+        String::from_utf8(base_manifest.to_vec()).unwrap().replace("\"title\": \"A\"", &format!("\"title\": \"{oversized_title}\""));
+    assert!(matches!(parse_and_validate_manifest(&bad_sheet_title_manifest), Err(FormatError::Doc(curvebook_doc::DocError::TitleTooLong { .. }))));
+
+    // Compressed ZIP archive with oversized manifest is rejected before decompression/deserialization.
+    let mut writer = ZipWriter::with_limits(super::native_archive_zip_limits());
+    writer.add_file(MANIFEST_PATH, oversized_manifest.clone()).unwrap();
+    writer.add_file(DOCUMENT_PATH, doc_bytes).unwrap();
+    writer.add_file("sheets/sheet-a.csv", csv_bytes).unwrap();
+    let oversized_zip = writer.finish().unwrap();
+    assert!(oversized_zip.len() < 64 * 1024, "compressible oversized manifest should stay small on disk");
+    assert!(matches!(open_project_bytes(&oversized_zip), Err(FormatError::ZipBomb { .. } | FormatError::FileTooLarge { .. })));
+
+    // Unpacked `.curvebook.d/` directory with oversized `manifest.json` is also rejected at MAX_MANIFEST_BYTES.
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-manifest-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    save_project_unpacked_dir(&doc, &dir).unwrap();
+    std::fs::write(dir.join(MANIFEST_PATH), &oversized_manifest).unwrap();
+
+    assert!(matches!(open_project_unpacked_dir(&dir), Err(FormatError::ZipBomb { .. } | FormatError::FileTooLarge { .. })));
+    assert!(matches!(ensure_existing_unpacked_dir_not_newer(&dir), Err(FormatError::FileTooLarge { .. } | FormatError::ZipBomb { .. })));
+    assert!(!is_unpacked_project_dir(&dir));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrite_preflight_streams_large_padded_document_and_accepts_just_below_limit_archive() {
+    use super::{MAX_MANIFEST_BYTES, ensure_existing_archive_not_newer_bytes, open_project_bytes, save_project_bytes};
+    use crate::error::FormatError;
+    use crate::zip::{ZipArchive, ZipWriter};
+
+    // 1. Large padded `document.json` (> 8 MiB) with future `schema_version: 9999` is detected via streaming.
+    let pad_len = 8 * 1024 * 1024 + 4096;
+    let mut padded_doc = Vec::with_capacity(pad_len + 64);
+    padded_doc.extend_from_slice(b"{");
+    padded_doc.resize(1 + pad_len, b' ');
+    padded_doc.extend_from_slice(b"\"schema_version\": 9999}");
+
+    let mut future_writer = ZipWriter::with_limits(super::native_archive_zip_limits());
+    future_writer.add_file(DOCUMENT_PATH, padded_doc).unwrap();
+    let future_zip = future_writer.finish().unwrap();
+    assert!(future_zip.len() < 64 * 1024, "padded document.json should compress tightly");
+
+    let err = ensure_existing_archive_not_newer_bytes(&future_zip).unwrap_err();
+    assert!(
+        matches!(err, FormatError::UnsupportedSchemaVersion { version: 9999, max_supported: CURRENT_SCHEMA_VERSION }),
+        "expected UnsupportedSchemaVersion(9999), got {err:?}"
+    );
+
+    // 2. Just-below-limit valid `.curvebook` archive opens and passes overwrite preflight cleanly.
+    let mut doc = ProjectDocument::new("Just Below Limit").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 42.0)).unwrap();
+    let valid_bytes = save_project_bytes(&doc).unwrap();
+    let parsed = ZipArchive::from_bytes(&valid_bytes).unwrap();
+    let base_manifest = parsed.get(MANIFEST_PATH).unwrap();
+    let doc_bytes = parsed.get(DOCUMENT_PATH).unwrap().to_vec();
+    let csv_bytes = parsed.get("sheets/sheet-a.csv").unwrap().to_vec();
+
+    let below_limit_len = usize::try_from(MAX_MANIFEST_BYTES).unwrap() - 128;
+    let mut large_valid_manifest = base_manifest.to_vec();
+    large_valid_manifest.resize(below_limit_len, b' ');
+
+    let mut ok_writer = ZipWriter::with_limits(super::native_archive_zip_limits());
+    ok_writer.add_file(MANIFEST_PATH, large_valid_manifest).unwrap();
+    ok_writer.add_file(DOCUMENT_PATH, doc_bytes).unwrap();
+    ok_writer.add_file("sheets/sheet-a.csv", csv_bytes).unwrap();
+    let ok_zip = ok_writer.finish().unwrap();
+
+    ensure_existing_archive_not_newer_bytes(&ok_zip).unwrap();
+    let reopened = open_project_bytes(&ok_zip).unwrap();
+    assert_eq!(reopened, doc);
+}

@@ -4,8 +4,7 @@ use curvebook_math::SafeClamp;
 use egui::{Context, Key, Modifiers, Ui, Vec2};
 
 use crate::UiApp;
-use crate::dialogs_canvas::ActiveDialog;
-use crate::dialogs_r9::{RandomizationSchemeKind, SimDistKind, SimulatedDistColumnDraft};
+use crate::dialogs_canvas::{ActiveDialog, RandomizationSchemeKind, SimDistKind, SimulatedDistColumnDraft};
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app, evaluate_dialog_widget};
 

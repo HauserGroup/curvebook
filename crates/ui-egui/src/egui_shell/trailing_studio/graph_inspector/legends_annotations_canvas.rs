@@ -2,23 +2,20 @@
 
 use curvebook_doc::{EquationDisplayMode, GraphAnnotation, GraphSheet, PairwiseDisplayMode};
 use curvebook_palette::{CanvasPreviewFilter, Rgba8};
-use egui::{Id, Key, Vec2};
+use egui::{Id, Key};
 use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{build_auto_add_brackets_intent, resolve_compatible_pairwise_results};
 use crate::egui_shell::results_view::disambiguated_sheet_choice_labels;
-use crate::egui_shell::ui_kit::{
-    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, SegmentedOption, SwitchRowSpec, TooltipMode, action_menu_popup,
-    segmented_control, switch_row,
-};
+use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_chip, studio_disclosure_button,
-    studio_full_button, studio_text_input,
+    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioSegmentedOption, StudioSwitchPatchSpec, StudioTextInputSpec,
+    render_canvas_media_buttons, studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_segmented_patch_row,
+    studio_switch_patch_row, studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 
@@ -39,93 +36,65 @@ pub(super) fn render_legends_tab(
     let gap = tokens.metrics.space_xs;
     widgets::subheader_name(ui, tr(locale, "inspector.legend.heading"));
     let mut legend = gs.spec.legend;
-    if switch_row(
+    studio_switch_patch_row(
         ui,
         tokens,
         meta,
-        SwitchRowSpec {
-            widget_id: "inspector.graph.legend_visible",
-            label: tr(locale, "inspector.legend.show"),
-            checked: legend.visible,
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            tooltip: None,
-            font_size: tokens.metrics.font_ui_body_pt,
-            row_height: tokens.metrics.min_hit_target_pt,
-            z_layer: ZLayer::Workspace,
-            value: Value::Bool(legend.visible),
-            tooltip_mode: TooltipMode::Standard,
+        &StudioSwitchPatchSpec::new("inspector.graph.legend_visible", tr(locale, "inspector.legend.show"), legend.visible, ctx_in.enabled),
+        |next| {
+            legend.visible = next;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
         },
-    ) {
-        legend.visible = !legend.visible;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
-    }
-
-    if switch_row(
+    );
+    studio_switch_patch_row(
         ui,
         tokens,
         meta,
-        SwitchRowSpec {
-            widget_id: "inspector.graph.legend_border",
-            label: tr(locale, "inspector.legend.border_box"),
-            checked: legend.bordered,
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            tooltip: None,
-            font_size: tokens.metrics.font_ui_body_pt,
-            row_height: tokens.metrics.min_hit_target_pt,
-            z_layer: ZLayer::Workspace,
-            value: Value::Bool(legend.bordered),
-            tooltip_mode: TooltipMode::Standard,
+        &StudioSwitchPatchSpec::new("inspector.graph.legend_border", tr(locale, "inspector.legend.border_box"), legend.bordered, ctx_in.enabled),
+        |next| {
+            legend.bordered = next;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
         },
-    ) {
-        legend.bordered = !legend.bordered;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
-    }
+    );
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.legend.position"));
     let cw = gs.spec.canvas_size_pt.width;
     let ch = gs.spec.canvas_size_pt.height;
     let presets = [
-        ("auto", tr(locale, "axes.auto"), None),
-        ("top_right", tr(locale, "inspector.legend.pos.top_right"), Some(((cw - 110.0).max(20.0), 28.0))),
-        ("top_left", tr(locale, "inspector.legend.pos.top_left"), Some((62.0, 28.0))),
-        ("bottom_right", tr(locale, "inspector.legend.pos.bottom_right"), Some(((cw - 110.0).max(20.0), (ch - 64.0).max(32.0)))),
-        ("bottom_left", tr(locale, "inspector.legend.pos.bottom_left"), Some((62.0, (ch - 64.0).max(32.0)))),
+        ("inspector.graph.legend_pos.auto", tr(locale, "axes.auto"), None),
+        ("inspector.graph.legend_pos.top_right", tr(locale, "inspector.legend.pos.top_right"), Some(((cw - 110.0).max(20.0), 28.0))),
+        ("inspector.graph.legend_pos.top_left", tr(locale, "inspector.legend.pos.top_left"), Some((62.0, 28.0))),
+        (
+            "inspector.graph.legend_pos.bottom_right",
+            tr(locale, "inspector.legend.pos.bottom_right"),
+            Some(((cw - 110.0).max(20.0), (ch - 64.0).max(32.0))),
+        ),
+        ("inspector.graph.legend_pos.bottom_left", tr(locale, "inspector.legend.pos.bottom_left"), Some((62.0, (ch - 64.0).max(32.0)))),
     ];
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (slug, lbl, pos_opt) in presets {
+    let pos_disabled = (!legend.visible).then_some(tr(locale, "studio.tip.legend_show_first"));
+    let pos_tip = tr(locale, "studio.tip.legend_pos");
+    studio_chip_wrap_row(
+        ui,
+        tokens,
+        meta,
+        120.0,
+        true,
+        Some("graph.setSpec"),
+        presets.into_iter().map(|(wid, lbl, pos_opt)| {
             let selected = match (legend.position_pt, pos_opt) {
                 (None, None) => true,
                 (Some(cur), Some(target)) => (cur.0 - target.0).abs() < 2.0 && (cur.1 - target.1).abs() < 2.0,
                 _ => false,
             };
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.legend_pos"),
-                    max_w: 120.0,
-                    selected,
-                    pick_one: true,
-                    enabled: ctx_in.enabled && legend.visible,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.legend_pos.{slug}"),
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: (!legend.visible).then_some(tr(locale, "studio.tip.legend_show_first")),
-                },
-            ) {
-                let mut next_leg = legend;
-                next_leg.position_pt = pos_opt;
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": next_leg } }));
-            }
-        }
-    });
+            StudioChipOption::new(wid, lbl, pos_tip, selected, ctx_in.enabled && legend.visible, pos_opt).with_disabled_reason(pos_disabled)
+        }),
+        |pos_opt| {
+            let mut next_leg = legend;
+            next_leg.position_pt = pos_opt;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": next_leg } }));
+        },
+    );
 
     // Selected series legend label editor
     let sel_idx = state.graph_series_index;
@@ -206,17 +175,8 @@ pub(super) fn render_annotations_tab(
                 ui,
                 tokens,
                 meta,
-                &StudioButtonSpec {
-                    label: &format!("✕ {summary}"),
-                    tooltip: tr(locale, "studio.tip.remove_annotation"),
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled,
-                    primary: false,
-                    widget_id: &wid,
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
+                &StudioButtonSpec::new(&wid, &format!("✕ {summary}"), tr(locale, "studio.tip.remove_annotation"), ctx_in.enabled)
+                    .with_command_id(Some("graph.setSpec")),
             ) {
                 let mut next_annots = gs.spec.annotations.clone();
                 next_annots.remove(idx);
@@ -230,17 +190,14 @@ pub(super) fn render_annotations_tab(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec {
-            label: tr(locale, "inspector.annotations.add_equation"),
-            tooltip: tr(locale, "studio.tip.insert_model_eq"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled && !doc.result_sheets.is_empty(),
-            primary: false,
-            widget_id: "inspector.graph.add_equation",
-            command_id: Some("ui.graph.insertModelEquation"),
-            disabled_reason: doc.result_sheets.is_empty().then_some(tr(locale, "studio.disabled.no_result_sheets")),
-        },
+        &StudioButtonSpec::new(
+            "inspector.graph.add_equation",
+            tr(locale, "inspector.annotations.add_equation"),
+            tr(locale, "studio.tip.insert_model_eq"),
+            ctx_in.enabled && !doc.result_sheets.is_empty(),
+        )
+        .with_command_id(Some("ui.graph.insertModelEquation"))
+        .with_disabled_reason(doc.result_sheets.is_empty().then_some(tr(locale, "studio.disabled.no_result_sheets"))),
     ) {
         intents.push_ui("ui.graph.insertModelEquation", json!({ "sheet_id": gs.id.as_str() }));
     }
@@ -250,17 +207,13 @@ pub(super) fn render_annotations_tab(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec {
-            label: tr(locale, "cmd.ui.formatPoints.open"),
-            tooltip: tr(locale, "studio.tip.format_points"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: "inspector.graph.format_points",
-            command_id: Some("ui.formatPoints.open"),
-            disabled_reason: None,
-        },
+        &StudioButtonSpec::new(
+            "inspector.graph.format_points",
+            tr(locale, "cmd.ui.formatPoints.open"),
+            tr(locale, "studio.tip.format_points"),
+            ctx_in.enabled,
+        )
+        .with_command_id(Some("ui.formatPoints.open")),
     ) {
         intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": gs.id.as_str() }));
     }
@@ -270,19 +223,25 @@ pub(super) fn render_annotations_tab(
     widgets::divider(ui);
     ui.add_space(gap);
     widgets::subheader_name(ui, tr(locale, "inspector.annotations.pairwise_heading"));
-    let pw_modes = [
-        (PairwiseDisplayMode::BracketsOnly, "inspector.graph.pw.Brackets", tr(locale, "inspector.annotations.pw.brackets")),
-        (PairwiseDisplayMode::CompactLetterDisplayOnly, "inspector.graph.pw.CLD", "CLD"),
-        (PairwiseDisplayMode::BracketsAndCompactLetterDisplay, "inspector.graph.pw.Both", tr(locale, "inspector.annotations.pw.both")),
+    let pw_opts = [
+        StudioSegmentedOption::new("inspector.graph.pw.Brackets", tr(locale, "inspector.annotations.pw.brackets"), PairwiseDisplayMode::BracketsOnly),
+        StudioSegmentedOption::new("inspector.graph.pw.CLD", "CLD", PairwiseDisplayMode::CompactLetterDisplayOnly),
+        StudioSegmentedOption::new(
+            "inspector.graph.pw.Both",
+            tr(locale, "inspector.annotations.pw.both"),
+            PairwiseDisplayMode::BracketsAndCompactLetterDisplay,
+        ),
     ];
-    let pw_opts: Vec<SegmentedOption<'_>> = pw_modes
-        .iter()
-        .map(|&(_, wid, lbl)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.pairwise_mode")), value: None })
-        .collect();
-    let active_pw = pw_modes.iter().position(|(m, _, _)| gs.spec.pairwise_display_mode == *m).unwrap_or(usize::MAX);
-    if let Some(chosen) = segmented_control(ui, tokens, meta, &pw_opts, active_pw, ctx_in.enabled, ZLayer::Workspace) {
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "pairwise_display_mode": pw_modes[chosen].0 } }));
-    }
+    studio_segmented_patch_row(
+        ui,
+        tokens,
+        meta,
+        &pw_opts,
+        Some(gs.spec.pairwise_display_mode),
+        Some(tr(locale, "studio.tip.pairwise_mode")),
+        ctx_in.enabled,
+        |mode| intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "pairwise_display_mode": mode } })),
+    );
 
     let compat_results = resolve_compatible_pairwise_results(doc, gs);
     if (!ctx_in.enabled || compat_results.len() <= 1) && state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id) {
@@ -299,17 +258,10 @@ pub(super) fn render_annotations_tab(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: auto_lbl,
-                tooltip: auto_tip,
-                selected: picker_open,
-                pick_one: false,
-                enabled: ctx_in.enabled && !compat_results.is_empty(),
-                primary: false,
-                widget_id: "inspector.graph.auto_add_brackets",
-                command_id: Some("graph.addComparisonBrackets"),
-                disabled_reason: compat_results.is_empty().then_some(no_compat_reason),
-            },
+            &StudioButtonSpec::new("inspector.graph.auto_add_brackets", auto_lbl, auto_tip, ctx_in.enabled && !compat_results.is_empty())
+                .with_selected(picker_open)
+                .with_command_id(Some("graph.addComparisonBrackets"))
+                .with_disabled_reason(compat_results.is_empty().then_some(no_compat_reason)),
         )
     });
     if auto_btn_out.inner {
@@ -369,17 +321,13 @@ pub(super) fn render_annotations_tab(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec {
-            label: tr(locale, "inspector.annotations.pairwise_cld"),
-            tooltip: tr(locale, "studio.tip.pairwise_dialog"),
-            selected: false,
-            pick_one: false,
-            enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: "inspector.graph.more_pairwise",
-            command_id: Some("ui.graph.pairwise.open"),
-            disabled_reason: None,
-        },
+        &StudioButtonSpec::new(
+            "inspector.graph.more_pairwise",
+            tr(locale, "inspector.annotations.pairwise_cld"),
+            tr(locale, "studio.tip.pairwise_dialog"),
+            ctx_in.enabled,
+        )
+        .with_command_id(Some("ui.graph.pairwise.open")),
     ) {
         intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
     }
@@ -420,29 +368,36 @@ fn render_annotations_advanced_section(
         _ => None,
     });
     if let Some(active_mode) = cur_eq_mode {
-        let eq_modes = [
-            ("inspector.graph.equation.substituted", tr(locale, "inspector.annotations.eq.substituted"), EquationDisplayMode::Substituted),
-            ("inspector.graph.equation.symbolic", tr(locale, "inspector.annotations.eq.symbolic"), EquationDisplayMode::Symbolic),
+        let eq_opts = [
+            StudioSegmentedOption::new(
+                "inspector.graph.equation.substituted",
+                tr(locale, "inspector.annotations.eq.substituted"),
+                EquationDisplayMode::Substituted,
+            ),
+            StudioSegmentedOption::new(
+                "inspector.graph.equation.symbolic",
+                tr(locale, "inspector.annotations.eq.symbolic"),
+                EquationDisplayMode::Symbolic,
+            ),
         ];
-        let eq_opts: Vec<SegmentedOption<'_>> = eq_modes
-            .iter()
-            .map(|&(wid, lbl, _)| SegmentedOption {
-                widget_id: wid,
-                label: lbl,
-                tooltip: Some(tr(locale, "studio.tip.eq_display_mode")),
-                value: None,
-            })
-            .collect();
-        let active_eq = eq_modes.iter().position(|(_, _, m)| active_mode == *m).unwrap_or(usize::MAX);
-        if let Some(chosen) = segmented_control(ui, tokens, meta, &eq_opts, active_eq, ctx_in.enabled, ZLayer::Workspace) {
-            let mut next_annots = gs.spec.annotations.clone();
-            for ann in &mut next_annots {
-                if let GraphAnnotation::ModelEquation { mode: m, .. } = ann {
-                    *m = eq_modes[chosen].2;
+        studio_segmented_patch_row(
+            ui,
+            tokens,
+            meta,
+            &eq_opts,
+            Some(active_mode),
+            Some(tr(locale, "studio.tip.eq_display_mode")),
+            ctx_in.enabled,
+            |next_mode| {
+                let mut next_annots = gs.spec.annotations.clone();
+                for ann in &mut next_annots {
+                    if let GraphAnnotation::ModelEquation { mode: m, .. } = ann {
+                        *m = next_mode;
+                    }
                 }
-            }
-            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": next_annots } }));
-        }
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": next_annots } }));
+            },
+        );
     } else {
         widgets::dim_name(ui, tr(locale, "fg.annotations.empty"));
     }
@@ -464,77 +419,60 @@ pub(super) fn render_canvas_tab(
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.canvas.paper_background"));
-    let paper_fills = [
-        ("inspector.graph.paper_fill.white", tr(locale, "r13.fg.paper_white"), Some(Rgba8::WHITE)),
-        ("inspector.graph.paper_fill.cream", tr(locale, "r13.fg.paper_cream"), Some(PAPER_CREAM)),
-        ("inspector.graph.paper_fill.slate", tr(locale, "inspector.canvas.paper_slate"), Some(PAPER_SLATE)),
-        ("inspector.graph.paper_fill.transparent", tr(locale, "r13.common.none"), None),
+    let fill_opts = [
+        StudioSegmentedOption::new("inspector.graph.paper_fill.white", tr(locale, "r13.fg.paper_white"), Some(Rgba8::WHITE)),
+        StudioSegmentedOption::new("inspector.graph.paper_fill.cream", tr(locale, "r13.fg.paper_cream"), Some(PAPER_CREAM)),
+        StudioSegmentedOption::new("inspector.graph.paper_fill.slate", tr(locale, "inspector.canvas.paper_slate"), Some(PAPER_SLATE)),
+        StudioSegmentedOption::new("inspector.graph.paper_fill.transparent", tr(locale, "r13.common.none"), None),
     ];
-    let fill_opts: Vec<SegmentedOption<'_>> = paper_fills
-        .iter()
-        .map(|&(wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.paper_bg")), value: None })
-        .collect();
-    let active_fill = paper_fills.iter().position(|(_, _, f)| gs.spec.paper_fill == *f).unwrap_or(usize::MAX);
-    if let Some(chosen) = segmented_control(ui, tokens, meta, &fill_opts, active_fill, ctx_in.enabled, ZLayer::Workspace) {
-        let next_fill = paper_fills[chosen].2.map_or(Value::Null, |c| json!(c));
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "paper_fill": next_fill }));
-    }
-
-    ui.add_space(gap);
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (preset, lbl) in [
-            ("SingleColumn88mm", "88 mm"),
-            ("ColumnAndHalf130mm", "130 mm"),
-            ("DoubleColumn180mm", "180 mm"),
-            ("Slide16x9", tr(locale, "inspector.canvas.preset.slide_16x9")),
-        ] {
-            let wid = format!("inspector.graph.canvas_preset.{preset}");
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.canvas_preset"),
-                    max_w: 104.0,
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: Some("graph.applyCanvasPreset"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("graph.applyCanvasPreset", json!({ "sheet_id": gs.id.as_str(), "preset": preset }));
-            }
-        }
-    });
-
-    ui.add_space(gap);
-    let is_gray = app.preview_filter == CanvasPreviewFilter::GrayscalePrint;
-    if switch_row(
+    studio_segmented_patch_row(
         ui,
         tokens,
         meta,
-        SwitchRowSpec {
-            widget_id: "inspector.graph.grayscale_toggle",
-            label: tr(locale, "inspector.canvas.grayscale_off"),
-            checked: is_gray,
-            enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            tooltip: Some(tr(locale, "studio.tip.grayscale_preview")),
-            font_size: tokens.metrics.font_ui_body_pt,
-            row_height: tokens.metrics.min_hit_target_pt,
-            z_layer: ZLayer::Workspace,
-            value: Value::Bool(is_gray),
-            tooltip_mode: TooltipMode::Standard,
+        &fill_opts,
+        Some(gs.spec.paper_fill),
+        Some(tr(locale, "studio.tip.paper_bg")),
+        ctx_in.enabled,
+        |fill| {
+            let next_fill = fill.map_or(Value::Null, |c| json!(c));
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "paper_fill": next_fill }));
         },
-    ) {
-        intents.push(UiIntent::SetPreviewFilter { filter: if is_gray { CanvasPreviewFilter::Normal } else { CanvasPreviewFilter::GrayscalePrint } });
-    }
+    );
+
+    ui.add_space(gap);
+    let preset_tip = tr(locale, "studio.tip.canvas_preset");
+    studio_chip_wrap_row(
+        ui,
+        tokens,
+        meta,
+        104.0,
+        false,
+        Some("graph.applyCanvasPreset"),
+        [
+            ("inspector.graph.canvas_preset.SingleColumn88mm", "88 mm", "SingleColumn88mm"),
+            ("inspector.graph.canvas_preset.ColumnAndHalf130mm", "130 mm", "ColumnAndHalf130mm"),
+            ("inspector.graph.canvas_preset.DoubleColumn180mm", "180 mm", "DoubleColumn180mm"),
+            ("inspector.graph.canvas_preset.Slide16x9", tr(locale, "inspector.canvas.preset.slide_16x9"), "Slide16x9"),
+        ]
+        .into_iter()
+        .map(|(wid, lbl, preset)| StudioChipOption::new(wid, lbl, preset_tip, false, ctx_in.enabled, preset)),
+        |preset| intents.push_engine("graph.applyCanvasPreset", json!({ "sheet_id": gs.id.as_str(), "preset": preset })),
+    );
+
+    ui.add_space(gap);
+    let is_gray = app.preview_filter == CanvasPreviewFilter::GrayscalePrint;
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new("inspector.graph.grayscale_toggle", tr(locale, "inspector.canvas.grayscale_off"), is_gray, ctx_in.enabled)
+            .with_tooltip(tr(locale, "studio.tip.grayscale_preview")),
+        |next_gray| {
+            intents.push(UiIntent::SetPreviewFilter {
+                filter: if next_gray { CanvasPreviewFilter::GrayscalePrint } else { CanvasPreviewFilter::Normal },
+            });
+        },
+    );
 
     render_graph_canvas_media_controls(ui, app, gs, ctx_in, meta, intents);
 
@@ -548,17 +486,14 @@ pub(super) fn render_canvas_tab(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "cmd.ui.export.figure.open"),
-                tooltip: tr(locale, "studio.tip.export_figure"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: true,
-                widget_id: "inspector.graph.export_fig",
-                command_id: Some("ui.export.figure.open"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new(
+                "inspector.graph.export_fig",
+                tr(locale, "cmd.ui.export.figure.open"),
+                tr(locale, "studio.tip.export_figure"),
+                ctx_in.enabled,
+            )
+            .with_primary(true)
+            .with_command_id(Some("ui.export.figure.open")),
         ) {
             intents.push_ui("ui.export.figure.open", json!({ "sheet_id": gs.id.as_str() }));
         }

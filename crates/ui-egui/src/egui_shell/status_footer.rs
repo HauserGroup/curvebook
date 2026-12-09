@@ -1087,20 +1087,17 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
         super::ui_kit::paint_rect_snapped(ui.painter(), paint_rect, radius, bg, border_stroke, StrokeKind::Inside);
     }
     let is_toggle_chip = is_footer_toggle_widget(v.widget_id);
-    let icon_fg = if !v.enabled {
-        tokens.text_disabled
-    } else if let Some(ov) = v.accent_override {
-        ov
-    } else if v.selected {
-        tokens.selected_accent_text()
-    } else {
-        tokens.icon
-    };
     let icon_ink = footer_chip_icon_ink(v.widget_id, v.accent_override, tokens);
-    let icon_palette = IconPalette::toolbar_duotone(tokens, icon_ink, icon_fg, v.enabled, false);
+    let icon_palette = if v.enabled
+        && let Some(ov) = v.accent_override
+    {
+        IconPalette::from_colors(ov, ov, ov)
+    } else {
+        IconPalette::toolbar_solid(tokens, icon_ink, v.enabled, false)
+    };
     if v.icon_only {
         if let Some(icon_id) = v.icon {
-            let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+            let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
             paint_icon_with_palette_at(ui.painter(), v.rect.center(), v.icon_sz, icon_id, icon_weight, icon_palette);
         }
         return;
@@ -1109,7 +1106,7 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     let painter = ui.painter().with_clip_rect(v.rect.shrink2(Vec2::new(3.0, 1.0)));
     let mut text_x = start_x;
     if let Some(icon_id) = v.icon {
-        let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+        let icon_weight = if is_toggle_chip && v.selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
         paint_icon_with_palette_at(&painter, Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y), v.icon_sz, icon_id, icon_weight, icon_palette);
         text_x += v.icon_sz + v.icon_gap;
     }

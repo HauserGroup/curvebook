@@ -340,7 +340,7 @@ Editors and scripts on Windows can rewrite every line of a file to CRLF.
 
 **One implementation per rule; call it from every place that needs it.**
 A fix applied to one of two copies leaves the other wrong, with no compiler warning.
-*In CurveBook:* configuration-directory resolution from `CURVEBOOK_CONFIG_DIR` exists both in `apps/curvebook/src/main.rs` and in `crates/mcp/src/tools.rs`, and control token limits are defined in both `crates/mcp/src/tools.rs` and `crates/ui-egui/src/control_io.rs`. When changing either, change (or better, share) both, and add a regression test at each consumer's public entry point.
+*In CurveBook:* control-token directory resolution (`CURVEBOOK_CONFIG_DIR` and platform private defaults) and private-secret file helpers are shared in `curvebook-platform` (`crates/platform/src/private_fs.rs`, consumed by `apps/curvebook/src/main.rs` and `crates/mcp/src/tools.rs`), while control token limits are defined in both `crates/mcp/src/tools.rs` and `crates/ui-egui/src/control_io.rs`. Keep shared helpers in `curvebook-platform` rather than duplicating them across front ends, and add a regression test at each consumer's public entry point.
 
 **Build each registry through one function that every front end uses.**
 A front end that assembles its own registry misses what was added elsewhere.

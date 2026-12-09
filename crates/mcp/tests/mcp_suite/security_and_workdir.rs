@@ -541,3 +541,123 @@ fn fa_x1_01_gui_host_with_workdir_permits_inside_save_and_rejects_outside_extern
 
     Ok(())
 }
+
+fn png_chunk(chunk_type: [u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + data.len());
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&chunk_type);
+    out.extend_from_slice(data);
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+    out
+}
+
+fn make_incompressible_png_asset(len: usize) -> curvebook_doc::ProjectImageAsset {
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&1_u32.to_be_bytes());
+    ihdr.extend_from_slice(&1_u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+
+    // Valid zlib-wrapped stored DEFLATE block for one 1x1 RGB scanline ([0, 0, 0, 0]).
+    let idat: [u8; 15] = [0x78, 0x01, 0x01, 0x04, 0x00, 0xFB, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01];
+
+    let mut payload = Vec::with_capacity(len);
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    while payload.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        payload.extend_from_slice(&state.to_le_bytes());
+    }
+    payload.truncate(len);
+
+    let mut bytes = Vec::with_capacity(8 + 25 + 27 + 12 + len + 12);
+    bytes.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    bytes.extend_from_slice(&png_chunk(*b"IHDR", &ihdr));
+    bytes.extend_from_slice(&png_chunk(*b"IDAT", &idat));
+    bytes.extend_from_slice(&png_chunk(*b"cbPx", &payload));
+    bytes.extend_from_slice(&png_chunk(*b"IEND", &[]));
+
+    let asset_id = curvebook_doc::content_addressed_asset_id(&bytes);
+    curvebook_doc::ProjectImageAsset { asset_id, media_type: curvebook_doc::ImageMimeKind::Png, pixel_size: (1, 1), bytes }
+}
+
+#[test]
+fn command_batch_enforces_cumulative_outcome_byte_budget() -> Result<(), String> {
+    let mut doc = curvebook_doc::ProjectDocument::new("Batch Budget Study").map_err(|err| format!("new doc: {err}"))?;
+    // ~320 KiB incompressible asset -> ~430 KiB base64 per inline project.save (~17 copies exceed 7 MiB).
+    let asset = make_incompressible_png_asset(320 * 1024);
+    doc.upsert_image_asset(asset).map_err(|err| format!("upsert asset: {err}"))?;
+    let mut state = McpServerState::from_session(Session::from_document(doc));
+
+    // 1. Small valid batch well within the 7 MiB budget succeeds cleanly.
+    let small_cmds: Vec<Value> = (0..3).map(|_| json!({ "command_id": "project.save", "params": { "return_bytes": true } })).collect();
+    let small_res = call_tool(&mut state, "command_batch", json!({ "atomic": false, "commands": small_cmds }))
+        .map_err(|err| format!("small batch call err: {err}"))?;
+    if small_res.is_error {
+        return Err(format!("expected small batch to succeed, got {:?}", small_res.structured_content));
+    }
+    let small_count = small_res.structured_content.as_ref().and_then(|v| v.get("count")).and_then(Value::as_u64);
+    if small_count != Some(3) {
+        return Err(format!("expected 3 results from small batch, got {small_count:?}"));
+    }
+
+    // 2. Hostile non-atomic 1,000-step batch repeating project.save(return_bytes=true) must abort early
+    //    with `resource_limit` well before 50 steps and keep its serialized error response compact.
+    let hostile_cmds: Vec<Value> = (0..1_000).map(|_| json!({ "command_id": "project.save", "params": { "return_bytes": true } })).collect();
+    let hostile_res = call_tool(&mut state, "command_batch", json!({ "atomic": false, "commands": hostile_cmds }))
+        .map_err(|err| format!("hostile batch call err: {err}"))?;
+    assert_mcp_error(&hostile_res, "resource_limit", "hostile non-atomic command_batch outcome budget")?;
+
+    let failed_index = hostile_res
+        .structured_content
+        .as_ref()
+        .and_then(|v| v.get("failed_index"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("missing failed_index in {:?}", hostile_res.structured_content))?;
+    if failed_index == 0 || failed_index >= 50 {
+        return Err(format!("expected hostile batch to abort early in 1..50, got failed_index={failed_index}"));
+    }
+    let response_len = serde_json::to_string(&hostile_res.structured_content).map_err(|err| format!("serialize error payload: {err}"))?.len();
+    if response_len >= curvebook_mcp::MAX_RESPONSE_BYTES / 1024 {
+        return Err(format!("expected compact error payload without prior megabytes, got {response_len} bytes"));
+    }
+
+    Ok(())
+}
+
+#[test]
+fn mcp_project_save_rejects_inline_return_bytes_above_6_mib_but_allows_guarded_path() -> Result<(), String> {
+    let temp = TempDir::new("mcp-inline-save-cap")?;
+    let mut doc = curvebook_doc::ProjectDocument::new("Large Inline Save").map_err(|err| format!("new doc: {err}"))?;
+    // 6 MiB + 64 KiB incompressible asset exceeds MAX_MCP_INLINE_RETURN_BYTES (6 MiB).
+    let asset = make_incompressible_png_asset(6 * 1024 * 1024 + 64 * 1024);
+    doc.upsert_image_asset(asset).map_err(|err| format!("upsert large asset: {err}"))?;
+
+    let mut state = McpServerState::from_session(Session::from_document(doc));
+    state.set_workdir(Some(&temp.path)).map_err(|err| format!("set_workdir: {err}"))?;
+
+    // Inline `return_bytes: true` is rejected before base64 encoding with `resource_limit`.
+    let inline_res = call_tool(&mut state, "command_run", json!({ "command_id": "project.save", "params": { "return_bytes": true } }))
+        .map_err(|err| format!("inline save call err: {err}"))?;
+    assert_mcp_error(&inline_res, "resource_limit", "single-step project.save > 6 MiB with return_bytes=true")?;
+
+    // Saving to a guarded path with `return_bytes: false` succeeds and writes the archive.
+    let path_res =
+        call_tool(&mut state, "command_run", json!({ "command_id": "project.save", "params": { "path": "large.curvebook", "return_bytes": false } }))
+            .map_err(|err| format!("path save call err: {err}"))?;
+    if path_res.is_error {
+        return Err(format!("expected guarded path save with return_bytes=false to succeed, got {:?}", path_res.structured_content));
+    }
+    if !temp.path.join("large.curvebook").is_file() {
+        return Err(String::from("expected large.curvebook to be written to workdir"));
+    }
+
+    Ok(())
+}

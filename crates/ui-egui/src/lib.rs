@@ -10,7 +10,7 @@
 use curvebook_math::SafeClamp;
 pub mod control_io;
 pub mod dialogs_canvas;
-pub mod dialogs_r9;
+pub use dialogs_canvas as dialogs_r9;
 pub mod egui_shell;
 pub mod grid_view;
 mod headless_render;
@@ -46,14 +46,14 @@ pub use control_io::{
     serve_control_stream, serve_control_stream_with_quit, serve_control_stream_with_quit_and_hook, serve_control_stream_with_quit_and_token,
 };
 pub use control_io::{
-    bind_control_tcp_listener, run_control_tcp_server, serve_control_listener, serve_control_listener_with_hook, validate_loopback_addr,
+    bind_control_tcp_listener, build_control_stream_evict_hook, run_control_tcp_server, serve_control_listener, serve_control_listener_with_hook,
+    validate_loopback_addr,
 };
 pub use dialogs_canvas::{
     ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, ConvertArchetypeDialogState, CsvExportOptionsState, CsvExportTargetKind,
-    ExcludeWithReasonDialogState, NoticeKey, NoticeSeverity, PrintDialogState, RemediationKind, SplitWorkspaceState, StatusNotice,
-    notice_key_for_command,
+    ExcludeWithReasonDialogState, InsertModelEquationDialogState, NoticeKey, NoticeSeverity, PrintDialogState, RandomSampleRowsDialogState,
+    RandomizeGroupsDialogState, RemediationKind, SimulateDistributionsDialogState, SplitWorkspaceState, StatusNotice, notice_key_for_command,
 };
-pub use dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
 pub use grid_view::GridViewState;
 #[cfg(any(test, feature = "test-support"))]
 pub use headless_render::{EguiSurfaceA11yEntry, EguiSurfaceCapture, EguiSurfaceScanner};

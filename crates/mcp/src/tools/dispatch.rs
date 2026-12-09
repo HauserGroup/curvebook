@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{CiBound, ErrorCode, ProjectDocument, ResultCell, ResultScalarEntry, ResultTab, SheetId, SheetSection};
 use curvebook_engine::cmd::{Caller, registry};
-use curvebook_engine::services::{BatchCommandStep, inspect_project_summary, inspect_sheet_detail};
+use curvebook_engine::services::{
+    BatchCommandStep, MAX_BATCH_OUTCOME_BYTES, inspect_project_summary, inspect_sheet_detail, serialized_json_len_bounded,
+};
 use curvebook_engine::{CommandOutcome, EngineError, Session};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1470,6 +1472,13 @@ fn handle_command_batch(state: &mut McpServerState, args: &Map<String, Value>) -
     execute_batch_items(state, parsed_items, atomic)
 }
 
+/// Maximum cumulative serialized result bytes retained across a non-atomic `command_batch` (`7 MiB`).
+///
+/// `ToolCallResult::ok_json` emits both `structuredContent` and `content[0].text`, so capping the
+/// batch result array at `7 MiB` keeps the complete MCP wire envelope strictly below
+/// `MAX_RESPONSE_BYTES` (`16 MiB`).
+const MAX_MCP_BATCH_RESULT_BYTES: usize = MAX_BATCH_OUTCOME_BYTES;
+
 fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, atomic: bool) -> Result<ToolCallResult, ToolCallError> {
     if state.control_port().is_some() {
         return execute_live_command_batch(state, items, atomic);
@@ -1482,6 +1491,7 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
     let mut outcomes = Vec::with_capacity(items.len());
     let total = items.len() as u64;
     let cancel = state.current_cancel_token();
+    let mut cumulative_bytes: usize = 0;
 
     for (idx, (command_id, params)) in items.into_iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
@@ -1490,7 +1500,28 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
         }
         match execute_single_command(state, &command_id, params) {
             Ok(outcome) => {
-                outcomes.push(json!({ "index": idx, "ok": true, "outcome": outcome }));
+                let entry = json!({ "index": idx, "ok": true, "outcome": outcome });
+                let remaining = MAX_MCP_BATCH_RESULT_BYTES.saturating_sub(cumulative_bytes);
+                let Some(entry_bytes) = serialized_json_len_bounded(&entry, remaining) else {
+                    let completed_count = outcomes.len();
+                    drop(entry);
+                    let err = EngineError::with_code(
+                        ErrorCode::ResourceLimit,
+                        format!(
+                            "command_batch cumulative result size exceeds maximum {MAX_MCP_BATCH_RESULT_BYTES} byte budget at step {idx} (`{command_id}`)"
+                        ),
+                    )
+                    .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+                    .with_details(json!({
+                        "command_id": command_id,
+                        "failed_index": idx,
+                        "completed_count": completed_count,
+                        "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
+                    }));
+                    return Ok(build_non_atomic_failure_result(idx, command_id, &err, Vec::new()));
+                };
+                cumulative_bytes = cumulative_bytes.saturating_add(entry_bytes);
+                outcomes.push(entry);
                 state.emit_progress((idx + 1) as u64, Some(total), Some(command_id.as_str()));
             }
             Err(err) => {

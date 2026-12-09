@@ -1292,7 +1292,7 @@ fn human_wf_common_helpers_drive_ui_with_zero_shortcuts() -> TestRes {
     assert_eq!(h.app().canvas_dialogs.active_dialog, ActiveDialog::CommandPalette);
     h.click("palette.query")?;
     h.driver.type_text("ANOVA")?;
-    assert_eq!(h.driver.state().views.command_palette.query, "ANOVA");
+    assert_eq!(h.app().canvas_dialogs.command_palette.query, "ANOVA");
     h.driver.press_key("Escape", KeyModifiers::default())?;
     assert_eq!(h.app().canvas_dialogs.active_dialog, ActiveDialog::None);
 
@@ -1370,10 +1370,10 @@ fn r10_2_and_r10_16_parity_across_views_plus_textbox_ime_clipboard_dropdown_and_
     h.click("palette.query").expect("focus palette search");
     h.driver.type_text("ANOVA").expect("type ANOVA");
     h.driver.dispatch_events(vec![egui::Event::Paste("A".into())]);
-    assert_eq!(h.driver.state().views.command_palette.query, "ANOVAA");
+    assert_eq!(h.app().canvas_dialogs.command_palette.query, "ANOVAA");
     h.driver.ime_preedit("α", None);
     h.driver.ime_commit("α");
-    assert!(h.driver.state().views.command_palette.query.contains('α'));
+    assert!(h.app().canvas_dialogs.command_palette.query.contains('α'));
     h.driver.press_key("Escape", KeyModifiers::default()).expect("Escape");
     assert_eq!(h.app().canvas_dialogs.active_dialog, ActiveDialog::None);
 

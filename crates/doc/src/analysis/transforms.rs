@@ -768,6 +768,12 @@ pub struct MonteCarloSpec {
 impl MonteCarloSpec {
     /// Hard upper safety limit on iterations per Monte Carlo execution (`100_000`).
     pub const MAX_ITERATIONS: usize = 100_000;
+    /// Hard upper safety limit on tracked scalars per Monte Carlo execution (`64`).
+    pub const MAX_TRACKED_SCALARS: usize = 64;
+    /// Hard upper safety limit on hit rules per Monte Carlo execution (`64`).
+    pub const MAX_HIT_RULES: usize = 64;
+    /// Hard upper safety limit on total retained scalar samples (`iterations * tracked_scalars`, `2_000_000`).
+    pub const MAX_TOTAL_SAMPLES: usize = 2_000_000;
 }
 
 impl Default for MonteCarloSpec {

@@ -4,9 +4,9 @@ use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    BracketLabelMode, BracketStyle, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, DataSheet, GraphKind, GraphSheet, GraphSpec,
-    GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, ProjectDocument, ResultSheet,
-    ResultStatus, SheetId, SizeChannelMapping, TableArchetype,
+    AnalysisKind, BracketLabelMode, BracketStyle, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, DataSheet, EquationDisplayMode,
+    GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec,
+    PairwiseDisplayMode, ProjectDocument, RectPt, ResultSheet, ResultStatus, SheetId, SizeChannelMapping, TableArchetype,
 };
 use curvebook_palette::{ColorRamp, ColormapId, PaletteId, Rgba8};
 
@@ -14,11 +14,32 @@ use curvebook_tools::ToolCommandIntent;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::dialogs_r9::{cld_ordering_str, pairwise_display_mode_str};
 use crate::egui_shell::UiIntent;
 use crate::egui_shell::results_view::resolve_linked_graphs;
 
 use super::analyze_dialog::{VariableCandidate, collect_variable_candidates};
+
+pub(crate) fn equation_display_mode_str(mode: EquationDisplayMode) -> &'static str {
+    match mode {
+        EquationDisplayMode::Substituted => "substituted",
+        EquationDisplayMode::Symbolic => "symbolic",
+    }
+}
+
+pub(crate) fn pairwise_display_mode_str(mode: PairwiseDisplayMode) -> &'static str {
+    match mode {
+        PairwiseDisplayMode::BracketsOnly => "brackets_only",
+        PairwiseDisplayMode::CompactLetterDisplayOnly => "compact_letter_display_only",
+        PairwiseDisplayMode::BracketsAndCompactLetterDisplay => "brackets_and_compact_letter_display",
+    }
+}
+
+pub(crate) fn cld_ordering_str(ordering: CldOrdering) -> &'static str {
+    match ordering {
+        CldOrdering::DescendingMean => "descending_mean",
+        CldOrdering::AscendingMean => "ascending_mean",
+    }
+}
 
 fn grouped_row_display_label(titles: &[String], r: usize) -> String {
     titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r + 1), str::to_owned)
@@ -782,5 +803,193 @@ impl ApplyStyleFromState {
             obj.insert(String::from("sheet_id"), json!(target.as_str()));
         }
         Some(ToolCommandIntent::new("graph.applyStyleFrom", payload))
+    }
+}
+
+/// Modal state for inserting or toggling a `GraphAnnotation::ModelEquation` callout (`QOL-16`).
+///
+/// Strictly equations-only: renders symbolic or substituted model equations from an existing
+/// regression [`ResultSheet`](curvebook_doc::ResultSheet) without Compact Letter Display (CLD) or fit-statistic callouts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InsertModelEquationDialogState {
+    pub graph_sheet_id: Option<SheetId>,
+    pub result_sheet_id: Option<SheetId>,
+    pub available_result_ids: Vec<SheetId>,
+    pub data_set_index: usize,
+    pub mode: EquationDisplayMode,
+    pub font_size_pt: f64,
+    pub bordered: bool,
+    pub bounds_pt: RectPt,
+    pub update_existing: bool,
+}
+
+impl Default for InsertModelEquationDialogState {
+    fn default() -> Self {
+        Self {
+            graph_sheet_id: None,
+            result_sheet_id: None,
+            available_result_ids: Vec::new(),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            font_size_pt: 10.0,
+            bordered: false,
+            bounds_pt: RectPt::new(24.0, 24.0, 210.0, 42.0),
+            update_existing: false,
+        }
+    }
+}
+
+impl InsertModelEquationDialogState {
+    /// Discover equation-bearing regression result sheets and prefill existing annotation state.
+    pub fn open_for_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
+        self.graph_sheet_id = Some(graph.id.clone());
+        self.available_result_ids = doc
+            .result_sheets
+            .iter()
+            .filter(|rs| {
+                matches!(
+                    rs.analysis.kind,
+                    AnalysisKind::NonlinearRegression(_)
+                        | AnalysisKind::LinearRegression(_)
+                        | AnalysisKind::PassingBablok(_)
+                        | AnalysisKind::SimpleLogisticRegression(_)
+                )
+            })
+            .map(|rs| rs.id.clone())
+            .collect();
+        if let Some(GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered }) =
+            graph.spec.annotations.iter().find(|a| matches!(a, GraphAnnotation::ModelEquation { .. }))
+        {
+            self.result_sheet_id = Some(result_sheet_id.clone());
+            self.data_set_index = *data_set_index;
+            self.mode = *mode;
+            self.bounds_pt = *bounds_pt;
+            self.font_size_pt = *font_size_pt;
+            self.bordered = *bordered;
+            self.update_existing = true;
+        } else {
+            self.update_existing = false;
+            if self.result_sheet_id.as_ref().is_none_or(|id| !self.available_result_ids.contains(id)) {
+                self.result_sheet_id = self.available_result_ids.first().cloned();
+            }
+        }
+    }
+
+    /// Toggle draft display mode between `Substituted` (fitted parameters) and `Symbolic` (formula).
+    pub fn toggle_mode(&mut self) -> EquationDisplayMode {
+        self.mode = match self.mode {
+            EquationDisplayMode::Substituted => EquationDisplayMode::Symbolic,
+            EquationDisplayMode::Symbolic => EquationDisplayMode::Substituted,
+        };
+        self.mode
+    }
+
+    /// Emit `graph.addAnnotation` (`kind: "equation"`) or update existing `ModelEquation` via `graph.setSpec`.
+    #[must_use]
+    pub fn commit_intent(&self, doc: Option<&ProjectDocument>) -> Option<ToolCommandIntent> {
+        let graph_id = self.graph_sheet_id.as_ref()?;
+        let res_id = self.result_sheet_id.as_ref()?;
+        if self.update_existing
+            && let Some(gs) = doc.and_then(|d| d.graph_sheet(graph_id))
+            && let Some(idx) = gs
+                .spec
+                .annotations
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, ann)| match ann {
+                    GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. } => {
+                        let prio = if result_sheet_id == res_id && *data_set_index == self.data_set_index {
+                            0_u8
+                        } else if result_sheet_id == res_id {
+                            1_u8
+                        } else {
+                            2_u8
+                        };
+                        Some((prio, idx))
+                    }
+                    _ => None,
+                })
+                .min()
+                .map(|(_, idx)| idx)
+        {
+            let mut next_annotations = gs.spec.annotations.clone();
+            if let GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } =
+                &mut next_annotations[idx]
+            {
+                *result_sheet_id = res_id.clone();
+                *data_set_index = self.data_set_index;
+                *mode = self.mode;
+                *bounds_pt = self.bounds_pt;
+                *font_size_pt = self.font_size_pt;
+                *bordered = self.bordered;
+                return Some(ToolCommandIntent::new("graph.setSpec", json!({ "sheet_id": graph_id.as_str(), "annotations": next_annotations })));
+            }
+        }
+        Some(ToolCommandIntent::new(
+            "graph.addAnnotation",
+            json!({
+                "sheet_id": graph_id.as_str(),
+                "kind": "equation",
+                "result_sheet_id": res_id.as_str(),
+                "data_set_index": self.data_set_index,
+                "mode": equation_display_mode_str(self.mode),
+                "bounds_pt": self.bounds_pt,
+                "font_size_pt": self.font_size_pt,
+                "bordered": self.bordered,
+            }),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnTable, DataSheet, GraphKind, GraphSheet, LinearRegressionSpec, ProjectDocument, ResultSheet, ResultStatus,
+        TableArchetype,
+    };
+
+    #[test]
+    fn r9_16_insert_model_equation_toggles_modes_and_excludes_cld() {
+        let mut doc = ProjectDocument::new("Eq Project").unwrap();
+        let col = ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+        doc.add_data_sheet(DataSheet::new("data-1", "Raw", TableArchetype::Column(col)).unwrap()).unwrap();
+        let res_spec = AnalysisSpec::new("res-lin", "data-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
+        let mut res = ResultSheet::new(res_spec).unwrap();
+        res.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(res).unwrap();
+        let mut graph = GraphSheet::new_uninitialized_for_data("g-lin", doc.data_sheet(&"data-1".into()).unwrap()).unwrap();
+        graph.initialized = true;
+        graph.spec.kind = GraphKind::Xy;
+        doc.add_graph_sheet(graph).unwrap();
+
+        let mut dlg = InsertModelEquationDialogState::default();
+        dlg.open_for_graph(doc.graph_sheet(&"g-lin".into()).unwrap(), &doc);
+        assert_eq!(dlg.result_sheet_id.as_ref().map(SheetId::as_str), Some("res-lin"));
+        assert_eq!(dlg.mode, EquationDisplayMode::Substituted);
+
+        let insert_intent = dlg.commit_intent(Some(&doc)).expect("insert equation");
+        assert_eq!(insert_intent.command_id, "graph.addAnnotation");
+        assert_eq!(insert_intent.params["kind"], "equation");
+        assert_eq!(insert_intent.params["mode"], "substituted");
+
+        assert_eq!(dlg.toggle_mode(), EquationDisplayMode::Symbolic);
+        // Simulate updating an already-present ModelEquation annotation via `graph.setSpec`.
+        doc.graph_sheet_mut(&"g-lin".into()).unwrap().spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res-lin"),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: RectPt::new(10.0, 10.0, 180.0, 36.0),
+            font_size_pt: 10.0,
+            bordered: false,
+        });
+        dlg.open_for_graph(doc.graph_sheet(&"g-lin".into()).unwrap(), &doc);
+        assert!(dlg.update_existing);
+        assert_eq!(dlg.toggle_mode(), EquationDisplayMode::Symbolic);
+        let update_intent = dlg.commit_intent(Some(&doc)).expect("update equation");
+        assert_eq!(update_intent.command_id, "graph.setSpec");
+        let serialized = serde_json::to_string(&update_intent).unwrap();
+        assert!(serialized.contains("\"ModelEquation\""));
+        assert!(!serialized.contains("CompactLetterDisplay"));
     }
 }

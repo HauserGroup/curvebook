@@ -17,7 +17,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_math::SafeClamp;
 
-use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell};
+use curvebook_doc::result_builder::{
+    KvTabBuilder, TabBuilder, append_observation_accounting_checklist, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars,
+    text_cell,
+};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveSamplePoint, DataSheet,
     DemingErrorSpec, ErrorCode, FitFlagRules, FittedCurveOverlay, IdentifiabilityMode, LinearRegressionSpec, NonlinearFitSpec, ObservationAccounting,
@@ -90,48 +93,6 @@ pub fn execute_analysis_cancellable(
             name: "analysis.kind",
             reason: format!("Unsupported analysis kind `{}` for curvebook-fit", other.derive_auto_title()),
         }),
-    }
-}
-
-fn append_regression_observation_checklist(
-    result: &mut ResultSheet,
-    analysis: &str,
-    accounting: &ObservationAccounting,
-    ignored_non_numeric: &[(String, usize)],
-) {
-    let omitted = accounting.rows_omitted();
-    if omitted > 0 {
-        let kept = accounting.analyzed;
-        let msg = format!(
-            "{analysis} uses complete-case observation filtering and omitted {omitted} incomplete, excluded, or out-of-range observation(s) ({kept} retained)."
-        );
-        result.checklist.push(ChecklistItem {
-            assumption: String::from("Complete-case row alignment"),
-            status: ChecklistStatus::Info,
-            diagnostic_metric: Some(format!("{omitted} row(s) omitted; {kept} retained")),
-            explanation: msg.clone(),
-            remediation: None,
-        });
-        if let Some(tab) = result.tabs.first_mut() {
-            tab.footnotes.push(msg);
-        }
-    }
-    let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
-    if ignored_total > 0 {
-        let summary: String =
-            ignored_non_numeric.iter().filter(|(_, c)| *c > 0).take(6).map(|(label, c)| format!("{label}: {c}")).collect::<Vec<_>>().join(", ");
-        let suffix = if ignored_non_numeric.iter().filter(|(_, c)| *c > 0).count() > 6 { ", ..." } else { "" };
-        let msg = format!("Non-numeric values ignored: {ignored_total} in {analysis} ({summary}{suffix}).");
-        result.checklist.push(ChecklistItem {
-            assumption: String::from("Numeric input validation"),
-            status: ChecklistStatus::Warn,
-            diagnostic_metric: Some(format!("{ignored_total} non-numeric cell(s) ignored")),
-            explanation: msg.clone(),
-            remediation: None,
-        });
-        if let Some(tab) = result.tabs.first_mut() {
-            tab.footnotes.push(msg);
-        }
     }
 }
 
@@ -369,7 +330,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
 
     append_auc_scalars_and_tab(&mut result, &datasets, None);
     accounting.analyzed = fits.iter().map(|(_, _, f)| f.n).sum();
-    append_regression_observation_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
+    append_observation_accounting_checklist(&mut result, "Linear regression", &accounting, &ignored_non_numeric);
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
@@ -481,7 +442,7 @@ fn build_deming_result_sheet(
     result.tabs.push(tab.build());
     append_auc_scalars_and_tab(&mut result, datasets, None);
     accounting.analyzed = dems.iter().map(|(_, d, _)| d.n).sum();
-    append_regression_observation_checklist(&mut result, "Deming regression", &accounting, ignored_non_numeric);
+    append_observation_accounting_checklist(&mut result, "Deming regression", &accounting, ignored_non_numeric);
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
@@ -760,7 +721,7 @@ pub fn execute_nonlinear_analysis_cancellable(
     if let Some(mut acc) = accounting {
         acc.omitted_out_of_range = range_excluded;
         acc.analyzed = fit.datasets.iter().map(|d| d.n_obs).sum();
-        append_regression_observation_checklist(&mut result, "Nonlinear regression", &acc, &ignored_non_numeric);
+        append_observation_accounting_checklist(&mut result, "Nonlinear regression", &acc, &ignored_non_numeric);
         result.observation_accounting = Some(acc);
     }
 

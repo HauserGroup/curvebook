@@ -960,13 +960,13 @@ fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta:
         let icon_center = egui::Pos2::new(rect.left() + 24.0, rect.center().y);
         let icon_fg = if hovered { tokens.text_strong } else { tokens.icon };
         if let Some(ink) = ink {
-            let pal = crate::egui_shell::icons::IconPalette::toolbar_duotone(tokens, ink, icon_fg, true, false);
+            let pal = crate::egui_shell::icons::IconPalette::toolbar_solid(tokens, ink, true, false);
             crate::egui_shell::icons::paint_icon_with_palette_at(
                 ui.painter(),
                 icon_center,
                 20.0,
                 icon_id,
-                crate::egui_shell::icons::IconWeight::Duotone,
+                crate::egui_shell::icons::IconWeight::Toolbar,
                 pal,
             );
         } else {

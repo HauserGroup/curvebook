@@ -267,16 +267,27 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
 
 #[test]
 fn mcp_control_port_and_token_flag_validation_reject_invalid_and_unexpected_args() -> TestResult {
+    let work = TempDir::new("cb_cli_mcp_tok_file")?;
+    let private_dir = work.path().join("private");
+    let tok_file = private_dir.join("mcp.token");
+    curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"valid-mcp-token\n").map_err(|e| e.to_string())?;
+    let tok_file_str = CliHarness::path_str(&tok_file)?;
+
     let mut cases: Vec<CliCase<'_>> = [
         &["mcp", "--control-port", "0"][..],
         &["mcp", "--control-port=0"][..],
         &["mcp", "--control-port", "65536"][..],
         &["mcp", "--control-port", "not-a-port"][..],
         &["mcp", "--control-port"][..],
+        &["mcp", "--control-token", "secret-tok"][..],
+        &["mcp", "--control-token=secret-tok"][..],
         &["mcp", "--control-token", ""][..],
         &["mcp", "--control-token="][..],
         &["mcp", "--control-token", "has space"][..],
         &["mcp", "--control-token"][..],
+        &["mcp", "--control-token-file"][..],
+        &["mcp", "--control-token-file="][..],
+        &["mcp", "--control-token-file", "   "][..],
         &["mcp", "--gui-only"][..],
         &["mcp", "--unexpected-flag"][..],
         &["mcp", "extra-arg"][..],
@@ -294,23 +305,86 @@ fn mcp_control_port_and_token_flag_validation_reject_invalid_and_unexpected_args
             stderr_contains: &[],
         },
         CliCase {
-            label: "bad_token_json",
-            args: &["mcp", "--control-token", "bad token", "--json"],
+            label: "forbidden_token_json",
+            args: &["mcp", "--control-token", "secret-tok", "--json"],
             stdin: None,
             expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
-            stdout_contains: &[],
+            stdout_contains: &["--control-token-file"],
             stderr_contains: &[],
+        },
+        CliCase {
+            label: "forbidden_token_eq_plain",
+            args: &["mcp", "--control-token=secret-tok"],
+            stdin: None,
+            expect: CliExpect::ExitCode(2),
+            stdout_contains: &[],
+            stderr_contains: &["--control-token-file", "CURVEBOOK_CONTROL_TOKEN"],
         },
         CliCase {
             label: "help_mcp",
             args: &["--help"],
             stdin: None,
             expect: CliExpect::Ok,
-            stdout_contains: &["mcp [--control-port <port>] [--workdir <dir>] [--control-token <token>]"],
+            stdout_contains: &["mcp [--control-port <port>] [--workdir <dir>] [--control-token-file <path>]"],
             stderr_contains: &[],
         },
     ]);
-    run_cli_cases(&cases)
+    run_cli_cases(&cases)?;
+
+    // Valid private 0600 `--control-token-file` starts MCP stdio cleanly.
+    let init = frame_content_length(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"tok-file-smoke","version":"0.1.0"}}}"#,
+    );
+    let ok_out = CliHarness::run_with_stdin(&["mcp", "--control-token-file", tok_file_str], Some(&init))?;
+    assert_eq!(ok_out.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&ok_out.stderr));
+    let responses = parse_content_length_frames(&ok_out.stdout)?;
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["id"], json!(1));
+
+    // On Unix, `--control-token-file` must reject symlinks and group/world-readable (0644/0660) files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sym = private_dir.join("sym.token");
+        std::os::unix::fs::symlink(&tok_file, &sym).map_err(|e| e.to_string())?;
+        let sym_str = CliHarness::path_str(&sym)?;
+        let perm_644 = private_dir.join("perm644.token");
+        std::fs::write(&perm_644, "valid-mcp-token\n").map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&perm_644, std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+        let perm_644_str = CliHarness::path_str(&perm_644)?;
+        let perm_660 = private_dir.join("perm660.token");
+        std::fs::write(&perm_660, "valid-mcp-token\n").map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&perm_660, std::fs::Permissions::from_mode(0o660)).map_err(|e| e.to_string())?;
+        let perm_660_str = CliHarness::path_str(&perm_660)?;
+
+        run_cli_cases(&[
+            CliCase {
+                label: "token_file_symlink",
+                args: &["mcp", "--control-token-file", sym_str],
+                stdin: None,
+                expect: CliExpect::ExitCode(2),
+                stdout_contains: &[],
+                stderr_contains: &["symlink"],
+            },
+            CliCase {
+                label: "token_file_0644",
+                args: &["mcp", "--control-token-file", perm_644_str],
+                stdin: None,
+                expect: CliExpect::ExitCode(2),
+                stdout_contains: &[],
+                stderr_contains: &["0600"],
+            },
+            CliCase {
+                label: "token_file_0660",
+                args: &["mcp", "--control-token-file", perm_660_str],
+                stdin: None,
+                expect: CliExpect::ExitCode(2),
+                stdout_contains: &[],
+                stderr_contains: &["0600"],
+            },
+        ])?;
+    }
+    Ok(())
 }
 
 #[test]

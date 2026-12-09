@@ -45,9 +45,8 @@ fn render_family_header(
         let tri_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
         draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + 9.0, rect.center().y), collapsed, tri_fg);
         let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 18.0, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-        let icon_fg = if enabled { tokens.icon_ink_purple } else { tokens.text_disabled };
-        let family_palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Purple, icon_fg, enabled, false);
-        paint_icon_with_palette(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Duotone, family_palette);
+        let family_palette = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Purple, enabled, false);
+        paint_icon_with_palette(ui.painter(), icon_rect, IconId::TreeStructure, IconWeight::Toolbar, family_palette);
 
         let family_title = tr(&app.locale, "nav.family");
         let count = app.nav.family_nodes.len();

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -42,14 +42,15 @@ use curvebook_ui_egui::{
 const RECOVERY_LOCK_TTL_MS: u64 = 300_000;
 const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EVENT_SCRIPT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4096;
 
 const USAGE: &str = "\
 usage: curvebook [options] [--] [file...]
 
 options:
-  --control <port>         listen on 127.0.0.1:<port> for authenticated JSON-lines automation (or CURVEBOOK_CONTROL_PORT; headless unless --window)
-  --control-token <token>  bearer token for --control authentication (prefer CURVEBOOK_CONTROL_TOKEN on multi-user systems; CLI args are visible in ps)
-  --window                 attach a visible desktop window to --control <port> or CURVEBOOK_CONTROL_PORT
+  --control <port>             listen on 127.0.0.1:<port> for authenticated JSON-lines automation (or CURVEBOOK_CONTROL_PORT; headless unless --window)
+  --control-token-file <path>  read bearer token for --control authentication from a private file (0600 on Unix; overrides CURVEBOOK_CONTROL_TOKEN)
+  --window                     attach a visible desktop window to --control <port> or CURVEBOOK_CONTROL_PORT
   --ui-backend <name>      select UI backend (`egui` sole desktop backend; `legacy` is rejected; overrides CURVEBOOK_UI_BACKEND)
   --in-window-menus     render the menu bar inside the window on macOS
   --new-instance        open files in a separate application window
@@ -74,6 +75,7 @@ enum CliAction {
 struct LaunchConfig {
     control_port: Option<u16>,
     control_token: Option<String>,
+    control_token_file: Option<PathBuf>,
     window: bool,
     in_window_menus: bool,
     new_instance: bool,
@@ -188,17 +190,6 @@ fn run_with_process_env(
     env_token: Option<&str>,
     env_get: impl Fn(&str) -> Option<OsString>,
 ) -> Result<(), StartupError> {
-    let mut stderr = std::io::stderr();
-    run_with_process_env_and_stderr(args, env_port, env_token, env_get, &mut stderr)
-}
-
-fn run_with_process_env_and_stderr(
-    args: &[String],
-    env_port: Option<&str>,
-    env_token: Option<&str>,
-    env_get: impl Fn(&str) -> Option<OsString>,
-    stderr: &mut dyn Write,
-) -> Result<(), StartupError> {
     let env_backend_os = env_get("CURVEBOOK_UI_BACKEND");
     let env_backend = match env_backend_os {
         Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_UI_BACKEND environment variable"))?),
@@ -215,29 +206,10 @@ fn run_with_process_env_and_stderr(
             Ok(())
         }
         CliAction::Launch(cfg) => {
-            if args_contain_cli_control_token(args) {
-                let _ = writeln!(
-                    stderr,
-                    "curvebook warning: --control-token exposes the secret in process arguments (ps); prefer CURVEBOOK_CONTROL_TOKEN on multi-user systems"
-                );
-            }
             warn_or_reject_non_utf8_control_env(&cfg, env_port, env_token, &env_get)?;
             launch_application_with_env(&cfg, env_get)
         }
     }
-}
-
-fn args_contain_cli_control_token(args: &[String]) -> bool {
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
-        match arg.as_str() {
-            "--" => return false,
-            "--control-token" => return true,
-            "--control" | "--portable-dir" | "--ttf-font" | "--event-script" | "--ui-backend" => i += 2,
-            _ => i += 1,
-        }
-    }
-    false
 }
 
 fn warn_or_reject_non_utf8_control_env(
@@ -254,6 +226,7 @@ fn warn_or_reject_non_utf8_control_env(
         eprintln!("curvebook warning: ignoring non-UTF-8 CURVEBOOK_CONTROL_PORT");
     }
     if cfg.control_token.is_none()
+        && cfg.control_token_file.is_none()
         && env_token.is_none()
         && let Some(raw_os) = env_get("CURVEBOOK_CONTROL_TOKEN")
         && raw_os.to_str().is_none()
@@ -295,10 +268,30 @@ fn parse_args_with_env_and_backend(
                 i += 2;
             }
             "--control-token" => {
-                let raw = args.get(i + 1).ok_or_else(|| String::from("--control-token requires a non-empty token"))?;
-                let validated = ControlAuth::from_token(raw.as_str()).map_err(|err| format!("invalid --control-token: {err}"))?;
-                cfg.control_token = Some(validated.as_str().to_owned());
+                return Err(String::from(
+                    "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use the auto-generated control-<port>.token file, --control-token-file <path>, or CURVEBOOK_CONTROL_TOKEN",
+                ));
+            }
+            flag if flag.starts_with("--control-token=") => {
+                return Err(String::from(
+                    "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use the auto-generated control-<port>.token file, --control-token-file <path>, or CURVEBOOK_CONTROL_TOKEN",
+                ));
+            }
+            "--control-token-file" => {
+                let raw = args.get(i + 1).ok_or_else(|| String::from("--control-token-file requires a file path"))?;
+                if raw.trim().is_empty() {
+                    return Err(String::from("--control-token-file requires a non-empty file path"));
+                }
+                cfg.control_token_file = Some(PathBuf::from(raw));
                 i += 2;
+            }
+            flag if flag.starts_with("--control-token-file=") => {
+                let raw = flag.trim_start_matches("--control-token-file=");
+                if raw.trim().is_empty() {
+                    return Err(String::from("--control-token-file= requires a non-empty file path"));
+                }
+                cfg.control_token_file = Some(PathBuf::from(raw));
+                i += 1;
             }
             "--window" => {
                 cfg.window = true;
@@ -417,6 +410,7 @@ fn apply_env_control_overrides(cfg: &mut LaunchConfig, env_port: Option<&str>, e
         }
     }
     if cfg.control_token.is_none()
+        && cfg.control_token_file.is_none()
         && let Some(raw_tok) = env_token.map(str::trim).filter(|s| !s.is_empty())
     {
         match ControlAuth::from_token(raw_tok) {
@@ -550,6 +544,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     if !no_prefs && !cfg.headless_once {
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
     }
+    let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
     let _validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
@@ -673,12 +668,12 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             }
             Ok(())
         });
-        let (live_guards, live_control) = match cfg.control_port {
-            Some(port) => {
-                let (guards, channel) = start_live_window_control_server(port, cfg, &app_paths, no_prefs)?;
+        let (live_guards, live_control) = match (cfg.control_port, control_token_dir.as_deref()) {
+            (Some(port), Some(token_dir)) => {
+                let (guards, channel) = start_live_window_control_server(port, cfg, &app_paths, token_dir, no_prefs)?;
                 (Some(guards), Some(channel))
             }
-            None => (None, None),
+            _ => (None, None),
         };
         let runtime = runtime_guard.take()?;
         let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control).map_err(StartupError::from);
@@ -706,11 +701,11 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         }
     }
 
-    if let Some(port) = cfg.control_port {
+    if let (Some(port), Some(token_dir)) = (cfg.control_port, control_token_dir.as_deref()) {
         let rt = runtime_guard.get_mut()?;
         let focused_id = rt.focused_window_id().ok_or_else(|| String::from("no open window available for --control server"))?;
         let win = rt.window_mut(focused_id)?;
-        run_authenticated_control_server(win, port, cfg, &app_paths, no_prefs)?;
+        run_authenticated_control_server(win, port, cfg, &app_paths, token_dir, no_prefs)?;
     }
 
     {
@@ -745,142 +740,41 @@ impl Drop for ControlTokenFileGuard {
 }
 
 fn control_token_file_path(config_dir: &Path, port: u16) -> PathBuf {
-    config_dir.join(format!("control-{port}.token"))
+    curvebook_platform::private_fs::control_token_file_path(config_dir, port)
+}
+
+fn resolve_control_token_dir_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    curvebook_platform::private_fs::resolve_control_token_dir_with_env(env_get).map(|resolved| resolved.path).map_err(|err| err.to_string())
+}
+
+fn read_control_token_file(path: &Path) -> Result<ControlAuth, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        curvebook_platform::private_fs::verify_private_secret_dir(parent, "--control-token-file directory", true)
+            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
+    }
+    let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
+        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
+    else {
+        return Err(format!("--control-token-file `{}` does not exist", path.display()));
+    };
+    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
+    ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
 }
 
 fn resolve_control_auth(cfg: &LaunchConfig) -> Result<ControlAuth, String> {
+    if let Some(path) = cfg.control_token_file.as_deref() {
+        return read_control_token_file(path);
+    }
     match cfg.control_token.as_deref() {
         Some(token) => ControlAuth::from_token(token).map_err(|err| format!("invalid control token: {err}")),
         None => ControlAuth::generate().map_err(|err| format!("failed to generate control authentication token: {err}")),
     }
 }
 
-#[cfg(unix)]
-fn create_private_control_token_dir(parent: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-
-    let uid = current_unix_uid()?;
-    let mut missing_dirs: Vec<PathBuf> = Vec::new();
-    let mut cur = parent;
-    loop {
-        match std::fs::symlink_metadata(cur) {
-            Ok(_) => break,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                missing_dirs.push(cur.to_path_buf());
-                match cur.parent() {
-                    Some(p) if !p.as_os_str().is_empty() => cur = p,
-                    _ => break,
-                }
-            }
-            Err(err) => return Err(format!("failed to inspect control token directory `{}`: {err}", cur.display())),
-        }
-    }
-    for dir in missing_dirs.into_iter().rev() {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&dir) {
-            Ok(()) => {
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                    .map_err(|err| format!("failed to set private permissions on control token directory `{}`: {err}", dir.display()))?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(format!("failed to create control token directory `{}`: {err}", dir.display())),
-        }
-    }
-
-    let meta = std::fs::symlink_metadata(parent).map_err(|err| format!("failed to inspect control token directory `{}`: {err}", parent.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!("refusing unsafe non-directory or symlink control token directory `{}`", parent.display()));
-    }
-    if meta.uid() != uid {
-        return Err(format!("refusing control token directory `{}` owned by uid {} (expected uid {uid})", parent.display(), meta.uid()));
-    }
-    if (meta.mode() & 0o022) != 0 {
-        return Err(format!("refusing group/world-writable control token directory `{}` with mode {:04o}", parent.display(), meta.mode() & 0o777));
-    }
-    Ok(())
-}
-
-struct TempTokenCleanupGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl Drop for TempTokenCleanupGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 fn write_control_token_file(path: &Path, auth: &ControlAuth) -> Result<(), String> {
-    static NEXT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    #[cfg(unix)]
-    create_private_control_token_dir(parent)?;
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(parent).map_err(|err| format!("failed to create control token directory `{}`: {err}", parent.display()))?;
-
-    // Never follow a pre-existing symlink or overwrite a non-regular file at the target token path (`AUD-06-02`).
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(format!("refusing to overwrite symlink or non-regular control token path `{}`", path.display()));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("failed to inspect control token file `{}`: {err}", path.display())),
-    }
-
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("control.token");
-    let pid = std::process::id();
-    let (mut file, tmp_path) = {
-        let mut created = None;
-        for _ in 0..64 {
-            let seq = NEXT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let candidate = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                // Create the temp file with `0600` atomically BEFORE writing a single token byte (`AUD-06-02`).
-                opts.mode(0o600);
-            }
-            match opts.open(&candidate) {
-                Ok(f) => {
-                    created = Some((f, candidate));
-                    break;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(format!("failed to create staging control token file `{}`: {err}", candidate.display())),
-            }
-        }
-        created.ok_or_else(|| format!("failed to allocate unique staging control token file beside `{}`", path.display()))?
-    };
-
-    let mut cleanup = TempTokenCleanupGuard { path: tmp_path.clone(), armed: true };
-    file.write_all(auth.as_str().as_bytes()).map_err(|err| format!("failed to write control token file `{}`: {err}", path.display()))?;
-    file.sync_all().map_err(|err| format!("failed to sync control token file `{}`: {err}", path.display()))?;
-    drop(file);
-
-    // Re-check destination before atomic rename so a symlink raced in cannot be followed.
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(format!("refusing to overwrite symlink or non-regular control token path `{}`", path.display()));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("failed to re-inspect control token file `{}`: {err}", path.display())),
-    }
-
-    std::fs::rename(&tmp_path, path).map_err(|err| format!("failed to atomically install control token file `{}`: {err}", path.display()))?;
-    cleanup.armed = false;
-    if let Ok(dir_handle) = std::fs::File::open(parent) {
-        let _ = dir_handle.sync_all();
-    }
-    Ok(())
+    curvebook_platform::private_fs::write_private_secret_file(path, auth.as_str().as_bytes()).map_err(|err| err.to_string())
 }
 
 use curvebook::desktop_host::{DesktopPrefFingerprint, capture_desktop_pref_fingerprint};
@@ -950,13 +844,14 @@ fn run_authenticated_control_server(
     port: u16,
     cfg: &LaunchConfig,
     app_paths: &AppPaths,
+    control_token_dir: &Path,
     no_prefs: bool,
 ) -> Result<(), String> {
     let auth = resolve_control_auth(cfg)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let checked = validate_loopback_addr(addr)?;
     let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
-    let token_path = control_token_file_path(&app_paths.config_dir, port);
+    let token_path = control_token_file_path(control_token_dir, port);
     write_control_token_file(&token_path, &auth)?;
     let token_guard = ControlTokenFileGuard { path: token_path };
     let (mut guards, mut channel) = start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)?;
@@ -990,13 +885,14 @@ fn start_live_window_control_server(
     port: u16,
     cfg: &LaunchConfig,
     app_paths: &AppPaths,
+    control_token_dir: &Path,
     no_prefs: bool,
 ) -> Result<(LiveControlServerGuards, LiveControlChannel), String> {
     let auth = resolve_control_auth(cfg)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let checked = validate_loopback_addr(addr)?;
     let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
-    let token_path = control_token_file_path(&app_paths.config_dir, port);
+    let token_path = control_token_file_path(control_token_dir, port);
     write_control_token_file(&token_path, &auth)?;
     let token_guard = ControlTokenFileGuard { path: token_path };
     start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)

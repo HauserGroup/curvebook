@@ -61,7 +61,8 @@ pub fn binary_pzf_unsupported_error() -> FormatError {
 }
 
 /// Standard XML parse options for `.pzfx`: stop after root, skip opaque `<Template>` bodies, and
-/// allow raw input up to 128 MiB while bounding the parsed DOM by default node/depth caps.
+/// allow raw input up to 128 MiB while bounding the parsed DOM by default node/depth caps and the
+/// [`crate::xml::MAX_XML_DOM_BYTES`] structural heap budget.
 #[must_use]
 fn pzfx_xml_parse_options() -> XmlParseOptions {
     XmlParseOptions::default()

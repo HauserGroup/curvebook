@@ -51,8 +51,8 @@ use crate::common::{
 };
 use crate::error::StatsError;
 use crate::formula_design::{
-    CategoricalCoding, FormulaPredictorColumn, collect_formula_columns, compile_formula_design, encode_binary_outcome_column, remap_formula_columns,
-    validate_formula_predictor_columns,
+    CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_CATEGORICAL_LEVELS, collect_formula_columns, compile_formula_design,
+    encode_binary_outcome_column, remap_formula_columns, validate_formula_predictor_columns,
 };
 use crate::glm_ext::{
     GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
@@ -2271,6 +2271,9 @@ fn resolve_glm_categorical_levels(
             display_decimals: var.display_decimals,
         };
         let mut lvls: Vec<String> = retained_col.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
+        if lvls.len() > MAX_FORMULA_CATEGORICAL_LEVELS {
+            return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: lvls.len() as f64 });
+        }
         let explicit_ref = glm_spec.reference_levels.iter().rev().find(|(idx, _)| *idx == pc).map(|(_, l)| l.clone());
         let ref_lvl = match explicit_ref {
             Some(req) => {

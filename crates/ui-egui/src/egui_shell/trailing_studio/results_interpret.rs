@@ -6,8 +6,7 @@ use egui::{Color32, Stroke};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::dialogs_canvas::AssumptionDiagnosticBanner;
-use crate::dialogs_r9::sanitize_diagnostics_only_text_for_shortcut;
+use crate::dialogs_canvas::{AssumptionDiagnosticBanner, sanitize_diagnostics_only_text_for_shortcut};
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
@@ -50,39 +49,49 @@ fn canonical_scope_slug(raw: &str) -> &'static str {
     ReportScope::from_name(raw).unwrap_or(ReportScope::Methods).as_str()
 }
 
+fn sync_methods_field(
+    app_val: &str,
+    default_val: &str,
+    current: &mut String,
+    synced: &mut Option<String>,
+    canonicalize: fn(&str) -> &'static str,
+    last_copied: &mut bool,
+) {
+    match synced.as_deref() {
+        None => {
+            if canonicalize(current) == default_val && app_val != default_val {
+                *current = String::from(app_val);
+            }
+            *synced = Some(String::from(app_val));
+        }
+        Some(prev) if prev != app_val => {
+            *current = String::from(app_val);
+            *synced = Some(String::from(app_val));
+            *last_copied = false;
+        }
+        Some(_) => {}
+    }
+}
+
 fn sync_methods_options_from_app(app: &UiApp, state: &mut TrailingStudioEguiState) {
     let app_fmt = canonical_format_slug(app.canvas_dialogs.result_view.effective_report_format());
     let app_scope = canonical_scope_slug(app.canvas_dialogs.result_view.effective_report_scope());
-
-    match state.methods_synced_app_format.as_deref() {
-        None => {
-            if canonical_format_slug(&state.methods_format) == "markdown" && app_fmt != "markdown" {
-                state.methods_format = String::from(app_fmt);
-            }
-            state.methods_synced_app_format = Some(String::from(app_fmt));
-        }
-        Some(prev) if prev != app_fmt => {
-            state.methods_format = String::from(app_fmt);
-            state.methods_synced_app_format = Some(String::from(app_fmt));
-            state.last_copied_methods = false;
-        }
-        Some(_) => {}
-    }
-
-    match state.methods_synced_app_scope.as_deref() {
-        None => {
-            if canonical_scope_slug(&state.methods_scope) == "methods" && app_scope != "methods" {
-                state.methods_scope = String::from(app_scope);
-            }
-            state.methods_synced_app_scope = Some(String::from(app_scope));
-        }
-        Some(prev) if prev != app_scope => {
-            state.methods_scope = String::from(app_scope);
-            state.methods_synced_app_scope = Some(String::from(app_scope));
-            state.last_copied_methods = false;
-        }
-        Some(_) => {}
-    }
+    sync_methods_field(
+        app_fmt,
+        "markdown",
+        &mut state.methods_format,
+        &mut state.methods_synced_app_format,
+        canonical_format_slug,
+        &mut state.last_copied_methods,
+    );
+    sync_methods_field(
+        app_scope,
+        "methods",
+        &mut state.methods_scope,
+        &mut state.methods_synced_app_scope,
+        canonical_scope_slug,
+        &mut state.last_copied_methods,
+    );
 }
 
 fn resolve_methods_paragraph(doc: &ProjectDocument, app: &UiApp, rs: &ResultSheet, state: &mut TrailingStudioEguiState) -> String {
@@ -207,19 +216,15 @@ pub(super) fn render_results_interpret_studio(
                         r,
                         tokens,
                         meta,
-                        &StudioChipSpec {
-                            label: tr(locale, "results.filter_flagged"),
-                            tooltip: tr(locale, "studio.tip.assumptions_flagged"),
-                            max_w: 84.0,
-                            selected: state.results_severity_flagged_only,
-                            pick_one: true,
-                            enabled: ctx_in.enabled,
-                            border_override: None,
-                            widget_id: "inspector.results.filter_flagged",
-                            role: "button",
-                            command_id: None,
-                            disabled_reason: None,
-                        },
+                        &StudioChipSpec::new(
+                            "inspector.results.filter_flagged",
+                            tr(locale, "results.filter_flagged"),
+                            tr(locale, "studio.tip.assumptions_flagged"),
+                            84.0,
+                            ctx_in.enabled,
+                        )
+                        .with_selected(state.results_severity_flagged_only)
+                        .with_pick_one(true),
                     ) {
                         state.results_severity_flagged_only = true;
                     }
@@ -227,19 +232,15 @@ pub(super) fn render_results_interpret_studio(
                         r,
                         tokens,
                         meta,
-                        &StudioChipSpec {
-                            label: tr(locale, "results.filter_all"),
-                            tooltip: tr(locale, "studio.tip.assumptions_all"),
-                            max_w: 64.0,
-                            selected: !state.results_severity_flagged_only,
-                            pick_one: true,
-                            enabled: ctx_in.enabled,
-                            border_override: None,
-                            widget_id: "inspector.results.filter_all",
-                            role: "button",
-                            command_id: None,
-                            disabled_reason: None,
-                        },
+                        &StudioChipSpec::new(
+                            "inspector.results.filter_all",
+                            tr(locale, "results.filter_all"),
+                            tr(locale, "studio.tip.assumptions_all"),
+                            64.0,
+                            ctx_in.enabled,
+                        )
+                        .with_selected(!state.results_severity_flagged_only)
+                        .with_pick_one(true),
                     ) {
                         state.results_severity_flagged_only = false;
                     }
@@ -476,17 +477,14 @@ pub(super) fn render_results_interpret_studio(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "results.parameters"),
-                tooltip: tr(locale, "studio.tip.edit_upstream_params"),
-                selected: false,
-                pick_one: false,
-                enabled: edit_enabled,
-                primary: false,
-                widget_id: "inspector.results.edit_params",
-                command_id: Some("ui.editParams.open"),
-                disabled_reason: edit_disabled_reason,
-            },
+            &StudioButtonSpec::new(
+                "inspector.results.edit_params",
+                tr(locale, "results.parameters"),
+                tr(locale, "studio.tip.edit_upstream_params"),
+                edit_enabled,
+            )
+            .with_command_id(Some("ui.editParams.open"))
+            .with_disabled_reason(edit_disabled_reason),
             edit_params_sc.as_deref(),
         ) {
             intents.push_ui("ui.editParams.open", json!({ "result_sheet_id": rs.id.as_str() }));
@@ -523,19 +521,7 @@ fn render_methods_tab(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tip,
-                    max_w: half_w,
-                    selected: cur_scope == slug,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: wid,
-                    role: "button",
-                    command_id: None,
-                    disabled_reason: None,
-                },
+                &StudioChipSpec::new(wid, lbl, tip, half_w, ctx_in.enabled).with_selected(cur_scope == slug).with_pick_one(true),
             ) && cur_scope != slug
             {
                 state.methods_scope = String::from(slug);
@@ -557,19 +543,7 @@ fn render_methods_tab(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.methods_format"),
-                    max_w: 48.0,
-                    selected: sel,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: None,
-                    disabled_reason: None,
-                },
+                &StudioChipSpec::new(&wid, lbl, tr(locale, "studio.tip.methods_format"), 48.0, ctx_in.enabled).with_selected(sel).with_pick_one(true),
             ) && cur_fmt != slug
             {
                 state.methods_format = String::from(slug);
@@ -612,17 +586,8 @@ fn render_methods_tab(
         };
         (cw, sw, avail_w)
     };
-    let cite_spec = StudioButtonSpec {
-        label: cite_lbl,
-        tooltip: tr(locale, "menu.help.cite"),
-        selected: false,
-        pick_one: false,
-        enabled: ctx_in.enabled,
-        primary: false,
-        widget_id: "inspector.cite_curvebook",
-        command_id: Some("app.cite"),
-        disabled_reason: None,
-    };
+    let cite_spec =
+        StudioButtonSpec::new("inspector.cite_curvebook", cite_lbl, tr(locale, "menu.help.cite"), ctx_in.enabled).with_command_id(Some("app.cite"));
     let mut cite_clicked = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -631,17 +596,9 @@ fn render_methods_tab(
             tokens,
             meta,
             copy_w,
-            &StudioButtonSpec {
-                label: copy_lbl,
-                tooltip: tr(locale, "studio.tip.copy_report"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: true,
-                widget_id: "inspector.copy_methods",
-                command_id: Some("ui.result.copyMethodsReport"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new("inspector.copy_methods", copy_lbl, tr(locale, "studio.tip.copy_report"), ctx_in.enabled)
+                .with_primary(true)
+                .with_command_id(Some("ui.result.copyMethodsReport")),
         ) {
             state.last_copied_methods = true;
             state.last_copied_methods_text = report.clone();
@@ -662,17 +619,8 @@ fn render_methods_tab(
             tokens,
             meta,
             save_w,
-            &StudioButtonSpec {
-                label: save_lbl,
-                tooltip: tr(locale, "studio.tip.save_report"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: false,
-                widget_id: "inspector.save_methods",
-                command_id: Some("result.generateReport"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new("inspector.save_methods", save_lbl, tr(locale, "studio.tip.save_report"), ctx_in.enabled)
+                .with_command_id(Some("result.generateReport")),
         ) {
             intents.push_engine(
                 "result.generateReport",

@@ -26,6 +26,7 @@ use curvebook_doc::{
     ProjectDocument, ProjectImageAsset, RectPt, ReplicateLineMode, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SequenceProgression,
     SeriesOffsetSpec, SeriesSpec, SheetCellRange, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec,
     SurvivalTable, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XColumnMode, XyTable,
+    content_addressed_asset_id,
 };
 use curvebook_format::{
     ArchiveManifest, CURRENT_PLATE_MAP_VERSION, DESC_PLATE_MAP, ExportOptions, ExportSource, FormatDescriptor, FormatError, FormatKind,
@@ -472,6 +473,75 @@ fn rejects_svg_policy_corrupt_assets_and_tampered_checksums() {
 
     let bogus = ProjectImageAsset { asset_id: String::from("not-hex"), media_type: ImageMimeKind::Png, pixel_size: (3, 3), bytes: valid_png };
     assert!(validate_image_asset(&bogus).is_err());
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    let len = u32::try_from(data.len()).unwrap();
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(chunk_type);
+    hasher.update(data);
+    out.extend_from_slice(&hasher.finalize().to_be_bytes());
+}
+
+fn encode_solid_rgba_png(width: u32, height: u32, bit_depth: u8) -> Vec<u8> {
+    use std::io::Write as _;
+
+    assert!(bit_depth == 8 || bit_depth == 16);
+    let mut out = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[bit_depth, 6, 0, 0, 0]);
+    push_png_chunk(&mut out, b"IHDR", &ihdr);
+
+    let bytes_per_pixel = if bit_depth == 16 { 8usize } else { 4usize };
+    let scanline = vec![0u8; 1 + (width as usize) * bytes_per_pixel];
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    for _ in 0..height {
+        encoder.write_all(&scanline).unwrap();
+    }
+    let idat = encoder.finish().unwrap();
+    push_png_chunk(&mut out, b"IDAT", &idat);
+    push_png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+#[test]
+fn rejects_decoded_image_bombs_and_accepts_publication_rasters() {
+    // 8192x8192 RGBA8: 256 MiB decoded, tiny compressed payload.
+    let bomb_8192 = encode_solid_rgba_png(8192, 8192, 8);
+    assert!(bomb_8192.len() < 512 * 1024, "expected highly compressible solid PNG, got {} bytes", bomb_8192.len());
+    assert!(matches!(ingest_image_asset(&bomb_8192), Err(FormatError::UnsupportedFormat { .. })));
+    let asset_8192 = ProjectImageAsset {
+        asset_id: content_addressed_asset_id(&bomb_8192),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (8192, 8192),
+        bytes: bomb_8192,
+    };
+    assert!(matches!(validate_image_asset(&asset_8192), Err(FormatError::UnsupportedFormat { .. })));
+
+    // 4096x4096 16-bit RGBA: 128 MiB native decoded bytes (exceeds 64 MiB cap even though RGBA8 is 64 MiB).
+    let bomb_4096_16bit = encode_solid_rgba_png(4096, 4096, 16);
+    assert!(bomb_4096_16bit.len() < 512 * 1024, "expected highly compressible 16-bit PNG, got {} bytes", bomb_4096_16bit.len());
+    assert!(matches!(ingest_image_asset(&bomb_4096_16bit), Err(FormatError::UnsupportedFormat { .. })));
+    let asset_4096_16bit = ProjectImageAsset {
+        asset_id: content_addressed_asset_id(&bomb_4096_16bit),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (4096, 4096),
+        bytes: bomb_4096_16bit,
+    };
+    assert!(matches!(validate_image_asset(&asset_4096_16bit), Err(FormatError::UnsupportedFormat { .. })));
+
+    // 300 DPI US Letter (2550x3300 RGBA8, ~33.7 MiB decoded) is accepted cleanly.
+    let publication_png = encode_solid_rgba_png(2550, 3300, 8);
+    let ingested = ingest_image_asset(&publication_png).unwrap();
+    assert_eq!(ingested.media_type, ImageMimeKind::Png);
+    assert_eq!(ingested.pixel_size, (2550, 3300));
+    validate_image_asset(&ingested).unwrap();
 }
 
 #[test]

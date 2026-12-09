@@ -31,6 +31,13 @@ const MAX_STYLE_XFS: usize = 100_000;
 const EXCEL_1904_TO_1900_DAY_OFFSET: f64 = 1_462.0;
 const MAX_MERGED_RANGES_PER_SHEET: usize = 65_536;
 const MAX_IMPORT_TEXT_BYTES: usize = MAX_XML_BYTES;
+/// Estimated heap bytes per unique entry in `ParsedWorksheet::cells` (`BTreeMap<(usize, usize), Cell>`),
+/// covering key, `Cell`, and B-tree node slack/metadata.
+const ESTIMATED_SPARSE_CELL_BYTES: usize = std::mem::size_of::<(usize, usize)>() + std::mem::size_of::<Cell>() + 40;
+/// Maximum estimated heap bytes allowed in `ParsedWorksheet::cells` before rejecting with `TooManyCells`.
+const MAX_XLSX_SPARSE_MAP_BYTES: usize = MAX_XML_BYTES;
+/// Maximum unique sparse cells permitted under `MAX_XLSX_SPARSE_MAP_BYTES`.
+const MAX_XLSX_SPARSE_CELLS: usize = MAX_XLSX_SPARSE_MAP_BYTES / ESTIMATED_SPARSE_CELL_BYTES;
 /// Generous upper bound for empty/styled sparse OOXML row indices (> Excel's 1,048,576; << `u32::MAX`)
 /// preventing `usize::MAX + 1` overflow on untrusted coordinates while allowing styled Excel bottom rows.
 const MAX_XLSX_SPARSE_ROW: usize = 16_777_216;
@@ -39,6 +46,50 @@ const MAX_XLSX_SPARSE_COL: usize = 1_048_576;
 const MAX_SHEET_ID_SUFFIX_HEADROOM: usize = 16;
 /// Example coordinates listed in the warning for formula cells without a stored result.
 const MAX_UNCACHED_FORMULA_EXAMPLES: usize = 5;
+/// Maximum UTF-8 byte length retained per diagnostic sample stored on [`ParsedWorksheet`].
+const MAX_DIAGNOSTIC_SAMPLE_BYTES: usize = 256;
+
+#[derive(Debug)]
+struct BoundedDiagnosticCounter<const MAX_SAMPLES: usize> {
+    count: usize,
+    samples: Vec<String>,
+}
+
+impl<const MAX_SAMPLES: usize> Default for BoundedDiagnosticCounter<MAX_SAMPLES> {
+    fn default() -> Self {
+        Self { count: 0, samples: Vec::new() }
+    }
+}
+
+impl<const MAX_SAMPLES: usize> BoundedDiagnosticCounter<MAX_SAMPLES> {
+    fn record(&mut self, cumulative_text_bytes: &mut usize, build_sample: impl FnOnce() -> String) -> Result<(), FormatError> {
+        self.count = self.count.saturating_add(1);
+        if self.samples.len() < MAX_SAMPLES {
+            let raw = build_sample();
+            let truncated = truncate_utf8_to_bytes(&raw, MAX_DIAGNOSTIC_SAMPLE_BYTES);
+            reserve_text_bytes(cumulative_text_bytes, truncated.len(), "workbook")?;
+            let sample = if truncated.len() == raw.len() { raw } else { truncated.to_owned() };
+            self.samples.push(sample);
+        }
+        Ok(())
+    }
+
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn first(&self) -> Option<&str> {
+        self.samples.first().map(String::as_str)
+    }
+
+    fn samples(&self) -> &[String] {
+        &self.samples
+    }
+}
 
 /// Metadata describing one worksheet entry inside an `.xlsx` workbook.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -142,6 +193,16 @@ struct MergeRange {
     c2: usize,
 }
 
+impl MergeRange {
+    fn intersects(self, other: Self) -> bool {
+        self.r2 >= other.r1 && self.r1 <= other.r2 && self.c2 >= other.c1 && self.c1 <= other.c2
+    }
+
+    fn contains(self, row: usize, col: usize) -> bool {
+        row >= self.r1 && row <= self.r2 && col >= self.c1 && col <= self.c2
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XlsxCellType {
     Numeric,
@@ -170,6 +231,7 @@ impl XlsxCellType {
 #[derive(Debug, Default)]
 struct ParsedWorksheet {
     cells: BTreeMap<(usize, usize), Cell>,
+    sparse_map_bytes: usize,
     max_row: Option<usize>,
     max_col: Option<usize>,
     merges: Vec<MergeRange>,
@@ -177,12 +239,25 @@ struct ParsedWorksheet {
     merge_tag_count: usize,
     formula_cells: usize,
     /// Formula cells without a stored result (`<f>` and no `<v>` or inline string), imported as empty.
-    uncached_formula_cells: usize,
-    /// First [`MAX_UNCACHED_FORMULA_EXAMPLES`] coordinates of `uncached_formula_cells`.
-    uncached_formula_examples: Vec<String>,
-    error_cells: Vec<(String, String)>,
-    coerced_numeric_cells: Vec<String>,
+    uncached_formula_cells: BoundedDiagnosticCounter<MAX_UNCACHED_FORMULA_EXAMPLES>,
+    error_cells: BoundedDiagnosticCounter<1>,
+    coerced_numeric_cells: BoundedDiagnosticCounter<1>,
     date_time_cells: Vec<(usize, usize, XlsxDateFormatKind)>,
+}
+
+impl ParsedWorksheet {
+    fn insert_sparse_cell(&mut self, coord: (usize, usize), cell: Cell, max_sparse_bytes: usize) -> Result<(), FormatError> {
+        if !self.cells.contains_key(&coord) {
+            let next_bytes = self.sparse_map_bytes.saturating_add(ESTIMATED_SPARSE_CELL_BYTES);
+            let max_cells = (max_sparse_bytes / ESTIMATED_SPARSE_CELL_BYTES).min(MAX_XLSX_SPARSE_CELLS).min(MAX_IMPORT_CELLS);
+            if next_bytes > max_sparse_bytes || self.cells.len() >= MAX_IMPORT_CELLS {
+                return Err(FormatError::Doc(DocError::TooManyCells { count: self.cells.len().saturating_add(1), max: max_cells }));
+            }
+            self.sparse_map_bytes = next_bytes;
+        }
+        self.cells.insert(coord, cell);
+        Ok(())
+    }
 }
 
 /// Enumerate worksheet tabs inside raw `.xlsx` workbook bytes without materializing cell grids.
@@ -270,11 +345,20 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
             return Err(FormatError::MissingArchiveEntry { path: sheet_info.path.clone() });
         };
         let ws_xml = decode_xml_entry(ws_bytes, &sheet_info.path)?;
-        let mut parsed =
-            parse_worksheet_xml(&ws_xml, &sheet_info.name, &shared_strings, &styles, manifest.date_1904, parsed_range, &mut cumulative_text_bytes)?;
+        let mut parsed = parse_worksheet_xml(
+            &ws_xml,
+            &sheet_info.name,
+            &shared_strings,
+            &styles,
+            manifest.date_1904,
+            parsed_range,
+            opts.fill_merged_cells,
+            &mut cumulative_text_bytes,
+        )?;
+        drop(ws_xml);
         emit_worksheet_warnings(&sheet_info.name, &parsed, effective_header_rows, opts.fill_merged_cells, parsed_range, &mut warnings);
         if opts.fill_merged_cells {
-            expand_merged_cells(&mut parsed, &mut cumulative_text_bytes)?;
+            expand_merged_cells(&mut parsed, parsed_range, &mut cumulative_text_bytes)?;
         }
 
         let sheet_title = clamp_title(if sheet_info.name.trim().is_empty() { "Sheet" } else { sheet_info.name.trim() }, "worksheet", &mut warnings);
@@ -817,8 +901,38 @@ fn parse_worksheet_xml(
     styles: &XlsxStyles,
     date_1904: bool,
     parsed_range: Option<MergeRange>,
+    fill_merged_cells: bool,
     cumulative_text_bytes: &mut usize,
 ) -> Result<ParsedWorksheet, FormatError> {
+    parse_worksheet_xml_with_sparse_limit(
+        xml,
+        sheet_name,
+        shared_strings,
+        styles,
+        date_1904,
+        parsed_range,
+        fill_merged_cells,
+        MAX_XLSX_SPARSE_MAP_BYTES,
+        cumulative_text_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_worksheet_xml_with_sparse_limit(
+    xml: &str,
+    sheet_name: &str,
+    shared_strings: &[String],
+    styles: &XlsxStyles,
+    date_1904: bool,
+    parsed_range: Option<MergeRange>,
+    fill_merged_cells: bool,
+    max_sparse_bytes: usize,
+    cumulative_text_bytes: &mut usize,
+) -> Result<ParsedWorksheet, FormatError> {
+    let merge_anchors = match parsed_range {
+        Some(mr) if fill_merged_cells => collect_overlapping_merge_anchors(xml, mr)?,
+        _ => HashSet::new(),
+    };
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = true;
     let mut depth = 0_usize;
@@ -885,6 +999,8 @@ fn parse_worksheet_xml(
                                 styles,
                                 date_1904,
                                 parsed_range,
+                                &merge_anchors,
+                                max_sparse_bytes,
                                 offset,
                                 &mut ws,
                                 cumulative_text_bytes,
@@ -934,6 +1050,65 @@ fn parse_worksheet_xml(
     }
 
     Ok(ws)
+}
+
+fn collect_overlapping_merge_anchors(xml: &str, mr: MergeRange) -> Result<HashSet<(usize, usize)>, FormatError> {
+    if !xml.contains("mergeCell") {
+        return Ok(HashSet::new());
+    }
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = true;
+    let mut depth = 0_usize;
+    let mut merge_tag_count = 0_usize;
+    let mut anchors = HashSet::new();
+
+    loop {
+        let offset = reader_offset(&reader);
+        let event = reader.read_event().map_err(|err| FormatError::XmlParse { offset, reason: format!("malformed worksheet XML: {err}") })?;
+        match event {
+            Event::Start(start) => {
+                depth = enter_depth(depth)?;
+                if start.local_name().as_ref() == "mergeCell" {
+                    if merge_tag_count >= MAX_MERGED_RANGES_PER_SHEET {
+                        return Err(FormatError::ZipBomb { reason: format!("worksheet mergedCells count exceeds {MAX_MERGED_RANGES_PER_SHEET}") });
+                    }
+                    merge_tag_count = merge_tag_count.saturating_add(1);
+                    if let Some(m) = parse_merge_cell_element(&start, offset)?
+                        && m.intersects(mr)
+                    {
+                        anchors.insert((m.r1, m.c1));
+                    }
+                }
+            }
+            Event::Empty(start) => {
+                let _ = enter_depth(depth)?;
+                if start.local_name().as_ref() == "mergeCell" {
+                    if merge_tag_count >= MAX_MERGED_RANGES_PER_SHEET {
+                        return Err(FormatError::ZipBomb { reason: format!("worksheet mergedCells count exceeds {MAX_MERGED_RANGES_PER_SHEET}") });
+                    }
+                    merge_tag_count = merge_tag_count.saturating_add(1);
+                    if let Some(m) = parse_merge_cell_element(&start, offset)?
+                        && m.intersects(mr)
+                    {
+                        anchors.insert((m.r1, m.c1));
+                    }
+                }
+            }
+            Event::End(_) => {
+                if depth == 0 {
+                    return Err(FormatError::XmlParse { offset, reason: String::from("unexpected closing tag in worksheet XML") });
+                }
+                depth -= 1;
+            }
+            Event::DocType(_) => {
+                return Err(FormatError::XmlParse { offset, reason: String::from("DOCTYPE declarations are forbidden in XLSX XML") });
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    Ok(anchors)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1112,13 +1287,9 @@ fn reserve_text_bytes(total: &mut usize, added: usize, ctx: &str) -> Result<(), 
     Ok(())
 }
 
-fn record_merge_cell(start: &BytesStart<'_>, offset: usize, ws: &mut ParsedWorksheet) -> Result<(), FormatError> {
-    if ws.merge_tag_count >= MAX_MERGED_RANGES_PER_SHEET {
-        return Err(FormatError::ZipBomb { reason: format!("worksheet mergedCells count exceeds {MAX_MERGED_RANGES_PER_SHEET}") });
-    }
-    ws.merge_tag_count = ws.merge_tag_count.saturating_add(1);
+fn parse_merge_cell_element(start: &BytesStart<'_>, offset: usize) -> Result<Option<MergeRange>, FormatError> {
     let Some(ref_attr) = find_attr(start, "ref", offset)? else {
-        return Ok(());
+        return Ok(None);
     };
     let (start_ref, end_ref) = ref_attr.split_once(':').unwrap_or((&ref_attr, &ref_attr));
     let (c1, Some(r1)) = parse_cell_ref(start_ref.trim(), offset)? else {
@@ -1127,8 +1298,17 @@ fn record_merge_cell(start: &BytesStart<'_>, offset: usize, ws: &mut ParsedWorks
     let (c2, Some(r2)) = parse_cell_ref(end_ref.trim(), offset)? else {
         return Err(FormatError::XmlParse { offset, reason: format!("invalid mergeCell ref `{ref_attr}`") });
     };
-    let range = MergeRange { r1: r1.min(r2), c1: c1.min(c2), r2: r1.max(r2), c2: c1.max(c2) };
-    if ws.seen_merges.insert(range) {
+    Ok(Some(MergeRange { r1: r1.min(r2), c1: c1.min(c2), r2: r1.max(r2), c2: c1.max(c2) }))
+}
+
+fn record_merge_cell(start: &BytesStart<'_>, offset: usize, ws: &mut ParsedWorksheet) -> Result<(), FormatError> {
+    if ws.merge_tag_count >= MAX_MERGED_RANGES_PER_SHEET {
+        return Err(FormatError::ZipBomb { reason: format!("worksheet mergedCells count exceeds {MAX_MERGED_RANGES_PER_SHEET}") });
+    }
+    ws.merge_tag_count = ws.merge_tag_count.saturating_add(1);
+    if let Some(range) = parse_merge_cell_element(start, offset)?
+        && ws.seen_merges.insert(range)
+    {
         ws.merges.push(range);
     }
     Ok(())
@@ -1142,11 +1322,16 @@ fn commit_cell(
     styles: &XlsxStyles,
     date_1904: bool,
     parsed_range: Option<MergeRange>,
+    merge_anchors: &HashSet<(usize, usize)>,
+    max_sparse_bytes: usize,
     offset: usize,
     ws: &mut ParsedWorksheet,
     cumulative_text_bytes: &mut usize,
 ) -> Result<(), FormatError> {
-    let in_range = parsed_range.is_none_or(|mr| state.row >= mr.r1 && state.row <= mr.r2 && state.col >= mr.c1 && state.col <= mr.c2);
+    let in_range = parsed_range.is_none_or(|mr| mr.contains(state.row, state.col));
+    if !in_range && !merge_anchors.contains(&(state.row, state.col)) {
+        return Ok(());
+    }
     let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
     if !in_range && (state.row >= MAX_ROWS || state.col >= max_cols) {
         return Ok(());
@@ -1158,15 +1343,13 @@ fn commit_cell(
         // A formula without a stored result is not a blank cell: the workbook was saved without
         // calculating it (common for files written by scripts). Record it so the import can say so.
         if in_range && state.has_formula {
-            ws.uncached_formula_cells = ws.uncached_formula_cells.saturating_add(1);
-            if ws.uncached_formula_examples.len() < MAX_UNCACHED_FORMULA_EXAMPLES {
-                ws.uncached_formula_examples.push(state.coord_label);
-            }
+            ws.uncached_formula_cells.record(cumulative_text_bytes, || state.coord_label)?;
         }
         return Ok(());
     }
 
     let mut precharged_text_bytes = false;
+    let mut date_time_kind: Option<XlsxDateFormatKind> = None;
     let cell = match state.cell_type {
         XlsxCellType::SharedString => {
             let idx_raw = state.value_buf.trim();
@@ -1211,7 +1394,7 @@ fn commit_cell(
                 Cell::text("FALSE")
             } else {
                 if in_range {
-                    ws.coerced_numeric_cells.push(state.coord_label.clone());
+                    ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
                 }
                 Cell::text(trimmed.to_owned())
             }
@@ -1222,7 +1405,7 @@ fn commit_cell(
                 Cell::empty()
             } else {
                 if in_range {
-                    ws.error_cells.push((state.coord_label.clone(), err_txt.to_owned()));
+                    ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label))?;
                 }
                 Cell::text(err_txt.to_owned())
             }
@@ -1232,9 +1415,7 @@ fn commit_cell(
             if txt.is_empty() {
                 Cell::empty()
             } else {
-                if in_range {
-                    ws.date_time_cells.push((state.row, state.col, XlsxDateFormatKind::DateOrDateTime));
-                }
+                date_time_kind = Some(XlsxDateFormatKind::DateOrDateTime);
                 Cell::text(txt.to_owned())
             }
         }
@@ -1256,9 +1437,7 @@ fn commit_cell(
                     other => other,
                 });
                 if let Some(dk) = date_kind {
-                    if in_range {
-                        ws.date_time_cells.push((state.row, state.col, dk));
-                    }
+                    date_time_kind = Some(dk);
                     let normalized = if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
                     Cell::number(normalized)
                 } else {
@@ -1266,7 +1445,7 @@ fn commit_cell(
                 }
             } else {
                 if in_range {
-                    ws.coerced_numeric_cells.push(state.coord_label.clone());
+                    ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
                 }
                 Cell::text(raw.to_owned())
             }
@@ -1298,11 +1477,16 @@ fn commit_cell(
         }
     }
 
+    let coord = (state.row, state.col);
+    let is_new_coord = !ws.cells.contains_key(&coord);
+    ws.insert_sparse_cell(coord, cell, max_sparse_bytes)?;
     if in_range {
+        if is_new_coord && let Some(dk) = date_time_kind {
+            ws.date_time_cells.push((state.row, state.col, dk));
+        }
         ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
         ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
     }
-    ws.cells.insert((state.row, state.col), cell);
     Ok(())
 }
 
@@ -1446,7 +1630,7 @@ fn emit_worksheet_warnings(
     parsed_range: Option<MergeRange>,
     warnings: &mut Vec<ImportWarning>,
 ) {
-    let cached_formula_cells = ws.formula_cells.saturating_sub(ws.uncached_formula_cells);
+    let cached_formula_cells = ws.formula_cells.saturating_sub(ws.uncached_formula_cells.count());
     if cached_formula_cells > 0 {
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
@@ -1454,8 +1638,8 @@ fn emit_worksheet_warnings(
             format!("worksheet `{sheet_name}` contained {cached_formula_cells} formula cell(s); imported their stored results"),
         ));
     }
-    if ws.uncached_formula_cells > 0 {
-        let more = if ws.uncached_formula_cells > ws.uncached_formula_examples.len() { ", ..." } else { "" };
+    if !ws.uncached_formula_cells.is_empty() {
+        let more = if ws.uncached_formula_cells.count() > ws.uncached_formula_cells.samples().len() { ", ..." } else { "" };
         warnings.push(ImportWarning::new(
             ImportWarningKind::MissingCachedValue,
             sheet_name,
@@ -1463,32 +1647,35 @@ fn emit_worksheet_warnings(
                 "worksheet `{sheet_name}` contained {} formula cell(s) without a stored result (first: {}{more}); \
                  they were imported as empty cells. Open the workbook in a spreadsheet application, recalculate, \
                  save it, and import again.",
-                ws.uncached_formula_cells,
-                ws.uncached_formula_examples.join(", ")
+                ws.uncached_formula_cells.count(),
+                ws.uncached_formula_cells.samples().join(", ")
             ),
         ));
     }
     if !ws.error_cells.is_empty() {
-        let sample = ws.error_cells.first().map(|(coord, code)| format!("{coord}={code}")).unwrap_or_default();
+        let sample = ws.error_cells.first().unwrap_or_default();
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             sheet_name,
-            format!("worksheet `{sheet_name}` contained {} error cell(s) (first: {sample})", ws.error_cells.len()),
+            format!("worksheet `{sheet_name}` contained {} error cell(s) (first: {sample})", ws.error_cells.count()),
         ));
     }
     if !ws.coerced_numeric_cells.is_empty() {
-        let sample = ws.coerced_numeric_cells.first().cloned().unwrap_or_default();
+        let sample = ws.coerced_numeric_cells.first().unwrap_or_default();
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             sheet_name,
-            format!("worksheet `{sheet_name}` had {} non-finite/non-numeric value(s) kept as text (first: {sample})", ws.coerced_numeric_cells.len()),
+            format!(
+                "worksheet `{sheet_name}` had {} non-finite/non-numeric value(s) kept as text (first: {sample})",
+                ws.coerced_numeric_cells.count()
+            ),
         ));
     }
     let body_merges = ws
         .merges
         .iter()
         .filter(|m| {
-            let in_range = parsed_range.is_none_or(|mr| m.r2 >= mr.r1 && m.r1 <= mr.r2 && m.c2 >= mr.c1 && m.c1 <= mr.c2);
+            let in_range = parsed_range.is_none_or(|mr| m.intersects(mr));
             let body_lo = parsed_range.map_or(header_rows, |mr| mr.r1.saturating_add(header_rows));
             in_range && m.r2 >= body_lo
         })
@@ -1648,25 +1835,43 @@ fn parse_a1_cell_range(raw: &str) -> Result<MergeRange, FormatError> {
     Ok(mr)
 }
 
-fn expand_merged_cells(ws: &mut ParsedWorksheet, cumulative_text_bytes: &mut usize) -> Result<(), FormatError> {
+fn expand_merged_cells(ws: &mut ParsedWorksheet, parsed_range: Option<MergeRange>, cumulative_text_bytes: &mut usize) -> Result<(), FormatError> {
+    expand_merged_cells_with_sparse_limit(ws, parsed_range, MAX_XLSX_SPARSE_MAP_BYTES, cumulative_text_bytes)
+}
+
+fn expand_merged_cells_with_sparse_limit(
+    ws: &mut ParsedWorksheet,
+    parsed_range: Option<MergeRange>,
+    max_sparse_bytes: usize,
+    cumulative_text_bytes: &mut usize,
+) -> Result<(), FormatError> {
     let merges = ws.merges.clone();
     let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
     let mut added = 0_usize;
     for m in merges {
+        if let Some(mr) = parsed_range
+            && !m.intersects(mr)
+        {
+            continue;
+        }
         let Some(anchor) = ws.cells.get(&(m.r1, m.c1)).cloned() else {
             continue;
         };
         if anchor.is_empty() {
             continue;
         }
-        if m.r2 >= MAX_ROWS {
-            return Err(FormatError::Doc(DocError::TooManyRows { count: m.r2 + 1, max: MAX_ROWS }));
+        let (r_start, r_end, c_start, c_end) = match parsed_range {
+            Some(mr) => (m.r1.max(mr.r1), m.r2.min(mr.r2), m.c1.max(mr.c1), m.c2.min(mr.c2)),
+            None => (m.r1, m.r2, m.c1, m.c2),
+        };
+        if r_end >= MAX_ROWS {
+            return Err(FormatError::Doc(DocError::TooManyRows { count: r_end + 1, max: MAX_ROWS }));
         }
-        if m.c2 >= max_cols {
-            return Err(FormatError::Doc(DocError::TooManyDataSets { count: m.c2 + 1, max: MAX_DATA_SETS }));
+        if c_end >= max_cols {
+            return Err(FormatError::Doc(DocError::TooManyDataSets { count: c_end + 1, max: MAX_DATA_SETS }));
         }
-        let span_r = m.r2.saturating_sub(m.r1).saturating_add(1);
-        let span_c = m.c2.saturating_sub(m.c1).saturating_add(1);
+        let span_r = r_end.saturating_sub(r_start).saturating_add(1);
+        let span_c = c_end.saturating_sub(c_start).saturating_add(1);
         let span_cells = span_r
             .checked_mul(span_c)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("merged cell range dimensions overflow") })?;
@@ -1678,19 +1883,19 @@ fn expand_merged_cells(ws: &mut ParsedWorksheet, cumulative_text_bytes: &mut usi
             CellValue::Text(s) => s.len(),
             CellValue::Empty | CellValue::Number(_) => 0,
         };
-        for r in m.r1..=m.r2 {
-            for c in m.c1..=m.c2 {
+        for r in r_start..=r_end {
+            for c in c_start..=c_end {
                 if (r, c) == (m.r1, m.c1) || ws.cells.contains_key(&(r, c)) {
                     continue;
                 }
                 if text_len > 0 {
                     reserve_text_bytes(cumulative_text_bytes, text_len, "expanded merged cells")?;
                 }
-                ws.cells.insert((r, c), anchor.clone());
+                ws.insert_sparse_cell((r, c), anchor.clone(), max_sparse_bytes)?;
             }
         }
-        ws.max_row = Some(ws.max_row.map_or(m.r2, |cur| cur.max(m.r2)));
-        ws.max_col = Some(ws.max_col.map_or(m.c2, |cur| cur.max(m.c2)));
+        ws.max_row = Some(ws.max_row.map_or(r_end, |cur| cur.max(r_end)));
+        ws.max_col = Some(ws.max_col.map_or(c_end, |cur| cur.max(c_end)));
     }
     Ok(())
 }
@@ -2560,5 +2765,220 @@ mod tests {
             "expected date warning mentioning both date columns, got {:?}",
             report.warnings
         );
+    }
+
+    #[test]
+    fn bounded_diagnostic_counter_caps_samples_for_one_million_events() {
+        let mut counter = BoundedDiagnosticCounter::<1>::default();
+        let mut cumulative_text_bytes = 0_usize;
+        let mut built_samples = 0_usize;
+
+        for idx in 0..1_000_000_usize {
+            counter
+                .record(&mut cumulative_text_bytes, || {
+                    built_samples += 1;
+                    format!("B{idx}=#DIV/0!")
+                })
+                .expect("record diagnostic");
+        }
+
+        assert_eq!(counter.count(), 1_000_000);
+        assert!(!counter.is_empty());
+        assert_eq!(counter.samples().len(), 1);
+        assert_eq!(counter.first(), Some("B0=#DIV/0!"));
+        assert_eq!(built_samples, 1);
+        assert_eq!(cumulative_text_bytes, "B0=#DIV/0!".len());
+    }
+
+    #[test]
+    fn bounded_diagnostic_counter_enforces_text_budget_and_skips_past_cap() {
+        let mut counter = BoundedDiagnosticCounter::<2>::default();
+        let mut cumulative_text_bytes = MAX_IMPORT_TEXT_BYTES - 5;
+
+        counter.record(&mut cumulative_text_bytes, || String::from("A1=OK")).expect("first sample fits budget");
+        assert_eq!(cumulative_text_bytes, MAX_IMPORT_TEXT_BYTES);
+        assert_eq!(counter.samples(), ["A1=OK"]);
+
+        let err = counter.record(&mut cumulative_text_bytes, || String::from("B2=ERR")).expect_err("second sample exceeds budget");
+        assert!(matches!(err, FormatError::ZipBomb { .. }));
+        assert_eq!(cumulative_text_bytes, MAX_IMPORT_TEXT_BYTES);
+        assert_eq!(counter.samples(), ["A1=OK"]);
+
+        let mut capped = BoundedDiagnosticCounter::<1>::default();
+        let mut exact_budget = MAX_IMPORT_TEXT_BYTES - 2;
+        capped.record(&mut exact_budget, || String::from("A1")).expect("first sample fills budget");
+        assert_eq!(exact_budget, MAX_IMPORT_TEXT_BYTES);
+
+        let mut callback_called = false;
+        capped
+            .record(&mut exact_budget, || {
+                callback_called = true;
+                String::from("B2")
+            })
+            .expect("events past MAX_SAMPLES charge zero additional bytes");
+        assert!(!callback_called);
+        assert_eq!(exact_budget, MAX_IMPORT_TEXT_BYTES);
+        assert_eq!(capped.count(), 2);
+        assert_eq!(capped.first(), Some("A1"));
+    }
+
+    #[test]
+    fn bounded_diagnostic_counter_truncates_oversized_utf8_samples() {
+        let mut counter = BoundedDiagnosticCounter::<1>::default();
+        let mut cumulative_text_bytes = 0_usize;
+        let oversized = "€".repeat(200); // 600 UTF-8 bytes (3 bytes per char)
+
+        counter.record(&mut cumulative_text_bytes, || oversized).expect("record oversized sample");
+
+        let sample = counter.first().expect("retained sample");
+        assert!(sample.len() <= MAX_DIAGNOSTIC_SAMPLE_BYTES);
+        assert_eq!(sample, "€".repeat(MAX_DIAGNOSTIC_SAMPLE_BYTES / 3));
+        assert_eq!(cumulative_text_bytes, sample.len());
+    }
+
+    #[test]
+    fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites() {
+        let cap = 8_usize;
+        let max_bytes = cap * ESTIMATED_SPARSE_CELL_BYTES;
+        let mut ws = ParsedWorksheet::default();
+
+        for i in 0..cap {
+            ws.insert_sparse_cell((i, 0), Cell::number(i as f64), max_bytes).expect("cell within budget");
+        }
+        assert_eq!(ws.cells.len(), cap);
+        assert_eq!(ws.sparse_map_bytes, max_bytes);
+
+        // Overwriting existing coordinates must not double-charge or reject at the boundary.
+        for i in 0..cap {
+            ws.insert_sparse_cell((i, 0), Cell::number((i + 100) as f64), max_bytes).expect("duplicate coord overwrite");
+        }
+        assert_eq!(ws.cells.len(), cap);
+        assert_eq!(ws.sparse_map_bytes, max_bytes);
+
+        // Inserting one more unique coordinate must fail BEFORE growing `ws.cells`.
+        let err = ws.insert_sparse_cell((cap, 0), Cell::number(999.0), max_bytes).expect_err("must reject over budget");
+        assert!(
+            matches!(err, FormatError::Doc(DocError::TooManyCells { count, max }) if count == cap + 1 && max == cap),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(ws.cells.len(), cap, "BTreeMap must not grow past sparse cap");
+        assert_eq!(ws.sparse_map_bytes, max_bytes);
+
+        // End-to-end XML parse with exact boundary + duplicate overwrites (including date-styled duplicates).
+        let styles = XlsxStyles { xf_date_kinds: vec![None, Some(XlsxDateFormatKind::DateOrDateTime)] };
+        let mut xml_ok = String::from(r#"<?xml version="1.0"?><worksheet><sheetData>"#);
+        for r in 1..=cap {
+            xml_ok.push_str(&format!(r#"<row r="{r}"><c r="A{r}" s="1"><v>{r}</v></c></row>"#));
+        }
+        // Duplicate coordinate overwrite of A1..A3 at the exact limit.
+        xml_ok.push_str(r#"<row r="1"><c r="A1" s="1"><v>42</v></c></row>"#);
+        xml_ok.push_str(r#"<row r="2"><c r="A2" s="1"><v>43</v></c></row>"#);
+        xml_ok.push_str("</sheetData></worksheet>");
+        let mut text_bytes = 0_usize;
+        let parsed_ok = parse_worksheet_xml_with_sparse_limit(&xml_ok, "Boundary", &[], &styles, false, None, false, max_bytes, &mut text_bytes)
+            .expect("exact boundary with duplicates must succeed");
+        assert_eq!(parsed_ok.cells.len(), cap);
+        assert_eq!(parsed_ok.sparse_map_bytes, max_bytes);
+        assert_eq!(parsed_ok.cells.get(&(0, 0)), Some(&Cell::number(42.0)));
+        assert_eq!(parsed_ok.date_time_cells.len(), cap, "duplicate date coords must not double-push");
+
+        // Adding one more unique cell exceeds the sparse budget and rejects.
+        let mut xml_over = String::from(r#"<?xml version="1.0"?><worksheet><sheetData>"#);
+        for r in 1..=(cap + 5) {
+            xml_over.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#));
+        }
+        xml_over.push_str("</sheetData></worksheet>");
+        let mut text_bytes_over = 0_usize;
+        let err_xml = parse_worksheet_xml_with_sparse_limit(&xml_over, "Hostile", &[], &styles, false, None, false, max_bytes, &mut text_bytes_over)
+            .expect_err("hostile worksheet exceeding sparse cap must fail");
+        assert!(
+            matches!(err_xml, FormatError::Doc(DocError::TooManyCells { count, max }) if count == cap + 1 && max == cap),
+            "unexpected XML error: {err_xml:?}"
+        );
+
+        // Merge expansion must also respect the sparse-map budget before inserting.
+        let merge_xml = r#"<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:A20"/></mergeCells></worksheet>"#;
+        let mut merge_text = 0_usize;
+        let mut parsed_merge =
+            parse_worksheet_xml_with_sparse_limit(merge_xml, "Merge", &[], &XlsxStyles::default(), false, None, true, max_bytes, &mut merge_text)
+                .expect("anchor parses within budget");
+        let merge_err = expand_merged_cells_with_sparse_limit(&mut parsed_merge, None, max_bytes, &mut merge_text)
+            .expect_err("merge expansion exceeding sparse budget must fail");
+        assert!(
+            matches!(merge_err, FormatError::Doc(DocError::TooManyCells { count, max }) if count == cap + 1 && max == cap),
+            "unexpected merge expansion error: {merge_err:?}"
+        );
+        assert_eq!(parsed_merge.cells.len(), cap);
+    }
+
+    #[test]
+    fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anchor() {
+        let mut ws_xml = String::from(
+            r#"<?xml version="1.0"?><worksheet><sheetData>
+<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>
+<row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c></row>
+<row r="6"><c r="A6" t="inlineStr"><is><t>Anchor</t></is></c></row>"#,
+        );
+        // 20,000 out-of-range numeric cells (rows 10..=2009, cols 0..10).
+        for r in 10..2010 {
+            ws_xml.push_str(&format!(r#"<row r="{r}">"#));
+            for c in 0..10 {
+                let col_lbl = excel_col_label(c);
+                ws_xml.push_str(&format!(r#"<c r="{col_lbl}{r}"><v>{c}</v></c>"#));
+            }
+            ws_xml.push_str("</row>");
+        }
+        ws_xml.push_str(r#"</sheetData><mergeCells count="2"><mergeCell ref="A6:B6"/><mergeCell ref="C20:D21"/></mergeCells></worksheet>"#);
+
+        let mr_a1_b2 = parse_a1_cell_range("A1:B2").expect("A1:B2");
+        let mut text_bytes = 0_usize;
+        let parsed_small = parse_worksheet_xml_with_sparse_limit(
+            &ws_xml,
+            "Big",
+            &[],
+            &XlsxStyles::default(),
+            false,
+            Some(mr_a1_b2),
+            false,
+            4 * ESTIMATED_SPARSE_CELL_BYTES,
+            &mut text_bytes,
+        )
+        .expect("20k out-of-range cells must not be materialized");
+        assert_eq!(parsed_small.cells.len(), 4);
+
+        // Range B6:C7 overlaps merge A6:B6 whose anchor A6 is outside the range.
+        let mr_b6_c7 = parse_a1_cell_range("B6:C7").expect("B6:C7");
+        let mut tb_no_fill = 0_usize;
+        let parsed_no_fill = parse_worksheet_xml_with_sparse_limit(
+            &ws_xml,
+            "Big",
+            &[],
+            &XlsxStyles::default(),
+            false,
+            Some(mr_b6_c7),
+            false,
+            4 * ESTIMATED_SPARSE_CELL_BYTES,
+            &mut tb_no_fill,
+        )
+        .expect("no-fill range");
+        assert_eq!(parsed_no_fill.cells.len(), 0, "anchor A6 must not be materialized when fill_merged_cells is false");
+
+        let mut tb_fill = 0_usize;
+        let mut parsed_fill = parse_worksheet_xml_with_sparse_limit(
+            &ws_xml,
+            "Big",
+            &[],
+            &XlsxStyles::default(),
+            false,
+            Some(mr_b6_c7),
+            true,
+            4 * ESTIMATED_SPARSE_CELL_BYTES,
+            &mut tb_fill,
+        )
+        .expect("fill range");
+        assert_eq!(parsed_fill.cells.len(), 1, "only overlapping merge anchor A6 should be materialized");
+        assert_eq!(parsed_fill.cells.get(&(5, 0)), Some(&Cell::text("Anchor")));
+        expand_merged_cells(&mut parsed_fill, Some(mr_b6_c7), &mut tb_fill).expect("expand overlapping merge");
+        assert_eq!(parsed_fill.cells.get(&(5, 1)), Some(&Cell::text("Anchor")));
     }
 }

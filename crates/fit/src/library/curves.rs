@@ -67,7 +67,10 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("two_phase_association", &[], || Box::new(TwoPhaseAssociation)),
     BuiltinEquationSpec::new("plateau_followed_by_one_phase_association", &[], || Box::new(PlateauThenAssoc)),
     BuiltinEquationSpec::new("exponential_growth", &[], || {
-        Box::new(ExponentialGrowth { meta: ModelMeta::new("exponential_growth", "Exponential growth", EquationCategory::Exponential, &["Y0", "k"]) })
+        Box::new(ExponentialGrowth {
+            meta: ModelMeta::new("exponential_growth", "Exponential growth", EquationCategory::Exponential, &["Y0", "k"]),
+            emit_doubling_time: false,
+        })
     }),
     BuiltinEquationSpec::new("log_exponential_growth", &[], || Box::new(LogExponentialGrowth)),
     // Growth
@@ -77,7 +80,10 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("gompertz_growth", &[], || Box::new(GompertzGrowth)),
     BuiltinEquationSpec::new("beta_growth_then_decay", &[], || Box::new(BetaGrowthDecay)),
     BuiltinEquationSpec::new("malthusian_growth", &["exponential_growth_malthusian"], || {
-        Box::new(ExponentialGrowth { meta: ModelMeta::new("malthusian_growth", "Malthusian growth", EquationCategory::Growth, &["Y0", "k"]) })
+        Box::new(ExponentialGrowth {
+            meta: ModelMeta::new("malthusian_growth", "Malthusian growth", EquationCategory::Growth, &["Y0", "k"]),
+            emit_doubling_time: false,
+        })
     }),
     // Radiobiology
     BuiltinEquationSpec::new("linear_quadratic_survival", &[], || Box::new(LinearQuadraticSurvival)),
@@ -161,8 +167,23 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("sum_of_two_lorentzians", &[], || Box::new(TwoLorentzians)),
     BuiltinEquationSpec::new("weibull_peak", &[], || Box::new(WeibullPeak)),
     // Wave
-    BuiltinEquationSpec::new("sine_wave", &[], || Box::new(SineWave)),
-    BuiltinEquationSpec::new("standard_sine_wave", &[], || Box::new(StandardSineWave)),
+    BuiltinEquationSpec::new("sine_wave", &[], || {
+        Box::new(SineWave {
+            meta: ModelMeta::new("sine_wave", "Sine wave", EquationCategory::SineWave, &["Amplitude", "Wavelength", "PhaseShift", "Baseline"]),
+            with_baseline: true,
+        })
+    }),
+    BuiltinEquationSpec::new("standard_sine_wave", &[], || {
+        Box::new(SineWave {
+            meta: ModelMeta::new(
+                "standard_sine_wave",
+                "Standard sine wave (zero baseline)",
+                EquationCategory::SineWave,
+                &["Amplitude", "Wavelength", "PhaseShift"],
+            ),
+            with_baseline: false,
+        })
+    }),
     BuiltinEquationSpec::new("damped_sine_wave", &[], || Box::new(DampedSineWave)),
     BuiltinEquationSpec::new("sinc_wave", &[], || Box::new(SincWave)),
     // Standard Curves & Polynomials
@@ -206,7 +227,12 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("classic_two_phase_decay", &[], || Box::new(ClassicTwoPhaseDecay)),
     BuiltinEquationSpec::new("classic_one_phase_association", &[], || Box::new(ClassicOnePhaseAssociation)),
     BuiltinEquationSpec::new("classic_two_phase_association", &[], || Box::new(ClassicTwoPhaseAssociation)),
-    BuiltinEquationSpec::new("classic_exponential_growth", &[], || Box::new(ClassicExponentialGrowth)),
+    BuiltinEquationSpec::new("classic_exponential_growth", &[], || {
+        Box::new(ExponentialGrowth {
+            meta: ModelMeta::new("classic_exponential_growth", "Exponential growth (classic)", EquationCategory::Exponential, &["Start", "K"]),
+            emit_doubling_time: true,
+        })
+    }),
     BuiltinEquationSpec::new("classic_sine_wave", &[], || Box::new(ClassicSineWave)),
 ];
 
@@ -523,6 +549,7 @@ impl ParametricModel for PlateauThenAssoc {
 /// Reference: Malthus (1798); see also Seber & Wild (1989) ch. 7.
 struct ExponentialGrowth {
     meta: ModelMeta,
+    emit_doubling_time: bool,
 }
 
 impl ParametricModel for ExponentialGrowth {
@@ -546,8 +573,16 @@ impl ParametricModel for ExponentialGrowth {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         estimate_exp_growth_seed(points)
     }
+    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
+        let mut out = Vec::new();
+        if self.emit_doubling_time && params.len() >= 2 && params[1].is_finite() && params[1] > 0.0 {
+            push_finite_scalar(&mut out, "DoublingTime", core::f64::consts::LN_2 / params[1]);
+        }
+        out
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val("Y0", "Y_0"), ctx.val("K", "K")))
+        let (p0, p0_tex) = if self.emit_doubling_time { ("Start", "\\text{Start}") } else { ("Y0", "Y_0") };
+        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val(p0, p0_tex), ctx.val("K", "K")))
     }
 }
 
@@ -1044,31 +1079,37 @@ impl ParametricModel for WeibullPeak {
     }
 }
 
-/// Sine wave with nonzero baseline parameterized by `Wavelength`:
-/// `Y = Amplitude * sin(2 * pi * X / Wavelength + PhaseShift) + Baseline` (`Wavelength > 0`,
+/// Sine wave parameterized by `Wavelength` (with optional nonzero `Baseline`):
+/// `Y = [Baseline +] Amplitude * sin(2 * pi * X / Wavelength + PhaseShift)` (`Wavelength > 0`,
 /// `PhaseShift` in radians), with derived `Frequency = 1 / Wavelength`.
 /// Reference: sinusoid fitting, Bloomfield (2000).
-struct SineWave;
+struct SineWave {
+    meta: ModelMeta,
+    with_baseline: bool,
+}
 
 impl ParametricModel for SineWave {
-    impl_static_meta!("sine_wave", "Sine wave", EquationCategory::SineWave, ["Amplitude", "Wavelength", "PhaseShift", "Baseline"]);
+    impl_meta_methods!();
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 4) {
+        let p_len = self.meta.params.len();
+        if !t.is_finite() || !all_finite_params(params, p_len) {
             return None;
         }
-        let (amp, wavelength, phase, base) = (params[0], params[1], params[2], params[3]);
+        let (amp, wavelength, phase) = (params[0], params[1], params[2]);
         if wavelength <= 0.0 {
             return None;
         }
-        let y = base + amp * (2.0 * core::f64::consts::PI * t / wavelength + phase).sin();
+        let osc = amp * (2.0 * core::f64::consts::PI * t / wavelength + phase).sin();
+        let y = if self.with_baseline { params[3] + osc } else { osc };
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
         let Some(&t) = x.first() else {
             return false;
         };
-        if !t.is_finite() || !all_finite_params(params, 4) || out.len() < 4 {
+        let p_len = self.meta.params.len();
+        if !t.is_finite() || !all_finite_params(params, p_len) || out.len() < p_len {
             return false;
         }
         let (amp, wavelength, phase) = (params[0], params[1], params[2]);
@@ -1080,19 +1121,27 @@ impl ParametricModel for SineWave {
         out[0] = s;
         out[1] = -amp * c * (2.0 * core::f64::consts::PI * t) / (wavelength * wavelength);
         out[2] = amp * c;
-        out[3] = 1.0;
-        out[..4].iter().all(|v| v.is_finite())
+        if self.with_baseline {
+            out[3] = 1.0;
+        }
+        out[..p_len].iter().all(|v| v.is_finite())
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let amp = 0.5 * (ymax - ymin);
-        let base = 0.5 * (ymax + ymin);
         let wavelength = (xmax - xmin).max(1.0);
-        vec![amp, wavelength, 0.0, base]
+        if self.with_baseline {
+            vec![0.5 * (ymax - ymin), wavelength, 0.0, 0.5 * (ymax + ymin)]
+        } else {
+            vec![ymax.abs().max(ymin.abs()).max(1.0), wavelength, 0.0]
+        }
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (Some(1e-15), None), (None, None), (None, None)]
+        if self.with_baseline {
+            vec![(None, None), (Some(1e-15), None), (None, None), (None, None)]
+        } else {
+            vec![(None, None), (Some(1e-15), None), (None, None)]
+        }
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
@@ -1102,13 +1151,14 @@ impl ParametricModel for SineWave {
         out
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!(
-            "Y = {} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {}) + {}",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Wavelength", "\\text{Wavelength}"),
-            ctx.val("PhaseShift", "\\text{PhaseShift}"),
-            ctx.val("Baseline", "\\text{Baseline}"),
-        ))
+        let amp = ctx.val("Amplitude", "\\text{Amplitude}");
+        let wl = ctx.val("Wavelength", "\\text{Wavelength}");
+        let ph = ctx.val("PhaseShift", "\\text{PhaseShift}");
+        if self.with_baseline {
+            Some(format!("Y = {amp} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{wl}}} + {ph}) + {}", ctx.val("Baseline", "\\text{Baseline}")))
+        } else {
+            Some(format!("Y = {amp} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{wl}}} + {ph})"))
+        }
     }
 }
 
@@ -2267,81 +2317,6 @@ impl ParametricModel for LognormalArea {
     }
 }
 
-/// Zero-baseline three-parameter standard sine wave:
-/// `Y = Amplitude * sin(2 * pi * X / Wavelength + PhaseShift)` (`Wavelength > 0`, `PhaseShift` in radians).
-///
-/// Reference: Bloomfield (2000).
-struct StandardSineWave;
-
-impl ParametricModel for StandardSineWave {
-    impl_static_meta!(
-        "standard_sine_wave",
-        "Standard sine wave (zero baseline)",
-        EquationCategory::SineWave,
-        ["Amplitude", "Wavelength", "PhaseShift"]
-    );
-
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || params.len() < 3 || !params[..3].iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        let [amp, wavelength, phase] = [params[0], params[1], params[2]];
-        if wavelength <= 0.0 {
-            return None;
-        }
-        let y = amp * (2.0 * core::f64::consts::PI * t / wavelength + phase).sin();
-        y.is_finite().then_some(y)
-    }
-
-    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
-            return false;
-        };
-        if !t.is_finite() || params.len() < 3 || out.len() < 3 || !params[..3].iter().all(|v| v.is_finite()) {
-            return false;
-        }
-        let [amp, wavelength, phase] = [params[0], params[1], params[2]];
-        if wavelength <= 0.0 {
-            return false;
-        }
-        let angle = 2.0 * core::f64::consts::PI * t / wavelength + phase;
-        let (s, c) = angle.sin_cos();
-        out[0] = s;
-        out[1] = -amp * c * (2.0 * core::f64::consts::PI * t) / (wavelength * wavelength);
-        out[2] = amp * c;
-        out[..3].iter().all(|v| v.is_finite())
-    }
-
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        let (xmin, xmax) = data_x_min_max(points);
-        let amp = ymax.abs().max(ymin.abs()).max(1.0);
-        let wavelength = (xmax - xmin).max(1.0);
-        vec![amp, wavelength, 0.0]
-    }
-
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (Some(1e-15), None), (None, None)]
-    }
-
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() >= 2 && params[1].is_finite() && params[1] > 0.0 {
-            push_finite_scalar(&mut out, "Frequency", 1.0 / params[1]);
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!(
-            "Y = {} \\cdot \\sin(\\frac{{2\\pi \\cdot X}}{{{}}} + {})",
-            ctx.val("Amplitude", "\\text{Amplitude}"),
-            ctx.val("Wavelength", "\\text{Wavelength}"),
-            ctx.val("PhaseShift", "\\text{PhaseShift}"),
-        ))
-    }
-}
-
 /// Global intersection point of two (or more) straight lines:
 /// `Y = YCross + Slope_d * (X - XCross)`, with globally shared `(XCross, YCross)` and local `Slope`
 /// per dataset, yielding direct SEs and profile-likelihood CIs for the crossing coordinates.
@@ -3143,55 +3118,6 @@ impl ParametricModel for ClassicTwoPhaseAssociation {
             ctx.val("Ymax2", "Y_{\\max,2}"),
             ctx.val("K2", "K_2"),
         ))
-    }
-}
-
-/// Classic exponential growth `Y = Start * exp(K * X)`.
-/// Reference: Malthus (1798); Seber & Wild (1989) ch. 7.
-struct ClassicExponentialGrowth;
-
-impl ParametricModel for ClassicExponentialGrowth {
-    impl_static_meta!("classic_exponential_growth", "Exponential growth (classic)", EquationCategory::Exponential, ["Start", "K"]);
-
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let t = x.first().copied()?;
-        if !t.is_finite() || !all_finite_params(params, 2) {
-            return None;
-        }
-        let (start, k) = (params[0], params[1]);
-        let y = start * safe_exp(k * t)?;
-        y.is_finite().then_some(y)
-    }
-
-    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&t) = x.first() else {
-            return false;
-        };
-        if !t.is_finite() || !all_finite_params(params, 2) || out.len() < 2 {
-            return false;
-        }
-        let (start, k) = (params[0], params[1]);
-        let Some(e) = safe_exp(k * t) else {
-            return false;
-        };
-        out[0] = e;
-        out[1] = start * t * e;
-        out[..2].iter().all(|v| v.is_finite())
-    }
-
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        estimate_exp_growth_seed(points)
-    }
-
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() >= 2 && params[1].is_finite() && params[1] > 0.0 {
-            push_finite_scalar(&mut out, "DoublingTime", core::f64::consts::LN_2 / params[1]);
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!("Y = {} \\cdot \\exp({} \\cdot X)", ctx.val("Start", "\\text{Start}"), ctx.val("K", "K")))
     }
 }
 
