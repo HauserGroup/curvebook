@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 use super::catalog::handle_command_list;
 use super::gui_tools::{execute_live_command_batch, execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
-    MAX_BATCH_COMMANDS, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty, trim_required_non_empty,
-    validate_command_params_value,
+    MAX_BATCH_COMMANDS, MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty,
+    trim_required_non_empty, validate_command_params_value,
 };
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
@@ -85,9 +85,30 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
     }
 }
 
+fn encode_bounded_command_result(command_id: &str, val: Value) -> Result<ToolCallResult, ToolCallError> {
+    if let Some(res) = ToolCallResult::ok_json_bounded(val, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+        return Ok(res);
+    }
+    let err = EngineError::with_code(
+        ErrorCode::ResourceLimit,
+        format!(
+            "command `{command_id}` response exceeds maximum MCP inline budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+        ),
+    )
+    .with_remediation(
+        "Write large artifacts to a guarded `path` with `return_bytes: false`, or narrow queries using `tab_id`, `max_rows`, or `include_curves: false`.",
+    )
+    .with_details(json!({
+        "command_id": command_id,
+        "max_inline_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
+        "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
+    }));
+    Ok(errors::result_from_engine_error(&err))
+}
+
 fn handle_direct_command_tool(state: &mut McpServerState, command_id: &str, params: Value) -> Result<ToolCallResult, ToolCallError> {
     match execute_single_command(state, command_id, params) {
-        Ok(val) => ToolCallResult::ok_json(&val),
+        Ok(val) => encode_bounded_command_result(command_id, val),
         Err(err) => Ok(errors::result_from_engine_error(&err)),
     }
 }
@@ -1435,7 +1456,7 @@ fn handle_command_run(state: &mut McpServerState, args: &Map<String, Value>) -> 
     let command_id = trim_required_non_empty(parsed.command_id, "command_id")?;
     let params = validate_command_params_value(parsed.params)?;
     match execute_single_command(state, &command_id, params) {
-        Ok(val) => ToolCallResult::ok_json(&val),
+        Ok(val) => encode_bounded_command_result(&command_id, val),
         Err(err) => Ok(errors::result_from_engine_error(&err)),
     }
 }
@@ -1472,12 +1493,13 @@ fn handle_command_batch(state: &mut McpServerState, args: &Map<String, Value>) -
     execute_batch_items(state, parsed_items, atomic)
 }
 
-/// Maximum cumulative serialized result bytes retained across a non-atomic `command_batch` (`7 MiB`).
+/// Maximum cumulative serialized result bytes retained across a `command_batch` or single
+/// `command_run` / direct command tool response (`7 MiB`).
 ///
-/// `ToolCallResult::ok_json` emits both `structuredContent` and `content[0].text`, so capping the
-/// batch result array at `7 MiB` keeps the complete MCP wire envelope strictly below
-/// `MAX_RESPONSE_BYTES` (`16 MiB`).
-const MAX_MCP_BATCH_RESULT_BYTES: usize = MAX_BATCH_OUTCOME_BYTES;
+/// `ToolCallResult::ok_json_bounded` emits both `structuredContent` and `content[0].text`, so
+/// capping raw payloads at `7 MiB` and checking the wire-escaped envelope against
+/// [`MAX_TOOL_RESULT_WIRE_BYTES`] keeps responses strictly below `MAX_RESPONSE_BYTES` (`16 MiB`).
+pub(super) const MAX_MCP_BATCH_RESULT_BYTES: usize = MAX_BATCH_OUTCOME_BYTES;
 
 fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, atomic: bool) -> Result<ToolCallResult, ToolCallError> {
     if state.control_port().is_some() {
@@ -1491,7 +1513,8 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
     let mut outcomes = Vec::with_capacity(items.len());
     let total = items.len() as u64;
     let cancel = state.current_cancel_token();
-    let mut cumulative_bytes: usize = 0;
+    // Reserve headroom for outer `{"atomic":false,"count":...,"results":[...]}` framing.
+    let mut cumulative_bytes: usize = 64;
 
     for (idx, (command_id, params)) in items.into_iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
@@ -1501,7 +1524,8 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
         match execute_single_command(state, &command_id, params) {
             Ok(outcome) => {
                 let entry = json!({ "index": idx, "ok": true, "outcome": outcome });
-                let remaining = MAX_MCP_BATCH_RESULT_BYTES.saturating_sub(cumulative_bytes);
+                let sep_bytes = usize::from(!outcomes.is_empty());
+                let remaining = MAX_MCP_BATCH_RESULT_BYTES.saturating_sub(cumulative_bytes.saturating_add(sep_bytes));
                 let Some(entry_bytes) = serialized_json_len_bounded(&entry, remaining) else {
                     let completed_count = outcomes.len();
                     drop(entry);
@@ -1520,7 +1544,7 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
                     }));
                     return Ok(build_non_atomic_failure_result(idx, command_id, &err, Vec::new()));
                 };
-                cumulative_bytes = cumulative_bytes.saturating_add(entry_bytes);
+                cumulative_bytes = cumulative_bytes.saturating_add(sep_bytes).saturating_add(entry_bytes);
                 outcomes.push(entry);
                 state.emit_progress((idx + 1) as u64, Some(total), Some(command_id.as_str()));
             }
@@ -1530,11 +1554,27 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
         }
     }
 
-    ToolCallResult::ok_json(&json!({
+    let count = outcomes.len();
+    let envelope = json!({
         "atomic": false,
-        "count": outcomes.len(),
+        "count": count,
         "results": outcomes,
-    }))
+    });
+    if let Some(res) = ToolCallResult::ok_json_bounded(envelope, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+        return Ok(res);
+    }
+    let err = EngineError::with_code(
+        ErrorCode::ResourceLimit,
+        format!("command_batch wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+    )
+    .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+    .with_details(json!({
+        "atomic": false,
+        "count": count,
+        "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
+        "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
+    }));
+    Ok(errors::result_from_engine_error(&err))
 }
 
 fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String, Value)>) -> Result<ToolCallResult, ToolCallError> {
@@ -1562,33 +1602,76 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
             for (idx, step) in steps.iter().enumerate() {
                 state.emit_progress((idx + 1) as u64, Some(total), Some(step.command_id.as_str()));
             }
+            let count = outcomes.len();
             let results: Vec<Value> = outcomes
                 .iter()
                 .enumerate()
                 .map(|(idx, out)| json!({ "index": idx, "ok": true, "outcome": format_command_outcome_json(out, dirty) }))
                 .collect();
-            ToolCallResult::ok_json(&json!({
+            let envelope = json!({
                 "atomic": true,
-                "count": results.len(),
+                "count": count,
                 "results": results,
-            }))
+            });
+            if let Some(res) = ToolCallResult::ok_json_bounded(envelope, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                return Ok(res);
+            }
+            let err = EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!(
+                    "atomic command_batch wrapped response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+                ),
+            )
+            .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+            .with_details(json!({
+                "atomic": true,
+                "committed": true,
+                "count": count,
+                "dirty": dirty,
+                "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
+                "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
+            }));
+            Ok(errors::result_from_engine_error(&err))
         }
         Err(failure) => {
             let dirty = state.session().is_dirty();
-            let completed: Vec<Value> = failure
-                .completed_before_failure
-                .iter()
-                .enumerate()
-                .map(|(idx, out)| json!({ "index": idx, "ok": true, "outcome": format_command_outcome_json(out, dirty) }))
-                .collect();
+            let mut completed: Vec<Value> = Vec::with_capacity(failure.completed_before_failure.len());
+            let mut completed_bytes: usize = 64;
+            let mut completed_exceeded = false;
+            for (idx, out) in failure.completed_before_failure.iter().enumerate() {
+                let entry = json!({ "index": idx, "ok": true, "outcome": format_command_outcome_json(out, dirty) });
+                let sep_bytes = usize::from(!completed.is_empty());
+                let remaining = MAX_MCP_BATCH_RESULT_BYTES.saturating_sub(completed_bytes.saturating_add(sep_bytes));
+                let Some(entry_bytes) = serialized_json_len_bounded(&entry, remaining) else {
+                    completed_exceeded = true;
+                    break;
+                };
+                completed_bytes = completed_bytes.saturating_add(sep_bytes).saturating_add(entry_bytes);
+                completed.push(entry);
+            }
+            if completed_exceeded {
+                completed.clear();
+            }
             let persisted_fs: Vec<Value> =
                 failure.persisted_filesystem_steps.into_iter().map(|(idx, cmd_id)| json!({ "index": idx, "command_id": cmd_id })).collect();
+            let res = build_atomic_failure_result(
+                failure.failed_index,
+                failure.failed_command_id.clone(),
+                &failure.error,
+                true,
+                completed,
+                persisted_fs.clone(),
+                Some(dirty),
+            );
+            if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some() {
+                return Ok(res);
+            }
             Ok(build_atomic_failure_result(
                 failure.failed_index,
                 failure.failed_command_id,
                 &failure.error,
                 true,
-                completed,
+                Vec::new(),
                 persisted_fs,
                 Some(dirty),
             ))

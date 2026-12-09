@@ -3,12 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use curvebook_doc::ErrorCode;
-use curvebook_engine::services::command_step_writes_filesystem;
+use curvebook_engine::services::{command_step_writes_filesystem, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, Session};
 use serde_json::{Map, Value, json};
 
-use super::dispatch::{build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result};
-use super::{McpServerState, ToolCallError, ToolCallResult};
+use super::dispatch::{
+    MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result,
+};
+use super::{MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult};
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
 use crate::ui_catalog::UI_COMMANDS;
@@ -133,11 +135,30 @@ pub(super) fn execute_live_command_batch(
             if let Some(entries) = raw_results {
                 push_normalized_live_batch_entries(entries, &items, &mut outcomes);
             }
-            ToolCallResult::ok_json(&json!({
+            let count = outcomes.len();
+            let envelope = json!({
                 "atomic": atomic,
-                "count": outcomes.len(),
+                "count": count,
                 "results": outcomes,
-            }))
+            });
+            if let Some(res) = ToolCallResult::ok_json_bounded(envelope, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                return Ok(res);
+            }
+            let payload = StructuredErrorPayload::new(
+                ErrorCode::ResourceLimit,
+                format!(
+                    "live command_batch response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+                ),
+            )
+            .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+            .with_details(json!({
+                "atomic": atomic,
+                "count": count,
+                "live_attach": true,
+                "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
+                "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
+            }));
+            Ok(errors::result_from_payload(&payload))
         }
         Err(err_payload) => {
             let parsed_header = parse_batch_failure_header(&err_payload.message);
@@ -221,16 +242,23 @@ pub(super) fn execute_live_command_batch(
             if let Some(completed_entries) = err_payload.details.as_ref().and_then(|d| d.get("completed_results")).and_then(Value::as_array) {
                 push_normalized_live_batch_entries(completed_entries, &items, &mut step_results);
             }
-            step_results.push(json!({
+            let failed_entry = json!({
                 "index": failed_index,
                 "ok": false,
                 "command_id": failed_command_id,
                 "error": err_payload.message,
                 "code": err_payload.code,
-            }));
+            });
+            step_results.push(failed_entry.clone());
             extra.insert(String::from("completed"), json!(fs_scan_len));
+            let mut compact_extra = extra.clone();
             extra.insert(String::from("results"), Value::Array(step_results));
-            Ok(errors::result_from_payload_with_extra(&err_payload, extra))
+            let res = errors::result_from_payload_with_extra(&err_payload, extra);
+            if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some() {
+                return Ok(res);
+            }
+            compact_extra.insert(String::from("results"), Value::Array(vec![failed_entry]));
+            Ok(errors::result_from_payload_with_extra(&err_payload, compact_extra))
         }
     }
 }

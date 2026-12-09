@@ -10,6 +10,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::sync::{Arc, OnceLock, mpsc};
 
 use curvebook_doc::ErrorCode;
+use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -596,6 +597,20 @@ pub fn serve_with_max_bytes<R: BufRead, W: Write>(reader: &mut R, writer: &mut W
     }
 }
 
+enum DispatchOutput {
+    Single(JsonRpcResponse),
+    PreSerialized(Vec<u8>),
+}
+
+impl DispatchOutput {
+    fn into_value(self) -> Option<Value> {
+        match self {
+            Self::Single(resp) => serde_json::to_value(resp).ok(),
+            Self::PreSerialized(bytes) => serde_json::from_slice(&bytes).ok(),
+        }
+    }
+}
+
 fn dispatch_and_write_payload<W: Write>(bytes: &[u8], mode: FramingMode, writer: &mut W, state: &mut McpServerState) -> io::Result<()> {
     let mut streamed_rx = None;
     if !state.has_notification_sink() {
@@ -605,15 +620,18 @@ fn dispatch_and_write_payload<W: Write>(bytes: &[u8], mode: FramingMode, writer:
         }));
         streamed_rx = Some(notif_rx);
     }
-    let reply_value = dispatch_payload(bytes, state);
+    let reply = dispatch_payload_typed(bytes, state);
     if let Some(notif_rx) = streamed_rx {
         let _ = state.take_notification_sink();
         for notif in notif_rx.try_iter() {
             write_json_value(writer, &notif, mode)?;
         }
     }
-    if let Some(reply_value) = reply_value {
-        write_json_value(writer, &reply_value, mode)?;
+    if let Some(reply) = reply {
+        match reply {
+            DispatchOutput::Single(resp) => write_response(writer, &resp, mode)?,
+            DispatchOutput::PreSerialized(json_bytes) => write_frame(writer, &json_bytes, mode)?,
+        }
     }
     for notif in state.take_pending_notifications() {
         write_json_value(writer, &notif, mode)?;
@@ -625,66 +643,98 @@ fn dispatch_and_write_payload<W: Write>(bytes: &[u8], mode: FramingMode, writer:
 /// response is required or `None` when all processed items were notifications.
 #[must_use]
 pub fn dispatch_payload(payload: &[u8], state: &mut McpServerState) -> Option<Value> {
+    dispatch_payload_typed(payload, state).and_then(DispatchOutput::into_value)
+}
+
+fn dispatch_payload_typed(payload: &[u8], state: &mut McpServerState) -> Option<DispatchOutput> {
     let value: Value = match serde_json::from_slice(payload) {
         Ok(v) => v,
         Err(err) => {
-            let resp = JsonRpcResponse::err(Value::Null, ERR_PARSE_ERROR, format!("parse error: {err}"), None);
-            return serde_json::to_value(resp).ok();
+            return Some(DispatchOutput::Single(JsonRpcResponse::err(Value::Null, ERR_PARSE_ERROR, format!("parse error: {err}"), None)));
         }
     };
-    dispatch_json_value(value, state)
+    dispatch_json_value_typed(value, state)
 }
 
 /// Dispatch an already-parsed JSON `Value` (single object or batch array) against `state`.
 #[must_use]
 pub fn dispatch_json_value(value: Value, state: &mut McpServerState) -> Option<Value> {
+    dispatch_json_value_typed(value, state).and_then(DispatchOutput::into_value)
+}
+
+fn dispatch_json_value_typed(value: Value, state: &mut McpServerState) -> Option<DispatchOutput> {
     match value {
-        Value::Object(obj) => dispatch_single(&obj, state).and_then(|resp| serde_json::to_value(resp).ok()),
-        Value::Array(items) => dispatch_batch(&items, state),
-        _ => {
-            let resp = JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "invalid JSON-RPC request", None);
-            serde_json::to_value(resp).ok()
-        }
+        Value::Object(obj) => dispatch_single(&obj, state).map(DispatchOutput::Single),
+        Value::Array(items) => dispatch_batch_typed(&items, state, MAX_RESPONSE_BYTES),
+        _ => Some(DispatchOutput::Single(JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "invalid JSON-RPC request", None))),
     }
 }
 
-fn dispatch_batch(items: &[Value], state: &mut McpServerState) -> Option<Value> {
-    dispatch_batch_with_max_response_bytes(items, state, MAX_RESPONSE_BYTES)
+#[cfg(test)]
+fn dispatch_batch_with_max_response_bytes(items: &[Value], state: &mut McpServerState, max_response_bytes: usize) -> Option<Value> {
+    dispatch_batch_typed(items, state, max_response_bytes).and_then(DispatchOutput::into_value)
 }
 
-fn dispatch_batch_with_max_response_bytes(items: &[Value], state: &mut McpServerState, max_response_bytes: usize) -> Option<Value> {
+fn dispatch_batch_typed(items: &[Value], state: &mut McpServerState, max_response_bytes: usize) -> Option<DispatchOutput> {
     if items.is_empty() {
-        let resp = JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "empty JSON-RPC batch", None);
-        return serde_json::to_value(resp).ok();
+        return Some(DispatchOutput::Single(JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "empty JSON-RPC batch", None)));
     }
     if items.len() > MAX_BATCH_LEN {
-        let resp =
-            JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, format!("batch length {} exceeds maximum {MAX_BATCH_LEN}", items.len()), None);
-        return serde_json::to_value(resp).ok();
+        return Some(DispatchOutput::Single(JsonRpcResponse::err(
+            Value::Null,
+            ERR_INVALID_REQUEST,
+            format!("batch length {} exceeds maximum {MAX_BATCH_LEN}", items.len()),
+            None,
+        )));
     }
 
-    let mut replies = Vec::new();
-    // Account for enclosing JSON array brackets `[]`.
-    let mut cumulative_bytes: usize = 2;
+    // Reserve 1 byte for the closing `]` while streaming replies directly into one bounded buffer.
+    let body_limit = max_response_bytes.saturating_sub(1);
+    let mut writer = BoundedVecWriter::new(body_limit);
+    let mut reply_count: usize = 0;
+
     for item in items {
         let reply = match item {
             Value::Object(obj) => dispatch_single(obj, state),
             _ => Some(JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "invalid batch request element", None)),
         };
         if let Some(r) = reply {
-            let sep_bytes = usize::from(!replies.is_empty());
-            let remaining = max_response_bytes.checked_sub(cumulative_bytes.saturating_add(sep_bytes));
-            let Some(reply_len) = remaining.and_then(|budget| serialized_json_len_bounded(&r, budget)) else {
-                let resp =
-                    JsonRpcResponse::err(Value::Null, ERR_INTERNAL_ERROR, format!("batch response exceeds maximum {max_response_bytes} bytes"), None);
-                return serde_json::to_value(resp).ok();
-            };
-            cumulative_bytes = cumulative_bytes.saturating_add(sep_bytes).saturating_add(reply_len);
-            replies.push(r);
+            let prefix: &[u8] = if reply_count == 0 { b"[" } else { b"," };
+            let write_res = writer.write_all(prefix).and_then(|()| {
+                serde_json::to_writer(&mut writer, &r).map_err(|err| {
+                    if writer.exceeded() {
+                        io::Error::new(io::ErrorKind::WriteZero, "batch response exceeds byte limit")
+                    } else {
+                        io::Error::other(err)
+                    }
+                })
+            });
+            if write_res.is_err() {
+                return Some(DispatchOutput::Single(JsonRpcResponse::err(
+                    Value::Null,
+                    ERR_INTERNAL_ERROR,
+                    format!("batch response exceeds maximum {max_response_bytes} bytes"),
+                    None,
+                )));
+            }
+            reply_count += 1;
         }
     }
 
-    if replies.is_empty() { None } else { serde_json::to_value(replies).ok() }
+    if reply_count == 0 {
+        return None;
+    }
+    let mut bytes = writer.into_inner();
+    if bytes.len().checked_add(1).is_none_or(|n| n > max_response_bytes) {
+        return Some(DispatchOutput::Single(JsonRpcResponse::err(
+            Value::Null,
+            ERR_INTERNAL_ERROR,
+            format!("batch response exceeds maximum {max_response_bytes} bytes"),
+            None,
+        )));
+    }
+    bytes.push(b']');
+    Some(DispatchOutput::PreSerialized(bytes))
 }
 
 fn dispatch_single(obj: &Map<String, Value>, state: &mut McpServerState) -> Option<JsonRpcResponse> {
@@ -944,10 +994,7 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
     }
 
     match call_res {
-        Ok(result) => match serde_json::to_value(result) {
-            Ok(val) => JsonRpcResponse::ok(id, val),
-            Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode tool result: {err}"), None),
-        },
+        Ok(result) => JsonRpcResponse::ok(id, result.into_value()),
         Err(ToolCallError::UnknownTool(unknown)) => {
             let hint = if crate::gui_tools::is_gui_tool_name(&unknown) {
                 format!("unknown tool: {unknown} (belongs to disabled `gui` toolset; call `enable_toolset` with `{{\"group\":\"gui\"}}`)")
@@ -964,13 +1011,7 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
             JsonRpcResponse::err(id, ERR_INVALID_PARAMS, hint, None)
         }
         Err(ToolCallError::InvalidParams(msg)) => JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
-        Err(ToolCallError::Execution(msg)) => {
-            let err_result = errors::result_from_error_message(msg);
-            match serde_json::to_value(err_result) {
-                Ok(val) => JsonRpcResponse::ok(id, val),
-                Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode tool error: {err}"), None),
-            }
-        }
+        Err(ToolCallError::Execution(msg)) => JsonRpcResponse::ok(id, errors::result_from_error_message(msg).into_value()),
     }
 }
 
@@ -1009,6 +1050,10 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
                 Ok(contents) => JsonRpcResponse::ok(req_id.clone(), json!({ "contents": contents })),
                 Err(ResourceError::InvalidUri(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INVALID_PARAMS, msg, None),
                 Err(ResourceError::NotFound(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_RESOURCE_NOT_FOUND, msg, Some(json!({ "uri": uri }))),
+                Err(ResourceError::ResourceLimit { message, remediation }) => rpc_error_from_payload(
+                    req_id.clone(),
+                    StructuredErrorPayload::new(ErrorCode::ResourceLimit, message).with_remediation(remediation).with_details(json!({ "uri": uri })),
+                ),
                 Err(ResourceError::Internal(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INTERNAL_ERROR, msg, None),
             });
         }
@@ -1017,6 +1062,10 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
             Ok(contents) => JsonRpcResponse::ok(req_id.clone(), json!({ "contents": contents })),
             Err(ResourceError::InvalidUri(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INVALID_PARAMS, msg, None),
             Err(ResourceError::NotFound(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_RESOURCE_NOT_FOUND, msg, Some(json!({ "uri": uri }))),
+            Err(ResourceError::ResourceLimit { message, remediation }) => rpc_error_from_payload(
+                req_id.clone(),
+                StructuredErrorPayload::new(ErrorCode::ResourceLimit, message).with_remediation(remediation).with_details(json!({ "uri": uri })),
+            ),
             Err(ResourceError::Internal(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INTERNAL_ERROR, msg, None),
         })
     })
@@ -1306,10 +1355,12 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             .get("data_base64")
             .and_then(Value::as_str)
             .ok_or_else(|| ResourceError::Internal(String::from("live doc.export response missing data_base64")))?;
-        let bytes = decode_base64(b64).map_err(|err| ResourceError::Internal(format!("invalid base64 in live doc.export: {err}")))?;
-        let raw_text = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("UTF-8 decode failed: {err}")))?;
         let include_curves = query.include_curves.unwrap_or(!query.detail_summary);
         if include_curves && query.tab_id.is_none() && query.max_rows.is_none() {
+            crate::resources::check_resource_base64_budget(trimmed, b64, crate::resources::RESULT_RESOURCE_REMEDIATION)?;
+            let bytes = decode_base64(b64).map_err(|err| ResourceError::Internal(format!("invalid base64 in live doc.export: {err}")))?;
+            let raw_text = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("UTF-8 decode failed: {err}")))?;
+            crate::resources::check_resource_text_budget(trimmed, &raw_text, crate::resources::RESULT_RESOURCE_REMEDIATION)?;
             return Ok(vec![ResourceContent {
                 uri: trimmed.to_owned(),
                 mime_type: String::from("application/json"),
@@ -1317,11 +1368,26 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
                 blob: None,
             }]);
         }
+        let bytes = decode_base64(b64).map_err(|err| ResourceError::Internal(format!("invalid base64 in live doc.export: {err}")))?;
+        let raw_text = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("UTF-8 decode failed: {err}")))?;
         let mut parsed: Value =
             serde_json::from_str(&raw_text).map_err(|err| ResourceError::Internal(format!("live result JSON parse failed: {err}")))?;
         apply_live_resource_query_to_json(&mut parsed, id_str, &query)?;
-        let filtered_text =
-            serde_json::to_string(&parsed).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
+        let mut writer = BoundedVecWriter::new(crate::formats::MAX_INLINE_EXPORT_BYTES);
+        if let Err(err) = serde_json::to_writer(&mut writer, &parsed) {
+            if writer.exceeded() {
+                return Err(ResourceError::ResourceLimit {
+                    message: format!(
+                        "resource `{trimmed}` exceeds maximum inline resource budget of {} bytes",
+                        crate::formats::MAX_INLINE_EXPORT_BYTES
+                    ),
+                    remediation: crate::resources::RESULT_RESOURCE_REMEDIATION.to_owned(),
+                });
+            }
+            return Err(ResourceError::Internal(format!("resource JSON serialize failed: {err}")));
+        }
+        let filtered_text = String::from_utf8(writer.into_inner()).map_err(|err| ResourceError::Internal(format!("resource UTF-8 error: {err}")))?;
+        crate::resources::check_resource_text_budget(trimmed, &filtered_text, crate::resources::RESULT_RESOURCE_REMEDIATION)?;
         return Ok(vec![ResourceContent {
             uri: trimmed.to_owned(),
             mime_type: String::from("application/json"),
@@ -1348,13 +1414,16 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             .get("data_base64")
             .and_then(Value::as_str)
             .ok_or_else(|| ResourceError::Internal(String::from("live doc.export response missing data_base64")))?;
+        crate::resources::check_resource_base64_budget(trimmed, b64, crate::resources::GRAPH_RESOURCE_REMEDIATION)?;
         return match query.format.unwrap_or(crate::resources::GraphResourceFormat::Png) {
             crate::resources::GraphResourceFormat::Png => {
                 Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("image/png"), text: None, blob: Some(b64.to_owned()) }])
             }
             crate::resources::GraphResourceFormat::Svg => {
                 let bytes = decode_base64(b64).map_err(|err| ResourceError::Internal(format!("invalid base64 in live doc.export: {err}")))?;
+                crate::resources::check_resource_inline_bytes(trimmed, bytes.len(), crate::resources::GRAPH_RESOURCE_REMEDIATION)?;
                 let svg = String::from_utf8(bytes).map_err(|err| ResourceError::Internal(format!("SVG UTF-8 decode failed: {err}")))?;
+                crate::resources::check_resource_text_budget(trimmed, &svg, crate::resources::GRAPH_RESOURCE_REMEDIATION)?;
                 Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("image/svg+xml"), text: Some(svg), blob: None }])
             }
         };
@@ -1365,6 +1434,14 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
 fn map_live_resource_error(uri: &str, err: &StructuredErrorPayload) -> ResourceError {
     if err.code == ErrorCode::NotFound || err.message.contains("not found") {
         ResourceError::NotFound(format!("resource not found: {uri}"))
+    } else if err.code == ErrorCode::ResourceLimit {
+        ResourceError::ResourceLimit {
+            message: err.message.clone(),
+            remediation: err
+                .remediation
+                .clone()
+                .unwrap_or_else(|| String::from("Narrow the resource query parameters or use the `export` tool with `output_path`.")),
+        }
     } else {
         ResourceError::Internal(err.message.clone())
     }
@@ -1936,40 +2013,6 @@ const fn is_http_token_byte(b: u8) -> bool {
     )
 }
 
-struct BoundedByteCounter {
-    count: usize,
-    limit: usize,
-}
-
-impl BoundedByteCounter {
-    const fn new(limit: usize) -> Self {
-        Self { count: 0, limit }
-    }
-}
-
-impl Write for BoundedByteCounter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let Some(next) = self.count.checked_add(buf.len()) else {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
-        };
-        if next > self.limit {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
-        }
-        self.count = next;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn serialized_json_len_bounded<T: Serialize>(value: &T, limit: usize) -> Option<usize> {
-    let mut counter = BoundedByteCounter::new(limit);
-    serde_json::to_writer(&mut counter, value).ok()?;
-    Some(counter.count)
-}
-
 fn build_oversized_response_fallback(id: Value, max_response_bytes: usize) -> JsonRpcResponse {
     let message = format!("response payload exceeds maximum {max_response_bytes} bytes");
     let with_id = JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, message.clone(), None);
@@ -1985,13 +2028,16 @@ fn write_response<W: Write>(writer: &mut W, response: &JsonRpcResponse, mode: Fr
 }
 
 fn write_response_with_limit<W: Write>(writer: &mut W, response: &JsonRpcResponse, mode: FramingMode, max_response_bytes: usize) -> io::Result<()> {
-    if serialized_json_len_bounded(response, max_response_bytes).is_none() {
-        let fallback = build_oversized_response_fallback(response.id.clone(), max_response_bytes);
-        let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
-        return write_frame(writer, &bytes, mode);
+    let mut buf = BoundedVecWriter::new(max_response_bytes);
+    match serde_json::to_writer(&mut buf, response) {
+        Ok(()) => write_frame(writer, buf.as_slice(), mode),
+        Err(_) if buf.exceeded() => {
+            let fallback = build_oversized_response_fallback(response.id.clone(), max_response_bytes);
+            let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
+            write_frame(writer, &bytes, mode)
+        }
+        Err(err) => Err(io::Error::other(err)),
     }
-    let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
-    write_frame(writer, &bytes, mode)
 }
 
 fn write_json_value<W: Write>(writer: &mut W, value: &Value, mode: FramingMode) -> io::Result<()> {
@@ -1999,19 +2045,22 @@ fn write_json_value<W: Write>(writer: &mut W, value: &Value, mode: FramingMode) 
 }
 
 fn write_json_value_with_limit<W: Write>(writer: &mut W, value: &Value, mode: FramingMode, max_response_bytes: usize) -> io::Result<()> {
-    if serialized_json_len_bounded(value, max_response_bytes).is_none() {
-        let id = value
-            .as_object()
-            .and_then(|obj| obj.get("id"))
-            .filter(|v| matches!(v, Value::Null | Value::String(_) | Value::Number(_)))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let fallback = build_oversized_response_fallback(id, max_response_bytes);
-        let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
-        return write_frame(writer, &bytes, mode);
+    let mut buf = BoundedVecWriter::new(max_response_bytes);
+    match serde_json::to_writer(&mut buf, value) {
+        Ok(()) => write_frame(writer, buf.as_slice(), mode),
+        Err(_) if buf.exceeded() => {
+            let id = value
+                .as_object()
+                .and_then(|obj| obj.get("id"))
+                .filter(|v| matches!(v, Value::Null | Value::String(_) | Value::Number(_)))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let fallback = build_oversized_response_fallback(id, max_response_bytes);
+            let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
+            write_frame(writer, &bytes, mode)
+        }
+        Err(err) => Err(io::Error::other(err)),
     }
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    write_frame(writer, &bytes, mode)
 }
 
 fn write_frame<W: Write>(writer: &mut W, json_bytes: &[u8], mode: FramingMode) -> io::Result<()> {

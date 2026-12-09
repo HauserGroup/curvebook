@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::cmd::CommandGroup;
+use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_platform::sync::{LockError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use curvebook_platform::{PlatformError, WorkdirGuard};
@@ -35,6 +36,11 @@ use gui_tools::live_control;
 
 pub(super) const MAX_BATCH_COMMANDS: usize = 1_000;
 const MAX_PRE_CANCELLED_IDS: usize = 256;
+
+/// Maximum wire-serialized byte size permitted for a single [`ToolCallResult`] payload
+/// (leaving 64 KiB headroom below [`crate::protocol::MAX_RESPONSE_BYTES`] (`16 MiB`) for
+/// JSON-RPC envelope framing and request IDs).
+pub(crate) const MAX_TOOL_RESULT_WIRE_BYTES: usize = crate::protocol::MAX_RESPONSE_BYTES - 64 * 1024;
 
 #[derive(Default)]
 struct CancellationInner {
@@ -828,11 +834,80 @@ impl ToolCallResult {
         Self { content: vec![ContentBlock::Text { text: text.into() }], is_error: false, structured_content: None }
     }
 
+    /// Construct a compact JSON text result with matching `structuredContent` from an owned
+    /// [`Value`] without cloning through `serde_json::to_value`.
+    pub fn ok_json_value(structured: Value) -> Result<Self, ToolCallError> {
+        let text = serde_json::to_string(&structured).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
+        Ok(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) })
+    }
+
     /// Construct a compact JSON text result with matching `structuredContent`.
     pub fn ok_json(value: &impl Serialize) -> Result<Self, ToolCallError> {
         let structured = serde_json::to_value(value).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
-        let text = serde_json::to_string(&structured).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
-        Ok(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) })
+        Self::ok_json_value(structured)
+    }
+
+    /// Construct a compact JSON [`ToolCallResult`] while enforcing both `max_raw_bytes` on the
+    /// serialized `structuredContent` JSON and `max_wire_bytes` on the complete wire-escaped
+    /// [`ToolCallResult`] envelope (preventing quote/backslash escaping inside `content[0].text`
+    /// from overflowing transport response limits).
+    ///
+    /// Returns `Ok(None)` without allocating past the raw byte bound when either limit is exceeded.
+    pub fn ok_json_bounded(structured: Value, max_raw_bytes: usize, max_wire_bytes: usize) -> Result<Option<Self>, ToolCallError> {
+        // Exact wire framing of `ToolCallResult` with one `ContentBlock::Text`, `isError: false`,
+        // and `structuredContent`:
+        // `{"content":[{"type":"text","text":` (34) + quoted_text +
+        // `}],"isError":false,"structuredContent":` (39) + raw_text + `}` (1)
+        const ENVELOPE_OVERHEAD: usize = 74;
+        let wire_implied_raw_cap = max_wire_bytes.saturating_sub(ENVELOPE_OVERHEAD.saturating_add(2)) / 2;
+        let effective_raw_cap = max_raw_bytes.min(wire_implied_raw_cap);
+        let mut writer = BoundedVecWriter::new(effective_raw_cap);
+        if let Err(err) = serde_json::to_writer(&mut writer, &structured) {
+            if writer.exceeded() {
+                return Ok(None);
+            }
+            return Err(ToolCallError::Execution(format!("JSON serialization error: {err}")));
+        }
+        let text =
+            String::from_utf8(writer.into_inner()).map_err(|err| ToolCallError::Execution(format!("JSON UTF-8 serialization error: {err}")))?;
+        let Some(remaining_for_quoted_text) = max_wire_bytes.checked_sub(ENVELOPE_OVERHEAD.saturating_add(text.len())) else {
+            return Ok(None);
+        };
+        if serialized_json_len_bounded(&text, remaining_for_quoted_text).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) }))
+    }
+
+    /// Convert this result into a JSON [`Value`] by moving its owned buffers without cloning.
+    #[must_use]
+    pub fn into_value(self) -> Value {
+        let content: Vec<Value> = self
+            .content
+            .into_iter()
+            .map(|block| match block {
+                ContentBlock::Text { text } => {
+                    let mut m = Map::with_capacity(2);
+                    m.insert(String::from("type"), Value::String(String::from("text")));
+                    m.insert(String::from("text"), Value::String(text));
+                    Value::Object(m)
+                }
+                ContentBlock::Image { data, mime_type } => {
+                    let mut m = Map::with_capacity(3);
+                    m.insert(String::from("type"), Value::String(String::from("image")));
+                    m.insert(String::from("data"), Value::String(data));
+                    m.insert(String::from("mimeType"), Value::String(mime_type));
+                    Value::Object(m)
+                }
+            })
+            .collect();
+        let mut obj = Map::with_capacity(3);
+        obj.insert(String::from("content"), Value::Array(content));
+        obj.insert(String::from("isError"), Value::Bool(self.is_error));
+        if let Some(sc) = self.structured_content {
+            obj.insert(String::from("structuredContent"), sc);
+        }
+        Value::Object(obj)
     }
 
     /// Construct a structured domain/execution error result (`isError: true`).

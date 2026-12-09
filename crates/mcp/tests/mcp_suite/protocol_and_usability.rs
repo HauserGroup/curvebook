@@ -1221,3 +1221,150 @@ fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -
     );
     Ok(())
 }
+
+#[test]
+fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> TestResult {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, CurveSamplePoint, DescriptiveSpec, FittedCurveOverlay, ProjectDocument, ResultSheet};
+    use curvebook_engine::Session;
+    use curvebook_mcp::{McpServerState, ToolCallResult, call_tool, dispatch_json_value};
+
+    // 1. CB-343: ToolCallResult::ok_json_bounded matches exact serialized wire length, rejects
+    // quote-escaping wire overflow even when raw JSON fits max_raw_bytes, and into_value() equals to_value().
+    let quote_heavy = json!({ "q": "\"".repeat(200) });
+    let exact_res = ToolCallResult::ok_json_value(quote_heavy.clone()).map_err(|e| format!("{e}"))?;
+    assert_eq!(exact_res.clone().into_value(), serde_json::to_value(&exact_res).map_err(|e| format!("{e}"))?);
+    let exact_wire_len = serde_json::to_vec(&exact_res).map_err(|e| format!("{e}"))?.len();
+    let raw_len = serde_json::to_vec(&quote_heavy).map_err(|e| format!("{e}"))?.len();
+    assert!(exact_wire_len > raw_len * 2 + 100, "quote escaping must expand wire size beyond 2x raw");
+    assert!(ToolCallResult::ok_json_bounded(quote_heavy.clone(), raw_len, exact_wire_len).map_err(|e| format!("{e}"))?.is_some());
+    assert!(
+        ToolCallResult::ok_json_bounded(quote_heavy.clone(), raw_len, exact_wire_len - 1).map_err(|e| format!("{e}"))?.is_none(),
+        "ok_json_bounded must reject 1 byte over exact wire-escaped budget"
+    );
+    assert!(
+        ToolCallResult::ok_json_bounded(quote_heavy, raw_len - 1, exact_wire_len + 1024).map_err(|e| format!("{e}"))?.is_none(),
+        "ok_json_bounded must also reject 1 byte over max_raw_bytes"
+    );
+
+    // 2. CB-309 + CB-287: live command_run, direct enabled command tool, and live command_batch (atomic & non-atomic)
+    // enforce byte budgets and return structured ResourceLimit errors instead of transport -32603 overflow.
+    let huge_str = "x".repeat(curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES + 1024);
+    let huge_run = huge_str.clone();
+    let mut live_cmd = McpServerState::with_control_port(49872).map_err(|e| e.to_string())?.with_control_handler(move |method, _params| {
+        if method == "command.batch" {
+            Ok(json!({ "results": [{ "index": 0, "command": "project.inspect", "result": { "blob": huge_run } }] }))
+        } else {
+            Ok(json!({ "command_id": "table.exportCsv", "mutated": false, "payload": { "csv": huge_run } }))
+        }
+    });
+    let _ = call_tool(&mut live_cmd, "enable_toolset", json!({ "group": "table" })).map_err(|e| format!("{e}"))?;
+
+    let run_res = call_tool(&mut live_cmd, "command_run", json!({ "command_id": "table.exportCsv", "params": { "sheet_id": "d1" } }))
+        .map_err(|e| format!("{e}"))?;
+    assert!(run_res.is_error, "oversized command_run must return ResourceLimit");
+    assert_eq!(run_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    let direct_res = call_tool(&mut live_cmd, "table_export_csv", json!({ "sheet_id": "d1" })).map_err(|e| format!("{e}"))?;
+    assert!(direct_res.is_error, "oversized direct command tool must return ResourceLimit");
+    assert_eq!(direct_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    for atomic in [false, true] {
+        let batch_res =
+            call_tool(&mut live_cmd, "command_batch", json!({ "atomic": atomic, "commands": [{ "command_id": "project.inspect", "params": {} }] }))
+                .map_err(|e| format!("{e}"))?;
+        assert!(batch_res.is_error, "oversized live command_batch (atomic={atomic}) must return ResourceLimit");
+        assert_eq!(batch_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+    }
+
+    // 3. CB-309: headless result:// resource exceeding MAX_INLINE_EXPORT_BYTES returns structured ResourceLimit
+    // with query-parameter remediation, while `?include_curves=false` succeeds.
+    let mut doc = ProjectDocument::new("Large Result Resource").map_err(|e| e.to_string())?;
+    let spec = AnalysisSpec::new("res-big", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
+    let mut rs = ResultSheet::new(spec).map_err(|e| e.to_string())?;
+    let points: Vec<CurveSamplePoint> = (0..120_000)
+        .map(|i| CurveSamplePoint {
+            x: i as f64 * 0.01,
+            y: (i as f64 * 0.01).sin(),
+            ci_lower: Some(0.0),
+            ci_upper: Some(1.0),
+            pred_lower: None,
+            pred_upper: None,
+        })
+        .collect();
+    rs.fitted_curves.push(FittedCurveOverlay { data_set_index: 0, equation_id: String::from("linear"), points, converged: true, ambiguous: false });
+    doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
+    let mut state = McpServerState::from_session(Session::from_document(doc));
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut state);
+
+    let full_reply =
+        dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "result://res-big" } }), &mut state)
+            .ok_or("missing result resource reply")?;
+    assert_eq!(full_reply["error"]["data"]["code"], json!("resource_limit"), "expected resource_limit: {full_reply}");
+    assert!(
+        full_reply["error"]["data"]["remediation"].as_str().is_some_and(|r| r.contains("include_curves=false")),
+        "remediation must advise include_curves=false: {full_reply}"
+    );
+
+    let compact_reply = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "result://res-big?include_curves=false" } }),
+        &mut state,
+    )
+    .ok_or("missing filtered result resource reply")?;
+    assert!(compact_reply.get("error").is_none(), "filtered result:// must succeed: {compact_reply}");
+
+    // 4. CB-309: live result:// and graph:// reject oversized data_base64 BEFORE decoding.
+    let bad_oversized_b64 = "!".repeat((curvebook_mcp::MAX_INLINE_EXPORT_BYTES / 3 + 3) * 4);
+    let mut live_res =
+        McpServerState::with_control_port(49873).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
+            "doc.inspect" => {
+                let sec = if params["sheet_id"] == "g1" { "graphs" } else { "results" };
+                Ok(json!({ "section": sec }))
+            }
+            "doc.export" => Ok(json!({ "data_base64": bad_oversized_b64 })),
+            other => panic!("unexpected live control method: {other}"),
+        });
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut live_res);
+
+    for (uri, hint) in [("result://r1", "include_curves=false"), ("graph://g1?format=png", "dpi"), ("graph://g1?format=svg", "output_path")] {
+        let reply = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": { "uri": uri } }), &mut live_res)
+            .ok_or("missing live resource reply")?;
+        assert_eq!(reply["error"]["data"]["code"], json!("resource_limit"), "{uri}: {reply}");
+        assert!(reply["error"]["data"]["remediation"].as_str().is_some_and(|r| r.contains(hint)), "{uri}: remediation missing `{hint}`: {reply}");
+    }
+
+    // 5. CB-287 + CB-343: quote-heavy payload whose raw CommandOutcome fits under 7 MiB
+    // (`MAX_BATCH_OUTCOME_BYTES`) but whose double-serialized wire ToolCallResult exceeds 16 MiB
+    // must return structured ResourceLimit in both headless `command_run` and `atomic: true` `command_batch`.
+    let mut quote_doc = ProjectDocument::new("Quote Escape Overflow").map_err(|e| e.to_string())?;
+    let mut q_col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 1, 20).map_err(|e| e.to_string())?;
+    let quote_cell = "\"".repeat(85_000); // CSV doubles each `"` (~3.4 MiB raw CSV -> ~6.8 MiB JSON -> ~20.4 MiB double-escaped wire)
+    if let Some(ds_col) = q_col.data_sets.first_mut() {
+        for r in 0..20 {
+            if let Some(slot) = ds_col.cells.get_mut(r).and_then(|row| row.first_mut()) {
+                *slot = curvebook_doc::Cell::text(quote_cell.clone());
+            }
+        }
+    }
+    quote_doc
+        .add_data_sheet(curvebook_doc::DataSheet::new("q1", "Quotes", curvebook_doc::TableArchetype::Column(q_col)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut quote_state = McpServerState::from_session(Session::from_document(quote_doc));
+    let q_run = call_tool(&mut quote_state, "command_run", json!({ "command_id": "table.exportCsv", "params": { "sheet_id": "q1" } }))
+        .map_err(|e| format!("{e}"))?;
+    assert!(q_run.is_error, "quote-heavy headless command_run must return ResourceLimit");
+    assert_eq!(q_run.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    let q_atomic = call_tool(
+        &mut quote_state,
+        "command_batch",
+        json!({
+            "atomic": true,
+            "commands": [{ "command_id": "table.exportCsv", "params": { "sheet_id": "q1" } }]
+        }),
+    )
+    .map_err(|e| format!("{e}"))?;
+    assert!(q_atomic.is_error, "quote-heavy headless atomic command_batch must return ResourceLimit");
+    assert_eq!(q_atomic.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    Ok(())
+}

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use curvebook_doc::{ErrorCode, ProjectDocument, ResultStatus};
 use curvebook_engine::cmd::Caller;
+use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_format::schemas::{BATCH_MANIFEST_COMMAND_KEYS, BATCH_MANIFEST_EXPORT_KEYS, BATCH_MANIFEST_INPUT_KEYS, BATCH_MANIFEST_ROOT_KEYS};
 use curvebook_format::{
@@ -160,27 +161,29 @@ fn resource_limit_error(message: impl Into<String>, remediation: impl Into<Strin
 }
 
 fn account_retained_json_bytes(retained_bytes: &mut usize, value: &Value, max_result_bytes: usize, context: &str) -> Result<(), CliError> {
-    let entry_bytes = serde_json::to_vec(value).map_err(|err| CliError::Runtime(format!("JSON serialization failed for {context}: {err}")))?.len();
-    let next_total = retained_bytes.saturating_add(entry_bytes);
-    if next_total > max_result_bytes {
+    let remaining = max_result_bytes.saturating_sub(*retained_bytes);
+    let Some(entry_bytes) = serialized_json_len_bounded(value, remaining) else {
         return Err(resource_limit_error(
-            format!("{context} exceeds retained JSON result budget of {max_result_bytes} bytes (cumulative: {next_total} bytes)"),
+            format!("{context} exceeds retained JSON result budget of {max_result_bytes} bytes"),
             "Omit `--json` for large runs or split the workload into smaller batches.",
         ));
-    }
-    *retained_bytes = next_total;
+    };
+    *retained_bytes = retained_bytes.saturating_add(entry_bytes);
     Ok(())
 }
 
 fn serialize_bounded_json_output(payload: &Value, max_result_bytes: usize) -> Result<String, CliError> {
-    let text = serde_json::to_string_pretty(payload).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-    if text.len() > max_result_bytes {
-        return Err(resource_limit_error(
-            format!("serialized JSON output ({} bytes) exceeds limit of {max_result_bytes} bytes", text.len()),
-            "Omit `--json` for large runs or split the workload into smaller batches.",
-        ));
+    let mut writer = BoundedVecWriter::new(max_result_bytes);
+    if let Err(err) = serde_json::to_writer_pretty(&mut writer, payload) {
+        if writer.exceeded() {
+            return Err(resource_limit_error(
+                format!("serialized JSON output exceeds limit of {max_result_bytes} bytes"),
+                "Omit `--json` for large runs or split the workload into smaller batches.",
+            ));
+        }
+        return Err(CliError::Runtime(format!("JSON serialization failed: {err}")));
     }
-    Ok(text)
+    String::from_utf8(writer.into_inner()).map_err(|err| CliError::Runtime(format!("JSON output UTF-8 error: {err}")))
 }
 
 /// Execute `curvebook-cli run <script> [--workdir <dir>] [--json]`.
@@ -196,7 +199,7 @@ pub fn run_script(args: &[String]) -> Result<(), CliError> {
         if let Some(dir) = parsed.workdir.as_deref() {
             session.set_path_policy(ExternalPathPolicy::workdir(Path::new(dir))?);
         }
-        let executed = execute_commands_with_budget(&mut session, &commands, parsed.json, &budget)?;
+        let executed = execute_commands_with_budget(&mut session, commands, parsed.json, &budget)?;
         budget.check()?;
         ensure_no_failed_result_sheets(session.document())?;
 
@@ -252,7 +255,7 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
             eprintln!("warning: {w}");
             all_warnings.push_unique(w);
         }
-        let executed = execute_commands_with_budget(&mut session, &manifest.commands, parsed.json, &budget)?;
+        let executed = execute_commands_with_budget(&mut session, manifest.commands, parsed.json, &budget)?;
         for w in executed.warnings {
             all_warnings.push_unique(w);
         }
@@ -459,19 +462,19 @@ fn parse_batch_manifest(raw_text: &str, resolver: &PathResolver) -> Result<Parse
     })?;
 
     let warnings = curvebook_format::normalize_batch_manifest_v1_with_warnings(&mut val).map_err(|err| CliError::Schema(err.to_string()))?;
-    let Some(obj) = val.as_object() else {
+    let Value::Object(mut obj) = val else {
         return Err(CliError::Schema(String::from("batch manifest root must be a JSON object")));
     };
-    reject_unknown_keys(obj, BATCH_MANIFEST_ROOT_KEYS, "manifest")?;
+    reject_unknown_keys(&obj, BATCH_MANIFEST_ROOT_KEYS, "manifest")?;
 
-    let template_path = parse_optional_resolved_path(obj, "template", resolver)?;
-    let project_path = parse_optional_resolved_path(obj, "project", resolver)?;
+    let template_path = parse_optional_resolved_path(&obj, "template", resolver)?;
+    let project_path = parse_optional_resolved_path(&obj, "project", resolver)?;
     if template_path.is_some() && project_path.is_some() {
         return Err(CliError::Schema(String::from("manifest cannot specify both `template` and `project`")));
     }
 
     let inputs = parse_manifest_inputs(obj.get("inputs"), resolver)?;
-    let commands = parse_manifest_commands(obj.get("commands"), resolver)?;
+    let commands = parse_manifest_commands(obj.remove("commands"), resolver)?;
     let exports = parse_manifest_exports(obj.get("exports"), resolver)?;
 
     Ok(ParsedManifest { template_path, project_path, inputs, commands, exports, warnings })
@@ -528,14 +531,14 @@ fn parse_manifest_inputs(val: Option<&Value>, resolver: &PathResolver) -> Result
     Ok(out)
 }
 
-fn parse_manifest_commands(val: Option<&Value>, resolver: &PathResolver) -> Result<Vec<ParsedCommand>, CliError> {
+fn parse_manifest_commands(val: Option<Value>, resolver: &PathResolver) -> Result<Vec<ParsedCommand>, CliError> {
     let Some(val) = val else {
         return Ok(Vec::new());
     };
     if val.is_null() {
         return Ok(Vec::new());
     }
-    let Some(arr) = val.as_array() else {
+    let Value::Array(arr) = val else {
         return Err(CliError::Schema(String::from("manifest `commands` must be an array")));
     };
     if arr.len() > MAX_SCRIPT_COMMANDS {
@@ -545,12 +548,12 @@ fn parse_manifest_commands(val: Option<&Value>, resolver: &PathResolver) -> Resu
         ));
     }
     let mut out = Vec::with_capacity(arr.len());
-    for (idx, item) in arr.iter().enumerate() {
+    for (idx, item) in arr.into_iter().enumerate() {
         let Some(obj) = item.as_object() else {
             return Err(CliError::Schema(format!("command #{} must be a JSON object", idx + 1)));
         };
         reject_unknown_keys(obj, BATCH_MANIFEST_COMMAND_KEYS, &format!("manifest `commands[{idx}]`"))?;
-        out.push(parse_command_value(idx, item.clone(), resolver)?);
+        out.push(parse_command_value(idx, item, resolver)?);
     }
     Ok(out)
 }
@@ -751,7 +754,7 @@ fn resolve_existing_data_sheet_id(doc: &ProjectDocument, sheet: Option<&str>) ->
 
 fn execute_commands_with_budget(
     session: &mut Session,
-    commands: &[ParsedCommand],
+    commands: Vec<ParsedCommand>,
     retain_results: bool,
     budget: &RunBudget,
 ) -> Result<ExecutedCommands, CliError> {
@@ -759,11 +762,10 @@ fn execute_commands_with_budget(
     let mut warnings = BoundedWarnings::default();
     let mut commands_executed = 0usize;
     let mut retained_bytes = 0usize;
-    for entry in commands {
+    for mut entry in commands {
         budget.check()?;
-        let mut params = entry.params.clone();
-        apply_command_convenience_defaults(session.document(), &entry.cmd, &mut params);
-        let outcome = session.execute_with_caller(&entry.cmd, params, Caller::Cli, &budget.cancelled)?;
+        apply_command_convenience_defaults(session.document(), &entry.cmd, &mut entry.params);
+        let outcome = session.execute_with_caller(&entry.cmd, entry.params, Caller::Cli, &budget.cancelled)?;
         commands_executed = commands_executed.saturating_add(1);
         for w in &outcome.warnings {
             eprintln!("warning: {w}");
@@ -1067,7 +1069,7 @@ mod tests {
         let manifest = parse_batch_manifest(&manifest_json.to_string(), &resolver).unwrap();
         let (mut session, _) = super::open_manifest_base_session(&manifest, &resolver).unwrap();
         session.set_path_policy(curvebook_engine::ExternalPathPolicy::workdir(&dir).unwrap());
-        let executed = super::execute_commands_with_budget(&mut session, &manifest.commands, true, &super::RunBudget::default_budget()).unwrap();
+        let executed = super::execute_commands_with_budget(&mut session, manifest.commands, true, &super::RunBudget::default_budget()).unwrap();
         assert_eq!(executed.commands_executed, 2);
         assert_eq!(executed.results.len(), 2);
         assert_eq!(session.document().data_sheets.len(), 2);
@@ -1159,14 +1161,14 @@ mod tests {
 
         // Normal mode (retain_results = false) discards payloads and succeeds even with a tiny JSON byte budget.
         let mut normal_session = Session::new();
-        let normal_exec = super::execute_commands_with_budget(&mut normal_session, &commands, false, &tiny_budget).unwrap();
+        let normal_exec = super::execute_commands_with_budget(&mut normal_session, commands.clone(), false, &tiny_budget).unwrap();
         assert_eq!(normal_exec.commands_executed, 5);
         assert!(normal_exec.results.is_empty());
         assert_eq!(normal_exec.retained_bytes, 0);
 
         // JSON mode (retain_results = true) fails closed with ResourceLimit once cumulative serialized bytes exceed max_result_bytes.
         let mut json_session = Session::new();
-        let err = super::execute_commands_with_budget(&mut json_session, &commands, true, &tiny_budget).err().unwrap();
+        let err = super::execute_commands_with_budget(&mut json_session, commands, true, &tiny_budget).err().unwrap();
         assert!(matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::ResourceLimit), "expected ResourceLimit, got {err:?}");
 
         // Final pretty-printed JSON serialization also enforces the byte budget.
@@ -1213,7 +1215,7 @@ mod tests {
             super::MAX_RETAINED_RESULT_BYTES,
         );
         let mut session = Session::new();
-        let err = super::execute_commands_with_budget(&mut session, &commands, false, &expired_budget).err().unwrap();
+        let err = super::execute_commands_with_budget(&mut session, commands.clone(), false, &expired_budget).err().unwrap();
         assert!(matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled), "expected Cancelled, got {err:?}");
         assert!(expired_flag.load(Ordering::Relaxed));
         assert!(session.document().data_sheets.is_empty());
@@ -1223,7 +1225,7 @@ mod tests {
         let shared_budget =
             super::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::clone(&shared_flag), super::MAX_RETAINED_RESULT_BYTES);
         let mut live_session = Session::new();
-        let executed = super::execute_commands_with_budget(&mut live_session, &commands, false, &shared_budget).unwrap();
+        let executed = super::execute_commands_with_budget(&mut live_session, commands, false, &shared_budget).unwrap();
         assert_eq!(executed.commands_executed, 1);
         assert_eq!(live_session.document().data_sheets.len(), 1);
 

@@ -13,7 +13,8 @@ mod formats;
 mod inspect;
 
 pub use batch::{
-    BatchCommandStep, BatchStepFailure, BoundedJsonByteCounter, MAX_BATCH_OUTCOME_BYTES, command_step_writes_filesystem, serialized_json_len_bounded,
+    BatchCommandStep, BatchStepFailure, BoundedJsonByteCounter, BoundedVecWriter, MAX_BATCH_OUTCOME_BYTES, command_step_writes_filesystem,
+    serialized_json_len_bounded,
 };
 pub use equation_library::{
     MAX_USER_EQUATION_DSL_BYTES, MAX_USER_EQUATION_LIBRARY_BYTES, MAX_USER_EQUATIONS, SaveUserEquationRequest, USER_EQUATION_LIBRARY_FILE_NAME,

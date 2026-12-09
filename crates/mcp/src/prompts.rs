@@ -184,6 +184,21 @@ pub fn list_prompts() -> Vec<PromptDescriptor> {
     ]
 }
 
+/// Return the declared argument names for a registered prompt, or `None` when `name` is unknown.
+#[must_use]
+pub(crate) fn prompt_argument_names(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "dose_response_curve_fit" => Some(&["sheet_id", "response_type"]),
+        "choose_two_group_test" => Some(&["sheet_id", "paired", "parametric"]),
+        "publication_figure_checklist" => Some(&["graph_sheet_id", "target_format"]),
+        "anova_multiple_comparisons" => Some(&["sheet_id", "design", "show_cld"]),
+        "survival_kaplan_meier" => Some(&["sheet_id", "compare_test"]),
+        "microplate_dose_response" => Some(&["plate_path", "response_type"]),
+        "import_and_audit_legacy_file" => Some(&["path"]),
+        _ => None,
+    }
+}
+
 /// Render a prompt by name and argument map, returning `Err(msg)` for unknown names or invalid
 /// argument types.
 pub fn get_prompt(name: &str, args: &Map<String, Value>) -> Result<PromptGetResult, String> {
@@ -432,4 +447,19 @@ fn build_import_audit_prompt(args: &Map<String, Value>) -> Result<PromptGetResul
         description: String::from("Import, warning audit, recalculation, figure preflight, and native archival workflow for .pzfx and .prism files."),
         messages: vec![PromptMessage { role: String::from("user"), content: PromptTextContent { kind: String::from("text"), text } }],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list_prompts, prompt_argument_names};
+
+    #[test]
+    fn prompt_argument_names_matches_list_prompts_exact_inventory() {
+        for prompt in list_prompts() {
+            let declared = prompt_argument_names(&prompt.name).unwrap_or_else(|| panic!("missing prompt_argument_names entry for {}", prompt.name));
+            let expected: Vec<&str> = prompt.arguments.iter().map(|a| a.name.as_str()).collect();
+            assert_eq!(declared, expected.as_slice(), "argument mismatch for prompt {}", prompt.name);
+        }
+        assert!(prompt_argument_names("nonexistent_prompt").is_none());
+    }
 }

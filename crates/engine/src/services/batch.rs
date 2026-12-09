@@ -65,6 +65,78 @@ pub fn serialized_json_len_bounded<T: Serialize>(value: &T, limit: usize) -> Opt
     Some(counter.count())
 }
 
+/// Bounded [`io::Write`] sink that collects written bytes into a [`Vec<u8>`] and fails immediately
+/// with [`io::ErrorKind::WriteZero`] before exceeding `limit` bytes.
+#[derive(Debug, Clone)]
+pub struct BoundedVecWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedVecWriter {
+    /// Construct a new empty bounded writer permitting at most `limit` bytes.
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self { buf: Vec::new(), limit, exceeded: false }
+    }
+
+    /// Construct a bounded writer pre-allocated to `capacity.min(limit)` bytes.
+    #[must_use]
+    pub fn with_capacity(capacity: usize, limit: usize) -> Self {
+        Self { buf: Vec::with_capacity(capacity.min(limit)), limit, exceeded: false }
+    }
+
+    /// Return the total number of bytes written so far.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Return `true` when no bytes have been written.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    /// Return `true` if a write was rejected because it would have exceeded `limit`.
+    #[must_use]
+    pub const fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+
+    /// Borrow the bytes collected so far.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
+    /// Consume this writer and return the collected byte buffer.
+    #[must_use]
+    pub fn into_inner(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+impl io::Write for BoundedVecWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(next) = self.buf.len().checked_add(buf.len()) else {
+            self.exceeded = true;
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
+        };
+        if next > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
+        }
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Single command step inside an atomic batch execution request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchCommandStep {
@@ -537,5 +609,35 @@ mod tests {
             .expect_err("must fail");
         assert!(err_inline.persisted_filesystem_steps.is_empty());
         assert!(!saved.is_dirty(), "in-memory project.save without disk write must keep clean state on rollback");
+    }
+
+    #[test]
+    fn bounded_vec_writer_enforces_exact_limit_and_matches_serde_json() {
+        use super::BoundedVecWriter;
+
+        let payload = json!({ "k": "hello \"world\" \\ slash", "nums": [1, 2, 3] });
+        let expected = serde_json::to_vec(&payload).unwrap();
+
+        let mut exact = BoundedVecWriter::with_capacity(expected.len().saturating_mul(4), expected.len());
+        serde_json::to_writer(&mut exact, &payload).expect("exact limit must succeed");
+        assert!(!exact.exceeded());
+        assert_eq!(exact.len(), expected.len());
+        assert!(!exact.is_empty());
+        assert_eq!(exact.as_slice(), expected.as_slice());
+        assert_eq!(exact.into_inner(), expected);
+
+        let mut too_small = BoundedVecWriter::new(expected.len() - 1);
+        assert!(serde_json::to_writer(&mut too_small, &payload).is_err());
+        assert!(too_small.exceeded());
+        assert!(too_small.len() < expected.len());
+
+        let expected_pretty = serde_json::to_vec_pretty(&payload).unwrap();
+        let mut pretty_exact = BoundedVecWriter::new(expected_pretty.len());
+        serde_json::to_writer_pretty(&mut pretty_exact, &payload).expect("pretty exact limit must succeed");
+        assert_eq!(pretty_exact.into_inner(), expected_pretty);
+
+        let mut pretty_small = BoundedVecWriter::new(expected_pretty.len() - 1);
+        assert!(serde_json::to_writer_pretty(&mut pretty_small, &payload).is_err());
+        assert!(pretty_small.exceeded());
     }
 }

@@ -34,7 +34,7 @@ use curvebook_engine::services::{
     ExportArtifactRequest, ExportOptionsSpec, ExportTarget, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, RasterMetadata,
     RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, finalize_import_report, import_registered_path,
     load_validated_ttf_font_bytes, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression,
-    resolve_open_importer, resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag,
+    resolve_open_importer, resolve_preview_sheet_id, resolve_project_save_exporter, resolve_tidy_flag, serialized_json_len_bounded,
 };
 use curvebook_engine::services::{pdf_color_space_str, pdf_version_str, tiff_compression_str};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
@@ -55,8 +55,8 @@ use crate::errors::{self};
 use crate::gui_tools::reject_unknown_args;
 use crate::tools::decode_base64;
 use crate::tools::{
-    ContentBlock, McpLogLevel, McpServerState, ToolCallError, ToolCallResult, encode_base64, optional_bool, optional_non_empty_str,
-    optional_u32_bounded, required_non_empty_str,
+    ContentBlock, MAX_TOOL_RESULT_WIRE_BYTES, McpLogLevel, McpServerState, ToolCallError, ToolCallResult, encode_base64, optional_bool,
+    optional_non_empty_str, optional_u32_bounded, required_non_empty_str,
 };
 
 /// Maximum raw artifact byte size returned inline by MCP `export` when `output_path` is omitted (6 MiB).
@@ -382,11 +382,11 @@ fn live_attach_import_error(payload: StructuredErrorPayload) -> ToolCallResult {
 fn build_csv_import_params(
     resolved_path: &Path,
     format_id: &str,
-    raw_bytes: Vec<u8>,
+    raw_bytes: &[u8],
     import_opts: &ImportOptions,
     prefer_path: bool,
 ) -> Result<Value, ToolCallResult> {
-    let csv_text = match decode_delimited_text_bytes(&raw_bytes, format_id) {
+    let csv_text = match decode_delimited_text_bytes(raw_bytes, format_id) {
         Ok(text) => text,
         Err(err) => return Err(errors::result_from_engine_error(&EngineError::from(err))),
     };
@@ -823,17 +823,27 @@ fn build_live_csv_control_envelope(
 
     let budget = crate::tools::MAX_CONTROL_RESPONSE_BYTES.saturating_sub(LIVE_CSV_ENVELOPE_OVERHEAD_BYTES);
     if raw_bytes.len() <= MAX_LIVE_INLINE_CSV_BYTES {
-        let inline_params = build_csv_import_params(resolved_path, format_id, raw_bytes.to_vec(), import_opts, false)?;
-        let (method, envelope) = wrap(inline_params);
-        let encoded_len = serde_json::to_vec(&envelope).map_or(usize::MAX, |v| v.len());
-        if encoded_len <= budget {
+        let inline_params = build_csv_import_params(resolved_path, format_id, raw_bytes, import_opts, false)?;
+        let (method, mut envelope) = wrap(inline_params);
+        if serialized_json_len_bounded(&envelope, budget).is_some() {
+            return Ok((method, envelope));
+        }
+        // Automatically fall back to `"path"` mode when JSON string escaping pushes the serialized
+        // control frame over the 16 MiB budget without re-decoding or cloning `raw_bytes` (`AUD-13-14`).
+        let target_params = if append {
+            envelope.get_mut("params")
+        } else {
+            envelope.get_mut("commands").and_then(Value::as_array_mut).and_then(|arr| arr.get_mut(1)).and_then(|cmd| cmd.get_mut("params"))
+        };
+        if let Some(obj) = target_params.and_then(Value::as_object_mut) {
+            obj.remove("csv");
+            obj.insert(String::from("path"), json!(resolved_path.display().to_string()));
             return Ok((method, envelope));
         }
     }
 
-    // Automatically fall back to `"path"` mode when JSON string escaping pushes the serialized
-    // control frame over the 16 MiB budget (`AUD-13-14`).
-    let path_params = build_csv_import_params(resolved_path, format_id, raw_bytes.to_vec(), import_opts, true)?;
+    // Automatically fall back to `"path"` mode when `raw_bytes` exceeds `MAX_LIVE_INLINE_CSV_BYTES` (`AUD-13-14`).
+    let path_params = build_csv_import_params(resolved_path, format_id, raw_bytes, import_opts, true)?;
     Ok(wrap(path_params))
 }
 
@@ -963,7 +973,7 @@ fn apply_csv_import(
         })));
     }
 
-    let params = match build_csv_import_params(resolved_path, format_id, raw_bytes, import_opts, false) {
+    let params = match build_csv_import_params(resolved_path, format_id, &raw_bytes, import_opts, false) {
         Ok(p) => p,
         Err(err_res) => return Ok(err_res),
     };
@@ -1299,6 +1309,13 @@ fn handle_foreign_project_export(
             } else if let Some(b64) = payload.get("bytes_base64").and_then(Value::as_str)
                 && let Some(map) = obj.as_object_mut()
             {
+                let reported_len = usize::try_from(bytes_len).unwrap_or(usize::MAX);
+                if let Some(err_res) = check_inline_foreign_export_raw_budget(format_id, reported_len) {
+                    return Ok(err_res);
+                }
+                if let Some(err_res) = check_inline_foreign_export_b64_budget(format_id, b64) {
+                    return Ok(err_res);
+                }
                 map.insert(String::from("bytes_len"), json!(bytes_len));
                 if is_pzfx {
                     let bytes = match decode_base64(b64) {
@@ -1310,6 +1327,9 @@ fn handle_foreign_project_export(
                             ));
                         }
                     };
+                    if let Some(err_res) = check_inline_foreign_export_raw_budget(format_id, bytes.len()) {
+                        return Ok(err_res);
+                    }
                     let xml = String::from_utf8(bytes).map_err(|err| ToolCallError::Execution(format!("UTF-8 .pzfx export decode failed: {err}")))?;
                     map.insert(String::from("xml"), json!(xml));
                 } else {
@@ -1340,7 +1360,7 @@ fn handle_foreign_project_export(
                 map.insert(String::from("notice"), json!(ARCHIVE_EXPORT_STRUCTURE_NOTICE));
             }
         }
-        return ToolCallResult::ok_json(&out);
+        return encode_bounded_foreign_export_result(format_id, out);
     }
 
     let doc = state.session().document();
@@ -1370,23 +1390,29 @@ fn handle_foreign_project_export(
             if !as_save_file && let Some(map) = out.as_object_mut() {
                 map.insert(String::from("sheet_id"), json!("project"));
             }
-            return ToolCallResult::ok_json(&out);
+            return ToolCallResult::ok_json_value(out);
+        }
+        if let Some(err_res) = check_inline_foreign_export_raw_budget("pzfx", report.bytes.len()) {
+            return Ok(err_res);
         }
         let xml = String::from_utf8(report.bytes).map_err(|err| ToolCallError::Execution(format!("UTF-8 .pzfx export decode failed: {err}")))?;
-        return ToolCallResult::ok_json(&json!({
-            "exported": true,
-            "format": "pzfx",
-            "sheet_id": "project",
-            "bytes_len": xml.len(),
-            "xml": xml,
-            "data_sheet_count": report.preflight.data_sheet_count,
-            "info_sheet_count": report.preflight.info_sheet_count,
-            "total_dropped_count": report.preflight.total_dropped_count(),
-            "preflight": report.preflight,
-            "warnings": report.warnings,
-            "data_only_notice": PZFX_EXPORT_DATA_ONLY_NOTICE,
-            "notice": PZFX_EXPORT_STRUCTURE_NOTICE,
-        }));
+        return encode_bounded_foreign_export_result(
+            "pzfx",
+            json!({
+                "exported": true,
+                "format": "pzfx",
+                "sheet_id": "project",
+                "bytes_len": xml.len(),
+                "xml": xml,
+                "data_sheet_count": report.preflight.data_sheet_count,
+                "info_sheet_count": report.preflight.info_sheet_count,
+                "total_dropped_count": report.preflight.total_dropped_count(),
+                "preflight": report.preflight,
+                "warnings": report.warnings,
+                "data_only_notice": PZFX_EXPORT_DATA_ONLY_NOTICE,
+                "notice": PZFX_EXPORT_STRUCTURE_NOTICE,
+            }),
+        );
     }
 
     let _ = experimental;
@@ -1415,23 +1441,74 @@ fn handle_foreign_project_export(
         if !as_save_file && let Some(map) = out.as_object_mut() {
             map.insert(String::from("sheet_id"), json!("project"));
         }
-        return ToolCallResult::ok_json(&out);
+        return ToolCallResult::ok_json_value(out);
     }
-    ToolCallResult::ok_json(&json!({
-        "exported": true,
-        "format": DESC_PRISM.id,
-        "sheet_id": "project",
-        "encoding": "base64",
-        "bytes_len": report.bytes.len(),
-        "data": encode_base64(&report.bytes),
-        "data_sheet_count": report.preflight.data_sheet_count,
-        "info_sheet_count": report.preflight.info_sheet_count,
-        "total_dropped_count": report.preflight.total_dropped_count(),
-        "preflight": report.preflight,
-        "warnings": report.warnings,
-        "data_only_notice": ARCHIVE_EXPORT_DATA_ONLY_NOTICE,
-        "notice": ARCHIVE_EXPORT_STRUCTURE_NOTICE,
-    }))
+    if let Some(err_res) = check_inline_foreign_export_raw_budget(DESC_PRISM.id, report.bytes.len()) {
+        return Ok(err_res);
+    }
+    encode_bounded_foreign_export_result(
+        DESC_PRISM.id,
+        json!({
+            "exported": true,
+            "format": DESC_PRISM.id,
+            "sheet_id": "project",
+            "encoding": "base64",
+            "bytes_len": report.bytes.len(),
+            "data": encode_base64(&report.bytes),
+            "data_sheet_count": report.preflight.data_sheet_count,
+            "info_sheet_count": report.preflight.info_sheet_count,
+            "total_dropped_count": report.preflight.total_dropped_count(),
+            "preflight": report.preflight,
+            "warnings": report.warnings,
+            "data_only_notice": ARCHIVE_EXPORT_DATA_ONLY_NOTICE,
+            "notice": ARCHIVE_EXPORT_STRUCTURE_NOTICE,
+        }),
+    )
+}
+
+fn inline_foreign_export_budget_error(format_id: &str, message: String) -> ToolCallResult {
+    let payload = StructuredErrorPayload::new(ErrorCode::ResourceLimit, message)
+        .with_remediation("Pass `output_path` (or `path`) to write the export to disk instead of returning inline bytes.")
+        .with_details(json!({
+            "format": format_id,
+            "max_inline_bytes": MAX_INLINE_EXPORT_BYTES,
+            "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
+        }));
+    errors::result_from_payload(&payload)
+}
+
+fn check_inline_foreign_export_raw_budget(format_id: &str, raw_bytes_len: usize) -> Option<ToolCallResult> {
+    if raw_bytes_len > MAX_INLINE_EXPORT_BYTES {
+        return Some(inline_foreign_export_budget_error(
+            format_id,
+            format!("inline `{format_id}` export ({raw_bytes_len} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"),
+        ));
+    }
+    None
+}
+
+fn check_inline_foreign_export_b64_budget(format_id: &str, b64: &str) -> Option<ToolCallResult> {
+    let trimmed_b64_len = b64.trim().len();
+    let max_inline_b64_len = (MAX_INLINE_EXPORT_BYTES / 3 + 2) * 4;
+    if trimmed_b64_len > max_inline_b64_len {
+        return Some(inline_foreign_export_budget_error(
+            format_id,
+            format!(
+                "inline `{format_id}` export base64 payload ({trimmed_b64_len} chars) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} raw bytes"
+            ),
+        ));
+    }
+    None
+}
+
+fn encode_bounded_foreign_export_result(format_id: &str, out: Value) -> Result<ToolCallResult, ToolCallError> {
+    if let Some(res) = ToolCallResult::ok_json_bounded(out, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+        return Ok(res);
+    }
+    Ok(inline_foreign_export_budget_error(
+        format_id,
+        format!("inline `{format_id}` export wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+    ))
 }
 
 /// Handle `save_file` dispatched via [`FormatRegistry`] (which persists atomically via `write_atomic`).
@@ -2095,7 +2172,12 @@ fn format_inline_export_result(
     match format {
         "svg" | "csv" | "tsv" => {
             let text = String::from_utf8(bytes.to_vec()).map_err(|err| ToolCallError::Execution(format!("UTF-8 export decode failed: {err}")))?;
-            Ok(ToolCallResult::ok_text(text))
+            let meta = json!({
+                "format": format,
+                "sheet_id": target_id,
+                "bytes_len": bytes.len(),
+            });
+            Ok(ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(meta) })
         }
         "json" => {
             let text = String::from_utf8(bytes.to_vec()).map_err(|err| ToolCallError::Execution(format!("UTF-8 export decode failed: {err}")))?;
@@ -2120,16 +2202,28 @@ fn format_inline_export_result(
                 structured_content: Some(meta),
             })
         }
-        "pdf" | "emf" | "pptx" | "docx" => ToolCallResult::ok_json(&json!({
-            "format": format,
-            "sheet_id": target_id,
-            "encoding": "base64",
-            "bytes_len": bytes.len(),
-            "data": encode_base64(bytes),
-        })),
+        "pdf" | "emf" | "pptx" | "docx" => {
+            let out = json!({
+                "format": format,
+                "sheet_id": target_id,
+                "encoding": "base64",
+                "bytes_len": bytes.len(),
+                "data": encode_base64(bytes),
+            });
+            match ToolCallResult::ok_json_bounded(out, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                Some(res) => Ok(res),
+                None => Ok(errors::result_from_payload(
+                    &StructuredErrorPayload::new(
+                        ErrorCode::ResourceLimit,
+                        format!("inline `{format}` export wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+                    )
+                    .with_remediation("Pass `output_path` to write the export to disk instead of returning inline bytes."),
+                )),
+            }
+        }
         "tiff" => {
             let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
-            ToolCallResult::ok_json(&json!({
+            let out = json!({
                 "format": "tiff",
                 "sheet_id": target_id,
                 "encoding": "base64",
@@ -2138,7 +2232,19 @@ fn format_inline_export_result(
                 "dpi": raster.dpi,
                 "bytes_len": bytes.len(),
                 "data": encode_base64(bytes),
-            }))
+            });
+            match ToolCallResult::ok_json_bounded(out, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                Some(res) => Ok(res),
+                None => Ok(errors::result_from_payload(
+                    &StructuredErrorPayload::new(
+                        ErrorCode::ResourceLimit,
+                        format!("inline `tiff` export wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+                    )
+                    .with_remediation(
+                        "Pass `output_path` to write the export to disk, or use `tiff_compression: \"lzw\"` or smaller dimensions for inline responses.",
+                    ),
+                )),
+            }
         }
         _ => Err(ToolCallError::InvalidParams(format!("unsupported export format '{format}'"))),
     }
