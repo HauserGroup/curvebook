@@ -44,6 +44,7 @@ jobs:
       allow_signing: ${{ steps.release_auth.outputs.allow_signing }}
       allow_publish: ${{ steps.release_auth.outputs.allow_publish }}
       approved_sha: ${{ steps.release_auth.outputs.approved_sha }}
+      version: ${{ steps.version_parity.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +71,7 @@ jobs:
         with:
           toolchain: "1.99.1"
       - name: Validate release version parity
+        id: version_parity
         env:
           INPUT_VERSION: ${{ inputs.version }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
@@ -108,6 +110,8 @@ jobs:
               if tag_ver != cargo_ver:
                   print(f"error: release tag {ref_name!r} ({tag_ver}) disagrees with Cargo.toml version {cargo_ver!r}", file=sys.stderr)
                   sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={cargo_ver}\n")
           print(f"Verified release version parity: {cargo_ver}")
           PY
           . ./packaging/env.sh
@@ -198,22 +202,17 @@ jobs:
           test -s licenses/THIRD-PARTY-LICENSES.html
       - name: Generate and scan CycloneDX 1.5 SBOM
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         run: |
           set -euo pipefail
+          ver="${CURVEBOOK_VERSION:-}"
           . ./packaging/env.sh
-          tag_ver=""
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            tag_ver="${GITHUB_REF_NAME#v}"
-          fi
-          ver="${INPUT_VERSION:-${tag_ver:-$VERSION}}"
-          if [ "$ver" != "$VERSION" ]; then
-            echo "error: resolved release version '$ver' disagrees with packaging/env.sh version '$VERSION'" >&2
+          ws_ver="$(workspace_version)"
+          if [ -z "$ver" ] || [ "$ver" != "$ws_ver" ]; then
+            echo "error: resolved release version '$ver' disagrees with Cargo.toml version '$ws_ver'" >&2
             exit 1
           fi
-          CURVEBOOK_VERSION="$ver" ./packaging/sbom.sh sbom
+          ./packaging/sbom.sh sbom
           test -s "sbom/curvebook-$ver.cdx.json"
           cargo run --locked -p xtask -- release-scan --no-checksums sbom
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -296,29 +295,15 @@ jobs:
           cargo test --release --locked -p curvebook-ui-egui --test r10_perf_suite -- --test-threads=1 grid_perf_s1::spike_s1 perf_gates::r10_22_b1_cold_startup_under_3s_budget
       - name: Build Linux AppImage
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         run: |
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           ./packaging/linux/package.sh
           ./packaging/linux/apprun-test.sh
       - name: Package Linux MCP bundle (.mcpb)
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           python3 ./packaging/mcpb/package.py \
             --platform linux \
             --arch "$MATRIX_ARCH" \
@@ -369,16 +354,9 @@ jobs:
           save-if: ${{ github.event_name != 'schedule' }}
       - name: Build macOS universal binaries
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           ./packaging/macos/package.sh --arch universal --build-only
       - name: Stage unsigned macOS binaries for signing
         id: stage_unsigned
@@ -405,16 +383,9 @@ jobs:
         env:
           CURVEBOOK_COMPATIBILITY_FIXTURE_DIR: dist/release-compatibility
           ALPHA_RELEASE: "true"
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           export MACOS_SIGN_IDENTITY="-"
           ./packaging/macos/package.sh --arch universal --skip-build
           ./packaging/macos/verify.sh --arch universal
@@ -428,15 +399,8 @@ jobs:
       - name: Package macOS MCP bundle (.mcpb)
         if: needs.git-sources.outputs.allow_signing != 'true'
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         run: |
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           python3 ./packaging/mcpb/package.py \
             --platform macos \
             --arch universal \
@@ -510,9 +474,7 @@ jobs:
       - name: Sign, notarize, package, and verify macOS universal DMG
         env:
           CURVEBOOK_COMPATIBILITY_FIXTURE_DIR: dist/release-compatibility
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
@@ -521,11 +483,6 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
             echo "error: APPLE_CERTIFICATE secret is required for non-Alpha macOS release builds" >&2
             exit 1
@@ -593,15 +550,8 @@ jobs:
           if-no-files-found: error
       - name: Package macOS MCP bundle (.mcpb)
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         run: |
-          if [ -n "${INPUT_VERSION:-}" ]; then
-            export CURVEBOOK_VERSION="$INPUT_VERSION"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-          fi
           python3 ./packaging/mcpb/package.py \
             --platform macos \
             --arch universal \
@@ -656,16 +606,9 @@ jobs:
       - name: Build Windows binaries
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          if ($env:INPUT_VERSION) {
-            $env:CURVEBOOK_VERSION = $env:INPUT_VERSION
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
-            $env:CURVEBOOK_VERSION = $env:GITHUB_REF_NAME.Substring(1)
-          }
           ./packaging/windows/package.ps1 -Arch $env:MATRIX_ARCH -BuildOnly
       - name: Stage unsigned Windows binaries for signing
         if: needs.git-sources.outputs.allow_signing == 'true'
@@ -707,31 +650,17 @@ jobs:
         if: needs.git-sources.outputs.allow_signing != 'true'
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          if ($env:INPUT_VERSION) {
-            $env:CURVEBOOK_VERSION = $env:INPUT_VERSION
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
-            $env:CURVEBOOK_VERSION = $env:GITHUB_REF_NAME.Substring(1)
-          }
           ./packaging/windows/package.ps1 -Arch $env:MATRIX_ARCH -SkipBuild
       - name: Package Windows MCP bundle (.mcpb)
         if: needs.git-sources.outputs.allow_signing != 'true'
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          if ($env:INPUT_VERSION) {
-            $env:CURVEBOOK_VERSION = $env:INPUT_VERSION
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
-            $env:CURVEBOOK_VERSION = $env:GITHUB_REF_NAME.Substring(1)
-          }
           $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
           & $py ./packaging/mcpb/package.py `
             --platform windows `
@@ -830,9 +759,7 @@ jobs:
       - name: Sign and package Windows MSI
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
           WINDOWS_SIGNING_ENABLED: ${{ github.event_name != 'schedule' && !inputs.alpha && vars.WINDOWS_SIGNING_ENABLED || '' }}
           WINDOWS_CERTIFICATE: ${{ github.event_name != 'schedule' && !inputs.alpha && secrets.WINDOWS_CERTIFICATE || '' }}
@@ -844,11 +771,6 @@ jobs:
           AZURE_SIGNING_ACCOUNT: ${{ github.event_name != 'schedule' && !inputs.alpha && secrets.AZURE_SIGNING_ACCOUNT || '' }}
           AZURE_CERT_PROFILE: ${{ github.event_name != 'schedule' && !inputs.alpha && secrets.AZURE_CERT_PROFILE || '' }}
         run: |
-          if ($env:INPUT_VERSION) {
-            $env:CURVEBOOK_VERSION = $env:INPUT_VERSION
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
-            $env:CURVEBOOK_VERSION = $env:GITHUB_REF_NAME.Substring(1)
-          }
           $requireSigning = ($env:WINDOWS_SIGNING_ENABLED -eq 'true') -or [bool]$env:WINDOWS_CERTIFICATE -or [bool]$env:AZURE_SIGNING_ACCOUNT
           if ($requireSigning) {
             ./packaging/windows/package.ps1 -Arch $env:MATRIX_ARCH -SkipBuild -RequireSigning
@@ -858,16 +780,9 @@ jobs:
       - name: Package Windows MCP bundle (.mcpb)
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          if ($env:INPUT_VERSION) {
-            $env:CURVEBOOK_VERSION = $env:INPUT_VERSION
-          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
-            $env:CURVEBOOK_VERSION = $env:GITHUB_REF_NAME.Substring(1)
-          }
           $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
           & $py ./packaging/mcpb/package.py `
             --platform windows `
@@ -916,23 +831,16 @@ jobs:
       - name: Build FreeBSD package
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
         with:
           usesh: true
-          envs: 'INPUT_VERSION GITHUB_REF_TYPE GITHUB_REF_NAME'
+          envs: 'CURVEBOOK_VERSION'
           prepare: pkg install -y bash curl git pkgconf rustup-init
           run: |
             set -eu
             rustup-init -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
             . "$HOME/.cargo/env"
             rustc --version
-            if [ -n "${INPUT_VERSION:-}" ]; then
-              export CURVEBOOK_VERSION="$INPUT_VERSION"
-            elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-              export CURVEBOOK_VERSION="${GITHUB_REF_NAME#v}"
-            fi
             bash ./packaging/freebsd/package.sh
       - name: Install Rust toolchain on host for release-scan
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -1117,20 +1025,15 @@ jobs:
       - name: Verify version parity, generate SHA256SUMS.txt, and run release-scan
         id: release_meta
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           ALPHA_RELEASE: ${{ inputs.alpha }}
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          ver="${CURVEBOOK_VERSION:-}"
           . ./packaging/env.sh
-          tag_ver=""
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$GITHUB_REF_NAME" ]; then
-            tag_ver="${GITHUB_REF_NAME#v}"
-          fi
-          ver="${INPUT_VERSION:-${tag_ver:-$VERSION}}"
-          if [ "$ver" != "$VERSION" ]; then
-            echo "error: resolved release version '$ver' disagrees with packaging/env.sh version '$VERSION'" >&2
+          ws_ver="$(workspace_version)"
+          if [ -z "$ver" ] || [ "$ver" != "$ws_ver" ]; then
+            echo "error: resolved release version '$ver' disagrees with Cargo.toml version '$ws_ver'" >&2
             exit 1
           fi
           (

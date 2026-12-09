@@ -194,8 +194,16 @@ fn fa_sec23_06_07_09_15_16_packaging_and_manifest_contracts_hold() -> Result<(),
     let if_block_end = linux_pkg.get(if_start..).and_then(|s| s.find("\nfi\n")).ok_or("missing fi for TOOL download")? + if_start;
     assert!(verify_line > if_block_end, "APPIMAGETOOL SHA256 verification must run unconditionally outside `if [[ -z \"$TOOL\" ]]`");
 
-    let import_cert = fs::read_to_string(root.join("packaging/macos/import-cert.sh")).map_err(|e| e.to_string())?;
-    assert!(import_cert.contains("trap 'rm -f \"$CERT_P12\"' EXIT"), "import-cert.sh must clean CERT_P12 on EXIT");
+    assert!(!root.join("packaging/macos/import-cert.sh").exists(), "orphaned packaging/macos/import-cert.sh must stay deleted (CB-315 / CB-354)");
+    let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).map_err(|e| e.to_string())?;
+    assert!(release_yml.contains("cleanup_keychain()"), "release.yml macos-sign must define cleanup_keychain()");
+    assert!(release_yml.contains("trap cleanup_keychain EXIT"), "release.yml macos-sign must clean cert & keychain on EXIT");
+    assert!(
+        release_yml.contains("(umask 077 && printf '%s' \"$APPLE_CERTIFICATE\" | base64 --decode > \"$cert\")"),
+        "release.yml macos-sign must decode cert.p12 under umask 077"
+    );
+    assert!(release_yml.contains("security lock-keychain \"$kc\""), "release.yml macos-sign must lock temporary keychain on cleanup");
+    assert!(release_yml.contains("security delete-keychain \"$kc\""), "release.yml macos-sign must delete temporary keychain on cleanup");
 
     // FA-SEC23-16: macOS package.sh guards $# -ge 2 on --arch.
     let macos_pkg = fs::read_to_string(root.join("packaging/macos/package.sh")).map_err(|e| e.to_string())?;
@@ -431,7 +439,9 @@ fn r2_s13_01_release_workflow_pins_license_tools_and_html_includes_full_texts() 
 fn r2_s13_02_release_workflow_freebsd_and_all_jobs_avoid_script_injection() {
     let root = workspace_root().unwrap();
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-    assert!(release.contains("envs: 'INPUT_VERSION GITHUB_REF_TYPE GITHUB_REF_NAME'"));
+    assert!(release.contains("envs: 'CURVEBOOK_VERSION'"));
+    assert!(release.contains("version: ${{ steps.version_parity.outputs.version }}"));
+    assert!(release.contains("CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}"));
     assert!(!release.contains("CURVEBOOK_VERSION=\"${{ inputs.version }}\""));
     assert!(!release.contains("nfpm_arch=\"${{"));
 

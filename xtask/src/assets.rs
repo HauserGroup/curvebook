@@ -20,7 +20,7 @@ const EXTRA_ZIP_ARCHIVE_EXTS: &[&str] = &["docx", "odt", "jar", "whl"];
 const VISUAL_ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz avif pdf eps cur ani";
 const ORIGINAL_PROVENANCE_PREFIXES: &str =
     "assets/app-icon/ assets/ui/ assets/icons/ assets/diagrams/ assets/schematics/ assets/thumbnails/ assets/screenshots/ docs/images/";
-const THIRD_PARTY_BASE_ICON_PREFIXES: &[&str] = &["assets/ui/icons/base/", "assets/ui/icons/material/", "assets/ui/icons/solar/"];
+const THIRD_PARTY_BASE_ICON_PREFIXES: &[&str] = &["assets/ui/icons/base/", "assets/ui/icons/material/"];
 const THIRD_PARTY_BASE_ICON_LICENCES: &str = "MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Zlib CC0-1.0 CC-BY-4.0";
 const ORIGINAL_PROVENANCE_KEYWORDS: &str = "icon logo schematic diagram thumb screenshot archetype baseline cursor toolbar badge splash";
 const FORBIDDEN_PROVENANCE_PHRASES: &str = "reference frame|reference video|video frame|reference screenshot|reference app|reference application|copied from|scraped from|extracted from|traced from|captured from|derived from vendor|derived from reference|stock icon|proprietary software|competitor screenshot|vendor screenshot|vendor sample|vendor guide|plan/prism";
