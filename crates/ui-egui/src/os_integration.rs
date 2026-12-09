@@ -40,12 +40,62 @@ pub struct ClipboardBundle {
     pub dpi: u16,
 }
 
+/// Flavor selection for [`ClipboardBundle::from_scene_with_flavors`] and
+/// [`ClipboardBundle::from_sheet_with_flavors`] (`CB-472`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipboardFlavors {
+    pub pdf: bool,
+    pub svg: bool,
+    pub html: bool,
+    pub png: bool,
+    pub tiff: bool,
+    pub emf: bool,
+}
+
+impl ClipboardFlavors {
+    /// Encode every clipboard flavor (`PDF`, `SVG`, `HTML`, `PNG`, `TIFF`, `EMF`).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self { pdf: true, svg: true, html: true, png: true, tiff: true, emf: true }
+    }
+
+    /// Platform-native flavor set matching what the host OS clipboard adapter actually consumes:
+    /// - **macOS:** `PDF`, `SVG`, `HTML`, `PNG`, `TIFF` (skips `EMF`).
+    /// - **Windows:** `SVG`, `HTML`, `PNG`, `EMF` (skips `PDF`, `TIFF`).
+    /// - **Linux / other Unix:** `PNG`, `PDF`, `SVG` (skips `TIFF`, `HTML`, `EMF`).
+    #[must_use]
+    pub const fn platform_default() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self { pdf: true, svg: true, html: true, png: true, tiff: true, emf: false }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self { pdf: false, svg: true, html: true, png: true, tiff: false, emf: true }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            Self { pdf: true, svg: true, html: false, png: true, tiff: false, emf: false }
+        }
+    }
+}
+
 impl ClipboardBundle {
     /// Build a multi-flavor clipboard payload (`PDF`, `TIFF`, `SVG`, `HTML`, `PNG`, `EMF`) from a compiled [`ChartScene`].
     ///
     /// # Errors
     /// Returns an error if `dpi` is outside `72..=1200`, scene bounds are invalid, or any vector/raster encoder fails.
     pub fn from_scene(scene: &ChartScene, dpi: u16) -> Result<Self, String> {
+        Self::from_scene_with_flavors(scene, dpi, ClipboardFlavors::all())
+    }
+
+    /// Build a clipboard payload from a compiled [`ChartScene`] encoding only the requested
+    /// [`ClipboardFlavors`] (`CB-472`).
+    ///
+    /// # Errors
+    /// Returns an error if `dpi` is outside `72..=1200`, scene bounds are invalid, or any requested
+    /// vector/raster encoder fails.
+    pub fn from_scene_with_flavors(scene: &ChartScene, dpi: u16, flavors: ClipboardFlavors) -> Result<Self, String> {
         if !(MIN_DPI..=MAX_DPI).contains(&dpi) {
             return Err(format!("clipboard DPI {dpi} out of supported range {MIN_DPI}..={MAX_DPI}"));
         }
@@ -58,14 +108,51 @@ impl ClipboardBundle {
         let height_px = target.height_px;
         let effective_dpi = target.dpi;
 
-        let pdf_opts = PdfExportOptions { title: Some(scene.title.clone()), ..PdfExportOptions::default() };
-        let pdf_bytes = render_pdf(scene, &pdf_opts).map_err(|err| format!("clipboard PDF encode failed: {err}"))?;
-        let svg = render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?;
-        let raster = render_scene(scene, target).map_err(|err| format!("clipboard raster render failed: {err}"))?;
-        let png_bytes = encode_png(&raster).map_err(|err| format!("clipboard PNG encode failed: {err}"))?;
-        let tiff_bytes = Some(encode_tiff(&raster, TiffCompression::Deflate).map_err(|err| format!("clipboard TIFF encode failed: {err}"))?);
-        let html = build_html_clipboard_wrapper(&scene.title, &png_bytes, &svg, scene.width_pt, scene.height_pt);
-        let emf_bytes = Some(encode_emf(scene).map_err(|err| format!("clipboard EMF encode failed: {err}"))?);
+        let pdf_bytes = if flavors.pdf {
+            let pdf_opts = PdfExportOptions { title: Some(scene.title.clone()), ..PdfExportOptions::default() };
+            render_pdf(scene, &pdf_opts).map_err(|err| format!("clipboard PDF encode failed: {err}"))?
+        } else {
+            Vec::new()
+        };
+        let svg = if flavors.svg {
+            render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?
+        } else {
+            String::new()
+        };
+        let need_raster = flavors.png || flavors.tiff || flavors.html;
+        let raster = if need_raster {
+            Some(render_scene(scene, target).map_err(|err| format!("clipboard raster render failed: {err}"))?)
+        } else {
+            None
+        };
+        let raw_png_bytes = if flavors.png || flavors.html {
+            let r = raster.as_ref().ok_or_else(|| String::from("clipboard raster missing"))?;
+            encode_png(r).map_err(|err| format!("clipboard PNG encode failed: {err}"))?
+        } else {
+            Vec::new()
+        };
+        let tiff_bytes = if flavors.tiff {
+            let r = raster.as_ref().ok_or_else(|| String::from("clipboard raster missing"))?;
+            Some(encode_tiff(r, TiffCompression::Deflate).map_err(|err| format!("clipboard TIFF encode failed: {err}"))?)
+        } else {
+            None
+        };
+        let html = if flavors.html {
+            if flavors.svg {
+                build_html_clipboard_wrapper(&scene.title, &raw_png_bytes, &svg, scene.width_pt, scene.height_pt)
+            } else {
+                let svg_for_html = render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?;
+                build_html_clipboard_wrapper(&scene.title, &raw_png_bytes, &svg_for_html, scene.width_pt, scene.height_pt)
+            }
+        } else {
+            String::new()
+        };
+        let png_bytes = if flavors.png { raw_png_bytes } else { Vec::new() };
+        let emf_bytes = if flavors.emf {
+            Some(encode_emf(scene).map_err(|err| format!("clipboard EMF encode failed: {err}"))?)
+        } else {
+            None
+        };
 
         Ok(Self {
             pdf_bytes,
@@ -82,13 +169,39 @@ impl ClipboardBundle {
         })
     }
 
+    /// Build a clipboard payload from a compiled [`ChartScene`] using [`ClipboardFlavors::platform_default`].
+    ///
+    /// # Errors
+    /// Returns an error if `dpi` is outside `72..=1200`, scene bounds are invalid, or any requested
+    /// vector/raster encoder fails.
+    pub fn from_scene_for_platform(scene: &ChartScene, dpi: u16) -> Result<Self, String> {
+        Self::from_scene_with_flavors(scene, dpi, ClipboardFlavors::platform_default())
+    }
+
     /// Compile `sheet_id` from `session` and build its multi-flavor [`ClipboardBundle`].
     ///
     /// # Errors
     /// Returns an error if compiling `sheet_id` or rendering any clipboard flavor fails.
     pub fn from_sheet(session: &Session, sheet_id: &SheetId, dpi: u16) -> Result<Self, String> {
+        Self::from_sheet_with_flavors(session, sheet_id, dpi, ClipboardFlavors::all())
+    }
+
+    /// Compile `sheet_id` from `session` and build a [`ClipboardBundle`] encoding only `flavors` (`CB-472`).
+    ///
+    /// # Errors
+    /// Returns an error if compiling `sheet_id` or rendering any requested clipboard flavor fails.
+    pub fn from_sheet_with_flavors(session: &Session, sheet_id: &SheetId, dpi: u16, flavors: ClipboardFlavors) -> Result<Self, String> {
         let scene = session.render_sheet_scene(sheet_id).map_err(|err| err.to_string())?;
-        Self::from_scene(&scene, dpi)
+        Self::from_scene_with_flavors(&scene, dpi, flavors)
+    }
+
+    /// Compile `sheet_id` from `session` and build a [`ClipboardBundle`] using
+    /// [`ClipboardFlavors::platform_default`].
+    ///
+    /// # Errors
+    /// Returns an error if compiling `sheet_id` or rendering any requested clipboard flavor fails.
+    pub fn from_sheet_for_platform(session: &Session, sheet_id: &SheetId, dpi: u16) -> Result<Self, String> {
+        Self::from_sheet_with_flavors(session, sheet_id, dpi, ClipboardFlavors::platform_default())
     }
 
     /// Format an entire [`DataSheet`] as a tab-delimited TSV payload preserving `*` exclusions.
@@ -231,6 +344,14 @@ pub trait PlatformClipboardAdapter: std::fmt::Debug + Send + Sync {
     /// Returns a descriptive error string when the bundle is empty or the clipboard backend fails.
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String>;
 
+    /// Clipboard flavors this adapter consumes when writing a figure bundle (`CB-472`).
+    ///
+    /// Defaults to [`ClipboardFlavors::all`] so test/mock adapters can inspect every flavor;
+    /// [`SystemPlatformClipboardAdapter`] overrides this with [`ClipboardFlavors::platform_default`].
+    fn preferred_flavors(&self) -> ClipboardFlavors {
+        ClipboardFlavors::all()
+    }
+
     /// Read plain UTF-8 text from the platform clipboard, if supported by the adapter.
     ///
     /// # Errors
@@ -259,6 +380,10 @@ impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
 
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
         write_os_clipboard_bundle(bundle)
+    }
+
+    fn preferred_flavors(&self) -> ClipboardFlavors {
+        ClipboardFlavors::platform_default()
     }
 
     fn read_text(&self) -> Result<OsAdapterStatus, String> {
@@ -2573,6 +2698,48 @@ Laser_Lab_01 accepting requests since Mon Nov 14 10:00:00 2026
         }
 
         let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> Result<(), String> {
+        let scene = ChartScene::new("flavor-test", "Flavor Selective", 120.0, 80.0, None);
+
+        let png_only = ClipboardBundle::from_scene_with_flavors(
+            &scene,
+            144,
+            super::ClipboardFlavors { pdf: false, svg: false, html: false, png: true, tiff: false, emf: false },
+        )?;
+        assert_eq!(png_only.available_flavors(), vec!["png"]);
+        assert!(png_only.pdf_bytes.is_empty());
+        assert!(png_only.svg.is_empty());
+        assert!(png_only.html.is_empty());
+        assert!(png_only.tiff_bytes.is_none());
+        assert!(png_only.emf_bytes.is_none());
+        assert!(png_only.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let platform = ClipboardBundle::from_scene_for_platform(&scene, 144)?;
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!platform.pdf_bytes.is_empty());
+            assert!(platform.tiff_bytes.is_some());
+            assert!(platform.emf_bytes.is_none());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert!(platform.pdf_bytes.is_empty());
+            assert!(platform.tiff_bytes.is_none());
+            assert!(platform.emf_bytes.is_some());
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert!(!platform.png_bytes.is_empty());
+            assert!(!platform.pdf_bytes.is_empty());
+            assert!(!platform.svg.is_empty());
+            assert!(platform.html.is_empty());
+            assert!(platform.tiff_bytes.is_none());
+            assert!(platform.emf_bytes.is_none());
+        }
         Ok(())
     }
 }

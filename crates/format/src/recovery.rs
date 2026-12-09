@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::FormatError;
 
-use std::fs::{File, OpenOptions};
+use std::fs::{Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -919,17 +921,152 @@ fn current_wall_epoch_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn ensure_missing_or_non_symlink_regular_file(path: &Path) -> Result<bool, FormatError> {
+#[cfg(unix)]
+const fn unix_no_symlink_nonblock_flags() -> i32 {
+    unix_no_symlink_nonblock_flags_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Target-exact `O_NONBLOCK | O_NOFOLLOW` flags verified against platform `fcntl.h` / Linux UAPI.
+#[cfg(unix)]
+const fn unix_no_symlink_nonblock_flags_for(target_os: &str, target_arch: &str) -> i32 {
+    match target_os.as_bytes() {
+        b"macos" | b"ios" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly" => 0x0004 | 0x0100,
+        b"linux" | b"android" => match target_arch.as_bytes() {
+            b"x86" | b"x86_64" | b"riscv32" | b"riscv64" | b"s390x" | b"loongarch64" => 0x0800 | 0x0002_0000,
+            b"arm" | b"aarch64" | b"powerpc" | b"powerpc64" => 0x0800 | 0x8000,
+            b"mips" | b"mips64" => 0x0080 | 0x0002_0000,
+            b"sparc" | b"sparc64" => 0x4000 | 0x0002_0000,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+#[cfg(unix)]
+fn is_unix_eloop(err: &std::io::Error) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        err.raw_os_error() == Some(40)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+#[cfg(unix)]
+fn apply_no_symlink_nonblock(opts: &mut OpenOptions) {
+    let flags = unix_no_symlink_nonblock_flags();
+    if flags != 0 {
+        opts.custom_flags(flags);
+    }
+}
+
+#[cfg(unix)]
+fn verify_same_file_identity(path: &Path, pre_meta: &Metadata, fd_meta: &Metadata) -> Result<(), FormatError> {
+    if fd_meta.dev() != pre_meta.dev() || fd_meta.ino() != pre_meta.ino() {
+        return Err(FormatError::Io(format!("journal path `{}` changed identity between inspection and open", path.display())));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn verify_same_file_identity(_path: &Path, _pre_meta: &Metadata, _fd_meta: &Metadata) -> Result<(), FormatError> {
+    Ok(())
+}
+
+fn inspect_missing_or_non_symlink_regular_file(path: &Path) -> Result<Option<Metadata>, FormatError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             if !meta.file_type().is_file() {
                 return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", path.display())));
             }
-            Ok(true)
+            Ok(Some(meta))
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(FormatError::from(err)),
     }
+}
+
+fn ensure_missing_or_non_symlink_regular_file(path: &Path) -> Result<bool, FormatError> {
+    Ok(inspect_missing_or_non_symlink_regular_file(path)?.is_some())
+}
+
+fn ensure_non_symlink_journal_dir(dir_path: &Path) -> Result<(), FormatError> {
+    if dir_path.as_os_str().is_empty() {
+        return Err(FormatError::Io(String::from("journal directory path must not be empty")));
+    }
+    match std::fs::symlink_metadata(dir_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(FormatError::Io(format!("journal directory `{}` must be a regular non-symlink directory", dir_path.display())));
+            }
+            if let Some(parent) = dir_path.parent()
+                && parent.components().count() > 2
+                && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
+                && parent_meta.file_type().is_symlink()
+            {
+                return Err(FormatError::Io(format!(
+                    "journal directory parent `{}` must not be a symbolic link",
+                    parent.display()
+                )));
+            }
+            return Ok(());
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(FormatError::from(err)),
+    }
+
+    let mut missing_dirs: Vec<PathBuf> = Vec::new();
+    let mut cur = dir_path;
+    loop {
+        match std::fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(FormatError::Io(format!(
+                        "journal directory ancestor `{}` must be a regular non-symlink directory",
+                        cur.display()
+                    )));
+                }
+                break;
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                missing_dirs.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => cur = p,
+                    _ => break,
+                }
+            }
+            Err(err) => return Err(FormatError::from(err)),
+        }
+    }
+
+    for missing in missing_dirs.into_iter().rev() {
+        match std::fs::create_dir(&missing) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(FormatError::from(err)),
+        }
+        let meta = std::fs::symlink_metadata(&missing)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(FormatError::Io(format!("journal directory `{}` must be a regular non-symlink directory", missing.display())));
+        }
+    }
+    Ok(())
 }
 
 fn read_non_symlink_regular_file_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, FormatError> {
@@ -971,15 +1108,24 @@ fn read_bounded_lock_bytes(path: &Path, max_bytes: usize) -> Result<BoundedLockR
         return Ok(BoundedLockRead::Oversized(pre_len));
     }
 
-    let file = match File::open(path) {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    apply_no_symlink_nonblock(&mut opts);
+    let file = match opts.open(path) {
         Ok(f) => f,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(BoundedLockRead::Missing),
+        #[cfg(unix)]
+        Err(err) if is_unix_eloop(&err) => {
+            return Err(FormatError::Io(format!("journal lock path `{}` must be a regular non-symlink file", path.display())));
+        }
         Err(err) => return Err(FormatError::from(err)),
     };
     let fd_meta = file.metadata()?;
     if !fd_meta.file_type().is_file() {
         return Err(FormatError::Io(format!("journal lock path `{}` must be a regular non-symlink file", path.display())));
     }
+    verify_same_file_identity(path, &pre_meta, &fd_meta)?;
     let file_len = fd_meta.len();
     if file_len > max_bytes_u64 {
         return Ok(BoundedLockRead::Oversized(file_len));
@@ -997,7 +1143,7 @@ impl DirectoryJournalBackend {
     /// Open or create a filesystem journal directory at `dir`.
     pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self, FormatError> {
         let dir_path = dir.as_ref().to_path_buf();
-        std::fs::create_dir_all(&dir_path)?;
+        ensure_non_symlink_journal_dir(&dir_path)?;
         Ok(Self { dir: dir_path, pending_warnings: Vec::new() })
     }
 
@@ -1431,11 +1577,25 @@ impl JournalBackend for DirectoryJournalBackend {
 
     fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
         let journal_path = self.journal_path();
-        let _ = ensure_missing_or_non_symlink_regular_file(&journal_path)?;
-        let mut file = OpenOptions::new().create(true).read(true).append(true).open(&journal_path)?;
+        let pre_meta = inspect_missing_or_non_symlink_regular_file(&journal_path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).append(true);
+        #[cfg(unix)]
+        apply_no_symlink_nonblock(&mut opts);
+        let mut file = match opts.open(&journal_path) {
+            Ok(f) => f,
+            #[cfg(unix)]
+            Err(err) if is_unix_eloop(&err) => {
+                return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
+            }
+            Err(err) => return Err(FormatError::from(err)),
+        };
         let fd_meta = file.metadata()?;
         if !fd_meta.file_type().is_file() {
             return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
+        }
+        if let Some(ref pre) = pre_meta {
+            verify_same_file_identity(&journal_path, pre, &fd_meta)?;
         }
         let pre_len = fd_meta.len();
         let needs_leading_newline = if pre_len > 0 {
@@ -2482,5 +2642,50 @@ mod tests {
         parsed.verify_crc()?;
         assert_eq!(parsed.seq, 42);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_rejects_symlinks_and_fifos_without_blocking() {
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!("cb-recovery-symlink-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1. DirectoryJournalBackend::open_dir rejects symlinked journal dir and symlinked parent.
+        let real_dir = root.join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = root.join("link_dir");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+        assert!(DirectoryJournalBackend::open_dir(&link_dir).is_err());
+        assert!(DirectoryJournalBackend::open_dir(link_dir.join("child")).is_err());
+
+        // 2. read_bounded_lock_bytes and append_journal_line reject FIFOs and symlinks immediately.
+        let journal_dir = root.join("journal");
+        let mut backend = DirectoryJournalBackend::open_dir(&journal_dir).unwrap();
+        let fifo = journal_dir.join("fifo.lock");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success());
+
+        let start = Instant::now();
+        assert!(super::read_bounded_lock_bytes(&fifo, 4096).is_err());
+
+        let target = root.join("outside.txt");
+        std::fs::write(&target, b"outside").unwrap();
+        let link_lock = journal_dir.join("link.lock");
+        std::os::unix::fs::symlink(&target, &link_lock).unwrap();
+        assert!(super::read_bounded_lock_bytes(&link_lock, 4096).is_err());
+
+        let journal_path = backend.journal_path();
+        std::os::unix::fs::symlink(&target, &journal_path).unwrap();
+        assert!(backend.append_journal_line("{\"seq\":1}").is_err());
+        let _ = std::fs::remove_file(&journal_path);
+        let status2 = std::process::Command::new("mkfifo").arg(&journal_path).status().unwrap();
+        assert!(status2.success());
+        assert!(backend.append_journal_line("{\"seq\":1}").is_err());
+        assert!(start.elapsed() < Duration::from_secs(2), "recovery FIFO checks blocked: {:?}", start.elapsed());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

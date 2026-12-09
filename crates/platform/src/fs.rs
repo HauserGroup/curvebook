@@ -8,7 +8,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::PlatformError;
 use crate::sha256::{Sha256, sha256_bytes};
@@ -30,6 +30,10 @@ pub const DEFAULT_STALE_TEMP_MAX_AGE: Duration = Duration::from_secs(300);
 pub const STALE_TEMP_HARD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(crate) const MAX_AUTO_SWEEP_DIR_ENTRIES: usize = 1024;
+
+const AUTO_SWEEP_COOLDOWN: Duration = Duration::from_secs(60);
+
+const AUTO_SWEEP_MAX_TRACKED_DIRS: usize = 256;
 
 pub(crate) const FINGERPRINT_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -248,9 +252,8 @@ pub fn write_staged_sibling(
     existing_perms: Option<Permissions>,
 ) -> Result<StagedSibling, PlatformError> {
     let stem = sanitize_sibling_stem(target);
-    let safe_tag: String = tag.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').take(16).collect();
-    let effective_tag = if safe_tag.is_empty() { "tmp" } else { safe_tag.as_str() };
-    let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, effective_tag, existing_perms.is_some())?;
+    let safe_tag = sanitize_temp_tag(tag);
+    let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, &safe_tag, existing_perms.is_some())?;
     let staged = StagedSibling { path: staged_path, armed: true };
 
     file.write_all(bytes).map_err(|err| io_err(&format!("write temp file `{}`", staged.path.display()), &err))?;
@@ -357,10 +360,12 @@ where
         std::fs::metadata(&resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", resolved_target.display()), &err))?;
     drop(_write_lock);
 
-    // Best-effort cleanup of stale orphaned `.{stem}.tmp.{pid}.{seq}` siblings left behind by
-    // prior hard crashes (SIGKILL/power loss) for the same target stem.
-    let stem = sanitize_sibling_stem(&resolved_target);
-    let _ = sweep_stale_temp_files_inner(parent, Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
+    // Best-effort rate-limited cleanup of stale orphaned `.{stem}.tmp.{pid}.{seq}` siblings left
+    // behind by prior hard crashes (SIGKILL/power loss) for the same target stem (`CB-473`).
+    if should_run_auto_sweep(parent) {
+        let stem = sanitize_sibling_stem(&resolved_target);
+        let _ = sweep_stale_temp_files_inner(parent, Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
+    }
     Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
 }
 
@@ -593,6 +598,60 @@ pub(crate) fn sanitize_sibling_stem(target: &Path) -> String {
     if sanitized.is_empty() { String::from("file") } else { sanitized }
 }
 
+pub(crate) fn sanitize_temp_tag(tag: &str) -> String {
+    let safe: String = tag.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').take(16).collect();
+    if safe.is_empty() { String::from("tmp") } else { safe }
+}
+
+pub(crate) fn create_unique_sibling_temp_with<F, T>(
+    dir_display: &Path,
+    stem: &str,
+    tag: &str,
+    mut try_create: F,
+) -> Result<(T, String), PlatformError>
+where
+    F: FnMut(&str) -> Result<Option<T>, PlatformError>,
+{
+    let pid = std::process::id();
+    for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{stem}.{tag}.{pid}.{seq}");
+        if let Some(created) = try_create(&tmp_name)? {
+            return Ok((created, tmp_name));
+        }
+    }
+    Err(PlatformError::Io {
+        context: format!("create temp file in `{}`", dir_display.display()),
+        message: String::from("exhausted unique sibling temp-file attempts"),
+    })
+}
+
+pub(crate) fn should_run_auto_sweep(dir: &Path) -> bool {
+    should_run_auto_sweep_at(dir, Instant::now())
+}
+
+fn should_run_auto_sweep_at(dir: &Path, now: Instant) -> bool {
+    static LAST_SWEEP: OnceLock<Mutex<HashMap<[u8; 32], Instant>>> = OnceLock::new();
+    let table = LAST_SWEEP.get_or_init(|| Mutex::named("platform.fs.auto_sweep_cooldown", HashMap::new()));
+    let key = target_write_lock_key(dir);
+    let Ok(mut guard) = table.lock() else {
+        return false;
+    };
+    if let Some(&last) = guard.get(&key)
+        && now.saturating_duration_since(last) < AUTO_SWEEP_COOLDOWN
+    {
+        return false;
+    }
+    if guard.len() >= AUTO_SWEEP_MAX_TRACKED_DIRS {
+        guard.retain(|_, &mut ts| now.saturating_duration_since(ts) < AUTO_SWEEP_COOLDOWN);
+        if guard.len() >= AUTO_SWEEP_MAX_TRACKED_DIRS {
+            guard.clear();
+        }
+    }
+    guard.insert(key, now);
+    true
+}
+
 fn resolve_parent_dir(path: &Path) -> &Path {
     match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -601,10 +660,8 @@ fn resolve_parent_dir(path: &Path) -> &Path {
 }
 
 fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mode: bool) -> Result<(File, PathBuf), PlatformError> {
-    let pid = std::process::id();
-    for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
-        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = parent.join(format!(".{stem}.{tag}.{pid}.{seq}"));
+    let (file, tmp_name) = create_unique_sibling_temp_with(parent, stem, tag, |tmp_name| {
+        let tmp_path = parent.join(tmp_name);
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -615,15 +672,12 @@ fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mod
         #[cfg(not(unix))]
         let _ = restrict_mode;
         match opts.open(&tmp_path) {
-            Ok(file) => return Ok((file, tmp_path)),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(io_err(&format!("create temp file `{}`", tmp_path.display()), &err)),
+            Ok(file) => Ok(Some(file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+            Err(err) => Err(io_err(&format!("create temp file `{}`", tmp_path.display()), &err)),
         }
-    }
-    Err(PlatformError::Io {
-        context: format!("create temp file in `{}`", parent.display()),
-        message: String::from("exhausted unique sibling temp-file attempts"),
-    })
+    })?;
+    Ok((file, parent.join(tmp_name)))
 }
 
 /// Remove orphaned `.{stem}.tmp.{pid}.{seq}` staging files in `dir` that were left behind by a
@@ -719,6 +773,36 @@ pub(crate) fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() { Some(true) } else { None }
 }
 
+pub(crate) fn stale_temp_candidate_pid(name: &str, stem_filter: Option<&str>, current_pid: u32) -> Option<u32> {
+    let (stem, tag, pid, _seq) = parse_sibling_temp_name(name)?;
+    if tag != "tmp" || pid == current_pid {
+        return None;
+    }
+    if let Some(expected_stem) = stem_filter
+        && stem != expected_stem
+    {
+        return None;
+    }
+    Some(pid)
+}
+
+pub(crate) fn should_remove_stale_temp(
+    now: SystemTime,
+    modified: SystemTime,
+    max_age: Duration,
+    pid: u32,
+    pid_alive: &dyn Fn(u32) -> Option<bool>,
+) -> bool {
+    let Ok(elapsed) = now.duration_since(modified) else {
+        return false;
+    };
+    if elapsed < max_age {
+        return false;
+    }
+    // Delete only when the owner is proven dead, unless the file is past the hard age limit.
+    elapsed >= STALE_TEMP_HARD_MAX_AGE || pid_alive(pid) == Some(false)
+}
+
 fn sweep_stale_temp_files_inner(dir: &Path, stem_filter: Option<&str>, max_age: Duration, max_entries: usize) -> Result<usize, PlatformError> {
     sweep_stale_temp_files_with(dir, stem_filter, max_age, max_entries, &is_pid_alive)
 }
@@ -747,17 +831,9 @@ fn sweep_stale_temp_files_with(
         let Some(name) = os_name.to_str() else {
             continue;
         };
-        let Some((stem, tag, pid, _seq)) = parse_sibling_temp_name(name) else {
+        let Some(pid) = stale_temp_candidate_pid(name, stem_filter, current_pid) else {
             continue;
         };
-        if tag != "tmp" || pid == current_pid {
-            continue;
-        }
-        if let Some(expected_stem) = stem_filter
-            && stem != expected_stem
-        {
-            continue;
-        }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
@@ -768,14 +844,7 @@ fn sweep_stale_temp_files_with(
         let Ok(modified) = meta.modified() else {
             continue;
         };
-        let Ok(elapsed) = now.duration_since(modified) else {
-            continue;
-        };
-        if elapsed < max_age {
-            continue;
-        }
-        // Delete only when the owner is proven dead, unless the file is past the hard age limit.
-        if elapsed < STALE_TEMP_HARD_MAX_AGE && pid_alive(pid) != Some(false) {
+        if !should_remove_stale_temp(now, modified, max_age, pid, pid_alive) {
             continue;
         }
         if std::fs::remove_file(&path).is_ok() {
@@ -1535,5 +1604,31 @@ mod tests {
         assert_eq!(sweep_stale_temp_files_with(&dir, None, Duration::ZERO, 1024, &|_| Some(true)).unwrap(), 1);
         assert!(!f.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sweep_cooldown_throttles_repeat_scans_per_directory() {
+        use std::time::{Duration, Instant};
+
+        use super::{AUTO_SWEEP_COOLDOWN, sanitize_temp_tag, should_run_auto_sweep_at};
+
+        assert_eq!(sanitize_temp_tag("cbexp"), "cbexp");
+        assert_eq!(sanitize_temp_tag("!!!"), "tmp");
+        assert_eq!(sanitize_temp_tag("a_b-c12345678901234567890"), "a_b-c12345678901");
+
+        let dir_a = temp_dir("auto-sweep-a");
+        let dir_b = temp_dir("auto-sweep-b");
+        let t0 = Instant::now();
+
+        assert!(should_run_auto_sweep_at(&dir_a, t0));
+        assert!(!should_run_auto_sweep_at(&dir_a, t0 + Duration::from_secs(1)));
+        assert!(!should_run_auto_sweep_at(&dir_a, t0 + AUTO_SWEEP_COOLDOWN - Duration::from_millis(1)));
+        // Distinct directory is tracked independently.
+        assert!(should_run_auto_sweep_at(&dir_b, t0 + Duration::from_secs(1)));
+        // Once cooldown elapses, the directory becomes eligible again.
+        assert!(should_run_auto_sweep_at(&dir_a, t0 + AUTO_SWEEP_COOLDOWN));
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }

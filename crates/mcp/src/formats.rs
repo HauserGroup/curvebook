@@ -1861,7 +1861,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
                     Ok(b) => b,
                     Err(err) => return Ok(errors::result_from_code(ErrorCode::InternalError, format!("invalid base64 from live doc.export: {err}"))),
                 };
-                attach_figure_warnings(write_atomic_export(&dest, format_str, &target_id, &bytes), remote.get("warnings"))?
+                attach_figure_warnings(write_guarded_export(state, &dest, format_str, &target_id, &bytes), remote.get("warnings"))?
             }
         } else {
             let Some(b64) = remote.get("data_base64").and_then(Value::as_str) else {
@@ -1987,28 +1987,6 @@ fn write_guarded_export(
         "format": format,
         "sheet_id": target_id,
         "path": dest_str,
-        "bytes_written": bytes.len(),
-    }))
-}
-
-fn write_atomic_export(dest: &Path, format: &str, target_id: &str, bytes: &[u8]) -> Result<ToolCallResult, ToolCallError> {
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = std::fs::create_dir_all(parent)
-    {
-        return Ok(errors::result_from_payload(
-            &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
-                .with_retryable(true),
-        ));
-    }
-    if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
-        return Ok(errors::result_from_engine_error(&EngineError::from(err)));
-    }
-    ToolCallResult::ok_json(&json!({
-        "exported": true,
-        "format": format,
-        "sheet_id": target_id,
-        "path": dest.display().to_string(),
         "bytes_written": bytes.len(),
     }))
 }

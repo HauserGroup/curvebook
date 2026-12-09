@@ -510,6 +510,7 @@ pub fn execute_native_import_at_path_with_params(
     let outcome = win.execute_and_journal(command, Value::Object(map))?;
     if !merge && native_import_replaces_project_file_path(command) {
         win.app_mut().session_mut().set_file_path(None, false);
+        win.sync_journal_document_path();
     }
     let source_label = path.file_name().and_then(|n| n.to_str()).unwrap_or(&path_str);
     win.app_mut().record_import_warnings(command, source_label, &outcome);
@@ -599,8 +600,43 @@ fn build_bounded_export_stem(base: &str, fallback_id: &str, ext: &str, suffix: u
 }
 
 /// Whether anything (a file, a folder, or a link, even a dangling one) already occupies `path`.
+#[cfg_attr(not(test), allow(dead_code, reason = "used by export planning unit tests"))]
 pub(super) fn export_path_is_occupied(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether anything already occupies `file_name` directly inside `dir` (fail-closed on errors).
+pub(super) fn export_entry_is_occupied_in_dir(dir: &curvebook_platform::ConfinedDir, file_name: &str) -> bool {
+    match dir.symlink_metadata_if_exists(Path::new(file_name)) {
+        Ok(Some(_)) | Err(_) => true,
+        Ok(None) => false,
+    }
+}
+
+/// Plan one output file name per data table strictly within `dir` (`CB-444`, `GAP-07-05`).
+pub(super) fn plan_all_tables_export_names_in_dir(
+    dir: &curvebook_platform::ConfinedDir,
+    sheets: Vec<(SheetId, String)>,
+    ext: &str,
+    avoid_existing: bool,
+) -> Vec<(SheetId, String)> {
+    let mut used_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut planned: Vec<(SheetId, String)> = Vec::with_capacity(sheets.len());
+    for (sheet_id, title) in sheets {
+        let base = sanitize_export_table_stem(&title, sheet_id.as_str());
+        let mut suffix = 1usize;
+        loop {
+            let candidate = build_bounded_export_stem(&base, sheet_id.as_str(), ext, suffix);
+            let file_name = format!("{candidate}.{ext}");
+            let free_on_disk = !avoid_existing || !export_entry_is_occupied_in_dir(dir, &file_name);
+            if free_on_disk && used_stems.insert(export_name_collision_key(&candidate)) {
+                planned.push((sheet_id, file_name));
+                break;
+            }
+            suffix = suffix.saturating_add(1);
+        }
+    }
+    planned
 }
 
 /// Key under which two export file names count as the same file: canonical (NFD) decomposition,
@@ -622,6 +658,7 @@ pub(super) fn export_name_collision_key(name: &str) -> String {
 /// boundaries and guards Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`,
 /// `LPT1..9`). With `avoid_existing`, names already present in `dir` are skipped the same way so
 /// the batch leaves every pre-existing file untouched.
+#[cfg_attr(not(test), allow(dead_code, reason = "used by export planning unit tests"))]
 pub(crate) fn plan_all_tables_export_paths(dir: &Path, sheets: Vec<(SheetId, String)>, ext: &str, avoid_existing: bool) -> Vec<(SheetId, PathBuf)> {
     let mut used_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut planned: Vec<(SheetId, PathBuf)> = Vec::with_capacity(sheets.len());
@@ -664,111 +701,106 @@ pub(super) struct ExportBatchReport {
     pub(super) leftover_files: Vec<String>,
 }
 
-/// One validated batch destination.
-struct PreparedExportTarget<'a> {
-    target: &'a Path,
+/// One validated batch destination anchored inside a [`curvebook_platform::ConfinedDir`].
+struct PreparedConfinedExportTarget<'a> {
+    file_name: &'a str,
+    display_path: PathBuf,
     bytes: &'a [u8],
-    /// Whether a regular file already occupied `target` when the batch was prepared.
+    /// Whether a regular file already occupied `file_name` when the batch was prepared.
     existed: bool,
-    perms: Option<std::fs::Permissions>,
+    perms: Option<curvebook_platform::ConfinedPermissions>,
 }
 
-/// Whether two metadata records describe the same file on disk (hard links or names that the
-/// filesystem folds to one entry). Platforms without inode identity report `false`.
-fn export_metadata_same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        a.dev() == b.dev() && a.ino() == b.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (a, b);
-        false
-    }
-}
-
-/// Validate every destination before anything is written: no folders or links, no two entries
-/// that name the same file after Unicode normalisation and case folding, and no two entries that
-/// already resolve to one file on disk.
-fn prepare_export_targets(entries: &[(PathBuf, Vec<u8>)]) -> Result<Vec<PreparedExportTarget<'_>>, String> {
+/// Validate every destination strictly within `dir` before anything is written: no folders or
+/// links, no two entries that name the same file after Unicode normalisation and case folding, and
+/// no two entries that already resolve to one file on disk.
+fn prepare_confined_export_targets<'a>(
+    dir: &curvebook_platform::ConfinedDir,
+    entries: &'a [(String, Vec<u8>)],
+) -> Result<Vec<PreparedConfinedExportTarget<'a>>, String> {
     let mut keys: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(entries.len());
-    let mut existing: Vec<std::fs::Metadata> = Vec::new();
+    let mut existing_identities: Vec<curvebook_platform::FileIdentity> = Vec::new();
     let mut prepared = Vec::with_capacity(entries.len());
-    for (target, bytes) in entries {
-        let name_key = target.file_name().map(|name| export_name_collision_key(&name.to_string_lossy()));
-        if let Some(key) = name_key
-            && !keys.insert(key)
-        {
-            return Err(format!("cannot export `{}`: another table in this batch uses the same file name", target.display()));
+    for (file_name, bytes) in entries {
+        let display_path = dir.display_root().join(file_name);
+        if !keys.insert(export_name_collision_key(file_name)) {
+            return Err(format!("cannot export `{}`: another table in this batch uses the same file name", display_path.display()));
         }
-        let (existed, perms) = match std::fs::symlink_metadata(target) {
-            Ok(meta) if meta.is_dir() => {
-                return Err(format!("cannot export `{}`: destination path is an existing directory", target.display()));
+        let (existed, perms) = match dir.symlink_metadata_if_exists(Path::new(file_name)) {
+            Ok(Some(meta)) if meta.is_dir => {
+                return Err(format!("cannot export `{}`: destination path is an existing directory", display_path.display()));
             }
-            Ok(meta) if !meta.file_type().is_file() => {
+            Ok(Some(meta)) if meta.is_symlink || !meta.is_file => {
                 return Err(format!(
                     "cannot export `{}`: destination exists but is not a regular file (for example a link); move it away or choose another folder",
-                    target.display()
+                    display_path.display()
                 ));
             }
-            Ok(meta) => {
-                if existing.iter().any(|other| export_metadata_same_file(other, &meta)) {
-                    return Err(format!("cannot export `{}`: two tables in this batch resolve to the same file on this disk", target.display()));
+            Ok(Some(meta)) => {
+                if let Some(id) = meta.identity {
+                    if existing_identities.contains(&id) {
+                        return Err(format!(
+                            "cannot export `{}`: two tables in this batch resolve to the same file on this disk",
+                            display_path.display()
+                        ));
+                    }
+                    existing_identities.push(id);
                 }
-                let perms = meta.permissions();
-                existing.push(meta);
-                (true, Some(perms))
+                (true, Some(meta.permissions))
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, None),
-            Err(err) => return Err(format!("cannot inspect export destination `{}`: {err}", target.display())),
+            Ok(None) => (false, None),
+            Err(err) => return Err(format!("cannot inspect export destination `{}`: {err}", display_path.display())),
         };
-        prepared.push(PreparedExportTarget { target, bytes, existed, perms });
+        prepared.push(PreparedConfinedExportTarget { file_name: file_name.as_str(), display_path, bytes, existed, perms });
     }
     Ok(prepared)
 }
 
-/// Keep a rollback copy of the file at `target` without moving it, so the target never goes
-/// missing: a hard link where the filesystem supports one, otherwise a synced copy written through
-/// `curvebook-platform`.
-fn create_export_backup(dir: &Path, prepared: &PreparedExportTarget<'_>) -> Result<PathBuf, String> {
+/// Keep a rollback copy of `prepared.file_name` strictly inside `dir` without moving it, so the
+/// target never goes missing: an anchored hard link where supported, otherwise a synced sibling
+/// copy written through [`curvebook_platform::ConfinedDir`].
+fn create_confined_export_backup(
+    dir: &curvebook_platform::ConfinedDir,
+    prepared: &PreparedConfinedExportTarget<'_>,
+) -> Result<String, String> {
     let pid = std::process::id();
     for _ in 0..32 {
         let seq = BATCH_EXPORT_STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let backup = dir.join(format!(".cb-export-bak.{pid}.{seq}.tmp"));
-        match std::fs::hard_link(prepared.target, &backup) {
-            Ok(()) => return Ok(backup),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        let backup_name = format!(".cb-export-bak.{pid}.{seq}.tmp");
+        match dir.hard_link(Path::new(prepared.file_name), Path::new(&backup_name)) {
+            Ok(()) => return Ok(backup_name),
+            Err(_) if matches!(dir.symlink_metadata_if_exists(Path::new(&backup_name)), Ok(Some(_))) => {}
             Err(_) => break,
         }
     }
-    let bytes = curvebook_platform::read_regular_file_bytes(prepared.target, MAX_EXPORT_BACKUP_COPY_BYTES)
-        .map_err(|err| format!("cannot keep a backup of `{}` before replacing it: {err}; nothing was exported", prepared.target.display()))?;
-    curvebook_platform::fs::write_staged_sibling(dir, prepared.target, "cbbak", &bytes, prepared.perms.clone())
-        .map(curvebook_platform::fs::StagedSibling::into_path)
-        .map_err(|err| format!("cannot keep a backup of `{}` before replacing it: {err}; nothing was exported", prepared.target.display()))
+    let bytes = dir
+        .read_regular_file_bytes(Path::new(prepared.file_name), MAX_EXPORT_BACKUP_COPY_BYTES)
+        .map_err(|err| format!("cannot keep a backup of `{}` before replacing it: {err}; nothing was exported", prepared.display_path.display()))?;
+    dir.write_staged_sibling(std::ffi::OsStr::new(prepared.file_name), "cbbak", &bytes, prepared.perms.clone())
+        .map(curvebook_platform::StagedConfinedSibling::into_file_name)
+        .map_err(|err| format!("cannot keep a backup of `{}` before replacing it: {err}; nothing was exported", prepared.display_path.display()))
 }
 
-/// Remove rollback backups that are no longer needed, returning a message for each one left behind.
-fn remove_export_backups(backups: &mut [Option<PathBuf>]) -> Vec<String> {
+/// Remove rollback backups inside `dir` that are no longer needed, returning a message for each one
+/// left behind.
+fn remove_confined_export_backups(dir: &curvebook_platform::ConfinedDir, backups: &mut [Option<String>]) -> Vec<String> {
     let mut problems = Vec::new();
-    for backup in backups.iter_mut().filter_map(Option::take) {
-        if let Err(err) = std::fs::remove_file(&backup) {
-            problems.push(format!("could not remove backup `{}` ({err}); it is safe to delete", backup.display()));
+    for backup_name in backups.iter_mut().filter_map(Option::take) {
+        if let Err(err) = dir.remove_file(Path::new(&backup_name)) {
+            let backup_display = dir.display_root().join(&backup_name);
+            problems.push(format!("could not remove backup `{}` ({err}); it is safe to delete", backup_display.display()));
         }
     }
     problems
 }
 
-/// Undo every committed entry in reverse order, returning a message for each step that failed.
-///
-/// A replaced file is restored by renaming its backup back over the target (an atomic swap, so the
-/// target is never missing); a newly created file is removed.
-fn rollback_export_batch<F>(
-    dir: &Path,
-    prepared: &[PreparedExportTarget<'_>],
+/// Undo every committed entry in reverse order strictly inside `dir`, returning a message for each
+/// step that failed.
+fn rollback_confined_export_batch<F>(
+    dir: &curvebook_platform::ConfinedDir,
+    prepared: &[PreparedConfinedExportTarget<'_>],
     committed: &[usize],
-    backups: &mut [Option<PathBuf>],
+    backups: &mut [Option<String>],
     hook: &mut F,
 ) -> Vec<String>
 where
@@ -780,37 +812,37 @@ where
             continue;
         };
         match backups.get_mut(idx).and_then(Option::take) {
-            Some(backup) => {
-                let restored = hook(ExportBatchStep::Restore { idx, target: entry.target, backup: &backup })
-                    .and_then(|()| std::fs::rename(&backup, entry.target).map_err(|err| err.to_string()));
+            Some(backup_name) => {
+                let backup_display = dir.display_root().join(&backup_name);
+                let restored = hook(ExportBatchStep::Restore { idx, target: &entry.display_path, backup: &backup_display })
+                    .and_then(|()| dir.rename_entry(Path::new(&backup_name), Path::new(entry.file_name)).map_err(|err| err.to_string()));
                 if let Err(err) = restored {
                     problems.push(format!(
                         "could not restore `{}` ({err}); its previous contents are kept in `{}`",
-                        entry.target.display(),
-                        backup.display()
+                        entry.display_path.display(),
+                        backup_display.display()
                     ));
                 }
             }
             None => {
-                if let Err(err) = std::fs::remove_file(entry.target) {
-                    problems.push(format!("could not remove partially exported `{}` ({err})", entry.target.display()));
+                if let Err(err) = dir.remove_file(Path::new(entry.file_name)) {
+                    problems.push(format!("could not remove partially exported `{}` ({err})", entry.display_path.display()));
                 }
             }
         }
     }
-    problems.extend(remove_export_backups(backups));
-    if let Err(err) = curvebook_platform::sync_dir(dir) {
-        problems.push(format!("could not sync `{}` after rollback ({err})", dir.display()));
+    problems.extend(remove_confined_export_backups(dir, backups));
+    if let Err(err) = dir.sync_all() {
+        problems.push(format!("could not sync `{}` after rollback ({err})", dir.display_root().display()));
     }
     problems
 }
 
-/// Rename every staged file over its target, stopping at the first failure. Returns the indices
-/// committed so far and the error that stopped the batch, if any.
-fn commit_staged_exports<F>(
-    dir: &Path,
-    prepared: &[PreparedExportTarget<'_>],
-    staged: &mut [Option<curvebook_platform::fs::StagedSibling>],
+/// Rename every staged file over its target strictly within `dir`, stopping at the first failure.
+fn commit_confined_staged_exports<F>(
+    dir: &curvebook_platform::ConfinedDir,
+    prepared: &[PreparedConfinedExportTarget<'_>],
+    staged: &mut [Option<curvebook_platform::StagedConfinedSibling>],
     hook: &mut F,
 ) -> (Vec<usize>, Option<String>)
 where
@@ -818,62 +850,61 @@ where
 {
     let mut committed = Vec::with_capacity(prepared.len());
     for (idx, entry) in prepared.iter().enumerate() {
-        if let Err(err) = hook(ExportBatchStep::Commit { idx, target: entry.target }) {
+        if let Err(err) = hook(ExportBatchStep::Commit { idx, target: &entry.display_path }) {
             return (committed, Some(err));
         }
         // A destination that was free when the batch started but is occupied now was written by
         // an earlier entry under a name this disk treats as the same, or by another program.
-        if !entry.existed && export_path_is_occupied(entry.target) {
+        if !entry.existed && export_entry_is_occupied_in_dir(dir, entry.file_name) {
             return (
                 committed,
                 Some(format!(
                     "cannot export `{}`: a file with this name appeared during the export (another table may map to the same file name on this disk); it was not overwritten",
-                    entry.target.display()
+                    entry.display_path.display()
                 )),
             );
         }
         let Some(stage) = staged.get_mut(idx).and_then(Option::take) else {
-            return (committed, Some(format!("internal error: no staged file for `{}`", entry.target.display())));
+            return (committed, Some(format!("internal error: no staged file for `{}`", entry.display_path.display())));
         };
-        if let Err(err) = stage.persist_to(entry.target) {
-            return (committed, Some(format!("failed to finalize export `{}`: {err}", entry.target.display())));
+        if let Err(err) = stage.persist_to(std::ffi::OsStr::new(entry.file_name)) {
+            return (committed, Some(format!("failed to finalize export `{}`: {err}", entry.display_path.display())));
         }
         committed.push(idx);
     }
-    if let Err(err) = curvebook_platform::sync_dir(dir) {
-        return (committed, Some(format!("failed to sync export folder `{}`: {err}", dir.display())));
+    if let Err(err) = dir.sync_all() {
+        return (committed, Some(format!("failed to sync export folder `{}`: {err}", dir.display_root().display())));
     }
     (committed, None)
 }
 
-/// Write a batch of exported tables all-or-nothing (`GAP-07-05`, `R0.36`).
-///
-/// Every destination is validated and every file is staged and synced (through
-/// `curvebook-platform`) before any destination changes. Each existing destination first gets a
-/// rollback backup (a hard link or copy, never a move), then each staged file is renamed over its
-/// destination, so a destination is never missing even if the process dies mid-batch. If any step
-/// fails, committed entries are rolled back; the error names every file the rollback could not
-/// clean up, including backups that still hold a file's previous contents.
-pub(super) fn write_staged_export_batch_with_hook<F>(dir: &Path, entries: &[(PathBuf, Vec<u8>)], mut hook: F) -> Result<ExportBatchReport, String>
+/// Write a batch of exported tables all-or-nothing strictly through an anchored [`curvebook_platform::ConfinedDir`]
+/// (`CB-444`, `GAP-07-05`, `R0.36`).
+pub(super) fn write_staged_export_batch_in_dir_with_hook<F>(
+    dir: &curvebook_platform::ConfinedDir,
+    entries: &[(String, Vec<u8>)],
+    mut hook: F,
+) -> Result<ExportBatchReport, String>
 where
     F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
 {
-    let prepared = prepare_export_targets(entries)?;
+    let prepared = prepare_confined_export_targets(dir, entries)?;
 
-    let mut staged: Vec<Option<curvebook_platform::fs::StagedSibling>> = Vec::with_capacity(prepared.len());
+    let mut staged: Vec<Option<curvebook_platform::StagedConfinedSibling>> = Vec::with_capacity(prepared.len());
     for entry in &prepared {
-        let stage = curvebook_platform::fs::write_staged_sibling(dir, entry.target, "cbexp", entry.bytes, entry.perms.clone())
-            .map_err(|err| format!("failed to stage export `{}`: {err}", entry.target.display()))?;
+        let stage = dir
+            .write_staged_sibling(std::ffi::OsStr::new(entry.file_name), "cbexp", entry.bytes, entry.perms.clone())
+            .map_err(|err| format!("failed to stage export `{}`: {err}", entry.display_path.display()))?;
         staged.push(Some(stage));
     }
 
-    let mut backups: Vec<Option<PathBuf>> = Vec::with_capacity(prepared.len());
+    let mut backups: Vec<Option<String>> = Vec::with_capacity(prepared.len());
     for entry in &prepared {
         let backup = if entry.existed {
-            match create_export_backup(dir, entry) {
-                Ok(path) => Some(path),
+            match create_confined_export_backup(dir, entry) {
+                Ok(name) => Some(name),
                 Err(err) => {
-                    let problems = remove_export_backups(&mut backups);
+                    let problems = remove_confined_export_backups(dir, &mut backups);
                     return Err(join_export_rollback_problems(err, &problems));
                 }
             }
@@ -883,18 +914,39 @@ where
         backups.push(backup);
     }
 
-    let (committed, commit_err) = commit_staged_exports(dir, &prepared, &mut staged, &mut hook);
+    let (committed, commit_err) = commit_confined_staged_exports(dir, &prepared, &mut staged, &mut hook);
     drop(staged);
     if let Some(err) = commit_err {
-        let problems = rollback_export_batch(dir, &prepared, &committed, &mut backups, &mut hook);
+        let problems = rollback_confined_export_batch(dir, &prepared, &committed, &mut backups, &mut hook);
         return Err(join_export_rollback_problems(format!("{err}; no table was exported"), &problems));
     }
 
-    let leftover_files = remove_export_backups(&mut backups);
+    let leftover_files = remove_confined_export_backups(dir, &mut backups);
     for problem in &leftover_files {
         eprintln!("curvebook export warning: {problem}");
     }
-    Ok(ExportBatchReport { exported_files: prepared.iter().map(|entry| entry.target.to_string_lossy().into_owned()).collect(), leftover_files })
+    Ok(ExportBatchReport { exported_files: prepared.iter().map(|entry| entry.display_path.to_string_lossy().into_owned()).collect(), leftover_files })
+}
+
+/// Write a batch of exported tables all-or-nothing (`GAP-07-05`, `R0.36`).
+///
+/// Opens `dir` as an anchored [`curvebook_platform::ConfinedDir`] and delegates all staging,
+/// backup, commit, rollback, and sync operations to [`write_staged_export_batch_in_dir_with_hook`].
+#[cfg_attr(not(test), allow(dead_code, reason = "used by batch export rollback unit tests"))]
+pub(super) fn write_staged_export_batch_with_hook<F>(dir: &Path, entries: &[(PathBuf, Vec<u8>)], hook: F) -> Result<ExportBatchReport, String>
+where
+    F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
+{
+    let confined =
+        curvebook_platform::ConfinedDir::open_ambient(dir).map_err(|err| format!("cannot open export folder `{}`: {err}", dir.display()))?;
+    let mut named: Vec<(String, Vec<u8>)> = Vec::with_capacity(entries.len());
+    for (target, bytes) in entries {
+        let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
+            return Err(format!("cannot export `{}`: destination path has no valid UTF-8 file name", target.display()));
+        };
+        named.push((name.to_owned(), bytes.clone()));
+    }
+    write_staged_export_batch_in_dir_with_hook(&confined, &named, hook)
 }
 
 pub(super) fn join_export_rollback_problems(err: String, problems: &[String]) -> String {
