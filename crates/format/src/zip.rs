@@ -24,8 +24,8 @@ use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use rawzip::{
-    CompressionMethod, DataDescriptorOutput, FileReader, RECOMMENDED_BUFFER_SIZE, ReaderAt, ZipArchive as RawZipArchive, ZipArchiveEntryWayfinder,
-    ZipArchiveWriter, ZipFileHeaderRecord, ZipLocator, ZipSliceArchive,
+    CompressionMethod, Crc32Option, DataDescriptorOutput, FileReader, RECOMMENDED_BUFFER_SIZE, ReaderAt, ZipArchive as RawZipArchive,
+    ZipArchiveEntryWayfinder, ZipArchiveWriter, ZipFileHeaderRecord, ZipLocator, ZipSliceArchive,
 };
 
 pub use cp437::decode_cp437;
@@ -242,29 +242,28 @@ fn sanitize_zip_path_strict(raw: &str) -> Result<String, FormatError> {
     Ok(if is_dir { format!("{trimmed}/") } else { trimmed.to_owned() })
 }
 
-/// Deterministic ZIP archive builder writing entries sorted lexicographically by path.
+#[derive(Debug)]
+struct ZipEntryPayload<'a> {
+    data: Cow<'a, [u8]>,
+    precomputed_crc32: Option<u32>,
+}
+
+/// Internal zero-copy deterministic ZIP archive builder accepting borrowed payloads and optional
+/// precomputed CRC-32 checksums, writing entries sorted lexicographically by path.
 #[derive(Debug, Default)]
-pub struct ZipWriter {
-    entries: BTreeMap<String, Vec<u8>>,
+pub(crate) struct BorrowedZipWriter<'a> {
+    entries: BTreeMap<String, ZipEntryPayload<'a>>,
     total_uncompressed: u64,
     limits: ZipLimits,
 }
 
-impl ZipWriter {
+impl<'a> BorrowedZipWriter<'a> {
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[must_use]
-    pub fn with_limits(limits: ZipLimits) -> Self {
+    pub(crate) fn with_limits(limits: ZipLimits) -> Self {
         Self { entries: BTreeMap::new(), total_uncompressed: 0, limits }
     }
 
-    /// Add an explicit empty directory entry (ending with `/`) to the archive.
-    ///
-    /// Adding an already-registered directory entry is a deterministic no-op.
-    pub fn add_dir(&mut self, path: &str) -> Result<(), FormatError> {
+    pub(crate) fn add_dir(&mut self, path: &str) -> Result<(), FormatError> {
         let with_slash = if path.ends_with('/') { path.to_owned() } else { format!("{path}/") };
         let clean = sanitize_zip_path(&with_slash)?;
         let file_key = clean.trim_end_matches('/');
@@ -277,12 +276,11 @@ impl ZipWriter {
         if self.entries.len() >= self.limits.max_entries {
             return Err(FormatError::ZipBomb { reason: format!("entry count exceeds limit {}", self.limits.max_entries) });
         }
-        self.entries.insert(clean, Vec::new());
+        self.entries.insert(clean, ZipEntryPayload { data: Cow::Borrowed(&[]), precomputed_crc32: None });
         Ok(())
     }
 
-    /// Add a file entry to the archive, rejecting unsafe paths, duplicates, and limit violations.
-    pub fn add_file(&mut self, path: &str, data: Vec<u8>) -> Result<(), FormatError> {
+    pub(crate) fn add_entry(&mut self, path: &str, data: Cow<'a, [u8]>, precomputed_crc32: Option<u32>) -> Result<(), FormatError> {
         let clean = sanitize_zip_path(path)?;
         if clean.ends_with('/') {
             return Err(FormatError::UnsafePath { path: path.to_owned() });
@@ -306,19 +304,18 @@ impl ZipWriter {
             return Err(FormatError::ZipBomb { reason: String::from("cumulative uncompressed bytes exceed limit") });
         }
         self.total_uncompressed = next_total;
-        self.entries.insert(clean, data);
+        self.entries.insert(clean, ZipEntryPayload { data, precomputed_crc32 });
         Ok(())
     }
 
-    /// Serialize all queued entries into a deterministic ZIP byte buffer.
-    pub fn finish(self) -> Result<Vec<u8>, FormatError> {
+    pub(crate) fn finish(self) -> Result<Vec<u8>, FormatError> {
         if self.entries.len() > usize::from(u16::MAX) {
             return Err(FormatError::ZipBomb { reason: String::from("entry count exceeds u16 ZIP limit") });
         }
         let mut out = Vec::new();
         let mut archive = ZipArchiveWriter::new(&mut out);
 
-        for (name, raw) in &self.entries {
+        for (name, payload) in &self.entries {
             if u16::try_from(name.len()).is_err() {
                 return Err(FormatError::UnsafePath { path: name.clone() });
             }
@@ -330,15 +327,18 @@ impl ZipWriter {
                     .map_err(|err| FormatError::InvalidZip { reason: format!("write directory `{name}`: {err}") })?;
                 continue;
             }
+            let raw = payload.data.as_ref();
             let deflated = prepare_entry_payload(name, raw)?;
             let method = if deflated.is_some() { CompressionMethod::DEFLATE } else { CompressionMethod::STORE };
+            let crc_option = payload.precomputed_crc32.map_or(Crc32Option::Calculate, Crc32Option::Custom);
             let (mut entry, config) = archive
                 .new_file(name.as_str())
                 .compression_method(method)
+                .crc32(crc_option)
                 .start()
                 .map_err(|err| FormatError::InvalidZip { reason: format!("start entry `{name}`: {err}") })?;
             if let Some(compressed) = deflated {
-                let crc = crc32fast::hash(raw);
+                let crc = payload.precomputed_crc32.unwrap_or_else(|| crc32fast::hash(raw));
                 entry.write_all(&compressed)?;
                 let desc = DataDescriptorOutput::new(crc, raw.len() as u64);
                 entry.finish(desc).map_err(|err| FormatError::InvalidZip { reason: format!("close entry `{name}`: {err}") })?;
@@ -352,6 +352,41 @@ impl ZipWriter {
 
         archive.finish().map_err(|err| FormatError::InvalidZip { reason: format!("finish ZIP archive: {err}") })?;
         Ok(out)
+    }
+}
+
+/// Deterministic ZIP archive builder writing entries sorted lexicographically by path.
+#[derive(Debug, Default)]
+pub struct ZipWriter {
+    inner: BorrowedZipWriter<'static>,
+}
+
+impl ZipWriter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_limits(limits: ZipLimits) -> Self {
+        Self { inner: BorrowedZipWriter::with_limits(limits) }
+    }
+
+    /// Add an explicit empty directory entry (ending with `/`) to the archive.
+    ///
+    /// Adding an already-registered directory entry is a deterministic no-op.
+    pub fn add_dir(&mut self, path: &str) -> Result<(), FormatError> {
+        self.inner.add_dir(path)
+    }
+
+    /// Add a file entry to the archive, rejecting unsafe paths, duplicates, and limit violations.
+    pub fn add_file(&mut self, path: &str, data: Vec<u8>) -> Result<(), FormatError> {
+        self.inner.add_entry(path, Cow::Owned(data), None)
+    }
+
+    /// Serialize all queued entries into a deterministic ZIP byte buffer.
+    pub fn finish(self) -> Result<Vec<u8>, FormatError> {
+        self.inner.finish()
     }
 }
 
@@ -1593,6 +1628,49 @@ mod tests {
         assert!(matches!(file_index.read_entry_bounded("a.json", 512), Err(FormatError::ZipBomb { .. })));
         assert_eq!(file_index.read_entry_bounded("a.json", 1000)?.map(|v| v.len()), Some(1000));
         let _ = std::fs::remove_file(&tmp_path);
+        Ok(())
+    }
+
+    #[test]
+    fn borrowed_zip_writer_with_precomputed_crc_matches_zip_writer_byte_for_byte() -> Result<(), FormatError> {
+        let png_payload: Vec<u8> = (0_u32..4096).map(|i| ((i.wrapping_mul(31) ^ (i >> 3)) & 0xFF) as u8).collect();
+        let tiny_incompressible = b"xyz".to_vec();
+        let doc_payload = "{\"schema_version\":10,\"title\":\"Parity\"}".repeat(64).into_bytes();
+        let csv_payload = "X,Y\n1,2\n3,4\n".repeat(128).into_bytes();
+        let manifest_payload = b"{\"format\":\"curvebook-archive\"}".to_vec();
+
+        let mut owned_writer = ZipWriter::new();
+        owned_writer.add_dir("empty")?;
+        owned_writer.add_file("assets/photo.png", png_payload.clone())?;
+        owned_writer.add_file("tiny.bin", tiny_incompressible.clone())?;
+        owned_writer.add_file("document.json", doc_payload.clone())?;
+        owned_writer.add_file("sheets/a.csv", csv_payload.clone())?;
+        owned_writer.add_file("manifest.json", manifest_payload.clone())?;
+        let owned_bytes = owned_writer.finish()?;
+
+        let mut borrowed_writer = BorrowedZipWriter::with_limits(ZipLimits::default());
+        borrowed_writer.add_dir("empty")?;
+        borrowed_writer.add_entry("assets/photo.png", Cow::Borrowed(&png_payload), Some(crc32fast::hash(&png_payload)))?;
+        borrowed_writer.add_entry("tiny.bin", Cow::Borrowed(&tiny_incompressible), Some(crc32fast::hash(&tiny_incompressible)))?;
+        borrowed_writer.add_entry("document.json", Cow::Borrowed(&doc_payload), Some(crc32fast::hash(&doc_payload)))?;
+        borrowed_writer.add_entry("sheets/a.csv", Cow::Borrowed(&csv_payload), Some(crc32fast::hash(&csv_payload)))?;
+        borrowed_writer.add_entry("manifest.json", Cow::Borrowed(&manifest_payload), None)?;
+        let borrowed_bytes = borrowed_writer.finish()?;
+
+        assert_eq!(borrowed_bytes, owned_bytes, "precomputed-CRC borrowed ZIP must be byte-identical to standard ZipWriter");
+
+        let index = ZipIndex::from_bytes(&borrowed_bytes)?;
+        assert_eq!(index.entry_info("assets/photo.png").map(|i| (i.method, i.crc32)), Some((METHOD_STORED, crc32fast::hash(&png_payload))));
+        assert_eq!(index.entry_info("tiny.bin").map(|i| (i.method, i.crc32)), Some((METHOD_STORED, crc32fast::hash(&tiny_incompressible))));
+        assert_eq!(index.entry_info("document.json").map(|i| (i.method, i.crc32)), Some((METHOD_DEFLATE, crc32fast::hash(&doc_payload))));
+        assert_eq!(index.entry_info("sheets/a.csv").map(|i| (i.method, i.crc32)), Some((METHOD_DEFLATE, crc32fast::hash(&csv_payload))));
+        assert_eq!(index.entry_info("manifest.json").map(|i| i.crc32), Some(crc32fast::hash(&manifest_payload)));
+
+        let decoded = ZipArchive::from_bytes(&borrowed_bytes)?;
+        assert_eq!(decoded.get("assets/photo.png"), Some(png_payload.as_slice()));
+        assert_eq!(decoded.get("document.json"), Some(doc_payload.as_slice()));
+        assert_eq!(decoded.get("sheets/a.csv"), Some(csv_payload.as_slice()));
+        assert_eq!(decoded.get("manifest.json"), Some(manifest_payload.as_slice()));
         Ok(())
     }
 }
