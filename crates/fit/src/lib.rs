@@ -63,7 +63,10 @@ pub use diagnostics::{
 pub use distribution_plot::{ShadedDistributionSeries, TheoreticalDistributionPlot, evaluate_theoretical_distribution};
 pub use dsl::{CompiledDslModel, DslEquationKind, MAX_DSL_PARAMETERS, integrate_rk45};
 pub use error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-pub use library::{EquationCatalogEntry, ParametricModel, get_builtin_model, list_builtin_equations};
+pub use library::{
+    EquationCatalogEntry, NESTED_EQUATION_EDGES, NestedEquationEdge, NestingRelation, ParametricModel, builtin_nesting_relation,
+    canonical_builtin_equation_id, get_builtin_model, list_builtin_equations, nested_builtin_partners,
+};
 pub use linear::{
     DemingOptions, DemingResult, InverseCalibrationResult, InverseIntervalSet, LinearComparisonResult, LinearInterpolation, LinearResidual,
     SimpleLinearOptions, SimpleLinearResult, compare_linear_lines, compare_linear_lines_at_alpha, deming_regression, duplicate_pair_repeatability_sd,

@@ -963,7 +963,23 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     assert_eq!(a.preferred_index, 0);
 
     let ds_plat = [series_xy(0, "CountsPlateau", &xs, &[120.0, 94.0, 75.0, 61.0, 50.0, 42.0, 36.0, 29.0, 25.0, 23.0])];
-    let fit2_p = fit_with(&exp2, &ds_plat, &pois_cfg);
+    let fit2_dsl_p = fit_with(&exp2, &ds_plat, &pois_cfg);
+    // Unverified custom DSL vs built-in equation is rejected for LRT (R30.10).
+    assert!(matches!(
+        compare_models(&fit2_dsl_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec),
+        Err(FitError::InvalidParameter { name: "comparison", .. })
+    ));
+    // Express the mathematically identical 2-parameter decay-to-zero null model as `one_phase_decay`
+    // with `Plateau = 0` so nesting with unconstrained `one_phase_decay` is explicitly verified.
+    let mut pois_zero_plateau = pois_cfg.clone();
+    pois_zero_plateau.parameter_rules.push(curvebook_doc::ParameterRule {
+        name: String::from("Plateau"),
+        scope: curvebook_doc::ParameterScope::Constant(0.0),
+        initial_override: None,
+        lower_bound: None,
+        upper_bound: None,
+    });
+    let fit2_p = fit_with(decay3.as_ref(), &ds_plat, &pois_zero_plateau);
     let (_fit3_p, lrt_cmp) = compare_models(&fit2_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec).unwrap();
     let ModelComparisonOutcome::LikelihoodRatioTest(lrt) = lrt_cmp else { panic!("expected LRT") };
     assert_eq!(lrt.df_diff, 1);
