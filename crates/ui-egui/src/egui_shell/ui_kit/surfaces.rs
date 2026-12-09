@@ -1,0 +1,316 @@
+//! Pixel-snapped surface painting, elevation shadows, scroll styling, and elided galley helpers.
+
+use super::{Arc, Color32, CornerRadius, ElevationSpec, FontId, Galley, Pos2, Rect, Response, SafeClamp, Stroke, StrokeKind, Tokens, Ui};
+
+/// Single-line elided [`Galley`] builder (`max_rows: 1`, `…` overflow).
+#[must_use]
+pub(in crate::egui_shell) fn elided_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+    break_anywhere: bool,
+) -> (Arc<Galley>, bool) {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(8.0), max_rows: 1, break_anywhere, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    let elided = galley.elided;
+    (galley, elided)
+}
+
+/// Compute the top-left `y` coordinate to vertically centre a single-line [`Galley`]
+/// inside `rect` (`R10.62b`).
+///
+/// Uses the galley's tight painted `mesh_bounds` when finite and positive so compact
+/// pills, shortcut keycaps (`⌘K`), and small buttons (`Folders`, `«`) sit optically
+/// centred on the control's height rather than drifting inside the ascender/descender box.
+#[must_use]
+pub(in crate::egui_shell) fn centered_singleline_text_y(rect: Rect, galley: &Galley) -> f32 {
+    if galley.mesh_bounds.is_finite() && galley.mesh_bounds.height() > 0.0 {
+        rect.center().y - galley.mesh_bounds.center().y
+    } else {
+        rect.center().y - galley.size().y * 0.5
+    }
+}
+
+/// Snap a coordinate in logical points to the nearest physical pixel boundary (`V6.7`).
+#[must_use]
+pub fn snap_px(coord: f32, ppp: f32) -> f32 {
+    let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    (coord * scale).round() / scale
+}
+
+/// Round a stroke width in logical points to a whole positive physical pixel count (`V6.7`).
+#[must_use]
+pub fn snap_stroke_px(stroke_pt: f32, ppp: f32) -> f32 {
+    let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    if stroke_pt <= 0.0 {
+        return 0.0;
+    }
+    (stroke_pt * scale).round().max(1.0) / scale
+}
+
+/// Snap the centerline of an axis-aligned stroke of thickness `stroke_pt` so its pixel edges
+/// align to physical pixel boundaries at `ppp` (`V6.7`).
+#[must_use]
+pub fn snap_line_center_px(coord: f32, stroke_pt: f32, ppp: f32) -> f32 {
+    let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    #[allow(clippy::cast_possible_truncation)]
+    let px_w = (stroke_pt * scale).round().max(1.0) as i32;
+    if px_w % 2 == 1 { ((coord * scale - 0.5).round() + 0.5) / scale } else { (coord * scale).round() / scale }
+}
+
+/// Snap all four rectangle edges to physical pixel boundaries at `ppp` (`V6.7`).
+#[must_use]
+pub fn snap_rect_px(rect: Rect, ppp: f32) -> Rect {
+    let min_x = snap_px(rect.min.x, ppp);
+    let min_y = snap_px(rect.min.y, ppp);
+    let max_x = snap_px(rect.max.x, ppp).max(min_x);
+    let max_y = snap_px(rect.max.y, ppp).max(min_y);
+    Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y))
+}
+
+/// Snap `stroke` thickness to physical pixels when non-empty (`V6.7`).
+#[must_use]
+pub fn snap_stroke(stroke: Stroke, ppp: f32) -> Stroke {
+    if stroke == Stroke::NONE || stroke.width <= 0.0 { Stroke::NONE } else { Stroke::new(snap_stroke_px(stroke.width, ppp), stroke.color) }
+}
+
+/// Paint a horizontal hairline snapped to physical pixels (`V6.7`).
+pub fn paint_hline_snapped(painter: &egui::Painter, x_min: f32, x_max: f32, y: f32, stroke: Stroke) {
+    if stroke == Stroke::NONE || stroke.width <= 0.0 {
+        return;
+    }
+    let ppp = painter.pixels_per_point();
+    let s = snap_stroke(stroke, ppp);
+    let x0 = snap_px(x_min.min(x_max), ppp);
+    let x1 = snap_px(x_min.max(x_max), ppp);
+    let ys = snap_line_center_px(y, s.width, ppp);
+    painter.line_segment([Pos2::new(x0, ys), Pos2::new(x1, ys)], s);
+}
+
+/// Paint a vertical hairline snapped to physical pixels (`V6.7`).
+pub fn paint_vline_snapped(painter: &egui::Painter, x: f32, y_min: f32, y_max: f32, stroke: Stroke) {
+    if stroke == Stroke::NONE || stroke.width <= 0.0 {
+        return;
+    }
+    let ppp = painter.pixels_per_point();
+    let s = snap_stroke(stroke, ppp);
+    let xs = snap_line_center_px(x, s.width, ppp);
+    let y0 = snap_px(y_min.min(y_max), ppp);
+    let y1 = snap_px(y_min.max(y_max), ppp);
+    painter.line_segment([Pos2::new(xs, y0), Pos2::new(xs, y1)], s);
+}
+
+/// Paint a filled and/or stroked rectangle whose edges and stroke width snap to physical pixels (`V6.7`).
+pub fn paint_rect_snapped(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, fill: Color32, stroke: Stroke, kind: StrokeKind) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let s = snap_stroke(stroke, ppp);
+    if fill != Color32::TRANSPARENT || s != Stroke::NONE {
+        painter.rect(snapped, radius.into(), fill, s, kind);
+    }
+}
+
+/// Paint a rectangle outline whose edges and stroke width snap to physical pixels (`V6.7`).
+pub fn paint_rect_stroke_snapped(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, stroke: Stroke, kind: StrokeKind) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let s = snap_stroke(stroke, ppp);
+    if s != Stroke::NONE {
+        painter.rect_stroke(snapped, radius.into(), s, kind);
+    }
+}
+
+/// Resolve the Tier-1 card hairline color (`card_edge`, or `border` in `HighContrast`).
+#[must_use]
+pub(in crate::egui_shell) const fn card_edge_color(tokens: &Tokens) -> Color32 {
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.card_edge }
+}
+
+/// Resolve the Tier-2 floating surface border (`card_edge` lighter rim in `Dark`, `border` in `Light`/`HighContrast`, `V3.3`).
+#[must_use]
+pub(in crate::egui_shell) const fn float_edge_color(tokens: &Tokens) -> Color32 {
+    if matches!(tokens.mode, crate::theme::UiThemeMode::Dark) { tokens.card_edge } else { tokens.border }
+}
+
+#[must_use]
+fn elevated_surface_shapes(
+    ppp: f32,
+    rect: Rect,
+    radius: impl Into<CornerRadius>,
+    tokens: &Tokens,
+    edge_color: Color32,
+    elevation: ElevationSpec,
+) -> Vec<egui::Shape> {
+    let snapped = snap_rect_px(rect, ppp);
+    let r = radius.into();
+    let edge = Stroke::new(snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp), edge_color);
+    let mut shapes = Vec::with_capacity(3);
+    if elevation.ambient.color.a() > 0 {
+        shapes.push(egui::Shape::Rect(elevation.ambient.as_shape(snapped, r)));
+    }
+    if elevation.key.color.a() > 0 {
+        shapes.push(egui::Shape::Rect(elevation.key.as_shape(snapped, r)));
+    }
+    shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(snapped, r, tokens.surface_card, edge, StrokeKind::Inside)));
+    shapes
+}
+
+/// Build the ordered shape list (`ambient` shadow, `key` shadow, card rect) for a card
+/// surface (`V3.3`, `V6.7`).
+#[must_use]
+pub fn card_surface_shapes(ppp: f32, rect: Rect, radius: impl Into<CornerRadius>, tokens: &Tokens, elevation: ElevationSpec) -> Vec<egui::Shape> {
+    elevated_surface_shapes(ppp, rect, radius, tokens, card_edge_color(tokens), elevation)
+}
+
+/// Paint both shadow layers (`ambient` then `key`) of an [`ElevationSpec`] (`V3.3`).
+pub fn paint_elevation_shadows(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, spec: ElevationSpec) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let r = radius.into();
+    if spec.ambient.color.a() > 0 {
+        painter.add(spec.ambient.as_shape(snapped, r));
+    }
+    if spec.key.color.a() > 0 {
+        painter.add(spec.key.as_shape(snapped, r));
+    }
+}
+
+/// Paint a Tier-1/Tier-2 card surface (`surface_card` + `card_edge` hairline + two-layer elevation shadows, `V3.3`, `V6.7`).
+pub fn paint_card_surface(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, tokens: &Tokens, elevation: ElevationSpec) {
+    let ppp = painter.pixels_per_point();
+    for shape in card_surface_shapes(ppp, rect, radius, tokens, elevation) {
+        painter.add(shape);
+    }
+}
+
+/// Show an [`egui::Frame`] backed by an elevated card or floating surface (`surface_card`,
+/// pixel-snapped edge, `elevation`, `V3.3`, `V6.7`) painted strictly behind its contents.
+pub(in crate::egui_shell) fn show_elevated_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    margin: egui::Margin,
+    radius: impl Into<CornerRadius>,
+    edge_color: Color32,
+    elevation: ElevationSpec,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let resp = egui::Frame::NONE.inner_margin(margin).show(ui, add_contents);
+    let ppp = ui.painter().pixels_per_point();
+    let shapes = elevated_surface_shapes(ppp, resp.response.rect, radius, tokens, edge_color, elevation);
+    ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
+    resp
+}
+
+/// Show a Tier-1 [`egui::Frame`] backed by `surface_card` + `card_edge` + two-layer elevation (`V3.3`).
+pub(in crate::egui_shell) fn show_card_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    margin: egui::Margin,
+    radius: impl Into<CornerRadius>,
+    elevation: ElevationSpec,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    show_elevated_frame(ui, tokens, margin, radius, card_edge_color(tokens), elevation, add_contents)
+}
+
+/// Show a Tier-2 floating [`egui::Frame`] (`surface_card`, float border / Dark `card_edge`,
+/// `elevation_float`, `V3.3`).
+pub(in crate::egui_shell) fn show_float_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    margin: egui::Margin,
+    radius: impl Into<CornerRadius>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    show_elevated_frame(ui, tokens, margin, radius, float_edge_color(tokens), tokens.elevation_float, add_contents)
+}
+
+/// Paint a pixel-snapped `2 pt` keyboard focus ring inside `rect` (`V6.4`, `V6.7`, `V7.3`).
+pub fn paint_focus_ring_snapped(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, tokens: &Tokens) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let stroke = Stroke::new(snap_stroke_px(tokens.metrics.stroke_focus_pt, ppp), tokens.focus_ring);
+    painter.rect_stroke(snapped, radius.into(), stroke, StrokeKind::Inside);
+}
+
+/// Paint a pane splitter gutter on `surface_backdrop` (`V4.5`, `V6.7`).
+///
+/// `Light` and `Dark` paint nothing at rest, a `1 pt` `divider` hairline on hover, and `accent`
+/// while dragging. `HighContrast` paints `divider` at rest. Never paints `border`.
+pub fn paint_splitter_gutter(
+    painter: &egui::Painter,
+    tokens: &Tokens,
+    rect: Rect,
+    horizontal_line: bool,
+    enabled: bool,
+    hovered: bool,
+    dragged: bool,
+) {
+    let color = if enabled && dragged {
+        Some(tokens.accent)
+    } else if (enabled && hovered) || matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        Some(tokens.divider)
+    } else {
+        None
+    };
+    let Some(col) = color else {
+        return;
+    };
+    let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, col);
+    if horizontal_line {
+        paint_hline_snapped(painter, rect.left(), rect.right(), rect.center().y, stroke);
+    } else {
+        paint_vline_snapped(painter, rect.center().x, rect.top(), rect.bottom(), stroke);
+    }
+}
+
+/// Compute the nested corner radius (`V6.6`) from `outer_radius_pt - inset_pt`, snapped to the
+/// nearest token radius (`radius_sm`, `radius_md`, `radius_lg`) or square when below `2 pt`.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn nested_corner_radius(outer_radius_pt: u8, inset_pt: f32, tokens: &Tokens) -> CornerRadius {
+    let target = f32::from(outer_radius_pt) - inset_pt.max(0.0);
+    if target < 2.0 {
+        return CornerRadius::ZERO;
+    }
+    let candidates = [tokens.metrics.radius_sm, tokens.metrics.radius_md, tokens.metrics.radius_lg];
+    let mut best = candidates[0];
+    let mut best_dist = (f32::from(best) - target).abs();
+    for candidate in candidates {
+        let dist = (f32::from(candidate) - target).abs();
+        if dist < best_dist {
+            best = candidate;
+            best_dist = dist;
+        }
+    }
+    CornerRadius::same(best)
+}
+
+/// Apply platform-native thin scrollbar styling to `ui` (`V4.9`).
+pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
+    ui.style_mut().spacing.scroll = tokens.platform_scroll_style();
+}
+
+/// Maximum readable prose wrap width in logical points (`design-language.md` §5 `V5.9`).
+pub(in crate::egui_shell) const PROSE_MAX_WIDTH_PT: f32 = 540.0;
+
+/// Render wrapped prose capped at [`PROSE_MAX_WIDTH_PT`] (`540 pt`, `V5.9`) inside dialogs and notices.
+pub(in crate::egui_shell) fn wrapped_prose(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    let cap_w = ui.available_width().clamp_or_lo(80.0, PROSE_MAX_WIDTH_PT);
+    let tokens = Tokens::get(ui.ctx());
+    let widget_text = match text.into() {
+        egui::WidgetText::Text(plain) => egui::WidgetText::from(
+            egui::RichText::new(plain).size(tokens.metrics.font_ui_body_pt).line_height(Some(tokens.metrics.line_height_ui_body_pt)),
+        ),
+        other => other,
+    };
+    ui.scope(|ui| {
+        ui.set_max_width(cap_w);
+        ui.add(egui::Label::new(widget_text).wrap())
+    })
+    .inner
+}

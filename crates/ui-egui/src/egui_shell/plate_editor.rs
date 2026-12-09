@@ -473,7 +473,6 @@ fn render_plate_layout_subtab(
     geom: PlateGeometry,
 ) {
     let ir = &app.grid.import_reshape;
-    let locale = tokens.locale;
     let rows = geom.rows();
     let cols = geom.cols();
     let mut roles = materialize_plate_roles(&ir.plate_roles, geom);
@@ -488,9 +487,36 @@ fn render_plate_layout_subtab(
     let sel_rect = selected_plate_rect(state, rows, cols);
     let sel_summary = format_plate_selection_summary(geom, sel_rect);
 
+    render_plate_role_toolbar_section(ui, ir, &sel_summary, sel_rect, geom, &mut roles, state, tokens, meta, intents);
+
+    if state.plate_assign_role == PlateAssignRoleKind::Treatment {
+        render_plate_treatment_and_dilution_section(ui, app, sel_rect, cols, &mut roles, state, tokens, meta, intents);
+    }
+
+    ui.add_space(6.0);
+    render_plate_interactive_grid_section(ui, geom, sel_rect, &roles, state, tokens, meta, avail_w);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_plate_role_toolbar_section(
+    ui: &mut Ui,
+    ir: &crate::import_state::ImportReshapeState,
+    sel_summary: &str,
+    sel_rect: Option<(usize, usize, usize, usize)>,
+    geom: PlateGeometry,
+    roles: &mut [PlateWellRole],
+    state: &mut ImportWizardEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let locale = tokens.locale;
+    let rows = geom.rows();
+    let cols = geom.cols();
+
     // 1. Compact assignment & dilution toolbar
     ui.horizontal_wrapped(|row| {
-        row.label(RichText::new(&sel_summary).strong().color(tokens.text_primary));
+        row.label(RichText::new(sel_summary).strong().color(tokens.text_primary));
         let (all_btn, all_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.sel.all")));
         if let Some(r) = all_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal(r, "import_plate.sel.all", "button", tr(locale, "plate.sel.all"), None, true);
@@ -526,161 +552,187 @@ fn render_plate_layout_subtab(
                             roles[rr * cols + cc] = assigned.clone();
                         }
                     }
-                    normalize_treatment_replicates(&mut roles);
-                    patch_roles(ir, intents, &roles);
+                    normalize_treatment_replicates(roles);
+                    patch_roles(ir, intents, roles);
                 }
             }
         }
     });
+}
 
-    if state.plate_assign_role == PlateAssignRoleKind::Treatment {
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|row| {
-            row.label(tr(locale, "plate.group.label"));
-            let g_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(ui_kit::singleline_text_edit(&mut state.plate_group_draft).hint_text("Compound A").desired_width(104.0))
-            });
+#[allow(clippy::too_many_arguments)]
+fn render_plate_treatment_and_dilution_section(
+    ui: &mut Ui,
+    app: &UiApp,
+    sel_rect: Option<(usize, usize, usize, usize)>,
+    cols: usize,
+    roles: &mut [PlateWellRole],
+    state: &mut ImportWizardEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ir = &app.grid.import_reshape;
+    let locale = tokens.locale;
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|row| {
+        row.label(tr(locale, "plate.group.label"));
+        let g_ed = ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(ui_kit::singleline_text_edit(&mut state.plate_group_draft).hint_text("Compound A").desired_width(104.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &g_ed,
+            "import_plate.input.group_name",
+            "textbox",
+            tr(locale, "plate.group.label"),
+            Some(state.plate_group_draft.clone()),
+            true,
+        );
+        row.label(tr(locale, "plate.const_x.label"));
+        let x_ed = ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(ui_kit::singleline_text_edit(&mut state.plate_const_x_draft).hint_text("0").desired_width(64.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &x_ed,
+            "import_plate.input.const_x",
+            "textbox",
+            tr(locale, "plate.const_x.label"),
+            Some(state.plate_const_x_draft.clone()),
+            true,
+        );
+        let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")));
+        if let Some(r) = apply_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal(
-                &g_ed,
-                "import_plate.input.group_name",
-                "textbox",
-                tr(locale, "plate.group.label"),
-                Some(state.plate_group_draft.clone()),
-                true,
+                r,
+                "import_plate.btn.apply_treatment",
+                "button",
+                tr(locale, "plate.btn.apply_role"),
+                None,
+                sel_rect.is_some(),
             );
-            row.label(tr(locale, "plate.const_x.label"));
-            let x_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(ui_kit::singleline_text_edit(&mut state.plate_const_x_draft).hint_text("0").desired_width(64.0))
-            });
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &x_ed,
-                "import_plate.input.const_x",
-                "textbox",
-                tr(locale, "plate.const_x.label"),
-                Some(state.plate_const_x_draft.clone()),
-                true,
-            );
-            let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")));
-            if let Some(r) = apply_btn.as_ref() {
-                FormCtx::modal(row, tokens, meta).record_modal(
-                    r,
-                    "import_plate.btn.apply_treatment",
-                    "button",
-                    tr(locale, "plate.btn.apply_role"),
-                    None,
-                    sel_rect.is_some(),
-                );
+        }
+        if apply_clicked && let Some((r0, r1, c0, c1)) = sel_rect {
+            let group = state.plate_group_draft.trim();
+            let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
+            let x_val = parse_plate_f64(&state.plate_const_x_draft, &app.locale_preset).unwrap_or(0.0);
+            for rr in r0..=r1 {
+                for cc in c0..=c1 {
+                    roles[rr * cols + cc] = PlateWellRole::Treatment { group_name: group_name.clone(), dilution_x: x_val, replicate: 0 };
+                }
             }
-            if apply_clicked && let Some((r0, r1, c0, c1)) = sel_rect {
-                let group = state.plate_group_draft.trim();
-                let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
-                let x_val = parse_plate_f64(&state.plate_const_x_draft, &app.locale_preset).unwrap_or(0.0);
-                for rr in r0..=r1 {
-                    for cc in c0..=c1 {
+            normalize_treatment_replicates(roles);
+            patch_roles(ir, intents, roles);
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|row| {
+        row.label(RichText::new(tr(locale, "plate.dilution.label")).strong());
+        for (axis, wid, key) in [
+            (PlateDilutionAxis::AlongRows, "import_plate.dilution.dir.row", "plate.dilution.rows"),
+            (PlateDilutionAxis::AlongCols, "import_plate.dilution.dir.col", "plate.dilution.cols"),
+        ] {
+            let lbl = tr(locale, key);
+            let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_axis == axis, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_axis == axis).to_string()), true);
+            if r.clicked() {
+                state.plate_dilution_axis = axis;
+            }
+        }
+        for (scale, wid, key) in [
+            (PlateDilutionScale::Linear, "import_plate.dilution.mode.linear", "plate.dilution.linear"),
+            (PlateDilutionScale::Multiplicative, "import_plate.dilution.mode.mult", "plate.dilution.multiplicative"),
+        ] {
+            let lbl = tr(locale, key);
+            let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_scale == scale, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_scale == scale).to_string()), true);
+            if r.clicked() {
+                state.plate_dilution_scale = scale;
+            }
+        }
+        row.label(tr(locale, "plate.dilution.start"));
+        let s_ed = ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_start_draft).hint_text("-6").desired_width(58.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &s_ed,
+            "import_plate.input.dilution_start",
+            "textbox",
+            tr(locale, "plate.dilution.start"),
+            Some(state.plate_dilution_start_draft.clone()),
+            true,
+        );
+        row.label(tr(locale, "plate.dilution.step"));
+        let st_ed = ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_step_draft).hint_text("-1").desired_width(58.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &st_ed,
+            "import_plate.input.dilution_step",
+            "textbox",
+            tr(locale, "plate.dilution.step"),
+            Some(state.plate_dilution_step_draft.clone()),
+            true,
+        );
+        let (fill_btn, fill_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")));
+        if let Some(r) = fill_btn.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(
+                r,
+                "import_plate.btn.fill_dilution",
+                "button",
+                tr(locale, "plate.btn.fill_dilution"),
+                None,
+                sel_rect.is_some(),
+            );
+        }
+        if fill_clicked
+            && let Some((r0, r1, c0, c1)) = sel_rect
+            && let (Some(start_x), Some(step_x)) = (
+                parse_plate_f64(&state.plate_dilution_start_draft, &app.locale_preset),
+                parse_plate_f64(&state.plate_dilution_step_draft, &app.locale_preset),
+            )
+        {
+            let group = state.plate_group_draft.trim();
+            let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
+            for rr in r0..=r1 {
+                for cc in c0..=c1 {
+                    let k = match state.plate_dilution_axis {
+                        PlateDilutionAxis::AlongRows => cc - c0,
+                        PlateDilutionAxis::AlongCols => rr - r0,
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let x_val = match state.plate_dilution_scale {
+                        PlateDilutionScale::Linear => start_x + (k as f64) * step_x,
+                        PlateDilutionScale::Multiplicative => {
+                            let exp = i32::try_from(k).unwrap_or(i32::MAX);
+                            start_x * step_x.powi(exp)
+                        }
+                    };
+                    if x_val.is_finite() {
                         roles[rr * cols + cc] = PlateWellRole::Treatment { group_name: group_name.clone(), dilution_x: x_val, replicate: 0 };
                     }
                 }
-                normalize_treatment_replicates(&mut roles);
-                patch_roles(ir, intents, &roles);
             }
-        });
+            normalize_treatment_replicates(roles);
+            patch_roles(ir, intents, roles);
+        }
+    });
+}
 
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|row| {
-            row.label(RichText::new(tr(locale, "plate.dilution.label")).strong());
-            for (axis, wid, key) in [
-                (PlateDilutionAxis::AlongRows, "import_plate.dilution.dir.row", "plate.dilution.rows"),
-                (PlateDilutionAxis::AlongCols, "import_plate.dilution.dir.col", "plate.dilution.cols"),
-            ] {
-                let lbl = tr(locale, key);
-                let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_axis == axis, true);
-                FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_axis == axis).to_string()), true);
-                if r.clicked() {
-                    state.plate_dilution_axis = axis;
-                }
-            }
-            for (scale, wid, key) in [
-                (PlateDilutionScale::Linear, "import_plate.dilution.mode.linear", "plate.dilution.linear"),
-                (PlateDilutionScale::Multiplicative, "import_plate.dilution.mode.mult", "plate.dilution.multiplicative"),
-            ] {
-                let lbl = tr(locale, key);
-                let r = ui_kit::choice_pill(row, tokens, lbl, state.plate_dilution_scale == scale, true);
-                FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((state.plate_dilution_scale == scale).to_string()), true);
-                if r.clicked() {
-                    state.plate_dilution_scale = scale;
-                }
-            }
-            row.label(tr(locale, "plate.dilution.start"));
-            let s_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_start_draft).hint_text("-6").desired_width(58.0))
-            });
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &s_ed,
-                "import_plate.input.dilution_start",
-                "textbox",
-                tr(locale, "plate.dilution.start"),
-                Some(state.plate_dilution_start_draft.clone()),
-                true,
-            );
-            row.label(tr(locale, "plate.dilution.step"));
-            let st_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_step_draft).hint_text("-1").desired_width(58.0))
-            });
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &st_ed,
-                "import_plate.input.dilution_step",
-                "textbox",
-                tr(locale, "plate.dilution.step"),
-                Some(state.plate_dilution_step_draft.clone()),
-                true,
-            );
-            let (fill_btn, fill_clicked) =
-                ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")));
-            if let Some(r) = fill_btn.as_ref() {
-                FormCtx::modal(row, tokens, meta).record_modal(
-                    r,
-                    "import_plate.btn.fill_dilution",
-                    "button",
-                    tr(locale, "plate.btn.fill_dilution"),
-                    None,
-                    sel_rect.is_some(),
-                );
-            }
-            if fill_clicked
-                && let Some((r0, r1, c0, c1)) = sel_rect
-                && let (Some(start_x), Some(step_x)) = (
-                    parse_plate_f64(&state.plate_dilution_start_draft, &app.locale_preset),
-                    parse_plate_f64(&state.plate_dilution_step_draft, &app.locale_preset),
-                )
-            {
-                let group = state.plate_group_draft.trim();
-                let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
-                for rr in r0..=r1 {
-                    for cc in c0..=c1 {
-                        let k = match state.plate_dilution_axis {
-                            PlateDilutionAxis::AlongRows => cc - c0,
-                            PlateDilutionAxis::AlongCols => rr - r0,
-                        };
-                        #[allow(clippy::cast_precision_loss)]
-                        let x_val = match state.plate_dilution_scale {
-                            PlateDilutionScale::Linear => start_x + (k as f64) * step_x,
-                            PlateDilutionScale::Multiplicative => {
-                                let exp = i32::try_from(k).unwrap_or(i32::MAX);
-                                start_x * step_x.powi(exp)
-                            }
-                        };
-                        if x_val.is_finite() {
-                            roles[rr * cols + cc] = PlateWellRole::Treatment { group_name: group_name.clone(), dilution_x: x_val, replicate: 0 };
-                        }
-                    }
-                }
-                normalize_treatment_replicates(&mut roles);
-                patch_roles(ir, intents, &roles);
-            }
-        });
-    }
-
-    ui.add_space(6.0);
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn render_plate_interactive_grid_section(
+    ui: &mut Ui,
+    geom: PlateGeometry,
+    sel_rect: Option<(usize, usize, usize, usize)>,
+    roles: &[PlateWellRole],
+    state: &mut ImportWizardEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    avail_w: f32,
+) {
+    let rows = geom.rows();
+    let cols = geom.cols();
     // 2. Interactive color-coded 8x12 / 16x24 plate grid inside a bounded scroll area.
     let cell_w: f32 = if geom == PlateGeometry::Wells384 { 38.0 } else { 54.0 };
     let cell_h: f32 = if geom == PlateGeometry::Wells384 { 24.0 } else { 26.0 };

@@ -62,9 +62,21 @@ pub(super) fn render_metadata_hooks_studio(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> usize {
+    let (name_id, val_id, units_id) = render_info_constants_selector_and_sync(ui, app, info, state, &ctx_in, meta);
+    render_info_constant_editor_section(ui, app, info, state, &ctx_in, (name_id, val_id, units_id), meta, intents);
+    render_info_references_and_hook_browser_section(ui, app, info, state, &ctx_in, meta, intents)
+}
+
+fn render_info_constants_selector_and_sync(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    info: &InfoSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) -> (egui::Id, egui::Id, egui::Id) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let doc = app.document();
 
     widgets::subheader_name(ui, tr(locale, "inspector.info.constants_hooks"));
     if state.info_selected_constant.as_ref().is_none_or(|name| info.get_constant(name).is_none()) {
@@ -124,6 +136,24 @@ pub(super) fn render_metadata_hooks_studio(
             state.info_kind_draft = 0;
         }
     }
+
+    (name_id, val_id, units_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_info_constant_editor_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    info: &InfoSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    input_ids: (egui::Id, egui::Id, egui::Id),
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let (name_id, val_id, units_id) = input_ids;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
 
     ui.add_space(4.0);
     let disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
@@ -294,6 +324,20 @@ pub(super) fn render_metadata_hooks_studio(
             intents.push_engine("info.removeConstant", json!({ "sheet_id": info.id.as_str(), "name": existing_name }));
         }
     }
+}
+
+fn render_info_references_and_hook_browser_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    info: &InfoSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> usize {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let doc = app.document();
 
     ui.add_space(tokens.metrics.space_lg);
     widgets::subheader_name(ui, tr(locale, "inspector.info.referenced_by"));
