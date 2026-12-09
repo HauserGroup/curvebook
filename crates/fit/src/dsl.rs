@@ -51,6 +51,7 @@ pub(crate) use ast::{BinaryOp, Expr, UnaryOp};
 #[doc(hidden)]
 pub use implicit::{ImplicitFitBudgetOverrideGuard, enter_implicit_fit_budget_override};
 pub(crate) use implicit::{enter_implicit_fit_budget, implicit_fit_budget_exceeded};
+pub use limits::MAX_DSL_PARAMETERS;
 pub(crate) use limits::{
     DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, MAX_DSL_SOURCE_BYTES,
     MAX_TOTAL_DATASET_INDICES,

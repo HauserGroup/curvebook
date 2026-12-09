@@ -1386,3 +1386,75 @@ fn nested_fit_budget_scopes_propagate_consumed_work_to_outer_fit_guard() {
         .expect_err("nested fit scopes must propagate consumed VM ops to outer fit-wide budget");
     assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: 25_000 });
 }
+
+#[test]
+fn dsl_compile_enforces_max_dsl_parameters_ceiling_and_preserves_small_fits() {
+    use curvebook_fit::MAX_DSL_PARAMETERS;
+
+    assert_eq!(MAX_DSL_PARAMETERS, 64);
+
+    let terms_64: Vec<String> = (1..=MAX_DSL_PARAMETERS).map(|i| if i == 1 { format!("X * p{i}") } else { format!("p{i}") }).collect();
+    let src_64 = format!("Y = {}", terms_64.join(" + "));
+    let model_64 = CompiledDslModel::compile("exact_64", &src_64).expect("64 free parameters must compile");
+    assert_eq!(model_64.param_names().len(), MAX_DSL_PARAMETERS);
+    // oracle: analytical (2.0 * 1.0 + 63 * 1.0 = 65.0)
+    assert_eq!(model_64.eval(&[2.0], &vec![1.0; MAX_DSL_PARAMETERS], 0), Some(65.0));
+
+    let src_65 = format!("L1 = {}\nY = L1 + p65", terms_64.join(" + "));
+    let err_65 = CompiledDslModel::compile("over_65", &src_65).expect_err("65 free parameters must fail compilation");
+    match err_65 {
+        FitError::DslCompileError { message, line, column } => {
+            assert!(
+                message.contains("Equation defines 65 free parameters, exceeding maximum supported parameter count (64)"),
+                "unexpected message: {message}"
+            );
+            assert_eq!((line, column), (2, 10));
+        }
+        other => panic!("expected DslCompileError for 65 params, got {other:?}"),
+    }
+
+    // Implicit ODE `Y0` parameter also counts toward the 64-parameter ceiling.
+    let ode_rhs_64: Vec<String> = (1..=MAX_DSL_PARAMETERS).map(|i| format!("p{i}")).collect();
+    let ode_65_src = format!("dY/dX = -Y * ({})", ode_rhs_64.join(" + "));
+    let ode_err = CompiledDslModel::compile("ode_implicit_y0_65", &ode_65_src).expect_err("64 explicit + implicit Y0 = 65 must fail");
+    assert!(matches!(ode_err, FitError::DslCompileError { ref message, .. } if message.contains("65 free parameters")), "got {ode_err:?}");
+
+    let terms_2000: Vec<String> = (1..=2_000).map(|i| format!("p{i}")).collect();
+    let src_2000 = format!("Y = {}", terms_2000.join(" + "));
+    let err_2000 = CompiledDslModel::compile("over_2000", &src_2000).expect_err("2,000 free parameters must fail compilation");
+    match err_2000 {
+        FitError::DslCompileError { message, .. } => {
+            assert!(
+                message.contains("Equation defines 2000 free parameters, exceeding maximum supported parameter count (64)"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("expected DslCompileError for 2,000 params, got {other:?}"),
+    }
+
+    // Small custom DSL models continue to work in both regression and plot_function_only modes.
+    let small_dsl = CompiledDslModel::compile("small_decay", "Y = A * exp(-K * X) + B").expect("3-parameter DSL compiles");
+    let (true_a, true_k, true_b) = (10.0_f64, 0.5_f64, 2.0_f64);
+    let xs = [0.0, 1.0, 2.0, 4.0, 6.0, 8.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| true_a * (-true_k * x).exp() + true_b).collect();
+    let ds = [series_xy(0, "Decay", &xs, &ys)];
+
+    let reg = fit_with(&small_dsl, &ds, &cfg_fast());
+    assert_eq!(reg.status, FitStatus::Converged);
+    assert_approx_eq(param_val(&reg, "A"), true_a, 1e-6, 1e-6, "DSL regression A");
+    assert_approx_eq(param_val(&reg, "K"), true_k, 1e-6, 1e-6, "DSL regression K");
+    assert_approx_eq(param_val(&reg, "B"), true_b, 1e-6, 1e-6, "DSL regression B");
+
+    let plot_cfg = SolverConfig {
+        plot_function_only: true,
+        parameter_rules: vec![rule_shared_init("A", true_a), rule_shared_init("K", true_k), rule_shared_init("B", true_b)],
+        ..cfg_fast()
+    };
+    let plot_res = fit_with(&small_dsl, &ds, &plot_cfg);
+    assert_eq!(plot_res.status, FitStatus::Converged);
+    assert_eq!(plot_res.k_free, 3);
+    assert_eq!(plot_res.covariance.covariance_matrix.len(), 3);
+    assert_eq!(plot_res.covariance.correlation_matrix.len(), 3);
+    // oracle: analytical (exact noise-free initial curve has zero RSS)
+    assert_approx_eq(plot_res.rss, 0.0, 1e-12, 1e-12, "DSL plot_function_only RSS");
+}

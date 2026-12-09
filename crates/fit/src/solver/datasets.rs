@@ -26,8 +26,8 @@ use crate::solver::inference::{
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, collect_column_title_values, obs_replicate_count,
-    obs_ss_within, rules_for_dataset, uses_replicate_summary_moments,
+    MAX_FIT_FREE_PARAMETERS, ObsRecord, ParamBinding, ParameterLayout, build_observations_with_source, check_fit_abort, collect_column_title_values,
+    obs_replicate_count, obs_ss_within, rules_for_dataset, try_alloc_square_f64_matrix, uses_replicate_summary_moments,
 };
 use crate::solver::lm::solve_with_warm_start;
 use crate::solver::results::{FittedDatasetResult, InferenceAvailability, InterpolatedUnknown, NonlinearFitResult, SolverConfig};
@@ -577,12 +577,20 @@ fn synthesize_failed_dataset_outcome(
             });
         }
     }
+    let (covariance_matrix, correlation_matrix) = if is_robust {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            try_alloc_square_f64_matrix(p_d, f64::NAN, MAX_FIT_FREE_PARAMETERS, "dataset covariance")?,
+            try_alloc_square_f64_matrix(p_d, f64::NAN, MAX_FIT_FREE_PARAMETERS, "dataset correlation")?,
+        )
+    };
     let cov = CovarianceDiagnostics {
         standard_errors: vec![f64::NAN; p_d],
         symmetric_ci_lower: vec![f64::NAN; p_d],
         symmetric_ci_upper: vec![f64::NAN; p_d],
-        covariance_matrix: if is_robust { Vec::new() } else { vec![vec![f64::NAN; p_d]; p_d] },
-        correlation_matrix: if is_robust { Vec::new() } else { vec![vec![f64::NAN; p_d]; p_d] },
+        covariance_matrix,
+        correlation_matrix,
         dependencies: vec![f64::NAN; p_d],
         numerical_rank: 0,
         ambiguous: false,
@@ -874,8 +882,10 @@ pub(in crate::solver) fn fit_independent_datasets(
     let mut global_unstable = vec![false; k_free];
     let mut global_rel_bound_hits = vec![false; k_free];
     let mut identifiability = FitIdentifiability::NotAssessed;
-    let mut global_cov_mat = if is_robust { Vec::new() } else { vec![vec![0.0_f64; k_free]; k_free] };
-    let mut global_corr_mat = if is_robust { Vec::new() } else { vec![vec![0.0_f64; k_free]; k_free] };
+    let mut global_cov_mat =
+        if is_robust { Vec::new() } else { try_alloc_square_f64_matrix(k_free, 0.0_f64, MAX_FIT_FREE_PARAMETERS, "global covariance")? };
+    let mut global_corr_mat =
+        if is_robust { Vec::new() } else { try_alloc_square_f64_matrix(k_free, 0.0_f64, MAX_FIT_FREE_PARAMETERS, "global correlation")? };
 
     let mut total_rank = 0_usize;
     let mut any_impossible_weights = false;

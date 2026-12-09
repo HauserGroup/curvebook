@@ -1,5 +1,7 @@
 //! Resource limits that bound DSL parsing, compilation, VM execution, and ODE integration.
 
+/// Maximum number of free parameters permitted in a compiled custom DSL equation.
+pub const MAX_DSL_PARAMETERS: usize = 64;
 pub(in crate::dsl) const MAX_VM_STEPS: usize = 100_000;
 pub(in crate::dsl) const MAX_ODE_STEPS: usize = 50_000;
 pub(in crate::dsl) const MAX_ODE_VM_OPS_PER_EVAL: usize = 5_000_000;

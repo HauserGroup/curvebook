@@ -14,7 +14,8 @@ use crate::dsl::ast::{CompiledInitRule, CompiledOdeInit, CompiledProgram, Datase
 use crate::dsl::compile::compile_program_from_indices;
 use crate::dsl::implicit::{consume_implicit_fit_vm_ops, implicit_fit_budget_exceeded, implicit_newton_fallback, implicit_probes_and_scale};
 use crate::dsl::limits::{
-    MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES, MAX_TOTAL_OPCODES, MAX_VM_STEPS,
+    MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES, MAX_TOTAL_OPCODES,
+    MAX_VM_STEPS,
 };
 use crate::dsl::ode::{
     NEXT_ODE_MODEL_ID, OdeRhsSource, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side, ode_fit_budget_exceeded,
@@ -226,6 +227,17 @@ impl CompiledDslModel {
         if kind == DslEquationKind::OdeFirstOrder && ode_init_branches.is_empty() && !seen_params.contains("Y0") {
             param_order.push("Y0".to_owned());
             seen_params.insert("Y0".to_owned());
+        }
+        if param_order.len() > MAX_DSL_PARAMETERS {
+            let (line, column) = param_order.get(MAX_DSL_PARAMETERS).and_then(|name| ident_locs.get(name).copied()).unwrap_or((1, 1));
+            return Err(FitError::DslCompileError {
+                message: format!(
+                    "Equation defines {} free parameters, exceeding maximum supported parameter count ({MAX_DSL_PARAMETERS})",
+                    param_order.len()
+                ),
+                line,
+                column,
+            });
         }
 
         let param_map: HashMap<String, usize> = param_order.iter().enumerate().map(|(i, p)| (p.clone(), i)).collect();
