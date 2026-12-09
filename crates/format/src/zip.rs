@@ -511,68 +511,6 @@ impl ZipArchive {
         self.entries.is_empty()
     }
 
-    /// Best-effort bounded read of only `names` from `bytes`, enforcing [`MAX_ZIP_ENTRIES`] on
-    /// central-directory iteration and a cumulative uncompressed budget (`max_entry_bytes`) across
-    /// all decoded entries so selecting multiple names cannot multiply memory usage.
-    pub fn peek_named_entries_bounded(bytes: &[u8], names: &[&str], max_entry_bytes: u64) -> Result<BTreeMap<String, Vec<u8>>, FormatError> {
-        let raw_archive = open_raw_archive_with_comment_fallback(bytes, Some(MAX_ZIP_ENTRIES))?;
-        let mut out = BTreeMap::new();
-        let mut iter = raw_archive.entries();
-        let mut unsupported_compression: Option<FormatError> = None;
-        let mut entry_count = 0_usize;
-        let mut remaining_total_bytes = max_entry_bytes;
-
-        while let Some(header) = iter.next_entry().map_err(|err| FormatError::InvalidZip { reason: format!("central directory error: {err}") })? {
-            entry_count += 1;
-            if entry_count > MAX_ZIP_ENTRIES {
-                return Err(FormatError::ZipBomb { reason: format!("archive entry count exceeds limit {MAX_ZIP_ENTRIES}") });
-            }
-            let flags = header.flags().bits();
-            if (flags & FLAG_ENCRYPTED) != 0 {
-                return Err(FormatError::UnsupportedFormat { reason: String::from("encrypted ZIP entries are not supported") });
-            }
-            let name_bytes = header.file_path().as_bytes();
-            let method = header.compression_method().as_u16();
-            if let Ok(raw_name) = std::str::from_utf8(name_bytes)
-                && let Ok(clean) = sanitize_zip_path(raw_name)
-            {
-                let is_dir = raw_name.ends_with('/');
-                if !is_dir && method != METHOD_STORED && method != METHOD_DEFLATE {
-                    unsupported_compression.get_or_insert_with(|| FormatError::UnsupportedCompression { entry: clean.clone(), method });
-                }
-                if !is_dir && names.contains(&clean.as_str()) && header.uncompressed_size_hint() <= remaining_total_bytes {
-                    let cd = ParsedCdEntry {
-                        path: clean.clone(),
-                        is_dir: false,
-                        flags,
-                        method,
-                        crc: header.crc32(),
-                        compressed_size: header.compressed_size_hint(),
-                        uncompressed_size: header.uncompressed_size_hint(),
-                        wayfinder: header.wayfinder(),
-                    };
-                    match read_and_verify_entry(&raw_archive, &cd, remaining_total_bytes, remaining_total_bytes) {
-                        Ok(payload) => {
-                            remaining_total_bytes = remaining_total_bytes.saturating_sub(payload.len() as u64);
-                            out.insert(clean, payload);
-                        }
-                        Err(err @ FormatError::UnsupportedCompression { .. }) => {
-                            unsupported_compression.get_or_insert(err);
-                        }
-                        Err(_) => {}
-                    }
-                }
-            } else if !name_bytes.ends_with(b"/") && method != METHOD_STORED && method != METHOD_DEFLATE {
-                unsupported_compression
-                    .get_or_insert_with(|| FormatError::UnsupportedCompression { entry: String::from_utf8_lossy(name_bytes).into_owned(), method });
-            }
-        }
-        if let Some(err) = unsupported_compression {
-            return Err(err);
-        }
-        Ok(out)
-    }
-
     /// Best-effort bounded streaming visitor over selected `targets` (`(path, max_entry_bytes)`)
     /// from `bytes` without materializing full entry payloads in memory.
     ///
@@ -1463,6 +1401,48 @@ fn stream_hash_bounded<R: Read>(
     }
     Ok(total_len)
 }
+/// Sink [`Write`] adapter that counts bytes written without allocating and fails closed once
+/// `max_bytes` (or `u64::MAX` overflow) would be exceeded.
+pub(crate) struct BoundedByteCounter {
+    written: u64,
+    max_bytes: u64,
+    exceeded: bool,
+}
+
+impl BoundedByteCounter {
+    pub(crate) const fn new(max_bytes: u64) -> Self {
+        Self { written: 0, max_bytes, exceeded: false }
+    }
+
+    pub(crate) const fn written(&self) -> u64 {
+        self.written
+    }
+
+    pub(crate) const fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+}
+
+impl Write for BoundedByteCounter {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let Some(next) = self.written.checked_add(data.len() as u64) else {
+            self.exceeded = true;
+            return Err(std::io::Error::other("bounded byte counter overflow"));
+        };
+        if next > self.max_bytes {
+            self.exceeded = true;
+            return Err(std::io::Error::other("bounded byte limit exceeded"));
+        }
+        self.written = next;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1520,7 +1500,13 @@ mod tests {
         let mut index = ZipIndex::from_bytes(&bytes)?;
         assert_eq!(index.read_entry("manifest.json")?.as_deref(), Some(expected));
 
-        let peeked = ZipArchive::peek_named_entries_bounded(&bytes, &["manifest.json"], 4096)?;
+        let mut peeked = BTreeMap::new();
+        ZipArchive::visit_named_entries_streaming(&bytes, &[("manifest.json", 4096)], 4096, |name, reader| {
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf)?;
+            peeked.insert(name.to_owned(), buf);
+            Ok(())
+        })?;
         assert_eq!(peeked.get("manifest.json").map(Vec::as_slice), Some(expected));
 
         let tmp_path = std::env::temp_dir().join(format!("curvebook-zip-comment-fallback-{}.zip", std::process::id()));
@@ -1582,8 +1568,8 @@ mod tests {
     }
 
     #[test]
-    fn peek_named_entries_bounded_enforces_entry_count_and_cumulative_budget() -> Result<(), FormatError> {
-        // 1. Archive with > MAX_ZIP_ENTRIES central-directory entries is rejected immediately with ZipBomb.
+    fn visit_named_entries_streaming_enforces_entry_count_and_cumulative_budget() -> Result<(), FormatError> {
+        // 1. Archive with > MAX_ZIP_ENTRIES central-directory entries is rejected with ZipBomb.
         let mut many_bytes = Vec::new();
         let mut raw_writer = ZipArchiveWriter::new(&mut many_bytes);
         for idx in 0..=MAX_ZIP_ENTRIES {
@@ -1600,7 +1586,6 @@ mod tests {
         }
         raw_writer.finish().map_err(|err| FormatError::InvalidZip { reason: err.to_string() })?;
 
-        assert!(matches!(ZipArchive::peek_named_entries_bounded(&many_bytes, &["f0.txt"], 4096), Err(FormatError::ZipBomb { .. })));
         assert!(matches!(
             ZipArchive::visit_named_entries_streaming(&many_bytes, &[("f0.txt", 4096)], 4096, |_, _| Ok(())),
             Err(FormatError::ZipBomb { .. })
@@ -1612,9 +1597,15 @@ mod tests {
         writer.add_file("b.json", vec![b' '; 1000])?;
         let multi_bytes = writer.finish()?;
 
-        let peeked = ZipArchive::peek_named_entries_bounded(&multi_bytes, &["a.json", "b.json"], 1500)?;
-        let total_decoded: usize = peeked.values().map(Vec::len).sum();
-        assert_eq!(peeked.len(), 1, "second entry must be skipped once cumulative budget is exhausted");
+        let mut visited = BTreeMap::new();
+        ZipArchive::visit_named_entries_streaming(&multi_bytes, &[("a.json", 1500), ("b.json", 1500)], 1500, |name, reader| {
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf)?;
+            visited.insert(name.to_owned(), buf);
+            Ok(())
+        })?;
+        let total_decoded: usize = visited.values().map(Vec::len).sum();
+        assert_eq!(visited.len(), 1, "second entry must be skipped once cumulative budget is exhausted");
         assert!(total_decoded <= 1500, "cumulative decoded bytes {total_decoded} exceeded budget 1500");
 
         // 3. `read_entry_bounded` on ZipIndex and ZipFileIndex enforces tighter per-entry caps before decompressing.

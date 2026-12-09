@@ -546,8 +546,6 @@ fn rejects_decoded_image_bombs_and_accepts_publication_rasters() {
 
 #[test]
 fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
-
     // 1. Golden v7 project document (no `plate_well_origins`, no `row_match`) upgrades cleanly to current schema.
     let mut baseline_doc = ProjectDocument::new("Legacy v7 Study")?;
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?;

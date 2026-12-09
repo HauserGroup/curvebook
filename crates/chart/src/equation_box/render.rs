@@ -9,7 +9,7 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichSpan, RichText, SpanSlope, SpanWeight, measure_text_pt, parse_markup};
 
-use super::layout::{BoxOp, LayoutBox, LayoutCtx, MathStyle, layout_nodes, layout_single_node, translate_path};
+use super::layout::{BoxOp, LayoutBox, LayoutCtx, MathStyle, layout_nodes, layout_single_node};
 use super::parser::{DelimKind, MathNode, parse_math_nodes};
 use super::{DEFAULT_FONT_SIZE_PT, ModelEquationParams, ResolvedEquation, resolve_model_equation};
 use crate::scene::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
@@ -417,12 +417,7 @@ fn emit_layout_box(scene: &mut ChartScene, layout: &LayoutBox, origin_x: f64, ba
             }
             BoxOp::Path { path, fill, stroke } => {
                 flush_pending_text(scene, &mut pending);
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: translate_path(path, origin_x, baseline_y),
-                    fill: *fill,
-                    stroke: *stroke,
-                    clip: None,
-                });
+                scene.primitives.push(ScenePrimitive::Path { path: path.translated(origin_x, baseline_y), fill: *fill, stroke: *stroke, clip: None });
             }
         }
     }

@@ -2,10 +2,7 @@
 
 use crate::error::FormatError;
 
-use super::opc::{
-    CT_EMF, CT_PNG, CT_SVG, MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_IMAGE, REL_OFFICE_DOC,
-    build_rels_xml,
-};
+use super::opc::{MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_OFFICE_DOC, build_rels_xml};
 use super::{OoxmlFigure, OoxmlFigureImage, fit_clamp_emu, write_blip_element};
 
 const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -107,12 +104,6 @@ impl<'a> DocxBuildState<'a> {
         }
     }
 
-    fn alloc_rid(&mut self) -> String {
-        let id = format!("rId{}", self.next_rel_num);
-        self.next_rel_num = self.next_rel_num.saturating_add(1);
-        id
-    }
-
     fn alloc_doc_pr_id(&mut self) -> Result<u32, FormatError> {
         self.doc_pr_id =
             self.doc_pr_id.checked_add(1).ok_or_else(|| FormatError::ExportRefused { reason: String::from("Word drawing ID overflow") })?;
@@ -120,44 +111,7 @@ impl<'a> DocxBuildState<'a> {
     }
 
     fn register_media(&mut self, image: &OoxmlFigureImage) -> Result<(String, Option<String>), FormatError> {
-        match image {
-            OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes } => {
-                self.pkg.register_default_type("png", CT_PNG);
-                self.pkg.register_default_type("svg", CT_SVG);
-
-                self.media_counter = self.media_counter.saturating_add(1);
-                let png_name = format!("image{}.png", self.media_counter);
-                self.pkg.add_part(format!("word/media/{png_name}"), None, png_bytes.clone())?;
-                let png_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&png_rid, REL_IMAGE, format!("media/{png_name}")));
-
-                self.media_counter = self.media_counter.saturating_add(1);
-                let svg_name = format!("image{}.svg", self.media_counter);
-                self.pkg.add_part(format!("word/media/{svg_name}"), None, svg_bytes.clone())?;
-                let svg_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&svg_rid, REL_IMAGE, format!("media/{svg_name}")));
-
-                Ok((png_rid, Some(svg_rid)))
-            }
-            OoxmlFigureImage::Emf { emf_bytes } => {
-                self.pkg.register_default_type("emf", CT_EMF);
-                self.media_counter = self.media_counter.saturating_add(1);
-                let emf_name = format!("image{}.emf", self.media_counter);
-                self.pkg.add_part(format!("word/media/{emf_name}"), None, emf_bytes.clone())?;
-                let emf_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&emf_rid, REL_IMAGE, format!("media/{emf_name}")));
-                Ok((emf_rid, None))
-            }
-            OoxmlFigureImage::PngOnly { png_bytes } => {
-                self.pkg.register_default_type("png", CT_PNG);
-                self.media_counter = self.media_counter.saturating_add(1);
-                let png_name = format!("image{}.png", self.media_counter);
-                self.pkg.add_part(format!("word/media/{png_name}"), None, png_bytes.clone())?;
-                let png_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&png_rid, REL_IMAGE, format!("media/{png_name}")));
-                Ok((png_rid, None))
-            }
-        }
+        self.pkg.register_figure_media(image, "word/media", "media", &mut self.media_counter, &mut self.next_rel_num, &mut self.doc_rels)
     }
 }
 

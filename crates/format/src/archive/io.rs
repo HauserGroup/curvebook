@@ -16,7 +16,7 @@ use flate2::write::DeflateEncoder;
 
 use crate::csv::{CsvOptions, export_datasheet_to_csv};
 use crate::error::FormatError;
-use crate::zip::{BorrowedZipWriter, ZipArchive, ZipFileIndex, ZipIndex, ZipLimits};
+use crate::zip::{BorrowedZipWriter, BoundedByteCounter, ZipArchive, ZipFileIndex, ZipIndex, ZipLimits};
 
 use super::streaming::{DocumentSchemaPeek, hydrate_archive_image_assets, parse_and_migrate_document_with_mode};
 use super::unpacked::{
@@ -510,38 +510,6 @@ impl Write for BoundedVecWriter {
     }
 }
 
-struct BoundedByteCounter {
-    written: u64,
-    max_bytes: u64,
-    exceeded: bool,
-}
-
-impl BoundedByteCounter {
-    const fn new(max_bytes: u64) -> Self {
-        Self { written: 0, max_bytes, exceeded: false }
-    }
-}
-
-impl Write for BoundedByteCounter {
-    #[inline]
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let Some(next) = self.written.checked_add(data.len() as u64) else {
-            self.exceeded = true;
-            return Err(std::io::Error::other("bounded byte counter overflow"));
-        };
-        if next > self.max_bytes {
-            self.exceeded = true;
-            return Err(std::io::Error::other("bounded byte limit exceeded"));
-        }
-        self.written = next;
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn archive_limit_exceeded_error(doc_cap: u64, limits: ZipLimits) -> FormatError {
     if doc_cap < limits.max_entry_uncompressed_bytes {
         FormatError::ZipBomb { reason: format!("archive total uncompressed size exceeds security limit {}", limits.max_total_uncompressed_bytes) }
@@ -585,7 +553,7 @@ fn compressed_entry_payload_len_with_level(raw: &[u8], level: Compression) -> u6
         return raw_len;
     }
     match encoder.finish() {
-        Ok(done) if !done.exceeded => done.written.min(raw_len),
+        Ok(done) if !done.exceeded() => done.written().min(raw_len),
         _ => raw_len,
     }
 }
@@ -602,7 +570,7 @@ fn compressed_document_payload_len_with_level(doc: &ProjectDocument, raw_compact
         return raw_compact_len;
     };
     match encoder.finish() {
-        Ok(done) if !done.exceeded => done.written.min(raw_compact_len),
+        Ok(done) if !done.exceeded() => done.written().min(raw_compact_len),
         _ => raw_compact_len,
     }
 }
@@ -914,12 +882,12 @@ pub(crate) fn validate_archive_save_limits(doc: &ProjectDocument) -> Result<(), 
     let view = ArchiveDocumentRef::from_doc(doc);
     let mut doc_counter = BoundedByteCounter::new(doc_cap);
     if let Err(err) = serde_json::to_writer(&mut doc_counter, &view) {
-        if doc_counter.exceeded {
+        if doc_counter.exceeded() {
             return Err(archive_limit_exceeded_error(doc_cap, limits));
         }
         return Err(FormatError::from(err));
     }
-    let doc_compact_bytes = doc_counter.written;
+    let doc_compact_bytes = doc_counter.written();
 
     // Sound fast path: if a strict worst-case upper bound on `document.json` + all exported CSVs
     // (including multi-subcolumn header repetition, `GeneratedSequence` rows, ragged rows, and

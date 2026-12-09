@@ -161,13 +161,7 @@ pub trait Exporter: Send + Sync {
     /// Persist `source` to `path` atomically (overridden by directory-backed formats such as `.curvebook.d`).
     fn export_path(&self, source: ExportSource<'_>, path: &Path, opts: &ExportOptions) -> Result<(), FormatError> {
         let bytes = self.export_bytes(source, opts)?;
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-        }
-        curvebook_platform::fs::write_atomic(path, &bytes)?;
-        Ok(())
+        write_atomic_creating_parents(path, &bytes)
     }
 }
 
@@ -385,12 +379,18 @@ pub const DESC_PPTX: FormatDescriptor =
 pub const DESC_DOCX: FormatDescriptor =
     FormatDescriptor { id: "docx", label: "Word Document (.docx)", extensions: &["docx"], kind: FormatKind::FigureVector };
 
-fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
+pub(crate) fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
     }
+    Ok(())
+}
+
+pub(crate) fn write_atomic_creating_parents(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
+    ensure_parent_dir_exists(path)?;
+    curvebook_platform::fs::write_atomic(path, bytes)?;
     Ok(())
 }
 

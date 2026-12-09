@@ -249,11 +249,5 @@ pub fn save_cbplate_file(path: &Path, file: &PlateMapFile, pretty: bool) -> Resu
         normalized.format_version = CURRENT_PLATE_MAP_VERSION;
     }
     let json = serialize_cbplate_json(&normalized, pretty)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-    }
-    curvebook_platform::fs::write_atomic(path, json.as_bytes())?;
-    Ok(())
+    crate::registry::write_atomic_creating_parents(path, json.as_bytes())
 }

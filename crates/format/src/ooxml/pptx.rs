@@ -2,10 +2,7 @@
 
 use crate::error::FormatError;
 
-use super::opc::{
-    CT_EMF, CT_PNG, CT_SVG, MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_IMAGE, REL_OFFICE_DOC,
-    build_rels_xml,
-};
+use super::opc::{MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_OFFICE_DOC, build_rels_xml};
 use super::{OoxmlFigure, OoxmlFigureImage, fit_fill_emu, write_blip_element};
 
 const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -198,41 +195,9 @@ fn register_slide_media(
     media_counter: &mut usize,
     slide_rels: &mut Vec<OpcRelationship>,
 ) -> Result<SlideMediaRefs, FormatError> {
-    match image {
-        OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes } => {
-            pkg.register_default_type("png", CT_PNG);
-            pkg.register_default_type("svg", CT_SVG);
-            *media_counter = media_counter.saturating_add(1);
-            let png_idx = *media_counter;
-            let png_name = format!("image{png_idx}.png");
-            pkg.add_part(format!("ppt/media/{png_name}"), None, png_bytes.clone())?;
-            slide_rels.push(OpcRelationship::new("rId2", REL_IMAGE, format!("../media/{png_name}")));
-
-            *media_counter = media_counter.saturating_add(1);
-            let svg_idx = *media_counter;
-            let svg_name = format!("image{svg_idx}.svg");
-            pkg.add_part(format!("ppt/media/{svg_name}"), None, svg_bytes.clone())?;
-            slide_rels.push(OpcRelationship::new("rId3", REL_IMAGE, format!("../media/{svg_name}")));
-
-            Ok(SlideMediaRefs { primary_rid: String::from("rId2"), svg_rid: Some(String::from("rId3")) })
-        }
-        OoxmlFigureImage::Emf { emf_bytes } => {
-            pkg.register_default_type("emf", CT_EMF);
-            *media_counter = media_counter.saturating_add(1);
-            let emf_name = format!("image{}.emf", *media_counter);
-            pkg.add_part(format!("ppt/media/{emf_name}"), None, emf_bytes.clone())?;
-            slide_rels.push(OpcRelationship::new("rId2", REL_IMAGE, format!("../media/{emf_name}")));
-            Ok(SlideMediaRefs { primary_rid: String::from("rId2"), svg_rid: None })
-        }
-        OoxmlFigureImage::PngOnly { png_bytes } => {
-            pkg.register_default_type("png", CT_PNG);
-            *media_counter = media_counter.saturating_add(1);
-            let png_name = format!("image{}.png", *media_counter);
-            pkg.add_part(format!("ppt/media/{png_name}"), None, png_bytes.clone())?;
-            slide_rels.push(OpcRelationship::new("rId2", REL_IMAGE, format!("../media/{png_name}")));
-            Ok(SlideMediaRefs { primary_rid: String::from("rId2"), svg_rid: None })
-        }
-    }
+    let mut next_rel_num = 2_usize;
+    let (primary_rid, svg_rid) = pkg.register_figure_media(image, "ppt/media", "../media", media_counter, &mut next_rel_num, slide_rels)?;
+    Ok(SlideMediaRefs { primary_rid, svg_rid })
 }
 
 fn compute_figure_placement(slide_size: PptxSlideSize, has_title: bool, native_w: i64, native_h: i64) -> SlidePlacement {
