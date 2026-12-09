@@ -82,6 +82,56 @@ impl Token {
     }
 }
 
+/// Tracks a skipped HTML element and its same-name nesting depth.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SkipTag {
+    state: Option<(String, usize)>,
+}
+
+/// Outcome of feeding one token to [`SkipTag::advance`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipStep {
+    /// Not currently skipping; the caller should process the token normally.
+    NotSkipping,
+    /// Token was consumed inside the skipped element.
+    Skipped,
+    /// Token closed the outermost skipped element with the given tag name.
+    Closed(String),
+}
+
+impl SkipTag {
+    /// Begins skipping `tag` unless it is void/self-closing.
+    pub fn start(&mut self, tag: &Tag) {
+        if !tag.is_void() {
+            self.state = Some((tag.name.clone(), 1));
+        }
+    }
+
+    /// True if a skipped element is still open.
+    pub fn is_active(&self) -> bool {
+        self.state.is_some()
+    }
+
+    /// Consumes `token` if currently skipping.
+    pub fn advance(&mut self, token: &Token) -> SkipStep {
+        let Some((name, depth)) = self.state.as_mut() else {
+            return SkipStep::NotSkipping;
+        };
+        match &token.kind {
+            Kind::Start(tag) if tag.name == *name && !tag.is_void() => *depth += 1,
+            Kind::End(end) if end == name => {
+                *depth -= 1;
+                if *depth == 0 {
+                    let closed = self.state.take().map(|(n, _)| n).unwrap_or_default();
+                    return SkipStep::Closed(closed);
+                }
+            }
+            _ => {}
+        }
+        SkipStep::Skipped
+    }
+}
+
 pub fn is_void_name(name: &str) -> bool {
     matches!(name, "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr")
 }

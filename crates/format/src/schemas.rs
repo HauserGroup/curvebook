@@ -4,7 +4,9 @@ use curvebook_doc::schema::{
     DRAFT_2020_12_SCHEMA_URI, JsonSchema, SchemaNode, SchemaType, SchemaTypeSpec, array_schema, bool_schema, const_string_schema, enum_schema,
     integer_schema, map_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
-use curvebook_doc::{CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_PLATE_WELLS, MAX_TITLE_BYTES, SheetId};
+use curvebook_doc::{
+    CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_PLATE_WELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, SheetId,
+};
 
 use crate::plate::CURRENT_PLATE_MAP_VERSION;
 use crate::recovery::{CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION};
@@ -20,6 +22,13 @@ fn to_json_value(node: &SchemaNode) -> serde_json::Value {
     serde_json::to_value(node).unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()))
 }
 
+const MAX_MANIFEST_PATH_CHARS: u64 = 4_096;
+const MAX_BATCH_INPUTS: u64 = 500;
+const MAX_BATCH_COMMANDS: u64 = 2_000;
+const MAX_BATCH_EXPORTS: u64 = 500;
+const MIN_BATCH_RASTER_DPI: i64 = 18;
+const MAX_BATCH_RASTER_DPI: i64 = 2_400;
+
 /// Draft 2020-12 JSON Schema for native archive `manifest.json` (`ArchiveManifest`).
 pub fn archive_manifest_schema() -> serde_json::Value {
     let sheet_entry = object_schema(
@@ -27,7 +36,7 @@ pub fn archive_manifest_schema() -> serde_json::Value {
             ("id", ref_schema(SheetId::schema_name())),
             ("section", ref_schema("SheetSection")),
             ("title", string_schema().with_max_length(MAX_TITLE_BYTES as u64)),
-            ("csv_path", nullable_schema(string_schema())),
+            ("csv_path", nullable_schema(string_schema().with_max_length(MAX_MANIFEST_PATH_CHARS))),
             ("crc32", nullable_schema(integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(u32::MAX)))),
         ],
         &["id", "section", "title", "csv_path", "crc32"],
@@ -39,7 +48,7 @@ pub fn archive_manifest_schema() -> serde_json::Value {
         vec![
             ("asset_id", string_schema().with_pattern("^img-[0-9a-f]{16}$")),
             ("media_type", ref_schema("ImageMimeKind")),
-            ("path", string_schema()),
+            ("path", string_schema().with_max_length(MAX_MANIFEST_PATH_CHARS)),
             ("byte_len", integer_schema().with_minimum_i64(0).with_maximum_i64(MAX_IMAGE_ASSET_BYTES as i64)),
             ("crc32", integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(u32::MAX))),
         ],
@@ -55,8 +64,8 @@ pub fn archive_manifest_schema() -> serde_json::Value {
             ("kind", enum_schema(&["Project", "Template"])),
             ("title", string_schema().with_max_length(MAX_TITLE_BYTES as u64)),
             ("document_crc32", integer_schema().with_minimum_i64(0).with_maximum_i64(i64::from(u32::MAX))),
-            ("sheets", array_schema(ref_schema("SheetManifestEntry"))),
-            ("assets", array_schema(ref_schema("AssetManifestEntry"))),
+            ("sheets", SchemaNode { max_items: Some(MAX_SHEETS_PER_PROJECT as u64), ..array_schema(ref_schema("SheetManifestEntry")) }),
+            ("assets", SchemaNode { max_items: Some(MAX_PROJECT_IMAGE_ASSETS as u64), ..array_schema(ref_schema("AssetManifestEntry")) }),
         ],
         &["format", "schema_version", "kind", "title", "document_crc32", "sheets"],
         false,
@@ -229,11 +238,13 @@ const BATCH_EXPORT_FORMATS: &[&str] = &[
     "tiff",
     "tif",
     "emf",
+    "pptx",
+    "docx",
 ];
 
 fn batch_command_property_schema(key: &str) -> Option<SchemaNode> {
     match key {
-        "cmd" | "command" | "method" => Some(string_schema().with_min_length(1)),
+        "cmd" | "command" | "method" => Some(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)),
         "id" => Some(SchemaNode::default()),
         "params" => Some(nullable_object_schema()),
         _ => None,
@@ -242,9 +253,11 @@ fn batch_command_property_schema(key: &str) -> Option<SchemaNode> {
 
 fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
     match key {
-        "out" | "path" | "sheet" | "sheet_id" | "sheetId" | "ttf_font" | "ttfFont" => Some(nullable_schema(string_schema().with_min_length(1))),
+        "out" | "path" | "sheet" | "sheet_id" | "sheetId" | "ttf_font" | "ttfFont" => {
+            Some(nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)))
+        }
         "format" => Some(enum_schema(BATCH_EXPORT_FORMATS)),
-        "dpi" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(i64::from(u16::MAX)))),
+        "dpi" => Some(nullable_schema(integer_schema().with_minimum_i64(MIN_BATCH_RASTER_DPI).with_maximum_i64(MAX_BATCH_RASTER_DPI))),
         "pretty" | "experimental" => Some(nullable_schema(bool_schema())),
         "tab_index" | "tabIndex" => Some(nullable_schema(integer_schema().with_minimum_i64(0))),
         "pdf_version" | "pdfVersion" => Some(string_schema()),
@@ -255,18 +268,20 @@ fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
 fn batch_root_property_schema(key: &str) -> Option<SchemaNode> {
     match key {
         "schema" => Some(const_string_schema(BATCH_SCHEMA_V1)),
-        "template" | "project" => Some(nullable_schema(string_schema().with_min_length(1))),
-        "inputs" => Some(nullable_schema(array_schema(ref_schema("BatchInput")))),
-        "commands" => Some(nullable_schema(array_schema(ref_schema("BatchCommand")))),
-        "exports" => Some(nullable_schema(array_schema(ref_schema("BatchExport")))),
+        "template" | "project" => Some(nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))),
+        "inputs" => Some(nullable_schema(SchemaNode { max_items: Some(MAX_BATCH_INPUTS), ..array_schema(ref_schema("BatchInput")) })),
+        "commands" => Some(nullable_schema(SchemaNode { max_items: Some(MAX_BATCH_COMMANDS), ..array_schema(ref_schema("BatchCommand")) })),
+        "exports" => Some(nullable_schema(SchemaNode { max_items: Some(MAX_BATCH_EXPORTS), ..array_schema(ref_schema("BatchExport")) })),
         _ => None,
     }
 }
 
 /// Draft 2020-12 JSON Schema for headless batch runner manifests (`curvebook.batch.v1`).
 pub fn batch_v1_schema() -> serde_json::Value {
-    let input_props: Vec<(&str, SchemaNode)> =
-        BATCH_MANIFEST_INPUT_KEYS.iter().map(|&key| (key, nullable_schema(string_schema().with_min_length(1)))).collect();
+    let input_props: Vec<(&str, SchemaNode)> = BATCH_MANIFEST_INPUT_KEYS
+        .iter()
+        .map(|&key| (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))))
+        .collect();
     let batch_input = object_schema(input_props, &[], false).with_title("BatchInput");
 
     let command_props: Vec<(&str, SchemaNode)> =

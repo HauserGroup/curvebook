@@ -276,7 +276,7 @@ Related behaviour:
 
 ## Error codes and limits {#error-codes}
 
-Every validation, format, policy, solver, and I/O failure reports a stable `snake_case` error code. See the [Tables & Error Codes Registry](registry/tables.html#error-codes) for the full code list, [Control protocol and batch errors](automation/control-and-batch.md#error-codes) for wire payload fields, and [Files, import and export](files.md) for container and version limits (schema version 10 for projects, version 1 for `.cbplate` and `preferences.json`).
+Every validation, format, policy, solver, and I/O failure reports a stable `snake_case` error code. See the [Tables & Error Codes Registry](registry/tables.html#error-codes) for the full code list, [Control protocol and batch errors](automation/control-and-batch.md#error-codes) for wire payload fields, and [Files, import and export](files.md) for container and version limits (schema version 11 for projects, version 1 for `.cbplate` and `preferences.json`).
 
 ---
 

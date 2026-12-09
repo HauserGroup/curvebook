@@ -21,6 +21,7 @@
           "$ref": "#/$defs/ImageMimeKind"
         },
         "path": {
+          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -62,6 +63,7 @@
           ]
         },
         "csv_path": {
+          "maxLength": 4096,
           "type": [
             "string",
             "null"
@@ -108,6 +110,7 @@
       "items": {
         "$ref": "#/$defs/AssetManifestEntry"
       },
+      "maxItems": 256,
       "type": "array"
     },
     "document_crc32": {
@@ -135,6 +138,7 @@
       "items": {
         "$ref": "#/$defs/SheetManifestEntry"
       },
+      "maxItems": 500,
       "type": "array"
     },
     "title": {

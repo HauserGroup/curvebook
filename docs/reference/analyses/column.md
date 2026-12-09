@@ -41,7 +41,7 @@ This analysis summarizes the distribution of each column, tests for Gaussian or 
   - For a zero-variance column, the analysis reports the constant summaries and leaves out the *t* statistics. A column with no finite numeric values returns an empty-input error.
 - **References and verification:**
   - References: Hyndman & Fan (1996) Type-6 quantiles; Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Royston (1995) AS R94; D'Agostino, Belanger & D'Agostino (1990); Anscombe & Glynn (1983); Stephens (1986); Lilliefors (1967) & Dallal & Wilkinson (1986); Pratt (1959) & Hollander, Wolfe & Chicken (2014); Kirkwood (1979).
-  - Verified against: NIST StRD Univariate benchmarks, `R 4.5.2` (`boot::boot.ci`), `SciPy 1.18.1` (`normaltest`, `anderson`, `scipy.stats.bootstrap`), `mpmath` exact BCa formulas, and `statsmodels 0.15.0` (`normal_ad`, `lilliefors`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: NIST StRD Univariate benchmarks, `R 4.6.1` (`boot::boot.ci`), `SciPy 1.18.1` (`normaltest`, `anderson`, `scipy.stats.bootstrap`), `mpmath` exact BCa formulas, and `statsmodels 0.15.0` (`normal_ad`, `lilliefors`) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -98,7 +98,7 @@ This analysis compares two independent groups, two matched sets of values, or on
   - Exact Wilcoxon signed-rank distributions run for small zero- and tie-free samples. When $m \cdot n > 40000$, Hodges–Lehmann selection switches to $O((m+n)\log(mn))$. Incomplete paired rows are dropped listwise, and the omission is recorded in the audit notes.
 - **References and verification:**
   - References: Student (1908); Welch (1947); Satterthwaite (1946); Schuirmann (1987) & Lakens (2017) (TOST equivalence); Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Rouder et al. (2009), Jeffreys (1961) & Ly, Verhagen & Wagenmakers (2016) (JZS Bayes factors); Mann & Whitney (1947); Streitberg & Röhmel (1986); Brunner & Munzel (2000) & Neubert & Brunner (2007); Wilcoxon (1945); Pratt (1959); Hodges & Lehmann (1963); Smirnov (1948) & Hodges (1958); Dixon & Mood (1946); Cohen (1988), Hedges (1981) & Steiger & Fouladi (1997); Cliff (1993) & Wendt (1972) / Kerby (2014); Levene (1960) & Brown & Forsythe (1974a).
-  - Verified against: `R 4.5.2` (`stats::ks.test`, `stats::t.test`, `boot::boot.ci`, `pt`, `pf`), `SciPy 1.18.1` (`scipy.stats.nct`, `scipy.stats.bootstrap`), 30-digit `mpmath.quad` log-space JZS integrals and exact BCa formulas, and published exact rank benchmarks ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (`stats::ks.test`, `stats::t.test`, `boot::boot.ci`, `pt`, `pf`), `SciPy 1.18.1` (`scipy.stats.nct`, `scipy.stats.bootstrap`), 30-digit `mpmath.quad` log-space JZS integrals and exact BCa formulas, and published exact rank benchmarks ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -127,7 +127,7 @@ This analysis compares $k \ge 2$ groups. Groups in independent columns are compa
   - Kruskal–Wallis evaluates exact conditional permutation *P* values for small samples ($k = 2$ up to $N \le 250$; $k = 3$ up to $N \le 25$; $k \ge 4$ within bounded meet-in-the-middle splits, covering designs such as $(5,5,5,5)$ and $(3,3,3,3,3)$ with or without ties). Above that budget, it falls back to the tie-corrected $\chi^2(k - 1)$ approximation.
 - **References and verification:**
   - References: Zar (2010); Welch (1951); Levene (1960) & Brown & Forsythe (1974a,b); Steiger (2004); Mauchly (1940); Greenhouse & Geisser (1959); Huynh & Feldt (1976); Patterson & Thompson (1971); Wolfinger (1993); Pinheiro & Bates (1996, 2000); Kenward & Roger (1997); Fai & Cornelius (1996); Kruskal & Wallis (1952); Iman, Quade & Alexander (1975); Streitberg & Röhmel (1986); Baglivo, Olivier & Pagano (1992); Meyer & Seaman (2013); Friedman (1937); Holm (1979); Duncan (1955); Tukey (1949/1953) & Kramer (1956); Newman (1939) & Keuls (1952); Dunnett (1955, 1980); Games & Howell (1976); Tamhane (1979); Dunn (1964); Piepho (2004).
-  - Verified against: NIST StRD ANOVA benchmarks and `R 4.5.2` (`stats`, `nlme`, `oneway.test`, `kruskal.test`, `friedman.test`, `p.adjust`, `ptukey`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: NIST StRD ANOVA benchmarks and `R 4.6.1` (`stats`, `nlme`, `oneway.test`, `kruskal.test`, `friedman.test`, `p.adjust`, `ptukey`) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -149,7 +149,7 @@ This analysis fits a hierarchical mixed-effects model that separates the fixed t
 - **Edge cases and limits:** REML models unequal numbers of technical replicates per subcluster, and unequal numbers of subclusters per group, directly rather than pooling them without weights. Non-numeric and excluded replicates are ignored.
 - **References and verification:**
   - References: Zar (2010); Satterthwaite (1946); Kenward & Roger (1997).
-  - Verified against: `R 4.5.2` (REML, Kenward–Roger, and hierarchical group-mean variance benchmarks) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (REML, Kenward–Roger, and hierarchical group-mean variance benchmarks) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -170,7 +170,7 @@ This analysis measures agreement between two quantitative assays applied to the 
 - **Edge cases and limits:** With `percent_difference: true`, the analysis requires strictly positive measurements ($A > 0$ and $B > 0$) and rejects any non-positive pair. Incomplete rows are skipped. Pre-summarized tables are rejected, because the method needs matched pairs from individual subjects.
 - **References and verification:**
   - References: Bland & Altman (1986, 1999).
-  - Verified against: `R 4.5.2` and Bland & Altman (1986) Table 1 ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` and Bland & Altman (1986) Table 1 ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -188,7 +188,7 @@ This analysis builds an empirical receiver operating characteristic (ROC) curve 
 - **Edge cases and limits:** Ties at a threshold are handled with midpoint ranks. LR+ is left blank when $\text{Specificity} = 1$. Default `de_long` requires at least 2 observations in each group (`n_controls >= 2` and `n_cases >= 2`); `hanley_mc_neil` and `newcombe` accept single-subject groups ($n \ge 1$).
 - **References and verification:**
   - References: DeLong, DeLong & Clarke-Pearson (1988); Hanley & McNeil (1982); Newcombe (2006); Youden (1950).
-  - Verified against: `R 4.5.2` and published DeLong, Hanley–McNeil, and Newcombe benchmarks ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` and published DeLong, Hanley–McNeil, and Newcombe benchmarks ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -211,7 +211,7 @@ This analysis tests the null hypothesis that the selected groups have equal popu
   - Tables other than Column and Multiple Variables are rejected.
 - **References and verification:**
   - References: Levene (1960); Brown & Forsythe (1974a); Zar (2010, ch. 10).
-  - Verified against: `SciPy 1.18.1` (`scipy.stats.levene`) and `R 4.5.2` (`anova(lm(|x - c| ~ g))`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `SciPy 1.18.1` (`scipy.stats.levene`) and `R 4.6.1` (`anova(lm(|x - c| ~ g))`) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -245,7 +245,7 @@ This analysis partitions numeric observations into uniform right-closed interval
   - When explicit bounds omit lower-tail values, cumulative counts still include observations strictly below the first bin edge so cumulative frequency matches the exact empirical CDF at every upper bin edge.
 - **References and verification:**
   - References: Sturges (1926); Scott (1979); Freedman & Diaconis (1981); Hyndman & Fan (1996).
-  - Verified against: `R 4.5.2` (`hist`, `nclass.Sturges`, `nclass.scott`, `nclass.FD`, `ecdf`, `dnorm`, `pnorm`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (`hist`, `nclass.Sturges`, `nclass.scott`, `nclass.FD`, `ecdf`, `dnorm`, `pnorm`) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -265,7 +265,7 @@ This analysis treats one or more numeric columns of raw *P* values $p \in [0.0, 
 - **Edge cases and limits:** The analysis rejects values outside $[0.0, 1.0]$, non-finite numbers, and pre-summarized subcolumns, and it requires `threshold` to lie strictly inside $(0.0, 1.0)$. Blank and excluded cells are skipped. Exact ties keep equal ranks, and the adjusted values stay monotone.
 - **References and verification:**
   - References: Bonferroni (1936) & Dunn (1961); Holm (1979); Hochberg (1988); Hommel (1988); Wright (1992); Shaffer (1995); Sarkar & Chang (1997); Sarkar (1998); Šídák (1967); Holland & Copenhaver (1987); Benjamini & Hochberg (1995); Benjamini & Yekutieli (2001); Benjamini, Krieger & Yekutieli (2006).
-  - Verified against: `R 4.5.2` (`p.adjust`) and `statsmodels 0.15.0` (`multipletests(method="fdr_tsbky")`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (`p.adjust`) and `statsmodels 0.15.0` (`multipletests(method="fdr_tsbky")`) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -293,4 +293,4 @@ Power analysis plans sample sizes ($n_1$, $n_2$, $N$) before a study, computes t
 - **Edge cases and limits:** The calculations use noncentral $t$, $F$, and $\chi^2$ distribution functions that stay accurate in the tails, with Brent–Dekker root finding. Solving for sample size fails when the effect is zero or when $p_1 = p_2$. `r_squared` must lie in $[0, 1)$, and proportions must lie in $[0, 1]$.
 - **References and verification:**
   - References: Cohen (1988); Owen (1965) noncentral-$t$; Fleiss, Tytun & Ury (1980) & Fleiss, Levin & Paik (2003); Chow, Shao & Wang (2008); Fisher (1921).
-  - Verified against: `R 4.5.2` (`pwr` package) and exact noncentral distributions ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (`pwr` package) and exact noncentral distributions ([statistics evidence](../../evidence/statistics.md)).

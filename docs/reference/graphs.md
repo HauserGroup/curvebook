@@ -102,8 +102,8 @@ Every axis can be split into 1 to 3 contiguous range segments. Each segment has 
 
 ## Colour palettes, colormaps and CVD preview {#palettes-and-cvd}
 
-- **Qualitative scientific palettes:** Okabe–Ito (the default, an 8-colour palette that is safe for colour vision deficiency), Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, and Monochrome Print. Switch schemes from **Palette** on the toolbar or from the **Data** tab of the Graph Inspector.
-- **Continuous colormaps:** Viridis, Cividis, Plasma, Diverging Blue–Red, and Grayscale are perceptually uniform ramps interpolated in Oklab. Custom ramps accept up to 256 stops, and discrete sampling accepts up to 4,096 samples.
+- **Qualitative scientific palettes:** Okabe–Ito (the default, an 8-colour palette that is safe for colour vision deficiency), Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, ColorBrewer Set2, ColorBrewer Dark2, and Monochrome Print. Switch schemes from **Palette** on the toolbar or from the **Data** tab of the Graph Inspector.
+- **Continuous colormaps:** Viridis, Cividis, Plasma, Batlow, Lipari, Bam, Berlin, Diverging Blue–Red, PuOr, and Grayscale are perceptually uniform ramps interpolated in Oklab. Custom ramps accept up to 256 stops, and discrete sampling accepts up to 4,096 samples.
 - **Live CVD and grayscale preview:** The canvas viewport applies the Machado (2009) deuteranopia, protanopia, and tritanopia matrices and a grayscale-print matrix (`"grayscale"`). The preview does not change stored figure colours or exported vector files.
 
 ---
@@ -140,12 +140,12 @@ Preflight inspects the compiled vector primitives before export. It shows a warn
 |---|---|---|---|
 | **SVG 1.1** | `export.svg`, `graph.exportSvg` | Exact vector paths, embedded fonts or outlined glyphs, and structural validation. | Finite bounds; coordinate precision 0 to 6 (default 3). |
 | **PDF 1.7** | `export.pdf`, `graph.exportPdf` | Zlib-compressed vectors, sRGB, CMYK, or Grayscale colour, multiple pages, trim and bleed boxes, and RTL BiDi text. | 64 pages, 500,000 primitives, and 32 MiB of output. |
-| **PNG & TIFF** | `export.png`, `export.tiff`, `graph.exportPng` | 4×4 subpixel antialiasing, sizing by DPI or pixels, resolution metadata, and LZW or Deflate TIFF compression. | 16,384 px per side; 67,108,864 total pixels (equivalent to 8,192 × 8,192). |
+| **PNG, TIFF & JPEG** | `export.png`, `export.tiff`, `export.jpg`, `graph.exportPng` | 4×4 subpixel antialiasing, sizing by DPI or pixels, resolution metadata, LZW or Deflate TIFF compression, and configurable JPEG quality. | 16,384 px per side; 67,108,864 total pixels (equivalent to 8,192 × 8,192). |
 | **Windows EMF (`.emf`)** | `graph.exportEmf`, `layout.exportEmf` | Clean-room little-endian ECMA-234 vector records with Unicode text. | Finite positive dimensions within the 32-bit EMF byte limit. |
 
 Format-specific export options:
 
 - **SVG:** Options include `pretty`, `include_xml_declaration`, `include_metadata`, `outline_text` (glyphs drawn as paths), and coordinate `precision`. `embed_fonts` embeds bundled TrueType faces when compiled into the build, or emits a warning (`svg_embed_fonts_unavailable`) when no embeddable faces are available.
 - **PDF 1.7:** Options include `compress_streams`. Text can use the 14 standard PDF fonts (WinAnsi text encoding plus the standard Symbol font), embedded TrueType fonts, or `outline_text` vector glyphs. Output supports alpha transparency, sRGB, CMYK, and Grayscale colour spaces, and physical `trim_pt` and `bleed_pt` boxes.
-- **PNG & TIFF:** Rasterization uses 4×4 subpixel coverage antialiasing with a Bézier flatness tolerance of 0.15 px. PNG files carry `pHYs` resolution metadata, and TIFF files carry `dpi` metadata. TIFF can be uncompressed or use LZW or Deflate compression. The aspect ratio is always preserved: if a uniform DPI target would exceed the size limits, the export returns an explicit limit error instead of stretching the image.
+- **PNG, TIFF & JPEG:** Rasterization uses 4×4 subpixel coverage antialiasing with a Bézier flatness tolerance of 0.15 px. PNG files carry `pHYs` resolution metadata, TIFF files carry `dpi` metadata (uncompressed, LZW, or Deflate), and JPEG (`export.jpg`) writes opaque RGB output with configurable quality. The aspect ratio is always preserved: if a uniform DPI target would exceed the size limits, the export returns an explicit limit error instead of stretching the image.
 - **Windows EMF:** Output uses `MM_ANISOTROPIC` mapping, with frame coordinates in units of 0.01 mm and a logical precision of 20 twips per point. It supports cubic Bézier curves, Unicode text records, and an optional BGRA DIB raster fallback.

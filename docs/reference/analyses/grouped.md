@@ -38,7 +38,7 @@ This analysis fits fixed-effects or repeated-measures factorial linear models, a
   - With `fit_reml_on_missing: false`, missing repeated-measures cells cause an error.
 - **References and verification:**
   - References: Searle (1987); Maxwell, Delaney, & Kelley (2017); Greenhouse & Geisser (1959); Huynh & Feldt (1976); Lecoutre (1991); Zar (2010); Lindstrom & Bates (1988); Pinheiro & Bates (1996); Kenward & Roger (1997); Fai & Cornelius (1996).
-  - Verified against: `R 4.5.2` (`aov`, `lm`, `nlme::lme`, `nlme::gls`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (`aov`, `lm`, `nlme::lme`, `nlme::gls`) ([statistics evidence](../../evidence/statistics.md)).
 
 ---
 
@@ -59,4 +59,4 @@ This analysis runs a separate independent or paired two-group comparison on ever
 - **Edge cases and limits:** [Pre-summarized subcolumns](../tables.md#subcolumn-modes) are always rejected with `insufficient_data`, because each row needs raw replicates. When a Column table is split into groups, at least 4 columns must be selected, and the count must be even when `paired: true`.
 - **References and verification:**
   - References: Benjamini & Hochberg (1995); Benjamini & Yekutieli (2001); Benjamini, Krieger & Yekutieli (2006); Dunn (1961); Fisher (1935); Hochberg (1988); Holland & Copenhaver (1987); Holm (1979); Hommel (1988); Sarkar & Chang (1997); Sarkar (1998); Wright (1992); Šídák (1967).
-  - Verified against: `R 4.5.2` and `statsmodels 0.15.0` (`multipletests(method="fdr_tsbky")`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` and `statsmodels 0.15.0` (`multipletests(method="fdr_tsbky")`) ([statistics evidence](../../evidence/statistics.md)).

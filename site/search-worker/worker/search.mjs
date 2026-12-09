@@ -56,28 +56,71 @@ export function normaliseQuery (raw) {
  */
 export function makeSnippet (body, matched) {
   if (!body) return ''
-  const words = [...body.matchAll(WORD_RUN)].map((m) => ({
-    start: m.index,
-    end: m.index + m[0].length,
-    hit: matched.has(foldTerm(m[0]))
-  }))
-  const first = words.find((w) => w.hit)
+  const re = new RegExp(WORD_RUN.source, 'gu')
+  const hasTerms = matched && matched.size > 0
+  let first = null
+  const recent = []
+  let m
+  if (hasTerms) {
+    while ((m = re.exec(body)) !== null) {
+      const wStart = m.index
+      const wEnd = wStart + m[0].length
+      if (matched.has(foldTerm(m[0]))) {
+        first = { start: wStart, end: wEnd }
+        break
+      }
+      recent.push({ start: wStart, end: wEnd })
+      // Keep only words within SNIPPET_CHARS behind the cursor for boundary selection.
+      const keepFrom = wStart - SNIPPET_CHARS
+      while (recent.length > 1 && recent[0].start < keepFrom) {
+        recent.shift()
+      }
+    }
+  }
+
   let start = 0
   if (first && first.start > SNIPPET_CHARS / 3) {
     const ideal = Math.min(first.start - Math.floor(SNIPPET_CHARS / 3), Math.max(0, body.length - SNIPPET_CHARS))
-    const boundary = words.find((w) => w.start >= ideal)
+    const boundary = recent.find((w) => w.start >= ideal)
     start = boundary ? Math.min(boundary.start, first.start) : first.start
   }
+
   let end = Math.min(body.length, start + SNIPPET_CHARS)
-  if (end < body.length) {
-    const cut = words.find((w) => w.end >= end)
-    if (cut) end = Math.min(cut.end, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
+  const hitSpans = []
+  if (first) {
+    hitSpans.push(first)
+    if (end < body.length && first.end >= end) {
+      end = Math.min(first.end, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
+    } else {
+      while ((m = re.exec(body)) !== null) {
+        const wStart = m.index
+        const wEnd = wStart + m[0].length
+        let reachedEnd = false
+        if (end < body.length && wEnd >= end) {
+          end = Math.min(wEnd, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
+          reachedEnd = true
+        }
+        if (wStart < end && matched.has(foldTerm(m[0]))) {
+          hitSpans.push({ start: wStart, end: wEnd })
+        }
+        if (reachedEnd || wStart >= end) break
+      }
+    }
+  } else if (end < body.length) {
+    const cutRe = new RegExp(WORD_RUN.source, 'gu')
+    while ((m = cutRe.exec(body)) !== null) {
+      const wEnd = m.index + m[0].length
+      if (wEnd >= end) {
+        end = Math.min(wEnd, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
+        break
+      }
+    }
   }
+
   let html = start > 0 ? '… ' : ''
   let at = start
-  for (const w of words) {
+  for (const w of hitSpans) {
     if (w.end <= start || w.start >= end) continue
-    if (!w.hit) continue
     const ws = Math.max(w.start, at)
     const we = Math.min(w.end, end)
     if (we <= ws) continue
@@ -131,35 +174,52 @@ export const MAX_PER_PAGE = 3
  * Keeps the best-scoring hit per URL (enriching snippetless A–Z hits with the matching page
  * section's body and title when both match) and caps results at MAX_PER_PAGE sections per page.
  */
-function diversify (hits) {
-  const byUrl = new Map()
-  const unique = []
-  for (const h of hits) {
-    const existing = byUrl.get(h.url)
-    if (!existing) {
-      const copy = { ...h, terms: [...(h.terms ?? [])] }
-      byUrl.set(h.url, copy)
-      unique.push(copy)
-    } else if (!existing.body && h.body) {
-      existing.body = h.body
-      if (!existing.title && h.title) existing.title = h.title
-      existing.terms = [...new Set([...existing.terms, ...(h.terms ?? [])])]
-    }
-  }
+function diversify (hits, limit = MAX_RESULTS) {
+  const seenUrls = new Set()
+  const retainedByUrl = new Map()
   const perPage = new Map()
-  return unique.filter((h) => {
+  const kept = []
+  let total = 0
+  for (const h of hits) {
+    if (seenUrls.has(h.url)) {
+      const existing = retainedByUrl.get(h.url)
+      if (existing && !existing.body && h.body) {
+        existing.body = h.body
+        if (!existing.title && h.title) existing.title = h.title
+        if (h.terms && h.terms.length > 0) {
+          for (const t of h.terms) {
+            if (!existing.terms.includes(t)) existing.terms.push(t)
+          }
+        }
+      }
+      continue
+    }
+    seenUrls.add(h.url)
     const page = h.url.split('#')[0]
     const n = perPage.get(page) ?? 0
+    if (n >= MAX_PER_PAGE) continue
     perPage.set(page, n + 1)
-    return n < MAX_PER_PAGE
-  })
+    total += 1
+    if (kept.length < limit) {
+      const copy = { ...h, terms: [...(h.terms ?? [])] }
+      retainedByUrl.set(h.url, copy)
+      kept.push(copy)
+    }
+  }
+  return { hits: kept, total }
 }
 
-/** Runs the strict (all words) search, then falls back to any word. */
+/** Runs the strict (all words) search, then falls back to any word (without redundant fuzzy walks). */
 export function runSearch (index, query) {
-  const strict = diversify(index.search(query, SEARCH_OPTIONS))
-  const hits = strict.length > 0 ? strict : diversify(index.search(query, { ...SEARCH_OPTIONS, combineWith: 'OR' }))
-  return { hits: hits.slice(0, MAX_RESULTS), total: hits.length, allWords: strict.length > 0 }
+  const strict = diversify(index.search(query, SEARCH_OPTIONS), MAX_RESULTS)
+  if (strict.total > 0) {
+    return { hits: strict.hits, total: strict.total, allWords: true }
+  }
+  if (!/\s/.test(query.trim())) {
+    return { hits: [], total: 0, allWords: false }
+  }
+  const loose = diversify(index.search(query, { ...SEARCH_OPTIONS, combineWith: 'OR', fuzzy: false }), MAX_RESULTS)
+  return { hits: loose.hits, total: loose.total, allWords: false }
 }
 
 function renderSearch (index, shell, rawQuery) {
@@ -211,8 +271,18 @@ export function createHandler ({ index, shellHtml }) {
   const html = 'text/html; charset=utf-8'
   return {
     fetch (request) {
-      const url = new URL(request.url)
       const method = request.method
+      let url
+      try {
+        url = new URL(request.url)
+      } catch {
+        return respond(
+          method,
+          400,
+          fill(shell, 'Bad request — CurveBook search', '<h1 id="page-title" tabindex="-1">Bad request</h1>' + searchForm('') + fallbackLinks()),
+          html
+        )
+      }
       if (!ROUTES.has(url.pathname)) {
         return respond(
           method,

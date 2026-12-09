@@ -8,7 +8,7 @@
 
 use crate::LoaderError;
 use crate::extract::{ORIGIN, has_uri_scheme};
-use crate::html::{Kind, Tag, tokenize};
+use crate::html::{Kind, SkipStep, SkipTag, Tag, tokenize};
 
 pub const TITLE_SLOT: &str = "{{TITLE}}";
 pub const MAIN_SLOT: &str = "{{MAIN}}";
@@ -54,23 +54,17 @@ pub fn build_shell(html: &str) -> Result<String, LoaderError> {
     let mut out = String::with_capacity(html.len());
     let (mut found_csp, mut found_title, mut found_main) = (false, false, false);
     // Element being dropped (or replaced by a slot) and its nesting depth.
-    let mut skip: Option<(String, usize)> = None;
+    let mut skip = SkipTag::default();
     for t in &tokens {
-        if let Some((name, depth)) = skip.as_mut() {
-            match &t.kind {
-                Kind::Start(tag) if tag.name == *name && !tag.is_void() => *depth += 1,
-                Kind::End(end) if end == name => {
-                    *depth -= 1;
-                    if *depth == 0 {
-                        if matches!(name.as_str(), "title" | "main") {
-                            out.push_str(t.source(html));
-                        }
-                        skip = None;
-                    }
+        match skip.advance(t) {
+            SkipStep::NotSkipping => {}
+            SkipStep::Skipped => continue,
+            SkipStep::Closed(name) => {
+                if matches!(name.as_str(), "title" | "main") {
+                    out.push_str(t.source(html));
                 }
-                _ => {}
+                continue;
             }
-            continue;
         }
         match &t.kind {
             Kind::Start(tag) if tag.name == "meta" && tag.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("content-security-policy")) => {
@@ -83,7 +77,7 @@ pub fn build_shell(html: &str) -> Result<String, LoaderError> {
                 }
                 out.push_str(t.source(html));
                 out.push_str(TITLE_SLOT);
-                skip = Some((tag.name.clone(), 1));
+                skip.start(tag);
             }
             Kind::Start(tag) if tag.name == "main" => {
                 if tag.is_void() || std::mem::replace(&mut found_main, true) {
@@ -91,12 +85,10 @@ pub fn build_shell(html: &str) -> Result<String, LoaderError> {
                 }
                 out.push_str(&rewrite(tag).map_or_else(|| t.source(html).to_owned(), |r| r.to_html()));
                 out.push_str(MAIN_SLOT);
-                skip = Some((tag.name.clone(), 1));
+                skip.start(tag);
             }
             Kind::Start(tag) if tag.name == "form" && tag.has_class("site-search") => {
-                if !tag.is_void() {
-                    skip = Some((tag.name.clone(), 1));
-                }
+                skip.start(tag);
             }
             Kind::Start(tag) if tag.name == "form" => {
                 return Err(contract("unexpected <form> outside class=\"site-search\""));
@@ -108,7 +100,7 @@ pub fn build_shell(html: &str) -> Result<String, LoaderError> {
             _ => out.push_str(t.source(html)),
         }
     }
-    if skip.is_some() {
+    if skip.is_active() {
         return Err(contract("an element the shell replaces is never closed"));
     }
     match (found_csp, found_title, found_main) {
