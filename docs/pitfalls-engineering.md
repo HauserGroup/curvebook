@@ -156,11 +156,11 @@ Swallowed errors (`let _ =`, `.ok()`, `.is_ok()`) make missing work invisible, w
 
 **Check a child's exit status before treating its output as a result.**
 A program that failed before doing anything produces empty output that reads as "zero results".
-*In CurveBook:* `ProcessOutput::success` in `crates/platform/src/process.rs`; the uid probe in `crates/mcp/src/tools.rs` checks it before parsing. Embedded helper scripts for other interpreters (the PowerShell clipboard helpers in `os_integration.rs`) should be exercised on their platform, since nothing compiles them during a normal build.
+*In CurveBook:* `ProcessOutput::success` in `crates/platform/src/process.rs`; the uid/SID probes in `crates/platform/src/private_fs.rs` check it before parsing. Embedded helper scripts for other interpreters (the PowerShell clipboard helpers in `os_integration.rs`) should be exercised on their platform, since nothing compiles them during a normal build.
 
 **Every request gets exactly one terminal reply, including on early errors.**
 A preflight error that returns without the reply the caller is waiting for hangs the client.
-*In CurveBook:* `crates/mcp/src/protocol.rs` returns a JSON-RPC error response for invalid params and unknown methods, and `crates/ui-egui/src/control_io.rs` answers each control line; keep that true for any new early-exit path and test the reply, not only the side effect.
+*In CurveBook:* `crates/mcp/src/protocol.rs` returns a JSON-RPC error response for invalid params and unknown methods, and `crates/ui-egui/src/control_io/` answers each control line; keep that true for any new early-exit path and test the reply, not only the side effect.
 
 ---
 
@@ -184,7 +184,7 @@ Otherwise the UI shows a state that was never persisted.
 
 **Create a private file with its final permissions in the first open.**
 Creating with default permissions and narrowing later leaves a window in which another process can open it.
-*In CurveBook:* `write_control_token_file` in `apps/curvebook/src/main.rs` narrows the token to 0600 in the pre-rename hook, after the bytes are written (while `write_atomic` sets `0o600` at creation in `create_unique_sibling_temp` only when overwriting an existing file); the private directory checks (`ensure_private_uid_dir` in `apps/curvebook/src/main.rs`) are what protect first creation today. New private files should set the mode at creation. Keep temp names short and independent of the target name, as `create_unique_sibling_temp` does by capping the stem.
+*In CurveBook:* `write_control_token_file` in `apps/curvebook/src/main.rs` delegates to `curvebook_platform::private_fs::write_private_secret_file` (`crates/platform/src/private_fs.rs`), which creates private files with `0o600` on Unix and validated protected NTFS DACLs on Windows before writing secret bytes (alongside `ensure_private_uid_dir` for private directories). Route new private secret files through `private_fs.rs`, and keep temp names short and independent of the target name, as `create_unique_sibling_temp` does by capping the stem.
 
 **Create a lock's directory first, and treat only "already exists" as held.**
 On a fresh install the directory is missing, and reading every create error as "someone else holds it" waits forever.
@@ -192,7 +192,7 @@ On a fresh install the directory is missing, and reading every create error as "
 
 **A file that other tools can edit is read as untrusted, with an error that says how to go on.**
 Users, scripts, and version control edit unpacked project directories; a written convention is not a guard.
-*In CurveBook:* unpacked `.curvebook.d/` projects are verified entry by entry in `crates/format/src/archive.rs`; errors should name the file and what to do, not only the parse failure.
+*In CurveBook:* unpacked `.curvebook.d/` projects are verified entry by entry in `crates/format/src/archive/unpacked.rs`; errors should name the file and what to do, not only the parse failure.
 
 **Compare paths as paths, on the text as written.**
 String prefixes match sibling folders (`proj-backup` starts with `proj`), and a lower-cased copy made for keyword matching is wrong for case-sensitive file systems.
@@ -212,7 +212,7 @@ Mapping arbitrary titles or file stems to a safe character set maps distinct inp
 
 **Bound the work, not only what is kept, and check before allocating.**
 A limit on retained items does nothing about an input that makes you visit, expand, or allocate without bound.
-*In CurveBook:* `ZipLimits` (entry count, per-entry and total uncompressed budgets) in `crates/format/src/zip.rs` and `archive.rs`, `MAX_IMPORT_CELLS` in `crates/format/src/csv.rs`, and `read_regular_file_bytes` in `crates/platform/src/fs.rs` (rejects FIFOs and oversized files from metadata before reading). Apply a budget to every consumer of the same input, and stop at the first item over the limit.
+*In CurveBook:* `ZipLimits` (entry count, per-entry and total uncompressed budgets) in `crates/format/src/zip.rs` and `crates/format/src/archive/`, `MAX_IMPORT_CELLS` in `crates/format/src/csv.rs`, and `read_regular_file_bytes` in `crates/platform/src/fs.rs` (rejects FIFOs and oversized files from metadata before reading). Apply a budget to every consumer of the same input, and stop at the first item over the limit.
 
 **Apply a cap on every code path, including fallbacks.**
 A cap on the main parser does nothing if the path chosen for odd input has none.
@@ -224,7 +224,7 @@ A per-step limit does not bound a sequence of steps, and a computation that is c
 
 **When a list is capped, say so and keep the full total beside it.**
 A reader takes a silently capped list, or counts computed from it, for the whole set.
-*In CurveBook:* `crates/engine/src/methods_report.rs` adds a "Showing first N of M stored rows" footnote when it trims a result table. Do the same for any capped MCP output, inspect tree, or report, and test one item past the cap.
+*In CurveBook:* `crates/engine/src/methods_report/results.rs` adds a "Showing first N of M stored rows" footnote when it trims a result table. Do the same for any capped MCP output, inspect tree, or report, and test one item past the cap.
 
 **A reader keeps what it understands and reports what it skipped; unknown is not the default.**
 Rejecting a whole file for one unknown flag loses readable data, while silently substituting defaults for unread content reports facts nobody checked.
@@ -232,11 +232,11 @@ Rejecting a whole file for one unknown flag loses readable data, while silently 
 
 **Size a receiver's limit to the largest legitimate message its sender can produce.**
 A line or frame cap smaller than a real reply fragments it into pieces that never parse.
-*In CurveBook:* `MAX_REQUEST_BYTES` in `crates/mcp/src/protocol.rs`, `MAX_CONTROL_RESPONSE_BYTES` in `crates/mcp/src/tools.rs`, and `MAX_CONTROL_LINE_BYTES` in `crates/ui-egui/src/control_io.rs` must stay consistent; when a reply can grow (screenshots, large inspect trees), test with a payload near the cap.
+*In CurveBook:* `MAX_REQUEST_BYTES` in `crates/mcp/src/protocol.rs`, `MAX_CONTROL_RESPONSE_BYTES` in `crates/mcp/src/tools/gui_tools.rs`, and `MAX_CONTROL_LINE_BYTES` in `crates/ui-egui/src/control_io/transport.rs` must stay consistent; when a reply can grow (screenshots, large inspect trees), test with a payload near the cap.
 
 **A partial update changes only the fields it was given.**
 Treating an omitted field as "reset to default" silently undoes earlier settings.
-*In CurveBook:* `merge_json_struct` and `de_present_opt` in `crates/engine/src/cmd/analysis.rs` (also used by `graph.rs` and `layout.rs`) overlay a patch onto the current spec; test new update commands with omitted, null, and explicit values.
+*In CurveBook:* `merge_json_struct` and `de_present_opt` in `crates/engine/src/cmd/analysis/mod.rs` (also used by `graph.rs` and `layout.rs`) overlay a patch onto the current spec; test new update commands with omitted, null, and explicit values.
 
 **An empty filter selects nothing, or is an error, never "everything".**
 An empty allowlist that falls back to "all" quietly enables what the caller meant to exclude.
@@ -288,7 +288,7 @@ A binary that works in `target/` can fail once renamed, relocated, or shipped wi
 
 **Choose the GPU backends you can use; do not start every backend the library offers.**
 Starting a backend can load a faulty driver that crashes natively before any panic hook or log runs, and default adapter choice can pick a GPU that is not driving the display.
-*In CurveBook:* `run_native_desktop` in `apps/curvebook/src/gui_window.rs` starts eframe with the `wgpu` feature and default backend selection. The compositor already renders on the CPU and only uploads a texture, so a narrow backend set is enough; when touching the native options, keep the library's environment overrides working and consider leaving a startup marker that the next launch can read.
+*In CurveBook:* `run_native_desktop` in `apps/curvebook/src/gui_window/scale_and_app.rs` starts eframe with `wgpu`, filters Windows adapters for `surface_supported` with deterministic device/backend ranking, and writes startup diagnostics via `apps/curvebook/src/startup_log.rs` (see [docs/pitfalls.md](pitfalls.md) #14). The compositor already renders on the CPU and only uploads a texture, so keep backend selection narrow and preserve environment overrides when touching native options.
 
 ---
 
@@ -340,7 +340,7 @@ Editors and scripts on Windows can rewrite every line of a file to CRLF.
 
 **One implementation per rule; call it from every place that needs it.**
 A fix applied to one of two copies leaves the other wrong, with no compiler warning.
-*In CurveBook:* control-token directory resolution (`CURVEBOOK_CONFIG_DIR` and platform private defaults) and private-secret file helpers are shared in `curvebook-platform` (`crates/platform/src/private_fs.rs`, consumed by `apps/curvebook/src/main.rs` and `crates/mcp/src/tools.rs`), while control token limits are defined in both `crates/mcp/src/tools.rs` and `crates/ui-egui/src/control_io.rs`. Keep shared helpers in `curvebook-platform` rather than duplicating them across front ends, and add a regression test at each consumer's public entry point.
+*In CurveBook:* control-token directory resolution (`CURVEBOOK_CONFIG_DIR` and platform private defaults) and private-secret file helpers are shared in `curvebook-platform` (`crates/platform/src/private_fs.rs`, consumed by `apps/curvebook/src/main.rs` and `crates/mcp/src/tools/`), while control line limits are defined in both `crates/mcp/src/tools/gui_tools.rs` and `crates/ui-egui/src/control_io/transport.rs`. Keep shared helpers in `curvebook-platform` rather than duplicating them across front ends, and add a regression test at each consumer's public entry point.
 
 **Build each registry through one function that every front end uses.**
 A front end that assembles its own registry misses what was added elsewhere.
@@ -352,7 +352,7 @@ A list of ids elsewhere drifts silently when items are renamed or removed.
 
 **Read the id scheme before naming anything, and check external naming rules before fixing a public contract.**
 Ids chosen outside the scheme get renamed later, and protocol clients reject names outside their allowed character set.
-*In CurveBook:* [docs/command-ids.md](command-ids.md) and `is_valid_command_id_format` in `crates/engine/tests/core_suite/registry_and_errors.rs`; engine ids are dotted, MCP tool names are derived in snake case and checked by `per_command_mcp_names_are_valid_and_collision_free` in `crates/mcp/src/tools.rs`.
+*In CurveBook:* [docs/command-ids.md](command-ids.md) and `is_valid_command_id_format` in `crates/engine/tests/core_suite/registry_and_errors.rs`; engine ids are dotted, MCP tool names are derived in snake case and checked by `per_command_mcp_names_are_valid_and_collision_free` in `crates/mcp/src/tools/tests.rs`.
 
 **Check which layer owns what a feature calls before planning it.**
 A feature placed in a lower layer cannot reach a higher one, and discovering that mid-implementation forces a redesign.
@@ -400,7 +400,7 @@ Disk or process work in the paint path freezes the window on slow storage and ca
 
 **Lay out from the current settled frame's measurements, not stale previous-frame rects.**
 A size measured after drawing and applied next frame shows every change one frame late, which reads as flicker or drift.
-*In CurveBook:* the `R15` desktop shell ([docs/architecture.md](architecture.md)) drives paint, pointer hit-testing, AccessKit accessibility nodes, and `ui.inspect` (`crates/ui-egui/src/egui_shell/inspect_bridge.rs`) from the same settled `!ctx.will_discard()` `egui` pass (`verify_egui_frame_parity`); measure inside the settled pass, and test that panel geometry stays stable over consecutive frames.
+*In CurveBook:* the `R15` desktop shell ([docs/architecture.md](architecture.md)) drives paint, pointer hit-testing, AccessKit accessibility nodes, and `ui.inspect` (`crates/ui-egui/src/egui_shell/inspect_bridge/`) from the same settled `!ctx.will_discard()` `egui` pass (`verify_egui_frame_parity`); measure inside the settled pass, and test that panel geometry stays stable over consecutive frames.
 
 **When something flickers, render consecutive frames and diff them.**
 Unit tests that check text do not see what is painted over it.

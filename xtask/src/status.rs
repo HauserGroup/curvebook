@@ -909,6 +909,15 @@ fn read_doc(root: &Path, rel: &str, violations: &mut Vec<EvidenceViolation>) -> 
     fs::read_to_string(root.join(rel)).map_err(|e| push_ev(violations, rel, 1, format!("cannot read `{rel}`: {e}"))).ok()
 }
 
+fn has_hardcoded_backtick_count(doc: &str, suffix: &str) -> bool {
+    doc.match_indices(suffix).any(|(pos, _)| {
+        doc.get(..pos)
+            .and_then(|before| before.strip_suffix('`'))
+            .and_then(|before| before.rsplit_once('`'))
+            .is_some_and(|(_, num)| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 fn check_doc_count_parity(root: &Path, live_engine: Option<usize>, live_ui: Option<usize>, violations: &mut Vec<EvidenceViolation>) {
     if let Some(doc) = read_doc(root, "docs/commands.md", violations)
         && let Some(n) = live_engine
@@ -917,15 +926,11 @@ fn check_doc_count_parity(root: &Path, live_engine: Option<usize>, live_ui: Opti
         push_ev(violations, "docs/commands.md", 1, format!("expected `Registered commands: {n}` matching live registry"));
     }
     if let Some(doc) = read_doc(root, "AGENTS.md", violations) {
-        if let Some(n) = live_engine
-            && !doc.contains(&format!("`{n}` commands"))
-        {
-            push_ev(violations, "AGENTS.md", 1, format!("expected `` `{n}` commands `` matching live command registry"));
+        if has_hardcoded_backtick_count(&doc, " commands") {
+            push_ev(violations, "AGENTS.md", 1, "do not hardcode mutable engine command count in `AGENTS.md` (Pitfall #2)");
         }
-        if let Some(n) = live_ui
-            && !doc.contains(&format!("`{n}` entries"))
-        {
-            push_ev(violations, "AGENTS.md", 1, format!("expected `` `{n}` entries `` matching live `UI_COMMANDS` count"));
+        if has_hardcoded_backtick_count(&doc, " entries") {
+            push_ev(violations, "AGENTS.md", 1, "do not hardcode mutable `UI_COMMANDS` count in `AGENTS.md` (Pitfall #2)");
         }
     }
     if let Some(doc) = read_doc(root, "docs/control-protocol.md", violations)
@@ -1001,5 +1006,7 @@ mod tests {
         #[cfg(feature = "docs-site")]
         assert!(live_violations.is_empty(), "{live_violations:?}");
         assert_eq!(count_ui_command_specs_in_source("pub const UI_COMMANDS: &[UiCommandSpec] = &[UiCommandSpec\n{ id: \"a\" }];\n"), Some(1));
+        assert!(has_hardcoded_backtick_count("(`cmd::registry()`, `128` commands)", " commands"));
+        assert!(!has_hardcoded_backtick_count("(`cmd::registry()`)", " commands"));
     }
 }
