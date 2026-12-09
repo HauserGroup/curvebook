@@ -655,7 +655,9 @@ pub fn find_node<'a>(nodes: &'a Value, widget_id: &str) -> Option<&'a Value> {
     nodes.as_array()?.iter().find(|n| n.get("widget_id").and_then(Value::as_str) == Some(widget_id))
 }
 
+#[allow(unused_imports)]
 pub use curvebook_testkit::harness::check_close as assert_close;
+#[allow(unused_imports)]
 pub use curvebook_testkit::harness::check_close as assert_approx;
 
 /// Save current GUI project via `"File/Save"` into `workdir/archive_rel`, then spawn a fresh

@@ -4,7 +4,6 @@
 //! sheet builders, inspection accessors, `approx_eq`, and Base64 codecs) for `crates/engine`.
 
 use std::error::Error;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 

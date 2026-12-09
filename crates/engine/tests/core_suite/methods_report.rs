@@ -2135,10 +2135,12 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     assert!(!rep_skip.contains("using the extra-sum-of-squares F-test"), "must not claim F-test when skipped:\n{rep_skip}");
 
     // 2. CB-409: MV 3-way RM ANOVA and REML zero-variance policy gating.
-    let mut mv_rm_spec = FactorialAnovaSpec::default();
-    mv_rm_spec.multifactor_columns = vec![0, 1, 2];
-    mv_rm_spec.repeated_measures = RepeatedMeasuresDesign::None;
-    mv_rm_spec.three_way_rm_factors = Some([true, false, false]);
+    let mv_rm_spec = FactorialAnovaSpec {
+        multifactor_columns: vec![0, 1, 2],
+        repeated_measures: RepeatedMeasuresDesign::None,
+        three_way_rm_factors: Some([true, false, false]),
+        ..Default::default()
+    };
     let mut res_mv_rm = ResultSheet::new(AnalysisSpec::new("res-mv-rm", "mv-1", AnalysisKind::FactorialAnova(mv_rm_spec)).unwrap()).unwrap();
     res_mv_rm.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_mv_rm);
@@ -2146,11 +2148,13 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     assert!(rep_mv_rm.contains("sphericity"), "expected RM sphericity in MV 3-way RM:\n{rep_mv_rm}");
     assert!(!rep_mv_rm.contains("all factors between-subjects"), "must not report MV 3-way RM as between-subjects:\n{rep_mv_rm}");
 
-    let mut reml_interior_spec = FactorialAnovaSpec::default();
-    reml_interior_spec.repeated_measures = RepeatedMeasuresDesign::RowFactorMatched;
-    reml_interior_spec.mixed_effects_reml = true;
-    reml_interior_spec.residual_covariance = ResidualCovariance::CompoundSymmetry;
-    reml_interior_spec.reml_zero_variance_policy = RemlZeroVariancePolicy::DropZeroRandomTerm;
+    let reml_interior_spec = FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::CompoundSymmetry,
+        reml_zero_variance_policy: RemlZeroVariancePolicy::DropZeroRandomTerm,
+        ..Default::default()
+    };
     let mut res_reml_interior =
         ResultSheet::new(AnalysisSpec::new("res-reml-int", "grp-1", AnalysisKind::FactorialAnova(reml_interior_spec)).unwrap()).unwrap();
     res_reml_interior.status = ResultStatus::UpToDate;

@@ -559,7 +559,7 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
     // to verify paired subject alignment does not shift rows (CB-115 / R30.6).
     let expected_headers = HOSTILE_HEADERS;
     let expected_subjects = ["Subj_01", "Subj_02", "Subj_03", "Subj_04"];
-    let expected_cells = vec![
+    let expected_cells = [
         vec![Cell::number(12.5), Cell::number(1234.56), Cell::number(0.15), Cell::excluded_number(99.95)],
         vec![Cell::empty(), Cell::number(10_000.0), Cell::number(-8.5), Cell::number(0.0125)],
         vec![Cell::number(1234.5), Cell::number(-2500.25), Cell::excluded_number(0.55), Cell::number(42.0)],
