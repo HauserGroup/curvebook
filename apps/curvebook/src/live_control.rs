@@ -11,9 +11,10 @@ use curvebook_math::SafeClamp;
 use curvebook_platform::sync::Mutex;
 use curvebook_render::RenderTargetSpec;
 use curvebook_ui_egui::control_io::{
-    CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_PRE_AUTH_LIFETIME, CONTROL_REQUEST_QUEUE_CAPACITY, ControlClientPool,
-    ControlClientSlotGuard, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES,
-    drain_oversized_control_reader_briefly, read_bounded_control_line_with_eviction, recv_control_reply_bounded,
+    CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_PRE_AUTH_LIFETIME,
+    CONTROL_REQUEST_QUEUE_CAPACITY, ControlClientPool, ControlClientSlotGuard, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_EMPTY_LINES,
+    MAX_PRE_AUTH_FAILURES, drain_oversized_control_reader_briefly, is_http_request_line, read_bounded_control_line_with_eviction,
+    recv_control_reply_bounded,
 };
 pub use curvebook_ui_egui::control_io::{
     CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
@@ -36,6 +37,9 @@ pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = MAX_AUTHENTICATED_CONTROL_CLIE
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(25);
 const ACCEPT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(1);
 const CLIENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum wall-clock wait for an authenticated live-control request to enter the UI queue
+/// while the queue is saturated (separate from waiting for long-running replies).
+const AUTHENTICATED_SEND_DEADLINE: Duration = Duration::from_secs(2);
 
 /// RAII guard that stops and joins the live-window control accept thread (and drains active client
 /// response flushes up to a bounded timeout) on drop.
@@ -160,41 +164,90 @@ impl LiveControlBridge {
         evicted: Option<Arc<AtomicBool>>,
         deadline: Option<Instant>,
     ) -> Option<LiveControlFrameOutput> {
+        self.dispatch_frame_with_options(
+            raw_bytes,
+            LiveDispatchOptions {
+                conn_authenticated,
+                queue_authenticated: conn_authenticated,
+                evicted,
+                reply_deadline: deadline,
+                send_timeout: AUTHENTICATED_SEND_DEADLINE,
+            },
+        )
+    }
+
+    fn dispatch_frame_with_options(&self, raw_bytes: Vec<u8>, opts: LiveDispatchOptions) -> Option<LiveControlFrameOutput> {
         if self.is_shutdown()
-            || evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
-            || deadline.is_some_and(|limit| Instant::now() >= limit)
+            || opts.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+            || opts.reply_deadline.is_some_and(|limit| Instant::now() >= limit)
         {
             return None;
         }
         let (reply_tx, reply_rx) = mpsc::channel::<Result<LiveControlFrameOutput, String>>();
-        let request = LiveControlRequest { raw_bytes, auth: self.auth.clone(), conn_authenticated, evicted: evicted.clone(), reply_tx };
-        if conn_authenticated {
-            let mut pending_request = request;
-            loop {
-                if self.is_shutdown() {
-                    return None;
-                }
-                match self.request_tx.try_send(pending_request) {
-                    Ok(()) => break,
-                    Err(mpsc::TrySendError::Full(returned)) => {
-                        pending_request = returned;
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(mpsc::TrySendError::Disconnected(_)) => return None,
-                }
-            }
-        } else if self.request_tx.try_send(request).is_err() {
+        let request = LiveControlRequest {
+            raw_bytes,
+            auth: self.auth.clone(),
+            conn_authenticated: opts.conn_authenticated,
+            evicted: opts.evicted.clone(),
+            reply_tx,
+        };
+        if !self.enqueue_live_request(request, &opts) {
             return None;
         }
         if let Some(egui_ctx) = self.egui_ctx_cell.get() {
             egui_ctx.request_repaint();
         }
-        match recv_control_reply_bounded(&reply_rx, &self.shutdown, evicted.as_deref(), deadline) {
+        match recv_control_reply_bounded(&reply_rx, &self.shutdown, opts.evicted.as_deref(), opts.reply_deadline) {
             Some(Ok(out)) => Some(out),
             Some(Err(err)) => Some(closing_window_error_output(&err)),
             None => None,
         }
     }
+
+    fn enqueue_live_request(&self, request: LiveControlRequest, opts: &LiveDispatchOptions) -> bool {
+        if !opts.queue_authenticated {
+            if self.request_tx.try_send(request).is_err() {
+                if let Some(egui_ctx) = self.egui_ctx_cell.get() {
+                    egui_ctx.request_repaint();
+                }
+                return false;
+            }
+            return true;
+        }
+        let send_deadline = match opts.reply_deadline {
+            Some(limit) => (Instant::now() + opts.send_timeout).min(limit),
+            None => Instant::now() + opts.send_timeout,
+        };
+        let mut pending_request = request;
+        loop {
+            if self.is_shutdown() || opts.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return false;
+            }
+            match self.request_tx.try_send(pending_request) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    pending_request = returned;
+                    if let Some(egui_ctx) = self.egui_ctx_cell.get() {
+                        egui_ctx.request_repaint();
+                    }
+                    let remaining = send_deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5).min(remaining));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+            }
+        }
+    }
+}
+
+struct LiveDispatchOptions {
+    conn_authenticated: bool,
+    queue_authenticated: bool,
+    evicted: Option<Arc<AtomicBool>>,
+    reply_deadline: Option<Instant>,
+    send_timeout: Duration,
 }
 
 struct ActiveClientGuard {
@@ -381,6 +434,219 @@ pub fn serve_live_control_io<R: BufRead, W: Write>(
     serve_live_control_io_with_slot(reader, writer, bridge, thread_slot.as_mut(), on_oversized)
 }
 
+struct LiveConnState {
+    conn_authenticated: bool,
+    slot_promoted: bool,
+    pre_auth_deadline: Instant,
+    pre_auth_failures: usize,
+    pre_auth_empty_lines: usize,
+}
+
+impl LiveConnState {
+    fn is_authed(&self) -> bool {
+        self.conn_authenticated || self.slot_promoted
+    }
+
+    fn record_failure(&mut self, bridge: &LiveControlBridge, slot: Option<&ControlClientSlotGuard>) -> bool {
+        self.pre_auth_failures = self.pre_auth_failures.saturating_add(1);
+        if self.pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= self.pre_auth_deadline {
+            return true;
+        }
+        sleep_live_auth_failure_delay(bridge, slot, self.pre_auth_deadline);
+        false
+    }
+}
+
+enum LivePreAuthStep {
+    Continue,
+    Close,
+    Dispatch,
+}
+
+enum LivePreAuthVerdict {
+    Unauthorized(ControlResponse),
+    AuthHandshakeOk(ControlResponse),
+    InlineTokenCommandOk,
+}
+
+fn extract_live_auth_handshake_token(obj: &serde_json::Map<String, Value>) -> Option<&str> {
+    let top = obj.get("token");
+    let nested = obj.get("params").and_then(Value::as_object).and_then(|params| params.get("token"));
+    match (top, nested) {
+        (Some(a), Some(b)) => {
+            let sa = a.as_str()?;
+            let sb = b.as_str()?;
+            if sa == sb { Some(sa) } else { None }
+        }
+        (Some(val), None) | (None, Some(val)) => val.as_str(),
+        (None, None) => None,
+    }
+}
+
+fn unauthorized_live_control_response(id: Value, detail: &str) -> ControlResponse {
+    let message = format!("unauthorized: {detail}");
+    ControlResponse {
+        id,
+        ok: false,
+        result: Value::Null,
+        error: Some(message.clone()),
+        error_detail: Some(serde_json::json!({
+            "code": "unauthorized",
+            "category": "policy",
+            "message": message,
+            "retryable": false,
+            "remediation": "Authenticate with `{\"method\":\"auth\",\"params\":{\"token\":\"<token>\"}}` or include top-level `\"token\"`.",
+        })),
+    }
+}
+
+fn write_live_control_response<W: Write>(writer: &mut W, resp: &ControlResponse) -> io::Result<()> {
+    let mut bytes =
+        serde_json::to_vec(resp).unwrap_or_else(|_| b"{\"id\":\"\",\"ok\":false,\"result\":null,\"error\":\"serialization failure\"}".to_vec());
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+fn evaluate_live_pre_auth_line(trimmed: &str, auth: &ControlAuth) -> LivePreAuthVerdict {
+    let Ok(raw) = serde_json::from_str::<Value>(trimmed) else {
+        return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(Value::String(String::new()), "authentication required"));
+    };
+    let Some(obj) = raw.as_object() else {
+        return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(Value::String(String::new()), "authentication required"));
+    };
+    let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
+    let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+    if raw_method == Some("auth") {
+        let valid = extract_live_auth_handshake_token(obj).is_some_and(|tok| auth.verify(tok));
+        if valid {
+            return LivePreAuthVerdict::AuthHandshakeOk(ControlResponse {
+                id,
+                ok: true,
+                result: serde_json::json!({ "authenticated": true }),
+                error: None,
+                error_detail: None,
+            });
+        }
+        return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing control authentication token"));
+    }
+    if let Some(token_val) = obj.get("token") {
+        if token_val.as_str().is_some_and(|candidate| auth.verify(candidate)) {
+            return LivePreAuthVerdict::InlineTokenCommandOk;
+        }
+        return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid control authentication token"));
+    }
+    LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "authentication required"))
+}
+
+fn is_possible_auth_handshake_frame(raw_bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(raw_bytes) else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if !trimmed.contains("auth") && !trimmed.contains("\\u") {
+        return false;
+    }
+    classify_control_frame(raw_bytes) == ControlFrameKind::Auth
+}
+
+fn handle_live_pre_auth_frame<W: Write>(
+    raw_bytes: &[u8],
+    writer: &mut W,
+    bridge: &LiveControlBridge,
+    slot: &mut Option<&mut ControlClientSlotGuard>,
+    state: &mut LiveConnState,
+) -> io::Result<LivePreAuthStep> {
+    let line = match std::str::from_utf8(raw_bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let resp = ControlResponse {
+                id: Value::String(String::new()),
+                ok: false,
+                result: Value::Null,
+                error: Some(format!("control line is not valid UTF-8: {err}")),
+                error_detail: None,
+            };
+            write_live_control_response(writer, &resp)?;
+            return Ok(if state.record_failure(bridge, slot.as_deref()) { LivePreAuthStep::Close } else { LivePreAuthStep::Continue });
+        }
+    };
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        state.pre_auth_empty_lines = state.pre_auth_empty_lines.saturating_add(1);
+        if state.pre_auth_empty_lines >= MAX_PRE_AUTH_EMPTY_LINES || Instant::now() >= state.pre_auth_deadline {
+            return Ok(LivePreAuthStep::Close);
+        }
+        return Ok(LivePreAuthStep::Continue);
+    }
+    if is_http_request_line(trimmed) {
+        writer.write_all(CONTROL_HTTP_FORBIDDEN_RESPONSE.as_bytes())?;
+        writer.flush()?;
+        return Ok(LivePreAuthStep::Close);
+    }
+    match evaluate_live_pre_auth_line(trimmed, &bridge.auth) {
+        LivePreAuthVerdict::Unauthorized(resp) => {
+            write_live_control_response(writer, &resp)?;
+            Ok(if state.record_failure(bridge, slot.as_deref()) { LivePreAuthStep::Close } else { LivePreAuthStep::Continue })
+        }
+        LivePreAuthVerdict::AuthHandshakeOk(resp) => {
+            if bridge.is_shutdown() {
+                return Ok(LivePreAuthStep::Close);
+            }
+            if let Some(s) = slot.as_deref_mut()
+                && !s.promote_to_authenticated()
+            {
+                write_busy_control_error(writer);
+                return Ok(LivePreAuthStep::Close);
+            }
+            state.slot_promoted = true;
+            state.conn_authenticated = true;
+            write_live_control_response(writer, &resp)?;
+            Ok(LivePreAuthStep::Continue)
+        }
+        LivePreAuthVerdict::InlineTokenCommandOk => {
+            if bridge.is_shutdown() {
+                return Ok(LivePreAuthStep::Close);
+            }
+            if let Some(s) = slot.as_deref_mut()
+                && !s.promote_to_authenticated()
+            {
+                write_busy_control_error(writer);
+                return Ok(LivePreAuthStep::Close);
+            }
+            state.slot_promoted = true;
+            Ok(LivePreAuthStep::Dispatch)
+        }
+    }
+}
+
+fn handle_live_authed_preflight<W: Write>(raw_bytes: &[u8], writer: &mut W) -> io::Result<LivePreAuthStep> {
+    let line = match std::str::from_utf8(raw_bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let resp = ControlResponse {
+                id: Value::String(String::new()),
+                ok: false,
+                result: Value::Null,
+                error: Some(format!("control line is not valid UTF-8: {err}")),
+                error_detail: None,
+            };
+            write_live_control_response(writer, &resp)?;
+            return Ok(LivePreAuthStep::Continue);
+        }
+    };
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(LivePreAuthStep::Continue);
+    }
+    if is_http_request_line(trimmed) {
+        writer.write_all(CONTROL_HTTP_FORBIDDEN_RESPONSE.as_bytes())?;
+        writer.flush()?;
+        return Ok(LivePreAuthStep::Close);
+    }
+    Ok(LivePreAuthStep::Dispatch)
+}
+
 fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -388,29 +654,31 @@ fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
     mut slot: Option<&mut ControlClientSlotGuard>,
     on_oversized: impl FnOnce(&mut W),
 ) -> io::Result<()> {
-    let mut conn_authenticated = false;
-    let mut slot_promoted = slot.as_deref().is_some_and(ControlClientSlotGuard::is_authenticated);
-    let pre_auth_deadline = Instant::now() + CONTROL_PRE_AUTH_LIFETIME;
-    let mut pre_auth_failures: usize = 0;
-    let mut pre_auth_empty_lines: usize = 0;
+    let mut state = LiveConnState {
+        conn_authenticated: false,
+        slot_promoted: slot.as_deref().is_some_and(ControlClientSlotGuard::is_authenticated),
+        pre_auth_deadline: Instant::now() + CONTROL_PRE_AUTH_LIFETIME,
+        pre_auth_failures: 0,
+        pre_auth_empty_lines: 0,
+    };
 
     loop {
-        let is_authed = conn_authenticated || slot_promoted;
-        if !is_authed && (slot.as_deref().is_some_and(ControlClientSlotGuard::is_evicted) || Instant::now() >= pre_auth_deadline) {
+        let is_authed = state.is_authed();
+        if !is_authed && (slot.as_deref().is_some_and(ControlClientSlotGuard::is_evicted) || Instant::now() >= state.pre_auth_deadline) {
             return Ok(());
         }
         let line_cap = if is_authed { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
         let (idle_timeout, line_deadline, hard_deadline, evicted_flag) = if is_authed {
             (CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_LINE_READ_DEADLINE, None, None)
         } else {
-            let remaining = pre_auth_deadline.saturating_duration_since(Instant::now());
+            let remaining = state.pre_auth_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Ok(());
             }
             (
                 CONTROL_CLIENT_IDLE_TIMEOUT.min(remaining),
                 CONTROL_LINE_READ_DEADLINE.min(remaining),
-                Some(pre_auth_deadline),
+                Some(state.pre_auth_deadline),
                 slot.as_deref().map(|s| s.evicted_flag().as_ref()),
             )
         };
@@ -432,53 +700,44 @@ fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
                 return Ok(());
             }
         };
-        if classify_control_frame(&raw_bytes) == ControlFrameKind::Empty {
-            if !is_authed {
-                pre_auth_empty_lines = pre_auth_empty_lines.saturating_add(1);
-                if pre_auth_empty_lines >= MAX_PRE_AUTH_EMPTY_LINES || Instant::now() >= pre_auth_deadline {
-                    return Ok(());
-                }
-            }
-            continue;
+        let step = if is_authed {
+            handle_live_authed_preflight(&raw_bytes, writer)?
+        } else {
+            handle_live_pre_auth_frame(&raw_bytes, writer, bridge, &mut slot, &mut state)?
+        };
+        match step {
+            LivePreAuthStep::Continue => continue,
+            LivePreAuthStep::Close => return Ok(()),
+            LivePreAuthStep::Dispatch => {}
         }
-        let dispatch_evicted = (!is_authed).then(|| slot.as_deref().map(|s| Arc::clone(s.evicted_flag()))).flatten();
-        let dispatch_deadline = (!is_authed).then_some(pre_auth_deadline);
-        let Some(out) = bridge.dispatch_frame_with_limits(raw_bytes, conn_authenticated, dispatch_evicted, dispatch_deadline) else {
+        let is_auth_frame = !state.conn_authenticated && is_possible_auth_handshake_frame(&raw_bytes);
+        let Some(out) = bridge.dispatch_frame_with_options(
+            raw_bytes,
+            LiveDispatchOptions {
+                conn_authenticated: state.conn_authenticated,
+                queue_authenticated: true,
+                evicted: None,
+                reply_deadline: None,
+                send_timeout: AUTHENTICATED_SEND_DEADLINE,
+            },
+        ) else {
             return Ok(());
         };
-        let mut auth_failed_pre_auth = false;
-        if let Some(auth_ok) = out.auth_succeeded {
-            conn_authenticated = auth_ok;
-            if auth_ok {
-                if !slot_promoted {
-                    if let Some(ref mut s) = slot
-                        && !s.promote_to_authenticated()
-                    {
-                        write_busy_control_error(writer);
-                        return Ok(());
-                    }
-                    slot_promoted = true;
-                }
-            } else if !is_authed {
-                auth_failed_pre_auth = true;
-            }
-        } else if !is_authed && !out.close_connection {
-            auth_failed_pre_auth = true;
+        if out.quit {
+            writer.write_all(&out.response_bytes)?;
+            writer.flush()?;
+            bridge.signal_shutdown();
+            return Ok(());
+        }
+        if let Some(auth_ok) = out.auth_succeeded
+            && (is_auth_frame || !auth_ok)
+        {
+            state.conn_authenticated = auth_ok;
         }
         writer.write_all(&out.response_bytes)?;
         writer.flush()?;
-        if out.quit {
-            bridge.signal_shutdown();
-        }
         if out.close_connection {
             return Ok(());
-        }
-        if auth_failed_pre_auth {
-            pre_auth_failures = pre_auth_failures.saturating_add(1);
-            if pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
-                return Ok(());
-            }
-            sleep_live_auth_failure_delay(bridge, slot.as_deref(), pre_auth_deadline);
         }
     }
 }
@@ -2410,6 +2669,252 @@ mod tests {
 
         bridge.signal_shutdown();
         guard.stop();
+        Ok(())
+    }
+
+    fn build_test_live_window(channel: super::LiveControlChannel) -> Result<crate::gui_window::CurveBookNativeApp, Box<dyn std::error::Error>> {
+        use curvebook_format::{CrashRecoveryJournal, MemoryJournalBackend};
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+
+        use crate::desktop_host::{DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime};
+        use crate::gui_window::CurveBookNativeApp;
+
+        let viewport = ViewportMetrics::new(800.0, 600.0, 1.0);
+        let mut runtime = DesktopHostRuntime::new(DesktopHostConfig {
+            in_window_menus: true,
+            new_instance: true,
+            recovery_root: None,
+            initial_viewport: viewport,
+            ..DesktopHostConfig::default()
+        });
+        let outcome = runtime.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport })?;
+        let win_id = outcome.window_id.ok_or("missing opened window id")?;
+        let (journal, _) = CrashRecoveryJournal::open_or_recover(MemoryJournalBackend::new(), "live-slot-test", 60_000, 1_000)?;
+        runtime.window_mut(win_id)?.attach_recovery_journal(journal);
+        Ok(CurveBookNativeApp::new(runtime, win_id, None).with_live_control(channel))
+    }
+
+    #[test]
+    fn live_pre_auth_slot_cap_rejects_inline_token_mutation_and_quit_before_dispatch() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_ui_egui::control_io::ControlClientPool;
+
+        let auth = ControlAuth::from_token("live-slot-cap-preauth-secret")?;
+        let tok = auth.as_str().to_owned();
+        let (bridge, channel) = LiveControlBridge::new(auth.clone());
+        let mut app = build_test_live_window(channel)?;
+        let ctx = eframe::egui::Context::default();
+
+        // Fill 31 authenticated slots, pre-admit 5 clients while 1 slot remains, then promote slot 32.
+        let pool = ControlClientPool::new();
+        let mut held_slots = Vec::with_capacity(MAX_CONCURRENT_CONTROL_CLIENTS);
+        for _ in 0..(MAX_CONCURRENT_CONTROL_CLIENTS - 1) {
+            let mut slot = pool.admit_pre_auth(None).map_err(|()| "admit failed")?;
+            assert!(slot.promote_to_authenticated());
+            held_slots.push(slot);
+        }
+        let mut slot_32 = pool.admit_pre_auth(None).map_err(|()| "admit 32 failed")?;
+        let mut slot_bad = pool.admit_pre_auth(None).map_err(|()| "admit bad failed")?;
+        let mut slot_mut = pool.admit_pre_auth(None).map_err(|()| "admit mut failed")?;
+        let mut slot_quit = pool.admit_pre_auth(None).map_err(|()| "admit quit failed")?;
+        let mut slot_auth = pool.admit_pre_auth(None).map_err(|()| "admit auth failed")?;
+        assert!(slot_32.promote_to_authenticated());
+        assert_eq!(pool.authenticated_count(), MAX_CONCURRENT_CONTROL_CLIENTS);
+
+        // 1. Bad inline token while 32 slots are full replies unauthorized without touching pool or UI queue.
+        let mut bad_reader =
+            Cursor::new(b"{\"id\":\"bad\",\"method\":\"sheet.createData\",\"token\":\"wrong\",\"params\":{\"sheet_id\":\"bad-s\"}}\n".to_vec());
+        let mut bad_out = Vec::new();
+        super::serve_live_control_io_with_slot(&mut bad_reader, &mut bad_out, &bridge, Some(&mut slot_bad), |_| {})?;
+        let bad_json: Value = serde_json::from_slice(&bad_out)?;
+        assert_eq!(bad_json["ok"], json!(false));
+        assert_eq!(bad_json.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+        assert_eq!(app.poll_live_control(&ctx), 0);
+
+        // 2. Valid inline token on mutating command while 32 slots are full replies busy without UI mutation or WAL write.
+        let mut mut_reader = Cursor::new(
+            format!(
+                "{{\"id\":\"mut\",\"method\":\"sheet.createData\",\"token\":\"{tok}\",\"params\":{{\"sheet_id\":\"blocked\",\"title\":\"No\"}}}}\n"
+            )
+            .into_bytes(),
+        );
+        let mut mut_out = Vec::new();
+        super::serve_live_control_io_with_slot(&mut mut_reader, &mut mut_out, &bridge, Some(&mut slot_mut), |_| {})?;
+        let mut_json: Value = serde_json::from_slice(&mut_out)?;
+        assert_eq!(mut_json["ok"], json!(false));
+        assert!(mut_json["error"].as_str().is_some_and(|e| e.contains("busy")));
+        assert_eq!(app.poll_live_control(&ctx), 0);
+        let win_id = app.active_window_id();
+        let win = app.runtime.window(win_id)?;
+        assert!(win.app().document().data_sheets.is_empty(), "blocked inline-token mutation must not modify UiApp");
+        assert!(!win.has_unsaved_changes(), "blocked inline-token mutation must not dirty window or WAL");
+
+        // 3. Valid inline token on `app.quit` while 32 slots are full replies busy without shutting down.
+        let mut quit_reader = Cursor::new(format!("{{\"id\":\"q33\",\"method\":\"app.quit\",\"token\":\"{tok}\"}}\n").into_bytes());
+        let mut quit_out = Vec::new();
+        super::serve_live_control_io_with_slot(&mut quit_reader, &mut quit_out, &bridge, Some(&mut slot_quit), |_| {})?;
+        let quit_json: Value = serde_json::from_slice(&quit_out)?;
+        assert_eq!(quit_json["ok"], json!(false));
+        assert!(quit_json["error"].as_str().is_some_and(|e| e.contains("busy")));
+        assert_eq!(app.poll_live_control(&ctx), 0);
+        assert!(!bridge.is_shutdown());
+        assert!(!app.close_confirmed());
+
+        // 4. Valid `"auth"` handshake while 32 slots are full also replies busy without touching UI queue.
+        let mut auth_reader = Cursor::new(format!("{{\"id\":\"a33\",\"method\":\"auth\",\"params\":{{\"token\":\"{tok}\"}}}}\n").into_bytes());
+        let mut auth_out = Vec::new();
+        super::serve_live_control_io_with_slot(&mut auth_reader, &mut auth_out, &bridge, Some(&mut slot_auth), |_| {})?;
+        let auth_json: Value = serde_json::from_slice(&auth_out)?;
+        assert_eq!(auth_json["ok"], json!(false));
+        assert!(auth_json["error"].as_str().is_some_and(|e| e.contains("busy")));
+        assert_eq!(app.poll_live_control(&ctx), 0);
+
+        drop((slot_32, held_slots));
+        Ok(())
+    }
+
+    #[test]
+    fn live_promoted_inline_token_quit_and_conn_auth_semantics() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_ui_egui::control_io::ControlClientPool;
+
+        let auth = ControlAuth::from_token("live-promoted-quit-auth-secret")?;
+        let tok = auth.as_str().to_owned();
+        let ctx = eframe::egui::Context::default();
+
+        // 1. CB-290: One-shot promoted inline-token `app.quit` writes ack, flushes, and signals shutdown.
+        let (bridge, channel) = LiveControlBridge::new(auth.clone());
+        let mut app = build_test_live_window(channel)?;
+        let pool = ControlClientPool::new();
+        let mut slot_ok_quit = pool.admit_pre_auth(None).map_err(|()| "admit ok quit failed")?;
+        let bridge_bg = bridge.clone();
+        let quit_wire = format!("{{\"id\":\"q-ok\",\"method\":\"app.quit\",\"token\":\"{tok}\"}}\n").into_bytes();
+        let quit_thread = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+            let mut r = Cursor::new(quit_wire);
+            let mut w = Vec::new();
+            super::serve_live_control_io_with_slot(&mut r, &mut w, &bridge_bg, Some(&mut slot_ok_quit), |_| {})?;
+            Ok(w)
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !quit_thread.is_finished() && Instant::now() < deadline {
+            let _ = app.poll_live_control(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ok_quit_bytes = quit_thread.join().map_err(|_| "quit thread panicked")??;
+        let ok_quit_json: Value = serde_json::from_slice(&ok_quit_bytes)?;
+        assert_eq!(ok_quit_json["id"], json!("q-ok"));
+        assert_eq!(ok_quit_json["ok"], json!(true));
+        assert_eq!(ok_quit_json.pointer("/result/quit"), Some(&json!(true)));
+        assert!(bridge.is_shutdown());
+        assert!(app.close_confirmed());
+
+        // 2. Inline-token promotion preserves `conn_authenticated = false` on subsequent tokenless frames.
+        let (bridge2, channel2) = LiveControlBridge::new(auth);
+        let mut app2 = build_test_live_window(channel2)?;
+        let script = format!(
+            "{{\"id\":\"i1\",\"method\":\"ping\",\"token\":\"{tok}\"}}\n\
+             {{\"id\":\"i2\",\"method\":\"ping\"}}\n\
+             {{\"id\":\"i3\",\"method\":\"auth\",\"params\":{{\"token\":\"{tok}\"}}}}\n\
+             {{\"id\":\"i4\",\"method\":\"ping\"}}\n\
+             {{\"id\":\"i5\",\"method\":\"auth\",\"params\":{{\"token\":\"wrong\"}}}}\n\
+             {{\"id\":\"i6\",\"method\":\"ping\"}}\n"
+        );
+        let bridge2_bg = bridge2.clone();
+        let seq_thread = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+            let mut r = Cursor::new(script.into_bytes());
+            let mut w = Vec::new();
+            serve_live_control_io(&mut r, &mut w, &bridge2_bg, |_| {})?;
+            Ok(w)
+        });
+        let seq_deadline = Instant::now() + Duration::from_secs(2);
+        while !seq_thread.is_finished() && Instant::now() < seq_deadline {
+            let _ = app2.poll_live_control(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let seq_bytes = seq_thread.join().map_err(|_| "seq thread panicked")??;
+        let seq_replies: Vec<Value> = String::from_utf8(seq_bytes)?.lines().map(serde_json::from_str).collect::<Result<_, _>>()?;
+        assert_eq!(seq_replies.len(), 6);
+        assert_eq!(seq_replies[0]["ok"], json!(true));
+        assert_eq!(seq_replies[1].pointer("/error_detail/code"), Some(&json!("unauthorized")));
+        assert_eq!(seq_replies[2]["result"]["authenticated"], json!(true));
+        assert_eq!(seq_replies[3]["ok"], json!(true));
+        assert_eq!(seq_replies[4].pointer("/error_detail/code"), Some(&json!("unauthorized")));
+        assert_eq!(seq_replies[5].pointer("/error_detail/code"), Some(&json!("unauthorized")));
+        Ok(())
+    }
+
+    #[test]
+    fn live_authenticated_send_respects_deadline_requests_repaint_and_preserves_slow_reply_wait() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_ui_egui::control_io::CONTROL_REQUEST_QUEUE_CAPACITY;
+
+        let auth = ControlAuth::from_token("live-send-deadline-secret")?;
+        let (bridge, channel) = LiveControlBridge::new(auth.clone());
+        let ctx = eframe::egui::Context::default();
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let repaints_cb = Arc::clone(&repaints);
+        ctx.set_request_repaint_callback(move |_| {
+            repaints_cb.fetch_add(1, Ordering::AcqRel);
+        });
+        let _ = channel.egui_ctx_cell.set(ctx);
+
+        // Saturate the 48-entry inbound queue while the UI loop does not drain.
+        for _ in 0..CONTROL_REQUEST_QUEUE_CAPACITY {
+            let (tx, _rx) = mpsc::channel();
+            bridge
+                .request_tx
+                .try_send(super::LiveControlRequest {
+                    raw_bytes: b"{\"id\":\"fill\",\"method\":\"ping\"}\n".to_vec(),
+                    auth: auth.clone(),
+                    conn_authenticated: true,
+                    evicted: None,
+                    reply_tx: tx,
+                })
+                .map_err(|_| "failed to fill live control queue")?;
+        }
+
+        let start = Instant::now();
+        let timed_out = bridge.dispatch_frame_with_options(
+            b"{\"id\":\"sat\",\"method\":\"ping\"}\n".to_vec(),
+            super::LiveDispatchOptions {
+                conn_authenticated: true,
+                queue_authenticated: true,
+                evicted: None,
+                reply_deadline: None,
+                send_timeout: Duration::from_millis(60),
+            },
+        );
+        let elapsed = start.elapsed();
+        assert!(timed_out.is_none(), "saturated live queue must fail cleanly at send deadline");
+        assert!(elapsed >= Duration::from_millis(45) && elapsed < Duration::from_millis(500), "unexpected send deadline elapsed {elapsed:?}");
+        assert!(repaints.load(Ordering::Acquire) > 0, "TrySendError::Full must request an egui repaint");
+
+        // Drain the queue and verify a slow reply (> send_timeout) still completes without timing out.
+        while channel.request_rx.try_recv().is_ok() {}
+        let slow_worker = std::thread::spawn(move || {
+            if let Ok(req) = channel.request_rx.recv_timeout(Duration::from_secs(1)) {
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = req.reply_tx.send(Ok(LiveControlFrameOutput {
+                    response_bytes: b"{\"id\":\"slow\",\"ok\":true,\"result\":{\"done\":true},\"error\":null}\n".to_vec(),
+                    quit: false,
+                    close_connection: false,
+                    auth_succeeded: None,
+                }));
+            }
+        });
+        let slow_out = bridge
+            .dispatch_frame_with_options(
+                b"{\"id\":\"slow\",\"method\":\"fit.run\"}\n".to_vec(),
+                super::LiveDispatchOptions {
+                    conn_authenticated: true,
+                    queue_authenticated: true,
+                    evicted: None,
+                    reply_deadline: None,
+                    send_timeout: Duration::from_millis(50),
+                },
+            )
+            .ok_or("slow reply after successful enqueue must not be cut short by send deadline")?;
+        let slow_json: Value = serde_json::from_slice(&slow_out.response_bytes)?;
+        assert_eq!(slow_json["ok"], json!(true));
+        assert_eq!(slow_json["id"], json!("slow"));
+        let _ = slow_worker.join();
         Ok(())
     }
 }
