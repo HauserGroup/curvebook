@@ -34,8 +34,8 @@ use crate::special::gamma::deviance_bd0;
 use crate::special::gamma::stirling_err;
 use crate::special::inc_beta::ln_beta_kernel;
 use crate::special::{
-    erfc, erfcx, ln_beta, ln_gamma, ln_reg_beta_xy, ln_reg_gamma_p, ln_reg_gamma_q, norm_isf_raw, norm_ppf_raw, reg_beta_inv_pair, reg_beta_xy,
-    reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv,
+    erfc, erfcx, ln_beta, ln_gamma, ln_reg_beta_xy, ln_reg_gamma_p, ln_reg_gamma_q, norm_isf_raw, norm_ppf_raw, reg_beta_c_inv, reg_beta_inv,
+    reg_beta_inv_pair, reg_beta_xy, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv,
 };
 
 const HALF_LN_2PI: f64 = 0.918_938_533_204_672_7;
@@ -1024,11 +1024,80 @@ pub fn chi2_isf(q: f64, df: f64) -> Result<f64, MathError> {
     }
 }
 
+fn validate_binomial_ci_inputs(k: f64, n: f64, alpha: f64) -> Result<(), MathError> {
+    if !n.is_finite() || n < 1.0 || n.fract() != 0.0 {
+        return Err(MathError::InvalidParameter { name: "n", value: n });
+    }
+    if !k.is_finite() || k < 0.0 || k > n || k.fract() != 0.0 {
+        return Err(MathError::InvalidParameter { name: "k", value: k });
+    }
+    if !alpha.is_finite() || !(0.0 < alpha && alpha < 1.0) {
+        return Err(MathError::InvalidParameter { name: "alpha", value: alpha });
+    }
+    Ok(())
+}
+
+/// Exact two-sided Clopper–Pearson (1934) binomial proportion confidence interval at significance
+/// level `alpha = 1 - confidence` for integer counts `0 <= k <= n` (`n >= 1`).
+///
+/// Evaluates the lower bound via `I^{-1}(k, n - k + 1; alpha / 2)` and the upper bound via the
+/// complementary inverse incomplete beta `reg_beta_c_inv(k + 1, n - k, alpha / 2)` so very small
+/// `alpha` values do not lose upper-tail precision to `1 - alpha / 2` cancellation.
+///
+/// # References
+/// - Clopper, C. J., & Pearson, E. S. (1934). The use of confidence or fiducial limits illustrated
+///   in the case of the binomial. *Biometrika*, 26(4), 404–413.
+///
+/// # Errors
+/// Returns [`MathError::InvalidParameter`] if `n < 1`, `k` is outside `0..=n`, `k` or `n` is
+/// non-integer/non-finite, or `alpha` is outside `(0, 1)`.
+pub fn clopper_pearson_ci(k: f64, n: f64, alpha: f64) -> Result<(f64, f64), MathError> {
+    validate_binomial_ci_inputs(k, n, alpha)?;
+    let half_alpha = 0.5 * alpha;
+    let lo = if k == 0.0 { 0.0 } else { reg_beta_inv(k, n - k + 1.0, half_alpha)? };
+    let hi = if k == n { 1.0 } else { reg_beta_c_inv(k + 1.0, n - k, half_alpha)? };
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err(MathError::DomainError { name: "clopper_pearson_ci", value: if !lo.is_finite() { lo } else { hi } });
+    }
+    Ok((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0)))
+}
+
+/// Two-sided Wilson (1927) score binomial proportion confidence interval (without continuity
+/// correction) at significance level `alpha = 1 - confidence` for integer counts `0 <= k <= n`
+/// (`n >= 1`).
+///
+/// Pins exact `0.0` at `k == 0` and exact `1.0` at `k == n` to prevent floating-point rounding
+/// noise from pushing boundary intervals slightly inside `(0, 1)`.
+///
+/// # References
+/// - Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
+///   *Journal of the American Statistical Association*, 22(158), 209–212.
+///
+/// # Errors
+/// Returns [`MathError::InvalidParameter`] if `n < 1`, `k` is outside `0..=n`, `k` or `n` is
+/// non-integer/non-finite, or `alpha` is outside `(0, 1)`.
+pub fn wilson_score_ci(k: f64, n: f64, alpha: f64) -> Result<(f64, f64), MathError> {
+    validate_binomial_ci_inputs(k, n, alpha)?;
+    let z = norm_two_sided_isf(alpha)?;
+    let p = k / n;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let half = (z / denom) * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).max(0.0).sqrt();
+    let lo = if k == 0.0 { 0.0 } else { (center - half).clamp_or_lo(0.0, 1.0) };
+    let hi = if k == n { 1.0 } else { (center + half).clamp_or_lo(0.0, 1.0) };
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err(MathError::DomainError { name: "wilson_score_ci", value: if !lo.is_finite() { lo } else { hi } });
+    }
+    Ok((lo, hi))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        chi2_cdf, chi2_isf, chi2_ln_sf, chi2_ppf, chi2_sf, f_cdf, f_isf, f_ppf, f_sf, norm_cdf, norm_ln_sf, norm_sf, norm_two_sided_p, student_t_isf,
-        student_t_ln_pdf, student_t_ln_sf, student_t_ln_two_sided_p, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p,
+        chi2_cdf, chi2_isf, chi2_ln_sf, chi2_ppf, chi2_sf, clopper_pearson_ci, f_cdf, f_isf, f_ppf, f_sf, norm_cdf, norm_ln_sf, norm_sf,
+        norm_two_sided_p, student_t_isf, student_t_ln_pdf, student_t_ln_sf, student_t_ln_two_sided_p, student_t_sf, student_t_two_sided_isf,
+        student_t_two_sided_p, wilson_score_ci,
     };
 
     #[test]
@@ -1128,5 +1197,40 @@ mod tests {
             let rel = (q_below - q_at).abs() / q_at;
             assert!(rel <= 1.5e-11, "alpha={alpha}: rel={rel:.3e}");
         }
+    }
+
+    #[test]
+    fn binomial_ci_boundaries_symmetry_and_small_alpha_precision() {
+        // Exact boundary pinning for k = 0 and k = n.
+        let (cp_lo0, cp_hi0) = clopper_pearson_ci(0.0, 10.0, 0.05).unwrap();
+        assert_eq!(cp_lo0, 0.0);
+        // Exact upper bound at k=0: 1 - (alpha/2)^(1/n).
+        let exact_hi0 = 1.0 - (0.025_f64).powf(0.1);
+        assert!((cp_hi0 - exact_hi0).abs() <= 1e-13);
+
+        let (cp_lon, cp_hin) = clopper_pearson_ci(10.0, 10.0, 0.05).unwrap();
+        assert_eq!(cp_hin, 1.0);
+        assert!((cp_lon - (1.0 - exact_hi0)).abs() <= 1e-13);
+
+        let (w_lo0, w_hi0) = wilson_score_ci(0.0, 10.0, 0.05).unwrap();
+        assert_eq!(w_lo0, 0.0);
+        assert!(w_hi0 > 0.0 && w_hi0 < 0.5);
+        let (w_lon, w_hin) = wilson_score_ci(10.0, 10.0, 0.05).unwrap();
+        assert_eq!(w_hin, 1.0);
+        assert!((w_lon - (1.0 - w_hi0)).abs() <= 1e-14);
+
+        // Very small alpha: Clopper-Pearson upper bound must stay strictly < 1 and symmetric.
+        let (cp_s_lo, cp_s_hi) = clopper_pearson_ci(5.0, 10.0, 1e-12).unwrap();
+        assert!(cp_s_lo > 0.0 && cp_s_hi < 1.0);
+        assert!(((cp_s_lo + cp_s_hi) - 1.0).abs() <= 1e-13);
+
+        // Invalid inputs rejected.
+        assert!(clopper_pearson_ci(0.0, 0.0, 0.05).is_err());
+        assert!(clopper_pearson_ci(11.0, 10.0, 0.05).is_err());
+        assert!(clopper_pearson_ci(1.5, 10.0, 0.05).is_err());
+        assert!(clopper_pearson_ci(5.0, 10.0, 0.0).is_err());
+        assert!(clopper_pearson_ci(5.0, 10.0, 1.0).is_err());
+        assert!(wilson_score_ci(f64::NAN, 10.0, 0.05).is_err());
+        assert!(wilson_score_ci(5.0, f64::INFINITY, 0.05).is_err());
     }
 }

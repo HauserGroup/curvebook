@@ -18,10 +18,10 @@ pub mod studentized_range;
 pub mod survival_power;
 
 pub use core::{
-    chi2_cdf, chi2_isf, chi2_ln_pdf, chi2_ln_sf, chi2_pdf, chi2_ppf, chi2_sf, f_cdf, f_isf, f_ln_pdf, f_ln_sf, f_pdf, f_ppf, f_sf, norm_cdf,
-    norm_isf, norm_ln_pdf, norm_ln_sf, norm_ln_two_sided_p, norm_pdf, norm_ppf, norm_sf, norm_two_sided_isf, norm_two_sided_p, student_t_cdf,
-    student_t_isf, student_t_ln_pdf, student_t_ln_sf, student_t_ln_two_sided_p, student_t_pdf, student_t_ppf, student_t_sf, student_t_two_sided_isf,
-    student_t_two_sided_p,
+    chi2_cdf, chi2_isf, chi2_ln_pdf, chi2_ln_sf, chi2_pdf, chi2_ppf, chi2_sf, clopper_pearson_ci, f_cdf, f_isf, f_ln_pdf, f_ln_sf, f_pdf, f_ppf,
+    f_sf, norm_cdf, norm_isf, norm_ln_pdf, norm_ln_sf, norm_ln_two_sided_p, norm_pdf, norm_ppf, norm_sf, norm_two_sided_isf, norm_two_sided_p,
+    student_t_cdf, student_t_isf, student_t_ln_pdf, student_t_ln_sf, student_t_ln_two_sided_p, student_t_pdf, student_t_ppf, student_t_sf,
+    student_t_two_sided_isf, student_t_two_sided_p, wilson_score_ci,
 };
 pub use dunnett::{
     dunnett_loadings_from_sizes, dunnett_one_sided_crit, dunnett_one_sided_crit_loadings, dunnett_one_sided_p, dunnett_one_sided_p_loadings,

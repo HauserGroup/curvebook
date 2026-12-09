@@ -601,8 +601,10 @@ fn validation_non_numeric_x_selection_and_backwards_compat_apis() {
 }
 
 #[test]
-fn auc_skips_unreadable_summary_rows_per_series_without_aborting_siblings() {
-    // R19b-1: Series A has one invalid MeanSdN row (N = 0), while remaining rows & Series B are valid.
+fn auc_rejects_malformed_summary_rows_per_series_without_aborting_siblings() {
+    // CB-379: Series A has an invalid MeanSdN row (N = 0), while Series B is valid.
+    // Malformed summary rows must reject Series A (not silently bridge across them) while leaving
+    // sibling Series B unaffected.
     let sheet = make_xy_mean_sd_n(
         "auc-bad-row",
         &[
@@ -611,8 +613,12 @@ fn auc_skips_unreadable_summary_rows_per_series_without_aborting_siblings() {
         ],
     )
     .unwrap();
+    assert!(matches!(compute_sheet_auc(&sheet, 0, &AucOptions::default()), Err(TransformError::SummaryPoint(_))));
     let res = run_auc(&sheet, AreaUnderCurveSpec::default());
-    // Series A bridges (0, 1) -> (4, 3): area = 4 * 2 = 8.0; Series B (0, 2) -> (2, 4) -> (4, 2): area = 12.0.
-    eq_tol(res.lookup_scalar("NetArea", Some(0)).unwrap(), 8.0, "series A skips invalid row");
+    assert!(res.lookup_scalar("NetArea", Some(0)).is_none(), "malformed summary row must reject Series A");
+    assert!(
+        res.checklist.iter().any(|item| item.status == ChecklistStatus::Warn && item.explanation.contains("HasBadRow")),
+        "expected unavailable-series warning for HasBadRow"
+    );
     eq_tol(res.lookup_scalar("NetArea", Some(1)).unwrap(), 12.0, "series B unaffected");
 }

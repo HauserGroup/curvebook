@@ -16,14 +16,24 @@
 //!   `doi:10.1080/01621459.1979.10481038`.
 //! - Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*. Prentice-Hall.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, ResultCell, ResultScalarEntry, ResultSheet,
     ResultStatus, ResultTab, ResultTabKind, SplineLowessMethod, SplineLowessSpec, TableArchetype, XColumnMode, XyTable,
 };
 use curvebook_math::SafeClamp;
+use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum;
 
 use crate::error::TransformError;
+
+const CANCEL_POLL_STRIDE: usize = 64;
+
+#[inline]
+fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), TransformError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { Err(TransformError::Cancelled) } else { Ok(()) }
+}
 
 /// Exact-evaluation threshold for LOWESS: series with `n <= LOWESS_EXACT_MAX_N` or
 /// `n * q <= LOWESS_EXACT_WORK_LIMIT` evaluate every distinct knot directly (`delta = 0`);
@@ -234,7 +244,16 @@ impl FittedCurveModel {
                             && curr_f.is_finite()
                             && prev_f.abs() > res_tol
                             && prev_f * curr_f < 0.0
-                            && let Some(r) = brent_root(|x| self.eval(x) - y_target, prev_x, curr_x, prev_f, curr_f)
+                            && let Ok(r) = brent_root(
+                                |x| self.eval(x) - y_target,
+                                prev_x,
+                                curr_x,
+                                RootOptions {
+                                    rel_tol: 4.0 * f64::EPSILON,
+                                    abs_tol: 1e-13 * (curr_x - prev_x).abs().max(prev_x.abs().max(curr_x.abs())),
+                                    max_iters: 100,
+                                },
+                            )
                         {
                             roots.push(r);
                         }
@@ -428,7 +447,40 @@ pub fn fit_lowess_curve(points: &[(f64, f64)], fraction: f64, robustness_iters: 
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let q = ((fraction * (n as f64)).round() as usize).clamp_or_lo(2, n);
-    let (fitted_y, rob_weights) = fit_lowess_sorted_values(&xs, &ys, q, robustness_iters);
+    let (fitted_y, rob_weights) = fit_lowess_sorted_values(&xs, &ys, q, robustness_iters, None)?;
+
+    Ok(FittedCurveModel::Lowess { xs, ys, rob_weights, q, fitted_y })
+}
+
+fn fit_lowess_curve_cancellable(
+    points: &[(f64, f64)],
+    fraction: f64,
+    robustness_iters: usize,
+    cancelled: Option<&AtomicBool>,
+) -> Result<FittedCurveModel, TransformError> {
+    check_cancelled(cancelled)?;
+    if !fraction.is_finite() || fraction <= 0.0 || fraction > 1.0 {
+        return Err(TransformError::InvalidSpec { message: format!("LOWESS fraction must be in (0, 1], got {fraction}") });
+    }
+    if robustness_iters > SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS {
+        return Err(TransformError::InvalidSpec {
+            message: format!("LOWESS robustness_iters must be <= {}, got {robustness_iters}", SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS),
+        });
+    }
+    let mut sorted = validate_and_sort_points(points)?;
+    let n = sorted.len();
+    if n < 2 {
+        return Err(TransformError::InvalidInput { message: String::from("LOWESS requires at least 2 finite observations") });
+    }
+    let xs: Vec<f64> = sorted.iter().map(|p| p.0).collect();
+    let ys: Vec<f64> = sorted.drain(..).map(|p| p.1).collect();
+    if (xs[n - 1] - xs[0]).abs() <= 0.0 {
+        return Err(TransformError::InvalidInput { message: String::from("LOWESS requires at least 2 distinct X values") });
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let q = ((fraction * (n as f64)).round() as usize).clamp_or_lo(2, n);
+    let (fitted_y, rob_weights) = fit_lowess_sorted_values(&xs, &ys, q, robustness_iters, cancelled)?;
 
     Ok(FittedCurveModel::Lowess { xs, ys, rob_weights, q, fitted_y })
 }
@@ -481,6 +533,20 @@ pub fn sample_curve(model: &FittedCurveModel, x_min: f64, x_max: f64, segment_co
 
 /// Execute a [`SplineLowessSpec`] analysis against an `XY` [`DataSheet`] and return a populated [`ResultSheet`].
 pub fn execute_spline_lowess(source: &DataSheet, analysis: &AnalysisSpec, spec: &SplineLowessSpec) -> Result<ResultSheet, TransformError> {
+    execute_spline_lowess_cancellable(source, analysis, spec, None)
+}
+
+/// Cooperative-cancellation variant of [`execute_spline_lowess`].
+///
+/// Polls `cancelled` per dataset series and inside LOWESS robustness passes/anchor loops so large
+/// fits abort promptly with [`TransformError::Cancelled`].
+pub fn execute_spline_lowess_cancellable(
+    source: &DataSheet,
+    analysis: &AnalysisSpec,
+    spec: &SplineLowessSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, TransformError> {
+    check_cancelled(cancelled)?;
     let TableArchetype::Xy(xy) = &source.archetype else {
         return Err(TransformError::IncompatibleTable { operation: "Fit Spline / LOWESS", kind: source.kind() });
     };
@@ -501,6 +567,7 @@ pub fn execute_spline_lowess(source: &DataSheet, analysis: &AnalysisSpec, spec: 
     let mut interp_row_labels: Vec<String> = Vec::new();
 
     for &ds_idx in &active_cols {
+        check_cancelled(cancelled)?;
         let ds_title = xy.data_sets[ds_idx].title.clone();
         let extracted = extract_xy_observations_and_unknowns(xy, ds_idx)?;
         let obs = extracted.obs;
@@ -547,7 +614,7 @@ pub fn execute_spline_lowess(source: &DataSheet, analysis: &AnalysisSpec, spec: 
             });
         }
 
-        let (model, smoothing_df_opt, smoothing_lambda_opt) = fit_single_series(&obs, spec)?;
+        let (model, smoothing_df_opt, smoothing_lambda_opt) = fit_single_series(&obs, spec, cancelled)?;
         let (data_x_min, data_x_max) = model.domain();
         let eval_x_min = spec.plot_x_min.unwrap_or(data_x_min);
         let eval_x_max = spec.plot_x_max.unwrap_or(data_x_max);
@@ -740,19 +807,7 @@ fn validate_spline_spec(spec: &SplineLowessSpec) -> Result<(), TransformError> {
 }
 
 fn resolve_active_columns(total_cols: usize, selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    if selected.is_empty() {
-        return Ok((0..total_cols).collect());
-    }
-    let mut out = Vec::with_capacity(selected.len().min(total_cols));
-    for &idx in selected {
-        if idx >= total_cols {
-            return Err(TransformError::InvalidSpec { message: format!("selected dataset index {idx} exceeds column count {total_cols}") });
-        }
-        if !out.contains(&idx) {
-            out.push(idx);
-        }
-    }
-    Ok(out)
+    crate::ops::resolve_selected_columns(total_cols, selected, &[])
 }
 
 struct ExtractedXySeries {
@@ -832,7 +887,12 @@ fn extract_xy_observations_and_unknowns(xy: &XyTable, ds_idx: usize) -> Result<E
     Ok(ExtractedXySeries { obs, forward_unknowns, inverse_unknowns })
 }
 
-fn fit_single_series(obs: &[(f64, f64)], spec: &SplineLowessSpec) -> Result<(FittedCurveModel, Option<f64>, Option<f64>), TransformError> {
+fn fit_single_series(
+    obs: &[(f64, f64)],
+    spec: &SplineLowessSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(FittedCurveModel, Option<f64>, Option<f64>), TransformError> {
+    check_cancelled(cancelled)?;
     match spec.method {
         SplineLowessMethod::NaturalCubicSpline => Ok((fit_natural_cubic_spline(obs)?, None, None)),
         SplineLowessMethod::AkimaSubspline => Ok((fit_akima_subspline(obs)?, None, None)),
@@ -843,7 +903,7 @@ fn fit_single_series(obs: &[(f64, f64)], spec: &SplineLowessSpec) -> Result<(Fit
         }
         SplineLowessMethod::Lowess => {
             let frac = spec.effective_lowess_fraction();
-            let model = fit_lowess_curve(obs, frac, spec.lowess_robustness_iters)?;
+            let model = fit_lowess_curve_cancellable(obs, frac, spec.lowess_robustness_iters, cancelled)?;
             Ok((model, None, None))
         }
         SplineLowessMethod::PointToPoint => Ok((fit_point_to_point(obs)?, None, None)),
@@ -1573,34 +1633,52 @@ fn weighted_rss(ys: &[f64], fitted: &[f64], ws: &[f64]) -> f64 {
     acc.total().max(0.0)
 }
 
-pub(crate) fn fit_lowess_sorted_values(xs: &[f64], ys: &[f64], q: usize, robustness_iters: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn fit_lowess_sorted_values(
+    xs: &[f64],
+    ys: &[f64],
+    q: usize,
+    robustness_iters: usize,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(Vec<f64>, Vec<f64>), TransformError> {
+    check_cancelled(cancelled)?;
     let n = xs.len();
     let mut rob_weights = vec![1.0_f64; n];
     let mut fitted_y = ys.to_vec();
     if n == 0 {
-        return (fitted_y, rob_weights);
+        return Ok((fitted_y, rob_weights));
     }
 
     for iter in 0..=robustness_iters {
-        lowess_pass_sorted(xs, ys, &rob_weights, q, &mut fitted_y);
+        check_cancelled(cancelled)?;
+        lowess_pass_sorted(xs, ys, &rob_weights, q, &mut fitted_y, cancelled)?;
         if iter < robustness_iters {
             update_bisquare_weights(ys, &fitted_y, &mut rob_weights);
         }
     }
-    (fitted_y, rob_weights)
+    Ok((fitted_y, rob_weights))
 }
 
-fn lowess_pass_sorted(xs: &[f64], ys: &[f64], rob_weights: &[f64], q: usize, fitted_y: &mut [f64]) {
+fn lowess_pass_sorted(
+    xs: &[f64],
+    ys: &[f64],
+    rob_weights: &[f64],
+    q: usize,
+    fitted_y: &mut [f64],
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), TransformError> {
     let n = xs.len();
     if n <= LOWESS_EXACT_MAX_N || n.saturating_mul(q) <= LOWESS_EXACT_WORK_LIMIT {
         for i in 0..n {
+            if i.is_multiple_of(CANCEL_POLL_STRIDE) {
+                check_cancelled(cancelled)?;
+            }
             if i > 0 && xs[i] == xs[i - 1] {
                 fitted_y[i] = fitted_y[i - 1];
             } else {
                 fitted_y[i] = eval_lowess_sorted_at(xs, ys, rob_weights, q, xs[i]);
             }
         }
-        return;
+        return Ok(());
     }
 
     // Cleveland (1979) delta-anchor linear interpolation for large series (`n * q > 500_000`).
@@ -1611,6 +1689,7 @@ fn lowess_pass_sorted(xs: &[f64], ys: &[f64], rob_weights: &[f64], q: usize, fit
     let mut last = 0_usize;
     fitted_y[0] = eval_lowess_sorted_at(xs, ys, rob_weights, q, xs[0]);
     while last + 1 < n {
+        check_cancelled(cancelled)?;
         let limit_idx = (last + max_idx_step).min(n - 1);
         let target_x = xs[last] + delta;
         let mut next = last + 1;
@@ -1637,6 +1716,7 @@ fn lowess_pass_sorted(xs: &[f64], ys: &[f64], rob_weights: &[f64], q: usize, fit
         }
         last = next;
     }
+    Ok(())
 }
 
 fn lowess_window_bounds(xs: &[f64], x_target: f64, q_eff: usize) -> (usize, usize) {
@@ -1992,80 +2072,20 @@ fn solve_cubic_piece_roots(piece: &CubicPiece, y_target: f64, seg_lo: f64, seg_h
             && fa.is_finite()
             && fb.is_finite()
             && fa * fb < 0.0
-            && let Some(r) = brent_root(|x| piece.eval(x) - y_target, a, b, fa, fb)
+            && let Ok(r) = brent_root(
+                |x| piece.eval(x) - y_target,
+                a,
+                b,
+                RootOptions {
+                    rel_tol: 4.0 * f64::EPSILON,
+                    abs_tol: 1e-13 * (b - a).abs().max(a.abs().max(b.abs())),
+                    max_iters: 100,
+                },
+            )
         {
             out.push(r);
         }
     }
-}
-
-/// Brent's (1973) derivative-free bracketed root finder on `[a, b]` with `fa * fb < 0`.
-fn brent_root<F: Fn(f64) -> f64>(f: F, mut a: f64, mut b: f64, mut fa: f64, mut fb: f64) -> Option<f64> {
-    if !fa.is_finite() || !fb.is_finite() || fa * fb > 0.0 {
-        return None;
-    }
-    let mut c = a;
-    let mut fc = fa;
-    let mut d = b - a;
-    let mut e = d;
-    let tol = 1e-13 * (b - a).abs().max(a.abs().max(b.abs()));
-
-    for _ in 0..100 {
-        if (fb > 0.0 && fc > 0.0) || (fb < 0.0 && fc < 0.0) {
-            c = a;
-            fc = fa;
-            d = b - a;
-            e = d;
-        }
-        if fc.abs() < fb.abs() {
-            a = b;
-            b = c;
-            c = a;
-            fa = fb;
-            fb = fc;
-            fc = fa;
-        }
-        let tol1 = 2.0 * f64::EPSILON * b.abs() + 0.5 * tol;
-        let xm = 0.5 * (c - b);
-        if xm.abs() <= tol1 || fb == 0.0 {
-            return Some(b);
-        }
-        if e.abs() >= tol1 && fa.abs() > fb.abs() {
-            let s = fb / fa;
-            let (p, q) = if a == c {
-                (2.0 * xm * s, 1.0 - s)
-            } else {
-                let q0 = fa / fc;
-                let r = fb / fc;
-                (s * (2.0 * xm * q0 * (q0 - r) - (b - a) * (r - 1.0)), (q0 - 1.0) * (r - 1.0) * (s - 1.0))
-            };
-            let (p_adj, q_adj) = if p > 0.0 { (p, -q) } else { (-p, q) };
-            let min1 = 3.0 * xm * q_adj - (tol1 * q_adj).abs();
-            let min2 = (e * q_adj).abs();
-            if 2.0 * p_adj < min1.min(min2) {
-                e = d;
-                d = p_adj / q_adj;
-            } else {
-                d = xm;
-                e = d;
-            }
-        } else {
-            d = xm;
-            e = d;
-        }
-        a = b;
-        fa = fb;
-        if d.abs() > tol1 {
-            b += d;
-        } else {
-            b += tol1.copysign(xm);
-        }
-        fb = f(b);
-        if !fb.is_finite() {
-            return None;
-        }
-    }
-    Some(b)
 }
 
 #[cfg(test)]
@@ -2224,5 +2244,20 @@ mod tests {
         let summary = res.tabs.iter().find(|t| t.kind == ResultTabKind::MainSummary).unwrap();
         let lam_row = summary.row_labels.iter().position(|l| l.contains("lambda")).unwrap();
         assert_eq!(summary.rows[lam_row][0], ResultCell::Text(String::from("Infinity (linear limit)")));
+    }
+
+    #[test]
+    fn lowess_and_execute_spline_lowess_respect_cooperative_cancellation() {
+        // CB-421: cancellation flag aborts both execute_spline_lowess_cancellable and fit_lowess_sorted_values.
+        let xs: Vec<f64> = (0..128).map(|i| i as f64).collect();
+        let ys: Vec<f64> = xs.iter().map(|&x| (x * 0.1).sin()).collect();
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        assert!(matches!(super::fit_lowess_sorted_values(&xs, &ys, 32, 3, Some(&flag)), Err(TransformError::Cancelled)));
+
+        let y_cells: Vec<Vec<Cell>> = ys.iter().map(|&y| vec![Cell::number(y)]).collect();
+        let sheet = th::xy_sheet("lowess-cancel", SubcolumnMode::Single, &xs, &[y_cells]);
+        let spec = Spec { method: Method::Lowess, ..Spec::default() };
+        let analysis = AnalysisSpec::new("an-lowess-cancel", sheet.id.clone(), AnalysisKind::FitSplineLowess(spec.clone())).unwrap();
+        assert!(matches!(super::execute_spline_lowess_cancellable(&sheet, &analysis, &spec, Some(&flag)), Err(TransformError::Cancelled)));
     }
 }

@@ -124,10 +124,11 @@ pub fn detect_link_cycles(sheets: &[DataSheet]) -> Result<Vec<SheetId>, Transfor
 
 fn find_sheet_cycle(sheets: &[DataSheet], adj: &[Vec<usize>], remaining: &[usize]) -> Vec<String> {
     let mut state = vec![0_u8; sheets.len()];
-    let mut stack = Vec::new();
+    let mut path = Vec::new();
+    let mut frames: Vec<(usize, usize)> = Vec::new();
     for &start in remaining {
         if state[start] == 0
-            && let Some(idxs) = dfs_sheet_cycle(start, adj, &mut state, &mut stack)
+            && let Some(idxs) = dfs_sheet_cycle_iterative(start, adj, &mut state, &mut path, &mut frames)
         {
             return idxs.into_iter().map(|i| sheets[i].id.to_string()).collect();
         }
@@ -135,24 +136,41 @@ fn find_sheet_cycle(sheets: &[DataSheet], adj: &[Vec<usize>], remaining: &[usize
     remaining.iter().map(|&i| sheets[i].id.to_string()).collect()
 }
 
-fn dfs_sheet_cycle(node: usize, adj: &[Vec<usize>], state: &mut [u8], stack: &mut Vec<usize>) -> Option<Vec<usize>> {
-    state[node] = 1;
-    stack.push(node);
-    for &next in &adj[node] {
-        if state[next] == 1 {
-            let pos = stack.iter().position(|&x| x == next).unwrap_or(0);
-            let mut cycle = stack[pos..].to_vec();
-            cycle.push(next);
-            return Some(cycle);
-        }
-        if state[next] == 0
-            && let Some(found) = dfs_sheet_cycle(next, adj, state, stack)
-        {
-            return Some(found);
+fn dfs_sheet_cycle_iterative(
+    start: usize,
+    adj: &[Vec<usize>],
+    state: &mut [u8],
+    path: &mut Vec<usize>,
+    frames: &mut Vec<(usize, usize)>,
+) -> Option<Vec<usize>> {
+    path.clear();
+    frames.clear();
+    state[start] = 1;
+    path.push(start);
+    frames.push((start, 0));
+
+    while let Some((node, edge_idx)) = frames.last_mut() {
+        let cur_node = *node;
+        let next_idx = *edge_idx;
+        if let Some(&next) = adj[cur_node].get(next_idx) {
+            *edge_idx += 1;
+            if state[next] == 1 {
+                let pos = path.iter().position(|&x| x == next).unwrap_or(0);
+                let mut cycle = path[pos..].to_vec();
+                cycle.push(next);
+                return Some(cycle);
+            }
+            if state[next] == 0 {
+                state[next] = 1;
+                path.push(next);
+                frames.push((next, 0));
+            }
+        } else {
+            let _ = frames.pop();
+            let _ = path.pop();
+            state[cur_node] = 2;
         }
     }
-    let _ = stack.pop();
-    state[node] = 2;
     None
 }
 
@@ -935,33 +953,10 @@ fn apply_grid_baseline(grid: &mut [Vec<Cell>], base_col: usize, op: BaselineOper
             let Some(v) = cell.value.finite_f64() else {
                 continue;
             };
-            let res = match op {
-                BaselineOperation::Difference => v - base_val,
-                BaselineOperation::Ratio => {
-                    if base_val == 0.0 {
-                        f64::NAN
-                    } else {
-                        v / base_val
-                    }
-                }
-                BaselineOperation::PercentChange => {
-                    if base_val == 0.0 {
-                        f64::NAN
-                    } else {
-                        100.0 * (v - base_val) / base_val
-                    }
-                }
-                BaselineOperation::FractionalChange => {
-                    if base_val == 0.0 {
-                        f64::NAN
-                    } else {
-                        (v - base_val) / base_val
-                    }
-                }
-                BaselineOperation::Add => v + base_val,
-                BaselineOperation::Multiply => v * base_val,
+            cell.value = match crate::ops::normalize_baseline::apply_baseline_op(v, base_val, op) {
+                Some(res) => CellValue::from_finite_or_empty(res),
+                None => CellValue::Empty,
             };
-            cell.value = CellValue::from_finite_or_empty(res);
         }
     }
     Ok(())
@@ -1749,5 +1744,19 @@ mod import_pipeline_tests {
         assert!(matches!(csv(&mut bad, &zero_wrap, "1,2\n"), Err(TransformError::InvalidSpec { .. })));
         let zero_col = clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: Some(0) }, ..Default::default() });
         assert!(matches!(csv(&mut bad, &zero_col, "1,2\n"), Err(TransformError::InvalidSpec { .. })));
+    }
+
+    #[test]
+    fn apply_grid_baseline_handles_extreme_magnitude_percent_and_fractional_change() {
+        // CB-378: 100 * (1e308 - 9e307) and (-1e308 - 1e308) must not overflow to Empty.
+        let mut grid_pct = vec![vec![Cell::number(9e307), Cell::number(1e308)]];
+        super::apply_grid_baseline(&mut grid_pct, 0, curvebook_doc::BaselineOperation::PercentChange).unwrap();
+        let CellValue::Number(pct) = grid_pct[0][1].value else { panic!("expected finite percent change") };
+        assert!((pct - (100.0 / 9.0)).abs() <= 1e-11, "got {pct}");
+
+        let mut grid_frac = vec![vec![Cell::number(1e308), Cell::number(-1e308)]];
+        super::apply_grid_baseline(&mut grid_frac, 0, curvebook_doc::BaselineOperation::FractionalChange).unwrap();
+        let CellValue::Number(frac) = grid_frac[0][1].value else { panic!("expected finite fractional change") };
+        assert!((frac - (-2.0)).abs() <= 1e-12, "got {frac}");
     }
 }

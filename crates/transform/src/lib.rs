@@ -33,6 +33,7 @@ pub mod mv_pivot;
 pub mod ops;
 pub mod plate_and_tidy;
 pub mod randomize;
+pub(crate) mod sheet_helpers;
 pub mod simulate;
 pub mod spline;
 
@@ -79,8 +80,8 @@ pub use simulate::{
     XySimulationReport, evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet, simulate_xy_sheet_with_report,
 };
 pub use spline::{
-    CubicPiece, FittedCurveModel, SmoothingSplineFit, execute_spline_lowess, fit_akima_subspline, fit_lowess_curve, fit_natural_cubic_spline,
-    fit_point_to_point, fit_smoothing_spline, sample_curve,
+    CubicPiece, FittedCurveModel, SmoothingSplineFit, execute_spline_lowess, execute_spline_lowess_cancellable, fit_akima_subspline,
+    fit_lowess_curve, fit_natural_cubic_spline, fit_point_to_point, fit_smoothing_spline, sample_curve,
 };
 
 /// Built-in families of table transformations.

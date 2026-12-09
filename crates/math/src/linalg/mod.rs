@@ -15,5 +15,5 @@ pub mod svd;
 
 pub use cholesky::{Cholesky, SymEigen, cholesky, sym_eigen};
 pub use matrix::DenseMatrix;
-pub use qr::{LeastSquaresSolution, PivotedQr, parameter_dependencies, qr, qr_col_pivoted, solve_linear_least_squares};
+pub use qr::{LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, parameter_dependencies, qr, qr_col_pivoted, qr_col_pivoted_into, solve_linear_least_squares};
 pub use svd::{Svd, svd};

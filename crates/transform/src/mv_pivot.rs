@@ -9,12 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use curvebook_doc::{
     Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DocError, ExtractColumnRef, ExtractRoleBindings,
     GroupedTable, LevelOrderSpec, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, MultipleVariablesTable, SubcolumnMode, TableArchetype, TableKind, VariableColumn,
-    VariableRole, VariableSource, XColumnMode, XyTable, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
+    VariableRole, VariableSource, XColumnMode, XyTable, truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_subcolumns,
 };
 use curvebook_math::{normalize_zero, sum};
 
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
+use crate::sheet_helpers::{
+    bounded_prefixed_title, count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing,
+    set_dataset_cell, set_x_cell, validate_title_slice,
+};
 
 const MAX_EXACT_F64_COUNT: u64 = 1_u64 << 53;
 const MAX_PREVIEW_DATASET_NAMES: usize = 8;
@@ -463,39 +467,8 @@ fn validate_plan_indices(mv: &MultipleVariablesTable, plan: &MvPivotPlan) -> Res
 // Shared cell, level-ordering, and replicate slotting helpers
 // ============================================================================
 
-fn mv_row_count(mv: &MultipleVariablesTable) -> usize {
-    mv.variables.iter().map(|v| v.cells.len()).max().unwrap_or(mv.row_titles.len()).max(mv.row_titles.len())
-}
-
-fn is_occupied(cell: &Cell) -> bool {
-    !cell.is_empty() || cell.excluded
-}
-
-fn count_mv_row_occupied(mv: &MultipleVariablesTable, cols: impl IntoIterator<Item = usize>, row: usize) -> usize {
-    cols.into_iter().filter(|&c| mv.variables.get(c).and_then(|v| v.cells.get(row)).is_some_and(is_occupied)).count()
-}
-
 fn mv_cell_at(mv: &MultipleVariablesTable, col: usize, row: usize) -> Cell {
     mv.variables.get(col).and_then(|v| v.cells.get(row)).cloned().unwrap_or_default()
-}
-
-fn mv_cell_level_token(cell: Option<&Cell>) -> Option<String> {
-    let cell = cell?;
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        CellValue::Empty => None,
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        CellValue::Number(v) if v.is_finite() => {
-            let norm = normalize_zero(*v);
-            Some(format!("{norm}"))
-        }
-        CellValue::Number(_) => None,
-    }
 }
 
 fn normalize_level_token(tok: String) -> String {
@@ -530,56 +503,12 @@ fn ordered_subject_levels(var: &VariableColumn, levels: BTreeMap<String, usize>,
     }
 }
 
-fn cap_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = 0_usize;
-    for (idx, ch) in s.char_indices() {
-        let next = idx + ch.len_utf8();
-        if next > max_bytes {
-            break;
-        }
-        end = next;
-    }
-    s.get(..end).unwrap_or("")
-}
-
-fn bounded_prefixed_title(prefix: &str, body: &str, max_bytes: usize) -> String {
-    let p = prefix.trim();
-    if p.is_empty() {
-        return cap_utf8_bytes(body, max_bytes).to_owned();
-    }
-    let sep = ": ";
-    if p.len().saturating_add(sep.len()).saturating_add(body.len()) <= max_bytes {
-        return format!("{p}{sep}{body}");
-    }
-    let min_body_reserve = body.len().min(max_bytes / 2);
-    let max_p = max_bytes.saturating_sub(sep.len()).saturating_sub(min_body_reserve);
-    let p_cap = cap_utf8_bytes(p, max_p);
-    let rem_body = max_bytes.saturating_sub(p_cap.len()).saturating_sub(sep.len());
-    let body_cap = cap_utf8_bytes(body, rem_body);
-    if p_cap.is_empty() { cap_utf8_bytes(body, max_bytes).to_owned() } else { format!("{p_cap}{sep}{body_cap}") }
-}
-
 fn format_level_label(var_title: &str, level: &str, include_prefix: bool) -> String {
     if include_prefix && !var_title.trim().is_empty() {
         bounded_prefixed_title(var_title, level, MAX_TITLE_BYTES)
     } else {
-        cap_utf8_bytes(level, MAX_TITLE_BYTES).to_owned()
+        truncate_utf8_to_bytes(level, MAX_TITLE_BYTES).to_owned()
     }
-}
-
-fn non_empty_or(text: &str, fallback: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() { fallback.to_owned() } else { cap_utf8_bytes(trimmed, MAX_TITLE_BYTES).to_owned() }
-}
-
-fn validate_title_slice(titles: &[String]) -> Result<(), TransformError> {
-    for t in titles {
-        validate_title(t)?;
-    }
-    Ok(())
 }
 
 enum ParsedNumericResponse {
@@ -786,7 +715,7 @@ fn build_padded_subcolumn_titles(base_labels: &[String], max_reps: usize) -> Vec
     if base_labels.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<_> = base_labels.iter().take(max_reps).map(|label| cap_utf8_bytes(label, MAX_TITLE_BYTES).to_owned()).collect();
+    let mut out: Vec<_> = base_labels.iter().take(max_reps).map(|label| truncate_utf8_to_bytes(label, MAX_TITLE_BYTES).to_owned()).collect();
     let mut used: BTreeSet<_> = out.iter().cloned().collect();
     let mut extra = 1;
     while out.len() < max_reps {
@@ -797,30 +726,6 @@ fn build_padded_subcolumn_titles(base_labels: &[String], max_reps: usize) -> Vec
         }
     }
     out
-}
-
-fn parse_numeric_row_spacing(levels: &[String]) -> Option<Vec<Option<f64>>> {
-    if levels.is_empty() {
-        return None;
-    }
-    let mut parsed = Vec::with_capacity(levels.len());
-    for lbl in levels {
-        let num = lbl.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
-        parsed.push(Some(normalize_zero(num)));
-    }
-    Some(parsed)
-}
-
-fn set_dataset_cell(data_sets: &mut [DataSetColumn], col: usize, row: usize, subcol: usize, cell: Cell) {
-    if let Some(slot) = data_sets.get_mut(col).and_then(|ds| ds.cells.get_mut(row)).and_then(|r| r.get_mut(subcol)) {
-        *slot = cell;
-    }
-}
-
-fn set_x_cell(xy: &mut XyTable, row: usize, subcol: usize, cell: Cell) {
-    if let Some(slot) = xy.x_cells.get_mut(row).and_then(|r| r.get_mut(subcol)) {
-        *slot = cell;
-    }
 }
 
 fn count_exclusions_in_datasets(data_sets: &[DataSetColumn]) -> usize {
@@ -1315,7 +1220,7 @@ fn prepare_column_pivot(
         .iter()
         .map(|s| {
             let raw = custom_title_by_subj.get(s).map_or(s.as_str(), String::as_str);
-            if legacy_subjects { raw.to_owned() } else { cap_utf8_bytes(raw, MAX_TITLE_BYTES).to_owned() }
+            if legacy_subjects { raw.to_owned() } else { truncate_utf8_to_bytes(raw, MAX_TITLE_BYTES).to_owned() }
         })
         .collect();
     let group_titles: Vec<String> =
@@ -1407,7 +1312,7 @@ fn execute_column_pivot(
                         if let Some(lbl) = rt
                             && row_titles.get(dst_r).is_some_and(String::is_empty)
                         {
-                            row_titles[dst_r] = cap_utf8_bytes(lbl, MAX_TITLE_BYTES).to_owned();
+                            row_titles[dst_r] = truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned();
                         }
                         set_dataset_cell(&mut tbl.data_sets, ci, dst_r, 0, cell.clone());
                         coord_map.insert(CellCoord::new(*old_r, response_col, 0), CellCoord::new(dst_r, ci, 0));
@@ -1586,7 +1491,7 @@ fn prepare_grouped_subject_pivot(
     let col_titles: Vec<String> =
         ordered_cols.iter().map(|lvl| format_level_label(&mv.variables[col_factor_col].title, lvl, options.include_variable_name_prefixes)).collect();
     let subcolumn_titles: Vec<String> =
-        if legacy_subjects { Vec::new() } else { ordered_subjects.iter().map(|s| cap_utf8_bytes(s, MAX_TITLE_BYTES).to_owned()).collect() };
+        if legacy_subjects { Vec::new() } else { ordered_subjects.iter().map(|s| truncate_utf8_to_bytes(s, MAX_TITLE_BYTES).to_owned()).collect() };
     validate_title_slice(&row_titles)?;
     validate_title_slice(&col_titles)?;
     validate_title_slice(&subcolumn_titles)?;

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::archetype_convert::TargetArchetypeKind;
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
+use crate::sheet_helpers::non_empty_or;
 
 /// Mapping between a physical microplate well label and its destination cell coordinate (`R17.7`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2364,11 +2365,6 @@ fn build_grouped_row_index(has_x_col: bool, records: &[TidyRecord]) -> Result<(V
         }
     }
     Ok((titles, lookup))
-}
-
-fn non_empty_or(candidate: &str, fallback: &str) -> String {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() { String::from(fallback) } else { trimmed.to_owned() }
 }
 
 fn format_compact_f64(value: f64) -> String {
