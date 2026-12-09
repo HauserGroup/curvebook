@@ -6,13 +6,17 @@ use egui::Vec2;
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::ui_kit::{SegmentedOption, segmented_control};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
-use super::helpers::{MediaControlsSpec, StudioButtonSpec, StudioChipSpec, render_canvas_media_buttons, studio_chip, studio_full_button};
-use super::{LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, set_studio_panel_size_preview};
+use super::helpers::{
+    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioSegmentedOption, StudioSwitchPatchSpec, render_canvas_media_buttons,
+    studio_chip, studio_chip_wrap_row, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
+};
+use super::{
+    LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
+    set_studio_panel_size_preview,
+};
 
 /// Auto-arrange `LiveGraph`/`LiveTable` panels inside the printable page bounds, expanding rows
 /// when `panel_count > rows * cols` so excess panels are never pushed off-page (`AUD-09-19`).
@@ -52,22 +56,7 @@ fn render_layout_section_header(
 ) {
     let prefix = if *open { "▾" } else { "▸" };
     let title = format!("{prefix} {label}");
-    if studio_full_button(
-        ui,
-        tokens,
-        meta,
-        &StudioButtonSpec {
-            label: &title,
-            tooltip: label,
-            selected: false,
-            pick_one: false,
-            enabled,
-            primary: false,
-            widget_id,
-            command_id: None,
-            disabled_reason: None,
-        },
-    ) {
+    if studio_full_button(ui, tokens, meta, &StudioButtonSpec::new(widget_id, &title, label, enabled)) {
         *open = !*open;
     }
 }
@@ -111,132 +100,83 @@ pub(super) fn render_page_layout_composer_studio(
             let is_114 = (spec.width - 114.0).abs() < 0.5;
             let is_174 = (spec.width - 174.0).abs() < 0.5;
 
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: "85 mm",
-                    tooltip: tr(locale, "studio.tip.layout_preset_1col"),
-                    max_w: 68.0,
-                    selected: is_85,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: "inspector.layout.preset.85mm",
-                    role: "button",
-                    command_id: Some("layout.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "preset": "85mm" }));
-            }
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: "114 mm",
-                    tooltip: tr(locale, "studio.tip.layout_preset_15col"),
-                    max_w: 68.0,
-                    selected: is_114,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: "inspector.layout.preset.114mm",
-                    role: "button",
-                    command_id: Some("layout.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "width": 114.0, "height": 90.0, "unit": "mm" }));
-            }
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: "174 mm",
-                    tooltip: tr(locale, "studio.tip.layout_preset_2col"),
-                    max_w: 68.0,
-                    selected: is_174,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: "inspector.layout.preset.174mm",
-                    role: "button",
-                    command_id: Some("layout.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "preset": "174mm" }));
-            }
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: "A4",
-                    tooltip: tr(locale, "studio.tip.layout_preset_a4"),
-                    max_w: 48.0,
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: "inspector.layout.preset.a4",
-                    role: "button",
-                    command_id: Some("layout.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "preset": "a4_portrait" }));
-            }
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: tr(locale, "inspector.layout.preset_letter"),
-                    tooltip: tr(locale, "studio.tip.layout_preset_letter"),
-                    max_w: 92.0,
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: "inspector.layout.preset.letter",
-                    role: "button",
-                    command_id: Some("layout.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "preset": "letter_portrait" }));
+            for (wid, lbl, tip, max_w, selected, pick_one, payload) in [
+                (
+                    "inspector.layout.preset.85mm",
+                    "85 mm",
+                    tr(locale, "studio.tip.layout_preset_1col"),
+                    68.0,
+                    is_85,
+                    true,
+                    json!({ "sheet_id": ls.id.as_str(), "preset": "85mm" }),
+                ),
+                (
+                    "inspector.layout.preset.114mm",
+                    "114 mm",
+                    tr(locale, "studio.tip.layout_preset_15col"),
+                    68.0,
+                    is_114,
+                    true,
+                    json!({ "sheet_id": ls.id.as_str(), "width": 114.0, "height": 90.0, "unit": "mm" }),
+                ),
+                (
+                    "inspector.layout.preset.174mm",
+                    "174 mm",
+                    tr(locale, "studio.tip.layout_preset_2col"),
+                    68.0,
+                    is_174,
+                    true,
+                    json!({ "sheet_id": ls.id.as_str(), "preset": "174mm" }),
+                ),
+                (
+                    "inspector.layout.preset.a4",
+                    "A4",
+                    tr(locale, "studio.tip.layout_preset_a4"),
+                    48.0,
+                    false,
+                    false,
+                    json!({ "sheet_id": ls.id.as_str(), "preset": "a4_portrait" }),
+                ),
+                (
+                    "inspector.layout.preset.letter",
+                    tr(locale, "inspector.layout.preset_letter"),
+                    tr(locale, "studio.tip.layout_preset_letter"),
+                    92.0,
+                    false,
+                    false,
+                    json!({ "sheet_id": ls.id.as_str(), "preset": "letter_portrait" }),
+                ),
+            ] {
+                if studio_chip(
+                    ui,
+                    tokens,
+                    meta,
+                    &StudioChipSpec::new(wid, lbl, tip, max_w, ctx_in.enabled)
+                        .with_selected(selected)
+                        .with_pick_one(pick_one)
+                        .with_command_id(Some("layout.setSpec")),
+                ) {
+                    intents.push_engine("layout.setSpec", payload);
+                }
             }
         });
 
         ui.add_space(2.0);
         widgets::subheader_name(ui, tr(locale, "inspector.layout.orientation_margins"));
-        let is_port = spec.orientation == PageOrientation::Portrait;
         let orient_opts = [
-            SegmentedOption {
-                widget_id: "inspector.layout.orient.portrait",
-                label: tr(locale, "inspector.layout.portrait"),
-                tooltip: Some(tr(locale, "studio.tip.layout_orient_portrait")),
-                value: None,
-            },
-            SegmentedOption {
-                widget_id: "inspector.layout.orient.landscape",
-                label: tr(locale, "inspector.layout.landscape"),
-                tooltip: Some(tr(locale, "studio.tip.layout_orient_landscape")),
-                value: None,
-            },
+            StudioSegmentedOption::new("inspector.layout.orient.portrait", tr(locale, "inspector.layout.portrait"), "portrait")
+                .with_tooltip(tr(locale, "studio.tip.layout_orient_portrait")),
+            StudioSegmentedOption::new("inspector.layout.orient.landscape", tr(locale, "inspector.layout.landscape"), "landscape")
+                .with_tooltip(tr(locale, "studio.tip.layout_orient_landscape")),
         ];
-        if let Some(chosen) = segmented_control(ui, tokens, meta, &orient_opts, usize::from(!is_port), ctx_in.enabled, ZLayer::Workspace) {
-            let orient = if chosen == 0 { "portrait" } else { "landscape" };
+        let cur_orient = if spec.orientation == PageOrientation::Portrait { "portrait" } else { "landscape" };
+        studio_segmented_patch_row(ui, tokens, meta, &orient_opts, Some(cur_orient), None, ctx_in.enabled, |orient| {
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "orientation": orient }));
-        }
+        });
 
         ui.add_space(2.0);
         let mut staged_margin: Option<(u16, u16)> = None;
+        let margin_cmd = (!spec.items.is_empty()).then_some("layout.setSpec");
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(egui::RichText::new(tr(locale, "inspector.layout.margins")).size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
@@ -244,19 +184,14 @@ pub(super) fn render_page_layout_composer_studio(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec {
-                    label: "-",
-                    tooltip: tr(locale, "studio.tip.layout_margin_dec"),
-                    max_w: 28.0,
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled && state.layout_margin_mm > 2,
-                    border_override: None,
-                    widget_id: "inspector.layout.margin.dec",
-                    role: "button",
-                    command_id: (!spec.items.is_empty()).then_some("layout.setSpec"),
-                    disabled_reason: None,
-                },
+                &StudioChipSpec::new(
+                    "inspector.layout.margin.dec",
+                    "-",
+                    tr(locale, "studio.tip.layout_margin_dec"),
+                    28.0,
+                    ctx_in.enabled && state.layout_margin_mm > 2,
+                )
+                .with_command_id(margin_cmd),
             ) {
                 let prev = state.layout_margin_mm;
                 state.layout_margin_mm = state.layout_margin_mm.saturating_sub(2).max(2);
@@ -274,19 +209,14 @@ pub(super) fn render_page_layout_composer_studio(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec {
-                    label: "+",
-                    tooltip: tr(locale, "studio.tip.layout_margin_inc"),
-                    max_w: 28.0,
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled && state.layout_margin_mm < 40,
-                    border_override: None,
-                    widget_id: "inspector.layout.margin.inc",
-                    role: "button",
-                    command_id: (!spec.items.is_empty()).then_some("layout.setSpec"),
-                    disabled_reason: None,
-                },
+                &StudioChipSpec::new(
+                    "inspector.layout.margin.inc",
+                    "+",
+                    tr(locale, "studio.tip.layout_margin_inc"),
+                    28.0,
+                    ctx_in.enabled && state.layout_margin_mm < 40,
+                )
+                .with_command_id(margin_cmd),
             ) {
                 let prev = state.layout_margin_mm;
                 state.layout_margin_mm = (state.layout_margin_mm + 2).min(40);
@@ -308,40 +238,28 @@ pub(super) fn render_page_layout_composer_studio(
 
         ui.add_space(2.0);
         widgets::subheader_name(ui, tr(locale, "inspector.layout.dpi_snap"));
-        let dpi_vals = [
-            (300u16, "inspector.layout.dpi.300", "300 DPI", tr(locale, "studio.tip.layout_dpi_300")),
-            (600u16, "inspector.layout.dpi.600", "600 DPI", tr(locale, "studio.tip.layout_dpi_600")),
-            (1200u16, "inspector.layout.dpi.1200", "1200 DPI", tr(locale, "studio.tip.layout_dpi_1200")),
+        let dpi_opts = [
+            StudioSegmentedOption::new("inspector.layout.dpi.300", "300 DPI", 300u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_300")),
+            StudioSegmentedOption::new("inspector.layout.dpi.600", "600 DPI", 600u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_600")),
+            StudioSegmentedOption::new("inspector.layout.dpi.1200", "1200 DPI", 1200u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_1200")),
         ];
-        let dpi_opts: Vec<SegmentedOption<'_>> =
-            dpi_vals.iter().map(|&(_, wid, lbl, tip)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tip), value: None }).collect();
-        let active_dpi = dpi_vals.iter().position(|(d, ..)| state.layout_dpi == *d).unwrap_or(usize::MAX);
-        if let Some(chosen) = segmented_control(ui, tokens, meta, &dpi_opts, active_dpi, ctx_in.enabled, ZLayer::Workspace) {
-            state.layout_dpi = dpi_vals[chosen].0;
-        }
+        studio_segmented_patch_row(ui, tokens, meta, &dpi_opts, Some(state.layout_dpi), None, ctx_in.enabled, |dpi| {
+            state.layout_dpi = dpi;
+        });
 
         ui.add_space(tokens.metrics.space_xs);
-        if crate::egui_shell::ui_kit::switch_row(
+        let snap_ctx = ui.ctx().clone();
+        studio_switch_patch_row(
             ui,
             tokens,
             meta,
-            crate::egui_shell::ui_kit::SwitchRowSpec {
-                widget_id: "inspector.layout.snap",
-                label: tr(locale, "inspector.layout.snap_on"),
-                checked: state.snap_enabled,
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-                tooltip: Some(tr(locale, "studio.tip.layout_snap")),
-                font_size: tokens.metrics.font_ui_body_pt,
-                row_height: tokens.metrics.min_hit_target_pt,
-                z_layer: ZLayer::Workspace,
-                value: serde_json::Value::Bool(state.snap_enabled),
-                tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
+            &StudioSwitchPatchSpec::new("inspector.layout.snap", tr(locale, "inspector.layout.snap_on"), state.snap_enabled, ctx_in.enabled)
+                .with_tooltip(tr(locale, "studio.tip.layout_snap")),
+            |next| {
+                state.snap_enabled = next;
+                super::set_studio_snap_enabled(&snap_ctx, next);
             },
-        ) {
-            state.snap_enabled = !state.snap_enabled;
-            super::set_studio_snap_enabled(ui.ctx(), state.snap_enabled);
-        }
+        );
     }
 
     ui.add_space(tokens.metrics.space_xs);
@@ -367,19 +285,10 @@ pub(super) fn render_page_layout_composer_studio(
                     ui,
                     tokens,
                     meta,
-                    &StudioChipSpec {
-                        label: lbl,
-                        tooltip: tr(locale, "studio.tip.layout_grid"),
-                        max_w: 46.0,
-                        selected: sel,
-                        pick_one: true,
-                        enabled: ctx_in.enabled,
-                        border_override: None,
-                        widget_id: &wid,
-                        role: "button",
-                        command_id: Some("layout.setSpec"),
-                        disabled_reason: None,
-                    },
+                    &StudioChipSpec::new(&wid, lbl, tr(locale, "studio.tip.layout_grid"), 46.0, ctx_in.enabled)
+                        .with_selected(sel)
+                        .with_pick_one(true)
+                        .with_command_id(Some("layout.setSpec")),
                 ) {
                     if spec.items.is_empty() {
                         intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "grid_template": [rows, cols] }));
@@ -401,19 +310,14 @@ pub(super) fn render_page_layout_composer_studio(
                     ui,
                     tokens,
                     meta,
-                    &StudioChipSpec {
-                        label: tr(locale, "inspector.layout.section.arrange"),
-                        tooltip: tr(locale, "studio.tip.layout_grid"),
-                        max_w: 112.0,
-                        selected: false,
-                        pick_one: false,
-                        enabled: ctx_in.enabled,
-                        border_override: None,
-                        widget_id: "inspector.layout.grid.reflow",
-                        role: "button",
-                        command_id: Some("layout.setSpec"),
-                        disabled_reason: None,
-                    },
+                    &StudioChipSpec::new(
+                        "inspector.layout.grid.reflow",
+                        tr(locale, "inspector.layout.section.arrange"),
+                        tr(locale, "studio.tip.layout_grid"),
+                        112.0,
+                        ctx_in.enabled,
+                    )
+                    .with_command_id(Some("layout.setSpec")),
                 )
             {
                 let next_items = arrange_layout_grid_items(spec, rows, cols, state.layout_margin_mm);
@@ -429,48 +333,38 @@ pub(super) fn render_page_layout_composer_studio(
 
         ui.add_space(4.0);
         widgets::subheader_name(ui, tr(locale, "inspector.layout.alignment_badges"));
-        if crate::egui_shell::ui_kit::switch_row(
+        studio_switch_patch_row(
             ui,
             tokens,
             meta,
-            crate::egui_shell::ui_kit::SwitchRowSpec {
-                widget_id: "inspector.layout.align_origins",
-                label: tr(locale, "inspector.layout.align_origins"),
-                checked: spec.align_plot_origins,
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-                tooltip: Some(tr(locale, "studio.tip.layout_align_origins")),
-                font_size: tokens.metrics.font_ui_body_pt,
-                row_height: tokens.metrics.min_hit_target_pt,
-                z_layer: ZLayer::Workspace,
-                value: serde_json::Value::Bool(spec.align_plot_origins),
-                tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
-            },
-        ) {
-            intents.push_engine(
-                "layout.alignOrigins",
-                json!({ "sheet_id": ls.id.as_str(), "align": !spec.align_plot_origins, "normalize_bounds": true }),
-            );
-        }
+            &StudioSwitchPatchSpec::new(
+                "inspector.layout.align_origins",
+                tr(locale, "inspector.layout.align_origins"),
+                spec.align_plot_origins,
+                ctx_in.enabled,
+            )
+            .with_tooltip(tr(locale, "studio.tip.layout_align_origins")),
+            |next| intents.push_engine("layout.alignOrigins", json!({ "sheet_id": ls.id.as_str(), "align": next, "normalize_bounds": true })),
+        );
 
         let badge_modes = [
-            (PanelBadgeStyle::UpperCaseLetters, "inspector.layout.badge.uppercase", "uppercase", "A, B"),
-            (PanelBadgeStyle::LowerCaseLetters, "inspector.layout.badge.lowercase", "lowercase", "a, b"),
-            (PanelBadgeStyle::None, "inspector.layout.badge.none", "none", tr(locale, "r13.common.none")),
+            StudioSegmentedOption::new("inspector.layout.badge.uppercase", "A, B", (PanelBadgeStyle::UpperCaseLetters, "uppercase")),
+            StudioSegmentedOption::new("inspector.layout.badge.lowercase", "a, b", (PanelBadgeStyle::LowerCaseLetters, "lowercase")),
+            StudioSegmentedOption::new("inspector.layout.badge.none", tr(locale, "r13.common.none"), (PanelBadgeStyle::None, "none")),
         ];
-        let badge_opts: Vec<SegmentedOption<'_>> = badge_modes
-            .iter()
-            .map(|&(_, wid, _, lbl)| SegmentedOption {
-                widget_id: wid,
-                label: lbl,
-                tooltip: Some(tr(locale, "studio.tip.layout_badges")),
-                value: None,
-            })
-            .collect();
-        let active_badge = badge_modes.iter().position(|(st, ..)| spec.panel_badges == *st).unwrap_or(usize::MAX);
-        if let Some(chosen) = segmented_control(ui, tokens, meta, &badge_opts, active_badge, ctx_in.enabled, ZLayer::Workspace) {
-            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "panel_badges": badge_modes[chosen].2 }));
-        }
+        let cur_badge = badge_modes.iter().find(|opt| opt.value.0 == spec.panel_badges).map(|opt| opt.value);
+        studio_segmented_patch_row(
+            ui,
+            tokens,
+            meta,
+            &badge_modes,
+            cur_badge,
+            Some(tr(locale, "studio.tip.layout_badges")),
+            ctx_in.enabled,
+            |(_, slug)| {
+                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "panel_badges": slug }));
+            },
+        );
 
         let has_live_graphs = spec.items.iter().any(|it| matches!(it, LayoutItem::LiveGraph { .. }));
         let can_reorder = ctx_in.enabled && spec.items.len() >= 2;
@@ -480,57 +374,43 @@ pub(super) fn render_page_layout_composer_studio(
 
         ui.add_space(2.0);
         widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            for (slug, icon, tip_lbl, action_str) in [
-                ("front", "⤒", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
-                ("forward", "↑", tr(locale, "inspector.layout.zorder_forward"), "bring_forward"),
-                ("backward", "↓", tr(locale, "inspector.layout.zorder_backward"), "send_backward"),
-                ("back", "⤓", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
-            ] {
-                let wid = format!("inspector.layout.zorder.{slug}");
-                if studio_chip(
-                    ui,
-                    tokens,
-                    meta,
-                    &StudioChipSpec {
-                        label: icon,
-                        tooltip: tip_lbl,
-                        max_w: 36.0,
-                        selected: false,
-                        pick_one: false,
-                        enabled: can_reorder,
-                        border_override: None,
-                        widget_id: &wid,
-                        role: "button",
-                        command_id: Some("layout.reorderPanel"),
-                        disabled_reason: (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels")),
-                    },
-                ) {
-                    intents.push_engine(
-                        "layout.reorderPanel",
-                        json!({ "sheet_id": ls.id.as_str(), "panel_index": target_panel_idx, "action": action_str }),
-                    );
-                }
-            }
-        });
+        let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
+        studio_chip_wrap_row(
+            ui,
+            tokens,
+            meta,
+            36.0,
+            false,
+            Some("layout.reorderPanel"),
+            [
+                ("inspector.layout.zorder.front", "⤒", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
+                ("inspector.layout.zorder.forward", "↑", tr(locale, "inspector.layout.zorder_forward"), "bring_forward"),
+                ("inspector.layout.zorder.backward", "↓", tr(locale, "inspector.layout.zorder_backward"), "send_backward"),
+                ("inspector.layout.zorder.back", "⤓", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
+            ]
+            .into_iter()
+            .map(|(wid, icon, tip_lbl, action_str)| {
+                StudioChipOption::new(wid, icon, tip_lbl, false, can_reorder, action_str).with_disabled_reason(zorder_disabled)
+            }),
+            |action_str| {
+                intents
+                    .push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": target_panel_idx, "action": action_str }));
+            },
+        );
 
         ui.add_space(4.0);
         if studio_full_button(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "cmd.ui.layout.equalizeScaling.open"),
-                tooltip: tr(locale, "studio.tip.layout_equalize_scaling"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled && has_live_graphs,
-                primary: false,
-                widget_id: "inspector.layout.equalize_scaling",
-                command_id: Some("ui.layout.equalizeScaling.open"),
-                disabled_reason: (!has_live_graphs).then_some(tr(locale, "studio.disabled.need_one_live_graph")),
-            },
+            &StudioButtonSpec::new(
+                "inspector.layout.equalize_scaling",
+                tr(locale, "cmd.ui.layout.equalizeScaling.open"),
+                tr(locale, "studio.tip.layout_equalize_scaling"),
+                ctx_in.enabled && has_live_graphs,
+            )
+            .with_command_id(Some("ui.layout.equalizeScaling.open"))
+            .with_disabled_reason((!has_live_graphs).then_some(tr(locale, "studio.disabled.need_one_live_graph"))),
         ) {
             intents.push_ui("ui.layout.equalizeScaling.open", json!({ "sheet_id": ls.id.as_str() }));
         }
@@ -569,17 +449,13 @@ pub(super) fn render_page_layout_composer_studio(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "cmd.ui.layout.composer.open"),
-                tooltip: tr(locale, "studio.tip.layout_composer"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: false,
-                widget_id: "inspector.layout.more_composer",
-                command_id: Some("ui.layout.composer.open"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new(
+                "inspector.layout.more_composer",
+                tr(locale, "cmd.ui.layout.composer.open"),
+                tr(locale, "studio.tip.layout_composer"),
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("ui.layout.composer.open")),
         ) {
             intents.push_ui("ui.layout.composer.open", json!({ "sheet_id": ls.id.as_str() }));
         }
@@ -587,17 +463,14 @@ pub(super) fn render_page_layout_composer_studio(
             ui,
             tokens,
             meta,
-            &StudioButtonSpec {
-                label: tr(locale, "cmd.ui.export.figure.open"),
-                tooltip: tr(locale, "studio.tip.layout_export"),
-                selected: false,
-                pick_one: false,
-                enabled: ctx_in.enabled,
-                primary: true,
-                widget_id: "inspector.layout.export_fig",
-                command_id: Some("ui.export.figure.open"),
-                disabled_reason: None,
-            },
+            &StudioButtonSpec::new(
+                "inspector.layout.export_fig",
+                tr(locale, "cmd.ui.export.figure.open"),
+                tr(locale, "studio.tip.layout_export"),
+                ctx_in.enabled,
+            )
+            .with_primary(true)
+            .with_command_id(Some("ui.export.figure.open")),
         ) {
             intents.push_ui("ui.export.figure.open", json!({ "sheet_id": ls.id.as_str(), "dpi": state.layout_dpi }));
         }
@@ -637,19 +510,7 @@ fn render_layout_add_panel_controls(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec {
-                    label: &label,
-                    tooltip: &tip,
-                    max_w: 156.0,
-                    selected: false,
-                    pick_one: false,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &widget_id,
-                    role: "button",
-                    command_id: Some("layout.addPanel"),
-                    disabled_reason: None,
-                },
+                &StudioChipSpec::new(&widget_id, &label, &tip, 156.0, ctx_in.enabled).with_command_id(Some("layout.addPanel")),
             ) {
                 added = true;
                 intents.push_engine(
@@ -666,13 +527,48 @@ fn render_layout_add_panel_controls(
     added
 }
 
-fn layout_item_bounds_mut(item: &mut LayoutItem) -> Option<&mut RectPt> {
-    match item {
-        LayoutItem::LiveGraph { bounds_pt, .. } | LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
-            Some(bounds_pt)
+#[allow(clippy::too_many_arguments)]
+fn render_panel_dim_drag_row(
+    ui: &mut egui::Ui,
+    tokens: &crate::egui_shell::Tokens,
+    meta: &mut FrameInspectMeta,
+    vis_clip: egui::Rect,
+    short_label: &str,
+    a11y_label: &'static str,
+    widget_id: &str,
+    payload_key: &str,
+    target_panel_idx: usize,
+    value: &mut f64,
+    enabled: bool,
+) -> Option<egui::Response> {
+    let spin_size = Vec2::new(68.0, 24.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(format!("{short_label}:"));
+        let top = ui.cursor().top();
+        if top >= vis_clip.bottom() || top + spin_size.y <= vis_clip.top() {
+            ui.allocate_space(spin_size);
+            return None;
         }
-        _ => None,
-    }
+        let resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add_enabled_ui(enabled, |ui| ui.add_sized(spin_size, egui::DragValue::new(value).range(24.0..=2000.0).speed(1.0).suffix(" pt"))).inner
+        });
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
+        if resp.rect.intersect(vis_clip).is_positive() {
+            crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
+                &resp,
+                widget_id,
+                "spinbutton",
+                a11y_label,
+                Some("layout.setSpec"),
+                Some(json!({ payload_key: *value, "panel_index": target_panel_idx })),
+                enabled,
+                None,
+            );
+        }
+        Some(resp)
+    })
+    .inner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -722,73 +618,32 @@ fn render_selected_panel_bounds_controls(
     let mut w_pt = matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt);
     let mut h_pt = matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
-    let spin_size = Vec2::new(68.0, 24.0);
-    let panel_width_lbl = tr(locale, "inspector.layout.panel_width");
-    let panel_height_lbl = tr(locale, "inspector.layout.panel_height");
-    let w_sized = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(format!("{}:", tr(locale, "inspector.width")));
-            let w_top = ui.cursor().top();
-            if w_top >= vis_clip.bottom() || w_top + spin_size.y <= vis_clip.top() {
-                ui.allocate_space(spin_size);
-                None
-            } else {
-                let resp = crate::egui_shell::ui_kit::input_border_scope(ui, ctx_in.tokens, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.add_sized(spin_size, egui::DragValue::new(&mut w_pt).range(24.0..=2000.0).speed(1.0).suffix(" pt"))
-                    })
-                    .inner
-                });
-                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, panel_width_lbl));
-                if resp.rect.intersect(vis_clip).is_positive() {
-                    crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
-                        &resp,
-                        "inspector.layout.panel.width_pt",
-                        "spinbutton",
-                        panel_width_lbl,
-                        Some("layout.setSpec"),
-                        Some(json!({ "width_pt": w_pt, "panel_index": target_panel_idx })),
-                        enabled,
-                        None,
-                    );
-                }
-                Some(resp)
-            }
-        })
-        .inner;
-    let h_sized = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(format!("{}:", tr(locale, "inspector.height")));
-            let h_top = ui.cursor().top();
-            if h_top >= vis_clip.bottom() || h_top + spin_size.y <= vis_clip.top() {
-                ui.allocate_space(spin_size);
-                None
-            } else {
-                let resp = crate::egui_shell::ui_kit::input_border_scope(ui, ctx_in.tokens, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.add_sized(spin_size, egui::DragValue::new(&mut h_pt).range(24.0..=2000.0).speed(1.0).suffix(" pt"))
-                    })
-                    .inner
-                });
-                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, panel_height_lbl));
-                if resp.rect.intersect(vis_clip).is_positive() {
-                    crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
-                        &resp,
-                        "inspector.layout.panel.height_pt",
-                        "spinbutton",
-                        panel_height_lbl,
-                        Some("layout.setSpec"),
-                        Some(json!({ "height_pt": h_pt, "panel_index": target_panel_idx })),
-                        enabled,
-                        None,
-                    );
-                }
-                Some(resp)
-            }
-        })
-        .inner;
+    let w_sized = render_panel_dim_drag_row(
+        ui,
+        ctx_in.tokens,
+        meta,
+        vis_clip,
+        tr(locale, "inspector.width"),
+        tr(locale, "inspector.layout.panel_width"),
+        "inspector.layout.panel.width_pt",
+        "width_pt",
+        target_panel_idx,
+        &mut w_pt,
+        enabled,
+    );
+    let h_sized = render_panel_dim_drag_row(
+        ui,
+        ctx_in.tokens,
+        meta,
+        vis_clip,
+        tr(locale, "inspector.height"),
+        tr(locale, "inspector.layout.panel_height"),
+        "inspector.layout.panel.height_pt",
+        "height_pt",
+        target_panel_idx,
+        &mut h_pt,
+        enabled,
+    );
 
     // Preview live during drag/edit and commit a single `layout.setSpec` on drag release, Enter, or
     // focus loss so multi-frame drags produce 1 undo entry and 1 recovery checkpoint (`GAP-07-06`).
@@ -857,7 +712,7 @@ fn render_selected_panel_bounds_controls(
         if (commit_w - bounds.width).abs() > 1e-6 || (commit_h - bounds.height).abs() > 1e-6 {
             let mut next_items = state.overlay_layout_items(ls);
             if let Some(it) = next_items.iter_mut().find(|it| it.id() == item_id)
-                && let Some(b) = layout_item_bounds_mut(it)
+                && let Some(b) = layout_item_bounds_mut_ref(it)
             {
                 b.width = commit_w;
                 b.height = commit_h;

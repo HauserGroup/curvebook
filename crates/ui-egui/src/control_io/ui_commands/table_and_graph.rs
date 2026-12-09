@@ -81,9 +81,7 @@ pub(super) fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Val
         app.canvas_dialogs.exclude_with_reason.note = note;
     }
     if should_commit {
-        let intent = app.canvas_dialogs.exclude_with_reason.commit_intent()?;
-        app.execute_command(&intent.command_id, intent.params)?;
-        app.canvas_dialogs.close_dialog();
+        let _ = crate::egui_shell::dialog_actions::commit_active_dialog_action(app, "ok", &Value::Null)?;
         return Ok(json!({
             "committed": true,
             "sheet_id": sheet_id.as_str(),

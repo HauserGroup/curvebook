@@ -3,6 +3,13 @@
 mod executors;
 mod stat_params;
 
+pub(crate) use executors::{
+    FamilyGoToDownstreamOutcome, FamilyGoToSourceOutcome, FamilySelectOutcome, SplitToggleRequest, apply_brush_point, apply_clear_brush,
+    apply_locale, apply_preview_filter, apply_theme_mode, apply_workspace_preset, collect_downstream_sheets_in_nav_order,
+    execute_family_go_to_downstream, execute_family_go_to_source, execute_family_select_in_navigator, execute_family_toggle, execute_split_toggle,
+    reset_workspace_layout, resolve_source_sheet_for,
+};
+
 use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, SubcolumnMode, TableKind};
 use curvebook_engine::{CommandOutcome, EngineCommand, EngineError, Session};
 use curvebook_palette::CanvasPreviewFilter;
@@ -974,6 +981,61 @@ mod tests {
                 .and_then(|c| c.active_number()),
             Some(42.5)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn shared_shell_executors_and_modal_commits_match_control_parity() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::control_io::{dispatch_ui_command, host_routing::commit_active_modal_dialog};
+        use crate::dialogs_canvas::ActiveDialog;
+        use crate::theme::UiThemeMode;
+        use curvebook_palette::CanvasPreviewFilter;
+
+        let mut app = UiApp::new();
+        let created = app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-p", "title": "Parity", "kind": "column", "cols": 2, "rows": 3, "auto_family": false }),
+        )?;
+        let ds_id = curvebook_doc::SheetId::new(created.payload["sheet_id"].as_str().ok_or("missing ds-p")?);
+
+        // 1. Shared theme / locale / previewFilter / brush executors match control_io JSON parity.
+        let mut intents = PendingUiIntents::new();
+        intents.push(UiIntent::SetTheme(UiThemeMode::Dark));
+        intents.push(UiIntent::SetLocale(String::from("de")));
+        intents.push(UiIntent::SetPreviewFilter { filter: CanvasPreviewFilter::Deuteranopia });
+        intents.push(UiIntent::BrushPoint { sheet_id: ds_id.clone(), coord: curvebook_tools::GridCellCoord::new(1, 0, 0) });
+        let _ = intents.commit_if_settled(&mut app, false)?;
+        assert_eq!(app.theme.mode, UiThemeMode::Dark);
+        assert_eq!(app.locale, "de");
+        assert_eq!(app.preview_filter, CanvasPreviewFilter::Deuteranopia);
+        assert_eq!(app.brushed_cell.as_ref().map(|b| (b.sheet_id.as_str(), b.row)), Some(("ds-p", 1)));
+
+        let theme_res = dispatch_ui_command(&mut app, "ui.theme.set", &json!({ "mode": "light" }))?.ok_or("theme res")?;
+        assert_eq!(theme_res["mode"], json!("light"));
+        let clear_res = dispatch_ui_command(&mut app, "ui.brush.point", &json!({ "clear": true }))?.ok_or("brush clear res")?;
+        assert_eq!(clear_res["brushed_cell"], serde_json::Value::Null);
+        assert!(app.brushed_cell.is_none());
+
+        // 2. Modal commits route through dialog_actions with exact UiEventOutcome.action parity.
+        let doc = app.document().clone();
+        assert!(app.canvas_dialogs.open_create_graph(&doc, Some(&ds_id)));
+        let out_graph = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
+        assert_eq!(out_graph.action, "dialog.create_graph_committed");
+        assert_eq!(out_graph.command_id.as_deref(), Some("graph.create"));
+        assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::None));
+
+        let doc = app.document().clone();
+        app.canvas_dialogs.open_checkpoints(&doc);
+        app.canvas_dialogs.checkpoints.name_draft = String::from("CP-Parity");
+        let out_cp = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
+        assert_eq!(out_cp.action, "dialog.checkpoint_created");
+        assert_eq!(out_cp.command_id.as_deref(), Some("project.createCheckpoint"));
+        assert_eq!(app.document().checkpoints.len(), 1);
+
+        app.canvas_dialogs.active_dialog = ActiveDialog::About;
+        let out_about = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
+        assert_eq!(out_about.action, "dialog.closed");
+        assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::None));
         Ok(())
     }
 }
