@@ -1,7 +1,7 @@
 //! Command Palette (`Cmd+K`) fuzzy matching over engine and UI commands.
 
 use curvebook_engine::{Session, cmd};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use curvebook_tools::ToolCommandIntent;
 use serde::{Deserialize, Serialize};
@@ -120,19 +120,32 @@ impl CommandPaletteState {
     /// Return fuzzy-filtered and relevance-sorted commands from both Engine and UI catalogs.
     #[must_use]
     pub fn matches(&self) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(None, None)
+        self.collect_matches(None, None, None)
     }
 
     /// Return fuzzy-filtered and relevance-sorted commands with `enabled` evaluated for `session`.
     #[must_use]
     pub fn matches_for_session(&self, session: &Session) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(Some(session), None)
+        self.collect_matches(Some(session), None, None)
     }
 
     /// Return fuzzy-filtered and relevance-sorted commands using live shortcuts from `shortcuts`.
     #[must_use]
     pub fn matches_with_shortcuts(&self, session: Option<&Session>, shortcuts: &ShortcutRegistry) -> Vec<CommandPaletteEntry> {
-        self.collect_matches(session, Some(shortcuts))
+        self.collect_matches(session, Some(shortcuts), None)
+    }
+
+    /// Return fuzzy-filtered and relevance-sorted commands using live `shortcuts` and localized
+    /// `menu_labels` overrides (scoring both menu labels and spec labels).
+    #[must_use]
+    pub(crate) fn matches_with_menu_labels(
+        &self,
+        session: Option<&Session>,
+        shortcuts: &ShortcutRegistry,
+        menu_labels: &HashMap<&'static str, &'static str>,
+        locale: &str,
+    ) -> Vec<CommandPaletteEntry> {
+        self.collect_matches(session, Some(shortcuts), Some((menu_labels, locale)))
     }
 
     /// Format visible command palette rows surfacing `summary` and active `beginner` guidance.
@@ -144,13 +157,13 @@ impl CommandPaletteState {
     /// Format localized visible command palette rows surfacing `summary` and active `beginner` guidance.
     #[must_use]
     pub fn preview_rows_for_locale(&self, session: Option<&Session>, locale: &str, max_rows: usize) -> Vec<String> {
-        self.format_preview_rows(&self.collect_matches(session, None), locale, max_rows)
+        self.format_preview_rows(&self.collect_matches(session, None, None), locale, max_rows)
     }
 
     /// Format localized visible command palette rows using live shortcuts from `shortcuts`.
     #[must_use]
     pub fn preview_rows_with_shortcuts(&self, session: Option<&Session>, shortcuts: &ShortcutRegistry, locale: &str, max_rows: usize) -> Vec<String> {
-        self.format_preview_rows(&self.collect_matches(session, Some(shortcuts)), locale, max_rows)
+        self.format_preview_rows(&self.collect_matches(session, Some(shortcuts), None), locale, max_rows)
     }
 
     fn format_preview_rows(&self, hits: &[CommandPaletteEntry], locale: &str, max_rows: usize) -> Vec<String> {
@@ -178,14 +191,28 @@ impl CommandPaletteState {
         default_shortcut.to_owned()
     }
 
-    fn try_build_entry(&self, shortcuts: Option<&ShortcutRegistry>, spec: PaletteCandidate<'_>, search_menu: &str) -> Option<CommandPaletteEntry> {
+    fn try_build_entry(
+        &self,
+        shortcuts: Option<&ShortcutRegistry>,
+        spec: PaletteCandidate<'_>,
+        search_menu: &str,
+        menu_labels: Option<(&HashMap<&'static str, &'static str>, &str)>,
+    ) -> Option<CommandPaletteEntry> {
         let q = self.query.trim();
         let shortcut = self.resolve_shortcut(shortcuts, spec.id, spec.default_shortcut);
-        let base = score_command(q, spec.id, spec.label, search_menu, &shortcut);
+        let resolved_label = menu_labels
+            .map_or(spec.label, |(map, loc)| map.get(spec.id).copied().unwrap_or_else(|| crate::i18n::command_label(loc, spec.id, spec.label)));
+        let base_spec = score_command(q, spec.id, spec.label, search_menu, &shortcut);
+        let base = if resolved_label == spec.label {
+            base_spec
+        } else {
+            let base_resolved = score_command(q, spec.id, resolved_label, search_menu, &shortcut);
+            [base_spec, base_resolved].into_iter().flatten().max()
+        };
         let score = score_palette_entry(q, base, spec.summary, spec.beginner)?;
         Some(CommandPaletteEntry {
             id: spec.id,
-            label: spec.label,
+            label: resolved_label,
             menu_path: spec.menu_path,
             shortcut,
             params_doc: spec.params_doc,
@@ -197,7 +224,12 @@ impl CommandPaletteState {
         })
     }
 
-    fn collect_matches(&self, session: Option<&Session>, shortcuts: Option<&ShortcutRegistry>) -> Vec<CommandPaletteEntry> {
+    fn collect_matches(
+        &self,
+        session: Option<&Session>,
+        shortcuts: Option<&ShortcutRegistry>,
+        menu_labels: Option<(&HashMap<&'static str, &'static str>, &str)>,
+    ) -> Vec<CommandPaletteEntry> {
         let mut results = Vec::new();
         for spec in cmd::registry().specs() {
             let schema = (spec.input_schema)();
@@ -213,7 +245,7 @@ impl CommandPaletteState {
                 enabled: session.is_none_or(|s| (spec.enabled)(s) && crate::menus::tooltips::engine_command_ui_enabled(s.document(), spec.id)),
                 origin: CommandOrigin::Engine,
             };
-            if let Some(entry) = self.try_build_entry(shortcuts, candidate, spec.menu_path) {
+            if let Some(entry) = self.try_build_entry(shortcuts, candidate, spec.menu_path, menu_labels) {
                 results.push(entry);
             }
         }
@@ -230,7 +262,7 @@ impl CommandPaletteState {
                 enabled: session.is_none_or(|s| ui_command_enabled_for_doc(s.document(), spec.id)),
                 origin: CommandOrigin::Ui,
             };
-            if let Some(entry) = self.try_build_entry(shortcuts, candidate, menu_path) {
+            if let Some(entry) = self.try_build_entry(shortcuts, candidate, menu_path, menu_labels) {
                 results.push(entry);
             }
         }
@@ -439,44 +471,13 @@ fn score_command(query: &str, id: &str, label: &str, menu_path: &str, shortcut: 
     if query.is_empty() {
         return Some(0);
     }
-    let q = query.to_ascii_lowercase();
-    let best_id = fuzzy_score(&q, &id.to_ascii_lowercase());
-    let best_label = fuzzy_score(&q, &label.to_ascii_lowercase());
-    let best_menu = fuzzy_score(&q, &menu_path.to_ascii_lowercase());
-    let best_shortcut = fuzzy_score(&q, &shortcut.to_ascii_lowercase());
+    let best_id = fuzzy_score(query, id);
+    let best_label = fuzzy_score(query, label);
+    let best_menu = fuzzy_score(query, menu_path);
+    let best_shortcut = fuzzy_score(query, shortcut);
     [best_label.map(|s| s + 25), best_id.map(|s| s + 20), best_menu, best_shortcut].into_iter().flatten().max()
 }
 
 fn fuzzy_score(needle: &str, haystack: &str) -> Option<i32> {
-    if haystack == needle {
-        return Some(10_000);
-    }
-    if haystack.starts_with(needle) {
-        return Some(5_000);
-    }
-    if let Some(pos) = haystack.find(needle) {
-        let bonus =
-            if pos == 0 || haystack.as_bytes().get(pos.saturating_sub(1)).is_some_and(|b| !b.is_ascii_alphanumeric()) { 2_500 } else { 1_500 };
-        return Some(bonus - (pos as i32));
-    }
-    let mut score = 0i32;
-    let mut prev_matched = false;
-    let mut n_iter = needle.chars().peekable();
-    for (idx, ch) in haystack.chars().enumerate() {
-        let Some(&target) = n_iter.peek() else {
-            break;
-        };
-        if ch == target {
-            score += if prev_matched { 45 } else { 15 };
-            if idx == 0 {
-                score += 30;
-            }
-            prev_matched = true;
-            let _ = n_iter.next();
-        } else {
-            prev_matched = false;
-            score -= 1;
-        }
-    }
-    n_iter.peek().is_none().then_some(score)
+    crate::search_engine::fuzzy_match_with_spans(needle, haystack).map(|(score, _)| score)
 }

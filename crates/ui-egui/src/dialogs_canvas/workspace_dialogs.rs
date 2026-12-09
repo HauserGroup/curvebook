@@ -2,7 +2,8 @@
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::{
-    ChecklistStatus, DataSheet, MAX_SUBCOLUMNS, ProjectDocument, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, TableKind,
+    ChecklistItem, ChecklistStatus, DataSheet, MAX_SUBCOLUMNS, ProjectDocument, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype,
+    TableKind,
 };
 use curvebook_math::SafeClamp;
 
@@ -10,8 +11,91 @@ use curvebook_tools::{GridCellCoord, ToolCommandIntent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::dialogs_r9::{is_inconclusive_info_item, sanitize_diagnostics_only_text};
 use crate::i18n::tr;
+
+/// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
+#[must_use]
+pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
+    if item.status != ChecklistStatus::Info {
+        return false;
+    }
+    let combined = format!("{} {}", item.assumption, item.explanation).to_ascii_lowercase();
+    [
+        "small",
+        "n <",
+        "n=",
+        "inconclusive",
+        "underpowered",
+        "low power",
+        "asymptotic",
+        "expected <",
+        "sparse",
+        "ties",
+        "unbalanced",
+        "too few",
+        "insufficient",
+        "cannot test",
+        "not enough",
+        "normality test",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+}
+
+/// Format statistical limitations strictly as neutral diagnostics without recommending alternative
+/// tests, data transforms, or outlier exclusion (`QOL-7` policy).
+#[must_use]
+pub(crate) fn sanitize_diagnostics_only_text(item: &ChecklistItem) -> String {
+    let default_combo = crate::menus::ui_commands::UI_COMMANDS.iter().find(|s| s.id == "ui.editParams.open").map_or("", |s| s.shortcut);
+    sanitize_diagnostics_only_text_for_shortcut(item, default_combo)
+}
+
+/// Format statistical limitations strictly as neutral diagnostics using the caller's platform-formatted
+/// shortcut for `ui.editParams.open` (`R20.13`).
+#[must_use]
+pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_params_combo: &str) -> String {
+    let raw = item.explanation.trim();
+    if raw.is_empty() {
+        return format!("Diagnostic status for {} ({:?}); inspect the Diagnostics tab on this ResultSheet.", item.assumption, item.status);
+    }
+    let lower = raw.to_ascii_lowercase();
+    let prescriptive = [
+        "recommend",
+        "consider ",
+        "consider running",
+        "consider switching",
+        "switch to",
+        "re-run with",
+        "use welch",
+        "use mann",
+        "use kruskal",
+        "use wilcoxon",
+        "use friedman",
+        "apply ",
+        "transform ",
+        "exclude ",
+        "remove outlier",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    if prescriptive {
+        let metric_part = item.diagnostic_metric.as_deref().map(|m| format!(" ({m})")).unwrap_or_default();
+        let plat_sc = crate::menus::format_shortcut_for_platform(edit_params_combo);
+        let shortcut_suffix = if plat_sc.is_empty() { String::from("explicitly") } else { format!("explicitly via {plat_sc}") };
+        return format!(
+            "{} flagged {}{}: statistical assumptions may not hold as tested; review Residuals / Normal Q-Q / Diagnostics tabs or adjust parameters {shortcut_suffix}.",
+            item.assumption,
+            match item.status {
+                ChecklistStatus::Violated => "violation",
+                ChecklistStatus::Warn => "caution",
+                ChecklistStatus::Info => "an inconclusive or small-sample limitation",
+                ChecklistStatus::Pass => "pass",
+            },
+            metric_part
+        );
+    }
+    raw.to_owned()
+}
 
 // ============================================================================
 // QOL-1 / QOL-3 / QOL-4 / QOL-7 / QOL-8 Dialog & Workspace Models
@@ -1187,5 +1271,48 @@ fn row_title_at(arch: &TableArchetype, row: usize) -> Option<String> {
         TableArchetype::PartsOfWhole(t) => t.slice_labels.get(row).cloned(),
         TableArchetype::MultipleVariables(t) => t.row_titles.get(row).cloned(),
         TableArchetype::Nested(t) => t.row_titles.get(row).cloned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{ChecklistItem, ChecklistStatus, RemediationKind, ResultCell, ResultTab, ResultTabKind};
+
+    #[test]
+    fn r9_7_sanitize_preserves_metrics_and_collects_diagnostic_tabs() {
+        let violated = ChecklistItem {
+            assumption: String::from("Homoscedasticity"),
+            status: ChecklistStatus::Violated,
+            diagnostic_metric: Some(String::from("F(1, 14) = 8.42, p = 0.011")),
+            explanation: String::from("Equal variance violated; consider Welch's t test and switch to nonparametric rank tests."),
+            remediation: Some(RemediationKind::WelchT),
+        };
+        let cleaned = sanitize_diagnostics_only_text(&violated);
+        assert!(!cleaned.to_ascii_lowercase().contains("consider"));
+        assert!(!cleaned.to_ascii_lowercase().contains("switch to"));
+        assert!(cleaned.contains("F(1, 14) = 8.42, p = 0.011"));
+        assert!(!cleaned.contains("Cmd+T"), "must use platform-formatted shortcut, got `{cleaned}`");
+        let expected_sc = crate::menus::format_shortcut_for_platform("Cmd+Shift+P");
+        let custom_cleaned = sanitize_diagnostics_only_text_for_shortcut(&violated, "Cmd+Shift+P");
+        assert!(custom_cleaned.contains(&expected_sc), "expected `{expected_sc}` in `{custom_cleaned}`");
+        let info_small_n = ChecklistItem {
+            assumption: String::from("Normality"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("n = 4")),
+            explanation: String::from("Inconclusive normality power with small sample size."),
+            remediation: Some(RemediationKind::MannWhitneyU),
+        };
+        assert!(is_inconclusive_info_item(&info_small_n));
+        let tab = ResultTab {
+            id: String::from("qq"),
+            title: String::from("Q-Q"),
+            kind: ResultTabKind::NormalQq,
+            column_headers: vec![String::from("Q")],
+            row_labels: vec![String::from("1")],
+            rows: vec![vec![ResultCell::Text(String::from("ok"))]],
+            footnotes: vec![],
+        };
+        assert_eq!(tab.kind, ResultTabKind::NormalQq);
     }
 }

@@ -31,8 +31,7 @@ pub(super) fn apply_search_and_find_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::OpenPaletteWithQuery { query } => {
             app.canvas_dialogs.open_command_palette();
             app.canvas_dialogs.command_palette.sync_shortcuts(&app.shortcuts);
-            app.egui_views.command_palette.query = query;
-            app.egui_views.command_palette.preserve_query_on_open = true;
+            app.canvas_dialogs.command_palette.query = query;
             app.egui_views.command_palette.just_opened = true;
         }
         UiIntent::OpenAnalyzeWithCatalog { catalog_id } => {

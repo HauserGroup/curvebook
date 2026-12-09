@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use crate::scan_util::{has_ext_ci, read_dir_paths_sorted, rel_slash};
+use crate::scan_util::{
+    ScratchDir, ensure_non_symlink_regular_file, has_ext_ci, read_dir_paths_sorted, read_non_symlink_regular_bytes, rel_slash, walk_tree_entries,
+};
 use crate::zip_read::{ZipArchive, ZipLimits};
 use curvebook_platform::process::ProcessCommand;
-use curvebook_platform::{PlatformError, read_regular_file_bytes, write_atomic};
+use curvebook_platform::{PlatformError, write_atomic};
 
 const MAX_REPORT_JSON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHECKSUMS_BYTES: usize = 4 * 1024 * 1024;
@@ -35,7 +36,6 @@ const RELEASE_ZIP_LIMITS: ZipLimits =
 
 #[cfg(unix)]
 const SAFE_TOOL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin";
-static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChecksumMode {
@@ -163,42 +163,6 @@ impl ToolConfig {
         tools
     }
 }
-
-struct ScratchDirGuard(PathBuf);
-impl ScratchDirGuard {
-    fn new(label: &str) -> Result<Self, String> {
-        let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("cb-release-scan-{label}-{}-{nanos}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&path).map_err(|e| format!("create scratch dir {}: {e}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-impl Drop for ScratchDirGuard {
-    fn drop(&mut self) {
-        make_tree_writable_best_effort(&self.0);
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[cfg(unix)]
-fn make_tree_writable_best_effort(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    let mut perms = meta.permissions();
-    perms.set_mode(perms.mode() | if meta.is_dir() { 0o700 } else { 0o600 });
-    let _ = std::fs::set_permissions(dir, perms);
-    if meta.is_dir()
-        && let Ok(entries) = std::fs::read_dir(dir)
-    {
-        entries.flatten().for_each(|e| make_tree_writable_best_effort(&e.path()));
-    }
-}
-#[cfg(not(unix))]
-fn make_tree_writable_best_effort(_dir: &Path) {}
 
 struct DmgMountGuard<'a> {
     tools: &'a ToolConfig,
@@ -447,7 +411,7 @@ pub(crate) fn scan_release_dir_with_tools(root: &Path, options: &ScanOptions, to
     let cross_os_reports = options.cross_os_reports_dir.as_deref().map(CrossOsReportCatalog::load).transpose()?;
     let asset_catalog = crate::assets::load_repo_asset_catalog(root)?;
     let workspace_version = std::fs::read_to_string(root.join("Cargo.toml")).ok().and_then(|t| crate::version::read_workspace_version(&t).ok());
-    let scratch = ScratchDirGuard::new("batch")?;
+    let scratch = ScratchDir::new("cb-release-scan", "batch")?;
     let (mut records, mut violations) = (Vec::with_capacity(discovered.len()), Vec::new());
     let ctx = AssetScanContext {
         asset_catalog: &asset_catalog,
@@ -462,7 +426,7 @@ pub(crate) fn scan_release_dir_with_tools(root: &Path, options: &ScanOptions, to
                 .into_iter()
                 .map(|h| format!("{}:{}: [brands] filename mentions `{}`", h.path, h.line, h.brand)),
         );
-        let item_scratch = scratch.0.join(format!("item-{idx}"));
+        let item_scratch = scratch.path().join(format!("item-{idx}"));
         std::fs::create_dir_all(&item_scratch).map_err(|e| format!("create staging dir for `{}`: {e}", item.name))?;
         records.push(scan_single_asset(&ctx, item, &item_scratch, &mut violations)?);
     }
@@ -850,15 +814,12 @@ fn scan_symlink_entry(asset_name: &str, rel_norm: &str, path: &Path, violations:
 }
 
 fn scan_tree_symlinks(asset_name: &str, root: &Path, dir: &Path, violations: &mut Vec<String>) -> Result<(), String> {
-    for path in read_dir_paths_sorted(dir)? {
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    walk_tree_entries(dir, &mut |path, meta| {
         if meta.file_type().is_symlink() {
-            scan_symlink_entry(asset_name, &rel_slash(root, &path)?, &path, violations)?;
-        } else if meta.is_dir() {
-            scan_tree_symlinks(asset_name, root, &path, violations)?;
+            scan_symlink_entry(asset_name, &rel_slash(root, path)?, path, violations)?;
         }
-    }
-    Ok(())
+        Ok(meta.is_dir())
+    })
 }
 
 fn unpack_zip(asset_name: &str, path: &Path, stage_dir: &Path) -> Result<(), String> {
@@ -936,10 +897,7 @@ pub(crate) fn find_squashfs_offset(bytes: &[u8]) -> Option<usize> {
 }
 
 fn unpack_appimage(tools: &ToolConfig, asset_name: &str, appimage_path: &Path, stage_dir: &Path, violations: &mut Vec<String>) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(appimage_path).map_err(|e| format!("stat `{asset_name}`: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!("`{asset_name}`: must be a regular non-symlink file"));
-    }
+    let meta = ensure_non_symlink_regular_file(appimage_path, asset_name)?;
     let header_bytes =
         read_prefix_bytes(appimage_path, usize::try_from(meta.len()).unwrap_or(MAX_APPIMAGE_RUNTIME_SCAN_BYTES).min(MAX_APPIMAGE_RUNTIME_SCAN_BYTES))
             .map_err(|e| format!("read `{asset_name}` header: {e}"))?;
@@ -1006,25 +964,23 @@ fn copy_mounted_tree_no_symlinks(
     dest_root: &Path,
     violations: &mut Vec<String>,
 ) -> Result<(), String> {
-    for path in read_dir_paths_sorted(current_dir)? {
+    walk_tree_entries(current_dir, &mut |path, meta| {
         let rel = path.strip_prefix(mount_root).map_err(|e| format!("strip mount prefix {}: {e}", path.display()))?;
         let rel_norm = rel.to_string_lossy().replace('\\', "/");
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat mounted `{asset_name}!{rel_norm}`: {e}"))?;
         if meta.file_type().is_symlink() {
-            scan_symlink_entry(asset_name, &rel_norm, &path, violations)?;
+            scan_symlink_entry(asset_name, &rel_norm, path, violations)?;
         } else if meta.is_dir() {
             std::fs::create_dir_all(dest_root.join(rel)).map_err(|e| format!("mkdir `{asset_name}!{rel_norm}`: {e}"))?;
-            copy_mounted_tree_no_symlinks(asset_name, mount_root, &path, dest_root, violations)?;
         } else if meta.is_file() {
             let dst = dest_root.join(rel);
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("mkdir parent `{asset_name}!{rel_norm}`: {e}"))?;
             }
-            let bytes = read_non_symlink_regular_bytes(&path, MAX_MOUNTED_FILE_BYTES, &format!("{asset_name}!{rel_norm}"))?;
+            let bytes = read_non_symlink_regular_bytes(path, MAX_MOUNTED_FILE_BYTES, &format!("{asset_name}!{rel_norm}"))?;
             write_atomic(&dst, &bytes).map_err(|e| format!("stage mounted `{asset_name}!{rel_norm}`: {e}"))?;
         }
-    }
-    Ok(())
+        Ok(meta.is_dir())
+    })
 }
 
 fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
@@ -1087,17 +1043,6 @@ fn build_cmd(tools: &ToolConfig, program: &str) -> ProcessCommand {
         cmd = cmd.env("PATH", path_val);
     }
     cmd
-}
-
-fn read_non_symlink_regular_bytes(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat `{label}`: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!("`{label}`: must be a regular non-symlink file"));
-    }
-    if meta.len() > u64::try_from(max_bytes).unwrap_or(u64::MAX) {
-        return Err(format!("`{label}`: size {} exceeds bounded scan limit {max_bytes} bytes", meta.len()));
-    }
-    read_regular_file_bytes(path, max_bytes).map_err(|e| format!("read `{label}`: {e}"))
 }
 
 fn validate_verbose_archive_listing(asset_name: &str, listing: &str) -> Result<usize, String> {
@@ -1236,10 +1181,7 @@ fn validate_safe_archive_member_path(asset_name: &str, raw_entry: &str) -> Resul
 }
 
 fn read_prefix_bytes(path: &Path, count: usize) -> Result<Vec<u8>, String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat `{}`: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!("`{}` must be a regular non-symlink file", path.display()));
-    }
+    ensure_non_symlink_regular_file(path, &path.display().to_string())?;
     let mut buf = Vec::with_capacity(count);
     std::fs::File::open(path)
         .map_err(|e| format!("open `{}`: {e}", path.display()))?
@@ -1247,11 +1189,6 @@ fn read_prefix_bytes(path: &Path, count: usize) -> Result<Vec<u8>, String> {
         .read_to_end(&mut buf)
         .map_err(|e| format!("read `{}`: {e}", path.display()))?;
     Ok(buf)
-}
-
-#[must_use]
-pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    curvebook_platform::sha256::sha256_bytes(bytes)
 }
 
 fn sha256_file_hex(path: &Path) -> Result<String, String> {
@@ -1277,7 +1214,7 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan_util::test_support::TestDir;
+    use crate::scan_util::test_support::{TestDir, zip_bytes};
     use curvebook_platform::sha256::sha256_hex;
     use std::path::{Path, PathBuf};
 
@@ -1336,62 +1273,6 @@ mod tests {
             gz.extend_from_slice(chunk);
         }
         gz
-    }
-
-    #[cfg(unix)]
-    fn build_minimal_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let (mut out, mut cd) = (Vec::new(), Vec::new());
-        for &(name, data) in entries {
-            let offset = out.len() as u32;
-            let crc = crc32fast::hash(data);
-            let len = data.len() as u32;
-            let nlen = name.len() as u16;
-            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-            out.extend_from_slice(&20u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&nlen.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
-            out.extend_from_slice(data);
-
-            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&crc.to_le_bytes());
-            cd.extend_from_slice(&len.to_le_bytes());
-            cd.extend_from_slice(&len.to_le_bytes());
-            cd.extend_from_slice(&nlen.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&offset.to_le_bytes());
-            cd.extend_from_slice(name.as_bytes());
-        }
-        let cd_offset = out.len() as u32;
-        let cd_size = cd.len() as u32;
-        let count = entries.len() as u16;
-        out.extend_from_slice(&cd);
-        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&cd_size.to_le_bytes());
-        out.extend_from_slice(&cd_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out
     }
 
     #[test]
@@ -1565,7 +1446,7 @@ mod tests {
             }))
             .unwrap();
             let entry = format!("server/{bin}");
-            build_minimal_stored_zip(&[("manifest.json", &manifest), (&entry, b"CurveBook CLI\n")])
+            zip_bytes(&[("manifest.json", &manifest), (&entry, b"CurveBook CLI\n")])
         };
         let (mcpb_unix, mcpb_win) = (mk_mcpb("curvebook-cli"), mk_mcpb("curvebook-cli.exe"));
         let sbom = serde_json::to_vec(&serde_json::json!({"bomFormat":"CycloneDX","specVersion":"1.5","serialNumber":"urn:uuid:01234567-89ab-5cde-8f01-23456789abcd","metadata":{"component":{"name":"curvebook","version":ver}},"components":[{"name":"curvebook-cli","version":ver},{"name":"serde","version":"1.0.219"}]})).unwrap();

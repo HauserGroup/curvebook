@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" fill="none"/>
-  <rect x="36" y="44" width="184" height="168" rx="18" fill="var(--cb-secondary)" opacity="0.16"/>
-  <rect x="36" y="44" width="184" height="168" rx="18" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <line x1="88" y1="88" x2="168" y2="168" fill="none" stroke="var(--cb-secondary)" stroke-width="20" stroke-linecap="round"/>
-  <line x1="168" y1="88" x2="88" y2="168" fill="none" stroke="var(--cb-secondary)" stroke-width="20" stroke-linecap="round"/>
-</svg>

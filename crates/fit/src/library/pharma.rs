@@ -402,7 +402,17 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
     BuiltinEquationSpec::new("allosteric_modulator_saturation", &[], || Box::new(AllostericModulatorSaturation)),
     BuiltinEquationSpec::new("allosteric_modulator_competition", &[], || Box::new(AllostericModulatorCompetition)),
     BuiltinEquationSpec::new("homologous_one_site_competition", &[], || Box::new(HomologousOneSiteCompetition)),
-    BuiltinEquationSpec::new("two_sites_specific_binding", &[], || Box::new(TwoSiteBinding)),
+    BuiltinEquationSpec::new("two_sites_specific_binding", &[], || {
+        Box::new(TwoSiteBinding {
+            meta: ModelMeta::new(
+                "two_sites_specific_binding",
+                "Two-site specific binding",
+                EquationCategory::ReceptorBinding,
+                &["BmaxHi", "KdHi", "BmaxLo", "KdLo"],
+            ),
+            with_grad_and_bounds: false,
+        })
+    }),
     BuiltinEquationSpec::new("one_site_fit_ki", &[], || Box::new(CompetitionOneSiteKi)),
     BuiltinEquationSpec::new("one_site_fit_logic50", &[], || {
         Box::new(LogDoseResponse {
@@ -417,7 +427,17 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             normalized: false,
         })
     }),
-    BuiltinEquationSpec::new("two_sites_fit_logic50", &[], || Box::new(CompetitionTwoSiteLogIc50)),
+    BuiltinEquationSpec::new("two_sites_fit_logic50", &[], || {
+        Box::new(CompetitionTwoSiteLog {
+            meta: ModelMeta::new(
+                "two_sites_fit_logic50",
+                "Two-site competitive binding (logIC50)",
+                EquationCategory::ReceptorBinding,
+                &["Bottom", "Top", "FractionHi", "LogIC50_Hi", "LogIC50_Lo"],
+            ),
+            classic: false,
+        })
+    }),
     BuiltinEquationSpec::new("two_sites_fit_ki", &[], || Box::new(CompetitionTwoSiteKi)),
     BuiltinEquationSpec::new("dissociation_one_phase", &[], || Box::new(DissociationOnePhase)),
     BuiltinEquationSpec::new("association_kinetics_one_conc", &[], || Box::new(AssociationOneConc)),
@@ -492,7 +512,17 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             with_ns: false,
         })
     }),
-    BuiltinEquationSpec::new("classic_two_site_binding", &[], || Box::new(ClassicTwoSiteBinding)),
+    BuiltinEquationSpec::new("classic_two_site_binding", &[], || {
+        Box::new(TwoSiteBinding {
+            meta: ModelMeta::new(
+                "classic_two_site_binding",
+                "Two-site binding (classic)",
+                EquationCategory::ReceptorBinding,
+                &["Bmax1", "Kd1", "Bmax2", "Kd2"],
+            ),
+            with_grad_and_bounds: true,
+        })
+    }),
     BuiltinEquationSpec::new("classic_sigmoidal_dose_response", &[], || {
         Box::new(LogDoseResponse {
             meta: ModelMeta::new(
@@ -532,7 +562,17 @@ pub(crate) const PHARMA_SPECS: &[BuiltinEquationSpec] = &[
             normalized: false,
         })
     }),
-    BuiltinEquationSpec::new("classic_two_site_competition", &[], || Box::new(ClassicTwoSiteCompetition)),
+    BuiltinEquationSpec::new("classic_two_site_competition", &[], || {
+        Box::new(CompetitionTwoSiteLog {
+            meta: ModelMeta::new(
+                "classic_two_site_competition",
+                "Two-site competition (classic)",
+                EquationCategory::ReceptorBinding,
+                &["Bottom", "Top", "Fraction_1", "LogEC50_1", "LogEC50_2"],
+            ),
+            classic: true,
+        })
+    }),
 ];
 
 const PHARMA_EQUATION_ID_ARRAY: [&str; PHARMA_SPECS.len()] = spec_ids::<{ PHARMA_SPECS.len() }>(PHARMA_SPECS);
@@ -1681,15 +1721,13 @@ impl ParametricModel for OneSiteBinding {
 
 /// Two independent classes of sites: sum of two `Bmax * X / (Kd + X)` hyperbolas.
 /// Reference: Langmuir (1918) isotherm summed over two site classes; Hulme & Trevethick (2010).
-struct TwoSiteBinding;
+struct TwoSiteBinding {
+    meta: ModelMeta,
+    with_grad_and_bounds: bool,
+}
 
 impl ParametricModel for TwoSiteBinding {
-    impl_static_meta!(
-        "two_sites_specific_binding",
-        "Two-site specific binding",
-        EquationCategory::ReceptorBinding,
-        ["BmaxHi", "KdHi", "BmaxLo", "KdLo"]
-    );
+    impl_meta_methods!();
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let c = x.first().copied()?;
         if !c.is_finite() || c < 0.0 || !all_finite_params(params, 4) {
@@ -1702,18 +1740,48 @@ impl ParametricModel for TwoSiteBinding {
         let y = b1 * (c / (kd1 + c)) + b2 * (c / (kd2 + c));
         y.is_finite().then_some(y)
     }
+    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+        if !self.with_grad_and_bounds {
+            return false;
+        }
+        let Some(&c) = x.first() else {
+            return false;
+        };
+        if !c.is_finite() || c < 0.0 || !all_finite_params(params, 4) || out.len() < 4 {
+            return false;
+        }
+        let (b1, kd1, b2, kd2) = (params[0], params[1], params[2], params[3]);
+        if kd1 <= 0.0 || kd2 <= 0.0 {
+            return false;
+        }
+        let d1 = kd1 + c;
+        let d2 = kd2 + c;
+        out[0] = c / d1;
+        out[1] = -(b1 * c) / (d1 * d1);
+        out[2] = c / d2;
+        out[3] = -(b2 * c) / (d2 * d2);
+        out[..4].iter().all(|v| v.is_finite())
+    }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let kd = estimate_positive_x_midpoint(points, 1e-30);
         vec![0.5 * ymax, 0.2 * kd, 0.5 * ymax, 5.0 * kd]
     }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        if self.with_grad_and_bounds { vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)] } else { vec![(None, None); 4] }
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let (b1, b1_tex, k1, k1_tex, b2, b2_tex, k2, k2_tex) = if self.with_grad_and_bounds {
+            ("Bmax1", "B_{\\max,1}", "Kd1", "K_{d,1}", "Bmax2", "B_{\\max,2}", "Kd2", "K_{d,2}")
+        } else {
+            ("BmaxHi", "B_{\\max,\\text{Hi}}", "KdHi", "K_{d,\\text{Hi}}", "BmaxLo", "B_{\\max,\\text{Lo}}", "KdLo", "K_{d,\\text{Lo}}")
+        };
         Some(format!(
             "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}}",
-            ctx.val("BmaxHi", "B_{\\max,\\text{Hi}}"),
-            ctx.val("KdHi", "K_{d,\\text{Hi}}"),
-            ctx.val("BmaxLo", "B_{\\max,\\text{Lo}}"),
-            ctx.val("KdLo", "K_{d,\\text{Lo}}"),
+            ctx.val(b1, b1_tex),
+            ctx.val(k1, k1_tex),
+            ctx.val(b2, b2_tex),
+            ctx.val(k2, k2_tex),
         ))
     }
 }
@@ -4837,19 +4905,17 @@ impl ParametricModel for OneSiteTotalLigandDepletion {
     }
 }
 
-/// Two-site competitive binding fitting `LogIC50_Hi` and `LogIC50_Lo` directly:
-/// `Y = Bottom + (Top - Bottom) * [FractionHi / (1 + 10^(X - LogIC50_Hi)) + (1 - FractionHi) / (1 + 10^(X - LogIC50_Lo))]`.
+/// Two-site competitive binding fitting two log10 inhibitory/potency sites directly:
+/// `Y = Bottom + (Top - Bottom) * [Frac / (1 + 10^(X - Log1)) + (1 - Frac) / (1 + 10^(X - Log2))]`.
 ///
 /// Reference: two-site Langmuir (1918) competition per Motulsky & Christopoulos (2004).
-struct CompetitionTwoSiteLogIc50;
+struct CompetitionTwoSiteLog {
+    meta: ModelMeta,
+    classic: bool,
+}
 
-impl ParametricModel for CompetitionTwoSiteLogIc50 {
-    impl_static_meta!(
-        "two_sites_fit_logic50",
-        "Two-site competitive binding (logIC50)",
-        EquationCategory::ReceptorBinding,
-        ["Bottom", "Top", "FractionHi", "LogIC50_Hi", "LogIC50_Lo"]
-    );
+impl ParametricModel for CompetitionTwoSiteLog {
+    impl_meta_methods!();
 
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let x0 = x.first().copied()?;
@@ -4876,11 +4942,12 @@ impl ParametricModel for CompetitionTwoSiteLogIc50 {
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
         if params.len() >= 5 {
-            if let Some(ic50_hi) = safe_pow10(params[3]) {
-                push_finite_scalar(&mut out, "IC50_Hi", ic50_hi);
+            let (lbl_1, lbl_2) = if self.classic { ("EC50_1", "EC50_2") } else { ("IC50_Hi", "IC50_Lo") };
+            if let Some(c1) = safe_pow10(params[3]) {
+                push_finite_scalar(&mut out, lbl_1, c1);
             }
-            if let Some(ic50_lo) = safe_pow10(params[4]) {
-                push_finite_scalar(&mut out, "IC50_Lo", ic50_lo);
+            if let Some(c2) = safe_pow10(params[4]) {
+                push_finite_scalar(&mut out, lbl_2, c2);
             }
             if params[0].is_finite() && params[1].is_finite() {
                 push_finite_scalar(&mut out, "Span", params[1] - params[0]);
@@ -4891,11 +4958,23 @@ impl ParametricModel for CompetitionTwoSiteLogIc50 {
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let bot = ctx.val("Bottom", "\\text{Bottom}");
         let top = ctx.val("Top", "\\text{Top}");
-        let f_hi = ctx.val("FractionHi", "\\text{Fraction}_{\\text{Hi}}");
+        let (f_key, f_tex, l1_key, l1_tex, l2_key, l2_tex) = if self.classic {
+            ("Fraction_1", "\\text{Fraction}_1", "LogEC50_1", "\\log\\text{EC}_{50,1}", "LogEC50_2", "\\log\\text{EC}_{50,2}")
+        } else {
+            (
+                "FractionHi",
+                "\\text{Fraction}_{\\text{Hi}}",
+                "LogIC50_Hi",
+                "\\log\\text{IC}_{50,\\text{Hi}}",
+                "LogIC50_Lo",
+                "\\log\\text{IC}_{50,\\text{Lo}}",
+            )
+        };
+        let frac = ctx.val(f_key, f_tex);
         Some(format!(
-            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f_hi}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {f_hi}}}{{1 + 10^{{X - {}}}}})",
-            ctx.val("LogIC50_Hi", "\\log\\text{IC}_{50,\\text{Hi}}"),
-            ctx.val("LogIC50_Lo", "\\log\\text{IC}_{50,\\text{Lo}}"),
+            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{frac}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {frac}}}{{1 + 10^{{X - {}}}}})",
+            ctx.val(l1_key, l1_tex),
+            ctx.val(l2_key, l2_tex),
         ))
     }
 }
@@ -5014,128 +5093,6 @@ impl ParametricModel for AllostericModulatorCompetition {
         let kd = ctx.val("HotKdNM", "K_{d,\\text{hot}}");
         Some(format!(
             "Y = {y0} \\cdot \\frac{{{hot} + {kd}}}{{{hot} + {kd} \\cdot \\frac{{1 + 10^{{X - {log_kb}}}}}{{1 + 10^{{X - {log_kb} + {log_alpha}}}}}}}"
-        ))
-    }
-}
-
-/// Classic two-site saturation binding `Y = Bmax1 * X / (Kd1 + X) + Bmax2 * X / (Kd2 + X)`.
-/// Reference: Langmuir (1918); Hulme & Trevethick (2010).
-struct ClassicTwoSiteBinding;
-
-impl ParametricModel for ClassicTwoSiteBinding {
-    impl_static_meta!("classic_two_site_binding", "Two-site binding (classic)", EquationCategory::ReceptorBinding, ["Bmax1", "Kd1", "Bmax2", "Kd2"]);
-
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let c = x.first().copied()?;
-        if !c.is_finite() || c < 0.0 || !all_finite_params(params, 4) {
-            return None;
-        }
-        let (b1, kd1, b2, kd2) = (params[0], params[1], params[2], params[3]);
-        if kd1 <= 0.0 || kd2 <= 0.0 {
-            return None;
-        }
-        let y = b1 * (c / (kd1 + c)) + b2 * (c / (kd2 + c));
-        y.is_finite().then_some(y)
-    }
-
-    fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
-        let Some(&c) = x.first() else {
-            return false;
-        };
-        if !c.is_finite() || c < 0.0 || !all_finite_params(params, 4) || out.len() < 4 {
-            return false;
-        }
-        let (b1, kd1, b2, kd2) = (params[0], params[1], params[2], params[3]);
-        if kd1 <= 0.0 || kd2 <= 0.0 {
-            return false;
-        }
-        let d1 = kd1 + c;
-        let d2 = kd2 + c;
-        out[0] = c / d1;
-        out[1] = -(b1 * c) / (d1 * d1);
-        out[2] = c / d2;
-        out[3] = -(b2 * c) / (d2 * d2);
-        out[..4].iter().all(|v| v.is_finite())
-    }
-
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (_, ymax) = data_y_min_max(points);
-        let kd = estimate_positive_x_midpoint(points, 1e-30);
-        vec![0.5 * ymax, 0.2 * kd, 0.5 * ymax, 5.0 * kd]
-    }
-
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)]
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}}",
-            ctx.val("Bmax1", "B_{\\max,1}"),
-            ctx.val("Kd1", "K_{d,1}"),
-            ctx.val("Bmax2", "B_{\\max,2}"),
-            ctx.val("Kd2", "K_{d,2}"),
-        ))
-    }
-}
-
-/// Classic two-site competitive binding:
-/// `Y = Bottom + (Top - Bottom) * (Fraction_1 / (1 + 10^(X - LogEC50_1)) + (1 - Fraction_1) / (1 + 10^(X - LogEC50_2)))`.
-/// Reference: Motulsky & Christopoulos (2004).
-struct ClassicTwoSiteCompetition;
-
-impl ParametricModel for ClassicTwoSiteCompetition {
-    impl_static_meta!(
-        "classic_two_site_competition",
-        "Two-site competition (classic)",
-        EquationCategory::ReceptorBinding,
-        ["Bottom", "Top", "Fraction_1", "LogEC50_1", "LogEC50_2"]
-    );
-
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let x0 = x.first().copied()?;
-        if !x0.is_finite() || !all_finite_params(params, 5) {
-            return None;
-        }
-        let (bottom, top, frac1, log_ec1, log_ec2) = (params[0], params[1], params[2], params[3], params[4]);
-        let (s1, _) = sigmoid_from_log_x(x0, log_ec1, -1.0)?;
-        let (s2, _) = sigmoid_from_log_x(x0, log_ec2, -1.0)?;
-        let y = bottom + (top - bottom) * (frac1 * s1 + (1.0 - frac1) * s2);
-        y.is_finite().then_some(y)
-    }
-
-    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        let m = estimate_x_at_ymid(points);
-        vec![ymin, ymax, 0.5, m - 1.0, m + 1.0]
-    }
-
-    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        vec![(None, None), (None, None), (Some(0.0), Some(1.0)), (None, None), (None, None)]
-    }
-
-    fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
-        let mut out = Vec::new();
-        if params.len() >= 5 {
-            if let Some(ec1) = safe_pow10(params[3]) {
-                push_finite_scalar(&mut out, "EC50_1", ec1);
-            }
-            if let Some(ec2) = safe_pow10(params[4]) {
-                push_finite_scalar(&mut out, "EC50_2", ec2);
-            }
-            if params[0].is_finite() && params[1].is_finite() {
-                push_finite_scalar(&mut out, "Span", params[1] - params[0]);
-            }
-        }
-        out
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        let bot = ctx.val("Bottom", "\\text{Bottom}");
-        let top = ctx.val("Top", "\\text{Top}");
-        let f1 = ctx.val("Fraction_1", "\\text{Fraction}_1");
-        Some(format!(
-            "Y = {bot} + ({top} - {bot}) \\cdot (\\frac{{{f1}}}{{1 + 10^{{X - {}}}}} + \\frac{{1 - {f1}}}{{1 + 10^{{X - {}}}}})",
-            ctx.val("LogEC50_1", "\\log\\text{EC}_{50,1}"),
-            ctx.val("LogEC50_2", "\\log\\text{EC}_{50,2}"),
         ))
     }
 }

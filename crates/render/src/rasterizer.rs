@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint, TextAnchor,
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
+    TextAnchor,
 };
 use curvebook_palette::{CanvasPreviewFilter, LineDashStyle, Rgba8, simulate_preview_filter};
 use curvebook_text::metrics::split_rich_text_lines;
@@ -2071,6 +2072,7 @@ fn build_small_poly_mask(
         fill_subpaths_target(
             ScanTarget::FillMask { min_dx: 0, min_dy: 0, width, cells: &mut raw_cells },
             &scratch.subpaths,
+            FillRule::NonZero,
             local_clip,
             &mut scratch.scan,
         );
@@ -2224,6 +2226,7 @@ fn rasterize_path(
     }
 
     let fill_color = fill.filter(|_| needs_fill).map(|f| f.color);
+    let fill_rule = fill.map_or(FillRule::NonZero, |f| f.fill_rule);
     let stroke_paint = stroke.filter(|_| needs_stroke);
 
     if let Some(ellipse) = try_extract_axis_aligned_ellipse(path, env.sx, env.sy)
@@ -2232,7 +2235,7 @@ fn rasterize_path(
         return;
     }
 
-    if try_rasterize_small_poly_stamp(img, path, fill_color, stroke_paint, env, scratch) {
+    if fill_rule == FillRule::NonZero && try_rasterize_small_poly_stamp(img, path, fill_color, stroke_paint, env, scratch) {
         return;
     }
 
@@ -2273,7 +2276,7 @@ fn rasterize_path(
     }
 
     if let Some(color) = fill_color {
-        fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, env.clip, &mut scratch.scan);
+        fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, fill_rule, env.clip, &mut scratch.scan);
     }
     if let Some(sp) = stroke_paint {
         stroke_subpaths_target(ScanTarget::Image { img, color: sp.color }, &scratch.subpaths, &sp, env.stroke_scale, env.clip, &mut scratch.scan);
@@ -2520,7 +2523,7 @@ struct PolyEdge {
     dir: i32,
 }
 
-fn fill_subpaths_target(mut target: ScanTarget<'_>, subpaths: &[Subpath], clip: ClipRectPx, scan: &mut ScanScratch) {
+fn fill_subpaths_target(mut target: ScanTarget<'_>, subpaths: &[Subpath], fill_rule: FillRule, clip: ClipRectPx, scan: &mut ScanScratch) {
     scan.edges.clear();
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -2585,7 +2588,7 @@ fn fill_subpaths_target(mut target: ScanTarget<'_>, subpaths: &[Subpath], clip: 
                 continue;
             }
             collect_scanline_crossings(&scan.edges, &scan.active, y_sub, &mut scan.crossings);
-            accumulate_winding_spans(&scan.crossings, x_start, x_end, clip, &mut scan.row_cov);
+            accumulate_winding_spans(&scan.crossings, fill_rule, x_start, x_end, clip, &mut scan.row_cov);
         }
 
         target.write_row(py, x_start, &scan.row_cov, color_lut.as_ref());
@@ -2606,18 +2609,23 @@ fn collect_scanline_crossings(edges: &[PolyEdge], active: &[usize], y_sub: f64, 
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
 }
 
-fn accumulate_winding_spans(crossings: &[(f64, i32)], x_start: u32, x_end: u32, clip: ClipRectPx, row_cov: &mut [u8]) {
+fn accumulate_winding_spans(crossings: &[(f64, i32)], fill_rule: FillRule, x_start: u32, x_end: u32, clip: ClipRectPx, row_cov: &mut [u8]) {
     let mut winding = 0i32;
+    let mut was_inside = false;
     let mut span_start = 0.0f64;
 
     for &(x_cross, dir) in crossings {
-        let prev = winding;
         winding += dir;
-        if prev == 0 && winding != 0 {
+        let is_inside = match fill_rule {
+            FillRule::NonZero => winding != 0,
+            FillRule::EvenOdd => (winding & 1) != 0,
+        };
+        if !was_inside && is_inside {
             span_start = x_cross;
-        } else if prev != 0 && winding == 0 {
+        } else if was_inside && !is_inside {
             fill_interval_subpixels(span_start, x_cross, x_start, x_end, clip, row_cov);
         }
+        was_inside = is_inside;
     }
 }
 
@@ -3417,7 +3425,7 @@ fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, c
             }
             flatten_glyph_commands_into(&glyph.commands, xform, Some(clip), &mut scratch.subpaths, &mut scratch.vec_pool);
             if !scratch.subpaths.is_empty() {
-                fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, clip, &mut scratch.scan);
+                fill_subpaths_target(ScanTarget::Image { img, color }, &scratch.subpaths, FillRule::NonZero, clip, &mut scratch.scan);
             }
             reclaim_subpaths(&mut scratch.subpaths, &mut scratch.vec_pool);
         }
@@ -3718,6 +3726,7 @@ mod tests {
         fill_subpaths_target(
             ScanTarget::Image { img: &mut ref_img, color: Rgba8::rgba(20, 110, 190, 180) },
             &ref_scratch.subpaths,
+            FillRule::NonZero,
             ClipRectPx::from_rect_pt(RectPt::new(12.1, 11.2, 12.4, 10.5), 1.0, 1.0).expect("clip"),
             &mut ref_scratch.scan,
         );
@@ -3837,5 +3846,46 @@ mod tests {
         invalid.width_pt = f64::NAN;
         let inv_over = RenderTargetSpec::from_scene_capped(&invalid, Some(20_000), Some(10_000), 144);
         assert_eq!((inv_over.width_px, inv_over.height_px), (MAX_CAPPED_RASTER_DIM_PX, 4096));
+    }
+
+    #[test]
+    fn fill_rule_even_odd_carves_same_winding_hole_while_non_zero_fills() {
+        // Two concentric clockwise squares (<= 24 cmds so it also tests bypassing the small-poly NonZero stamp cache).
+        let mut concentric = Path2D::new();
+        for (x0, y0, x1, y1) in [(2.0, 2.0, 22.0, 22.0), (8.0, 8.0, 16.0, 16.0)] {
+            concentric.commands.push(PathCmd::MoveTo(PointPt::new(x0, y0)));
+            concentric.commands.push(PathCmd::LineTo(PointPt::new(x1, y0)));
+            concentric.commands.push(PathCmd::LineTo(PointPt::new(x1, y1)));
+            concentric.commands.push(PathCmd::LineTo(PointPt::new(x0, y1)));
+            concentric.commands.push(PathCmd::Close);
+        }
+
+        let target = RenderTargetSpec { width_px: 24, height_px: 24, dpi: 72 };
+        let fg = Rgba8::rgb(10, 80, 180);
+
+        let mut nz_scene = ChartScene::new("nz", "NonZero", 24.0, 24.0, Some(Rgba8::WHITE));
+        nz_scene.primitives.push(ScenePrimitive::Path {
+            path: concentric.clone(),
+            fill: Some(FillPaint::with_rule(fg, FillRule::NonZero)),
+            stroke: None,
+            clip: None,
+        });
+        let nz_img = render_scene(&nz_scene, target).expect("render non-zero");
+
+        let mut eo_scene = ChartScene::new("eo", "EvenOdd", 24.0, 24.0, Some(Rgba8::WHITE));
+        eo_scene.primitives.push(ScenePrimitive::Path {
+            path: concentric,
+            fill: Some(FillPaint::with_rule(fg, FillRule::EvenOdd)),
+            stroke: None,
+            clip: None,
+        });
+        let eo_img = render_scene(&eo_scene, target).expect("render even-odd");
+
+        let ring_idx = (4 * 24 + 4) * 4;
+        let hole_idx = (12 * 24 + 12) * 4;
+        assert_eq!(nz_img.rgba.get(ring_idx..ring_idx + 4), Some(&[10, 80, 180, 255][..]));
+        assert_eq!(nz_img.rgba.get(hole_idx..hole_idx + 4), Some(&[10, 80, 180, 255][..]));
+        assert_eq!(eo_img.rgba.get(ring_idx..ring_idx + 4), Some(&[10, 80, 180, 255][..]));
+        assert_eq!(eo_img.rgba.get(hole_idx..hole_idx + 4), Some(&[255, 255, 255, 255][..]));
     }
 }

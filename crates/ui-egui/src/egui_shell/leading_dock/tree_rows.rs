@@ -293,15 +293,6 @@ pub(super) fn draw_disclosure_triangle(painter: &egui::Painter, center: Pos2, co
     }
 }
 
-pub(super) const fn section_flexoki_ink(section: SheetSection, tokens: &Tokens) -> Color32 {
-    match section {
-        SheetSection::Data => tokens.icon_ink_blue,
-        SheetSection::Info => tokens.icon_ink_cyan,
-        SheetSection::Analyses => tokens.icon_ink_purple,
-        SheetSection::Graphs | SheetSection::Layouts => tokens.icon_ink_orange,
-    }
-}
-
 fn render_folder_header(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -381,13 +372,11 @@ fn render_folder_header(
             crate::egui_shell::ui_kit::paint_focus_ring_snapped(ui.painter(), header_rect, pill_r, tokens);
         }
     }
-    let section_ink = section_flexoki_ink(section, tokens);
     let tri_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
-    let icon_fg = if enabled { section_ink } else { tokens.text_disabled };
     draw_disclosure_triangle(ui.painter(), Pos2::new(header_rect.left() + 9.0, header_rect.center().y), collapsed, tri_fg);
     let icon_rect = Rect::from_min_size(Pos2::new(header_rect.left() + 18.0, header_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    let icon_palette = IconPalette::toolbar_duotone(tokens, section_toolbar_ink(section), icon_fg, enabled, false);
-    paint_icon_with_palette(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Duotone, icon_palette);
+    let icon_palette = IconPalette::toolbar_solid(tokens, section_toolbar_ink(section), enabled, false);
+    paint_icon_with_palette(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Toolbar, icon_palette);
     let text_x = icon_rect.right() + tokens.metrics.space_sm;
     let count_str = count.to_string();
     let count_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
@@ -538,30 +527,20 @@ pub(super) fn paint_nav_sheet_icon(
     in_chain: bool,
 ) {
     let ink = section_toolbar_ink(section);
-    if section == SheetSection::Graphs {
-        let icon_id = doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon);
-        let icon_fg = if !enabled {
-            tokens.text_disabled
-        } else if active {
-            tokens.selected_accent_text()
-        } else {
-            section_flexoki_ink(section, tokens)
-        };
-        let palette = IconPalette::toolbar_duotone(tokens, ink, icon_fg, enabled, false);
-        paint_icon_with_palette(painter, icon_rect, icon_id, IconWeight::Duotone, palette);
+    let icon_id = if section == SheetSection::Graphs {
+        doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon)
     } else {
-        let icon_fg = if !enabled {
-            tokens.text_disabled
-        } else if active {
-            tokens.selected_accent_text()
-        } else if in_chain {
-            tokens.accent
-        } else {
-            section_flexoki_ink(section, tokens)
-        };
-        let palette = IconPalette::toolbar_duotone(tokens, ink, icon_fg, enabled, false);
-        paint_icon_with_palette(painter, icon_rect, sheet_section_icon(section), IconWeight::Duotone, palette);
-    }
+        sheet_section_icon(section)
+    };
+    let palette = if !enabled || active {
+        IconPalette::toolbar_solid(tokens, ink, enabled, active)
+    } else if in_chain && section != SheetSection::Graphs {
+        let c = tokens.accent;
+        IconPalette::from_colors(c, c, c)
+    } else {
+        IconPalette::toolbar_solid(tokens, ink, true, false)
+    };
+    paint_icon_with_palette(painter, icon_rect, icon_id, IconWeight::Toolbar, palette);
 }
 
 fn render_navigator_row(

@@ -10,7 +10,7 @@
 use curvebook_math::SafeClamp;
 pub mod control_io;
 pub mod dialogs_canvas;
-pub mod dialogs_r9;
+pub use dialogs_canvas as dialogs_r9;
 pub mod egui_shell;
 pub mod grid_view;
 mod headless_render;
@@ -50,10 +50,9 @@ pub use control_io::{
 };
 pub use dialogs_canvas::{
     ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, ConvertArchetypeDialogState, CsvExportOptionsState, CsvExportTargetKind,
-    ExcludeWithReasonDialogState, NoticeKey, NoticeSeverity, PrintDialogState, RemediationKind, SplitWorkspaceState, StatusNotice,
-    notice_key_for_command,
+    ExcludeWithReasonDialogState, InsertModelEquationDialogState, NoticeKey, NoticeSeverity, PrintDialogState, RandomSampleRowsDialogState,
+    RandomizeGroupsDialogState, RemediationKind, SimulateDistributionsDialogState, SplitWorkspaceState, StatusNotice, notice_key_for_command,
 };
-pub use dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
 pub use grid_view::GridViewState;
 #[cfg(any(test, feature = "test-support"))]
 pub use headless_render::{EguiSurfaceA11yEntry, EguiSurfaceCapture, EguiSurfaceScanner};

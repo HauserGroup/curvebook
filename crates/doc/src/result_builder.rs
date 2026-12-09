@@ -1,11 +1,20 @@
-//! Fluent [`ResultTab`] builders and canonical [`ResultCell`] constructors shared across
-//! `curvebook-stats`, `curvebook-fit`, and `curvebook-transform`.
+//! Fluent [`ResultTab`] builders, canonical [`ResultCell`] constructors, observation-accounting
+//! checklist helpers, and summary-mode matrix enforcement shared across `curvebook-stats`,
+//! `curvebook-fit`, and `curvebook-transform`.
 //!
-//! Eliminates parallel `row_labels: Vec<String>` + `rows: Vec<Vec<ResultCell>>` boilerplate while
-//! preserving byte-identical [`ResultTab`] layouts, headers, row labels, cells, and footnotes.
+//! Eliminates parallel `row_labels: Vec<String>` + `rows: Vec<Vec<ResultCell>>` boilerplate and
+//! duplicated checklist/summary-mode guards while preserving byte-identical [`ResultTab`]
+//! layouts, headers, row labels, cells, and footnotes.
 
-use crate::analysis::PValueFormat;
-use crate::result::{CiBound, ResultCell, ResultTab, ResultTabKind};
+use std::fmt;
+
+use crate::TableKind;
+use crate::analysis::{AnalysisKind, PValueFormat, SummaryModeRefusalReason, SummaryModeSupport, summary_mode_row_for_spec};
+use crate::cell::{Cell, SubcolumnMode};
+use crate::links::DataSheet;
+use crate::result::{
+    ChecklistItem, ChecklistStatus, CiBound, ObservationAccounting, RemediationKind, ResultCell, ResultSheet, ResultTab, ResultTabKind,
+};
 use curvebook_math::SafeClamp;
 
 /// Build an exact integer [`ResultCell`] (`N`, counts, discrete ranks, integer DF).
@@ -21,6 +30,16 @@ pub const fn int_cell(value: i64) -> ResultCell {
 pub fn count_cell(value: usize) -> ResultCell {
     match i64::try_from(value) {
         Ok(n) => ResultCell::Integer(n),
+        Err(_) => num_cell(value as f64),
+    }
+}
+
+/// Build an exact integer [`ResultCell`] from an unsigned `u64` count, falling back to
+/// [`num_cell`] above `i64::MAX`.
+#[must_use]
+pub fn u64_count_cell(value: u64) -> ResultCell {
+    match i64::try_from(value) {
+        Ok(n) => int_cell(n),
         Err(_) => num_cell(value as f64),
     }
 }
@@ -394,19 +413,190 @@ impl KvTabBuilder {
     }
 }
 
+/// Structured refusal returned by [`enforce_summary_mode_matrix`] when an analysis or
+/// transform rejects a pre-summarized [`SubcolumnMode`] under [`crate::SUMMARY_MODE_MATRIX`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryModeViolation {
+    /// Canonical matrix procedure label (`SummaryModeMatrixRow::label`).
+    pub label: &'static str,
+    /// Input table archetype (`Column`, `Xy`, or `Grouped`).
+    pub table_kind: TableKind,
+    /// Pre-summarized subcolumn layout encountered on the input sheet.
+    pub mode: SubcolumnMode,
+    /// Typed matrix refusal reason.
+    pub reason: SummaryModeRefusalReason,
+}
+
+impl fmt::Display for SummaryModeViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} does not support {:?} subcolumns on {:?} tables: {}", self.label, self.mode, self.table_kind, self.reason.message())
+    }
+}
+
+impl std::error::Error for SummaryModeViolation {}
+
+/// Enforce the canonical `curvebook-doc` summary-mode support matrix ([`crate::SUMMARY_MODE_MATRIX`])
+/// for an analysis or transform invoked against a `Column`, `Xy`, or `Grouped` [`DataSheet`].
+///
+/// Leaves incompatible table archetypes (`!kind.is_compatible_with(table_kind)`) to fail with the
+/// caller's `IncompatibleTable` error downstream, and returns [`SummaryModeViolation`] for every
+/// refused pre-summarized cell.
+pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Result<(), SummaryModeViolation> {
+    let table_kind = sheet.archetype.kind();
+    if !kind.is_compatible_with(table_kind) {
+        return Ok(());
+    }
+    let Some(mode) = sheet.archetype.primary_subcolumn_mode() else {
+        return Ok(());
+    };
+    if !mode.is_pre_summarized() {
+        return Ok(());
+    }
+    if matches!(kind, AnalysisKind::DescriptiveStats(desc) if desc.normality_only) {
+        return Err(SummaryModeViolation { label: "Normality test", table_kind, mode, reason: SummaryModeRefusalReason::RequiresRawReplicates });
+    }
+    let Some(row) = summary_mode_row_for_spec(kind, table_kind) else {
+        return Ok(());
+    };
+    let Some(verdict) = row.support_for(mode) else {
+        return Ok(());
+    };
+    match verdict {
+        SummaryModeSupport::Supported(_) => Ok(()),
+        SummaryModeSupport::Refused(reason) => Err(SummaryModeViolation { label: row.label, table_kind, mode, reason }),
+    }
+}
+
+/// Return `true` when an unexcluded, non-empty cell in a numeric column contains non-numeric
+/// (e.g. `CellValue::Text`) or non-finite content and is ignored by numeric extraction.
+#[must_use]
+pub fn is_ignored_non_numeric_cell(cell: &Cell) -> bool {
+    !cell.excluded && !cell.is_empty() && cell.active_number().is_none()
+}
+
+/// Classify one omitted row or observation under its canonical mutually exclusive reason:
+/// excluded cell first, then non-numeric cell, then domain-invalid value, then missing value.
+pub fn record_omitted_row_reason(accounting: &mut ObservationAccounting, has_excluded: bool, has_non_numeric: bool, has_invalid: bool) {
+    if has_excluded {
+        accounting.omitted_excluded = accounting.omitted_excluded.saturating_add(1);
+    } else if has_non_numeric {
+        accounting.omitted_non_numeric = accounting.omitted_non_numeric.saturating_add(1);
+    } else if has_invalid {
+        accounting.omitted_invalid = accounting.omitted_invalid.saturating_add(1);
+    } else {
+        accounting.omitted_missing = accounting.omitted_missing.saturating_add(1);
+    }
+}
+
+/// Construct a [`ChecklistItem`] with an optional structured [`RemediationKind`].
+#[must_use]
+pub fn checklist_item_with_remediation(
+    assumption: impl Into<String>,
+    status: ChecklistStatus,
+    metric: Option<String>,
+    explanation: impl Into<String>,
+    remediation: Option<RemediationKind>,
+) -> ChecklistItem {
+    ChecklistItem { assumption: assumption.into(), status, diagnostic_metric: metric, explanation: explanation.into(), remediation }
+}
+
+/// Construct a diagnostic [`ChecklistItem`] with `remediation: None`.
+#[must_use]
+pub fn checklist_item(
+    assumption: impl Into<String>,
+    status: ChecklistStatus,
+    metric: Option<String>,
+    explanation: impl Into<String>,
+) -> ChecklistItem {
+    checklist_item_with_remediation(assumption, status, metric, explanation, None)
+}
+
+/// Append a warning checklist entry and tab footnote when unexcluded non-numeric or non-finite
+/// cells were ignored while reading numeric data columns (`R1-X2-08`).
+pub fn append_ignored_text_checklist_and_footnote(sheet: &mut ResultSheet, context: &str, details: &[(String, usize)]) {
+    let total: usize = details.iter().map(|(_, count)| *count).sum();
+    if total == 0 {
+        return;
+    }
+    let summary: String =
+        details.iter().filter(|(_, count)| *count > 0).take(6).map(|(label, count)| format!("{label}: {count}")).collect::<Vec<_>>().join(", ");
+    let suffix = if details.iter().filter(|(_, c)| *c > 0).count() > 6 { ", ..." } else { "" };
+    let msg = format!("Non-numeric values ignored: {total} in {context} ({summary}{suffix}).");
+    sheet.checklist.push(checklist_item(
+        "Numeric input validation",
+        ChecklistStatus::Warn,
+        Some(format!("{total} non-numeric cell(s) ignored")),
+        msg.clone(),
+    ));
+    if let Some(tab) = sheet.tabs.first_mut() {
+        tab.footnotes.push(msg);
+    }
+}
+
+fn push_complete_case_omission_checklist(sheet: &mut ResultSheet, omitted: usize, kept: usize, explanation: String) {
+    sheet.checklist.push(checklist_item(
+        "Complete-case row alignment",
+        ChecklistStatus::Info,
+        Some(format!("{omitted} row(s) omitted; {kept} retained")),
+        explanation.clone(),
+    ));
+    if let Some(tab) = sheet.tabs.first_mut() {
+        tab.footnotes.push(explanation);
+    }
+}
+
+/// Append an informational checklist entry and tab footnote when complete-case listwise row
+/// alignment drops incomplete or excluded rows (`R1-S02-13`).
+pub fn append_listwise_filtered_checklist_and_footnote(sheet: &mut ResultSheet, analysis: &str, skipped_rows: usize, kept_rows: usize) {
+    if skipped_rows == 0 {
+        return;
+    }
+    let msg = format!(
+        "{analysis} uses complete-case listwise alignment and omitted {skipped_rows} incomplete or excluded row(s) ({kept_rows} complete row(s) retained)."
+    );
+    push_complete_case_omission_checklist(sheet, skipped_rows, kept_rows, msg);
+}
+
+/// Append informational complete-case filtering and warning ignored-text checklist entries (plus
+/// matching first-tab footnotes) from an [`ObservationAccounting`] record and ignored-cell summary.
+pub fn append_observation_accounting_checklist(
+    sheet: &mut ResultSheet,
+    analysis: &str,
+    accounting: &ObservationAccounting,
+    ignored_non_numeric: &[(String, usize)],
+) {
+    let omitted = accounting.rows_omitted();
+    if omitted > 0 {
+        let kept = accounting.analyzed;
+        let msg = format!(
+            "{analysis} uses complete-case observation filtering and omitted {omitted} incomplete, excluded, or out-of-range observation(s) ({kept} retained)."
+        );
+        push_complete_case_omission_checklist(sheet, omitted, kept, msg);
+    }
+    append_ignored_text_checklist_and_footnote(sheet, analysis, ignored_non_numeric);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell,
-        p_cell_at_alpha, p_cell_opt_stars, text_cell,
+        KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
+        append_observation_accounting_checklist, bool_cell, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell, int_cell,
+        is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha, p_cell_opt_stars, record_omitted_row_reason,
+        text_cell, u64_count_cell,
     };
-    use crate::{CiBound, PValueFormat, ResultCell, ResultTabKind};
+    use crate::{
+        AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, ObservationAccounting,
+        ObservationAccountingKind, PValueFormat, ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, SummaryModeRefusalReason,
+        TableArchetype, TableKind,
+    };
 
     #[test]
     fn cell_constructors_handle_finite_nan_inf_and_pvalues() {
         assert_eq!(int_cell(123), ResultCell::Integer(123));
         assert_eq!(int_cell(-5), ResultCell::Integer(-5));
         assert_eq!(count_cell(1234), ResultCell::Integer(1234));
+        assert_eq!(u64_count_cell(42), ResultCell::Integer(42));
+        assert_eq!(u64_count_cell(u64::MAX), num_cell(u64::MAX as f64));
         assert_eq!(num_cell(2.5), ResultCell::Number { value: 2.5, prefix: None, units: None });
         assert_eq!(num_cell(f64::NAN), ResultCell::Empty);
         assert_eq!(num_cell(f64::INFINITY), ResultCell::Empty);
@@ -460,5 +650,49 @@ mod tests {
         assert_eq!(tab.row_labels, vec!["Mean", "95% CI", "Method", "P value", "Significant"]);
         assert_eq!(tab.rows.len(), 5);
         assert_eq!(tab.footnotes, vec!["Two-tailed"]);
+    }
+
+    #[test]
+    fn observation_accounting_and_summary_mode_helpers_match_expected_rules() {
+        assert!(!is_ignored_non_numeric_cell(&Cell::empty()));
+        assert!(!is_ignored_non_numeric_cell(&Cell::number(1.5)));
+        assert!(!is_ignored_non_numeric_cell(&Cell::excluded_text("bad")));
+        assert!(!is_ignored_non_numeric_cell(&Cell::text("   ")));
+        assert!(is_ignored_non_numeric_cell(&Cell::text("NA_text")));
+
+        let mut acc = ObservationAccounting::new(ObservationAccountingKind::Regression, 10);
+        record_omitted_row_reason(&mut acc, true, true, true);
+        record_omitted_row_reason(&mut acc, false, true, true);
+        record_omitted_row_reason(&mut acc, false, false, true);
+        record_omitted_row_reason(&mut acc, false, false, false);
+        assert_eq!((acc.omitted_excluded, acc.omitted_non_numeric, acc.omitted_invalid, acc.omitted_missing), (1, 1, 1, 1));
+
+        let spec = AnalysisSpec::new(SheetId::new("r1"), SheetId::new("d1"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+        let mut sheet = ResultSheet::new(spec).unwrap();
+        sheet.tabs.push(TabBuilder::new("t", "T", ResultTabKind::MainSummary).build());
+        append_listwise_filtered_checklist_and_footnote(&mut sheet, "Paired t", 2, 5);
+        append_observation_accounting_checklist(&mut sheet, "Linear regression", &acc, &[(String::from("Y"), 3)]);
+        append_ignored_text_checklist_and_footnote(&mut sheet, "Extra", &[]);
+        assert_eq!(sheet.checklist.len(), 3);
+        assert_eq!(sheet.checklist[0].status, ChecklistStatus::Info);
+        assert_eq!(sheet.checklist[2].status, ChecklistStatus::Warn);
+        assert_eq!(sheet.tabs[0].footnotes.len(), 3);
+
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap();
+        let mut ds = DataSheet::new(SheetId::new("d1"), "D", TableArchetype::Column(col)).unwrap();
+        if let TableArchetype::Column(t) = &mut ds.archetype {
+            t.subcolumn_mode = SubcolumnMode::MeanSdN;
+        }
+        let norm_kind = AnalysisKind::DescriptiveStats(DescriptiveSpec { normality_only: true, ..DescriptiveSpec::default() });
+        let err = enforce_summary_mode_matrix(&ds, &norm_kind).unwrap_err();
+        assert_eq!(
+            err,
+            SummaryModeViolation {
+                label: "Normality test",
+                table_kind: TableKind::Column,
+                mode: SubcolumnMode::MeanSdN,
+                reason: SummaryModeRefusalReason::RequiresRawReplicates,
+            }
+        );
     }
 }

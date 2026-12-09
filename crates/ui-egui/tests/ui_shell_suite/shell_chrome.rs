@@ -501,12 +501,12 @@ fn command_palette_keyboard_nav_fuzzy_search_backdrop_capture_and_discard_guard(
     driver.click_widget_id("toolbar.command_palette")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
     driver.type_text("New")?;
-    let before_down = driver.state().app.egui_views.command_palette.selected_index;
+    let before_down = driver.state().app.canvas_dialogs.command_palette.selected_index;
     driver.press_egui_key(Key::ArrowDown, Modifiers::NONE);
-    assert_ne!(driver.state().app.egui_views.command_palette.selected_index, before_down);
+    assert_ne!(driver.state().app.canvas_dialogs.command_palette.selected_index, before_down);
     driver.press_egui_key(Key::ArrowUp, Modifiers::NONE);
-    assert_eq!(driver.state().app.egui_views.command_palette.selected_index, before_down);
-    driver.state_mut().app.egui_views.command_palette.query = String::from("New Page Layout");
+    assert_eq!(driver.state().app.canvas_dialogs.command_palette.selected_index, before_down);
+    driver.state_mut().app.canvas_dialogs.command_palette.query = String::from("New Page Layout");
     driver.run_settled();
     let st = driver.state_mut();
     (st.discard_next_frame, st.discard_passes, st.settled_passes) = (true, 0, 0);
@@ -632,10 +632,10 @@ fn aud_07_23_08_14_18_and_09_26_44_history_top_bar_fit_search_recents_and_palett
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-1", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false }))?;
     select_sheet(&mut app, "info-1")?;
     app.sync_views();
-    assert!(filter_palette_commands(&app, "ui.sheet.find", 24).iter().all(|r| r.command_id != "ui.sheet.find"));
+    assert!(filter_palette_commands(&app, "ui.sheet.find", 24).iter().all(|r| r.id != "ui.sheet.find"));
     select_sheet(&mut app, "ds-1")?;
     app.sync_views();
-    assert!(filter_palette_commands(&app, "ui.sheet.find", 24).iter().any(|r| r.command_id == "ui.sheet.find"));
+    assert!(filter_palette_commands(&app, "ui.sheet.find", 24).iter().any(|r| r.id == "ui.sheet.find"));
     Ok(())
 }
 
@@ -2179,13 +2179,13 @@ fn a3_host_routed_parity_welcome_open_path_and_export_emf_intent() -> TestRes {
 fn a4_command_palette_routes_parameterized_commands_and_hides_unrunnable() -> TestRes {
     let app = seed_pipeline_app()?;
     for hidden_id in ["sheet.rename", "sheet.reorder", "table.setCell", "info.setConstant", "ui.event.dispatch"] {
-        assert!(filter_palette_commands(&app, hidden_id, 24).iter().all(|r| r.command_id != hidden_id));
+        assert!(filter_palette_commands(&app, hidden_id, 24).iter().all(|r| r.id != hidden_id));
     }
     let mut driver = make_merge_driver(app, 1280.0, 800.0);
     let cmd_mod = Modifiers { command: true, mac_cmd: true, ..Modifiers::NONE };
     driver.press_egui_key(Key::K, cmd_mod);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
-    driver.state_mut().views.command_palette.query = "graph.setSpec".into();
+    driver.state_mut().app.canvas_dialogs.command_palette.query = "graph.setSpec".into();
     driver.run_settled();
     driver.click_widget_id("palette.item.0")?;
     assert!(
@@ -2196,7 +2196,7 @@ fn a4_command_palette_routes_parameterized_commands_and_hides_unrunnable() -> Te
     driver.run_settled();
     let (sheets_before, undo_before) = (driver.state().app.document().total_sheet_count(), driver.state().app.session().undo_depth());
     driver.press_egui_key(Key::K, cmd_mod);
-    driver.state_mut().views.command_palette.query = "sheet.duplicate".into();
+    driver.state_mut().app.canvas_dialogs.command_palette.query = "sheet.duplicate".into();
     driver.run_settled();
     driver.click_widget_id("palette.item.0")?;
     assert!(driver.state().last_intent_error.is_none());
@@ -2944,8 +2944,8 @@ fn fa_sec16_07_command_palette_preserves_text_home_caret_and_routes_export_figur
     driver.type_text("fit")?;
     driver.press_egui_key(Key::Home, Modifiers::NONE);
     driver.type_text("x")?;
-    assert_eq!(driver.state().views.command_palette.query, "xfit");
-    driver.state_mut().views.command_palette.query = "Export Figure".into();
+    assert_eq!(driver.state().app.canvas_dialogs.command_palette.query, "xfit");
+    driver.state_mut().app.canvas_dialogs.command_palette.query = "Export Figure".into();
     driver.run_settled();
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }));

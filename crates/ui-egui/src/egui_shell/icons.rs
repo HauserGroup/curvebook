@@ -1,20 +1,16 @@
-//! Declarative SVG icon registry, bounded subset parser, `vello_cpu` alpha-mask rasterizer,
+//! Declarative SVG icon registry, bounded subset parser, `curvebook-render` rasterizer,
 //! and pixel-snapped `egui::Context` texture cache (`docs/design-language.md` §8, V6.7, V8.2, V8.7).
 
 use std::collections::BTreeMap;
 use std::fmt;
 
+use curvebook_chart::{ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use curvebook_math::SafeClamp;
+use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_render::{RenderOptions, RenderTargetSpec, render_scene_with_options};
 use egui::{Color32, ColorImage, Context, Id, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
-use kurbo::{
-    Affine, Arc as KurboArc, BezPath, Cap, Circle, Ellipse, Join, Point, Rect as KurboRect, RoundedRect, Shape as _, Stroke as KurboStroke, SvgArc,
-    Vec2 as KurboVec2,
-};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
-use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::peniko::Fill as FillRule;
-use vello_cpu::{Pixmap, RenderContext, Resources};
 
 /// Maximum accepted SVG source size in bytes (256 KiB).
 pub const MAX_SVG_BYTES: usize = 256 * 1024;
@@ -22,7 +18,7 @@ pub const MAX_SVG_BYTES: usize = 256 * 1024;
 pub const MAX_SVG_DEPTH: usize = 32;
 /// Maximum total XML element count accepted by [`parse_svg_icon`].
 pub const MAX_SVG_ELEMENTS: usize = 1024;
-/// Maximum total `kurbo::PathEl` segments across a single parsed icon.
+/// Maximum total [`PathCmd`] segments across a single parsed icon.
 pub const MAX_PATH_ELEMENTS: usize = 8192;
 /// Maximum coordinate magnitude permitted in parsed SVG geometry.
 pub const MAX_SVG_COORD: f64 = 1_000_000.0;
@@ -35,9 +31,8 @@ const MAX_CACHED_ICON_TEXTURES: usize = 512;
 /// Maximum number of dash segments accepted in a `stroke-dasharray` attribute.
 const MAX_DASH_SEGMENTS: usize = 16;
 
-/// Curve fitting tolerance for converting circles, ellipses, and rounded rectangles to `BezPath`
-/// in SVG user units.
-const SHAPE_TO_PATH_TOLERANCE: f64 = 0.02;
+/// Cubic Bezier handle length factor for approximating a 90-degree circular arc.
+const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
 
 /// Canonical logical-point icon sizes (`docs/design-language.md` V8.1).
 pub const ICON_TOOLBAR_PT: f32 = 20.0;
@@ -57,9 +52,7 @@ pub enum IconWeight {
     Regular,
     /// Filled weight used strictly for selected/open rails, tabs, and toggles (V8.7).
     Fill,
-    /// Duotone weight (neutral outline + low-opacity semantic Flexoki fill) for leading-dock, footer, and studio chrome (§8).
-    Duotone,
-    /// Solid single-colour Material Symbols Rounded (or CurveBook-own solid) glyph for the captioned toolbar band (§8, V8.2).
+    /// Solid single-colour Material Symbols Rounded (or CurveBook-own solid) glyph for chrome and toolbar (§8, V8.2).
     Toolbar,
 }
 
@@ -109,10 +102,6 @@ pub struct IconSpec {
     pub fill_asset_path: Option<&'static str>,
     /// Optional embedded fill-weight SVG source (V8.7).
     pub fill_svg: Option<&'static str>,
-    /// Optional repository-relative path to the duotone-weight SVG source (§8).
-    pub duotone_asset_path: Option<&'static str>,
-    /// Optional embedded duotone-weight SVG source (§8).
-    pub duotone_svg: Option<&'static str>,
     /// Optional repository-relative path to the solid toolbar-band glyph (§8, V8.2).
     pub toolbar_asset_path: Option<&'static str>,
     /// Optional embedded solid toolbar-band glyph (§8, V8.2).
@@ -122,7 +111,7 @@ pub struct IconSpec {
 macro_rules! define_icon_registry {
     (
         $(
-            $variant:ident => ($name:literal, $reg_path:literal, $fill_path:tt, $duo_path:tt, $tb_path:tt)
+            $variant:ident => ($name:literal, $reg_path:literal, $fill_path:tt, $tb_path:tt)
         ),* $(,)?
     ) => {
         /// Canonical registry IDs for CurveBook's vector UI icon set (`docs/design-language.md` V8.2).
@@ -143,8 +132,6 @@ macro_rules! define_icon_registry {
                     regular_svg: include_str!(concat!("../../../../assets/ui/icons/", $reg_path)),
                     fill_asset_path: define_icon_registry!(@opt_path $fill_path),
                     fill_svg: define_icon_registry!(@opt_svg $fill_path),
-                    duotone_asset_path: define_icon_registry!(@opt_path $duo_path),
-                    duotone_svg: define_icon_registry!(@opt_svg $duo_path),
                     toolbar_asset_path: define_icon_registry!(@opt_path $tb_path),
                     toolbar_svg: define_icon_registry!(@opt_svg $tb_path),
                 },
@@ -180,129 +167,129 @@ const fn matches_icon_id(a: IconId, b: IconId) -> bool {
 }
 
 define_icon_registry! {
-    AlignLeft => ("align_left", "base/align-left.svg", None, ("solar/align-left-line-duotone.svg"), ("material/align_horizontal_left-fill.svg")),
-    ArrowUUpLeft => ("arrow_u_up_left", "base/arrow-u-up-left.svg", None, ("solar/undo-left-round-line-duotone.svg"), ("material/undo-fill.svg")),
-    ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None, ("solar/undo-right-round-line-duotone.svg"), ("material/redo-fill.svg")),
-    ArrowsClockwise => ("arrows_clockwise", "base/arrows-clockwise.svg", None, ("solar/restart-line-duotone.svg"), ("material/sync-fill.svg")),
-    Axes => ("axes", "axes.svg", None, ("axes_duotone.svg"), ("axes_solid.svg")),
-    BarChart => ("bar_chart", "bar_chart.svg", ("bar_chart_fill.svg"), None, ("material/bar_chart-fill.svg")),
-    Bolt => ("bolt", "material/bolt-fill.svg", None, None, ("material/bolt-fill.svg")),
-    BookOpen => ("book_open", "base/book-open.svg", None, ("solar/book-bookmark-line-duotone.svg"), ("material/menu_book-fill.svg")),
-    BoxWhisker => ("box_whisker", "box_whisker.svg", None, None, ("material/candlestick_chart-fill.svg")),
-    CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None, None, None),
-    CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None, None, None),
-    CaretLeft => ("caret_left", "base/caret-left.svg", None, None, None),
-    CaretRight => ("caret_right", "base/caret-right.svg", None, None, None),
-    ChartDonut => ("chart_donut", "base/chart-donut.svg", None, None, None),
-    ChartLineUp => ("chart_line_up", "base/chart-line-up.svg", None, ("solar/chart-2-line-duotone.svg"), ("material/show_chart-fill.svg")),
-    Check => ("check", "base/check.svg", None, None, None),
-    CheckCircle => ("check_circle", "base/check-circle.svg", ("base/check-circle-fill.svg"), ("solar/verified-check-line-duotone.svg"), None),
-    CirclesThreePlus => ("circles_three_plus", "base/circles-three-plus.svg", None, ("solar/structure-line-duotone.svg"), ("material/workspaces-fill.svg")),
-    ClipboardText => ("clipboard_text", "base/clipboard-text.svg", None, ("solar/clipboard-text-line-duotone.svg"), ("material/content_paste-fill.svg")),
-    Code => ("code", "base/code.svg", None, None, None),
-    ColumnsPlusRight => ("columns_plus_right", "base/columns-plus-right.svg", None, ("base/columns-plus-right-duotone.svg"), ("material/add_column_right-fill.svg")),
-    ContingencyGrid => ("contingency_grid", "contingency_grid.svg", None, ("contingency_grid_duotone.svg"), ("material/table_view-fill.svg")),
-    Copy => ("copy", "base/copy.svg", None, ("solar/copy-line-duotone.svg"), ("material/content_copy-fill.svg")),
-    CopySimple => ("copy_simple", "base/copy-simple.svg", None, None, None),
-    Crop => ("crop", "base/crop.svg", None, ("solar/crop-line-duotone.svg"), ("material/crop-fill.svg")),
-    Crosshair => ("crosshair", "base/crosshair.svg", ("base/crosshair-fill.svg"), None, None),
-    CurveBookMark => ("curvebook_mark", "curvebook_mark.svg", None, ("curvebook_mark_duotone.svg"), None),
-    CurveFit => ("curve_fit", "curve_fit.svg", None, ("curve_fit_duotone.svg"), ("curve_fit_solid.svg")),
-    CurvePlus => ("curve_plus", "analyze.svg", None, ("analyze_duotone.svg"), ("material/query_stats-fill.svg")),
-    DecimalZero => ("decimal_zero", "decimal_zero.svg", None, ("decimal_zero_duotone.svg"), ("material/decimal_increase-fill.svg")),
-    DiagnosticPlot => ("diagnostic_plot", "diagnostic_plot.svg", None, None, None),
-    Dice => ("dice", "material/casino-fill.svg", None, None, ("material/casino-fill.svg")),
-    DotsThree => ("dots_three", "base/dots-three.svg", None, ("solar/menu-dots-line-duotone.svg"), ("material/more_horiz-fill.svg")),
-    DotsThreeCircle => ("dots_three_circle", "base/dots-three-circle.svg", None, ("solar/menu-dots-circle-line-duotone.svg"), None),
-    DownloadSimple => ("download_simple", "base/download-simple.svg", None, ("solar/import-line-duotone.svg"), None),
-    ExcludeCell => ("exclude_cell", "exclude_cell.svg", None, ("exclude_cell_duotone.svg"), ("material/grid_off-fill.svg")),
-    Export => ("export", "base/export.svg", None, ("solar/export-line-duotone.svg"), ("material/ios_share-fill.svg")),
-    ExportTable => ("export_table", "export_table.svg", None, ("export_table_duotone.svg"), ("material/output-fill.svg")),
-    Eye => ("eye", "material/visibility-fill.svg", None, None, ("material/visibility-fill.svg")),
-    FilePlus => ("file_plus", "base/file-plus.svg", None, ("solar/document-add-line-duotone.svg"), ("material/note_add-fill.svg")),
-    FileText => ("file_text", "base/file-text.svg", None, ("solar/document-text-line-duotone.svg"), ("material/description-fill.svg")),
-    FloppyDisk => ("floppy_disk", "base/floppy-disk.svg", None, ("solar/diskette-line-duotone.svg"), ("material/save-fill.svg")),
-    FlowArrow => ("flow_arrow", "base/flow-arrow.svg", None, ("solar/routing-2-line-duotone.svg"), ("material/schema-fill.svg")),
-    Folder => ("folder", "base/folder.svg", ("base/folder-fill.svg"), ("solar/folder-open-line-duotone.svg"), None),
-    FolderOpen => ("folder_open", "base/folder-open.svg", None, ("solar/folder-open-line-duotone.svg"), ("material/folder_open-fill.svg")),
-    Function => ("function", "base/function.svg", ("base/function-fill.svg"), ("solar/calculator-minimalistic-line-duotone.svg"), ("material/function-fill.svg")),
-    Funnel => ("funnel", "base/funnel.svg", ("base/funnel-fill.svg"), ("solar/filter-line-duotone.svg"), ("material/filter_alt-fill.svg")),
-    Gear => ("gear", "base/gear.svg", None, None, None),
-    GitFork => ("git_fork", "base/git-fork.svg", ("base/git-fork-fill.svg"), ("solar/branching-paths-up-line-duotone.svg"), ("material/alt_route-fill.svg")),
-    GithubLogo => ("github_logo", "base/github-logo.svg", None, None, None),
-    Globe => ("globe", "globe.svg", None, ("globe_duotone.svg"), None),
-    HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None, None, ("material/grid_on-fill.svg")),
-    Histogram => ("histogram", "histogram.svg", None, None, ("histogram_solid.svg")),
-    House => ("house", "base/house.svg", ("base/house-fill.svg"), ("solar/home-2-line-duotone.svg"), ("material/home-fill.svg")),
-    Image => ("image", "base/image.svg", None, ("solar/gallery-line-duotone.svg"), ("material/image-fill.svg")),
-    ImportTable => ("import_table", "import_table.svg", None, ("import_table_duotone.svg"), ("material/input-fill.svg")),
-    InfoCircle => ("info_circle", "base/info.svg", ("base/info-fill.svg"), None, None),
-    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", ("info_sheet_fill.svg"), None, None),
-    LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", ("layout_mosaic_fill.svg"), ("layout_mosaic_duotone.svg"), ("material/dashboard-fill.svg")),
-    LettersAbc => ("letters_abc", "material/abc-fill.svg", None, None, ("material/abc-fill.svg")),
-    Link => ("link", "base/link.svg", None, ("solar/link-round-line-duotone.svg"), ("material/link-fill.svg")),
-    LinkBreak => ("link_break", "base/link-break.svg", None, None, None),
-    ListBullets => ("list_bullets", "base/list-bullets.svg", None, ("solar/checklist-minimalistic-line-duotone.svg"), None),
-    ListChecks => ("list_checks", "interpret.svg", None, ("solar/checklist-minimalistic-line-duotone.svg"), ("material/checklist-fill.svg")),
-    ListNumbers => ("list_numbers", "base/list-numbers.svg", None, ("solar/sort-by-alphabet-line-duotone.svg"), None),
-    MagnifyingGlass => ("magnifying_glass", "base/magnifying-glass.svg", ("base/magnifying-glass-fill.svg"), ("solar/magnifer-line-duotone.svg"), ("material/search-fill.svg")),
-    Minus => ("minus", "base/minus.svg", None, ("solar/minus-circle-line-duotone.svg"), None),
-    MinusCircle => ("minus_circle", "base/minus-circle.svg", None, ("solar/eraser-line-duotone.svg"), ("material/do_not_disturb_on-fill.svg")),
-    Note => ("note", "base/note.svg", None, ("solar/sticker-square-line-duotone.svg"), None),
-    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None, ("pairwise_brackets_duotone.svg"), ("pairwise_brackets_solid.svg")),
-    Palette => ("palette", "base/palette.svg", None, ("palette_multi_duotone.svg"), ("material/palette-fill.svg")),
-    PcaBiplot => ("pca_biplot", "pca_biplot.svg", None, ("pca_biplot_duotone.svg"), ("material/bubble_chart-fill.svg")),
-    PencilSimple => ("pencil_simple", "base/pencil-simple.svg", None, ("solar/pen-new-square-line-duotone.svg"), ("material/edit-fill.svg")),
-    PlateMap => ("plate_map", "plate_map.svg", ("plate_map_fill.svg"), None, None),
-    Plus => ("plus", "base/plus.svg", None, ("solar/add-circle-line-duotone.svg"), None),
-    PlusCircle => ("plus_circle", "base/plus-circle.svg", None, ("solar/add-circle-line-duotone.svg"), ("material/add_circle-fill.svg")),
-    Printer => ("printer", "base/printer.svg", None, ("solar/printer-line-duotone.svg"), ("material/print-fill.svg")),
-    Prohibit => ("prohibit", "base/prohibit.svg", None, ("solar/close-square-line-duotone.svg"), None),
-    PushPin => ("push_pin", "base/push-pin.svg", ("base/push-pin-fill.svg"), None, None),
-    Question => ("question", "base/question.svg", None, ("solar/question-circle-line-duotone.svg"), ("material/help-fill.svg")),
-    Quotes => ("quotes", "quotes.svg", None, ("quotes_duotone.svg"), ("material/format_quote-fill.svg")),
-    Ruler => ("ruler", "base/ruler.svg", ("base/ruler-fill.svg"), ("solar/ruler-line-duotone.svg"), ("material/straighten-fill.svg")),
-    Scales => ("scales", "base/scales.svg", None, ("solar/scale-line-duotone.svg"), ("material/balance-fill.svg")),
-    ScatterCurve => ("scatter_curve", "scatter_curve.svg", ("scatter_curve_fill.svg"), None, ("material/scatter_plot-fill.svg")),
-    ScatterDots => ("scatter_dots", "scatter_dots.svg", None, None, ("material/grain-fill.svg")),
-    Scissors => ("scissors", "base/scissors.svg", None, ("solar/scissors-line-duotone.svg"), ("material/content_cut-fill.svg")),
-    SealCheck => ("seal_check", "base/seal-check.svg", None, ("solar/verified-check-line-duotone.svg"), ("material/verified-fill.svg")),
-    Shapes => ("shapes", "base/shapes.svg", None, ("solar/pen-new-square-line-duotone.svg"), ("material/category-fill.svg")),
-    Shuffle => ("shuffle", "base/shuffle.svg", None, ("solar/shuffle-line-duotone.svg"), ("material/shuffle-fill.svg")),
-    SidebarRight => ("sidebar_right", "sidebar_right.svg", ("sidebar_right_fill.svg"), ("sidebar_right_duotone.svg"), ("material/right_panel_open-fill.svg")),
-    SidebarSimple => ("sidebar_simple", "base/sidebar-simple.svg", ("base/sidebar-simple-fill.svg"), ("solar/sidebar-minimalistic-line-duotone.svg"), ("material/left_panel_open-fill.svg")),
-    Sigma => ("sigma", "sigma.svg", ("sigma_fill.svg"), ("sigma_duotone.svg"), ("material/functions-fill.svg")),
-    Sliders => ("sliders", "parameters.svg", None, ("solar/tuning-2-line-duotone.svg"), ("material/tune-fill.svg")),
-    SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None, ("solar/paint-roller-line-duotone.svg"), ("material/format_paint-fill.svg")),
-    Snowflake => ("snowflake", "base/snowflake.svg", ("base/snowflake-fill.svg"), ("solar/snowflake-line-duotone.svg"), ("material/ac_unit-fill.svg")),
-    SortAscending => ("sort_ascending", "base/sort-ascending.svg", None, ("solar/sort-by-alphabet-line-duotone.svg"), None),
-    SortAz => ("sort_az", "sort_az.svg", None, ("solar/sort-by-alphabet-line-duotone.svg"), ("material/sort_by_alpha-fill.svg")),
-    SquareSplitHorizontal => ("square_split_horizontal", "base/square-split-horizontal.svg", ("base/square-split-horizontal-fill.svg"), ("base/square-split-horizontal-duotone.svg"), ("material/vertical_split-fill.svg")),
-    SquaresFour => ("squares_four", "base/squares-four.svg", ("base/squares-four-fill.svg"), ("solar/layers-line-duotone.svg"), None),
-    Stack => ("stack", "base/stack.svg", None, ("solar/layers-line-duotone.svg"), ("material/flip_to_front-fill.svg")),
-    StackPlus => ("stack_plus", "base/stack-plus.svg", None, ("solar/widget-add-line-duotone.svg"), ("material/library_add-fill.svg")),
-    Sticker => ("sticker", "base/sticker.svg", None, ("solar/sticker-square-line-duotone.svg"), ("material/sticky_note_2-fill.svg")),
-    SurvivalSteps => ("survival_steps", "survival_steps.svg", None, None, ("survival_steps_solid.svg")),
-    Swap => ("swap", "base/swap.svg", None, ("solar/square-transfer-horizontal-line-duotone.svg"), ("material/swap_horiz-fill.svg")),
-    SwapVertical => ("swap_vertical", "material/swap_vert-fill.svg", None, None, ("material/swap_vert-fill.svg")),
-    Table => ("table", "table.svg", ("table_fill.svg"), ("table_duotone.svg"), ("material/table-fill.svg")),
-    Tag => ("tag", "base/tag.svg", None, ("solar/tag-line-duotone.svg"), ("material/sell-fill.svg")),
-    TextAa => ("text_aa", "base/text-aa.svg", None, ("solar/text-line-duotone.svg"), ("material/match_case-fill.svg")),
-    TextAlignLeft => ("text_align_left", "base/text-align-left.svg", None, ("solar/align-left-line-duotone.svg"), ("material/format_align_left-fill.svg")),
-    TextB => ("text_b", "base/text-b.svg", None, ("solar/text-bold-line-duotone.svg"), ("material/format_bold-fill.svg")),
-    TextColor => ("text_color", "material/format_color_text-fill.svg", None, None, ("material/format_color_text-fill.svg")),
-    TextDecrease => ("text_decrease", "material/text_decrease-fill.svg", None, None, ("material/text_decrease-fill.svg")),
-    TextH => ("text_h", "base/text-h.svg", None, None, None),
-    TextIncrease => ("text_increase", "material/text_increase-fill.svg", None, None, ("material/text_increase-fill.svg")),
-    TextItalic => ("text_italic", "base/text-italic.svg", None, ("solar/text-italic-line-duotone.svg"), ("material/format_italic-fill.svg")),
-    TextUnderline => ("text_underline", "base/text-underline.svg", None, ("solar/text-underline-line-duotone.svg"), ("material/format_underlined-fill.svg")),
-    Textbox => ("textbox", "base/textbox.svg", None, ("solar/text-field-line-duotone.svg"), ("material/text_fields-fill.svg")),
-    Trash => ("trash", "base/trash.svg", None, ("solar/trash-bin-trash-line-duotone.svg"), ("material/delete-fill.svg")),
-    TreeStructure => ("tree_structure", "base/tree-structure.svg", ("base/tree-structure-fill.svg"), ("solar/structure-line-duotone.svg"), ("material/account_tree-fill.svg")),
-    ViolinPlot => ("violin_plot", "violin_plot.svg", None, None, None),
-    WarningTriangle => ("warning_triangle", "base/warning.svg", ("base/warning-fill.svg"), None, None),
-    X => ("x", "base/x.svg", None, None, None),
-    XCircle => ("x_circle", "base/x-circle.svg", ("base/x-circle-fill.svg"), ("base/x-circle-duotone.svg"), None),
+    AlignLeft => ("align_left", "base/align-left.svg", None, ("material/align_horizontal_left-fill.svg")),
+    ArrowUUpLeft => ("arrow_u_up_left", "base/arrow-u-up-left.svg", None, ("material/undo-fill.svg")),
+    ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None, ("material/redo-fill.svg")),
+    ArrowsClockwise => ("arrows_clockwise", "base/arrows-clockwise.svg", None, ("material/sync-fill.svg")),
+    Axes => ("axes", "axes.svg", None, ("axes_solid.svg")),
+    BarChart => ("bar_chart", "bar_chart.svg", ("bar_chart_fill.svg"), ("material/bar_chart-fill.svg")),
+    Bolt => ("bolt", "material/bolt-fill.svg", None, ("material/bolt-fill.svg")),
+    BookOpen => ("book_open", "base/book-open.svg", None, ("material/menu_book-fill.svg")),
+    BoxWhisker => ("box_whisker", "box_whisker.svg", None, ("material/candlestick_chart-fill.svg")),
+    CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None, None),
+    CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None, None),
+    CaretLeft => ("caret_left", "base/caret-left.svg", None, None),
+    CaretRight => ("caret_right", "base/caret-right.svg", None, None),
+    ChartDonut => ("chart_donut", "base/chart-donut.svg", None, None),
+    ChartLineUp => ("chart_line_up", "base/chart-line-up.svg", None, ("material/show_chart-fill.svg")),
+    Check => ("check", "base/check.svg", None, None),
+    CheckCircle => ("check_circle", "base/check-circle.svg", ("base/check-circle-fill.svg"), None),
+    CirclesThreePlus => ("circles_three_plus", "base/circles-three-plus.svg", None, ("material/workspaces-fill.svg")),
+    ClipboardText => ("clipboard_text", "base/clipboard-text.svg", None, ("material/content_paste-fill.svg")),
+    Code => ("code", "base/code.svg", None, None),
+    ColumnsPlusRight => ("columns_plus_right", "base/columns-plus-right.svg", None, ("material/add_column_right-fill.svg")),
+    ContingencyGrid => ("contingency_grid", "contingency_grid.svg", None, ("material/table_view-fill.svg")),
+    Copy => ("copy", "base/copy.svg", None, ("material/content_copy-fill.svg")),
+    CopySimple => ("copy_simple", "base/copy-simple.svg", None, None),
+    Crop => ("crop", "base/crop.svg", None, ("material/crop-fill.svg")),
+    Crosshair => ("crosshair", "base/crosshair.svg", ("base/crosshair-fill.svg"), None),
+    CurveBookMark => ("curvebook_mark", "curvebook_mark_duotone.svg", None, None),
+    CurveFit => ("curve_fit", "curve_fit.svg", None, ("curve_fit_solid.svg")),
+    CurvePlus => ("curve_plus", "analyze.svg", None, ("material/query_stats-fill.svg")),
+    DecimalZero => ("decimal_zero", "decimal_zero.svg", None, ("material/decimal_increase-fill.svg")),
+    DiagnosticPlot => ("diagnostic_plot", "diagnostic_plot.svg", None, None),
+    Dice => ("dice", "material/casino-fill.svg", None, ("material/casino-fill.svg")),
+    DotsThree => ("dots_three", "base/dots-three.svg", None, ("material/more_horiz-fill.svg")),
+    DotsThreeCircle => ("dots_three_circle", "base/dots-three-circle.svg", None, None),
+    DownloadSimple => ("download_simple", "base/download-simple.svg", None, None),
+    ExcludeCell => ("exclude_cell", "exclude_cell.svg", None, ("material/grid_off-fill.svg")),
+    Export => ("export", "base/export.svg", None, ("material/ios_share-fill.svg")),
+    ExportTable => ("export_table", "export_table.svg", None, ("material/output-fill.svg")),
+    Eye => ("eye", "material/visibility-fill.svg", None, ("material/visibility-fill.svg")),
+    FilePlus => ("file_plus", "base/file-plus.svg", None, ("material/note_add-fill.svg")),
+    FileText => ("file_text", "base/file-text.svg", None, ("material/description-fill.svg")),
+    FloppyDisk => ("floppy_disk", "base/floppy-disk.svg", None, ("material/save-fill.svg")),
+    FlowArrow => ("flow_arrow", "base/flow-arrow.svg", None, ("material/schema-fill.svg")),
+    Folder => ("folder", "base/folder.svg", ("base/folder-fill.svg"), None),
+    FolderOpen => ("folder_open", "base/folder-open.svg", None, ("material/folder_open-fill.svg")),
+    Function => ("function", "base/function.svg", ("base/function-fill.svg"), ("material/function-fill.svg")),
+    Funnel => ("funnel", "base/funnel.svg", ("base/funnel-fill.svg"), ("material/filter_alt-fill.svg")),
+    Gear => ("gear", "base/gear.svg", None, None),
+    GitFork => ("git_fork", "base/git-fork.svg", ("base/git-fork-fill.svg"), ("material/alt_route-fill.svg")),
+    GithubLogo => ("github_logo", "base/github-logo.svg", None, None),
+    Globe => ("globe", "globe.svg", None, None),
+    HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None, ("material/grid_on-fill.svg")),
+    Histogram => ("histogram", "histogram.svg", None, ("histogram_solid.svg")),
+    House => ("house", "base/house.svg", ("base/house-fill.svg"), ("material/home-fill.svg")),
+    Image => ("image", "base/image.svg", None, ("material/image-fill.svg")),
+    ImportTable => ("import_table", "import_table.svg", None, ("material/input-fill.svg")),
+    InfoCircle => ("info_circle", "base/info.svg", ("base/info-fill.svg"), None),
+    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", ("info_sheet_fill.svg"), None),
+    LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", ("layout_mosaic_fill.svg"), ("material/dashboard-fill.svg")),
+    LettersAbc => ("letters_abc", "material/abc-fill.svg", None, ("material/abc-fill.svg")),
+    Link => ("link", "base/link.svg", None, ("material/link-fill.svg")),
+    LinkBreak => ("link_break", "base/link-break.svg", None, None),
+    ListBullets => ("list_bullets", "base/list-bullets.svg", None, None),
+    ListChecks => ("list_checks", "interpret.svg", None, ("material/checklist-fill.svg")),
+    ListNumbers => ("list_numbers", "base/list-numbers.svg", None, None),
+    MagnifyingGlass => ("magnifying_glass", "base/magnifying-glass.svg", ("base/magnifying-glass-fill.svg"), ("material/search-fill.svg")),
+    Minus => ("minus", "base/minus.svg", None, None),
+    MinusCircle => ("minus_circle", "base/minus-circle.svg", None, ("material/do_not_disturb_on-fill.svg")),
+    Note => ("note", "base/note.svg", None, None),
+    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None, ("pairwise_brackets_solid.svg")),
+    Palette => ("palette", "base/palette.svg", None, ("material/palette-fill.svg")),
+    PcaBiplot => ("pca_biplot", "pca_biplot.svg", None, ("material/bubble_chart-fill.svg")),
+    PencilSimple => ("pencil_simple", "base/pencil-simple.svg", None, ("material/edit-fill.svg")),
+    PlateMap => ("plate_map", "plate_map.svg", ("plate_map_fill.svg"), None),
+    Plus => ("plus", "base/plus.svg", None, None),
+    PlusCircle => ("plus_circle", "base/plus-circle.svg", None, ("material/add_circle-fill.svg")),
+    Printer => ("printer", "base/printer.svg", None, ("material/print-fill.svg")),
+    Prohibit => ("prohibit", "base/prohibit.svg", None, None),
+    PushPin => ("push_pin", "base/push-pin.svg", ("base/push-pin-fill.svg"), None),
+    Question => ("question", "base/question.svg", None, ("material/help-fill.svg")),
+    Quotes => ("quotes", "quotes.svg", None, ("material/format_quote-fill.svg")),
+    Ruler => ("ruler", "base/ruler.svg", ("base/ruler-fill.svg"), ("material/straighten-fill.svg")),
+    Scales => ("scales", "base/scales.svg", None, ("material/balance-fill.svg")),
+    ScatterCurve => ("scatter_curve", "scatter_curve.svg", ("scatter_curve_fill.svg"), ("material/scatter_plot-fill.svg")),
+    ScatterDots => ("scatter_dots", "scatter_dots.svg", None, ("material/grain-fill.svg")),
+    Scissors => ("scissors", "base/scissors.svg", None, ("material/content_cut-fill.svg")),
+    SealCheck => ("seal_check", "base/seal-check.svg", None, ("material/verified-fill.svg")),
+    Shapes => ("shapes", "base/shapes.svg", None, ("material/category-fill.svg")),
+    Shuffle => ("shuffle", "base/shuffle.svg", None, ("material/shuffle-fill.svg")),
+    SidebarRight => ("sidebar_right", "sidebar_right.svg", ("sidebar_right_fill.svg"), ("material/right_panel_open-fill.svg")),
+    SidebarSimple => ("sidebar_simple", "base/sidebar-simple.svg", ("base/sidebar-simple-fill.svg"), ("material/left_panel_open-fill.svg")),
+    Sigma => ("sigma", "sigma.svg", ("sigma_fill.svg"), ("material/functions-fill.svg")),
+    Sliders => ("sliders", "parameters.svg", None, ("material/tune-fill.svg")),
+    SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None, ("material/format_paint-fill.svg")),
+    Snowflake => ("snowflake", "base/snowflake.svg", ("base/snowflake-fill.svg"), ("material/ac_unit-fill.svg")),
+    SortAscending => ("sort_ascending", "base/sort-ascending.svg", None, None),
+    SortAz => ("sort_az", "sort_az.svg", None, ("material/sort_by_alpha-fill.svg")),
+    SquareSplitHorizontal => ("square_split_horizontal", "base/square-split-horizontal.svg", ("base/square-split-horizontal-fill.svg"), ("material/vertical_split-fill.svg")),
+    SquaresFour => ("squares_four", "base/squares-four.svg", ("base/squares-four-fill.svg"), None),
+    Stack => ("stack", "base/stack.svg", None, ("material/flip_to_front-fill.svg")),
+    StackPlus => ("stack_plus", "base/stack-plus.svg", None, ("material/library_add-fill.svg")),
+    Sticker => ("sticker", "base/sticker.svg", None, ("material/sticky_note_2-fill.svg")),
+    SurvivalSteps => ("survival_steps", "survival_steps.svg", None, ("survival_steps_solid.svg")),
+    Swap => ("swap", "base/swap.svg", None, ("material/swap_horiz-fill.svg")),
+    SwapVertical => ("swap_vertical", "material/swap_vert-fill.svg", None, ("material/swap_vert-fill.svg")),
+    Table => ("table", "table.svg", ("table_fill.svg"), ("material/table-fill.svg")),
+    Tag => ("tag", "base/tag.svg", None, ("material/sell-fill.svg")),
+    TextAa => ("text_aa", "base/text-aa.svg", None, ("material/match_case-fill.svg")),
+    TextAlignLeft => ("text_align_left", "base/text-align-left.svg", None, ("material/format_align_left-fill.svg")),
+    TextB => ("text_b", "base/text-b.svg", None, ("material/format_bold-fill.svg")),
+    TextColor => ("text_color", "material/format_color_text-fill.svg", None, ("material/format_color_text-fill.svg")),
+    TextDecrease => ("text_decrease", "material/text_decrease-fill.svg", None, ("material/text_decrease-fill.svg")),
+    TextH => ("text_h", "base/text-h.svg", None, None),
+    TextIncrease => ("text_increase", "material/text_increase-fill.svg", None, ("material/text_increase-fill.svg")),
+    TextItalic => ("text_italic", "base/text-italic.svg", None, ("material/format_italic-fill.svg")),
+    TextUnderline => ("text_underline", "base/text-underline.svg", None, ("material/format_underlined-fill.svg")),
+    Textbox => ("textbox", "base/textbox.svg", None, ("material/text_fields-fill.svg")),
+    Trash => ("trash", "base/trash.svg", None, ("material/delete-fill.svg")),
+    TreeStructure => ("tree_structure", "base/tree-structure.svg", ("base/tree-structure-fill.svg"), ("material/account_tree-fill.svg")),
+    ViolinPlot => ("violin_plot", "violin_plot.svg", None, None),
+    WarningTriangle => ("warning_triangle", "base/warning.svg", ("base/warning-fill.svg"), None),
+    X => ("x", "base/x.svg", None, None),
+    XCircle => ("x_circle", "base/x-circle.svg", ("base/x-circle-fill.svg"), None),
 }
 
 /// Canonical sheet-section icon (`docs/design-language.md` V8.2).
@@ -445,27 +432,20 @@ impl IconId {
         self.spec().fill_svg.is_some()
     }
 
-    /// Whether this icon provides a distinct duotone weight asset (`§8`).
-    #[must_use]
-    pub const fn has_duotone(self) -> bool {
-        self.spec().duotone_svg.is_some()
-    }
-
     /// Whether this icon provides a solid toolbar-band glyph (§8, V8.2).
     #[must_use]
     pub const fn has_toolbar(self) -> bool {
         self.spec().toolbar_svg.is_some()
     }
 
-    /// Effective cached weight for `requested` (`Regular` fallback when no fill/duotone asset exists).
+    /// Effective cached weight for `requested` (`Regular` fallback when no fill/toolbar asset exists).
     #[must_use]
     pub const fn effective_weight(self, requested: IconWeight) -> IconWeight {
         match requested {
             IconWeight::Regular => IconWeight::Regular,
             IconWeight::Fill if self.has_fill() => IconWeight::Fill,
-            IconWeight::Duotone if self.has_duotone() => IconWeight::Duotone,
             IconWeight::Toolbar if self.has_toolbar() => IconWeight::Toolbar,
-            IconWeight::Fill | IconWeight::Duotone | IconWeight::Toolbar => IconWeight::Regular,
+            IconWeight::Fill | IconWeight::Toolbar => IconWeight::Regular,
         }
     }
 
@@ -475,10 +455,6 @@ impl IconId {
         let spec = self.spec();
         match requested {
             IconWeight::Fill => match spec.fill_svg {
-                Some(svg) => svg,
-                None => spec.regular_svg,
-            },
-            IconWeight::Duotone => match spec.duotone_svg {
                 Some(svg) => svg,
                 None => spec.regular_svg,
             },
@@ -559,49 +535,26 @@ pub enum PaintSlot {
     Brand(u8),
 }
 
-/// Multi-slot theme palette used to rasterize duotone toolbar icons, brand mark, and graph thumbnails (`V8.2`).
+/// Multi-slot theme palette used to rasterize toolbar icons, brand mark, and graph thumbnails (`V8.2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IconPalette {
     pub primary: [u8; 4],
     pub secondary: [u8; 4],
     pub muted: [u8; 4],
     pub brand: Option<[[u8; 4]; 5]>,
-    /// Percentage multiplier applied to translucent duotone fill layers (`100` = `1.0×`).
-    pub duotone_boost_pct: u16,
 }
 
 impl IconPalette {
     /// Build an [`IconPalette`] from three `egui::Color32` theme tokens.
     #[must_use]
     pub const fn from_colors(primary: Color32, secondary: Color32, muted: Color32) -> Self {
-        Self { primary: primary.to_array(), secondary: secondary.to_array(), muted: muted.to_array(), brand: None, duotone_boost_pct: 100 }
+        Self { primary: primary.to_array(), secondary: secondary.to_array(), muted: muted.to_array(), brand: None }
     }
 
     /// Canonical two-colour data palette for schematic graph-type thumbnails (`V8.2`).
     #[must_use]
     pub const fn graph_thumbnail(tokens: &super::Tokens) -> Self {
         Self::from_colors(tokens.graph_thumb_primary, tokens.graph_thumb_secondary, tokens.graph_thumb_muted)
-    }
-
-    /// Canonical Solar Line Duotone + Flexoki palette for toolbar action icons (`docs/design-language.md` §2, §8).
-    ///
-    /// Renders semantic icons in their Flexoki ink (`600` Light / `400` Dark / `300` HighContrast)
-    /// so Solar's `1.5 px` rounded strokes and `0.5`-opacity secondary accents match CurveBook's
-    /// scientific icons seamlessly; Neutral chrome icons use calm charcoal (`tokens.icon`) so they
-    /// stay quieter than semantic verbs, and disabled / primary-CTA states collapse to `text_disabled` / `on_accent`.
-    #[must_use]
-    pub fn toolbar_duotone(tokens: &super::Tokens, ink: ToolbarIconInk, outline: Color32, enabled: bool, primary_cta: bool) -> Self {
-        let semantic = if !enabled {
-            tokens.text_disabled
-        } else if primary_cta {
-            tokens.on_accent
-        } else {
-            ink.color(tokens)
-        };
-        let mut pal = Self::from_colors(semantic, semantic, outline.gamma_multiply(0.65));
-        pal.brand = Self::brand_duotone(tokens, outline, enabled && !primary_cta).brand;
-        pal.duotone_boost_pct = 100;
-        pal
     }
 
     /// Canonical solid single-colour palette for captioned toolbar-band glyphs (`docs/design-language.md` §2, §8).
@@ -623,16 +576,16 @@ impl IconPalette {
         Self::from_colors(color, color, color)
     }
 
-    /// Canonical 5-pane Flexoki duotone palette for CurveBook's Phosphor-style toolbar Home mark.
+    /// Canonical 5-pane Flexoki palette for CurveBook's toolbar brand mark.
     ///
-    /// Pairs a neutral Phosphor outline (`outline`) with Flexoki Blue, Cyan, Yellow, Orange, and
+    /// Pairs a neutral outline (`outline`) with Flexoki Blue, Cyan, Yellow, Orange, and
     /// Red across the five panes (`--cb-brand-1` .. `--cb-brand-5`), echoing the cool-to-warm
     /// seven-pane emblem in the toolbar's Flexoki palette.
     #[must_use]
     pub const fn brand_duotone(tokens: &super::Tokens, outline: Color32, enabled: bool) -> Self {
         if !enabled {
             let d = tokens.text_disabled.to_array();
-            Self { primary: d, secondary: d, muted: d, brand: Some([d, d, d, d, d]), duotone_boost_pct: 100 }
+            Self { primary: d, secondary: d, muted: d, brand: Some([d, d, d, d, d]) }
         } else {
             // Flexoki 400 luminous fills keep all four panes crisp and distinct inside the neutral outline in both Light and Dark.
             let brand_colors = match tokens.mode {
@@ -656,7 +609,6 @@ impl IconPalette {
                 secondary: tokens.icon_ink_blue.to_array(),
                 muted: tokens.icon_ink_orange.to_array(),
                 brand: Some(brand_colors),
-                duotone_boost_pct: 100,
             }
         }
     }
@@ -680,17 +632,21 @@ impl IconPalette {
         }
     }
 
-    fn color_for(self, slot: PaintSlot, alpha_scale: f32) -> AlphaColor<Srgb> {
+    fn color_for(self, slot: PaintSlot, alpha_scale: f32) -> RenderRgba {
         let [r, g, b, a] = match slot {
             PaintSlot::Primary => self.primary,
             PaintSlot::Secondary => self.secondary,
             PaintSlot::Muted => self.muted,
             PaintSlot::Brand(idx) => self.brand.and_then(|arr| arr.get(usize::from(idx)).copied()).unwrap_or(self.secondary),
         };
-        let eff_a = (f32::from(a) / 255.0 * alpha_scale).clamp_or_lo(0.0, 1.0);
-        AlphaColor::<Srgb>::new([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, eff_a])
+        let [sr, sg, sb, sa] = Color32::from_rgba_premultiplied(r, g, b, a).to_srgba_unmultiplied(); // design-token-exempt: unpremultiply resolved IconPalette token bytes
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let eff_a = (f32::from(sa) * alpha_scale.clamp_or_lo(0.0, 1.0)).round().clamp_or_lo(0.0, 255.0) as u8;
+        Rgba8::rgba(sr, sg, sb, eff_a) // design-token-exempt: bridge resolved theme token color to curvebook_render Rgba8
     }
 }
+
+type RenderRgba = Rgba8;
 
 /// Fill specification parsed from an SVG shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -704,18 +660,18 @@ pub struct SvgFillStyle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgStrokeStyle {
     pub width: f64,
-    pub cap: Cap,
-    pub join: Join,
+    pub cap: LineCap,
+    pub join: LineJoin,
     pub miter_limit: f64,
     pub slot: PaintSlot,
     pub alpha: f32,
     pub dash_pattern: Vec<f64>,
 }
 
-/// One vector draw command parsed from an SVG icon into a [`kurbo::BezPath`].
+/// One vector draw command parsed from an SVG icon into a [`Path2D`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgDrawCommand {
-    pub path: BezPath,
+    pub path: Path2D,
     pub fill: Option<SvgFillStyle>,
     pub stroke: Option<SvgStrokeStyle>,
 }
@@ -723,7 +679,7 @@ pub struct SvgDrawCommand {
 /// Parsed SVG icon ready for resolution-independent rasterization.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedSvgIcon {
-    pub view_box: KurboRect,
+    pub view_box: RectPt,
     pub commands: Vec<SvgDrawCommand>,
 }
 
@@ -740,8 +696,8 @@ struct PresentationState {
     fill_opacity: f64,
     stroke: PaintKind,
     stroke_width: f64,
-    stroke_cap: Cap,
-    stroke_join: Join,
+    stroke_cap: LineCap,
+    stroke_join: LineJoin,
     stroke_miter_limit: f64,
     stroke_opacity: f64,
     stroke_dasharray: Vec<f64>,
@@ -756,8 +712,8 @@ impl Default for PresentationState {
             fill_opacity: 1.0,
             stroke: PaintKind::None,
             stroke_width: 1.0,
-            stroke_cap: Cap::Butt,
-            stroke_join: Join::Miter,
+            stroke_cap: LineCap::Butt,
+            stroke_join: LineJoin::Miter,
             stroke_miter_limit: 4.0,
             stroke_opacity: 1.0,
             stroke_dasharray: Vec::new(),
@@ -879,20 +835,20 @@ fn parse_dasharray(raw: &str) -> Result<Vec<f64>, SvgIconError> {
     Ok(dashes)
 }
 
-fn parse_linecap(raw: &str) -> Result<Cap, SvgIconError> {
+fn parse_linecap(raw: &str) -> Result<LineCap, SvgIconError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "butt" => Ok(Cap::Butt),
-        "round" => Ok(Cap::Round),
-        "square" => Ok(Cap::Square),
+        "butt" => Ok(LineCap::Butt),
+        "round" => Ok(LineCap::Round),
+        "square" => Ok(LineCap::Square),
         _ => Err(SvgIconError::InvalidLineCap { value: raw.to_owned() }),
     }
 }
 
-fn parse_linejoin(raw: &str) -> Result<Join, SvgIconError> {
+fn parse_linejoin(raw: &str) -> Result<LineJoin, SvgIconError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "miter" => Ok(Join::Miter),
-        "round" => Ok(Join::Round),
-        "bevel" => Ok(Join::Bevel),
+        "miter" => Ok(LineJoin::Miter),
+        "round" => Ok(LineJoin::Round),
+        "bevel" => Ok(LineJoin::Bevel),
         _ => Err(SvgIconError::InvalidLineJoin { value: raw.to_owned() }),
     }
 }
@@ -905,19 +861,19 @@ fn parse_fill_rule(raw: &str) -> Result<FillRule, SvgIconError> {
     }
 }
 
-fn parse_view_box(raw: &str) -> Result<KurboRect, SvgIconError> {
+fn parse_view_box(raw: &str) -> Result<RectPt, SvgIconError> {
     let parts: Vec<&str> = raw.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
-    if parts.len() != 4 {
+    let [p0, p1, p2, p3] = parts.as_slice() else {
         return Err(SvgIconError::InvalidViewBox { detail: format!("expected 4 numbers, got `{raw}`") });
-    }
-    let min_x = parse_svg_number("viewBox", parts[0])?;
-    let min_y = parse_svg_number("viewBox", parts[1])?;
-    let width = parse_svg_number("viewBox", parts[2])?;
-    let height = parse_svg_number("viewBox", parts[3])?;
+    };
+    let min_x = parse_svg_number("viewBox", p0)?;
+    let min_y = parse_svg_number("viewBox", p1)?;
+    let width = parse_svg_number("viewBox", p2)?;
+    let height = parse_svg_number("viewBox", p3)?;
     if width < MIN_VIEWBOX_EXTENT || height < MIN_VIEWBOX_EXTENT {
         return Err(SvgIconError::InvalidViewBox { detail: format!("viewBox extent must be positive (`{raw}`)") });
     }
-    Ok(KurboRect::from_origin_size((min_x, min_y), (width, height)))
+    Ok(RectPt { x: min_x, y: min_y, width, height })
 }
 
 fn collect_attrs(start: &BytesStart<'_>) -> Result<Vec<(String, String)>, SvgIconError> {
@@ -979,36 +935,36 @@ fn attr_value<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> 
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
-fn validate_bezpath(path: &BezPath) -> Result<(), SvgIconError> {
-    if path.elements().len() > MAX_PATH_ELEMENTS {
-        return Err(SvgIconError::TooManyPathElements { count: path.elements().len(), max_elements: MAX_PATH_ELEMENTS });
+fn validate_path(path: &Path2D) -> Result<(), SvgIconError> {
+    if path.commands.len() > MAX_PATH_ELEMENTS {
+        return Err(SvgIconError::TooManyPathElements { count: path.commands.len(), max_elements: MAX_PATH_ELEMENTS });
     }
-    for el in path.elements() {
-        match *el {
-            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => {
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
                 let _ = validate_coord(p.x)?;
                 let _ = validate_coord(p.y)?;
             }
-            kurbo::PathEl::QuadTo(p1, p2) => {
-                let _ = (validate_coord(p1.x)?, validate_coord(p1.y)?, validate_coord(p2.x)?, validate_coord(p2.y)?);
+            PathCmd::QuadTo { control, to } => {
+                let _ = (validate_coord(control.x)?, validate_coord(control.y)?, validate_coord(to.x)?, validate_coord(to.y)?);
             }
-            kurbo::PathEl::CurveTo(p1, p2, p3) => {
+            PathCmd::CubicTo { c1, c2, to } => {
                 let _ = (
-                    validate_coord(p1.x)?,
-                    validate_coord(p1.y)?,
-                    validate_coord(p2.x)?,
-                    validate_coord(p2.y)?,
-                    validate_coord(p3.x)?,
-                    validate_coord(p3.y)?,
+                    validate_coord(c1.x)?,
+                    validate_coord(c1.y)?,
+                    validate_coord(c2.x)?,
+                    validate_coord(c2.y)?,
+                    validate_coord(to.x)?,
+                    validate_coord(to.y)?,
                 );
             }
-            kurbo::PathEl::ClosePath => {}
+            PathCmd::Close => {}
         }
     }
     Ok(())
 }
 
-fn parse_points_list(raw: &str) -> Result<Vec<Point>, SvgIconError> {
+fn parse_points_list(raw: &str) -> Result<Vec<PointPt>, SvgIconError> {
     let tokens: Vec<&str> = raw.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|s| !s.is_empty()).collect();
     if !tokens.len().is_multiple_of(2) {
         return Err(SvgIconError::InvalidPoints { detail: format!("odd coordinate count in `{raw}`") });
@@ -1017,65 +973,531 @@ fn parse_points_list(raw: &str) -> Result<Vec<Point>, SvgIconError> {
     for &[raw_x, raw_y] in tokens.as_chunks::<2>().0 {
         let x = parse_svg_number("points", raw_x)?;
         let y = parse_svg_number("points", raw_y)?;
-        pts.push(Point::new(x, y));
+        pts.push(PointPt::new(x, y));
     }
     Ok(pts)
 }
 
-fn build_rounded_rect_path(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Result<BezPath, SvgIconError> {
-    if rx <= 0.0 || ry <= 0.0 {
-        return Ok(KurboRect::from_origin_size((x, y), (w, h)).to_path(SHAPE_TO_PATH_TOLERANCE));
+fn ellipse_path(cx: f64, cy: f64, rx: f64, ry: f64) -> Path2D {
+    let kx = rx * CIRCLE_KAPPA;
+    let ky = ry * CIRCLE_KAPPA;
+    Path2D {
+        commands: vec![
+            PathCmd::MoveTo(PointPt::new(cx + rx, cy)),
+            PathCmd::CubicTo { c1: PointPt::new(cx + rx, cy + ky), c2: PointPt::new(cx + kx, cy + ry), to: PointPt::new(cx, cy + ry) },
+            PathCmd::CubicTo { c1: PointPt::new(cx - kx, cy + ry), c2: PointPt::new(cx - rx, cy + ky), to: PointPt::new(cx - rx, cy) },
+            PathCmd::CubicTo { c1: PointPt::new(cx - rx, cy - ky), c2: PointPt::new(cx - kx, cy - ry), to: PointPt::new(cx, cy - ry) },
+            PathCmd::CubicTo { c1: PointPt::new(cx + kx, cy - ry), c2: PointPt::new(cx + rx, cy - ky), to: PointPt::new(cx + rx, cy) },
+            PathCmd::Close,
+        ],
     }
-    if (rx - ry).abs() <= 1e-9 {
-        return Ok(RoundedRect::new(x, y, x + w, y + h, rx).to_path(SHAPE_TO_PATH_TOLERANCE));
+}
+
+fn build_rounded_rect_path(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Path2D {
+    if rx <= 1e-9 || ry <= 1e-9 {
+        return Path2D::rect(RectPt::new(x, y, w, h));
     }
-    let mut path = BezPath::new();
-    let p0 = Point::new(x + rx, y);
-    let p1 = Point::new(x + w - rx, y);
-    let p2 = Point::new(x + w, y + ry);
-    let p3 = Point::new(x + w, y + h - ry);
-    let p4 = Point::new(x + w - rx, y + h);
-    let p5 = Point::new(x + rx, y + h);
-    let p6 = Point::new(x, y + h - ry);
-    let p7 = Point::new(x, y + ry);
-    path.move_to(p0);
+    let kx = rx * CIRCLE_KAPPA;
+    let ky = ry * CIRCLE_KAPPA;
+    let p0 = PointPt::new(x + rx, y);
+    let p1 = PointPt::new(x + w - rx, y);
+    let p2 = PointPt::new(x + w, y + ry);
+    let p3 = PointPt::new(x + w, y + h - ry);
+    let p4 = PointPt::new(x + w - rx, y + h);
+    let p5 = PointPt::new(x + rx, y + h);
+    let p6 = PointPt::new(x, y + h - ry);
+    let p7 = PointPt::new(x, y + ry);
+
+    let mut commands = Vec::with_capacity(10);
+    commands.push(PathCmd::MoveTo(p0));
     if (p1.x - p0.x).abs() > 1e-9 {
-        path.line_to(p1);
+        commands.push(PathCmd::LineTo(p1));
     }
-    push_elliptical_quarter_arc(&mut path, p1, p2, rx, ry)?;
+    commands.push(PathCmd::CubicTo { c1: PointPt::new(p1.x + kx, p1.y), c2: PointPt::new(p2.x, p2.y - ky), to: p2 });
     if (p3.y - p2.y).abs() > 1e-9 {
-        path.line_to(p3);
+        commands.push(PathCmd::LineTo(p3));
     }
-    push_elliptical_quarter_arc(&mut path, p3, p4, rx, ry)?;
+    commands.push(PathCmd::CubicTo { c1: PointPt::new(p3.x, p3.y + ky), c2: PointPt::new(p4.x + kx, p4.y), to: p4 });
     if (p5.x - p4.x).abs() > 1e-9 {
-        path.line_to(p5);
+        commands.push(PathCmd::LineTo(p5));
     }
-    push_elliptical_quarter_arc(&mut path, p5, p6, rx, ry)?;
+    commands.push(PathCmd::CubicTo { c1: PointPt::new(p5.x - kx, p5.y), c2: PointPt::new(p6.x, p6.y + ky), to: p6 });
     if (p7.y - p6.y).abs() > 1e-9 {
-        path.line_to(p7);
+        commands.push(PathCmd::LineTo(p7));
     }
-    push_elliptical_quarter_arc(&mut path, p7, p0, rx, ry)?;
-    path.close_path();
-    Ok(path)
+    commands.push(PathCmd::CubicTo { c1: PointPt::new(p7.x, p7.y - ky), c2: PointPt::new(p0.x - kx, p0.y), to: p0 });
+    commands.push(PathCmd::Close);
+    Path2D { commands }
 }
 
-fn push_elliptical_quarter_arc(path: &mut BezPath, from: Point, to: Point, rx: f64, ry: f64) -> Result<(), SvgIconError> {
-    let svg_arc = SvgArc { from, to, radii: KurboVec2::new(rx, ry), x_rotation: 0.0, large_arc: false, sweep: true };
-    if let Some(arc) = KurboArc::from_svg_arc(&svg_arc) {
-        arc.to_cubic_beziers(SHAPE_TO_PATH_TOLERANCE, |c1, c2, end| path.curve_to(c1, c2, end));
-    } else {
-        path.line_to(to);
-    }
-    validate_bezpath(path)
+struct SvgPathParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    cur_x: f64,
+    cur_y: f64,
+    start_x: f64,
+    start_y: f64,
+    last_cubic_ctrl: Option<(f64, f64)>,
+    last_quad_ctrl: Option<(f64, f64)>,
+    commands: Vec<PathCmd>,
 }
 
-fn shape_to_bezpath(tag: &str, attrs: &[(String, String)]) -> Result<Option<(BezPath, bool)>, SvgIconError> {
+impl<'a> SvgPathParser<'a> {
+    fn new(d: &'a str) -> Self {
+        Self {
+            bytes: d.as_bytes(),
+            pos: 0,
+            cur_x: 0.0,
+            cur_y: 0.0,
+            start_x: 0.0,
+            start_y: 0.0,
+            last_cubic_ctrl: None,
+            last_quad_ctrl: None,
+            commands: Vec::new(),
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n' | 0x0C)) {
+            self.pos += 1;
+        }
+    }
+
+    fn skip_wsp_comma(&mut self) {
+        self.skip_ws();
+        if self.peek() == Some(b',') {
+            self.pos += 1;
+            self.skip_ws();
+        }
+    }
+
+    fn has_more_coords(&mut self) -> Result<bool, SvgIconError> {
+        let saved = self.pos;
+        self.skip_ws();
+        let saw_comma = if self.peek() == Some(b',') {
+            self.pos += 1;
+            self.skip_ws();
+            true
+        } else {
+            false
+        };
+        if matches!(self.peek(), Some(b'0'..=b'9' | b'+' | b'-' | b'.')) {
+            return Ok(true);
+        }
+        if saw_comma {
+            return Err(SvgIconError::InvalidPathData { detail: String::from("trailing or unexpected comma in path data") });
+        }
+        self.pos = saved;
+        Ok(false)
+    }
+
+    fn next_number(&mut self) -> Result<f64, SvgIconError> {
+        self.skip_ws();
+        let start = self.pos;
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.pos += 1;
+        }
+        let int_start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        let has_int = self.pos > int_start;
+        let mut has_frac = false;
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let frac_start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            has_frac = self.pos > frac_start;
+        }
+        if !has_int && !has_frac {
+            return Err(SvgIconError::InvalidPathData { detail: format!("expected numeric coordinate at byte {start}") });
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(SvgIconError::InvalidPathData { detail: format!("malformed exponent in path number at byte {start}") });
+            }
+        }
+        let raw_slice = self.bytes.get(start..self.pos).unwrap_or_default();
+        let raw = std::str::from_utf8(raw_slice).map_err(|_| SvgIconError::InvalidPathData { detail: String::from("invalid UTF-8 in path") })?;
+        let val: f64 = raw.parse().map_err(|_| SvgIconError::InvalidPathData { detail: format!("invalid path number `{raw}`") })?;
+        if !val.is_finite() {
+            return Err(SvgIconError::NonFiniteGeometry);
+        }
+        Ok(val)
+    }
+
+    fn next_coord_sep(&mut self) -> Result<f64, SvgIconError> {
+        self.skip_wsp_comma();
+        self.next_number()
+    }
+
+    fn next_flag(&mut self) -> Result<bool, SvgIconError> {
+        self.skip_wsp_comma();
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                Ok(false)
+            }
+            Some(b'1') => {
+                self.pos += 1;
+                Ok(true)
+            }
+            _ => Err(SvgIconError::InvalidPathData { detail: format!("expected SVG arc flag `0` or `1` at byte {}", self.pos) }),
+        }
+    }
+
+    fn push_cmd(&mut self, cmd: PathCmd) -> Result<(), SvgIconError> {
+        if self.commands.len() >= MAX_PATH_ELEMENTS {
+            return Err(SvgIconError::TooManyPathElements { count: self.commands.len() + 1, max_elements: MAX_PATH_ELEMENTS });
+        }
+        self.commands.push(cmd);
+        Ok(())
+    }
+
+    /// Convert an SVG 1.1 Appendix F.6.5 elliptical arc endpoint parameterization into cubic
+    /// Bezier segments (following F.6.5 / F.6.6 center parameterization and <= pi/2 splitting).
+    #[allow(clippy::too_many_arguments)]
+    fn push_svg_arc(&mut self, rx_in: f64, ry_in: f64, x_rot_deg: f64, large_arc: bool, sweep: bool, x2: f64, y2: f64) -> Result<(), SvgIconError> {
+        let x1 = self.cur_x;
+        let y1 = self.cur_y;
+        let _ = (
+            validate_coord(x1)?,
+            validate_coord(y1)?,
+            validate_coord(rx_in)?,
+            validate_coord(ry_in)?,
+            validate_coord(x_rot_deg)?,
+            validate_coord(x2)?,
+            validate_coord(y2)?,
+        );
+        if (x1 - x2).abs() <= 1e-12 && (y1 - y2).abs() <= 1e-12 {
+            return Ok(());
+        }
+        let mut rx = rx_in.abs();
+        let mut ry = ry_in.abs();
+        if rx <= 1e-12 || ry <= 1e-12 {
+            return self.push_cmd(PathCmd::LineTo(PointPt::new(x2, y2)));
+        }
+
+        let phi = (x_rot_deg % 360.0).to_radians();
+        let (sin_phi, cos_phi) = phi.sin_cos();
+        let dx2 = (x1 - x2) * 0.5;
+        let dy2 = (y1 - y2) * 0.5;
+        let x1p = cos_phi * dx2 + sin_phi * dy2;
+        let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+        if !lambda.is_finite() {
+            return Err(SvgIconError::NonFiniteGeometry);
+        }
+        if lambda > 1.0 {
+            let scale = lambda.sqrt();
+            rx *= scale;
+            ry *= scale;
+        }
+
+        let rx_sq = rx * rx;
+        let ry_sq = ry * ry;
+        let x1p_sq = x1p * x1p;
+        let y1p_sq = y1p * y1p;
+        let den = rx_sq * y1p_sq + ry_sq * x1p_sq;
+        if !den.is_finite() || den <= 1e-24 {
+            return self.push_cmd(PathCmd::LineTo(PointPt::new(x2, y2)));
+        }
+        let num = (rx_sq * ry_sq - den).max(0.0);
+        let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+        let factor = sign * (num / den).sqrt();
+        let cxp = factor * (rx * y1p / ry);
+        let cyp = -factor * (ry * x1p / rx);
+
+        let cx = cos_phi * cxp - sin_phi * cyp + (x1 + x2) * 0.5;
+        let cy = sin_phi * cxp + cos_phi * cyp + (y1 + y2) * 0.5;
+
+        let ux = (x1p - cxp) / rx;
+        let uy = (y1p - cyp) / ry;
+        let vx = (-x1p - cxp) / rx;
+        let vy = (-y1p - cyp) / ry;
+
+        let theta1 = uy.atan2(ux);
+        let mut dtheta = (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
+        if !sweep && dtheta > 0.0 {
+            dtheta -= std::f64::consts::TAU;
+        } else if sweep && dtheta < 0.0 {
+            dtheta += std::f64::consts::TAU;
+        }
+
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let segs = ((dtheta.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).clamp_or_lo(1, 8);
+        #[allow(clippy::cast_precision_loss)]
+        let delta = dtheta / (segs as f64);
+        let alpha = (4.0 / 3.0) * (delta * 0.25).tan();
+
+        let map_unit = |qx: f64, qy: f64| -> PointPt {
+            PointPt::new(cx + cos_phi * (rx * qx) - sin_phi * (ry * qy), cy + sin_phi * (rx * qx) + cos_phi * (ry * qy))
+        };
+
+        for i in 0..segs {
+            #[allow(clippy::cast_precision_loss)]
+            let t0 = theta1 + (i as f64) * delta;
+            let t1 = t0 + delta;
+            let (s0, c0) = t0.sin_cos();
+            let (s1, c1) = t1.sin_cos();
+            let c1_pt = map_unit(c0 - alpha * s0, s0 + alpha * c0);
+            let c2_pt = map_unit(c1 + alpha * s1, s1 - alpha * c1);
+            let to = if i + 1 == segs { PointPt::new(x2, y2) } else { map_unit(c1, s1) };
+            self.push_cmd(PathCmd::CubicTo { c1: c1_pt, c2: c2_pt, to })?;
+        }
+        Ok(())
+    }
+
+    fn parse(mut self) -> Result<Path2D, SvgIconError> {
+        self.skip_ws();
+        if self.pos >= self.bytes.len() {
+            return Ok(Path2D::new());
+        }
+        if !matches!(self.peek(), Some(b'M' | b'm')) {
+            return Err(SvgIconError::InvalidPathData { detail: String::from("SVG path data must start with `M` or `m`") });
+        }
+
+        loop {
+            self.skip_ws();
+            let Some(cmd) = self.peek() else { break };
+            self.pos += 1;
+            match cmd {
+                b'M' | b'm' => {
+                    let rel = cmd == b'm';
+                    let mut x = self.next_number()?;
+                    let mut y = self.next_coord_sep()?;
+                    if rel {
+                        x += self.cur_x;
+                        y += self.cur_y;
+                    }
+                    self.cur_x = x;
+                    self.cur_y = y;
+                    self.start_x = x;
+                    self.start_y = y;
+                    self.last_cubic_ctrl = None;
+                    self.last_quad_ctrl = None;
+                    self.push_cmd(PathCmd::MoveTo(PointPt::new(x, y)))?;
+                    while self.has_more_coords()? {
+                        let mut lx = self.next_number()?;
+                        let mut ly = self.next_coord_sep()?;
+                        if rel {
+                            lx += self.cur_x;
+                            ly += self.cur_y;
+                        }
+                        self.cur_x = lx;
+                        self.cur_y = ly;
+                        self.push_cmd(PathCmd::LineTo(PointPt::new(lx, ly)))?;
+                    }
+                }
+                b'L' | b'l' => {
+                    let rel = cmd == b'l';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let mut x = self.next_number()?;
+                        let mut y = self.next_coord_sep()?;
+                        if rel {
+                            x += self.cur_x;
+                            y += self.cur_y;
+                        }
+                        self.cur_x = x;
+                        self.cur_y = y;
+                        self.last_cubic_ctrl = None;
+                        self.last_quad_ctrl = None;
+                        self.push_cmd(PathCmd::LineTo(PointPt::new(x, y)))?;
+                    }
+                }
+                b'H' | b'h' => {
+                    let rel = cmd == b'h';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let mut x = self.next_number()?;
+                        if rel {
+                            x += self.cur_x;
+                        }
+                        self.cur_x = x;
+                        self.last_cubic_ctrl = None;
+                        self.last_quad_ctrl = None;
+                        self.push_cmd(PathCmd::LineTo(PointPt::new(x, self.cur_y)))?;
+                    }
+                }
+                b'V' | b'v' => {
+                    let rel = cmd == b'v';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let mut y = self.next_number()?;
+                        if rel {
+                            y += self.cur_y;
+                        }
+                        self.cur_y = y;
+                        self.last_cubic_ctrl = None;
+                        self.last_quad_ctrl = None;
+                        self.push_cmd(PathCmd::LineTo(PointPt::new(self.cur_x, y)))?;
+                    }
+                }
+                b'C' | b'c' => {
+                    let rel = cmd == b'c';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let mut x1 = self.next_number()?;
+                        let mut y1 = self.next_coord_sep()?;
+                        let mut x2 = self.next_coord_sep()?;
+                        let mut y2 = self.next_coord_sep()?;
+                        let mut x = self.next_coord_sep()?;
+                        let mut y = self.next_coord_sep()?;
+                        if rel {
+                            x1 += self.cur_x;
+                            y1 += self.cur_y;
+                            x2 += self.cur_x;
+                            y2 += self.cur_y;
+                            x += self.cur_x;
+                            y += self.cur_y;
+                        }
+                        self.last_cubic_ctrl = Some((x2, y2));
+                        self.last_quad_ctrl = None;
+                        self.cur_x = x;
+                        self.cur_y = y;
+                        self.push_cmd(PathCmd::CubicTo { c1: PointPt::new(x1, y1), c2: PointPt::new(x2, y2), to: PointPt::new(x, y) })?;
+                    }
+                }
+                b'S' | b's' => {
+                    let rel = cmd == b's';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let (x1, y1) = match self.last_cubic_ctrl {
+                            Some((cx, cy)) => (2.0 * self.cur_x - cx, 2.0 * self.cur_y - cy),
+                            None => (self.cur_x, self.cur_y),
+                        };
+                        let mut x2 = self.next_number()?;
+                        let mut y2 = self.next_coord_sep()?;
+                        let mut x = self.next_coord_sep()?;
+                        let mut y = self.next_coord_sep()?;
+                        if rel {
+                            x2 += self.cur_x;
+                            y2 += self.cur_y;
+                            x += self.cur_x;
+                            y += self.cur_y;
+                        }
+                        self.last_cubic_ctrl = Some((x2, y2));
+                        self.last_quad_ctrl = None;
+                        self.cur_x = x;
+                        self.cur_y = y;
+                        self.push_cmd(PathCmd::CubicTo { c1: PointPt::new(x1, y1), c2: PointPt::new(x2, y2), to: PointPt::new(x, y) })?;
+                    }
+                }
+                b'Q' | b'q' => {
+                    let rel = cmd == b'q';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let mut x1 = self.next_number()?;
+                        let mut y1 = self.next_coord_sep()?;
+                        let mut x = self.next_coord_sep()?;
+                        let mut y = self.next_coord_sep()?;
+                        if rel {
+                            x1 += self.cur_x;
+                            y1 += self.cur_y;
+                            x += self.cur_x;
+                            y += self.cur_y;
+                        }
+                        self.last_quad_ctrl = Some((x1, y1));
+                        self.last_cubic_ctrl = None;
+                        self.cur_x = x;
+                        self.cur_y = y;
+                        self.push_cmd(PathCmd::QuadTo { control: PointPt::new(x1, y1), to: PointPt::new(x, y) })?;
+                    }
+                }
+                b'T' | b't' => {
+                    let rel = cmd == b't';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let (x1, y1) = match self.last_quad_ctrl {
+                            Some((cx, cy)) => (2.0 * self.cur_x - cx, 2.0 * self.cur_y - cy),
+                            None => (self.cur_x, self.cur_y),
+                        };
+                        let mut x = self.next_number()?;
+                        let mut y = self.next_coord_sep()?;
+                        if rel {
+                            x += self.cur_x;
+                            y += self.cur_y;
+                        }
+                        self.last_quad_ctrl = Some((x1, y1));
+                        self.last_cubic_ctrl = None;
+                        self.cur_x = x;
+                        self.cur_y = y;
+                        self.push_cmd(PathCmd::QuadTo { control: PointPt::new(x1, y1), to: PointPt::new(x, y) })?;
+                    }
+                }
+                b'A' | b'a' => {
+                    let rel = cmd == b'a';
+                    let mut first = true;
+                    while first || self.has_more_coords()? {
+                        first = false;
+                        let rx = self.next_number()?;
+                        let ry = self.next_coord_sep()?;
+                        let x_rot = self.next_coord_sep()?;
+                        let large_arc = self.next_flag()?;
+                        let sweep = self.next_flag()?;
+                        let mut x = self.next_coord_sep()?;
+                        let mut y = self.next_coord_sep()?;
+                        if rel {
+                            x += self.cur_x;
+                            y += self.cur_y;
+                        }
+                        self.push_svg_arc(rx, ry, x_rot, large_arc, sweep, x, y)?;
+                        self.cur_x = x;
+                        self.cur_y = y;
+                        self.last_cubic_ctrl = None;
+                        self.last_quad_ctrl = None;
+                    }
+                }
+                b'Z' | b'z' => {
+                    self.push_cmd(PathCmd::Close)?;
+                    self.cur_x = self.start_x;
+                    self.cur_y = self.start_y;
+                    self.last_cubic_ctrl = None;
+                    self.last_quad_ctrl = None;
+                }
+                other => {
+                    return Err(SvgIconError::InvalidPathData { detail: format!("unexpected SVG path token `{}`", other as char) });
+                }
+            }
+        }
+        Ok(Path2D { commands: self.commands })
+    }
+}
+
+fn parse_svg_path_data(d: &str) -> Result<Path2D, SvgIconError> {
+    SvgPathParser::new(d).parse()
+}
+
+fn shape_to_path(tag: &str, attrs: &[(String, String)]) -> Result<Option<(Path2D, bool)>, SvgIconError> {
     match tag {
         "path" => {
             let d = attr_value(attrs, "d").ok_or_else(|| SvgIconError::InvalidPathData { detail: String::from("missing `d` attribute") })?;
-            let path = BezPath::from_svg(d).map_err(|e| SvgIconError::InvalidPathData { detail: e.to_string() })?;
-            validate_bezpath(&path)?;
-            Ok((!path.elements().is_empty()).then_some((path, true)))
+            let path = parse_svg_path_data(d)?;
+            validate_path(&path)?;
+            Ok((!path.is_empty()).then_some((path, true)))
         }
         "circle" => {
             let cx = attr_value(attrs, "cx").map_or(Ok(0.0), |v| parse_svg_number("cx", v))?;
@@ -1084,8 +1506,8 @@ fn shape_to_bezpath(tag: &str, attrs: &[(String, String)]) -> Result<Option<(Bez
             if r <= 0.0 {
                 return Ok(None);
             }
-            let path = Circle::new((cx, cy), r).to_path(SHAPE_TO_PATH_TOLERANCE);
-            validate_bezpath(&path)?;
+            let path = ellipse_path(cx, cy, r, r);
+            validate_path(&path)?;
             Ok(Some((path, true)))
         }
         "ellipse" => {
@@ -1096,8 +1518,8 @@ fn shape_to_bezpath(tag: &str, attrs: &[(String, String)]) -> Result<Option<(Bez
             if rx <= 0.0 || ry <= 0.0 {
                 return Ok(None);
             }
-            let path = Ellipse::new((cx, cy), (rx, ry), 0.0).to_path(SHAPE_TO_PATH_TOLERANCE);
-            validate_bezpath(&path)?;
+            let path = ellipse_path(cx, cy, rx, ry);
+            validate_path(&path)?;
             Ok(Some((path, true)))
         }
         "rect" => {
@@ -1116,8 +1538,8 @@ fn shape_to_bezpath(tag: &str, attrs: &[(String, String)]) -> Result<Option<(Bez
                 (None, Some(ry)) => (ry, ry),
                 (Some(rx), Some(ry)) => (rx, ry),
             };
-            let path = build_rounded_rect_path(x, y, w, h, raw_rx.min(w * 0.5), raw_ry.min(h * 0.5))?;
-            validate_bezpath(&path)?;
+            let path = build_rounded_rect_path(x, y, w, h, raw_rx.min(w * 0.5), raw_ry.min(h * 0.5));
+            validate_path(&path)?;
             Ok(Some((path, true)))
         }
         "line" => {
@@ -1125,9 +1547,8 @@ fn shape_to_bezpath(tag: &str, attrs: &[(String, String)]) -> Result<Option<(Bez
             let y1 = attr_value(attrs, "y1").map_or(Ok(0.0), |v| parse_svg_number("y1", v))?;
             let x2 = attr_value(attrs, "x2").map_or(Ok(0.0), |v| parse_svg_number("x2", v))?;
             let y2 = attr_value(attrs, "y2").map_or(Ok(0.0), |v| parse_svg_number("y2", v))?;
-            let mut path = BezPath::new();
-            path.move_to((x1, y1));
-            path.line_to((x2, y2));
+            let path = Path2D::line(PointPt::new(x1, y1), PointPt::new(x2, y2));
+            validate_path(&path)?;
             Ok(Some((path, false)))
         }
         "polyline" | "polygon" => {
@@ -1137,22 +1558,23 @@ fn shape_to_bezpath(tag: &str, attrs: &[(String, String)]) -> Result<Option<(Bez
             let Some(&first) = pts.first() else {
                 return Ok(None);
             };
-            let mut path = BezPath::new();
-            path.move_to(first);
+            let mut commands = Vec::with_capacity(pts.len() + usize::from(tag == "polygon"));
+            commands.push(PathCmd::MoveTo(first));
             for &pt in pts.get(1..).unwrap_or_default() {
-                path.line_to(pt);
+                commands.push(PathCmd::LineTo(pt));
             }
             if tag == "polygon" {
-                path.close_path();
+                commands.push(PathCmd::Close);
             }
-            validate_bezpath(&path)?;
+            let path = Path2D { commands };
+            validate_path(&path)?;
             Ok(Some((path, true)))
         }
         _ => Err(SvgIconError::UnsupportedElement { tag: tag.to_owned() }),
     }
 }
 
-fn resolve_svg_view_box(attrs: &[(String, String)]) -> Result<KurboRect, SvgIconError> {
+fn resolve_svg_view_box(attrs: &[(String, String)]) -> Result<RectPt, SvgIconError> {
     if let Some(vb_raw) = attr_value(attrs, "viewBox") {
         return parse_view_box(vb_raw);
     }
@@ -1160,7 +1582,7 @@ fn resolve_svg_view_box(attrs: &[(String, String)]) -> Result<KurboRect, SvgIcon
         let w = parse_non_negative_number("width", w_raw)?;
         let h = parse_non_negative_number("height", h_raw)?;
         if w >= MIN_VIEWBOX_EXTENT && h >= MIN_VIEWBOX_EXTENT {
-            return Ok(KurboRect::from_origin_size((0.0, 0.0), (w, h)));
+            return Ok(RectPt { x: 0.0, y: 0.0, width: w, height: h });
         }
     }
     Err(SvgIconError::InvalidViewBox { detail: String::from("missing `viewBox` (and positive numeric `width`/`height`)") })
@@ -1172,7 +1594,7 @@ struct SvgParseTracker {
     element_count: usize,
     total_path_elements: usize,
     ignored_depth: usize,
-    view_box: Option<KurboRect>,
+    view_box: Option<RectPt>,
     saw_root_svg: bool,
     root_closed: bool,
 }
@@ -1256,12 +1678,12 @@ impl SvgParseTracker {
                 if !is_empty {
                     self.push_style(style.clone())?;
                 }
-                if let Some((path, can_fill)) = shape_to_bezpath(tag.as_str(), &attrs)? {
+                if let Some((path, can_fill)) = shape_to_path(tag.as_str(), &attrs)? {
                     let fill = if can_fill { style.resolve_fill() } else { None };
                     let stroke = style.resolve_stroke();
                     // Skip invisible elements such as the base set's `<rect width="256" height="256" fill="none"/>`.
                     if fill.is_some() || stroke.is_some() {
-                        self.total_path_elements = self.total_path_elements.saturating_add(path.elements().len());
+                        self.total_path_elements = self.total_path_elements.saturating_add(path.commands.len());
                         if self.total_path_elements > MAX_PATH_ELEMENTS {
                             return Err(SvgIconError::TooManyPathElements { count: self.total_path_elements, max_elements: MAX_PATH_ELEMENTS });
                         }
@@ -1286,7 +1708,7 @@ impl SvgParseTracker {
     }
 }
 
-/// Parse an SVG icon document into bounded [`kurbo::BezPath`] draw commands.
+/// Parse an SVG icon document into bounded [`Path2D`] draw commands.
 ///
 /// Supports `<svg>`, `<g>`, `<title>`, `<desc>`, `<metadata>`, and shape elements
 /// `path`, `circle`, `ellipse`, `rect` (`rx`/`ry`), `line`, `polyline`, and `polygon`,
@@ -1352,7 +1774,7 @@ pub fn parse_svg_icon(svg: &str) -> Result<ParsedSvgIcon, SvgIconError> {
 /// Returns [`SvgIconError`] when pixel dimensions are zero/oversized or stroke geometry exceeds
 /// safe bounds.
 pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
-    rasterize_svg_icon_inner(parsed, None, false, phys_w, phys_h)
+    rasterize_svg_icon_inner(parsed, None, phys_w, phys_h)
 }
 
 /// Rasterize a [`ParsedSvgIcon`] into a premultiplied RGBA [`ColorImage`] resolving semantic
@@ -1362,33 +1784,76 @@ pub fn rasterize_svg_icon(parsed: &ParsedSvgIcon, phys_w: u16, phys_h: u16) -> R
 /// Returns [`SvgIconError`] when pixel dimensions are zero/oversized or stroke geometry exceeds
 /// safe bounds.
 pub fn rasterize_svg_icon_colored(parsed: &ParsedSvgIcon, palette: IconPalette, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
-    rasterize_svg_icon_inner(parsed, Some(palette), false, phys_w, phys_h)
+    rasterize_svg_icon_inner(parsed, Some(palette), phys_w, phys_h)
 }
 
-fn rasterize_svg_icon_inner(
-    parsed: &ParsedSvgIcon,
-    palette: Option<IconPalette>,
-    duotone_split: bool,
-    phys_w: u16,
-    phys_h: u16,
-) -> Result<ColorImage, SvgIconError> {
+fn transform_point(pt: PointPt, vb: RectPt, scale: f64, tx: f64, ty: f64) -> PointPt {
+    PointPt::new((pt.x - vb.x) * scale + tx, (pt.y - vb.y) * scale + ty)
+}
+
+fn transform_path(path: &Path2D, vb: RectPt, scale: f64, tx: f64, ty: f64) -> Path2D {
+    let mut commands = Vec::with_capacity(path.commands.len());
+    for cmd in &path.commands {
+        let mapped = match *cmd {
+            PathCmd::MoveTo(p) => PathCmd::MoveTo(transform_point(p, vb, scale, tx, ty)),
+            PathCmd::LineTo(p) => PathCmd::LineTo(transform_point(p, vb, scale, tx, ty)),
+            PathCmd::QuadTo { control, to } => {
+                PathCmd::QuadTo { control: transform_point(control, vb, scale, tx, ty), to: transform_point(to, vb, scale, tx, ty) }
+            }
+            PathCmd::CubicTo { c1, c2, to } => PathCmd::CubicTo {
+                c1: transform_point(c1, vb, scale, tx, ty),
+                c2: transform_point(c2, vb, scale, tx, ty),
+                to: transform_point(to, vb, scale, tx, ty),
+            },
+            PathCmd::Close => PathCmd::Close,
+        };
+        commands.push(mapped);
+    }
+    Path2D { commands }
+}
+
+fn map_dasharray(dash_pattern: &[f64], stroke_width: f64) -> LineDashStyle {
+    let Some(&first) = dash_pattern.first() else {
+        return LineDashStyle::Solid;
+    };
+    if first <= 0.0 {
+        return LineDashStyle::Solid;
+    }
+    let ratio = if stroke_width > 0.0 { first / stroke_width } else { first };
+    if dash_pattern.len() >= 4 {
+        if dash_pattern.len() >= 6 { LineDashStyle::DashDotDot } else { LineDashStyle::DashDot }
+    } else if ratio <= 1.2 {
+        LineDashStyle::Dotted
+    } else if ratio >= 5.5 {
+        LineDashStyle::LongDash
+    } else {
+        LineDashStyle::Dashed
+    }
+}
+
+fn rasterize_svg_icon_inner(parsed: &ParsedSvgIcon, palette: Option<IconPalette>, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
     if phys_w == 0 || phys_h == 0 || phys_w > MAX_ICON_PX || phys_h > MAX_ICON_PX {
         return Err(SvgIconError::InvalidPixelSize { width: phys_w, height: phys_h });
     }
     let vb = parsed.view_box;
-    if !vb.is_finite() || vb.width() < MIN_VIEWBOX_EXTENT || vb.height() < MIN_VIEWBOX_EXTENT {
+    if !vb.x.is_finite()
+        || !vb.y.is_finite()
+        || !vb.width.is_finite()
+        || !vb.height.is_finite()
+        || vb.width < MIN_VIEWBOX_EXTENT
+        || vb.height < MIN_VIEWBOX_EXTENT
+    {
         return Err(SvgIconError::InvalidViewBox { detail: String::from("non-finite or degenerate viewBox") });
     }
 
-    let scale_x = f64::from(phys_w) / vb.width();
-    let scale_y = f64::from(phys_h) / vb.height();
+    let scale_x = f64::from(phys_w) / vb.width;
+    let scale_y = f64::from(phys_h) / vb.height;
     let scale = scale_x.min(scale_y);
     if !scale.is_finite() || scale <= 0.0 {
         return Err(SvgIconError::NonFiniteGeometry);
     }
-    let tx = (f64::from(phys_w) - vb.width() * scale) * 0.5 - vb.x0 * scale;
-    let ty = (f64::from(phys_h) - vb.height() * scale) * 0.5 - vb.y0 * scale;
-    let transform = Affine::new([scale, 0.0, 0.0, scale, tx, ty]);
+    let tx = (f64::from(phys_w) - vb.width * scale) * 0.5;
+    let ty = (f64::from(phys_h) - vb.height * scale) * 0.5;
 
     let max_stroke_px = f64::from(MAX_ICON_PX) * 4.0;
     for cmd in &parsed.commands {
@@ -1402,46 +1867,35 @@ fn rasterize_svg_icon_inner(
         }
     }
 
-    let resolve_paint = |slot: PaintSlot, alpha: f32| -> AlphaColor<Srgb> {
+    let resolve_paint = |slot: PaintSlot, alpha: f32| -> RenderRgba {
         if let Some(pal) = palette {
-            if duotone_split && alpha < 0.99 && matches!(slot, PaintSlot::Primary | PaintSlot::Secondary) {
-                let boosted = (alpha * (f32::from(pal.duotone_boost_pct) / 100.0)).clamp_or_lo(0.0, 0.90);
-                pal.color_for(PaintSlot::Secondary, boosted)
-            } else {
-                pal.color_for(slot, alpha)
-            }
+            pal.color_for(slot, alpha)
         } else {
             let eff_a = if slot == PaintSlot::Muted { alpha * 0.50 } else { alpha };
-            AlphaColor::<Srgb>::new([1.0, 1.0, 1.0, eff_a.clamp_or_lo(0.0, 1.0)])
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let a = (eff_a.clamp_or_lo(0.0, 1.0) * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
+            Rgba8::rgba(255, 255, 255, a) // design-token-exempt: white alpha mask for egui::Painter::image token tinting
         }
     };
 
-    let mut ctx = RenderContext::new(phys_w, phys_h);
-    ctx.set_transform(transform);
-
+    let mut scene = ChartScene::new("svg-icon", "icon", f64::from(phys_w), f64::from(phys_h), None);
     for cmd in &parsed.commands {
-        if let Some(fill) = cmd.fill {
-            ctx.set_fill_rule(fill.rule);
-            ctx.set_paint(resolve_paint(fill.slot, fill.alpha));
-            ctx.fill_path(&cmd.path);
-        }
-        if let Some(stroke) = &cmd.stroke {
-            let mut kurbo_stroke = KurboStroke::new(stroke.width).with_caps(stroke.cap).with_join(stroke.join).with_miter_limit(stroke.miter_limit);
-            if !stroke.dash_pattern.is_empty() {
-                kurbo_stroke = kurbo_stroke.with_dashes(0.0, stroke.dash_pattern.clone());
-            }
-            ctx.set_stroke(kurbo_stroke);
-            ctx.set_paint(resolve_paint(stroke.slot, stroke.alpha));
-            ctx.stroke_path(&cmd.path);
-        }
+        let path = transform_path(&cmd.path, vb, scale, tx, ty);
+        let fill = cmd.fill.map(|f| FillPaint::with_rule(resolve_paint(f.slot, f.alpha), f.rule));
+        let stroke = cmd.stroke.as_ref().map(|s| StrokePaint {
+            color: resolve_paint(s.slot, s.alpha),
+            width_pt: s.width * scale,
+            dash: map_dasharray(&s.dash_pattern, s.width),
+            cap: s.cap,
+            join: s.join,
+        });
+        scene.primitives.push(ScenePrimitive::Path { path, fill, stroke, clip: None });
     }
 
-    let mut pixmap = Pixmap::new(phys_w, phys_h);
-    let mut resources = Resources::new();
-    ctx.flush();
-    ctx.render(&mut pixmap, &mut resources);
+    let target = RenderTargetSpec { width_px: u32::from(phys_w), height_px: u32::from(phys_h), dpi: 72 };
+    let raster = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true }).map_err(|_| SvgIconError::NonFiniteGeometry)?;
 
-    Ok(ColorImage::from_rgba_premultiplied([usize::from(phys_w), usize::from(phys_h)], pixmap.data_as_u8_slice()))
+    Ok(ColorImage::from_rgba_unmultiplied([usize::from(phys_w), usize::from(phys_h)], &raster.rgba))
 }
 
 /// Parse and rasterize one registered [`IconId`] at exact physical pixel dimensions `(phys_w, phys_h)`.
@@ -1459,7 +1913,7 @@ pub fn rasterize_icon(id: IconId, weight: IconWeight, phys_w: u16, phys_h: u16) 
 /// Returns [`SvgIconError`] if parsing or rasterization fails.
 pub fn rasterize_icon_colored(id: IconId, weight: IconWeight, palette: IconPalette, phys_w: u16, phys_h: u16) -> Result<ColorImage, SvgIconError> {
     let parsed = parse_svg_icon(id.svg_source(weight))?;
-    rasterize_svg_icon_inner(&parsed, Some(palette), weight == IconWeight::Duotone, phys_w, phys_h)
+    rasterize_svg_icon_inner(&parsed, Some(palette), phys_w, phys_h)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1551,7 +2005,6 @@ pub fn icon_texture(ctx: &Context, id: IconId, weight: IconWeight, phys_w: u16, 
     let weight_tag = match eff_weight {
         IconWeight::Regular => "regular",
         IconWeight::Fill => "fill",
-        IconWeight::Duotone => "duotone",
         IconWeight::Toolbar => "toolbar",
     };
     let tex = ctx.load_texture(format!("curvebook-icon-{}-{weight_tag}-{phys_w}x{phys_h}", id.name()), img, options);
@@ -1591,7 +2044,6 @@ pub fn icon_texture_colored(
     let weight_tag = match eff_weight {
         IconWeight::Regular => "regular",
         IconWeight::Fill => "fill",
-        IconWeight::Duotone => "duotone",
         IconWeight::Toolbar => "toolbar",
     };
     let tex = ctx.load_texture(format!("curvebook-icon-pal-{}-{weight_tag}-{phys_w}x{phys_h}", id.name()), img, options);
@@ -1759,7 +2211,6 @@ pub(crate) fn texture_id_for_icon(ctx: &Context, id: IconId, weight: IconWeight,
 mod tests {
     use super::*;
     use crate::egui_shell::Tokens;
-    use kurbo::PathEl;
     use proptest::prelude::*;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
@@ -1791,11 +2242,9 @@ mod tests {
             assert!(assets_md.contains(&format!("`{}`", spec.regular_asset_path)), "{} missing from ASSETS.md", spec.regular_asset_path);
 
             let mut weights = vec![IconWeight::Regular];
-            for (path, svg, weight) in [
-                (spec.fill_asset_path, spec.fill_svg, IconWeight::Fill),
-                (spec.duotone_asset_path, spec.duotone_svg, IconWeight::Duotone),
-                (spec.toolbar_asset_path, spec.toolbar_svg, IconWeight::Toolbar),
-            ] {
+            for (path, svg, weight) in
+                [(spec.fill_asset_path, spec.fill_svg, IconWeight::Fill), (spec.toolbar_asset_path, spec.toolbar_svg, IconWeight::Toolbar)]
+            {
                 if let Some(path) = path {
                     assert_optional_weight_tracked(repo_root, &assets_md, spec.name, path, svg.is_some());
                     weights.push(weight);
@@ -1836,17 +2285,17 @@ mod tests {
         </svg>"#;
 
         let parsed = parse_svg_icon(svg).expect("valid SVG subset should parse");
-        assert_eq!(parsed.view_box, KurboRect::new(-10.0, -20.0, 110.0, 60.0));
+        assert_eq!(parsed.view_box, RectPt { x: -10.0, y: -20.0, width: 120.0, height: 80.0 });
         // Bounding rect skipped -> 7 drawable commands remain.
         assert_eq!(parsed.commands.len(), 7);
         assert!(parsed.commands[0].stroke.is_some());
-        assert_eq!(parsed.commands[0].stroke.as_ref().expect("stroke").cap, Cap::Square);
-        assert_eq!(parsed.commands[0].stroke.as_ref().expect("stroke").join, Join::Bevel);
+        assert_eq!(parsed.commands[0].stroke.as_ref().expect("stroke").cap, LineCap::Square);
+        assert_eq!(parsed.commands[0].stroke.as_ref().expect("stroke").join, LineJoin::Bevel);
         assert!(parsed.commands[1].fill.is_some() && parsed.commands[1].stroke.is_none());
-        assert_eq!(parsed.commands[3].stroke.as_ref().expect("line stroke").cap, Cap::Round);
+        assert_eq!(parsed.commands[3].stroke.as_ref().expect("line stroke").cap, LineCap::Round);
         assert!(parsed.commands[3].fill.is_none(), "<line> is never filled");
-        assert_eq!(parsed.commands[4].stroke.as_ref().expect("polyline stroke").join, Join::Round);
-        assert!(matches!(parsed.commands[5].path.elements().last(), Some(PathEl::ClosePath)));
+        assert_eq!(parsed.commands[4].stroke.as_ref().expect("polyline stroke").join, LineJoin::Round);
+        assert!(matches!(parsed.commands[5].path.commands.last(), Some(PathCmd::Close)));
 
         let img = rasterize_svg_icon(&parsed, 48, 32).expect("non-square arbitrary viewBox rasterizes");
         assert_eq!(img.resolution(), [48, 32]);
@@ -2028,24 +2477,23 @@ mod tests {
     }
 
     #[test]
-    fn phosphor_duotone_splits_neutral_outline_and_flexoki_accent_fill() {
-        use crate::theme::UiThemeMode;
+    fn parser_converts_elliptical_arcs_to_cubic_beziers_and_honors_even_odd_fill_rule() {
+        // Compact SVG flags (`01` without spaces) plus rotated elliptical arc and even-odd donut hole.
+        let svg = r#"
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+          <path fill="currentColor" fill-rule="evenodd" d="M16 2A14 14 0 1 1 15.99 2ZM16 10a6 6 30 010 12a6 6 30 010-12Z"/>
+        </svg>"#;
+        let parsed = parse_svg_icon(svg).expect("arc + evenodd SVG should parse");
+        assert_eq!(parsed.commands.len(), 1);
+        assert_eq!(parsed.commands[0].fill.expect("fill").rule, FillRule::EvenOdd);
+        assert!(parsed.commands[0].path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. })));
 
-        for mode in UiThemeMode::ALL {
-            let tokens = Tokens::for_mode(mode);
-            let pal = IconPalette::toolbar_duotone(&tokens, ToolbarIconInk::Red, tokens.icon, true, false);
-            let img = rasterize_icon_colored(IconId::Trash, IconWeight::Duotone, pal, 40, 40).expect("rasterize duotone trash");
-            // Destructive red duotone fill should produce red-dominant semi-transparent pixels alongside neutral outline pixels.
-            assert!(
-                img.pixels().iter().any(|p| p.a() > 10 && p.a() < 245 && p.r() > p.b() + 6),
-                "expected red-tinted duotone fill pixel in {mode:?}"
-            );
-            assert!(img.pixels().iter().any(|p| p.a() > 200), "expected opaque neutral outline pixel in {mode:?}");
-
-            // Primary CTA collapses secondary ink to `on_accent` white for contrast.
-            let cta_pal = IconPalette::toolbar_duotone(&tokens, ToolbarIconInk::Purple, tokens.on_accent, true, true);
-            assert_eq!(cta_pal.secondary, tokens.on_accent.to_array());
-        }
+        let img = rasterize_svg_icon(&parsed, 32, 32).expect("rasterize arc donut");
+        // Ring pixel at (16, 5) is filled; center hole pixel at (16, 16) stays transparent under evenodd.
+        let ring = img.pixels().get(5 * 32 + 16).copied().unwrap_or_default();
+        let hole = img.pixels().get(16 * 32 + 16).copied().unwrap_or_default();
+        assert!(ring.a() > 200, "expected opaque ring pixel, got alpha={}", ring.a());
+        assert_eq!(hole.a(), 0, "expected transparent center hole under evenodd, got alpha={}", hole.a());
     }
 
     #[test]

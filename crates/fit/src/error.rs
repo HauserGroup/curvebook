@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use curvebook_doc::{DocError, SubcolumnMode, TableKind};
+use curvebook_doc::{DocError, SubcolumnMode, SummaryModeRefusalReason, SummaryModeViolation, TableKind};
 use curvebook_math::MathError;
 
 /// Convergence or validity outcome of a linear or nonlinear regression fit.
@@ -179,6 +179,17 @@ impl From<MathError> for FitError {
 impl From<DocError> for FitError {
     fn from(value: DocError) -> Self {
         Self::Doc(value)
+    }
+}
+
+impl From<SummaryModeViolation> for FitError {
+    fn from(value: SummaryModeViolation) -> Self {
+        match value.reason {
+            SummaryModeRefusalReason::RequiresRawReplicates => Self::RequiresRawReplicates,
+            reason => {
+                Self::UnsupportedSubcolumnMode { analysis: value.label, table_kind: value.table_kind, mode: value.mode, reason: reason.message() }
+            }
+        }
     }
 }
 

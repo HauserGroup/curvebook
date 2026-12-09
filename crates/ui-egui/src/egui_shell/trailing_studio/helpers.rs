@@ -12,7 +12,7 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, wi
 use crate::i18n::{LocalePreset, is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
-use super::{StudioContextSurface, TrailingStudioContext};
+use super::{PendingStudioEditOp, StudioContextSurface, TrailingStudioContext, TrailingStudioEguiState};
 
 pub(super) const STUDIO_INNER_PAD: f32 = 8.0;
 pub(super) const SCROLL_BAR_RESERVE_PT: f32 = 16.0;
@@ -346,9 +346,8 @@ pub(super) fn render_collapsed_rail(
                     enabled,
                 },
             );
-            let fg = if active { tokens.selected_accent_text() } else { tokens.icon };
             let icon_id = ctx_surface.rail_icon();
-            let weight = if active && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+            let weight = if active && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
             let ink = match ctx_surface {
                 StudioContextSurface::MultipleVariablesFormula | StudioContextSurface::TableSelection => ToolbarIconInk::Blue,
                 StudioContextSurface::MetadataHooks => ToolbarIconInk::Cyan,
@@ -357,7 +356,7 @@ pub(super) fn render_collapsed_rail(
                     ToolbarIconInk::Orange
                 }
             };
-            let palette = IconPalette::toolbar_duotone(tokens, ink, fg, enabled, false);
+            let palette = IconPalette::toolbar_solid(tokens, ink, enabled, false);
             paint_icon_with_palette_at(ui.painter(), rect.center(), ICON_INLINE_PT, icon_id, weight, palette);
             resp = show_tooltip(&resp, tokens, TooltipSpec::new(title));
             let a11y = title.to_owned();
@@ -1452,4 +1451,145 @@ pub(super) fn studio_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut Fram
         spec.inc_disabled_reason,
     );
     (spec.can_dec && dec_resp.clicked(), spec.can_inc && inc_resp.clicked())
+}
+
+pub(super) struct StudioDropdownOption<'a, T> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) selected: bool,
+    pub(super) value: T,
+}
+
+pub(super) struct StudioDropdownPopupSpec<'a> {
+    pub(super) popup_id: egui::Id,
+    pub(super) popup_widget_id: &'a str,
+    pub(super) popup_title: &'a str,
+    pub(super) command_id: Option<&'a str>,
+}
+
+/// Render an open dropdown `action_menu_popup` for `options`, clearing `active_popup` on selection
+/// or dismissal and returning the picked value.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_studio_dropdown_popup<P: Copy + PartialEq, T: Copy>(
+    ctx: &egui::Context,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    trigger_rect: egui::Rect,
+    active_popup: &mut Option<P>,
+    popup_tag: P,
+    enabled: bool,
+    popup: &StudioDropdownPopupSpec<'_>,
+    options: &[StudioDropdownOption<'_, T>],
+) -> Option<T> {
+    use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+    if *active_popup != Some(popup_tag) || !enabled {
+        return None;
+    }
+    let entries: Vec<ActionMenuEntry<'_>> = options
+        .iter()
+        .map(|opt| {
+            ActionMenuEntry::Item(
+                ActionMenuItem::menu_item(opt.widget_id, opt.label)
+                    .command_id(popup.command_id)
+                    .selected(opt.selected)
+                    .icon(Some(ActionMenuIcon::Check(opt.selected))),
+            )
+        })
+        .collect();
+    let out = action_menu_popup(
+        ctx,
+        tokens,
+        Some(meta),
+        ActionMenuSpec::dropdown(popup.popup_id, popup.popup_widget_id, popup.popup_title, ActionMenuAnchor::Trigger(trigger_rect)),
+        &entries,
+    );
+    if let Some(hit) = out.clicked_entry
+        && let Some(opt) = options.get(hit)
+    {
+        *active_popup = None;
+        return Some(opt.value);
+    }
+    if out.dismissed {
+        *active_popup = None;
+    }
+    None
+}
+
+/// Combined two-column dropdown trigger + `action_menu_popup` property row.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn studio_dropdown_menu<P: Copy + PartialEq, T: Copy>(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    active_popup: &mut Option<P>,
+    popup_tag: P,
+    trigger: &StudioMenuTriggerSpec<'_>,
+    popup: &StudioDropdownPopupSpec<'_>,
+    options: &[StudioDropdownOption<'_, T>],
+) -> Option<T> {
+    let is_open = *active_popup == Some(popup_tag);
+    let (resp, clicked) = studio_menu_trigger(ui, tokens, meta, trigger);
+    if clicked {
+        *active_popup = if is_open { None } else { Some(popup_tag) };
+    }
+    show_studio_dropdown_popup(ui.ctx(), tokens, meta, resp.rect, active_popup, popup_tag, trigger.enabled, popup, options)
+}
+
+pub(super) struct StudioSimpleSpinnerSpec<'a> {
+    pub(super) widget_id: &'a str,
+    pub(super) label: &'a str,
+    pub(super) command_id: Option<&'a str>,
+    pub(super) value: f64,
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) step: f64,
+    pub(super) decimals: usize,
+    pub(super) enabled: bool,
+}
+
+/// Workspace dimensionless numeric spinner with standard modal-active disabled reason.
+pub(super) fn studio_simple_numeric_spinner(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioSimpleSpinnerSpec<'_>,
+    spinner_state: &mut ScrubUnitFieldState,
+) -> StudioSpinnerOutcome {
+    let cfg = ScrubUnitFieldConfig {
+        command_id: spec.command_id,
+        step_per_pt: spec.step,
+        decimals: spec.decimals,
+        enabled: spec.enabled,
+        disabled_reason: (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+        allow_unit_switch: false,
+        ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, spec.min, spec.max)
+    };
+    studio_numeric_spinner(ui, tokens, meta, spec.value, spinner_state, cfg)
+}
+
+/// Route a [`StudioSpinnerOutcome`] through buffered `stage_pending_edit`, direct commit, or cancel.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_studio_spinner_outcome(
+    ui: &egui::Ui,
+    app: &UiApp,
+    state: &mut TrailingStudioEguiState,
+    control_id: &'static str,
+    outcome: StudioSpinnerOutcome,
+    make_op: impl FnOnce(f64) -> PendingStudioEditOp,
+    on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
+    intents: &mut PendingUiIntents,
+) {
+    match outcome {
+        StudioSpinnerOutcome::Pending(val) => {
+            state.stage_pending_edit(ui, app, control_id, make_op(val), false, intents);
+        }
+        StudioSpinnerOutcome::Committed(val) => {
+            state.retain_pending_for_direct_commit(control_id);
+            on_commit(state, val, intents);
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control(control_id);
+        }
+        StudioSpinnerOutcome::Idle => {}
+    }
 }

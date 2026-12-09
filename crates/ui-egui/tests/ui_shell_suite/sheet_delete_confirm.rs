@@ -133,7 +133,7 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     let menu_entry = driver.frame_meta().find_by_widget_id("menu.sheet.delete").ok_or("missing menu.sheet.delete")?;
     assert!(!menu_entry.enabled, "menu.sheet.delete must be disabled when active_sheet_id is None");
     let pal_rows = filter_palette_commands(&driver.state().app, "sheet.delete", 16);
-    let pal_del = pal_rows.iter().find(|r| r.command_id == "sheet.delete").ok_or("missing sheet.delete in palette rows")?;
+    let pal_del = pal_rows.iter().find(|r| r.id == "sheet.delete").ok_or("missing sheet.delete in palette rows")?;
     assert!(!pal_del.enabled, "palette sheet.delete must be disabled when active_sheet_id is None");
     assert!(driver.state().app.document().layout_sheet(&SheetId::new("lay-keep")).is_some(), "no fallback sheet may be deleted");
     Ok(())

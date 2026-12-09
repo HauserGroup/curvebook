@@ -124,17 +124,33 @@ impl Path2D {
     }
 }
 
+/// Polygon winding rule used when rasterizing a filled [`ScenePrimitive::Path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FillRule {
+    #[default]
+    NonZero,
+    EvenOdd,
+}
+
 /// Fill style attached to a vector [`ScenePrimitive::Path`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FillPaint {
     pub color: Rgba8,
+    #[serde(default)]
+    pub fill_rule: FillRule,
 }
 
 impl FillPaint {
-    /// Construct a solid RGBA fill.
+    /// Construct a solid RGBA fill with [`FillRule::NonZero`].
     #[must_use]
     pub const fn solid(color: Rgba8) -> Self {
-        Self { color }
+        Self { color, fill_rule: FillRule::NonZero }
+    }
+
+    /// Construct a solid RGBA fill with an explicit [`FillRule`].
+    #[must_use]
+    pub const fn with_rule(color: Rgba8, fill_rule: FillRule) -> Self {
+        Self { color, fill_rule }
     }
 }
 

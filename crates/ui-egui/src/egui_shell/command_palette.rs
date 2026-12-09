@@ -16,7 +16,7 @@ use crate::control_io::host_routing::{
     resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id,
     resolve_result_sheet_id, sheet_id_obj_or_empty as sheet_id_param,
 };
-use crate::dialogs_canvas::CommandOrigin;
+use crate::dialogs_canvas::{CommandOrigin, CommandPaletteEntry};
 use crate::egui_shell::app_modals::PreferencesCategory;
 use crate::egui_shell::transform_modals::TransformModalKind;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
@@ -31,27 +31,14 @@ use crate::search_engine::{
 use crate::theme::UiThemeMode;
 use crate::tr;
 
-/// Resolved Command Palette search row surfaced by [`filter_palette_commands`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandPaletteRow {
-    pub command_id: String,
-    pub label: String,
-    pub menu_path: String,
-    pub shortcut: String,
-    pub summary: String,
-    pub beginner: String,
-    pub enabled: bool,
-    pub is_ui_command: bool,
-}
-
 /// Persistent `egui_shell` state for the `Cmd/Ctrl+K` Command Palette overlay.
+///
+/// Search text (`query`) and selection (`selected_index`) live solely on
+/// [`crate::dialogs_canvas::CommandPaletteState`] (`app.canvas_dialogs.command_palette`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandPaletteEguiState {
-    pub query: String,
-    pub selected_index: usize,
     pub hovered_index: Option<usize>,
     pub just_opened: bool,
-    pub preserve_query_on_open: bool,
 }
 
 /// Per-frame layout & backdrop capture report emitted by [`render_command_palette`].
@@ -81,26 +68,6 @@ fn curated_menu_labels(app: &UiApp) -> HashMap<&'static str, &'static str> {
     map
 }
 
-fn fuzzy_subsequence_match(query_lower: &str, haystack_lower: &str) -> bool {
-    if query_lower.is_empty() {
-        return true;
-    }
-    let mut chars = query_lower.chars();
-    let Some(mut target) = chars.next() else {
-        return true;
-    };
-    for ch in haystack_lower.chars() {
-        if ch == target {
-            if let Some(next) = chars.next() {
-                target = next;
-            } else {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Filter and rank live Engine + UI commands matching `query` via `app.canvas_dialogs.command_palette`.
 ///
 /// Every command surfaced in the curated menu bar displays its verbatim localized menu label
@@ -108,88 +75,22 @@ fn fuzzy_subsequence_match(query_lower: &str, haystack_lower: &str) -> bool {
 /// route are retained and dispatched through that route; low-level parameterised commands that
 /// cannot run from `{}` without extra interactive arguments are hidden (`R15-GUI-18`).
 #[must_use]
-pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec<CommandPaletteRow> {
+pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec<CommandPaletteEntry> {
     let menu_labels = curated_menu_labels(app);
     let mut palette = app.canvas_dialogs.command_palette.clone();
     palette.sync_shortcuts(&app.shortcuts);
-
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        palette.query.clear();
-        return palette
-            .matches_with_shortcuts(Some(app.session()), &app.shortcuts)
-            .into_iter()
-            .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
-            .take(max_rows.max(1))
-            .map(|entry| {
-                let label = menu_labels.get(entry.id).copied().unwrap_or_else(|| entry.localized_label(&app.locale)).to_owned();
-                CommandPaletteRow {
-                    command_id: entry.id.to_owned(),
-                    label,
-                    menu_path: entry.menu_path.to_owned(),
-                    shortcut: entry.shortcut,
-                    summary: entry.summary.to_owned(),
-                    beginner: entry.beginner.to_owned(),
-                    enabled: entry.enabled && entry.id != "ui.result.applyRemediation",
-                    is_ui_command: matches!(entry.origin, CommandOrigin::Ui),
-                }
-            })
-            .collect();
-    }
-
-    // First run the existing ranked matcher, then also include any command whose verbatim menu
-    // label matches `query` (so searching e.g. "Figure…" or "Gallery" or "Family Pane" always
-    // finds the command even when its underlying command spec label differs).
-    palette.query = query.to_owned();
-    let direct_hits = palette.matches_with_shortcuts(Some(app.session()), &app.shortcuts);
-    let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::with_capacity(direct_hits.len());
-    let mut rows: Vec<CommandPaletteRow> = Vec::new();
-    for entry in direct_hits {
-        if !(entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some()) {
-            continue;
-        }
-        seen.insert(entry.id);
-        let label = menu_labels.get(entry.id).copied().unwrap_or_else(|| entry.localized_label(&app.locale)).to_owned();
-        rows.push(CommandPaletteRow {
-            command_id: entry.id.to_owned(),
-            label,
-            menu_path: entry.menu_path.to_owned(),
-            shortcut: entry.shortcut,
-            summary: entry.summary.to_owned(),
-            beginner: entry.beginner.to_owned(),
-            enabled: entry.enabled && entry.id != "ui.result.applyRemediation",
-            is_ui_command: matches!(entry.origin, CommandOrigin::Ui),
-        });
-    }
-
-    let q_low = trimmed.to_lowercase();
-    palette.query.clear();
-    for entry in palette.matches_with_shortcuts(Some(app.session()), &app.shortcuts) {
-        if seen.contains(entry.id) {
-            continue;
-        }
-        if !(entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some()) {
-            continue;
-        }
-        let Some(&menu_label) = menu_labels.get(entry.id) else {
-            continue;
-        };
-        if fuzzy_subsequence_match(&q_low, &menu_label.to_lowercase()) {
-            rows.push(CommandPaletteRow {
-                command_id: entry.id.to_owned(),
-                label: menu_label.to_owned(),
-                menu_path: entry.menu_path.to_owned(),
-                shortcut: entry.shortcut,
-                summary: entry.summary.to_owned(),
-                beginner: entry.beginner.to_owned(),
-                enabled: entry.enabled && entry.id != "ui.result.applyRemediation",
-                is_ui_command: matches!(entry.origin, CommandOrigin::Ui),
-            });
-        }
-    }
-
-    rows.truncate(max_rows.max(1));
-    rows
+    palette.query = query.trim().to_owned();
+    let mut entries: Vec<CommandPaletteEntry> = palette
+        .matches_with_menu_labels(Some(app.session()), &app.shortcuts, &menu_labels, &app.locale)
+        .into_iter()
+        .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
+        .map(|mut entry| {
+            entry.enabled &= entry.id != "ui.result.applyRemediation";
+            entry
+        })
+        .collect();
+    entries.truncate(max_rows.max(1));
+    entries
 }
 
 /// Render the unified `Cmd/Ctrl+K` Command Palette overlay (`ZLayer::ModalDialog`) with `100%`
@@ -243,28 +144,25 @@ pub fn render_command_palette(
         intents.push(UiIntent::SetPaletteOpen { open: false });
     }
 
+    let mut query = app.canvas_dialogs.command_palette.query.clone();
+    let mut selected_index = app.canvas_dialogs.command_palette.selected_index;
     if state.just_opened {
-        if !state.preserve_query_on_open {
-            state.query.clear();
-        }
-        state.preserve_query_on_open = false;
-        state.selected_index = 0;
         state.hovered_index = None;
     }
 
-    let mut items = query_unified(app, &state.query, 24, recents);
+    let mut items = query_unified(app, &query, 24, recents);
     report.match_count = items.len();
-    clamp_palette_selection(state, items.len());
+    clamp_palette_selection(&mut selected_index, state, items.len());
 
     let query_widget_id = Id::unique("egui_shell.palette.query");
     let query_focused = ctx.memory(|m| m.focused()) == Some(query_widget_id);
-    let ghost_suffix = compute_ghost_completion(&state.query, ghost_target_item(&items, state.selected_index));
-    let key_nav = consume_palette_keys(ctx, app, state, &items, ghost_suffix.as_deref(), query_focused, intents);
+    let ghost_suffix = compute_ghost_completion(&query, ghost_target_item(&items, selected_index));
+    let key_nav = consume_palette_keys(ctx, app, &mut query, &mut selected_index, &items, ghost_suffix.as_deref(), query_focused, intents);
     if key_nav.accepted_ghost {
-        push_palette_query_patch(&state.query, intents);
-        items = query_unified(app, &state.query, 24, recents);
+        push_palette_query_patch(&query, intents);
+        items = query_unified(app, &query, 24, recents);
         report.match_count = items.len();
-        clamp_palette_selection(state, items.len());
+        clamp_palette_selection(&mut selected_index, state, items.len());
     }
 
     let top_offset = (screen_rect.height() * 0.10).clamp_or_lo(16.0, 56.0);
@@ -288,24 +186,24 @@ pub fn render_command_palette(
                 .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8)),
         )
         .show(ctx, |ui| {
-            let prev_query = state.query.clone();
+            let prev_query = query.clone();
             let plat_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
             let hint = format!("Search sheets, analyses, equations, commands ({plat_shortcut})");
             let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-                ui.add(super::ui_kit::singleline_text_edit(&mut state.query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY))
+                ui.add(super::ui_kit::singleline_text_edit(&mut query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY))
             });
             if state.just_opened {
                 query_resp.request_focus();
                 state.just_opened = false;
             }
-            if state.query != prev_query {
-                push_palette_query_patch(&state.query, intents);
-                items = query_unified(app, &state.query, 24, recents);
+            if query != prev_query {
+                push_palette_query_patch(&query, intents);
+                items = query_unified(app, &query, 24, recents);
                 report.match_count = items.len();
-                state.selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
+                selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
             }
-            if let Some(suffix) = compute_ghost_completion(&state.query, ghost_target_item(&items, state.selected_index)) {
-                paint_inline_ghost_completion(ui, &query_resp, &state.query, &suffix, tokens);
+            if let Some(suffix) = compute_ghost_completion(&query, ghost_target_item(&items, selected_index)) {
+                paint_inline_ghost_completion(ui, &query_resp, &query, &suffix, tokens);
             }
             meta.record_response(
                 ui,
@@ -315,7 +213,7 @@ pub fn render_command_palette(
                     role: "textbox",
                     label: "Search commands",
                     command_id: None,
-                    value: Some(json!(state.query)),
+                    value: Some(json!(query)),
                     enabled: true,
                     disabled_reason: None,
                     z_layer: ZLayer::ModalDialog,
@@ -325,11 +223,11 @@ pub fn render_command_palette(
             );
 
             ui.add_space(4.0);
-            if render_palette_scope_pills(ui, &mut state.query, tokens, meta) {
-                push_palette_query_patch(&state.query, intents);
-                items = query_unified(app, &state.query, 24, recents);
+            if render_palette_scope_pills(ui, &mut query, tokens, meta) {
+                push_palette_query_patch(&query, intents);
+                items = query_unified(app, &query, 24, recents);
                 report.match_count = items.len();
-                state.selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
+                selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
                 query_resp.request_focus();
             }
 
@@ -350,22 +248,33 @@ pub fn render_command_palette(
                         |ui, row_range| {
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
-                                let y = ui.min_rect().top() + state.selected_index as f32 * PALETTE_ROW_H;
+                                let y = ui.min_rect().top() + selected_index as f32 * PALETTE_ROW_H;
                                 let target = egui::Rect::from_min_size(
                                     egui::pos2(ui.min_rect().left(), y),
                                     Vec2::new(ui.available_width().max(1.0), PALETTE_ROW_H),
                                 );
                                 ui.scroll_to_rect(target, Some(egui::Align::Center));
                             }
-                            render_palette_rows(ui, PaletteRowsRenderCtx { app, items: &items, row_range, tokens }, state, meta, intents);
+                            render_palette_rows(
+                                ui,
+                                PaletteRowsRenderCtx { app, items: &items, row_range, tokens },
+                                state,
+                                &mut selected_index,
+                                meta,
+                                intents,
+                            );
                         },
                     );
                 }
             });
 
             ui.separator();
-            render_palette_footer(ui, app, items.get(state.selected_index), tokens);
+            render_palette_footer(ui, app, items.get(selected_index), tokens);
         });
+
+    if selected_index != app.canvas_dialogs.command_palette.selected_index {
+        intents.push(UiIntent::SetCommandPaletteSelection { selected_index });
+    }
 
     if let Some(inner) = win_resp {
         let dialog_rect = inner.response.rect;
@@ -377,7 +286,7 @@ pub fn render_command_palette(
             role: String::from("dialog"),
             label: tr(&app.locale, "inspector.command_palette").to_owned(),
             command_id: None,
-            value: Some(json!(state.selected_index)),
+            value: Some(json!(selected_index)),
             enabled: true,
             disabled_reason: None,
             unclipped_rect: dialog_rect,
@@ -398,19 +307,21 @@ struct PaletteKeyNavResult {
     accepted_ghost: bool,
 }
 
-fn clamp_palette_selection(state: &mut CommandPaletteEguiState, item_count: usize) {
+fn clamp_palette_selection(selected_index: &mut usize, state: &mut CommandPaletteEguiState, item_count: usize) {
     if item_count == 0 {
-        state.selected_index = 0;
+        *selected_index = 0;
         state.hovered_index = None;
-    } else if state.selected_index >= item_count {
-        state.selected_index = item_count - 1;
+    } else if *selected_index >= item_count {
+        *selected_index = item_count - 1;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn consume_palette_keys(
     ctx: &egui::Context,
     app: &UiApp,
-    state: &mut CommandPaletteEguiState,
+    query: &mut String,
+    selected_index: &mut usize,
     items: &[UnifiedSearchItem],
     ghost_suffix: Option<&str>,
     query_focused: bool,
@@ -426,28 +337,28 @@ fn consume_palette_keys(
         && !suffix.is_empty()
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
     {
-        state.query.push_str(suffix);
+        query.push_str(suffix);
         accepted_ghost = true;
         return PaletteKeyNavResult { moved, accepted_ghost };
     }
-    let home_end_nav_allowed = !query_focused || state.query.is_empty();
+    let home_end_nav_allowed = !query_focused || query.is_empty();
     if !items.is_empty() {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
-            state.selected_index = (state.selected_index + 1) % items.len();
+            *selected_index = (*selected_index + 1) % items.len();
             moved = true;
         } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
-            state.selected_index = if state.selected_index == 0 { items.len() - 1 } else { state.selected_index - 1 };
+            *selected_index = if *selected_index == 0 { items.len() - 1 } else { *selected_index - 1 };
             moved = true;
         } else if home_end_nav_allowed && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Home)) {
-            state.selected_index = 0;
+            *selected_index = 0;
             moved = true;
         } else if home_end_nav_allowed && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::End)) {
-            state.selected_index = items.len() - 1;
+            *selected_index = items.len() - 1;
             moved = true;
         }
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-        && let Some(item) = items.get(state.selected_index)
+        && let Some(item) = items.get(*selected_index)
         && item.enabled
     {
         commit_unified_search_item(app, item, intents);
@@ -682,6 +593,7 @@ fn render_palette_rows(
     ui: &mut egui::Ui,
     ctx: PaletteRowsRenderCtx<'_>,
     state: &mut CommandPaletteEguiState,
+    selected_index: &mut usize,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
@@ -690,7 +602,7 @@ fn render_palette_rows(
         let Some(item) = items.get(idx) else {
             continue;
         };
-        let is_selected = idx == state.selected_index;
+        let is_selected = idx == *selected_index;
         let row_w = ui.available_width().max(120.0);
         let (slot_rect, slot_resp) = ui.allocate_exact_size(Vec2::new(row_w, 32.0), Sense::hover());
         let visible_rect = slot_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
@@ -749,7 +661,7 @@ fn render_palette_rows(
         if let Some(ref rsn) = reason {
             resp.on_hover_text(rsn);
         } else if resp.clicked() && item.enabled {
-            state.selected_index = idx;
+            *selected_index = idx;
             commit_unified_search_item(app, item, intents);
         }
     }
@@ -1359,13 +1271,15 @@ mod unified_search_integration_tests {
         assert_eq!(app.egui_views.column_grid.pending_scroll_target, Some(DataGridScrollTarget::ColumnTitle { col: 1 }));
         assert_eq!(app.grid.tool.active, Some(curvebook_tools::GridCellCoord::new(0, 1, 0)));
 
-        // 5. OpenPaletteWithQuery preserves carried query
+        // 5. OpenPaletteWithQuery preserves carried query across open & render
         let mut intents = PendingUiIntents::default();
         intents.push(UiIntent::OpenPaletteWithQuery { query: String::from("=anova") });
         let _ = intents.commit_all_if_settled(&mut app, false);
         assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
-        assert_eq!(app.egui_views.command_palette.query, "=anova");
-        assert!(app.egui_views.command_palette.preserve_query_on_open);
+        assert_eq!(app.canvas_dialogs.command_palette.query, "=anova");
+        let snap_query = inspect_live_egui_snapshot(&app, ViewportMetrics::new(1280.0, 800.0, 1.0), None, true);
+        assert_eq!(snap_query.active_dialog, "command_palette");
+        assert_eq!(app.canvas_dialogs.command_palette.query, "=anova");
 
         Ok(())
     }

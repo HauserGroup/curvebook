@@ -14,23 +14,14 @@
 
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, DataSheet, ObservationAccounting, ObservationAccountingKind,
-    PairedObservationAccounting, RemediationKind, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode,
-    SummaryModeRefusalReason, SummaryModeSupport, TableArchetype, VariableRole, summary_mode_row_for_spec,
+    AnalysisSpec, Cell, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell, ResultScalarEntry, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
 };
 pub use curvebook_doc::{
-    KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
-    text_cell,
+    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, bool_cell, checklist_item,
+    checklist_item_with_remediation, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell, int_cell, is_ignored_non_numeric_cell,
+    num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha, record_omitted_row_reason, text_cell, u64_count_cell,
 };
-
-/// Build an exact integer [`ResultCell`] from an unsigned `u64` count, falling back to [`num_cell`] above `i64::MAX`.
-#[must_use]
-pub fn u64_count_cell(value: u64) -> ResultCell {
-    match i64::try_from(value) {
-        Ok(n) => int_cell(n),
-        Err(_) => num_cell(value as f64),
-    }
-}
 use curvebook_math::sum::NeumaierSum;
 use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 
@@ -129,29 +120,6 @@ pub fn rank_with_ties(values: &[f64]) -> Result<TieRankResult, StatsError> {
     Ok(TieRankResult { ranks, tie_counts, tie_sum_t3_minus_t: tie_sum })
 }
 
-/// Construct a [`ChecklistItem`] with an optional structured [`RemediationKind`].
-#[must_use]
-pub fn checklist_item_with_remediation(
-    assumption: impl Into<String>,
-    status: ChecklistStatus,
-    metric: Option<String>,
-    explanation: impl Into<String>,
-    remediation: Option<RemediationKind>,
-) -> ChecklistItem {
-    ChecklistItem { assumption: assumption.into(), status, diagnostic_metric: metric, explanation: explanation.into(), remediation }
-}
-
-/// Construct a diagnostic [`ChecklistItem`] with `remediation: None`.
-#[must_use]
-pub fn checklist_item(
-    assumption: impl Into<String>,
-    status: ChecklistStatus,
-    metric: Option<String>,
-    explanation: impl Into<String>,
-) -> ChecklistItem {
-    checklist_item_with_remediation(assumption, status, metric, explanation, None)
-}
-
 /// Initialize an up-to-date [`ResultSheet`] from an [`AnalysisSpec`].
 pub fn init_result_sheet(spec: &AnalysisSpec) -> Result<ResultSheet, StatsError> {
     let mut sheet = ResultSheet::new(spec.clone())?;
@@ -197,13 +165,6 @@ pub fn try_resolve_selected_indices(selected: &[usize], total: usize) -> Result<
         resolved.push(idx);
     }
     Ok(resolved)
-}
-
-/// Return `true` when an unexcluded, non-empty cell in a numeric column contains non-numeric
-/// (e.g. `CellValue::Text`) or non-finite content and is ignored by numeric extraction.
-#[must_use]
-pub fn is_ignored_non_numeric_cell(cell: &Cell) -> bool {
-    !cell.excluded && !cell.is_empty() && cell.active_number().is_none()
 }
 
 /// Extracted labeled numeric sample column from a `DataSheet`.
@@ -365,25 +326,15 @@ pub fn extract_paired_values_with_report(sheet: &DataSheet, col_a: usize, col_b:
     Ok(PairedValuesReport { xs, ys, skipped_incomplete_rows, non_numeric_cells, excluded_cells, accounting })
 }
 
-/// Classify one omitted row or observation under its canonical mutually exclusive reason:
-/// excluded cell first, then non-numeric cell, then domain-invalid value, then missing value.
-pub fn record_omitted_row_reason(accounting: &mut ObservationAccounting, has_excluded: bool, has_non_numeric: bool, has_invalid: bool) {
-    if has_excluded {
-        accounting.omitted_excluded = accounting.omitted_excluded.saturating_add(1);
-    } else if has_non_numeric {
-        accounting.omitted_non_numeric = accounting.omitted_non_numeric.saturating_add(1);
-    } else if has_invalid {
-        accounting.omitted_invalid = accounting.omitted_invalid.saturating_add(1);
-    } else {
-        accounting.omitted_missing = accounting.omitted_missing.saturating_add(1);
-    }
-}
-
 /// Build an unpaired observation accounting record tracking active observations, ignored
 /// non-numeric cells, and excluded cells across the analyzed column scope.
 #[must_use]
 pub const fn unpaired_observation_accounting(analyzed: usize, ignored_non_numeric_cells: usize, excluded_cells: usize) -> ObservationAccounting {
-    ObservationAccounting { ignored_non_numeric_cells, excluded_cells, ..ObservationAccounting::new(ObservationAccountingKind::Unpaired, analyzed) }
+    ObservationAccounting {
+        ignored_non_numeric_cells,
+        excluded_cells,
+        ..ObservationAccounting::new(curvebook_doc::ObservationAccountingKind::Unpaired, analyzed)
+    }
 }
 
 /// Count one omitted row of a pair under its reason, in the order documented on
@@ -462,84 +413,6 @@ pub(crate) fn exp_ratio_ci(ci_ln: (f64, f64)) -> (f64, f64) {
 #[must_use]
 pub const fn is_parametric_summary_mode(mode: SubcolumnMode) -> bool {
     mode.supports_parametric_moments()
-}
-
-/// Enforce the canonical `curvebook-doc` summary-mode support matrix ([`curvebook_doc::SUMMARY_MODE_MATRIX`])
-/// before running any statistical procedure on a `Column`, `Xy`, or `Grouped` [`DataSheet`].
-///
-/// Leaves archetype mismatches (`!kind.is_compatible_with(table_kind)`) to return
-/// [`StatsError::IncompatibleTable`] downstream, and returns the matrix-prescribed refusal
-/// ([`StatsError::RequiresRawReplicates`] or [`StatsError::UnsupportedSubcolumnMode`]) for every
-/// refused pre-summarized cell.
-pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Result<(), StatsError> {
-    let table_kind = sheet.archetype.kind();
-    if !kind.is_compatible_with(table_kind) {
-        return Ok(());
-    }
-    let Some(mode) = sheet.archetype.primary_subcolumn_mode() else {
-        return Ok(());
-    };
-    if !mode.is_pre_summarized() {
-        return Ok(());
-    }
-    if matches!(kind, AnalysisKind::DescriptiveStats(desc) if desc.normality_only) {
-        return Err(StatsError::RequiresRawReplicates);
-    }
-    let Some(row) = summary_mode_row_for_spec(kind, table_kind) else {
-        return Ok(());
-    };
-    let Some(verdict) = row.support_for(mode) else {
-        return Ok(());
-    };
-    match verdict {
-        SummaryModeSupport::Supported(_) => Ok(()),
-        SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates) => Err(StatsError::RequiresRawReplicates),
-        SummaryModeSupport::Refused(reason) => {
-            Err(StatsError::UnsupportedSubcolumnMode { analysis: row.label, table_kind, mode, reason: reason.message() })
-        }
-    }
-}
-
-/// Append a warning checklist entry and tab footnote when unexcluded non-numeric or non-finite
-/// cells were ignored while reading numeric data columns (`R1-X2-08`).
-pub fn append_ignored_text_checklist_and_footnote(sheet: &mut ResultSheet, context: &str, details: &[(String, usize)]) {
-    let total: usize = details.iter().map(|(_, count)| *count).sum();
-    if total == 0 {
-        return;
-    }
-    let summary: String =
-        details.iter().filter(|(_, count)| *count > 0).take(6).map(|(label, count)| format!("{label}: {count}")).collect::<Vec<_>>().join(", ");
-    let suffix = if details.iter().filter(|(_, c)| *c > 0).count() > 6 { ", ..." } else { "" };
-    let msg = format!("Non-numeric values ignored: {total} in {context} ({summary}{suffix}).");
-    sheet.checklist.push(checklist_item(
-        "Numeric input validation",
-        ChecklistStatus::Warn,
-        Some(format!("{total} non-numeric cell(s) ignored")),
-        msg.clone(),
-    ));
-    if let Some(tab) = sheet.tabs.first_mut() {
-        tab.footnotes.push(msg);
-    }
-}
-
-/// Append an informational checklist entry and tab footnote when complete-case listwise row
-/// alignment drops incomplete or excluded rows (`R1-S02-13`).
-pub fn append_listwise_filtered_checklist_and_footnote(sheet: &mut ResultSheet, analysis: &str, skipped_rows: usize, kept_rows: usize) {
-    if skipped_rows == 0 {
-        return;
-    }
-    let msg = format!(
-        "{analysis} uses complete-case listwise alignment and omitted {skipped_rows} incomplete or excluded row(s) ({kept_rows} complete row(s) retained)."
-    );
-    sheet.checklist.push(checklist_item(
-        "Complete-case row alignment",
-        ChecklistStatus::Info,
-        Some(format!("{skipped_rows} row(s) omitted; {kept_rows} retained")),
-        msg.clone(),
-    ));
-    if let Some(tab) = sheet.tabs.first_mut() {
-        tab.footnotes.push(msg);
-    }
 }
 
 /// Clear `ResultCell::PValue.stars` across all tabs when `show_significance_stars` is `false`.

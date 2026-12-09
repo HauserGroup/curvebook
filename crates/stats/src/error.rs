@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use curvebook_doc::{DocError, SubcolumnMode, SummaryPointError, TableKind};
+use curvebook_doc::{DocError, SubcolumnMode, SummaryModeRefusalReason, SummaryModeViolation, SummaryPointError, TableKind};
 use curvebook_math::MathError;
 
 /// Errors returned by statistical computation engines and `ResultSheet` builders.
@@ -146,5 +146,16 @@ impl From<DocError> for StatsError {
 impl From<SummaryPointError> for StatsError {
     fn from(value: SummaryPointError) -> Self {
         Self::SummaryPoint(value)
+    }
+}
+
+impl From<SummaryModeViolation> for StatsError {
+    fn from(value: SummaryModeViolation) -> Self {
+        match value.reason {
+            SummaryModeRefusalReason::RequiresRawReplicates => Self::RequiresRawReplicates,
+            reason => {
+                Self::UnsupportedSubcolumnMode { analysis: value.label, table_kind: value.table_kind, mode: value.mode, reason: reason.message() }
+            }
+        }
     }
 }
