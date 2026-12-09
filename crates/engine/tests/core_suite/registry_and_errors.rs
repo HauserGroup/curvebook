@@ -157,6 +157,7 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
         | DocError::TooManyLayoutItems { .. }
         | DocError::TooManySheets { .. }
         | DocError::TooManyImageAssets { .. }
+        | DocError::ImageAssetsTooLarge { .. }
         | DocError::TitleTooLong { .. } => ErrorCode::ResourceLimit,
         DocError::SheetFrozen { .. } => ErrorCode::FrozenSheet,
         DocError::SheetNotFound { .. } => ErrorCode::NotFound,
@@ -193,6 +194,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         DocError::TooManyLayoutItems { count: 65, max: 64 },
         DocError::TooManySheets { count: 10, max: 5 },
         DocError::TooManyImageAssets { count: 257, max: 256 },
+        DocError::ImageAssetsTooLarge { total_bytes: 200_000_000, max_bytes: 134_217_728 },
         DocError::TitleTooLong { byte_len: 300, max: 128 },
         DocError::InvalidSubcolumnCount { count: 0 },
         DocError::IncompatibleSubcolumnMode { archetype: TableKind::Column, mode: SubcolumnMode::Single },

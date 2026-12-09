@@ -126,6 +126,11 @@ impl From<DocError> for EngineError {
                 Some(json!({ "count": count, "max": max })),
                 Some("Remove unused embedded images before adding more assets."),
             ),
+            DocError::ImageAssetsTooLarge { total_bytes, max_bytes } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "total_bytes": total_bytes, "max_bytes": max_bytes })),
+                Some("Remove unused embedded images or use smaller image files to stay within the project asset byte limit."),
+            ),
             DocError::TitleTooLong { byte_len, max } => {
                 (ErrorCode::ResourceLimit, Some(json!({ "byte_len": byte_len, "max": max })), Some("Shorten the title to fit within the byte limit."))
             }

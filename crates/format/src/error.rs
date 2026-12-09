@@ -359,6 +359,10 @@ mod tests {
         let wrapped = FormatError::Doc(doc_err);
         assert!(wrapped.source().is_some());
 
+        let too_large = FormatError::from(curvebook_doc::DocError::ImageAssetsTooLarge { total_bytes: 2, max_bytes: 1 });
+        assert!(too_large.source().is_some());
+        assert!(too_large.to_string().contains("project image asset bytes 2 exceeds maximum 1"));
+
         let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "missing file");
         let with_path = FormatError::io_context("failed to inspect directory", Path::new("/tmp/missing.curvebook.d"), &io_err);
         assert!(with_path.to_string().contains("/tmp/missing.curvebook.d"));

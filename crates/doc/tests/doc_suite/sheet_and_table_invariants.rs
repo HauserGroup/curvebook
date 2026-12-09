@@ -4,13 +4,14 @@ use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::param_spellings::canonical_command_param_alias;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisSegment, Cell, CellCoord, CellExclusionNote, CellValue, CloneDataSheetOptions, ColumnDesignHint, ColumnTable,
-    ConstantValue, ContingencyTable, DataSheet, DocError, FloatingNote, GraphKind, GraphSheet, GraphSpec, GroupedTable, HookSource, ImportFilterSpec,
-    ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, JournalWidthPreset, LayoutSheet, LayoutSpec, LevelOrderKind, LevelOrderSpec,
-    LinkSource, LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_CELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT,
-    MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable, PlacementMode, PowerAnalysisSpec, PowerEffectSpec,
-    PowerOneSidedDirection, PowerTailMode, PowerTestFamily, ProjectDocument, ProjectImageAsset, RectPt, ResultScalarEntry, ResultSheet, ResultStatus,
-    SequenceProgression, SheetCellRange, SheetId, SubcolumnMode, SummaryPointError, SurvivalTable, TableArchetype, VariableColumn, VariableRole,
-    XColumnMode, XyTable, all_analysis_descriptors, project_document_schema,
+    ConstantValue, ContingencyTable, DataSheet, DocError, FloatingNote, GraphKind, GraphSheet, GraphSpec, GroupedTable, HookSource, ImageMimeKind,
+    ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, JournalWidthPreset, LayoutSheet, LayoutSpec, LevelOrderKind,
+    LevelOrderSpec, LinkSource, LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_PROJECT_CELLS,
+    MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, MultipleVariablesTable,
+    NestedTable, PartsOfWholeTable, PlacementMode, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, PowerTestFamily,
+    ProjectDocument, ProjectImageAsset, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SequenceProgression, SheetCellRange, SheetId,
+    SubcolumnMode, SummaryPointError, SurvivalTable, TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable, all_analysis_descriptors,
+    project_document_schema,
 };
 use std::time::{Duration, Instant};
 
@@ -707,4 +708,68 @@ fn r1_s02_13_complete_paired_rows_with_report_counts_omissions_and_trailing_blan
     assert!(empty.blocks.is_empty());
     assert_eq!(empty.skipped_incomplete_rows, 0);
     assert_eq!(empty.non_numeric_cells, 0);
+}
+
+#[test]
+fn project_image_asset_aggregate_byte_cap_enforced_on_upsert_validate_and_deserialize() -> TestRes {
+    assert_eq!(MAX_IMAGE_DECODED_BYTES, 64 * 1024 * 1024);
+    assert_eq!(MAX_IMAGE_DECODER_SCRATCH_BYTES, 4 * 1024 * 1024);
+    assert_eq!(MAX_PROJECT_IMAGE_ASSET_BYTES, 128 * 1024 * 1024);
+
+    let make_asset = |tag: u8, len: usize| ProjectImageAsset {
+        asset_id: format!("img-{tag:016x}"),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (4, 4),
+        bytes: vec![tag; len],
+    };
+
+    // 4 × 32 MiB = 128 MiB exactly fits MAX_PROJECT_IMAGE_ASSET_BYTES.
+    let mut doc = ProjectDocument::new("ImgByteCap")?;
+    let first = make_asset(1, MAX_IMAGE_ASSET_BYTES);
+    doc.upsert_image_asset(first.clone())?;
+    for tag in 2..=4u8 {
+        doc.upsert_image_asset(make_asset(tag, MAX_IMAGE_ASSET_BYTES))?;
+    }
+    doc.validate()?;
+
+    // Deduplicating an already-registered asset_id must not double-count against the cap.
+    assert_eq!(doc.upsert_image_asset(first)?, "img-0000000000000001");
+    assert_eq!(doc.image_assets.len(), 4);
+
+    // Inserting a new 1-byte asset pushes the aggregate to MAX_PROJECT_IMAGE_ASSET_BYTES + 1.
+    let overflow_asset = make_asset(5, 1);
+    let err = doc.upsert_image_asset(overflow_asset.clone()).expect_err("expected ImageAssetsTooLarge on upsert");
+    assert_eq!(err, DocError::ImageAssetsTooLarge { total_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES + 1, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
+    assert_eq!(doc.image_assets.len(), 4);
+
+    // Direct push + ProjectDocument::validate rejects aggregate > MAX_PROJECT_IMAGE_ASSET_BYTES.
+    doc.image_assets.push(overflow_asset);
+    let val_err = doc.validate().expect_err("expected ImageAssetsTooLarge on validate");
+    assert_eq!(val_err, DocError::ImageAssetsTooLarge { total_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES + 1, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
+    drop(doc);
+
+    // ProjectDocument::Deserialize rejects aggregate > MAX_PROJECT_IMAGE_ASSET_BYTES.
+    // 11_184_810 * 3 = 33_554_430 bytes per asset (< 32 MiB); 4 assets = 134_217_720 bytes;
+    // adding 12 more bytes ("AAAA" * 4) yields 134_217_732 > 134_217_728 (128 MiB).
+    let near_max_b64 = "AAAA".repeat(MAX_IMAGE_ASSET_BYTES / 3);
+    let mut json_doc = serde_json::to_value(ProjectDocument::new("ImgByteCapDe")?)?;
+    let mut assets_json = Vec::with_capacity(5);
+    for tag in 1..=4u8 {
+        assets_json.push(serde_json::json!({
+            "asset_id": format!("img-{tag:016x}"),
+            "media_type": "Png",
+            "pixel_size": [4, 4],
+            "bytes": near_max_b64,
+        }));
+    }
+    assets_json.push(serde_json::json!({
+        "asset_id": "img-0000000000000005",
+        "media_type": "Png",
+        "pixel_size": [4, 4],
+        "bytes": "AAAAAAAAAAAAAAAA",
+    }));
+    json_doc["image_assets"] = serde_json::Value::Array(assets_json);
+    let de_err = serde_json::from_value::<ProjectDocument>(json_doc).expect_err("expected ImageAssetsTooLarge on Deserialize");
+    assert!(de_err.to_string().contains("project image asset bytes"), "unexpected Deserialize error message: {de_err}");
+    Ok(())
 }

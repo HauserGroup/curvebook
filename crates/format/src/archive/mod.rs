@@ -15,7 +15,7 @@ use std::path::Path;
 
 use curvebook_doc::{
     AnalysisKind, CURRENT_SCHEMA_VERSION, CloneDataSheetOptions, GraphAnnotation, ImageMimeKind, LayoutItem, MAX_IMAGE_ASSET_BYTES,
-    MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, is_valid_asset_id, validate_title,
+    MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, ResultStatus, SheetId, SheetSection, is_valid_asset_id, validate_title,
 };
 
 use crate::error::FormatError;
@@ -334,6 +334,7 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
     }
     let mut seen_asset_ids = HashSet::with_capacity(manifest.assets.len());
     let mut seen_asset_paths = HashSet::with_capacity(manifest.assets.len());
+    let mut total_asset_bytes = 0_usize;
     for entry in &manifest.assets {
         validate_asset_path(&entry.path, &entry.asset_id, entry.media_type)?;
         if entry.byte_len > MAX_IMAGE_ASSET_BYTES as u64 {
@@ -348,6 +349,14 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
         }
         if !seen_asset_paths.insert(entry.path.as_str()) {
             return Err(FormatError::DuplicateEntry { path: entry.path.clone() });
+        }
+        let entry_len = usize::try_from(entry.byte_len).unwrap_or(usize::MAX);
+        total_asset_bytes = total_asset_bytes.saturating_add(entry_len);
+        if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(FormatError::Doc(curvebook_doc::DocError::ImageAssetsTooLarge {
+                total_bytes: total_asset_bytes,
+                max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
+            }));
         }
     }
     Ok(manifest)

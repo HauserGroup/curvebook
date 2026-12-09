@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_chart::PointPt;
 use curvebook_doc::{
-    CURRENT_SCHEMA_VERSION, CellCoord, ConstantValue, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectDocument, RectPt,
-    SheetCellRange, SheetId, SheetSection,
+    CURRENT_SCHEMA_VERSION, CellCoord, ConstantValue, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS,
+    ProjectDocument, RectPt, SheetCellRange, SheetId, SheetSection,
 };
 use curvebook_format::{
     ArchiveKind, ArchiveManifest, AssetManifestEntry, ZipLimits, export_datasheet_to_csv, migrate_document_json, open_project_bytes,
@@ -632,6 +632,7 @@ impl VirtualWorkspaceFolder {
             }
             let mut seen_asset_paths = BTreeSet::new();
             let mut hydrated_assets = BTreeMap::new();
+            let mut total_asset_bytes = 0usize;
             for asset in &archive_manifest.assets {
                 let clean_asset = Self::normalize_rel_path(&asset.path)?;
                 if !seen_asset_paths.insert(clean_asset.clone()) {
@@ -644,6 +645,12 @@ impl VirtualWorkspaceFolder {
                     self.read_file(&clean_asset).ok_or_else(|| format!("virtual `manifest.json` references missing asset `{clean_asset}`"))?;
                 if asset_bytes.len() > MAX_IMAGE_ASSET_BYTES {
                     return Err(format!("virtual asset `{clean_asset}` exceeds maximum asset size ({MAX_IMAGE_ASSET_BYTES} bytes)"));
+                }
+                total_asset_bytes = total_asset_bytes.saturating_add(asset_bytes.len());
+                if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+                    return Err(format!(
+                        "archive virtual `manifest.json` total image asset bytes {total_asset_bytes} exceeds limit {MAX_PROJECT_IMAGE_ASSET_BYTES}"
+                    ));
                 }
                 if u64::try_from(asset_bytes.len()).unwrap_or(u64::MAX) != asset.byte_len {
                     return Err(format!(
@@ -795,6 +802,7 @@ fn hydrate_virtual_image_assets(
         return Err(format!("virtual `document.json` image asset count {} exceeds limit {MAX_PROJECT_IMAGE_ASSETS}", doc.image_assets.len()));
     }
     let mut seen_ids = BTreeSet::new();
+    let mut total_bytes = 0usize;
     for asset in &mut doc.image_assets {
         if !seen_ids.insert(asset.asset_id.clone()) {
             return Err(format!("virtual `document.json` contains duplicate image asset `{}`", asset.asset_id));
@@ -807,6 +815,10 @@ fn hydrate_virtual_image_assets(
                 "virtual image asset `{}` media_type {:?} in `document.json` disagrees with {:?} in `manifest.json`",
                 asset.asset_id, asset.media_type, loaded_mime
             ));
+        }
+        total_bytes = total_bytes.saturating_add(loaded_bytes.len());
+        if total_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(format!("virtual `document.json` total image asset bytes {total_bytes} exceeds limit {MAX_PROJECT_IMAGE_ASSET_BYTES}"));
         }
         if !asset.bytes.is_empty() && asset.bytes != loaded_bytes {
             return Err(format!("virtual image asset `{}` inline bytes disagree with external payload", asset.asset_id));

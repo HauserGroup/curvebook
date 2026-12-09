@@ -250,6 +250,13 @@ pub enum DocError {
         /// Maximum permitted image assets per project ([`crate::MAX_PROJECT_IMAGE_ASSETS`]).
         max: usize,
     },
+    /// Aggregate encoded embedded image asset bytes exceeded [`crate::MAX_PROJECT_IMAGE_ASSET_BYTES`].
+    ImageAssetsTooLarge {
+        /// Attempted total encoded image asset bytes across the project.
+        total_bytes: usize,
+        /// Maximum permitted aggregate encoded image asset bytes per project ([`crate::MAX_PROJECT_IMAGE_ASSET_BYTES`]).
+        max_bytes: usize,
+    },
     /// Title or label UTF-8 byte length exceeded [`MAX_TITLE_BYTES`].
     TitleTooLong {
         /// Actual UTF-8 byte length of the title.
@@ -366,6 +373,9 @@ impl fmt::Display for DocError {
             Self::TooManyLayoutItems { count, max } => write!(f, "layout item count {count} exceeds maximum {max}"),
             Self::TooManySheets { count, max } => write!(f, "project sheet count {count} exceeds maximum {max}"),
             Self::TooManyImageAssets { count, max } => write!(f, "project image asset count {count} exceeds maximum {max}"),
+            Self::ImageAssetsTooLarge { total_bytes, max_bytes } => {
+                write!(f, "project image asset bytes {total_bytes} exceeds maximum {max_bytes}")
+            }
             Self::TitleTooLong { byte_len, max } => write!(f, "title length {byte_len} bytes exceeds maximum {max}"),
             Self::InvalidSubcolumnCount { count } => write!(f, "subcolumn count must be >= 1, got {count}"),
             Self::IncompatibleSubcolumnMode { archetype, mode } => {

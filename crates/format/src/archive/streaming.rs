@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
-    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS,
-    MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument,
-    ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
-    SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode, validate_project_cells, validate_title_with_mode,
+    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS,
+    MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord,
+    PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry,
+    ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode, validate_project_cells,
+    validate_title_with_mode,
 };
 use curvebook_math::SafeClamp;
 
@@ -1726,6 +1727,7 @@ pub(super) fn hydrate_archive_image_assets(
         return Err(FormatError::Doc(curvebook_doc::DocError::TooManyImageAssets { count: doc.image_assets.len(), max: MAX_PROJECT_IMAGE_ASSETS }));
     }
     let mut seen_ids = HashSet::with_capacity(doc.image_assets.len());
+    let mut total_asset_bytes = 0_usize;
     for asset in &mut doc.image_assets {
         if !seen_ids.insert(asset.asset_id.clone()) {
             return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
@@ -1745,6 +1747,10 @@ pub(super) fn hydrate_archive_image_assets(
         }
         if !asset.bytes.is_empty() && asset.bytes != loaded_bytes {
             return Err(FormatError::Json(format!("image asset `{}` inline bytes in document.json disagree with archive payload", asset.asset_id)));
+        }
+        total_asset_bytes = total_asset_bytes.saturating_add(loaded_bytes.len());
+        if total_asset_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(FormatError::Doc(DocError::ImageAssetsTooLarge { total_bytes: total_asset_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES }));
         }
         asset.bytes = loaded_bytes;
     }

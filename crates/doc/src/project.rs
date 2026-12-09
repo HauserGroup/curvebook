@@ -11,7 +11,7 @@ use crate::cell::{Cell, CellValue};
 use crate::error::{CURRENT_SCHEMA_VERSION, DocError, MAX_SHEETS_PER_PROJECT, validate_title};
 use crate::graph::{GraphAnnotation, GraphSheet};
 use crate::ids::{FloatingNote, HookSource, SheetId};
-use crate::image::{MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset};
+use crate::image::{MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset};
 use crate::info::{ConstantValue, InfoSheet};
 use crate::layout::{LayoutItem, LayoutSheet};
 use crate::links::DataSheet;
@@ -179,8 +179,12 @@ impl ProjectDocument {
             return Err(DocError::TooManySheets { count: total_sheets, max: MAX_SHEETS_PER_PROJECT });
         }
         self.total_allocated_cells()?;
-        if self.image_assets.len() > crate::image::MAX_PROJECT_IMAGE_ASSETS {
-            return Err(DocError::TooManyImageAssets { count: self.image_assets.len(), max: crate::image::MAX_PROJECT_IMAGE_ASSETS });
+        if self.image_assets.len() > MAX_PROJECT_IMAGE_ASSETS {
+            return Err(DocError::TooManyImageAssets { count: self.image_assets.len(), max: MAX_PROJECT_IMAGE_ASSETS });
+        }
+        let total_image_bytes = self.image_assets.iter().fold(0usize, |acc, a| acc.saturating_add(a.bytes.len()));
+        if total_image_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(DocError::ImageAssetsTooLarge { total_bytes: total_image_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
         }
         let mut seen = std::collections::BTreeSet::new();
         for id in self
@@ -464,7 +468,7 @@ impl ProjectDocument {
     }
 
     /// Insert `asset` if its content-addressed `asset_id` is not already registered, enforcing
-    /// [`MAX_PROJECT_IMAGE_ASSETS`]. Returns the canonical `asset_id` on success.
+    /// [`MAX_PROJECT_IMAGE_ASSETS`] and [`MAX_PROJECT_IMAGE_ASSET_BYTES`]. Returns the canonical `asset_id` on success.
     pub fn upsert_image_asset(&mut self, asset: ProjectImageAsset) -> Result<String, DocError> {
         if let Some(existing) = self.image_asset(&asset.asset_id) {
             if existing.media_type != asset.media_type || existing.pixel_size != asset.pixel_size || existing.bytes != asset.bytes {
@@ -480,6 +484,11 @@ impl ProjectDocument {
         let next = self.image_assets.len().saturating_add(1);
         if next > MAX_PROJECT_IMAGE_ASSETS {
             return Err(DocError::TooManyImageAssets { count: next, max: MAX_PROJECT_IMAGE_ASSETS });
+        }
+        let existing_total = self.image_assets.iter().fold(0usize, |acc, a| acc.saturating_add(a.bytes.len()));
+        let next_total = existing_total.saturating_add(asset.bytes.len());
+        if next_total > MAX_PROJECT_IMAGE_ASSET_BYTES {
+            return Err(DocError::ImageAssetsTooLarge { total_bytes: next_total, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
         }
         let id = asset.asset_id.clone();
         self.image_assets.push(asset);

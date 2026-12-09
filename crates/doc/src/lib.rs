@@ -104,8 +104,9 @@ pub use ids::{
     extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
 };
 pub use image::{
-    CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSETS,
-    ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id, sha256_bytes,
+    CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
+    MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
+    sha256_bytes,
 };
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
