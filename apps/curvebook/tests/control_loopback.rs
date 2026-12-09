@@ -384,19 +384,24 @@ fn cli_control_token_file_created_0600_enforced_and_cleaned_up_on_quit() -> Resu
     };
     let bin = env!("CARGO_BIN_EXE_curvebook");
     let temp_dir = TempDirGuard::new("cli-ctrl-tok")?;
-    let token_path = temp_dir.child("curvebook-data").join(format!("control-{port}.token"));
+    let portable_token_path = temp_dir.child("curvebook-data").join(format!("control-{port}.token"));
+    let private_cfg_dir = temp_dir.child("private-control-cfg");
+    let token_path = private_cfg_dir.join(format!("control-{port}.token"));
     let save_path = temp_dir.child("headless-saved.curvebook");
 
     let mut guard = ChildGuard(
         Command::new(bin)
             .env("HOME", temp_dir.path())
+            .env("CURVEBOOK_CONFIG_DIR", &private_cfg_dir)
             .args(["--portable-dir"])
             .arg(temp_dir.path())
             .args(["--control", &port.to_string()])
             .spawn()?,
     );
     let token = wait_for_token_file(&mut guard.0, &token_path, Duration::from_secs(10))?;
+    assert!(!portable_token_path.exists(), "control token must not be created inside portable curvebook-data directory");
     assert_eq!(token.len(), curvebook_ui_egui::CONTROL_AUTH_TOKEN_BYTES * 2);
+    curvebook_platform::private_fs::verify_private_secret_dir(&private_cfg_dir, "control token directory", true)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -426,24 +431,29 @@ fn cli_control_token_file_created_0600_enforced_and_cleaned_up_on_quit() -> Resu
     drop((r2, w2));
 
     assert!(guard.0.wait()?.success() && !token_path.exists());
+    assert!(!portable_token_path.exists());
     let doc = open_project_file(&save_path)?;
     assert_eq!(doc.data_sheet(&SheetId::new("hl-1")).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).and_then(|c| c.active_number()), Some(42.5));
 
     // Also verify CURVEBOOK_CONTROL_PORT without --window runs headlessly and cleans up token.
     if let Some(env_port) = reserve_ephemeral_port()? {
-        let env_tok_path = temp_dir.child("curvebook-data").join(format!("control-{env_port}.token"));
+        let env_portable_tok_path = temp_dir.child("curvebook-data").join(format!("control-{env_port}.token"));
+        let env_tok_path = private_cfg_dir.join(format!("control-{env_port}.token"));
         let mut env_guard = ChildGuard(
             Command::new(bin)
                 .env("HOME", temp_dir.path())
+                .env("CURVEBOOK_CONFIG_DIR", &private_cfg_dir)
                 .env("CURVEBOOK_CONTROL_PORT", env_port.to_string())
                 .args(["--portable-dir"])
                 .arg(temp_dir.path())
                 .spawn()?,
         );
         let env_tok = wait_for_token_file(&mut env_guard.0, &env_tok_path, Duration::from_secs(10))?;
+        assert!(!env_portable_tok_path.exists(), "control token must not be created inside portable curvebook-data directory");
         let (mut er, mut ew) = tcp_connect_loopback(SocketAddr::from(([127, 0, 0, 1], env_port)), Duration::from_secs(5))?.ok_or("connect denied")?;
         assert_eq!(send_json_line(&mut ew, &mut er, &json!({"id": "eq", "method": "app.quit", "token": env_tok}))?["result"]["quit"], json!(true));
         assert!(env_guard.0.wait()?.success() && !env_tok_path.exists());
+        assert!(!env_portable_tok_path.exists());
     }
     Ok(())
 }

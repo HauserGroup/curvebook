@@ -271,6 +271,7 @@ pub(super) mod live_control {
     use std::ffi::OsString;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpStream};
+    #[cfg(test)]
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -359,164 +360,21 @@ pub(super) mod live_control {
         Ok(raw.to_owned())
     }
 
-    #[cfg(unix)]
-    fn current_unix_uid() -> Result<u32, StructuredErrorPayload> {
-        use std::os::unix::fs::MetadataExt;
-        static CACHED_UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
-        CACHED_UID
-            .get_or_init(|| {
-                if let Ok(meta) = std::fs::metadata("/proc/self") {
-                    return Ok(meta.uid());
-                }
-                for bin in ["/usr/bin/id", "/bin/id", "id"] {
-                    if let Ok(output) = curvebook_platform::ProcessCommand::new(bin).arg("-u").run()
-                        && output.success
-                    {
-                        let text = String::from_utf8_lossy(&output.stdout);
-                        if let Ok(uid) = text.trim().parse::<u32>() {
-                            return Ok(uid);
-                        }
-                    }
-                }
-                Err(String::from("unable to resolve current OS UID for private user directory fallback"))
-            })
-            .clone()
-            .map_err(|msg| StructuredErrorPayload::new(ErrorCode::BadInput, msg))
-    }
-
-    #[cfg(unix)]
-    fn verify_unix_dir_checked(
-        path: &std::path::Path,
-        expected_uid: u32,
-        label: &str,
-        must_exist: bool,
-        forbidden_mode_bits: u32,
-    ) -> Result<(), (bool, StructuredErrorPayload)> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = match std::fs::symlink_metadata(path) {
-            Ok(meta) => meta,
-            Err(err) if !must_exist && err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => {
-                let is_perm_denied = err.kind() == std::io::ErrorKind::PermissionDenied;
-                return Err((
-                    is_perm_denied,
-                    StructuredErrorPayload::new(ErrorCode::BadInput, format!("failed to inspect {label} `{}`: {err}", path.display())),
-                ));
+    fn map_platform_error(err: curvebook_platform::PlatformError) -> StructuredErrorPayload {
+        match err {
+            curvebook_platform::PlatformError::FileTooLarge { path, limit_bytes, .. } => {
+                StructuredErrorPayload::new(ErrorCode::BadInput, format!("control token file `{path}` exceeds maximum {limit_bytes} bytes"))
             }
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err((
-                false,
-                StructuredErrorPayload::new(ErrorCode::BadInput, format!("refusing unsafe non-directory or symlink {label} `{}`", path.display())),
-            ));
-        }
-        if meta.uid() != expected_uid {
-            return Err((
-                false,
-                StructuredErrorPayload::new(
-                    ErrorCode::BadInput,
-                    format!("refusing {label} `{}` owned by uid {} (expected uid {expected_uid})", path.display(), meta.uid()),
-                ),
-            ));
-        }
-        if (meta.mode() & forbidden_mode_bits) != 0 {
-            let requirement = if forbidden_mode_bits == 0o077 { "must be private 0700" } else { "must not be group/world-writable" };
-            return Err((
-                false,
-                StructuredErrorPayload::new(
-                    ErrorCode::BadInput,
-                    format!("refusing {label} `{}` with permissions {:04o} ({requirement})", path.display(), meta.mode() & 0o777),
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    fn verify_unix_dir(
-        path: &std::path::Path,
-        expected_uid: u32,
-        label: &str,
-        must_exist: bool,
-        forbidden_mode_bits: u32,
-    ) -> Result<(), StructuredErrorPayload> {
-        verify_unix_dir_checked(path, expected_uid, label, must_exist, forbidden_mode_bits).map_err(|(_, err)| err)
-    }
-
-    #[cfg(unix)]
-    fn verify_private_dir(path: &std::path::Path, expected_uid: u32, label: &str, must_exist: bool) -> Result<(), StructuredErrorPayload> {
-        verify_unix_dir(path, expected_uid, label, must_exist, 0o077)
-    }
-
-    #[cfg(unix)]
-    fn resolve_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, StructuredErrorPayload> {
-        let uid = current_unix_uid()?;
-        if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-            let rt_dir = PathBuf::from(raw_xdg_rt);
-            verify_private_dir(&rt_dir, uid, "XDG_RUNTIME_DIR", true)?;
-            let app_root = rt_dir.join("curvebook");
-            verify_private_dir(&app_root, uid, "runtime directory", false)?;
-            return Ok(app_root);
-        }
-        let tmp_base = env_get("TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let uid_root = tmp_base.join(format!("curvebook-uid-{uid}"));
-        verify_private_dir(&uid_root, uid, "per-user fallback directory", false)?;
-        Ok(uid_root)
-    }
-
-    fn resolve_config_dir_parts_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<(PathBuf, bool), StructuredErrorPayload> {
-        let nonempty_path = |key: &str| env_get(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-        if let Some(raw_cfg) = env_get("CURVEBOOK_CONFIG_DIR").filter(|v| !v.to_string_lossy().trim().is_empty()) {
-            return Ok((PathBuf::from(raw_cfg), false));
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(home) = nonempty_path("HOME") {
-                Ok((home.join("Library").join("Application Support").join("CurveBook"), true))
-            } else {
-                Ok((resolve_unix_private_fallback_root(env_get)?, false))
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let fallback_base = nonempty_path("USERPROFILE").map(|h| h.join("AppData").join("Roaming").join("CurveBook"));
-            let dir = nonempty_path("APPDATA").map(|p| p.join("CurveBook")).or(fallback_base).ok_or_else(|| {
-                StructuredErrorPayload::new(
-                    ErrorCode::BadInput,
-                    "cannot determine CurveBook config directory: APPDATA and USERPROFILE are unset (set CURVEBOOK_CONFIG_DIR)",
-                )
-            })?;
-            Ok((dir, false))
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME") {
-                let uid = current_unix_uid()?;
-                verify_unix_dir(&xdg, uid, "XDG_CONFIG_HOME directory", false, 0o022)?;
-                Ok((xdg.join("curvebook"), false))
-            } else if let Some(home) = nonempty_path("HOME") {
-                Ok((home.join(".config").join("curvebook"), true))
-            } else {
-                let uid = current_unix_uid()?;
-                let root = resolve_unix_private_fallback_root(env_get)?;
-                let cfg_dir = root.join("config");
-                verify_private_dir(&cfg_dir, uid, "per-user config fallback directory", false)?;
-                Ok((cfg_dir, false))
-            }
+            curvebook_platform::PlatformError::InvalidPath { reason } => StructuredErrorPayload::new(ErrorCode::BadInput, reason),
+            other => StructuredErrorPayload::new(ErrorCode::IoError, other.to_string()),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn resolve_config_dir_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, StructuredErrorPayload> {
-        let (resolved, _) = resolve_config_dir_parts_with_env(env_get)?;
-
-        #[cfg(unix)]
-        {
-            let uid = current_unix_uid()?;
-            verify_unix_dir(&resolved, uid, "config directory", false, 0o022)?;
-        }
-
-        Ok(resolved)
+        let resolved = curvebook_platform::private_fs::resolve_control_token_dir_with_env(env_get).map_err(map_platform_error)?;
+        curvebook_platform::private_fs::verify_private_secret_dir(&resolved.path, "config directory", false).map_err(map_platform_error)?;
+        Ok(resolved.path)
     }
 
     #[cfg(test)]
@@ -524,86 +382,12 @@ pub(super) mod live_control {
         port: u16,
         env_get: &impl Fn(&str) -> Option<OsString>,
     ) -> Result<PathBuf, StructuredErrorPayload> {
-        Ok(resolve_config_dir_with_env(env_get)?.join(format!("control-{port}.token")))
+        let dir = resolve_config_dir_with_env(env_get)?;
+        Ok(curvebook_platform::private_fs::control_token_file_path(&dir, port))
     }
 
     pub(crate) fn resolve_default_control_token(port: u16) -> Result<Option<String>, StructuredErrorPayload> {
         resolve_default_control_token_with_env(port, &|key| std::env::var_os(key))
-    }
-
-    #[cfg(unix)]
-    fn read_private_control_token_file_unix(path: &std::path::Path) -> Result<Option<Vec<u8>>, StructuredErrorPayload> {
-        use std::os::unix::fs::MetadataExt;
-        let expected_uid = current_unix_uid()?;
-        let lmeta = match std::fs::symlink_metadata(path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(StructuredErrorPayload::new(
-                    ErrorCode::IoError,
-                    format!("failed to inspect control token file `{}`: {err}", path.display()),
-                ));
-            }
-        };
-        if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
-            return Err(StructuredErrorPayload::new(
-                ErrorCode::BadInput,
-                format!("refusing unsafe symlink or non-regular control token file `{}`", path.display()),
-            ));
-        }
-        if lmeta.uid() != expected_uid {
-            return Err(StructuredErrorPayload::new(
-                ErrorCode::BadInput,
-                format!("refusing control token file `{}` owned by uid {} (expected uid {expected_uid})", path.display(), lmeta.uid()),
-            ));
-        }
-        if (lmeta.mode() & 0o077) != 0 {
-            return Err(StructuredErrorPayload::new(
-                ErrorCode::BadInput,
-                format!(
-                    "refusing control token file `{}` with group/world permissions {:04o} (must be private 0600)",
-                    path.display(),
-                    lmeta.mode() & 0o777
-                ),
-            ));
-        }
-        if lmeta.len() > MAX_CONTROL_TOKEN_FILE_BYTES as u64 {
-            return Err(StructuredErrorPayload::new(
-                ErrorCode::BadInput,
-                format!("control token file `{}` exceeds maximum {MAX_CONTROL_TOKEN_FILE_BYTES} bytes", path.display()),
-            ));
-        }
-
-        let file = std::fs::File::open(path).map_err(|err| {
-            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to open control token file `{}`: {err}", path.display()))
-        })?;
-        let fmeta = file.metadata().map_err(|err| {
-            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to inspect opened control token file `{}`: {err}", path.display()))
-        })?;
-        if !fmeta.file_type().is_file()
-            || fmeta.uid() != expected_uid
-            || (fmeta.mode() & 0o077) != 0
-            || fmeta.dev() != lmeta.dev()
-            || fmeta.ino() != lmeta.ino()
-        {
-            return Err(StructuredErrorPayload::new(
-                ErrorCode::BadInput,
-                format!("control token file `{}` failed safety checks after open", path.display()),
-            ));
-        }
-
-        let mut buf = Vec::new();
-        let cap = (MAX_CONTROL_TOKEN_FILE_BYTES as u64).saturating_add(1);
-        file.take(cap).read_to_end(&mut buf).map_err(|err| {
-            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to read control token file `{}`: {err}", path.display()))
-        })?;
-        if buf.len() > MAX_CONTROL_TOKEN_FILE_BYTES {
-            return Err(StructuredErrorPayload::new(
-                ErrorCode::BadInput,
-                format!("control token file `{}` exceeds maximum {MAX_CONTROL_TOKEN_FILE_BYTES} bytes", path.display()),
-            ));
-        }
-        Ok(Some(buf))
     }
 
     pub(crate) fn resolve_default_control_token_with_env(
@@ -621,43 +405,22 @@ pub(super) mod live_control {
             }
         }
 
-        let (dir, _is_implicit_home) = resolve_config_dir_parts_with_env(env_get)?;
-        let path = dir.join(format!("control-{port}.token"));
-        #[cfg(unix)]
-        let Some(buf) = ({
-            let uid = current_unix_uid()?;
-            if let Err((is_perm_denied, err)) = verify_unix_dir_checked(&dir, uid, "config directory", false, 0o022) {
-                if _is_implicit_home
-                    && is_perm_denied
-                    && matches!(std::fs::symlink_metadata(&path), Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound)
-                {
-                    return Ok(None);
-                }
-                return Err(err);
+        let resolved = curvebook_platform::private_fs::resolve_control_token_dir_with_env(env_get).map_err(map_platform_error)?;
+        let path = curvebook_platform::private_fs::control_token_file_path(&resolved.path, port);
+        if let Err((is_perm_denied, err)) =
+            curvebook_platform::private_fs::verify_private_secret_dir_checked(&resolved.path, "config directory", false)
+        {
+            if resolved.is_implicit_home
+                && is_perm_denied
+                && matches!(std::fs::symlink_metadata(&path), Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Ok(None);
             }
-            read_private_control_token_file_unix(&path)?
-        }) else {
+            return Err(map_platform_error(err));
+        }
+        let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(&path, MAX_CONTROL_TOKEN_FILE_BYTES).map_err(map_platform_error)?
+        else {
             return Ok(None);
-        };
-        #[cfg(not(unix))]
-        let buf = match curvebook_platform::fs::read_regular_file_bytes_if_exists(&path, MAX_CONTROL_TOKEN_FILE_BYTES) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Ok(None),
-            Err(curvebook_platform::PlatformError::FileTooLarge { .. }) => {
-                return Err(StructuredErrorPayload::new(
-                    ErrorCode::BadInput,
-                    format!("control token file `{}` exceeds maximum {MAX_CONTROL_TOKEN_FILE_BYTES} bytes", path.display()),
-                ));
-            }
-            Err(curvebook_platform::PlatformError::InvalidPath { reason }) => {
-                return Err(StructuredErrorPayload::new(ErrorCode::BadInput, format!("invalid control token file `{}`: {reason}", path.display())));
-            }
-            Err(err) => {
-                return Err(StructuredErrorPayload::new(
-                    ErrorCode::IoError,
-                    format!("failed to read control token file `{}`: {err}", path.display()),
-                ));
-            }
         };
         let text = std::str::from_utf8(&buf)
             .map_err(|_| StructuredErrorPayload::new(ErrorCode::BadInput, format!("control token file `{}` is not valid UTF-8", path.display())))?;

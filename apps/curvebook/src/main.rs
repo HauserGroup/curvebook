@@ -545,6 +545,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     let no_prefs = is_no_prefs_enabled(&env_get);
     let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), &env_get)?;
+    let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
     let _validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
@@ -668,12 +669,12 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             }
             Ok(())
         });
-        let (live_guards, live_control) = match cfg.control_port {
-            Some(port) => {
-                let (guards, channel) = start_live_window_control_server(port, cfg, &app_paths, no_prefs)?;
+        let (live_guards, live_control) = match (cfg.control_port, control_token_dir.as_deref()) {
+            (Some(port), Some(token_dir)) => {
+                let (guards, channel) = start_live_window_control_server(port, cfg, &app_paths, token_dir, no_prefs)?;
                 (Some(guards), Some(channel))
             }
-            None => (None, None),
+            _ => (None, None),
         };
         let runtime = runtime_guard.take()?;
         let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control).map_err(StartupError::from);
@@ -701,11 +702,11 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         }
     }
 
-    if let Some(port) = cfg.control_port {
+    if let (Some(port), Some(token_dir)) = (cfg.control_port, control_token_dir.as_deref()) {
         let rt = runtime_guard.get_mut()?;
         let focused_id = rt.focused_window_id().ok_or_else(|| String::from("no open window available for --control server"))?;
         let win = rt.window_mut(focused_id)?;
-        run_authenticated_control_server(win, port, cfg, &app_paths, no_prefs)?;
+        run_authenticated_control_server(win, port, cfg, &app_paths, token_dir, no_prefs)?;
     }
 
     {
@@ -740,7 +741,11 @@ impl Drop for ControlTokenFileGuard {
 }
 
 fn control_token_file_path(config_dir: &Path, port: u16) -> PathBuf {
-    config_dir.join(format!("control-{port}.token"))
+    curvebook_platform::private_fs::control_token_file_path(config_dir, port)
+}
+
+fn resolve_control_token_dir_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    curvebook_platform::private_fs::resolve_control_token_dir_with_env(env_get).map(|resolved| resolved.path).map_err(|err| err.to_string())
 }
 
 fn resolve_control_auth(cfg: &LaunchConfig) -> Result<ControlAuth, String> {
@@ -750,132 +755,8 @@ fn resolve_control_auth(cfg: &LaunchConfig) -> Result<ControlAuth, String> {
     }
 }
 
-#[cfg(unix)]
-fn create_private_control_token_dir(parent: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-
-    let uid = current_unix_uid()?;
-    let mut missing_dirs: Vec<PathBuf> = Vec::new();
-    let mut cur = parent;
-    loop {
-        match std::fs::symlink_metadata(cur) {
-            Ok(_) => break,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                missing_dirs.push(cur.to_path_buf());
-                match cur.parent() {
-                    Some(p) if !p.as_os_str().is_empty() => cur = p,
-                    _ => break,
-                }
-            }
-            Err(err) => return Err(format!("failed to inspect control token directory `{}`: {err}", cur.display())),
-        }
-    }
-    for dir in missing_dirs.into_iter().rev() {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&dir) {
-            Ok(()) => {
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                    .map_err(|err| format!("failed to set private permissions on control token directory `{}`: {err}", dir.display()))?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(format!("failed to create control token directory `{}`: {err}", dir.display())),
-        }
-    }
-
-    let meta = std::fs::symlink_metadata(parent).map_err(|err| format!("failed to inspect control token directory `{}`: {err}", parent.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!("refusing unsafe non-directory or symlink control token directory `{}`", parent.display()));
-    }
-    if meta.uid() != uid {
-        return Err(format!("refusing control token directory `{}` owned by uid {} (expected uid {uid})", parent.display(), meta.uid()));
-    }
-    if (meta.mode() & 0o022) != 0 {
-        return Err(format!("refusing group/world-writable control token directory `{}` with mode {:04o}", parent.display(), meta.mode() & 0o777));
-    }
-    Ok(())
-}
-
-struct TempTokenCleanupGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl Drop for TempTokenCleanupGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 fn write_control_token_file(path: &Path, auth: &ControlAuth) -> Result<(), String> {
-    static NEXT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    #[cfg(unix)]
-    create_private_control_token_dir(parent)?;
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(parent).map_err(|err| format!("failed to create control token directory `{}`: {err}", parent.display()))?;
-
-    // Never follow a pre-existing symlink or overwrite a non-regular file at the target token path (`AUD-06-02`).
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(format!("refusing to overwrite symlink or non-regular control token path `{}`", path.display()));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("failed to inspect control token file `{}`: {err}", path.display())),
-    }
-
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("control.token");
-    let pid = std::process::id();
-    let (mut file, tmp_path) = {
-        let mut created = None;
-        for _ in 0..64 {
-            let seq = NEXT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let candidate = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                // Create the temp file with `0600` atomically BEFORE writing a single token byte (`AUD-06-02`).
-                opts.mode(0o600);
-            }
-            match opts.open(&candidate) {
-                Ok(f) => {
-                    created = Some((f, candidate));
-                    break;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(format!("failed to create staging control token file `{}`: {err}", candidate.display())),
-            }
-        }
-        created.ok_or_else(|| format!("failed to allocate unique staging control token file beside `{}`", path.display()))?
-    };
-
-    let mut cleanup = TempTokenCleanupGuard { path: tmp_path.clone(), armed: true };
-    file.write_all(auth.as_str().as_bytes()).map_err(|err| format!("failed to write control token file `{}`: {err}", path.display()))?;
-    file.sync_all().map_err(|err| format!("failed to sync control token file `{}`: {err}", path.display()))?;
-    drop(file);
-
-    // Re-check destination before atomic rename so a symlink raced in cannot be followed.
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(format!("refusing to overwrite symlink or non-regular control token path `{}`", path.display()));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("failed to re-inspect control token file `{}`: {err}", path.display())),
-    }
-
-    std::fs::rename(&tmp_path, path).map_err(|err| format!("failed to atomically install control token file `{}`: {err}", path.display()))?;
-    cleanup.armed = false;
-    if let Ok(dir_handle) = std::fs::File::open(parent) {
-        let _ = dir_handle.sync_all();
-    }
-    Ok(())
+    curvebook_platform::private_fs::write_private_secret_file(path, auth.as_str().as_bytes()).map_err(|err| err.to_string())
 }
 
 use curvebook::desktop_host::{DesktopPrefFingerprint, capture_desktop_pref_fingerprint};
@@ -945,13 +826,14 @@ fn run_authenticated_control_server(
     port: u16,
     cfg: &LaunchConfig,
     app_paths: &AppPaths,
+    control_token_dir: &Path,
     no_prefs: bool,
 ) -> Result<(), String> {
     let auth = resolve_control_auth(cfg)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let checked = validate_loopback_addr(addr)?;
     let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
-    let token_path = control_token_file_path(&app_paths.config_dir, port);
+    let token_path = control_token_file_path(control_token_dir, port);
     write_control_token_file(&token_path, &auth)?;
     let token_guard = ControlTokenFileGuard { path: token_path };
     let (mut guards, mut channel) = start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)?;
@@ -985,13 +867,14 @@ fn start_live_window_control_server(
     port: u16,
     cfg: &LaunchConfig,
     app_paths: &AppPaths,
+    control_token_dir: &Path,
     no_prefs: bool,
 ) -> Result<(LiveControlServerGuards, LiveControlChannel), String> {
     let auth = resolve_control_auth(cfg)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let checked = validate_loopback_addr(addr)?;
     let listener = bind_control_tcp_listener(checked).map_err(|err| format!("failed to bind control socket {checked}: {err}"))?;
-    let token_path = control_token_file_path(&app_paths.config_dir, port);
+    let token_path = control_token_file_path(control_token_dir, port);
     write_control_token_file(&token_path, &auth)?;
     let token_guard = ControlTokenFileGuard { path: token_path };
     start_live_window_control_on_listener(listener, auth, app_paths, no_prefs, token_guard)

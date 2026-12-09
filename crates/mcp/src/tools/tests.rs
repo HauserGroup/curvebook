@@ -304,6 +304,11 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
     let tmp_dir = std::env::temp_dir().join(format!("cb_mcp_tok_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).expect("tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)).expect("chmod tempdir 0700");
+    }
     let port = 52411;
     let fake_env = |key: &str| -> Option<OsString> {
         match key {
@@ -314,19 +319,7 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
     assert_eq!(super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("missing file ok"), None);
 
     let tok_path = super::live_control::control_token_file_path_with_env(port, &fake_env).expect("token path");
-    let tok_parent = tok_path.parent().expect("parent");
-    std::fs::create_dir_all(tok_parent).expect("mkdir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tok_parent, std::fs::Permissions::from_mode(0o700)).expect("chmod dir 0700");
-    }
-    std::fs::write(&tok_path, "file-token-99\n").expect("write token file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).expect("chmod token 0600");
-    }
+    curvebook_platform::private_fs::write_private_secret_file(&tok_path, b"file-token-99\n").expect("write private token file");
     assert_eq!(
         super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("read token file"),
         Some(String::from("file-token-99"))
@@ -378,6 +371,7 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
         let gw_os = OsString::from(&gw_cfg);
         assert!(super::live_control::resolve_config_dir_with_env(&|k| if k == "CURVEBOOK_CONFIG_DIR" { Some(gw_os.clone()) } else { None }).is_err());
 
+        let tok_parent = tok_path.parent().expect("parent");
         let sym_dir = tmp_dir.join("sym-cfg-dir");
         std::os::unix::fs::symlink(tok_parent, &sym_dir).expect("symlink cfg dir");
         let sym_dir_os = OsString::from(&sym_dir);
@@ -407,6 +401,46 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
         std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod 0755");
         let rt_os = OsString::from(&rt_dir);
         assert!(super::live_control::resolve_config_dir_with_env(&|key| if key == "XDG_RUNTIME_DIR" { Some(rt_os.clone()) } else { None }).is_err());
+    }
+
+    #[cfg(windows)]
+    {
+        // Permissive Windows CURVEBOOK_CONFIG_DIR granting BUILTIN\Users RX must be rejected.
+        let shared_cfg = tmp_dir.join("win-shared-cfg");
+        std::fs::create_dir_all(&shared_cfg).expect("win shared cfg");
+        let shared_cfg_str = shared_cfg.to_str().expect("utf8 shared cfg");
+        let grant_dir = curvebook_platform::ProcessCommand::new("icacls")
+            .args([shared_cfg_str, "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .run()
+            .expect("icacls grant dir");
+        assert!(grant_dir.success, "icacls grant dir failed: {}", String::from_utf8_lossy(&grant_dir.stderr));
+        let shared_cfg_os = OsString::from(&shared_cfg);
+        assert!(
+            super::live_control::resolve_config_dir_with_env(&|k| { if k == "CURVEBOOK_CONFIG_DIR" { Some(shared_cfg_os.clone()) } else { None } })
+                .is_err()
+        );
+        assert!(
+            super::live_control::resolve_default_control_token_with_env(port, &|k| {
+                if k == "CURVEBOOK_CONFIG_DIR" { Some(shared_cfg_os.clone()) } else { None }
+            })
+            .is_err()
+        );
+
+        // Permissive Windows control-{port}.token file granting BUILTIN\Users R inside a private dir must be rejected.
+        let priv_cfg = tmp_dir.join("win-priv-cfg");
+        let priv_tok = curvebook_platform::private_fs::control_token_file_path(&priv_cfg, port);
+        curvebook_platform::private_fs::write_private_secret_file(&priv_tok, b"win-secret-token\n").expect("write win token");
+        let priv_tok_str = priv_tok.to_str().expect("utf8 priv tok");
+        let grant_file =
+            curvebook_platform::ProcessCommand::new("icacls").args([priv_tok_str, "/grant", "*S-1-5-32-545:(R)"]).run().expect("icacls grant file");
+        assert!(grant_file.success, "icacls grant file failed: {}", String::from_utf8_lossy(&grant_file.stderr));
+        let priv_cfg_os = OsString::from(&priv_cfg);
+        assert!(
+            super::live_control::resolve_default_control_token_with_env(port, &|k| {
+                if k == "CURVEBOOK_CONFIG_DIR" { Some(priv_cfg_os.clone()) } else { None }
+            })
+            .is_err()
+        );
     }
 
     // Verify heavy synchronous control methods receive longer IO timeouts and env override works.

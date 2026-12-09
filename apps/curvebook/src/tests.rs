@@ -473,6 +473,56 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
 }
 
 #[test]
+fn control_token_dir_is_independent_of_portable_dir_and_portable_txt() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDir::new("ctrl-tok-portable-decoupled")?;
+    let exe_dir = dir.join("bin");
+    std::fs::create_dir_all(&exe_dir)?;
+    std::fs::write(exe_dir.join("portable.txt"), "CurveBook portable mode\n")?;
+    let explicit_portable = dir.join("usb-stick");
+    let private_cfg = dir.join("private-user-cfg");
+    let mock_home = dir.join("mock-home");
+    let mock_appdata = dir.join("mock-appdata");
+
+    let env_with_cfg_dir = |key: &str| match key {
+        "CURVEBOOK_CONFIG_DIR" => Some(OsString::from(&private_cfg)),
+        "HOME" | "USERPROFILE" => Some(OsString::from(&mock_home)),
+        "APPDATA" => Some(OsString::from(&mock_appdata)),
+        _ => None,
+    };
+
+    // Portable app paths still use `<dir>/curvebook-data` for `--portable-dir` and `portable.txt`.
+    let explicit_paths = super::resolve_app_paths_with_env(Some(&exe_dir), Some(&explicit_portable), env_with_cfg_dir)?;
+    assert!(explicit_paths.portable);
+    assert_eq!(explicit_paths.config_dir, explicit_portable.join("curvebook-data"));
+
+    let env_without_cfg_dir = |key: &str| match key {
+        "HOME" | "USERPROFILE" => Some(OsString::from(&mock_home)),
+        "APPDATA" => Some(OsString::from(&mock_appdata)),
+        _ => None,
+    };
+    let marker_paths = super::resolve_app_paths_with_env(Some(&exe_dir), None, env_without_cfg_dir)?;
+    assert!(marker_paths.portable);
+    assert_eq!(marker_paths.config_dir, exe_dir.join("curvebook-data"));
+
+    // Control-token directory resolution ignores both `--portable-dir` and `portable.txt`.
+    let resolved_override = super::resolve_control_token_dir_with_env(&env_with_cfg_dir)?;
+    assert_eq!(resolved_override, private_cfg);
+    assert_ne!(resolved_override, explicit_paths.config_dir);
+    assert_ne!(resolved_override, marker_paths.config_dir);
+
+    let resolved_standard = super::resolve_control_token_dir_with_env(&env_without_cfg_dir)?;
+    assert_ne!(resolved_standard, explicit_paths.config_dir);
+    assert_ne!(resolved_standard, marker_paths.config_dir);
+    assert!(!resolved_standard.ends_with("curvebook-data"));
+
+    // Non-control portable launches remain lazy about control-token dir resolution so they succeed
+    // even when standard user env vars (APPDATA / USERPROFILE / HOME) are unset.
+    let non_control_portable = LaunchConfig { headless_once: true, portable_dir: Some(explicit_portable.clone()), ..LaunchConfig::default() };
+    super::launch_application_with_env(&non_control_portable, |_| None)?;
+    Ok(())
+}
+
+#[test]
 fn r1_s11_02_launch_failure_releases_acquired_recovery_lock() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TestDir::new("lock-cleanup")?;
     let recovery_dir = dir.join("curvebook-data").join("recovery");
