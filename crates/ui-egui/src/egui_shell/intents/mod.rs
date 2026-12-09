@@ -541,6 +541,11 @@ pub enum UiIntent {
     OpenSheetFind,
     CloseSheetFind,
     RecordSearchRecent(Box<crate::search_engine::UnifiedSearchItem>),
+    /// Remove annotation `removed_idx` from `sheet_id` and reconcile canvas selection/editing state across split panes.
+    RemoveGraphAnnotation {
+        sheet_id: SheetId,
+        removed_idx: usize,
+    },
 }
 
 /// Outcome produced when committing a buffered [`UiIntent`].

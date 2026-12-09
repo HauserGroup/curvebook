@@ -124,6 +124,8 @@ pub fn is_figure_export_command(command_id: &str) -> bool {
             | "export.png"
             | "export.tiff"
             | "export.jpg"
+            | "export.pptx"
+            | "export.docx"
             | "graph.exportSvg"
             | "graph.exportPdf"
             | "graph.exportPng"

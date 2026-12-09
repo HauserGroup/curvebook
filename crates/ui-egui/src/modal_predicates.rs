@@ -842,8 +842,6 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
         | ActiveDialog::ApplyStyleFrom { .. }
         | ActiveDialog::PageLayoutComposer { .. }
         | ActiveDialog::ExportFigure { .. }
-        | ActiveDialog::ExportPptx
-        | ActiveDialog::ExportDocx
         | ActiveDialog::ConvertArchetype { .. }
         | ActiveDialog::ImportReshape
         | ActiveDialog::ImportDataPreview
@@ -861,6 +859,14 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
         | ActiveDialog::ExportAllTablesExistingFiles { .. }
         | ActiveDialog::PzfxExportConfirm { .. }
         | ActiveDialog::ArchiveExportConfirm { .. } => ControlEnablement::enabled(),
+        ActiveDialog::ExportPptx => {
+            evaluate_confirm_dialog_button(dialogs.export_pptx.can_export(doc), &norm, "Select at least one graph or layout to export.")
+        }
+        ActiveDialog::ExportDocx => evaluate_confirm_dialog_button(
+            dialogs.export_docx.can_export(doc),
+            &norm,
+            "Select at least one figure, result table, or methods report to export.",
+        ),
         ActiveDialog::CreateGraph { .. } => {
             if matches!(norm.as_str(), "ok" | "apply") && dialogs.create_graph.commit_intent().is_none() {
                 ControlEnablement::disabled("Select a source data table first.")
@@ -890,6 +896,10 @@ pub fn evaluate_dialog_button(dialogs: &CanvasDialogState, doc: &ProjectDocument
             }
         }
     })
+}
+
+fn evaluate_confirm_dialog_button(can_commit: bool, action: &str, disabled_reason: &'static str) -> ControlEnablement {
+    if matches!(action, "ok" | "apply") && !can_commit { ControlEnablement::disabled(disabled_reason) } else { ControlEnablement::enabled() }
 }
 
 fn evaluate_power_button(dialogs: &CanvasDialogState, button: &str) -> ControlEnablement {
