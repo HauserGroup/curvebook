@@ -7,7 +7,7 @@ use crate::common::{
     PNG_SIGNATURE, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, png_dimensions, seed_column_doc, seed_xy_doc,
     widget_center,
 };
-use crate::helpers::{add_init_graph, build_mv_sheet, new_shell_app, run_cmd};
+use crate::helpers::{add_init_graph, build_mv_sheet, new_shell_app, run_cmd, select_sheet_app_synced as select_sheet};
 use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
 use curvebook_doc::{
@@ -1685,16 +1685,6 @@ fn build_rich_five_sheet_app() -> Result<UiApp, String> {
     app.nav.welcome.open = false;
     app.sync_views();
     Ok(app)
-}
-
-fn select_sheet(app: &mut UiApp, id: &str) -> TestRes {
-    run_cmd(app, "sheet.select", json!({ "sheet_id": id }))?;
-    app.nav.welcome.open = false;
-    let doc = app.document().clone();
-    app.canvas_dialogs.on_sheet_selected(&doc, &SheetId::from(id));
-    app.canvas_dialogs.close_dialog();
-    app.sync_views();
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

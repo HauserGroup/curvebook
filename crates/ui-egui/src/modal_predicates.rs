@@ -980,7 +980,7 @@ fn evaluate_analyze_button(analyze: &AnalyzeDialogState, button: &str) -> Contro
         return ControlEnablement::disabled("Choose an analysis from the catalog before running.");
     }
     if analyze.selected_entry_id.as_deref() == Some("stats.pcr")
-        && let Some(outcome_col) = analyze.pcr_outcome_column
+        && let Some(outcome_col) = analyze.mv_corr.pcr_outcome_column
     {
         let gate = r10_pcr_outcome_column(outcome_col, &analyze.selected_data_sets);
         if !gate.enabled {
@@ -1217,7 +1217,7 @@ fn evaluate_edit_params_widget(
         }
     }
     if norm.contains("heatmap") {
-        return r7_correlation_heatmap_toggle(edit.correlation_all_pairs);
+        return r7_correlation_heatmap_toggle(edit.mv_corr.correlation_all_pairs);
     }
     if norm.contains("subcolumnagg")
         || norm.contains("replicatesubcolumn")
@@ -1361,7 +1361,7 @@ fn evaluate_analyze_widget(
         return r1_sphericity_or_reml_control(analyze.factorial_repeated_measures != RepeatedMeasuresDesign::None);
     }
     if norm.contains("heatmap") {
-        return r7_correlation_heatmap_toggle(analyze.correlation_all_pairs);
+        return r7_correlation_heatmap_toggle(analyze.mv_corr.correlation_all_pairs);
     }
     if norm.contains("subcolumnagg") || norm.contains("replicatesubcolumn") {
         return r8_subcolumn_aggregation(max_sub);

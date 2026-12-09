@@ -584,33 +584,217 @@ pub fn sheet_id_obj_or_empty(sheet_id: Option<SheetId>) -> Value {
     }
 }
 
-/// Map interactive chrome/menu engine command IDs to their corresponding UI modal opener command.
+/// Canonical sheet-target resolution classes shared across host routing, the Command Palette,
+/// and default-parameter synthesis (`CB-361`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SheetTargetKind {
+    Any,
+    Data,
+    MvOrData,
+    Graph,
+    UninitOrGraph,
+    Layout,
+    Renderable,
+    Result,
+    ResultOrData,
+    DataOrResultActiveFirst,
+}
+
+/// Resolve a sheet target in `doc` according to `kind`.
 #[must_use]
-pub fn dialog_ui_command_for_engine_cmd(cmd_id: &str) -> Option<&'static str> {
-    match cmd_id {
-        "toolbar.format" | "graph.setAxes" | "graph.setSpec" | "graph.setSeries" | "graph.setAdditionalTicks" | "graph.setRegressionOverlay" => {
-            Some("ui.inspector.open")
+pub(crate) fn resolve_sheet_target(doc: &ProjectDocument, kind: SheetTargetKind) -> Option<SheetId> {
+    match kind {
+        SheetTargetKind::Any => resolve_any_sheet_id(doc),
+        SheetTargetKind::Data => resolve_data_sheet_id(doc),
+        SheetTargetKind::MvOrData => resolve_mv_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)),
+        SheetTargetKind::Graph => resolve_graph_sheet_id(doc),
+        SheetTargetKind::UninitOrGraph => resolve_uninit_or_graph_sheet_id(doc),
+        SheetTargetKind::Layout => resolve_layout_sheet_id(doc),
+        SheetTargetKind::Renderable => resolve_renderable_sheet_id(doc),
+        SheetTargetKind::Result => resolve_result_sheet_id(doc),
+        SheetTargetKind::ResultOrData => resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)),
+        SheetTargetKind::DataOrResultActiveFirst => doc
+            .active_sheet_id
+            .as_ref()
+            .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
+            .cloned()
+            .or_else(|| resolve_data_sheet_id(doc))
+            .or_else(|| resolve_result_sheet_id(doc)),
+    }
+}
+
+/// Canonical PascalCase default canvas-preset parameters (`CB-361`).
+#[must_use]
+pub(crate) fn build_canvas_preset_params(target: Option<SheetId>, variant: Option<&str>, default_preset: &str) -> Value {
+    let mut params = sheet_id_obj_or_empty(target);
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert(String::from("preset"), Value::String(variant.unwrap_or(default_preset).to_owned()));
+        obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
+    }
+    params
+}
+
+/// Canonical cycling parameters for theme/locale/preview-filter/workspace-preset UI commands (`CB-361`).
+#[must_use]
+pub(crate) fn cycling_ui_command_params(app: &UiApp, base_cmd: &str, variant: Option<&str>, use_all_locales: bool) -> Option<Value> {
+    let params = match base_cmd {
+        "ui.theme.set" => json!({ "mode": variant.unwrap_or_else(|| next_theme_mode_name(app.theme.mode)) }),
+        "ui.locale.set" => json!({
+            "locale": variant.unwrap_or_else(|| {
+                if use_all_locales { next_supported_locale_code(&app.locale) } else { next_locale_code(&app.locale) }
+            }),
+        }),
+        "ui.previewFilter.set" => json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }),
+        "ui.workspace.preset" => json!({ "preset": variant.unwrap_or_else(|| app.next_workspace_preset().as_str()) }),
+        _ => return None,
+    };
+    Some(params)
+}
+
+/// Canonical `ui.brush.point` parameters built from active [`UiApp`] grid/brush state (`CB-361`).
+#[must_use]
+pub(crate) fn build_brush_point_params(app: &UiApp, clear_when_missing: bool) -> Value {
+    let doc = app.document();
+    if clear_when_missing {
+        let data_id = first_data_sheet_id(doc);
+        return match (data_id, app.grid.tool.active) {
+            (Some(id), Some(c)) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
+            _ => json!({ "clear": true }),
+        };
+    }
+    match (resolve_data_sheet_id(doc), app.grid.tool.active, app.brushed_cell.as_ref()) {
+        (Some(id), Some(c), _) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
+        (_, None, Some(b)) => json!({ "sheet_id": b.sheet_id.as_str(), "row": b.row, "col": b.col, "subcol": b.subcol }),
+        (Some(id), None, None) => match app.grid.active_cell_for_sheet(&id) {
+            Some(c) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
+            None => json!({ "sheet_id": id.as_str(), "row": 0, "col": 0, "subcol": 0 }),
+        },
+        (None, _, _) => json!({}),
+    }
+}
+
+/// Canonical default `ui.brush.point` parameters when only a [`ProjectDocument`] is available (`CB-361`).
+#[must_use]
+pub(crate) fn build_brush_point_params_for_doc(doc: &ProjectDocument) -> Value {
+    match first_data_sheet_id(doc) {
+        Some(id) => json!({ "sheet_id": id.as_str(), "row": 0, "col": 0, "subcol": 0 }),
+        None => json!({}),
+    }
+}
+
+/// Canonical sheet-target class for single-target UI modal/action commands (`CB-361`).
+#[must_use]
+pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKind> {
+    match command_id {
+        "ui.inspector.open"
+        | "ui.inspector.openAxes"
+        | "ui.changeGraphType.open"
+        | "ui.formatPoints.open"
+        | "ui.applyStyleFrom.open"
+        | "ui.graph.pairwise.open"
+        | "ui.graph.bubblePlot.open"
+        | "ui.graph.insertModelEquation" => Some(SheetTargetKind::Graph),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => Some(SheetTargetKind::Layout),
+        "ui.editParams.open"
+        | "ui.result.copyMethodsReport"
+        | "ui.result.inspectDiagnostics"
+        | "ui.result.appendClusterColumn"
+        | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
+        "ui.analyze.open" | "ui.grid.excludeWithReason" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => {
+            Some(SheetTargetKind::Data)
         }
-        "graph.setKind" => Some("ui.changeGraphType.open"),
-        "graph.applyStyleFrom" => Some("ui.applyStyleFrom.open"),
-        "graph.formatSelectedPoints" => Some("ui.formatPoints.open"),
-        "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => Some("ui.graph.pairwise.open"),
-        "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => Some("ui.canvas.applyPreset"),
-        "analysis.run" | "stats.run" | "fit.run" | "transform.run" | "analysis.add" | "stats.pvalueStack" | "analysis.retargetData" => {
-            Some("ui.analyze.open")
+        "ui.table.openFormulaBar" => Some(SheetTargetKind::MvOrData),
+        "ui.clonePipeline.open" | "ui.print.open" => Some(SheetTargetKind::Any),
+        "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" | "ui.clipboard.copyForSlides" => {
+            Some(SheetTargetKind::Renderable)
         }
-        "table.convertArchetype" | "table.setSubcolumnMode" => Some("ui.table.convertArchetype.open"),
-        "table.excludeCellsWithReason" => Some("ui.grid.excludeWithReason"),
-        "table.insertRows" | "table.insertColumn" => Some("ui.table.insertColumnOrRows.open"),
-        "table.randomizeGroups" => Some("ui.table.randomizeGroups"),
-        "table.randomSampleRows" => Some("ui.table.randomSampleRows"),
-        "table.simulateDistributions" => Some("ui.table.simulateDistributions"),
-        "table.setCalculatedVariable" => Some("ui.table.openFormulaBar"),
-        "table.pasteLink" => Some("ui.import.reshape.open"),
-        "sheet.clonePipeline" => Some("ui.clonePipeline.open"),
-        "layout.setSpec" | "layout.addPanel" => Some("ui.layout.composer.open"),
         _ => None,
     }
+}
+
+/// Canonical shared engine-command -> interactive UI modal routes shared between host routing and
+/// Command Palette / shell routing (`CB-361`).
+#[must_use]
+pub(crate) fn shared_engine_to_ui_route(doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Option<(String, Value)> {
+    let ui_sheet = |id: &str, target: SheetTargetKind| Some((id.to_owned(), sheet_id_obj_or_empty(resolve_sheet_target(doc, target))));
+    match base_cmd {
+        "analysis.add" | "analysis.run" | "stats.run" | "fit.run" | "stats.pvalueStack" => ui_sheet("ui.analyze.open", SheetTargetKind::Data),
+        "sheet.extractResultTab" => ui_sheet("ui.analyze.open", SheetTargetKind::ResultOrData),
+        "sheet.clonePipeline" => ui_sheet("ui.clonePipeline.open", SheetTargetKind::Any),
+        "graph.setKind" => ui_sheet("ui.changeGraphType.open", SheetTargetKind::Graph),
+        "graph.setSpec" | "graph.setSeries" => Some(inspector_tab_params(doc, "data")),
+        "graph.setAxes" | "graph.setAdditionalTicks" => Some(inspector_tab_params(doc, "axes")),
+        "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => ui_sheet("ui.graph.pairwise.open", SheetTargetKind::Graph),
+        "graph.setRegressionOverlay" | "graph.addAnnotation" => ui_sheet("ui.graph.insertModelEquation", SheetTargetKind::Graph),
+        "graph.formatSelectedPoints" => ui_sheet("ui.formatPoints.open", SheetTargetKind::Graph),
+        "graph.applyCanvasPreset" => {
+            Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_graph_sheet_id(doc), variant, "SingleColumn88mm")))
+        }
+        "layout.applyCanvasPreset" => {
+            Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_layout_sheet_id(doc), variant, "SingleColumn88mm")))
+        }
+        "graph.preflightCheck" => ui_sheet("ui.canvas.preflight", SheetTargetKind::Renderable),
+        "layout.setSpec" | "layout.addPanel" => ui_sheet("ui.layout.composer.open", SheetTargetKind::Layout),
+        "table.excludeCellsWithReason" => ui_sheet("ui.grid.excludeWithReason", SheetTargetKind::Data),
+        "table.randomizeGroups" => Some((String::from("ui.table.randomizeGroups"), json!({}))),
+        "table.randomSampleRows" => {
+            let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
+            Some((String::from("ui.table.randomSampleRows"), params))
+        }
+        "table.simulateDistributions" => Some((String::from("ui.table.simulateDistributions"), json!({}))),
+        "table.convertArchetype" | "table.setSubcolumnMode" => ui_sheet("ui.table.convertArchetype.open", SheetTargetKind::Data),
+        "table.importPlateMap" => Some((String::from("ui.import.reshape.open"), json!({ "mode": "Plate96" }))),
+        "table.importTidyLong" => Some((String::from("ui.import.reshape.open"), json!({ "mode": "TidyLongPivot" }))),
+        "table.setCalculatedVariable" => ui_sheet("ui.table.openFormulaBar", SheetTargetKind::MvOrData),
+        _ => None,
+    }
+}
+
+fn inspector_tab_params(doc: &ProjectDocument, tab: &str) -> (String, Value) {
+    let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert(String::from("tab"), Value::String(tab.to_owned()));
+    }
+    (String::from("ui.inspector.open"), params)
+}
+
+/// Canonical sheet-parameterized engine command payload builder shared by host routing (with
+/// `require_target = true`) and Command Palette routing (with `require_target = false`) (`CB-361`).
+pub(crate) fn build_shared_sheet_engine_params(doc: &ProjectDocument, command_id: &str, require_target: bool) -> Result<Option<Value>, String> {
+    if command_id == "layout.alignOrigins" {
+        return match resolve_layout_sheet_id(doc) {
+            Some(id) => Ok(Some(json!({ "sheet_id": id.as_str(), "align": true, "normalize_bounds": true }))),
+            None if require_target => Err(String::from("no layout sheet available for `layout.alignOrigins`")),
+            None => Ok(Some(json!({ "align": true, "normalize_bounds": true }))),
+        };
+    }
+    let (target_kind, key, missing_kind): (SheetTargetKind, &str, &str) = match command_id {
+        "sheet.duplicate"
+        | "sheet.duplicateFamily"
+        | "sheet.freeze"
+        | "sheet.unfreeze"
+        | "sheet.select"
+        | "sheet.clearOrigin"
+        | "sheet.addFloatingNote" => (SheetTargetKind::Any, "sheet_id", "active"),
+        "graph.create" => (SheetTargetKind::Data, "data_sheet_id", "data"),
+        "graph.initialize" => (SheetTargetKind::UninitOrGraph, "sheet_id", "graph"),
+        "export.svg" | "export.pdf" | "export.png" | "export.tiff" | "export.jpg" => (SheetTargetKind::Renderable, "sheet_id", "graph or layout"),
+        "graph.exportSvg" | "graph.exportPdf" | "graph.exportPng" | "graph.exportEmf" => (SheetTargetKind::Graph, "sheet_id", "graph"),
+        "layout.exportEmf" => (SheetTargetKind::Layout, "sheet_id", "layout"),
+        "table.exportCsv" => (SheetTargetKind::DataOrResultActiveFirst, "sheet_id", "data or result"),
+        "analysis.exportJson" | "analysis.exportCsv" => (SheetTargetKind::Result, "sheet_id", "result"),
+        "result.generateReport" => (SheetTargetKind::Result, "result_sheet_id", "result"),
+        _ => return Ok(None),
+    };
+    let mut obj = Map::new();
+    match resolve_sheet_target(doc, target_kind) {
+        Some(id) => {
+            obj.insert(key.to_owned(), Value::String(id.as_str().to_owned()));
+        }
+        None if require_target => return Err(format!("no {missing_kind} sheet available for `{command_id}`")),
+        None => {}
+    }
+    Ok(Some(Value::Object(obj)))
 }
 
 /// Return whether `overrides` specifies an explicit target sheet or row-range scope for row sorting
@@ -733,10 +917,10 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
             "target_sheet_id": graph_str,
             "source_sheet_id": doc.graph_sheets.first().map(|s| s.id.as_str()),
         }),
-        "graph.applyCanvasPreset" | "ui.canvas.applyPreset" => json!({ "sheet_id": render_str, "preset": "single_column_88mm" }),
+        "graph.applyCanvasPreset" | "ui.canvas.applyPreset" => build_canvas_preset_params(active_render, None, "SingleColumn88mm"),
         "layout.create" => json!({ "title": "Layout" }),
         "layout.alignOrigins" => json!({ "sheet_id": layout_str, "align": true, "normalize_bounds": true }),
-        "layout.applyCanvasPreset" => json!({ "sheet_id": layout_str, "preset": "double_column_180mm" }),
+        "layout.applyCanvasPreset" => build_canvas_preset_params(active_layout, None, "DoubleColumn180mm"),
         "layout.addPanel" | "layout.setSpec" => json!({ "sheet_id": layout_str }),
         "table.clearCells" | "table.excludeCells" => {
             let sheet_sid = data_str.map(SheetId::new);
@@ -775,17 +959,10 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "ui.result.appendClusterColumn" => json!({ "sheet_id": result_str }),
         "result.generateReport" => json!({ "result_sheet_id": result_str }),
         "project.createCheckpoint" => json!({ "name": "Checkpoint" }),
-        "ui.theme.set" => json!({ "mode": next_theme_mode_name(app.theme.mode) }),
-        "ui.locale.set" => json!({ "locale": next_supported_locale_code(&app.locale) }),
-        "ui.previewFilter.set" => json!({ "filter": next_preview_filter_name(app.preview_filter) }),
-        "ui.workspace.preset" => json!({ "preset": app.next_workspace_preset().as_str() }),
-        "ui.brush.point" => {
-            if let (Some(d), Some(c)) = (data_str, app.grid.tool.active) {
-                json!({ "sheet_id": d, "row": c.row, "col": c.col, "subcol": c.subcol })
-            } else {
-                json!({ "clear": true })
-            }
+        "ui.theme.set" | "ui.locale.set" | "ui.previewFilter.set" | "ui.workspace.preset" => {
+            cycling_ui_command_params(app, command_id, None, true).unwrap_or_else(|| json!({}))
         }
+        "ui.brush.point" => build_brush_point_params(app, true),
         _ => json!({}),
     }
 }
@@ -981,113 +1158,6 @@ where
     }
 }
 
-/// Cross-host clipboard export payload assembled from any sheet kind in [`UiApp`].
-pub enum SheetClipboardPayload {
-    /// Multi-flavor vector/raster figure bundle with optional companion TSV data.
-    Bundle { bundle: Box<crate::os_integration::ClipboardBundle>, tsv: Option<String> },
-    /// Plain TSV text payload for Data, Result, or Info sheets.
-    TextOnly { tsv: String },
-}
-
-/// Resolve `sheet_id` (falling back to the active sheet, then the first graph/layout/data/result/info
-/// sheet) and assemble a [`SheetClipboardPayload`] at `dpi`.
-///
-/// # Errors
-/// Returns an error string when the target sheet is missing, no copyable sheet exists, or bundle
-/// generation fails.
-pub fn build_sheet_clipboard_payload(app: &mut UiApp, sheet_id: Option<&str>, dpi: u16) -> Result<SheetClipboardPayload, String> {
-    use crate::os_integration::ClipboardBundle;
-
-    let doc = app.document();
-    let target_id = if let Some(raw) = sheet_id {
-        let sid = SheetId::from(raw);
-        if doc.sheet_section(&sid).is_none() {
-            return Err(format!("sheet `{raw}` not found for clipboard export"));
-        }
-        sid
-    } else if let Some(active) = doc.active_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()) {
-        active.clone()
-    } else if let Some(sid) = doc
-        .graph_sheets
-        .first()
-        .map(|s| &s.id)
-        .or_else(|| doc.layout_sheets.first().map(|s| &s.id))
-        .or_else(|| doc.data_sheets.first().map(|s| &s.id))
-        .or_else(|| doc.result_sheets.first().map(|s| &s.id))
-        .or_else(|| doc.info_sheets.first().map(|s| &s.id))
-    {
-        sid.clone()
-    } else {
-        return Err(String::from("no printable graph/layout or data sheet available for clipboard export"));
-    };
-
-    let dec = app.locale_preset.decimal_separator;
-    match doc.sheet_section(&target_id) {
-        Some(curvebook_doc::SheetSection::Data) => {
-            let ds = doc.data_sheet(&target_id).ok_or_else(|| format!("data sheet `{target_id}` not found for clipboard export"))?;
-            let is_active = doc.active_sheet_id.as_ref() == Some(&target_id);
-            let selected = is_active
-                .then(|| app.grid.tool.selection_bounds())
-                .flatten()
-                .and_then(|(lo, hi)| {
-                    serde_json::from_value(json!({
-                        "start": { "row": lo.row, "col": lo.col, "subcol": lo.subcol },
-                        "end": { "row": hi.row, "col": hi.col, "subcol": hi.subcol },
-                    }))
-                    .ok()
-                })
-                .map(|range| ClipboardBundle::tsv_from_datasheet_range(ds, range, dec))
-                .filter(|b| !b.is_empty());
-            let tsv = match selected {
-                Some(block) => block,
-                None => ClipboardBundle::tsv_from_datasheet(ds, dec)?,
-            };
-            Ok(SheetClipboardPayload::TextOnly { tsv })
-        }
-        Some(curvebook_doc::SheetSection::Graphs) => {
-            let gs = doc.graph_sheet(&target_id).ok_or_else(|| format!("graph sheet `{target_id}` not found for clipboard export"))?;
-            let tsv = doc.data_sheet(&gs.spec.primary_source_sheet_id).map(|ds| ClipboardBundle::tsv_from_datasheet(ds, dec)).transpose()?;
-            let bundle = ClipboardBundle::from_sheet(app.session(), &target_id, dpi)?;
-            Ok(SheetClipboardPayload::Bundle { bundle: Box::new(bundle), tsv })
-        }
-        Some(curvebook_doc::SheetSection::Layouts) => {
-            let bundle = ClipboardBundle::from_sheet(app.session(), &target_id, dpi)?;
-            Ok(SheetClipboardPayload::Bundle { bundle: Box::new(bundle), tsv: None })
-        }
-        Some(curvebook_doc::SheetSection::Analyses) => {
-            let rs = doc.result_sheet(&target_id).ok_or_else(|| format!("result sheet `{target_id}` not found for clipboard export"))?;
-            let mut lines = Vec::new();
-            if let Some(tab) = rs.tabs.first() {
-                if !tab.column_headers.is_empty() {
-                    lines.push(tab.column_headers.join("\t"));
-                }
-                for row in &tab.rows {
-                    let cols: Vec<String> = row
-                        .iter()
-                        .map(|cell| crate::dialogs_canvas::ResultSheetViewState::format_result_cell(cell, rs.analysis.p_value_format))
-                        .collect();
-                    lines.push(cols.join("\t"));
-                }
-            } else {
-                lines.push(rs.title().to_owned());
-            }
-            Ok(SheetClipboardPayload::TextOnly { tsv: lines.join("\n") })
-        }
-        Some(curvebook_doc::SheetSection::Info) => {
-            let info = doc.info_sheet(&target_id).ok_or_else(|| format!("info sheet `{target_id}` not found for clipboard export"))?;
-            let mut lines = vec![info.title.clone()];
-            if !info.notes_markdown.is_empty() {
-                lines.push(info.notes_markdown.clone());
-            }
-            for c in &info.constants {
-                lines.push(format!("{}\t{:?}", c.name, c.value));
-            }
-            Ok(SheetClipboardPayload::TextOnly { tsv: lines.join("\n") })
-        }
-        None => Err(format!("sheet `{target_id}` not found for clipboard export")),
-    }
-}
-
 /// Interactive dialog, wizard, or inline editor opened directly on [`UiApp`] when a menu/shortcut
 /// command needs user-supplied parameters rather than executing a headless engine command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1145,23 +1215,6 @@ impl HostCommandRoute {
     }
 }
 
-fn canvas_preset_route(target: Option<SheetId>, variant: Option<&str>) -> HostCommandRoute {
-    let mut params = sheet_id_obj_or_empty(target);
-    if let Some(obj) = params.as_object_mut() {
-        obj.insert(String::from("preset"), Value::String(variant.unwrap_or("SingleColumn88mm").to_owned()));
-        obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
-    }
-    HostCommandRoute::ui("ui.canvas.applyPreset", params)
-}
-
-fn inspector_tab_route(doc: &ProjectDocument, tab: &str) -> HostCommandRoute {
-    let mut params = sheet_id_obj_or_empty(resolve_graph_sheet_id(doc));
-    if let Some(obj) = params.as_object_mut() {
-        obj.insert(String::from("tab"), Value::String(tab.to_owned()));
-    }
-    HostCommandRoute::ui("ui.inspector.open", params)
-}
-
 fn required_sheet_engine_route(target: Option<SheetId>, missing_msg: impl FnOnce() -> String, cmd: &str) -> Result<Option<HostCommandRoute>, String> {
     let id = target.ok_or_else(missing_msg)?;
     Ok(Some(HostCommandRoute::engine(cmd, json!({ "sheet_id": id.as_str() }))))
@@ -1190,13 +1243,19 @@ pub fn resolve_host_command_route(app: &UiApp, session_file_path: Option<&Path>,
     if let Some(route) = resolve_host_or_ui_route(app, doc, base_cmd, variant)? {
         return Ok(route);
     }
+    if let Some((ui_cmd, params)) = shared_engine_to_ui_route(doc, base_cmd, variant) {
+        return Ok(HostCommandRoute::UiCommand { ui_command_id: ui_cmd, params });
+    }
+    if let Some(params) = build_shared_sheet_engine_params(doc, base_cmd, true)? {
+        return Ok(HostCommandRoute::engine(base_cmd, params));
+    }
     if let Some(route) = resolve_project_or_sheet_route(doc, session_file_path, base_cmd)? {
         return Ok(route);
     }
     if let Some(route) = resolve_table_route(app, doc, base_cmd)? {
         return Ok(route);
     }
-    if let Some(route) = resolve_analysis_export_graph_layout_info_route(doc, base_cmd, variant)? {
+    if let Some(route) = resolve_analysis_export_graph_layout_info_route(doc, base_cmd)? {
         return Ok(route);
     }
 
@@ -1204,6 +1263,9 @@ pub fn resolve_host_command_route(app: &UiApp, session_file_path: Option<&Path>,
 }
 
 fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Result<Option<HostCommandRoute>, String> {
+    if let Some(params) = cycling_ui_command_params(app, base_cmd, variant, false) {
+        return Ok(Some(HostCommandRoute::ui(base_cmd, params)));
+    }
     let route = match base_cmd {
         "window.new" | "file.newWindow" => HostCommandRoute::host("window.new"),
         "window.close" | "file.close" => HostCommandRoute::host("window.close"),
@@ -1217,31 +1279,17 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "file.print" => HostCommandRoute::ui_sheet("ui.print.open", resolve_any_sheet_id(doc)),
         "ui.import.data.open" => HostCommandRoute::dialog(HostDialogOpener::ImportDataPreview, None, None),
         "ui.export.allTablesCsv" => HostCommandRoute::ui("ui.export.allTablesCsv.open", json!({})),
-        "ui.theme.set" => HostCommandRoute::ui("ui.theme.set", json!({ "mode": variant.unwrap_or_else(|| next_theme_mode_name(app.theme.mode)) })),
-        "ui.previewFilter.set" => {
-            HostCommandRoute::ui("ui.previewFilter.set", json!({ "filter": variant.unwrap_or_else(|| next_preview_filter_name(app.preview_filter)) }))
-        }
-        "ui.workspace.preset" => {
-            HostCommandRoute::ui("ui.workspace.preset", json!({ "preset": variant.unwrap_or_else(|| app.next_workspace_preset().as_str()) }))
-        }
         "ui.workspace.reset" => HostCommandRoute::ui("ui.workspace.reset", json!({})),
         "ui.split.toggle" => match variant {
             Some(v) if !v.eq_ignore_ascii_case("toggle") => HostCommandRoute::ui("ui.split.toggle", json!({ "preset": v })),
             _ => HostCommandRoute::ui("ui.split.toggle", json!({})),
         },
         "ui.inspector.openAxes" => HostCommandRoute::ui_sheet("ui.inspector.openAxes", resolve_graph_sheet_id(doc)),
-        "ui.locale.set" => HostCommandRoute::ui("ui.locale.set", json!({ "locale": variant.unwrap_or_else(|| next_locale_code(&app.locale)) })),
-        "ui.canvas.applyPreset" => canvas_preset_route(resolve_renderable_sheet_id(doc), variant),
-        "ui.shortcut.set" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, None, Some("shortcut")),
-        "ui.brush.point" => {
-            let params = match (resolve_data_sheet_id(doc), app.grid.tool.active, app.brushed_cell.as_ref()) {
-                (Some(id), Some(c), _) => json!({ "sheet_id": id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol }),
-                (_, None, Some(b)) => json!({ "sheet_id": b.sheet_id.as_str(), "row": b.row, "col": b.col, "subcol": b.subcol }),
-                (Some(id), None, None) => json!({ "sheet_id": id.as_str(), "row": 0, "col": 0, "subcol": 0 }),
-                (None, _, _) => json!({}),
-            };
-            HostCommandRoute::ui("ui.brush.point", params)
+        "ui.canvas.applyPreset" => {
+            HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(resolve_renderable_sheet_id(doc), variant, "SingleColumn88mm"))
         }
+        "ui.shortcut.set" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, None, Some("shortcut")),
+        "ui.brush.point" => HostCommandRoute::ui("ui.brush.point", build_brush_point_params(app, false)),
         "ui.result.applyRemediation" => HostCommandRoute::ui_sheet("ui.result.inspectDiagnostics", resolve_result_sheet_id(doc)),
         "ui.table.openFormulaBar" => HostCommandRoute::ui_sheet("ui.table.openFormulaBar", resolve_mv_sheet_id(doc)),
         "ui.event.dispatch" => HostCommandRoute::ui(
@@ -1288,25 +1336,12 @@ fn resolve_project_or_sheet_route(
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_any_sheet_id(doc), Some(base_cmd))
         }
         "sheet.createData" => HostCommandRoute::dialog(HostDialogOpener::WelcomeEmptyTable, None, None),
-        "sheet.clonePipeline" => HostCommandRoute::ui_sheet("ui.clonePipeline.open", resolve_any_sheet_id(doc)),
-        "sheet.extractResultTab" => {
-            HostCommandRoute::ui_sheet("ui.analyze.open", resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
-        }
         "sheet.reorder" => HostCommandRoute::engine("sheet.reorder", build_sheet_reorder_params(doc)?),
         "sheet.delete" => {
             let Some(active_id) = doc.active_sheet_id.clone() else {
                 return Err(String::from("no active sheet available for `sheet.delete`"));
             };
             HostCommandRoute::dialog(HostDialogOpener::DeleteSheetConfirm, Some(active_id), None)
-        }
-        "sheet.duplicate"
-        | "sheet.duplicateFamily"
-        | "sheet.freeze"
-        | "sheet.unfreeze"
-        | "sheet.select"
-        | "sheet.clearOrigin"
-        | "sheet.addFloatingNote" => {
-            return required_sheet_engine_route(resolve_any_sheet_id(doc), || format!("no active sheet available for `{base_cmd}`"), base_cmd);
         }
         _ => return Ok(None),
     };
@@ -1333,22 +1368,7 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         "table.setCell" | "table.setCells" | "table.setXCells" | "table.clearCells" | "table.excludeCells" => {
             HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
-        "table.excludeCellsWithReason" => HostCommandRoute::ui_sheet("ui.grid.excludeWithReason", resolve_data_sheet_id(doc)),
         "table.insertRows" | "table.insertColumn" => HostCommandRoute::ui_sheet("ui.table.insertColumnOrRows.open", resolve_data_sheet_id(doc)),
-        "table.randomizeGroups" => HostCommandRoute::ui("ui.table.randomizeGroups", json!({})),
-        "table.randomSampleRows" => {
-            let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
-            HostCommandRoute::ui("ui.table.randomSampleRows", params)
-        }
-        "table.simulateDistributions" => HostCommandRoute::ui("ui.table.simulateDistributions", json!({})),
-        "table.convertArchetype" | "table.setSubcolumnMode" => {
-            HostCommandRoute::ui_sheet("ui.table.convertArchetype.open", resolve_data_sheet_id(doc))
-        }
-        "table.importPlateMap" => HostCommandRoute::ui("ui.import.reshape.open", json!({ "mode": "Plate96" })),
-        "table.importTidyLong" => HostCommandRoute::ui("ui.import.reshape.open", json!({ "mode": "TidyLongPivot" })),
-        "table.setCalculatedVariable" => {
-            HostCommandRoute::ui_sheet("ui.table.openFormulaBar", resolve_mv_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
-        }
         "table.unlinkCalculatedVariable" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd)),
         "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
             HostCommandRoute::dialog(HostDialogOpener::VariablesDialog, resolve_mv_sheet_id(doc), None)
@@ -1379,20 +1399,6 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
                 resolve_data_sheet_id(doc),
                 || String::from("no data sheet available for `table.setDisplayDecimals`"),
                 "table.setDisplayDecimals",
-            );
-        }
-        "table.exportCsv" => {
-            let target = doc
-                .active_sheet_id
-                .as_ref()
-                .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
-                .cloned()
-                .or_else(|| resolve_data_sheet_id(doc))
-                .or_else(|| resolve_result_sheet_id(doc));
-            return required_sheet_engine_route(
-                target,
-                || String::from("no data or result sheet available for `table.exportCsv`"),
-                "table.exportCsv",
             );
         }
         _ => return Ok(None),
@@ -1495,40 +1501,24 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
     }
 }
 
-fn resolve_analysis_export_graph_layout_info_route(
-    doc: &ProjectDocument,
-    base_cmd: &str,
-    variant: Option<&str>,
-) -> Result<Option<HostCommandRoute>, String> {
+fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_cmd: &str) -> Result<Option<HostCommandRoute>, String> {
     let route = match base_cmd {
         "analyze.run" => HostCommandRoute::engine("analyze.run", json!({})),
-        "analysis.add" | "analysis.run" | "stats.run" | "transform.run" | "fit.run" | "stats.pvalueStack" => {
-            HostCommandRoute::ui_sheet("ui.analyze.open", resolve_data_sheet_id(doc))
-        }
+        "transform.run" => HostCommandRoute::ui_sheet("ui.analyze.open", resolve_data_sheet_id(doc)),
         "fit.listUserEquations" | "fit.getUserEquation" | "fit.saveUserEquation" | "fit.deleteUserEquation" | "fit.cloneBuiltinEquation" => {
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd))
         }
         "analysis.updateParams" => HostCommandRoute::dialog(HostDialogOpener::EditAnalysisParameters, resolve_result_sheet_id(doc), None),
         "analysis.retargetData" => HostCommandRoute::dialog(HostDialogOpener::ChangeDataAnalyzed, resolve_result_sheet_id(doc), None),
-        "analysis.exportJson" | "analysis.exportCsv" => {
-            return required_sheet_engine_route(resolve_result_sheet_id(doc), || format!("no result sheet available for `{base_cmd}`"), base_cmd);
-        }
-        "result.generateReport" => {
-            let id = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `result.generateReport`"))?;
-            HostCommandRoute::engine("result.generateReport", json!({ "result_sheet_id": id.as_str() }))
-        }
-        "export.svg" | "file.export_svg" | "export.pdf" | "file.export_pdf" | "export.png" | "file.export_png" | "export.tiff" | "export.jpg" => {
+        "file.export_svg" | "file.export_pdf" | "file.export_png" => {
             let engine_id = match base_cmd {
                 "file.export_svg" => "export.svg",
                 "file.export_pdf" => "export.pdf",
-                "file.export_png" => "export.png",
-                other => other,
+                _ => "export.png",
             };
-            return required_sheet_engine_route(
-                resolve_renderable_sheet_id(doc),
-                || format!("no graph or layout sheet available for `{engine_id}`"),
-                engine_id,
-            );
+            let params = build_shared_sheet_engine_params(doc, engine_id, true)?
+                .ok_or_else(|| format!("no graph or layout sheet available for `{engine_id}`"))?;
+            HostCommandRoute::engine(engine_id, params)
         }
         "export.pptx" => {
             let id = resolve_renderable_sheet_id(doc).ok_or_else(|| String::from("no graph or layout sheet available for `export.pptx`"))?;
@@ -1543,53 +1533,7 @@ fn resolve_analysis_export_graph_layout_info_route(
                 return Err(String::from("no graph, layout, or result sheet available for `export.docx`"));
             }
         }
-        "graph.exportSvg" | "graph.exportPdf" | "graph.exportPng" | "graph.exportEmf" => {
-            return required_sheet_engine_route(resolve_graph_sheet_id(doc), || format!("no graph sheet available for `{base_cmd}`"), base_cmd);
-        }
-        "layout.exportEmf" => {
-            return required_sheet_engine_route(
-                resolve_layout_sheet_id(doc),
-                || String::from("no layout sheet available for `layout.exportEmf`"),
-                "layout.exportEmf",
-            );
-        }
-        _ => return resolve_graph_layout_info_only_route(doc, base_cmd, variant),
-    };
-    Ok(Some(route))
-}
-
-fn resolve_graph_layout_info_only_route(doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Result<Option<HostCommandRoute>, String> {
-    let route = match base_cmd {
-        "graph.create" => {
-            let ds_id = resolve_data_sheet_id(doc).ok_or_else(|| String::from("no data sheet available for `graph.create`"))?;
-            HostCommandRoute::engine("graph.create", json!({ "data_sheet_id": ds_id.as_str() }))
-        }
-        "graph.initialize" => {
-            return required_sheet_engine_route(
-                resolve_uninit_or_graph_sheet_id(doc),
-                || String::from("no graph sheet available for `graph.initialize`"),
-                "graph.initialize",
-            );
-        }
-        "graph.setKind" => HostCommandRoute::ui_sheet("ui.changeGraphType.open", resolve_graph_sheet_id(doc)),
-        "graph.setSpec" | "graph.setSeries" => inspector_tab_route(doc, "data"),
-        "graph.setAxes" | "graph.setAdditionalTicks" => inspector_tab_route(doc, "axes"),
-        "graph.addComparisonBrackets" | "graph.setCompactLetterDisplay" => {
-            HostCommandRoute::ui_sheet("ui.graph.pairwise.open", resolve_graph_sheet_id(doc))
-        }
-        "graph.setRegressionOverlay" | "graph.addAnnotation" => {
-            HostCommandRoute::ui_sheet("ui.graph.insertModelEquation", resolve_graph_sheet_id(doc))
-        }
-        "graph.formatSelectedPoints" => HostCommandRoute::ui_sheet("ui.formatPoints.open", resolve_graph_sheet_id(doc)),
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
-        "graph.applyCanvasPreset" => canvas_preset_route(resolve_graph_sheet_id(doc), variant),
-        "graph.preflightCheck" => HostCommandRoute::ui_sheet("ui.canvas.preflight", resolve_renderable_sheet_id(doc)),
-        "layout.setSpec" | "layout.addPanel" => HostCommandRoute::ui_sheet("ui.layout.composer.open", resolve_layout_sheet_id(doc)),
-        "layout.alignOrigins" => {
-            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.alignOrigins`"))?;
-            HostCommandRoute::engine("layout.alignOrigins", json!({ "sheet_id": id.as_str(), "align": true, "normalize_bounds": true }))
-        }
-        "layout.applyCanvasPreset" => canvas_preset_route(resolve_layout_sheet_id(doc), variant),
         "edit.pasteResultTable" => {
             let src = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `edit.pasteResultTable`"))?;
             let target =
@@ -1793,4 +1737,53 @@ pub fn match_routed_host_shortcut(app: &UiApp, key: &str, modifiers: KeyModifier
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canvas_preset_params_are_pascal_case_across_routing_tables() -> Result<(), String> {
+        let mut app = UiApp::new();
+        let _ = app
+            .execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false }))
+            .map_err(|e| e.to_string())?;
+        let _ = app
+            .execute_command("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-1", "kind": "xy", "initialized": true }))
+            .map_err(|e| e.to_string())?;
+        let _ = app
+            .execute_command("layout.create", json!({ "sheet_id": "l-1", "title": "Main Layout", "preset": "double_column" }))
+            .map_err(|e| e.to_string())?;
+
+        let ctx_graph = contextual_command_params(&app, "graph.applyCanvasPreset");
+        assert_eq!(ctx_graph["preset"], json!("SingleColumn88mm"));
+        assert_eq!(ctx_graph["resize_mode"], json!("KeepTypographyPt"));
+        let _ = app.execute_command("graph.applyCanvasPreset", ctx_graph).map_err(|e| e.to_string())?;
+
+        let ctx_layout = contextual_command_params(&app, "layout.applyCanvasPreset");
+        assert_eq!(ctx_layout["preset"], json!("DoubleColumn180mm"));
+        assert_eq!(ctx_layout["resize_mode"], json!("KeepTypographyPt"));
+        let _ = app.execute_command("layout.applyCanvasPreset", ctx_layout).map_err(|e| e.to_string())?;
+
+        let route = resolve_host_command_route(&app, None, "graph.applyCanvasPreset")?;
+        assert!(matches!(
+            route,
+            HostCommandRoute::UiCommand { ref ui_command_id, ref params }
+                if ui_command_id == "ui.canvas.applyPreset"
+                    && params["preset"] == json!("SingleColumn88mm")
+                    && params["resize_mode"] == json!("KeepTypographyPt")
+        ));
+
+        let palette_route = crate::egui_shell::command_palette::resolve_shell_command_route(&app, "graph.applyCanvasPreset", false)
+            .ok_or("missing shell palette route for graph.applyCanvasPreset")?;
+        assert!(matches!(
+            palette_route,
+            crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { ref command_id, ref params }
+                if command_id == "ui.canvas.applyPreset"
+                    && params["preset"] == json!("SingleColumn88mm")
+                    && params["resize_mode"] == json!("KeepTypographyPt")
+        ));
+        Ok(())
+    }
 }

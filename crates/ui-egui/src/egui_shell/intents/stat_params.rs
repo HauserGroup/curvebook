@@ -1,8 +1,7 @@
 //! Typed executors for `StatParamsIntent` and `AnalyzePickerIntent` (retiring pre-R15 `views/*` custom dispatch).
 
 use curvebook_doc::{
-    AnalysisKind, ContingencySpec, MultiplicityMethod, OneWayMethod, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, SurvivalAnalysisSpec,
-    TwoGroupMethod,
+    AnalysisKind, ContingencySpec, MultiplicityMethod, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, SurvivalAnalysisSpec, TwoGroupMethod,
 };
 use curvebook_engine::EngineError;
 use curvebook_math::SafeClamp;
@@ -11,9 +10,8 @@ use super::{AnalyzePickerIntent, ContingencyCiTarget, DiagToggleFlag, StatParams
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice, EditAnalysisParametersState};
 use crate::modal_predicates::{
-    is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled,
-    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed, r3_control_column_picker, r4_two_group_diagnostics,
-    r6_contingency_ci_selector, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner, source_table_shape,
+    r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r3_control_column_picker, r4_two_group_diagnostics, r6_contingency_ci_selector,
+    r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner, source_table_shape,
 };
 
 fn conflict(msg: impl Into<String>) -> EngineError {
@@ -148,25 +146,25 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::StepTwoGroupHypothetical { delta } => step_hypothetical_value(app, delta),
         StatParamsIntent::CycleContingencyCi { which } => cycle_contingency_ci(app, which)?,
         StatParamsIntent::ToggleCorrAllPairs => {
-            let next = !app.canvas_dialogs.edit_params.correlation_all_pairs;
+            let next = !app.canvas_dialogs.edit_params.mv_corr.correlation_all_pairs;
             app.canvas_dialogs.edit_params.set_correlation_all_pairs(next);
         }
         StatParamsIntent::ToggleCorrHeatmap => {
-            let gate = r7_correlation_heatmap_toggle(app.canvas_dialogs.edit_params.correlation_all_pairs);
+            let gate = r7_correlation_heatmap_toggle(app.canvas_dialogs.edit_params.mv_corr.correlation_all_pairs);
             if !gate.enabled {
                 return Err(conflict(gate.disabled_reason.unwrap_or_default()));
             }
-            let next = !app.canvas_dialogs.edit_params.correlation_heatmap;
+            let next = !app.canvas_dialogs.edit_params.mv_corr.correlation_heatmap;
             app.canvas_dialogs.edit_params.set_correlation_heatmap(next).map_err(conflict)?;
         }
         StatParamsIntent::TogglePcaBiplot => {
-            app.canvas_dialogs.edit_params.pca_biplot = !app.canvas_dialogs.edit_params.pca_biplot;
+            app.canvas_dialogs.edit_params.mv_corr.pca_biplot = !app.canvas_dialogs.edit_params.mv_corr.pca_biplot;
         }
         StatParamsIntent::ToggleClusteringDendrogram => {
-            app.canvas_dialogs.edit_params.clustering_dendrogram = !app.canvas_dialogs.edit_params.clustering_dendrogram;
+            app.canvas_dialogs.edit_params.mv_corr.clustering_dendrogram = !app.canvas_dialogs.edit_params.mv_corr.clustering_dendrogram;
         }
         StatParamsIntent::ToggleCurveCalculusGraph => {
-            app.canvas_dialogs.edit_params.curve_calculus_create_graph = !app.canvas_dialogs.edit_params.curve_calculus_create_graph;
+            app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph = !app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph;
         }
         StatParamsIntent::ToggleDiag { flag } => toggle_diag_flag(app, flag)?,
     }
@@ -236,89 +234,11 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
 }
 
 fn set_one_way_method(app: &mut UiApp, method_name: &str) -> Result<(), EngineError> {
-    let ep = &app.canvas_dialogs.edit_params;
-    let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
-    let norm = method_name.trim().to_ascii_lowercase();
-    let wants_nonparam = matches!(norm.as_str(), "kruskal" | "kruskal_wallis" | "friedman");
-    let wants_paired = matches!(norm.as_str(), "rm" | "repeated_measures" | "lognormal_rm" | "lognormal_repeated_measures" | "friedman");
-    let wants_lognormal =
-        matches!(norm.as_str(), "lognormal_ordinary" | "lognormal_welch" | "lognormal_welch_bf" | "lognormal_rm" | "lognormal_repeated_measures");
-    if wants_nonparam {
-        let g = r2_assume_gaussian_allowed(app.document(), src);
-        if !g.enabled {
-            return Err(conflict(g.disabled_reason.unwrap_or_else(|| String::from("Nonparametric tests unavailable"))));
-        }
-    }
-    if wants_lognormal {
-        let lg = r2_one_way_lognormal_allowed(true, app.document(), src);
-        if !lg.enabled {
-            return Err(conflict(lg.disabled_reason.unwrap_or_else(|| String::from("Lognormal ANOVA unavailable"))));
-        }
-    }
-    if wants_paired {
-        let p = r1_paired_or_matched_allowed(app.document(), src);
-        if !p.enabled {
-            return Err(conflict(p.disabled_reason.unwrap_or_else(|| String::from("Repeated measures unavailable"))));
-        }
-    }
-    let saved_gg = app.canvas_dialogs.edit_params.saved_rm_geisser_greenhouse;
-    let next_method = match norm.as_str() {
-        "ordinary" | "ordinary_anova" | "anova" => OneWayMethod::OrdinaryAnova,
-        "welch" | "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
-        "kruskal" | "kruskal_wallis" => OneWayMethod::KruskalWallis,
-        "friedman" => OneWayMethod::Friedman,
-        "rm" | "repeated_measures" => OneWayMethod::RepeatedMeasures { geisser_greenhouse: saved_gg },
-        "lognormal_ordinary" => OneWayMethod::LognormalOrdinary,
-        "lognormal_welch" | "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
-        "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
-        other => return Err(conflict(format!("unknown one-way ANOVA method `{other}`"))),
-    };
-    app.canvas_dialogs.edit_params.set_one_way_method(next_method);
-    if wants_nonparam && let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
-        let mut kind = spec.kind.clone();
-        if let AnalysisKind::OneWayAnova(ref mut a) = kind
-            && !matches!(a.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum)
-        {
-            app.canvas_dialogs.edit_params.saved_one_way_param_posthoc = a.multiplicity.method;
-            a.multiplicity.method = MultiplicityMethod::DunnRankSum;
-            spec.update_kind(kind);
-        }
-    } else if !wants_nonparam && let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
-        let mut kind = spec.kind.clone();
-        if let AnalysisKind::OneWayAnova(ref mut a) = kind
-            && a.multiplicity.method == MultiplicityMethod::DunnRankSum
-        {
-            a.multiplicity.method = if a.multiplicity.selected_pairs.is_some() {
-                MultiplicityMethod::Sidak
-            } else {
-                app.canvas_dialogs.edit_params.saved_one_way_param_posthoc
-            };
-            spec.update_kind(kind);
-            app.canvas_dialogs.edit_params.sync_rule_flags_from_kind();
-        }
-    }
-    Ok(())
+    app.canvas_dialogs.edit_params.set_one_way_method_named(app.session.document(), method_name).map_err(conflict)
 }
 
 fn handle_toggle_gg(app: &mut UiApp) -> Result<(), EngineError> {
-    let ep = &app.canvas_dialogs.edit_params;
-    let reml_active = is_reml_mixed_effects_active(ep, app.document());
-    let gate = r1b_sphericity_correction(ep.paired_or_matched, reml_active);
-    if !gate.enabled {
-        return Err(conflict(gate.disabled_reason.unwrap_or_default()));
-    }
-    let cur = ep.draft.as_ref().is_none_or(|d| {
-        !matches!(
-            d.kind,
-            AnalysisKind::OneWayAnova(ref a)
-                if matches!(
-                    a.method,
-                    OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }
-                        | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-                )
-        )
-    });
-    app.canvas_dialogs.edit_params.set_geisser_greenhouse(!cur).map_err(conflict)
+    app.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(conflict)
 }
 
 fn set_factorial_residual_cov(app: &mut UiApp, raw: &str) -> Result<(), EngineError> {
@@ -337,26 +257,8 @@ fn set_factorial_residual_cov(app: &mut UiApp, raw: &str) -> Result<(), EngineEr
 }
 
 fn set_multiplicity_method(app: &mut UiApp, raw: &str) -> Result<(), EngineError> {
-    let ep = &app.canvas_dialogs.edit_params;
-    let method = parse_mult_method(raw, ep.control_column)?;
-    if matches!(ep.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::MultipleRowTTests(_))) {
-        if !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(method) {
-            return Err(conflict(format!("Multiple-row t-tests only support raw-p multiplicity adjustments (not `{method:?}`).")));
-        }
-        if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
-            && let AnalysisKind::MultipleRowTTests(mut mr) = spec.kind.clone()
-        {
-            mr.multiplicity.method = method;
-            spec.update_kind(AnalysisKind::MultipleRowTTests(mr));
-        }
-        return Ok(());
-    }
-    let reml_active = is_reml_mixed_effects_active(ep, app.document());
-    let gate = r1b_post_hoc_option_enabled(ep.assume_gaussian, reml_active, method);
-    if !gate.enabled {
-        return Err(conflict(gate.disabled_reason.unwrap_or_default()));
-    }
-    app.canvas_dialogs.edit_params.set_multiplicity_method(method).map_err(conflict)
+    let method = parse_mult_method(raw, app.canvas_dialogs.edit_params.control_column)?;
+    app.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(conflict)
 }
 
 fn step_multiplicity_threshold(app: &mut UiApp, delta: f64) {
