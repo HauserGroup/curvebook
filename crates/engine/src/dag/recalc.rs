@@ -27,13 +27,20 @@ pub(super) fn recalculate_project_scoped(
 ) -> Result<(RecalcReport, usize), EngineError> {
     check_recalc_cancelled(cancelled)?;
     let (order, dependents) = topological_order_with_dependents(doc)?;
-    let has_imported_results = doc
+    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_links));
+    let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
+    let imported_direct_sources: HashSet<SheetId> = doc
         .result_sheets
         .iter()
-        .any(|rs| rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot);
-    let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_links));
-    let upstream_edit_closure = has_imported_results.then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
-    let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
+        .filter(|rs| {
+            in_scope(&rs.id)
+                && rs.status != ResultStatus::ImportedStale
+                && (rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot)
+        })
+        .filter_map(|rs| rs.analysis.source_sheet_id.clone())
+        .collect();
+    let upstream_edit_closure =
+        (!imported_direct_sources.is_empty()).then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
 
     // Only dirty unfrozen data sheets with links or calculated variables can mutate data or fail.
     // Also stage a lightweight working clone when cancellation could abort mid-pass across multiple
@@ -57,7 +64,7 @@ pub(super) fn recalculate_project_scoped(
                     report.skipped_frozen_sheets.push(sheet_id);
                 }
             } else if let Some(res_idx) = doc.result_sheets.iter().position(|s| s.id == sheet_id) {
-                let before_rs = has_imported_results.then(|| doc.result_sheets.get(res_idx).cloned()).flatten();
+                let before_rs = imported_direct_sources.contains(&sheet_id).then(|| doc.result_sheets.get(res_idx).cloned()).flatten();
                 match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
                     RecomputeOutcome::Updated => {
                         let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
@@ -108,7 +115,8 @@ pub(super) fn recalculate_project_scoped(
             continue;
         }
         if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
-            let before_archetype = has_imported_results.then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
+            let before_archetype =
+                imported_direct_sources.contains(&sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
             let evaluated =
                 evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget);
             match evaluated {
@@ -126,7 +134,7 @@ pub(super) fn recalculate_project_scoped(
                 }
             }
         } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == sheet_id) {
-            let before_rs = has_imported_results.then(|| working.result_sheets.get(res_idx).cloned()).flatten();
+            let before_rs = imported_direct_sources.contains(&sheet_id).then(|| working.result_sheets.get(res_idx).cloned()).flatten();
             match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled) {
                 Ok(RecomputeOutcome::Updated) => {
                     let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
