@@ -43,6 +43,33 @@ assert metainfo.findtext("id") == APP_ID
 assert metainfo.findtext("name") == "CurveBook"
 assert metainfo.findtext("launchable") == f"{APP_ID}.desktop"
 assert metainfo.findtext("provides/binary") == "curvebook"
+assert metainfo.find("url[@type='vcs-browser']") is not None
+screenshots = metainfo.findall("screenshots/screenshot")
+assert screenshots and any(s.get("type") == "default" for s in screenshots)
+for shot in screenshots:
+    img = shot.find("image")
+    assert img is not None and (img.text or "").startswith("https://curvebook.org/images/")
+    assert shot.findtext("caption")
+
+with open(f"packaging/linux/flatpak/{APP_ID}.yml", encoding="utf-8") as fh:
+    flatpak_manifest = fh.read()
+check_clean("flatpak manifest", flatpak_manifest)
+assert f"id: {APP_ID}" in flatpak_manifest
+assert "command: curvebook" in flatpak_manifest
+assert "cargo-sources.json" in flatpak_manifest
+flatpak_active = "\n".join(
+    line.split("#", 1)[0] for line in flatpak_manifest.splitlines()
+)
+for forbidden_arg in (
+    "--share=network",
+    "--socket=cups",
+    "--filesystem=home",
+    "--filesystem=host",
+    "--filesystem=xdg-documents",
+):
+    assert forbidden_arg not in flatpak_active, (
+        f"flatpak manifest must not grant {forbidden_arg}"
+    )
 
 with open(f"packaging/linux/{APP_ID}.mime.xml", encoding="utf-8") as fh:
     mime = fh.read()
@@ -67,3 +94,5 @@ assert win_policy["componentGuids"]["DesktopShortcut"] == "5BFAC2A4-683C-40C9-B5
 
 print("CurveBook package identity ok")
 PYEOF
+
+python3 packaging/linux/flatpak/generate-cargo-sources.py --check

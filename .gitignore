@@ -12,6 +12,10 @@
 .DS_Store
 # Optional external font directory for CURVEBOOK_FONTS_DIR
 /fonts
+# Local Flatpak build output and generated offline crate manifest
+/build-flatpak
+/.flatpak-builder
+/packaging/linux/flatpak/cargo-sources.json
 # Secrets and local agent settings
 .env*
 *.pem
