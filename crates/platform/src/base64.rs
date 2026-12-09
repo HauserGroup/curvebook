@@ -208,6 +208,19 @@ pub fn decode(input: &str) -> Result<Vec<u8>, Base64Error> {
     decode_capped(input, usize::MAX)
 }
 
+/// Decode a standard RFC 4648 Base64 string (ignoring ASCII whitespace), returning an empty
+/// `Vec<u8>` when `input` is empty or contains only ASCII whitespace.
+///
+/// # Errors
+/// Returns [`Base64Error::InvalidLength`], [`Base64Error::InvalidPadding`], or
+/// [`Base64Error::InvalidCharacter`] on malformed non-empty input.
+pub fn decode_allowing_empty(input: &str) -> Result<Vec<u8>, Base64Error> {
+    if input.bytes().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Vec::new());
+    }
+    decode(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Base64Error, decode, decode_capped, encode};
@@ -302,6 +315,14 @@ mod tests {
         // Oversized raw whitespace input fails early before scanning.
         let huge_ws = " ".repeat(2048);
         assert_eq!(decode_capped(&huge_ws, 16), Err(Base64Error::MaxSizeExceeded { max_bytes: 16 }));
+    }
+
+    #[test]
+    fn decode_allowing_empty_handles_empty_whitespace_and_valid_payloads() {
+        assert_eq!(super::decode_allowing_empty(""), Ok(Vec::new()));
+        assert_eq!(super::decode_allowing_empty(" \t\r\n "), Ok(Vec::new()));
+        assert_eq!(super::decode_allowing_empty("Zm9v"), Ok(b"foo".to_vec()));
+        assert_eq!(super::decode_allowing_empty("abc"), Err(Base64Error::InvalidLength { len: 3 }));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use curvebook_engine::services::{command_step_writes_filesystem, serialized_json
 use curvebook_engine::{EngineError, Session};
 use serde_json::{Map, Value, json};
 
-use super::dispatch::{
+use super::batch::{
     MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result,
 };
 use super::{MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult};

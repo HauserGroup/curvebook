@@ -156,8 +156,22 @@ pub(crate) const fn file_identity_from_meta(_meta: &Metadata) -> Option<FileIden
     None
 }
 
+fn normalized_path_for_compare(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    if let Some(name) = path.file_name() {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return Some(canon_parent.join(name));
+        }
+    }
+    std::path::absolute(path).ok()
+}
+
 /// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative
-/// segments, and OS file identity where available).
+/// segments, non-existent leaves under canonicalizable parents, and OS file identity where
+/// available).
 #[must_use]
 pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -169,10 +183,8 @@ pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     {
         return true;
     }
-    let ca = std::fs::canonicalize(a).or_else(|_| std::path::absolute(a));
-    let cb = std::fs::canonicalize(b).or_else(|_| std::path::absolute(b));
-    match (ca, cb) {
-        (Ok(pa), Ok(pb)) => pa == pb,
+    match (normalized_path_for_compare(a), normalized_path_for_compare(b)) {
+        (Some(pa), Some(pb)) => pa == pb,
         _ => false,
     }
 }
@@ -2022,6 +2034,27 @@ mod tests {
         assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&file, 1024).unwrap(), Some((payload.to_vec(), fp)));
         assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&missing, 1024).unwrap(), None);
         assert!(matches!(super::read_regular_file_bytes_with_fingerprint(&file, payload.len() - 1), Err(PlatformError::FileTooLarge { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_refer_to_same_file_canonicalizes_parent_for_nonexistent_leaves() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("same-file-parent-canon");
+        let real_sub = dir.join("real");
+        std::fs::create_dir(&real_sub).unwrap();
+        let link_sub = dir.join("alias");
+        symlink(&real_sub, &link_sub).unwrap();
+
+        let missing_via_real = real_sub.join("future.csv");
+        let missing_via_link = link_sub.join("future.csv");
+        let other_via_link = link_sub.join("other.csv");
+
+        assert!(super::paths_refer_to_same_file(&missing_via_real, &missing_via_link));
+        assert!(!super::paths_refer_to_same_file(&missing_via_real, &other_via_link));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

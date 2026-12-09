@@ -455,7 +455,7 @@ fn read_graph_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
             uri: uri.to_owned(),
             mime_type: String::from("image/png"),
             text: None,
-            blob: Some(crate::tools::encode_base64(&artifact.bytes)),
+            blob: Some(curvebook_platform::base64::encode(&artifact.bytes)),
         }]),
         GraphResourceFormat::Svg => {
             let svg = String::from_utf8(artifact.bytes).map_err(|err| ResourceError::Internal(format!("SVG UTF-8 decode failed: {err}")))?;
@@ -586,54 +586,6 @@ pub(crate) fn format_result_sheet_as_sheet_resource(uri: &str, view: &ResultShee
         obj.insert(String::from("inference_availability"), Value::String(String::from("NotApplicableInRobustMode")));
     }
     payload
-}
-
-pub(crate) fn normalize_live_non_analysis_sheet_resource(val: &mut Value, uri: &str) {
-    let Some(obj) = val.as_object_mut() else {
-        return;
-    };
-    obj.insert(String::from("uri"), Value::String(uri.to_owned()));
-    let section = obj.get("section").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
-    if !section.is_empty() {
-        obj.insert(String::from("section"), Value::String(section.clone()));
-    }
-    match section.as_str() {
-        "data" => {
-            obj.remove("cols");
-            if let Some(entries) = obj.remove("linked_regions_entries") {
-                obj.insert(String::from("linked_regions"), entries);
-            } else if obj.get("linked_regions").is_some_and(Value::is_u64) {
-                obj.insert(String::from("linked_regions"), json!([]));
-            }
-        }
-        "info" => {
-            if let Some(entries) = obj.remove("constants_entries") {
-                obj.insert(String::from("constants"), entries);
-            }
-        }
-        "graphs" => {
-            obj.remove("kind");
-            obj.remove("spec_kind");
-            obj.remove("width_pt");
-            obj.remove("height_pt");
-            obj.remove("primary_source_sheet_id");
-            obj.remove("series_count");
-            obj.remove("annotations_count");
-            obj.remove("comparisons_count");
-            obj.remove("series_summary");
-        }
-        "layouts" => {
-            obj.remove("items");
-            obj.remove("width_pt");
-            obj.remove("height_pt");
-            obj.remove("width");
-            obj.remove("height");
-            obj.remove("unit");
-            obj.remove("orientation");
-            obj.remove("items_count");
-        }
-        _ => {}
-    }
 }
 
 fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &ResourceQuery) -> Result<Vec<ResourceContent>, ResourceError> {
@@ -973,7 +925,7 @@ mod tests {
     use serde_json::json;
 
     use super::{ResourceError, list_resource_templates, list_resources, read_live_graph_resource_params, read_resource, split_resource_query};
-    use crate::tools::decode_base64;
+    use curvebook_platform::base64::decode_allowing_empty;
 
     fn sample_doc_with_graph_and_layout() -> ProjectDocument {
         let mut doc = ProjectDocument::new("Graph Resource Test").expect("project");
@@ -1035,13 +987,13 @@ mod tests {
         assert_eq!(png.mime_type, "image/png");
         assert!(png.text.is_none());
         let b64 = png.blob.as_deref().expect("PNG blob");
-        let bytes = decode_base64(b64).expect("valid base64");
+        let bytes = decode_allowing_empty(b64).expect("valid base64");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "decoded blob must be PNG");
         let png_json = serde_json::to_value(png).expect("serialize png content");
         assert!(png_json.get("text").is_none() && png_json.get("blob").is_some());
 
         let dpi_items = read_resource(&doc, "graph://graph-1?format=png&dpi=72").expect("72 DPI PNG read");
-        let dpi_bytes = decode_base64(dpi_items.first().expect("item").blob.as_deref().expect("blob")).expect("valid base64");
+        let dpi_bytes = decode_allowing_empty(dpi_items.first().expect("item").blob.as_deref().expect("blob")).expect("valid base64");
         assert!(dpi_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let svg_items = read_resource(&doc, "graph://graph-1?format=svg").expect("SVG read");

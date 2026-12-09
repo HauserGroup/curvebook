@@ -1,0 +1,662 @@
+//! `render_preview` and `export` MCP tool handlers, inline byte budgets, and figure warnings.
+
+use std::path::Path;
+
+use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_engine::EngineError;
+use curvebook_engine::services::{
+    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterMetadata,
+    RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi,
+    parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, pdf_color_space_str, pdf_version_str, resolve_preview_sheet_id,
+    resolve_tidy_flag, tiff_compression_str,
+};
+use curvebook_pdf::{PdfColorSpace, PdfVersion};
+use curvebook_platform::base64::{decode_allowing_empty as decode_base64, encode as encode_base64};
+use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
+use serde_json::{Map, Value, json};
+
+use super::save::{detect_foreign_export_format, handle_foreign_project_export};
+use super::{
+    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, emit_warning_log_from_result, guard_non_project_write_target, resolve_mcp_path,
+    validate_extension_matches_format,
+};
+use crate::errors::{self, StructuredErrorPayload};
+use crate::gui_tools::reject_unknown_args;
+use crate::tools::{
+    ContentBlock, MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, optional_bool, optional_non_empty_str,
+    optional_u32_bounded, required_non_empty_str,
+};
+
+/// Handle `render_preview`: compile GraphSheet/LayoutSheet and rasterize PNG preview with metadata.
+pub(crate) fn handle_render_preview(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
+    if let Some(cancelled) = check_not_cancelled(state, "render_preview") {
+        return Ok(cancelled);
+    }
+    reject_unknown_args("render_preview", args, &["sheet_id", "width_px", "height_px", "dpi"])?;
+    let sheet_id = optional_non_empty_str(args, "sheet_id")?;
+    let dpi = parse_dpi(args.get("dpi"), DEFAULT_PREVIEW_DPI).map_err(|err| ToolCallError::InvalidParams(err.message().to_owned()))?;
+    let requested_w = optional_u32_bounded(args, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    let requested_h = optional_u32_bounded(args, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    state.emit_progress(0, Some(1), Some("render_preview:start"));
+
+    let result = if let Some(port) = state.control_port() {
+        let mut remote = match state.send_live_control(
+            "render.preview",
+            json!({
+                "sheet_id": sheet_id,
+                "dpi": dpi,
+                "width_px": requested_w,
+                "height_px": requested_h,
+            }),
+        ) {
+            Ok(v) => v,
+            Err(err) => return Ok(errors::result_from_payload(&err)),
+        };
+        let Some(b64) = remote.get("data_base64").and_then(Value::as_str).map(str::to_owned) else {
+            return Ok(errors::result_from_code(ErrorCode::InternalError, "live render.preview response missing data_base64"));
+        };
+        if let Some(obj) = remote.as_object_mut() {
+            obj.remove("data_base64");
+            obj.remove("encoding");
+            obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
+            obj.insert(String::from("control_port"), json!(port));
+        }
+        let metadata_text = serde_json::to_string_pretty(&remote).unwrap_or_default();
+        ToolCallResult {
+            content: vec![ContentBlock::Image { data: b64, mime_type: String::from("image/png") }, ContentBlock::Text { text: metadata_text }],
+            is_error: false,
+            structured_content: Some(remote),
+        }
+    } else {
+        let doc = state.session().document();
+        let (target_id, sheet_kind) = match resolve_preview_sheet_id(doc, sheet_id.as_deref()) {
+            Ok(found) => found,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+        let scene = match compile_visual_scene_for_sheet(doc, &target_id) {
+            Ok(scene) => scene,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+        let cancel = state.current_cancel_token();
+        let mut spec = ExportOptionsSpec::new(DocumentExportFormat::Png);
+        spec.sheet_id = Some(target_id.clone());
+        spec.width_px = requested_w;
+        spec.height_px = requested_h;
+        spec.dpi = Some(dpi);
+        let req = match spec.into_artifact_request(doc, true) {
+            Ok(req) => req,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+        let artifact = match export_document_artifact(doc, &req, Some(&cancel), "render_preview") {
+            Ok(art) => art,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+        let raster = artifact.raster.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi });
+
+        let metadata = json!({
+            "sheet_id": target_id.as_str(),
+            "sheet_kind": sheet_kind,
+            "title": scene.title,
+            "width_px": raster.width_px,
+            "height_px": raster.height_px,
+            "dpi": raster.dpi,
+            "width_pt": scene.width_pt,
+            "height_pt": scene.height_pt,
+            "png_bytes": artifact.bytes.len(),
+            "primitives_count": scene.primitives.len(),
+            "warnings": scene.warnings,
+        });
+        let metadata_text = serde_json::to_string_pretty(&metadata).unwrap_or_default();
+
+        ToolCallResult {
+            content: vec![
+                ContentBlock::Image { data: encode_base64(&artifact.bytes), mime_type: String::from("image/png") },
+                ContentBlock::Text { text: metadata_text },
+            ],
+            is_error: false,
+            structured_content: Some(metadata),
+        }
+    };
+
+    emit_warning_log_from_result(state, "curvebook.export", "render_preview", Some("png"), &result);
+    if !result.is_error {
+        state.emit_progress(1, Some(1), Some("render_preview:done"));
+    }
+    Ok(result)
+}
+
+/// Handle `export` delegated to [`export_document_artifact`] with `WorkdirGuard` path checks
+/// and atomic writes (`write_atomic`).
+pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
+    if let Some(cancelled) = check_not_cancelled(state, "export") {
+        return Ok(cancelled);
+    }
+    reject_unknown_args(
+        "export",
+        args,
+        &[
+            "format",
+            "sheet_id",
+            "output_path",
+            "path",
+            "experimental",
+            "width_px",
+            "height_px",
+            "dpi",
+            "tiff_compression",
+            "transparent_bg",
+            "grayscale",
+            "jpeg_quality",
+            "pdf_color_space",
+            "pdf_version",
+            "pdf_outline_text",
+            "ttf_font",
+            "all_graphs",
+            "svg_precision",
+            "svg_outline_text",
+            "pretty",
+            "tidy",
+            "tab_id",
+            "csv_delimiter",
+        ],
+    )?;
+    let raw_format = required_non_empty_str(args, "format")?;
+    let experimental = optional_bool(args, "experimental")?.unwrap_or(false);
+    let output_path = optional_non_empty_str(args, "output_path")?.or(optional_non_empty_str(args, "path")?);
+    if let Some(foreign_fmt) = detect_foreign_export_format(Some(&raw_format), None) {
+        let resolved_path = match output_path.as_deref() {
+            Some(raw) => match resolve_mcp_path(state, raw) {
+                Ok(p) => Some(p),
+                Err(err) => return Ok(errors::result_from_engine_error(&err)),
+            },
+            None => None,
+        };
+        if let Some(dest) = resolved_path.as_deref() {
+            validate_extension_matches_format("export", dest, foreign_fmt)?;
+        }
+        state.emit_progress(0, Some(1), Some("export:start"));
+        let result = handle_foreign_project_export(state, foreign_fmt, resolved_path.as_deref(), experimental, false)?;
+        emit_warning_log_from_result(state, "curvebook.export", "export", Some(foreign_fmt), &result);
+        if !result.is_error {
+            state.emit_progress(1, Some(1), Some("export:done"));
+        }
+        return Ok(result);
+    }
+    let format = DocumentExportFormat::parse(&raw_format).map_err(|err| ToolCallError::InvalidParams(err.message().to_owned()))?;
+
+    let sheet_id = optional_non_empty_str(args, "sheet_id")?;
+    let (mut spec, ttf_font) = parse_mcp_export_spec(args, format, sheet_id)?;
+
+    let resolved_path = match output_path.as_deref() {
+        Some(raw) => match resolve_mcp_path(state, raw) {
+            Ok(p) => Some(p),
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        },
+        None => None,
+    };
+    let format_str = format.as_str();
+    if let Some(dest) = resolved_path.as_deref() {
+        validate_extension_matches_format("export", dest, format_str)?;
+        if let Err(err_res) = guard_non_project_write_target(state, dest, format_str, None) {
+            return Ok(err_res);
+        }
+    }
+
+    let resolved_ttf_font = match ttf_font.as_deref() {
+        Some(raw) => match resolve_mcp_path(state, raw) {
+            Ok(p) => Some(p),
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        },
+        None => None,
+    };
+
+    state.emit_progress(0, Some(1), Some("export:start"));
+    let result = if let Some(port) = state.control_port() {
+        if resolved_path.is_none()
+            && format == DocumentExportFormat::Tiff
+            && let Err(err) = validate_inline_uncompressed_tiff_dimensions(
+                spec.width_px,
+                spec.height_px,
+                spec.tiff_compression,
+                spec.transparent_bg,
+                spec.grayscale,
+            )
+        {
+            return Ok(errors::result_from_payload(&err));
+        }
+        let mut live_params = json!({
+            "format": format_str,
+            "sheet_id": spec.sheet_id.as_ref().map(SheetId::as_str),
+            "pretty": spec.pretty,
+            "tidy": spec.tidy,
+            "tab_id": spec.tab_id,
+            "csv_delimiter": spec.csv_options.as_ref().map(|c| c.delimiter.to_string()),
+            "svg_precision": spec.svg_precision,
+            "svg_outline_text": spec.svg_outline_text,
+            "pdf_color_space": pdf_color_space_str(spec.pdf_color_space),
+            "pdf_version": pdf_version_str(spec.pdf_version),
+            "pdf_outline_text": spec.pdf_outline_text,
+            "ttf_font": resolved_ttf_font.as_ref().map(|p| p.display().to_string()),
+            "all_graphs": spec.all_graphs,
+            "dpi": spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI),
+            "width_px": spec.width_px,
+            "height_px": spec.height_px,
+            "tiff_compression": tiff_compression_str(spec.tiff_compression),
+            "transparent_bg": spec.transparent_bg,
+            "grayscale": spec.grayscale,
+            "jpeg_quality": spec.jpeg_quality,
+        });
+        if let Some(dest) = resolved_path.as_ref()
+            && let Some(obj) = live_params.as_object_mut()
+        {
+            obj.insert(String::from("path"), json!(dest.display().to_string()));
+        }
+        let remote = match state.send_live_control("doc.export", live_params) {
+            Ok(v) => v,
+            Err(err) => return Ok(errors::result_from_payload(&err)),
+        };
+        let target_id = remote.get("sheet_id").and_then(Value::as_str).unwrap_or("project").to_owned();
+        if let Some(dest) = resolved_path {
+            if remote.get("exported").and_then(Value::as_bool) == Some(true) {
+                let written_path = remote.get("path").and_then(Value::as_str).map(ToOwned::to_owned).unwrap_or_else(|| dest.display().to_string());
+                let bytes_written = remote.get("bytes_written").or_else(|| remote.get("bytes_len")).and_then(Value::as_u64).unwrap_or(0);
+                attach_figure_warnings(
+                    ToolCallResult::ok_json(&json!({
+                        "exported": true,
+                        "mode": "live_attach",
+                        "control_port": port,
+                        "format": format_str,
+                        "sheet_id": target_id,
+                        "path": written_path,
+                        "bytes_written": bytes_written,
+                    })),
+                    remote.get("warnings"),
+                )?
+            } else {
+                let Some(b64) = remote.get("data_base64").and_then(Value::as_str) else {
+                    return Ok(errors::result_from_code(
+                        ErrorCode::InternalError,
+                        "live doc.export response missing exported confirmation or data_base64",
+                    ));
+                };
+                let bytes = match decode_base64(b64) {
+                    Ok(b) => b,
+                    Err(err) => return Ok(errors::result_from_code(ErrorCode::InternalError, format!("invalid base64 from live doc.export: {err}"))),
+                };
+                attach_figure_warnings(write_atomic_export(&dest, format_str, &target_id, &bytes), remote.get("warnings"))?
+            }
+        } else {
+            let Some(b64) = remote.get("data_base64").and_then(Value::as_str) else {
+                return Ok(errors::result_from_code(ErrorCode::InternalError, "live doc.export response missing data_base64"));
+            };
+            let trimmed_b64_len = b64.trim().len();
+            let max_inline_b64_len = (MAX_INLINE_EXPORT_BYTES / 3 + 2) * 4;
+            if trimmed_b64_len > max_inline_b64_len {
+                let payload = StructuredErrorPayload::new(
+                    ErrorCode::ResourceLimit,
+                    format!(
+                        "inline `{format_str}` export base64 payload ({trimmed_b64_len} chars) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} raw bytes"
+                    ),
+                )
+                .with_remediation(
+                    "Pass `output_path` to write the export to disk, or use `tiff_compression: \"lzw\"` or smaller dimensions for inline responses.",
+                );
+                return Ok(errors::result_from_payload(&payload));
+            }
+            let bytes = match decode_base64(b64) {
+                Ok(b) => b,
+                Err(err) => return Ok(errors::result_from_code(ErrorCode::InternalError, format!("invalid base64 from live doc.export: {err}"))),
+            };
+            let raster_meta = match (remote.get("width_px").and_then(Value::as_u64), remote.get("height_px").and_then(Value::as_u64)) {
+                (Some(w), Some(h)) => {
+                    let w32 = u32::try_from(w).unwrap_or(0);
+                    let h32 = u32::try_from(h).unwrap_or(0);
+                    let dpi_u16 = remote
+                        .get("dpi")
+                        .and_then(Value::as_u64)
+                        .and_then(|d| u16::try_from(d).ok())
+                        .unwrap_or(spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI));
+                    Some(RasterMetadata { width_px: w32, height_px: h32, dpi: dpi_u16 })
+                }
+                _ => None,
+            };
+            attach_figure_warnings(format_inline_export_result(format_str, &target_id, &bytes, raster_meta), remote.get("warnings"))?
+        }
+    } else {
+        if format == DocumentExportFormat::Pdf
+            && let Some(font_path) = resolved_ttf_font.as_deref()
+        {
+            let policy = state.effective_path_policy();
+            let font_str = font_path.to_string_lossy();
+            spec.embedded_ttf_font = match load_validated_ttf_font(&policy, &font_str) {
+                Ok(bytes) => Some(bytes),
+                Err(err) => return Ok(errors::result_from_engine_error(&err)),
+            };
+        }
+
+        let doc = state.session().document();
+        let req = match spec.into_artifact_request(doc, true) {
+            Ok(req) => req,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+        if resolved_path.is_none()
+            && let Err(err) = validate_inline_export_request_budget(doc, &req)
+        {
+            return Ok(errors::result_from_payload(&err));
+        }
+        let cancel = state.current_cancel_token();
+        let artifact = match export_document_artifact(doc, &req, Some(&cancel), "export") {
+            Ok(art) => art,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+
+        let warnings = Value::Array(artifact.warnings.iter().map(|w| json!({ "code": w.code, "message": w.message })).collect());
+        if let Some(dest) = resolved_path {
+            attach_figure_warnings(write_guarded_export(state, &dest, format_str, &artifact.target_id, &artifact.bytes), Some(&warnings))?
+        } else {
+            attach_figure_warnings(format_inline_export_result(format_str, &artifact.target_id, &artifact.bytes, artifact.raster), Some(&warnings))?
+        }
+    };
+
+    emit_warning_log_from_result(state, "curvebook.export", "export", Some(format_str), &result);
+    if !result.is_error {
+        state.emit_progress(1, Some(1), Some("export:done"));
+    }
+    Ok(result)
+}
+
+/// Report figure warnings (for example a fitted curve omitted because its fit failed or is pending
+/// recalculation) alongside an export result: as a `warnings` array in the structured content and as
+/// a trailing text block, so a client cannot mistake an incomplete figure for a complete one.
+fn attach_figure_warnings(result: Result<ToolCallResult, ToolCallError>, warnings: Option<&Value>) -> Result<ToolCallResult, ToolCallError> {
+    let mut result = result?;
+    let Some(Value::Array(items)) = warnings else {
+        return Ok(result);
+    };
+    if items.is_empty() || result.is_error {
+        return Ok(result);
+    }
+    let lines: Vec<String> = items
+        .iter()
+        .map(|w| {
+            let code = w.get("code").and_then(Value::as_str).unwrap_or("figure_warning");
+            let message = w.get("message").and_then(Value::as_str).unwrap_or_default();
+            format!("- {code}: {message}")
+        })
+        .collect();
+    result.content.push(ContentBlock::Text { text: format!("Figure warnings ({}):\n{}", items.len(), lines.join("\n")) });
+    match result.structured_content.as_mut() {
+        Some(Value::Object(obj)) => {
+            obj.insert(String::from("warnings"), Value::Array(items.clone()));
+        }
+        Some(_) => {}
+        None => result.structured_content = Some(json!({ "warnings": items })),
+    }
+    Ok(result)
+}
+
+fn write_guarded_export(
+    state: &McpServerState,
+    dest: &Path,
+    format: &'static str,
+    target_id: &str,
+    bytes: &[u8],
+) -> Result<ToolCallResult, ToolCallError> {
+    let dest_str = dest.display().to_string();
+    if let Err(err) = state.session().write_guarded_export(&dest_str, bytes, format) {
+        return Ok(errors::result_from_engine_error(&err));
+    }
+    ToolCallResult::ok_json(&json!({
+        "exported": true,
+        "format": format,
+        "sheet_id": target_id,
+        "path": dest_str,
+        "bytes_written": bytes.len(),
+    }))
+}
+
+fn write_atomic_export(dest: &Path, format: &str, target_id: &str, bytes: &[u8]) -> Result<ToolCallResult, ToolCallError> {
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        return Ok(errors::result_from_payload(
+            &StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to prepare directory for '{}': {err}", dest.display()))
+                .with_retryable(true),
+        ));
+    }
+    if let Err(err) = curvebook_platform::fs::write_atomic(dest, bytes) {
+        return Ok(errors::result_from_engine_error(&EngineError::from(err)));
+    }
+    ToolCallResult::ok_json(&json!({
+        "exported": true,
+        "format": format,
+        "sheet_id": target_id,
+        "path": dest.display().to_string(),
+        "bytes_written": bytes.len(),
+    }))
+}
+
+pub(super) fn validate_inline_uncompressed_tiff_dimensions(
+    width_px: Option<u32>,
+    height_px: Option<u32>,
+    compression: TiffCompression,
+    transparent_bg: bool,
+    grayscale: bool,
+) -> Result<(), StructuredErrorPayload> {
+    if compression != TiffCompression::None {
+        return Ok(());
+    }
+    let (Some(w), Some(h)) = (width_px, height_px) else {
+        return Ok(());
+    };
+    let bytes_per_pixel: u64 = if grayscale {
+        1
+    } else if transparent_bg {
+        4
+    } else {
+        3
+    };
+    let estimated_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(bytes_per_pixel);
+    if estimated_bytes > MAX_INLINE_EXPORT_BYTES as u64 {
+        return Err(StructuredErrorPayload::new(
+            ErrorCode::ResourceLimit,
+            format!(
+                "inline uncompressed TIFF export ({w}x{h} px, estimated {estimated_bytes} bytes) exceeds inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"
+            ),
+        )
+        .with_remediation(
+            "Pass `output_path` to write the TIFF to disk, or use `tiff_compression: \"lzw\"` or smaller `width_px`/`height_px` dimensions for inline responses.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_inline_export_request_budget(doc: &ProjectDocument, req: &ExportArtifactRequest) -> Result<(), StructuredErrorPayload> {
+    let ExportArtifactFormat::Tiff { width_px, height_px, dpi, compression, sizing, transparent_bg, grayscale } = req.format else {
+        return Ok(());
+    };
+    if compression != TiffCompression::None {
+        return Ok(());
+    }
+    if let (Some(w), Some(h)) = (width_px, height_px) {
+        return validate_inline_uncompressed_tiff_dimensions(Some(w), Some(h), compression, transparent_bg, grayscale);
+    }
+    let sheet_id_opt = match &req.target {
+        ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id)) => Some(id.as_str()),
+        ExportTarget::AutoOrExplicit(None) => None,
+    };
+    let Ok((target_id, _)) = resolve_preview_sheet_id(doc, sheet_id_opt) else {
+        return Ok(());
+    };
+    let Ok(scene) = compile_visual_scene_for_sheet(doc, &target_id) else {
+        return Ok(());
+    };
+    let default_dpi = match sizing {
+        RasterSizingPolicy::CapToLimits { default_dpi } => default_dpi,
+        RasterSizingPolicy::StrictLimits => DEFAULT_PREVIEW_DPI,
+    };
+    let target = curvebook_render::RenderTargetSpec::from_scene_capped(&scene, width_px, height_px, dpi.unwrap_or(default_dpi));
+    validate_inline_uncompressed_tiff_dimensions(Some(target.width_px), Some(target.height_px), compression, transparent_bg, grayscale)
+}
+
+pub(super) fn format_inline_export_result(
+    format: &str,
+    target_id: &str,
+    bytes: &[u8],
+    raster_meta: Option<RasterMetadata>,
+) -> Result<ToolCallResult, ToolCallError> {
+    if bytes.len() > MAX_INLINE_EXPORT_BYTES {
+        let payload = StructuredErrorPayload::new(
+            ErrorCode::ResourceLimit,
+            format!("inline `{format}` export ({} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes", bytes.len()),
+        )
+        .with_remediation(
+            "Pass `output_path` to write the export to disk, or use `tiff_compression: \"lzw\"` or smaller dimensions for inline responses.",
+        );
+        return Ok(errors::result_from_payload(&payload));
+    }
+    match format {
+        "svg" | "csv" | "tsv" => {
+            let text = String::from_utf8(bytes.to_vec()).map_err(|err| ToolCallError::Execution(format!("UTF-8 export decode failed: {err}")))?;
+            let meta = json!({
+                "format": format,
+                "sheet_id": target_id,
+                "bytes_len": bytes.len(),
+            });
+            Ok(ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(meta) })
+        }
+        "json" => {
+            let text = String::from_utf8(bytes.to_vec()).map_err(|err| ToolCallError::Execution(format!("UTF-8 export decode failed: {err}")))?;
+            let structured = serde_json::from_str::<Value>(&text).ok();
+            Ok(ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: structured })
+        }
+        "png" | "jpg" => {
+            let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
+            let mime_type = if format == "jpg" { "image/jpeg" } else { "image/png" };
+            let meta = json!({
+                "format": format,
+                "sheet_id": target_id,
+                "width_px": raster.width_px,
+                "height_px": raster.height_px,
+                "dpi": raster.dpi,
+                "bytes_len": bytes.len(),
+            });
+            let text = serde_json::to_string_pretty(&meta).unwrap_or_default();
+            Ok(ToolCallResult {
+                content: vec![ContentBlock::Image { data: encode_base64(bytes), mime_type: String::from(mime_type) }, ContentBlock::Text { text }],
+                is_error: false,
+                structured_content: Some(meta),
+            })
+        }
+        "pdf" | "emf" | "pptx" | "docx" => {
+            let out = json!({
+                "format": format,
+                "sheet_id": target_id,
+                "encoding": "base64",
+                "bytes_len": bytes.len(),
+                "data": encode_base64(bytes),
+            });
+            match ToolCallResult::ok_json_bounded(out, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                Some(res) => Ok(res),
+                None => Ok(errors::result_from_payload(
+                    &StructuredErrorPayload::new(
+                        ErrorCode::ResourceLimit,
+                        format!("inline `{format}` export wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+                    )
+                    .with_remediation("Pass `output_path` to write the export to disk instead of returning inline bytes."),
+                )),
+            }
+        }
+        "tiff" => {
+            let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
+            let out = json!({
+                "format": "tiff",
+                "sheet_id": target_id,
+                "encoding": "base64",
+                "width_px": raster.width_px,
+                "height_px": raster.height_px,
+                "dpi": raster.dpi,
+                "bytes_len": bytes.len(),
+                "data": encode_base64(bytes),
+            });
+            match ToolCallResult::ok_json_bounded(out, MAX_TOOL_RESULT_WIRE_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                Some(res) => Ok(res),
+                None => Ok(errors::result_from_payload(
+                    &StructuredErrorPayload::new(
+                        ErrorCode::ResourceLimit,
+                        format!("inline `tiff` export wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+                    )
+                    .with_remediation(
+                        "Pass `output_path` to write the export to disk, or use `tiff_compression: \"lzw\"` or smaller dimensions for inline responses.",
+                    ),
+                )),
+            }
+        }
+        _ => Err(ToolCallError::InvalidParams(format!("unsupported export format '{format}'"))),
+    }
+}
+
+fn invalid_params_from_engine(err: EngineError) -> ToolCallError {
+    ToolCallError::InvalidParams(err.message().to_owned())
+}
+
+fn parse_mcp_export_spec(
+    args: &Map<String, Value>,
+    format: DocumentExportFormat,
+    sheet_id: Option<String>,
+) -> Result<(ExportOptionsSpec, Option<String>), ToolCallError> {
+    let mut spec = ExportOptionsSpec::new(format);
+    spec.sheet_id = sheet_id.map(SheetId::new);
+    spec.pretty = optional_bool(args, "pretty")?.unwrap_or(true);
+    let explicit_tidy = optional_bool(args, "tidy")?;
+    let tab_id = optional_non_empty_str(args, "tab_id")?;
+    spec.tidy = resolve_tidy_flag(explicit_tidy, tab_id.as_deref()).map_err(invalid_params_from_engine)?;
+    spec.tab_id = tab_id;
+    let csv_delim = optional_non_empty_str(args, "csv_delimiter")?;
+    spec.csv_options = parse_csv_delimiter_opt(csv_delim.as_deref(), "csv_delimiter").map_err(invalid_params_from_engine)?;
+    spec.svg_precision = match optional_u32_bounded(args, "svg_precision", 1, 8)? {
+        Some(p) => Some(u8::try_from(p).map_err(|_| ToolCallError::InvalidParams(String::from("svg_precision out of bounds")))?),
+        None => None,
+    };
+    spec.svg_outline_text = optional_bool(args, "svg_outline_text")?.unwrap_or(false);
+    spec.pdf_color_space = match optional_non_empty_str(args, "pdf_color_space")? {
+        Some(raw) => parse_pdf_color_space(&raw).map_err(invalid_params_from_engine)?,
+        None => PdfColorSpace::Srgb,
+    };
+    spec.pdf_version = match optional_non_empty_str(args, "pdf_version")? {
+        Some(raw) => parse_pdf_version(&raw).map_err(invalid_params_from_engine)?,
+        None => PdfVersion::Pdf17,
+    };
+    spec.pdf_outline_text = optional_bool(args, "pdf_outline_text")?.unwrap_or(false);
+    let ttf_font = optional_non_empty_str(args, "ttf_font")?;
+    spec.all_graphs = optional_bool(args, "all_graphs")?.unwrap_or(false);
+    spec.dpi = Some(parse_dpi(args.get("dpi"), DEFAULT_PREVIEW_DPI).map_err(invalid_params_from_engine)?);
+    spec.width_px = optional_u32_bounded(args, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    spec.height_px = optional_u32_bounded(args, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    spec.tiff_compression = match optional_non_empty_str(args, "tiff_compression")? {
+        Some(raw) => parse_tiff_compression(&raw).map_err(invalid_params_from_engine)?,
+        None => TiffCompression::Lzw,
+    };
+    let transparent_bg = optional_bool(args, "transparent_bg")?.unwrap_or(false);
+    if transparent_bg && !matches!(format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`transparent_bg: true` is not supported for `{}` exports; only `svg`, `png`, and `tiff` support transparent canvas backgrounds",
+            format.as_str()
+        )));
+    }
+    spec.transparent_bg = transparent_bg;
+    let grayscale = optional_bool(args, "grayscale")?.unwrap_or(false);
+    if grayscale && !matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`grayscale: true` is not supported for `{}` exports; only `png`, `tiff`, and `jpg` support raster grayscale",
+            format.as_str()
+        )));
+    }
+    spec.grayscale = grayscale;
+    spec.jpeg_quality = match optional_u32_bounded(args, "jpeg_quality", 1, 100)? {
+        Some(q) => Some(u8::try_from(q).map_err(|_| ToolCallError::InvalidParams(String::from("jpeg_quality out of bounds")))?),
+        None => None,
+    };
+    Ok((spec, ttf_font))
+}

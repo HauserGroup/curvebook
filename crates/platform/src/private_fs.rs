@@ -394,6 +394,33 @@ pub fn read_private_secret_file(path: &Path, max_bytes: usize) -> Result<Option<
     }
 }
 
+/// Maximum byte length permitted when reading an explicit `--control-token-file` or
+/// `control-<port>.token` file (`4 KiB`).
+pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
+
+/// Verify parent directory safety, read a bounded private control token file at `path`,
+/// validate UTF-8 and control-token syntax, and return a [`crate::ControlAuth`].
+///
+/// # Errors
+/// Returns a descriptive error string when the parent directory or file fails private-secret
+/// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
+/// contents are invalid UTF-8 / invalid control-token syntax.
+pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        verify_private_secret_dir(parent, "--control-token-file directory", true)
+            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
+    }
+    let Some(buf) = read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
+        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
+    else {
+        return Err(format!("--control-token-file `{}` does not exist", path.display()));
+    };
+    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
+    crate::ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
+}
+
 /// Parse the current user's Windows SID from `whoami /user /fo csv /nh` stdout.
 ///
 /// Compiled on all platforms so it can be unit-tested on non-Windows hosts.

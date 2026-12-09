@@ -1,9 +1,11 @@
 //! MCP tool schemas, server state management, live desktop `--control` attach client,
-//! command dispatch with `Caller::Mcp` + `run_guarded`, and RFC 4648 base64 encoding.
+//! and command dispatch with `Caller::Mcp` + `run_guarded`.
 
+mod batch;
 mod catalog;
 mod dispatch;
 mod gui_tools;
+pub(crate) mod inspect;
 #[cfg(test)]
 mod tests;
 
@@ -1172,18 +1174,4 @@ pub(crate) fn optional_u32_bounded(args: &Map<String, Value>, key: &str, min: u3
         return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must be in [{min}, {max}]")));
     }
     Ok(Some(parsed))
-}
-
-/// Encode raw binary data using standard RFC 4648 base64 (`=` padded).
-#[must_use]
-pub(crate) fn encode_base64(input: &[u8]) -> String {
-    curvebook_platform::base64::encode(input)
-}
-
-/// Decode standard RFC 4648 base64 (`=` padded).
-pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    if input.bytes().all(|b| b.is_ascii_whitespace()) {
-        return Ok(Vec::new());
-    }
-    curvebook_platform::base64::decode(input).map_err(|err| err.to_string())
 }

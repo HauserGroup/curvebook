@@ -19,7 +19,9 @@ use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, UiApp, bind_cont
 use crate::cli::LaunchConfig;
 use crate::paths_and_prefs::{AppPaths, persist_window_preferences_best_effort};
 
-pub(crate) const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4096;
+#[cfg(test)]
+pub(crate) use curvebook_platform::private_fs::MAX_CONTROL_TOKEN_FILE_BYTES;
+pub(crate) use curvebook_platform::private_fs::read_control_token_file;
 
 pub(crate) struct ControlTokenFileGuard {
     pub(crate) path: PathBuf,
@@ -37,22 +39,6 @@ pub(crate) fn control_token_file_path(config_dir: &Path, port: u16) -> PathBuf {
 
 pub(crate) fn resolve_control_token_dir_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     curvebook_platform::private_fs::resolve_control_token_dir_with_env(env_get).map(|resolved| resolved.path).map_err(|err| err.to_string())
-}
-
-pub(crate) fn read_control_token_file(path: &Path) -> Result<ControlAuth, String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        curvebook_platform::private_fs::verify_private_secret_dir(parent, "--control-token-file directory", true)
-            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
-    }
-    let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
-        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
-    else {
-        return Err(format!("--control-token-file `{}` does not exist", path.display()));
-    };
-    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
-    ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
 }
 
 pub(crate) fn resolve_control_auth(cfg: &LaunchConfig) -> Result<ControlAuth, String> {
