@@ -1588,3 +1588,73 @@ fn dsl_special_and_dist_builtins_meter_internal_work_against_fit_budget_and_canc
     let total_evals = wrapper.evals.load(Ordering::Relaxed);
     assert!(total_evals <= 40, "expected cancellation within one 16-eval stride after eval 20, got {total_evals}");
 }
+
+#[test]
+fn cb_316_ode_transforms_enforce_step_budget_and_meter_real_work() {
+    use curvebook_fit::dsl::enter_ode_fit_budget_override;
+
+    // 1. Inexpensive first-order ODE `[Transforms]` accurately evaluates `Y[...]` and inverts `X[...]`.
+    let decay = dsl_compile("[Equation]\nY0 = A0\ndY/dX = -k * Y\n[Transforms]\ny_at_2 = Y[2.0]\nhalf_life = X[A0 / 2]");
+    assert_eq!(decay.kind(), DslEquationKind::OdeFirstOrder);
+    let t_ok = decay.derived_transforms(&[0.5, 100.0]);
+    let y_at_2 = t_ok.iter().find(|s| s.name == "y_at_2").expect("y_at_2 transform").value;
+    let half_life = t_ok.iter().find(|s| s.name == "half_life").expect("half_life transform").value;
+    // oracle: analytical (Y(2) = 100*exp(-1), X(50) = ln(2)/0.5)
+    assert_approx_eq(y_at_2, 100.0 * (-1.0_f64).exp(), 1e-5, 1e-5, "ODE Y[2.0]");
+    assert_approx_eq(half_life, 2.0_f64.ln() / 0.5, 1e-4, 1e-4, "ODE X[A0/2]");
+
+    // 2. Heavy-RHS ODE: a single short `Y[0.1]` fits within MAX_VM_STEPS (100_000), whereas chaining
+    //    longer-span `Y[t]` calls or inverting `X[...]` must exceed MAX_VM_STEPS when real ODE VM ops
+    //    and RK45 steps are metered (legacy flat `64` charged <1,000 and silently ran hundreds of thousands of ops).
+    let heavy_y_model = dsl_compile(
+        "[Equation]\nY0 = A0\ndY/dX = -k * Y + amp * sin(30 * X) + 0 * ibeta(300, 310, 0.49)\n[Transforms]\nsingle_y = Y[0.1]\nheavy_sum = Y[2.0] + Y[4.0] + Y[6.0] + Y[8.0] + Y[10.0] + Y[12.0] + Y[14.0] + Y[16.0] + Y[18.0] + Y[20.0]",
+    );
+    let heavy_params = [0.31_f64, 1.17_f64, 53.7_f64];
+    let started = Instant::now();
+    let t_heavy_y = heavy_y_model.derived_transforms(&heavy_params);
+    assert!(started.elapsed().as_secs_f64() < 5.0, "budgeted ODE transforms must abort promptly");
+    assert!(
+        t_heavy_y.iter().any(|s| s.name == "single_y" && s.value.is_finite()),
+        "single modest ODE Y[0.1] should succeed within MAX_VM_STEPS: {t_heavy_y:?}"
+    );
+    assert!(
+        t_heavy_y.iter().all(|s| s.name != "heavy_sum"),
+        "chained heavy ODE Y[2..20] must exceed MAX_VM_STEPS under real work metering: {t_heavy_y:?}"
+    );
+
+    let heavy_x_model = dsl_compile(
+        "[Equation]\nY0 = A0\ndY/dX = -k * Y + 0.1 * sin(30 * X) + 0 * ibeta(300, 310, 0.49)\n[Transforms]\nnear_x = X[A0 * 0.95]\nfar_x = X[A0 * 0.01]",
+    );
+    let started_inv = Instant::now();
+    let t_heavy_x = heavy_x_model.derived_transforms(&[0.37, 81.3]);
+    assert!(started_inv.elapsed().as_secs_f64() < 5.0, "budgeted ODE X[...] inversion must abort promptly");
+    assert!(
+        t_heavy_x.iter().any(|s| s.name == "near_x" && s.value.is_finite()),
+        "near ODE X[...] inversion should succeed within MAX_VM_STEPS: {t_heavy_x:?}"
+    );
+    assert!(
+        t_heavy_x.iter().all(|s| s.name != "far_x"),
+        "far heavy ODE X[...] inversion must hit MAX_VM_STEPS under real work metering: {t_heavy_x:?}"
+    );
+
+    // 3. Stiff / high-frequency ODE transform inside a tight per-fit ODE budget override fails cleanly
+    //    with `OdeIntegrationFailed` rather than bypassing the fit-wide budget during post-fit transforms.
+    let stiff_tx = dsl_compile("[Equation]\nY0 = A0\ndY/dX = -k * Y + 2 * sin(25 * X)\n[Transforms]\nfar_y = Y[25.0]");
+    let xs = [0.0, 0.5, 1.0, 1.5, 2.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| stiff_tx.eval(&[x], &[0.4, 50.0], 0).unwrap()).collect();
+    let ds = [series_xy(0, "Osc", &xs, &ys)];
+    let cfg = SolverConfig {
+        parameter_rules: vec![rule_local_bounds("k", Some(0.35), Some(1e-3), Some(5.0)), rule_local_bounds("A0", Some(48.0), Some(1.0), Some(200.0))],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 20,
+        ..SolverConfig::default()
+    };
+    let err = {
+        let _cap = enter_ode_fit_budget_override(50);
+        fit_nonlinear(&stiff_tx, &ds, &HookContext::default(), &cfg).expect_err("tight ODE fit cap must fail cleanly")
+    };
+    assert!(matches!(err, FitError::OdeIntegrationFailed { .. }), "expected OdeIntegrationFailed, got {err:?}");
+}

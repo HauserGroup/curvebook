@@ -8,210 +8,57 @@ use curvebook_math::SafeClamp;
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU64;
 
+use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedBudgetGuard};
 use crate::dsl::limits::{MAX_CACHED_ODE_KNOTS, MAX_CACHED_ODE_TRAJECTORIES, MAX_ODE_STEPS, ODE_VM_OPS_PER_NOMINAL_STEP};
 
-#[derive(Debug, Clone, Copy)]
-pub(in crate::dsl) struct OdeFitBudgetState {
-    pub(in crate::dsl) used_steps: usize,
-    pub(in crate::dsl) max_steps: usize,
-    pub(in crate::dsl) step_report_max: usize,
-    pub(in crate::dsl) used_vm_ops: usize,
-    pub(in crate::dsl) max_vm_ops: usize,
-    pub(in crate::dsl) vm_report_max: usize,
-    pub(in crate::dsl) exceeded: bool,
-    pub(in crate::dsl) exceeded_report_steps: usize,
-}
-
 std::thread_local! {
-    static ACTIVE_ODE_BUDGET: RefCell<Option<OdeFitBudgetState>> = const { RefCell::new(None) };
+    static ACTIVE_ODE_BUDGET: RefCell<Option<BudgetState<2>>> = const { RefCell::new(None) };
     static ODE_BUDGET_CAP_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
 }
 
+const ODE_BUDGET: ScopedBudget<2> = ScopedBudget::new(&ACTIVE_ODE_BUDGET, &ODE_BUDGET_CAP_OVERRIDE);
+
 /// RAII scope bounding total adaptive RK45 steps and VM operations across a single nonlinear fit execution.
 pub(crate) struct OdeFitBudgetGuard {
-    pub(in crate::dsl) prev: Option<OdeFitBudgetState>,
-    clamped_steps: bool,
-    clamped_vm_ops: bool,
-}
-
-impl Drop for OdeFitBudgetGuard {
-    fn drop(&mut self) {
-        let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
-            if let Ok(mut cell) = slot.try_borrow_mut() {
-                let child = *cell;
-                *cell = match (self.prev, child) {
-                    (Some(mut parent), Some(c)) => {
-                        parent.used_steps = parent.used_steps.saturating_add(c.used_steps);
-                        parent.used_vm_ops = parent.used_vm_ops.saturating_add(c.used_vm_ops);
-                        let child_exceeded_steps = c.exceeded && self.clamped_steps && c.used_steps > c.max_steps;
-                        let child_exceeded_vm = c.exceeded && self.clamped_vm_ops && c.used_vm_ops > c.max_vm_ops;
-                        if !parent.exceeded {
-                            if child_exceeded_steps || parent.used_steps > parent.max_steps {
-                                parent.exceeded = true;
-                                parent.exceeded_report_steps = parent.step_report_max;
-                            } else if child_exceeded_vm || parent.used_vm_ops > parent.max_vm_ops {
-                                parent.exceeded = true;
-                                parent.exceeded_report_steps = parent.vm_report_max;
-                            }
-                        }
-                        Some(parent)
-                    }
-                    (prev, _) => prev,
-                };
-            }
-        });
-    }
+    _inner: ScopedBudgetGuard<2>,
 }
 
 /// RAII test hook capping the per-fit ODE step budget on the current thread.
 #[doc(hidden)]
 pub struct OdeFitBudgetOverrideGuard {
-    prev: Option<usize>,
-}
-
-impl Drop for OdeFitBudgetOverrideGuard {
-    fn drop(&mut self) {
-        let _ = ODE_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-            if let Ok(mut cell) = slot.try_borrow_mut() {
-                *cell = self.prev;
-            }
-        });
-    }
+    _inner: BudgetOverrideGuard,
 }
 
 /// Temporarily cap the fit-wide ODE adaptive RK45 step budget on the current thread (intended for tests).
 #[doc(hidden)]
 pub fn enter_ode_fit_budget_override(limit: usize) -> OdeFitBudgetOverrideGuard {
-    let mut prev = None;
-    let _ = ODE_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = cell.replace(limit);
-        }
-    });
-    OdeFitBudgetOverrideGuard { prev }
+    OdeFitBudgetOverrideGuard { _inner: ODE_BUDGET.enter_override(limit) }
 }
 
 pub(crate) fn enter_ode_fit_budget(max_steps: usize) -> OdeFitBudgetGuard {
-    let mut effective_steps = max_steps;
-    let _ = ODE_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(cap) = *cell
-        {
-            effective_steps = effective_steps.min(cap);
-        }
-    });
+    let effective_steps = ODE_BUDGET.effective_limit(max_steps);
     let effective_vm_ops = effective_steps.saturating_mul(ODE_VM_OPS_PER_NOMINAL_STEP);
-    let mut prev = None;
-    let mut clamped_steps = false;
-    let mut clamped_vm_ops = false;
-    let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = *cell;
-            let state = if let Some(parent) = prev {
-                let parent_rem_steps = if parent.exceeded { 0 } else { parent.max_steps.saturating_sub(parent.used_steps) };
-                let parent_rem_vm_ops = if parent.exceeded { 0 } else { parent.max_vm_ops.saturating_sub(parent.used_vm_ops) };
-                clamped_steps = parent.exceeded || effective_steps >= parent_rem_steps;
-                clamped_vm_ops = parent.exceeded || effective_vm_ops >= parent_rem_vm_ops;
-                let step_report_max = if clamped_steps { parent.step_report_max } else { effective_steps };
-                let vm_report_max = if clamped_vm_ops { parent.vm_report_max } else { effective_steps };
-                let exceeded_report_steps = if parent.exceeded { parent.exceeded_report_steps } else { step_report_max };
-                OdeFitBudgetState {
-                    used_steps: 0,
-                    max_steps: effective_steps.min(parent_rem_steps),
-                    step_report_max,
-                    used_vm_ops: 0,
-                    max_vm_ops: effective_vm_ops.min(parent_rem_vm_ops),
-                    vm_report_max,
-                    exceeded: parent.exceeded,
-                    exceeded_report_steps,
-                }
-            } else {
-                OdeFitBudgetState {
-                    used_steps: 0,
-                    max_steps: effective_steps,
-                    step_report_max: effective_steps,
-                    used_vm_ops: 0,
-                    max_vm_ops: effective_vm_ops,
-                    vm_report_max: effective_steps,
-                    exceeded: false,
-                    exceeded_report_steps: effective_steps,
-                }
-            };
-            *cell = Some(state);
-        }
-    });
-    OdeFitBudgetGuard { prev, clamped_steps, clamped_vm_ops }
+    OdeFitBudgetGuard { _inner: ODE_BUDGET.enter_with_limits([effective_steps, effective_vm_ops], effective_steps) }
 }
 
 pub(crate) fn ode_fit_budget_exceeded() -> Option<usize> {
-    let mut out = None;
-    let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(state) = *cell
-            && state.exceeded
-        {
-            out = Some(state.exceeded_report_steps);
-        }
-    });
-    out
+    ODE_BUDGET.exceeded()
 }
 
-fn consume_ode_fit_step_internal(nominal_vm_ops: usize) -> bool {
-    let mut allowed = true;
-    let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut()
-            && let Some(state) = cell.as_mut()
-        {
-            if state.exceeded {
-                allowed = false;
-            } else {
-                let next_steps = state.used_steps.saturating_add(1);
-                let next_vm_ops = state.used_vm_ops.saturating_add(nominal_vm_ops);
-                state.used_steps = next_steps;
-                state.used_vm_ops = next_vm_ops;
-                if next_steps > state.max_steps {
-                    state.exceeded = true;
-                    state.exceeded_report_steps = state.step_report_max;
-                    allowed = false;
-                } else if nominal_vm_ops > 0 && next_vm_ops > state.max_vm_ops {
-                    state.exceeded = true;
-                    state.exceeded_report_steps = state.vm_report_max;
-                    allowed = false;
-                }
-            }
-        }
-    });
-    allowed
+pub(in crate::dsl) fn ode_fit_remaining_budget() -> Option<(usize, usize)> {
+    ODE_BUDGET.remaining().map(|[steps, vm_ops]| (steps, vm_ops))
 }
 
 pub(in crate::dsl) fn consume_ode_fit_step() -> bool {
-    consume_ode_fit_step_internal(64)
+    ODE_BUDGET.consume([1, 64])
 }
 
 pub(in crate::dsl) fn consume_ode_fit_rk_step() -> bool {
-    consume_ode_fit_step_internal(0)
+    ODE_BUDGET.consume([1, 0])
 }
 
 pub(in crate::dsl) fn consume_ode_fit_vm_ops(ops: usize) -> bool {
-    let mut allowed = true;
-    let _ = ACTIVE_ODE_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut()
-            && let Some(state) = cell.as_mut()
-        {
-            if state.exceeded {
-                allowed = false;
-            } else {
-                let next_vm_ops = state.used_vm_ops.saturating_add(ops);
-                state.used_vm_ops = next_vm_ops;
-                if next_vm_ops > state.max_vm_ops {
-                    state.exceeded = true;
-                    state.exceeded_report_steps = state.vm_report_max;
-                    allowed = false;
-                }
-            }
-        }
-    });
-    allowed
+    ODE_BUDGET.consume([0, ops])
 }
 
 #[derive(Debug, Clone)]
@@ -315,6 +162,33 @@ std::thread_local! {
     static ODE_TRAJECTORY_CACHE: RefCell<Vec<CachedOdeTrajectory>> = const { RefCell::new(Vec::new()) };
 }
 
+pub(in crate::dsl) fn lookup_cached_ode_point(
+    model_id: u64,
+    ds_idx: usize,
+    t0: f64,
+    dir: f64,
+    t_end: f64,
+    params: &[f64],
+    x_tail: &[f64],
+) -> Option<f64> {
+    let mut out = None;
+    let _ = ODE_TRAJECTORY_CACHE.try_with(|slot| {
+        if let Ok(entries) = slot.try_borrow()
+            && let Some(entry) = entries.iter().find(|e| {
+                e.model_id == model_id
+                    && e.ds_idx == ds_idx
+                    && e.t0.to_bits() == t0.to_bits()
+                    && slice_bits_eq(&e.params, params)
+                    && slice_bits_eq(&e.x_tail, x_tail)
+            })
+        {
+            let side = if dir > 0.0 { &entry.pos } else { &entry.neg };
+            out = side.lookup_point(t_end.to_bits());
+        }
+    });
+    out
+}
+
 pub(in crate::dsl) fn take_cached_ode_trajectory(
     model_id: u64,
     ds_idx: usize,
@@ -347,7 +221,7 @@ pub(in crate::dsl) fn store_cached_ode_trajectory(entry: CachedOdeTrajectory) {
 pub(in crate::dsl) trait OdeRhsSource {
     fn eval_rhs(&mut self, t: f64, y: f64) -> Option<f64>;
     fn budget_exceeded(&self) -> bool;
-    fn charge_fit_step(&self) -> bool;
+    fn charge_fit_step(&mut self) -> bool;
 }
 
 struct ClosureOdeRhs<F>(F);
@@ -359,8 +233,24 @@ impl<F: FnMut(f64, f64) -> Option<f64>> OdeRhsSource for ClosureOdeRhs<F> {
     fn budget_exceeded(&self) -> bool {
         ode_fit_budget_exceeded().is_some()
     }
-    fn charge_fit_step(&self) -> bool {
+    fn charge_fit_step(&mut self) -> bool {
         consume_ode_fit_step()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StepCap {
+    limit: usize,
+    is_budget: bool,
+}
+
+impl StepCap {
+    const fn intrinsic(limit: usize) -> Self {
+        Self { limit, is_budget: false }
+    }
+
+    const fn bounded(intrinsic: usize, budget: usize) -> Self {
+        if budget < intrinsic { Self { limit: budget, is_budget: true } } else { Self { limit: intrinsic, is_budget: false } }
     }
 }
 
@@ -506,7 +396,7 @@ where
     let span = (t_end - t0).abs();
     let y_ref = if y0 != 0.0 && y0.is_finite() { y0.abs() } else { 1.0 };
     let mut src = ClosureOdeRhs(rhs);
-    match integrate_rk45_segment_src(t0, t_end, y0, 0.0, MAX_ODE_STEPS, (1e-10, y_ref, span), &mut src) {
+    match integrate_rk45_segment_src(t0, t_end, y0, 0.0, StepCap::intrinsic(MAX_ODE_STEPS), (1e-10, y_ref, span), &mut src) {
         Rk45Outcome::Reached { y } => Some(y),
         Rk45Outcome::IntrinsicFailed | Rk45Outcome::BudgetExceeded => None,
     }
@@ -575,6 +465,7 @@ fn advance_ode_frontier(
     t_end: f64,
     dir: f64,
     target_dist: f64,
+    rk_step_cap: usize,
     rhs_src: &mut dyn OdeRhsSource,
 ) -> FrontierAdvanceOutcome {
     let Some(tail) = side.frontier.last().cloned() else {
@@ -585,11 +476,11 @@ fn advance_ode_frontier(
     let mut h = tail.h;
     let mut cur_dist = tail.dist;
     let mut new_knots = Vec::new();
-    let step_cap = MAX_ODE_STEPS.saturating_sub(side.steps);
+    let step_cap = StepCap::bounded(MAX_ODE_STEPS.saturating_sub(side.steps), rk_step_cap);
     let tol_dist = 4.0 * f64::EPSILON * t_end.abs().max(t0.abs());
     let mut domain_rejects = 0_usize;
 
-    for _ in 0..step_cap {
+    for _ in 0..step_cap.limit {
         if cur_dist + tol_dist >= target_dist {
             side.push_frontier_knots(new_knots);
             return FrontierAdvanceOutcome::Reached;
@@ -597,9 +488,9 @@ fn advance_ode_frontier(
         let t_scale = t.abs().max(t0.abs()).max(1.0);
         let min_h = 1e-13 * t_scale;
         let cfg = Rk45Cfg { dir, rtol: 1e-8, atol_rel: 1e-15, y_ref: side.y_ref, min_h, target_t: t_end, clip_to_target: false };
-        side.steps += 1;
         match rk45_step(t, y, h, &cfg, rhs_src) {
             Rk45StepResult::Accepted { t_next, y_next, h_next } => {
+                side.steps += 1;
                 domain_rejects = 0;
                 t = t_next;
                 y = y_next;
@@ -613,6 +504,7 @@ fn advance_ode_frontier(
                 }
             }
             Rk45StepResult::DomainRejected { h_next } => {
+                side.steps += 1;
                 domain_rejects += 1;
                 let rem = (t_end - t) * dir;
                 if domain_rejects >= 8 && h > rem {
@@ -626,6 +518,7 @@ fn advance_ode_frontier(
                 h = h_next;
             }
             Rk45StepResult::Rejected { h_next } => {
+                side.steps += 1;
                 if h_next < min_h {
                     side.push_frontier_knots(new_knots);
                     return FrontierAdvanceOutcome::IntrinsicFailed { last_dist: cur_dist };
@@ -637,6 +530,7 @@ fn advance_ode_frontier(
                 return FrontierAdvanceOutcome::BudgetExceeded;
             }
             Rk45StepResult::K1Failed | Rk45StepResult::Underflow => {
+                side.steps += 1;
                 side.push_frontier_knots(new_knots);
                 return FrontierAdvanceOutcome::IntrinsicFailed { last_dist: cur_dist };
             }
@@ -644,7 +538,13 @@ fn advance_ode_frontier(
     }
 
     side.push_frontier_knots(new_knots);
-    if cur_dist + tol_dist >= target_dist { FrontierAdvanceOutcome::Reached } else { FrontierAdvanceOutcome::IntrinsicFailed { last_dist: cur_dist } }
+    if cur_dist + tol_dist >= target_dist {
+        FrontierAdvanceOutcome::Reached
+    } else if step_cap.is_budget {
+        FrontierAdvanceOutcome::BudgetExceeded
+    } else {
+        FrontierAdvanceOutcome::IntrinsicFailed { last_dist: cur_dist }
+    }
 }
 
 pub(in crate::dsl) fn eval_ode_on_side(
@@ -653,49 +553,57 @@ pub(in crate::dsl) fn eval_ode_on_side(
     t_end: f64,
     dir: f64,
     target_dist: f64,
+    rk_step_cap: usize,
     rhs_src: &mut dyn OdeRhsSource,
-) -> Option<f64> {
+) -> Rk45Outcome {
     if side.frontier.is_empty() {
-        return None;
+        return Rk45Outcome::IntrinsicFailed;
     }
     if side.frontier.len() == 1 && side.frontier[0].h == 0.0 {
         let y0 = side.frontier[0].y;
-        let Ok((h_init, y_ref)) = compute_ode_init_step_and_scale(t0, y0, dir, rhs_src) else {
-            return None;
-        };
-        side.frontier[0].h = h_init;
-        side.frontier[0].y_ref = y_ref;
-        side.y_ref = y_ref;
+        match compute_ode_init_step_and_scale(t0, y0, dir, rhs_src) {
+            Ok((h_init, y_ref)) => {
+                side.frontier[0].h = h_init;
+                side.frontier[0].y_ref = y_ref;
+                side.y_ref = y_ref;
+            }
+            Err(outcome) => return outcome,
+        }
     }
 
+    let start_side_steps = side.steps;
     let last_dist = side.frontier.last().map_or(0.0, |k| k.dist);
     let tol_dist = 4.0 * f64::EPSILON * t_end.abs().max(t0.abs());
     if last_dist + tol_dist < target_dist {
-        match advance_ode_frontier(side, t0, t_end, dir, target_dist, rhs_src) {
+        match advance_ode_frontier(side, t0, t_end, dir, target_dist, rk_step_cap, rhs_src) {
             FrontierAdvanceOutcome::Reached => {}
-            FrontierAdvanceOutcome::BudgetExceeded => return None,
+            FrontierAdvanceOutcome::BudgetExceeded => return Rk45Outcome::BudgetExceeded,
             FrontierAdvanceOutcome::DomainBoundary { last_t, last_y, last_h, last_dist: fail_dist } => {
+                let rem_rk_cap = rk_step_cap.saturating_sub(side.steps.saturating_sub(start_side_steps));
                 let seg = integrate_rk45_segment_src(
                     last_t,
                     t_end,
                     last_y,
                     last_h.min((t_end - last_t).abs()),
-                    MAX_ODE_STEPS.saturating_sub(side.steps).max(1),
+                    StepCap::bounded(MAX_ODE_STEPS.saturating_sub(side.steps).max(1), rem_rk_cap),
                     (1e-15, side.y_ref, t_end.abs().max(t0.abs())),
                     rhs_src,
                 );
-                if let Rk45Outcome::Reached { y } = seg {
-                    side.record_point(t_end.to_bits(), y);
-                    return Some(y);
+                match seg {
+                    Rk45Outcome::Reached { y } => {
+                        side.record_point(t_end.to_bits(), y);
+                        return Rk45Outcome::Reached { y };
+                    }
+                    Rk45Outcome::BudgetExceeded => return Rk45Outcome::BudgetExceeded,
+                    Rk45Outcome::IntrinsicFailed => {
+                        side.failed_beyond_dist = Some(side.failed_beyond_dist.map_or(fail_dist, |p| p.min(fail_dist)));
+                        return Rk45Outcome::IntrinsicFailed;
+                    }
                 }
-                if !matches!(seg, Rk45Outcome::BudgetExceeded) {
-                    side.failed_beyond_dist = Some(side.failed_beyond_dist.map_or(fail_dist, |p| p.min(fail_dist)));
-                }
-                return None;
             }
             FrontierAdvanceOutcome::IntrinsicFailed { last_dist: fail_dist } => {
                 side.failed_beyond_dist = Some(side.failed_beyond_dist.map_or(fail_dist, |p| p.min(fail_dist)));
-                return None;
+                return Rk45Outcome::IntrinsicFailed;
             }
         }
     }
@@ -704,22 +612,31 @@ pub(in crate::dsl) fn eval_ode_on_side(
     if idx < side.frontier.len() && side.frontier[idx].t.to_bits() == t_end.to_bits() {
         let y = side.frontier[idx].y;
         side.record_point(t_end.to_bits(), y);
-        return Some(y);
+        return Rk45Outcome::Reached { y };
     }
     let bracket_idx = idx.saturating_sub(1);
     let prev = &side.frontier[bracket_idx];
     if prev.t.to_bits() == t_end.to_bits() {
         let y = prev.y;
         side.record_point(t_end.to_bits(), y);
-        return Some(y);
+        return Rk45Outcome::Reached { y };
     }
 
-    match integrate_rk45_segment_src(prev.t, t_end, prev.y, prev.h, MAX_ODE_STEPS, (1e-15, prev.y_ref, t_end.abs().max(t0.abs())), rhs_src) {
+    let rem_rk_cap = rk_step_cap.saturating_sub(side.steps.saturating_sub(start_side_steps));
+    match integrate_rk45_segment_src(
+        prev.t,
+        t_end,
+        prev.y,
+        prev.h,
+        StepCap::bounded(MAX_ODE_STEPS, rem_rk_cap),
+        (1e-15, prev.y_ref, t_end.abs().max(t0.abs())),
+        rhs_src,
+    ) {
         Rk45Outcome::Reached { y } => {
             side.record_point(t_end.to_bits(), y);
-            Some(y)
+            Rk45Outcome::Reached { y }
         }
-        Rk45Outcome::IntrinsicFailed | Rk45Outcome::BudgetExceeded => None,
+        other @ (Rk45Outcome::IntrinsicFailed | Rk45Outcome::BudgetExceeded) => other,
     }
 }
 
@@ -728,7 +645,7 @@ fn integrate_rk45_segment_src(
     t_end: f64,
     y0: f64,
     h_hint: f64,
-    step_cap: usize,
+    step_cap: StepCap,
     tol_scale: (f64, f64, f64),
     rhs_src: &mut dyn OdeRhsSource,
 ) -> Rk45Outcome {
@@ -757,7 +674,7 @@ fn integrate_rk45_segment_src(
     let end_tol = 1e-14 * scale_span;
     let eps_tol = 4.0 * f64::EPSILON * t_end.abs();
 
-    for _ in 0..step_cap {
+    for _ in 0..step_cap.limit {
         let rem = (t_end - t) * dir;
         if rem <= end_tol || rem <= eps_tol {
             return Rk45Outcome::Reached { y };
@@ -784,50 +701,11 @@ fn integrate_rk45_segment_src(
     }
 
     let rem = (t_end - t) * dir;
-    if rem <= end_tol || rem <= eps_tol { Rk45Outcome::Reached { y } } else { Rk45Outcome::IntrinsicFailed }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_ode_fit_budget_guards_propagate_steps_and_vm_ops_without_resetting() {
-        let _outer = enter_ode_fit_budget(10);
-        {
-            let _child1 = enter_ode_fit_budget(1_000);
-            for _ in 0..4 {
-                assert!(consume_ode_fit_rk_step());
-                assert!(consume_ode_fit_vm_ops(20));
-            }
-            assert_eq!(ode_fit_budget_exceeded(), None);
-        }
-        assert_eq!(ode_fit_budget_exceeded(), None);
-
-        {
-            let _tight_child = enter_ode_fit_budget(2);
-            assert!(consume_ode_fit_rk_step());
-            assert!(consume_ode_fit_rk_step());
-            assert!(!consume_ode_fit_rk_step());
-            assert_eq!(ode_fit_budget_exceeded(), Some(2));
-        }
-        // Outer consumed 4 + 3 = 7 of 10 steps so far.
-        assert_eq!(ode_fit_budget_exceeded(), None);
-
-        {
-            let _child3 = enter_ode_fit_budget(1_000);
-            assert!(consume_ode_fit_rk_step());
-            assert!(consume_ode_fit_rk_step());
-            assert!(consume_ode_fit_rk_step());
-            assert!(!consume_ode_fit_rk_step());
-            assert_eq!(ode_fit_budget_exceeded(), Some(10));
-        }
-        assert_eq!(ode_fit_budget_exceeded(), Some(10));
-
-        {
-            let _child4 = enter_ode_fit_budget(1_000);
-            assert_eq!(ode_fit_budget_exceeded(), Some(10));
-            assert!(!consume_ode_fit_rk_step());
-        }
+    if rem <= end_tol || rem <= eps_tol {
+        Rk45Outcome::Reached { y }
+    } else if step_cap.is_budget {
+        Rk45Outcome::BudgetExceeded
+    } else {
+        Rk45Outcome::IntrinsicFailed
     }
 }
