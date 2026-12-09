@@ -1,6 +1,7 @@
 //! Navigator folder/nested tree rendering, row painting, inline rename row, badges, and compact chips.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use curvebook_doc::{LayoutItem, ProjectDocument, SheetId, SheetSection};
 use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2};
@@ -98,6 +99,196 @@ pub(super) fn render_folder_navigator_tree(
     }
 }
 
+#[derive(Debug, Clone)]
+struct CachedNestedNavAdjacency {
+    mutation_seq: u64,
+    doc_counts: [usize; 5],
+    nav_folder_count: usize,
+    nav_entry_count: usize,
+    first_data_id: Option<SheetId>,
+    last_data_id: Option<SheetId>,
+    first_result_id: Option<SheetId>,
+    first_graph_id: Option<SheetId>,
+    first_layout_id: Option<SheetId>,
+    data_entry_pos: Vec<Option<(usize, usize)>>,
+    children_by_data: Vec<Vec<(usize, usize, usize)>>,
+}
+
+impl CachedNestedNavAdjacency {
+    fn doc_counts(doc: &ProjectDocument) -> [usize; 5] {
+        [doc.data_sheets.len(), doc.info_sheets.len(), doc.result_sheets.len(), doc.graph_sheets.len(), doc.layout_sheets.len()]
+    }
+
+    fn nav_entry_count(app: &UiApp) -> usize {
+        app.nav.folders.iter().map(|f| f.entries.len()).sum()
+    }
+
+    fn matches(&self, app: &UiApp) -> bool {
+        let doc = app.document();
+        self.mutation_seq == app.mutation_seq()
+            && self.doc_counts == Self::doc_counts(doc)
+            && self.nav_folder_count == app.nav.folders.len()
+            && self.nav_entry_count == Self::nav_entry_count(app)
+            && self.first_data_id.as_ref() == doc.data_sheets.first().map(|s| &s.id)
+            && self.last_data_id.as_ref() == doc.data_sheets.last().map(|s| &s.id)
+            && self.first_result_id.as_ref() == doc.result_sheets.first().map(|s| &s.id)
+            && self.first_graph_id.as_ref() == doc.graph_sheets.first().map(|s| &s.id)
+            && self.first_layout_id.as_ref() == doc.layout_sheets.first().map(|s| &s.id)
+    }
+
+    fn build(app: &UiApp) -> Self {
+        let doc = app.document();
+        let data_count = doc.data_sheets.len();
+        let nav_entry_count = Self::nav_entry_count(app);
+
+        let mut entry_index_by_id: HashMap<&SheetId, (usize, usize)> = HashMap::with_capacity(nav_entry_count);
+        for (folder_idx, folder) in app.nav.folders.iter().enumerate() {
+            for (entry_idx, entry) in folder.entries.iter().enumerate() {
+                entry_index_by_id.insert(&entry.sheet_id, (folder_idx, entry_idx));
+            }
+        }
+
+        let mut data_index_by_id: HashMap<&SheetId, usize> = HashMap::with_capacity(data_count);
+        let mut data_entry_pos: Vec<Option<(usize, usize)>> = Vec::with_capacity(data_count);
+        for (idx, ds) in doc.data_sheets.iter().enumerate() {
+            data_index_by_id.insert(&ds.id, idx);
+            data_entry_pos.push(entry_index_by_id.get(&ds.id).copied());
+        }
+
+        let mut children_by_data: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); data_count];
+        let mut seen_epoch: Vec<u32> = vec![0; data_count];
+        let mut epoch: u32 = 0;
+
+        for info in &doc.info_sheets {
+            let Some(&(f_idx, e_idx)) = entry_index_by_id.get(&info.id) else {
+                continue;
+            };
+            let cur_ep = advance_seen_epoch(&mut seen_epoch, &mut epoch);
+            for linked_id in &info.linked_data_sheets {
+                if let Some(&owner) = data_index_by_id.get(linked_id)
+                    && mark_owner_seen(&mut seen_epoch, owner, cur_ep)
+                    && let Some(bucket) = children_by_data.get_mut(owner)
+                {
+                    bucket.push((f_idx, e_idx, 1));
+                }
+            }
+        }
+
+        let mut result_owner: HashMap<&SheetId, usize> = HashMap::with_capacity(doc.result_sheets.len());
+        for res in &doc.result_sheets {
+            if let Some(src) = res.analysis.source_sheet_id.as_ref()
+                && let Some(&owner) = data_index_by_id.get(src).or_else(|| result_owner.get(src))
+            {
+                result_owner.insert(&res.id, owner);
+                if let Some(&(f_idx, e_idx)) = entry_index_by_id.get(&res.id)
+                    && let Some(bucket) = children_by_data.get_mut(owner)
+                {
+                    bucket.push((f_idx, e_idx, 1));
+                }
+            }
+        }
+
+        let mut graph_owners: HashMap<&SheetId, Vec<usize>> = HashMap::with_capacity(doc.graph_sheets.len());
+        for graph in &doc.graph_sheets {
+            let cur_ep = advance_seen_epoch(&mut seen_epoch, &mut epoch);
+            let entry_pos = entry_index_by_id.get(&graph.id).copied();
+            let mut owners: Vec<usize> = Vec::new();
+            for series in &graph.spec.series {
+                if let Some(&owner) = data_index_by_id.get(&series.source_sheet_id).or_else(|| result_owner.get(&series.source_sheet_id))
+                    && mark_owner_seen(&mut seen_epoch, owner, cur_ep)
+                {
+                    owners.push(owner);
+                    if let Some((f_idx, e_idx)) = entry_pos
+                        && let Some(bucket) = children_by_data.get_mut(owner)
+                    {
+                        bucket.push((f_idx, e_idx, 1));
+                    }
+                }
+            }
+            if !owners.is_empty() {
+                graph_owners.insert(&graph.id, owners);
+            }
+        }
+
+        for layout in &doc.layout_sheets {
+            let Some(&(f_idx, e_idx)) = entry_index_by_id.get(&layout.id) else {
+                continue;
+            };
+            let cur_ep = advance_seen_epoch(&mut seen_epoch, &mut epoch);
+            for item in &layout.spec.items {
+                match item {
+                    LayoutItem::LiveGraph { graph_sheet_id, .. } => {
+                        if let Some(owners) = graph_owners.get(graph_sheet_id) {
+                            for &owner in owners {
+                                if mark_owner_seen(&mut seen_epoch, owner, cur_ep)
+                                    && let Some(bucket) = children_by_data.get_mut(owner)
+                                {
+                                    bucket.push((f_idx, e_idx, 2));
+                                }
+                            }
+                        }
+                    }
+                    LayoutItem::LiveTable { source_sheet_id, .. } => {
+                        if let Some(&owner) = data_index_by_id.get(source_sheet_id).or_else(|| result_owner.get(source_sheet_id))
+                            && mark_owner_seen(&mut seen_epoch, owner, cur_ep)
+                            && let Some(bucket) = children_by_data.get_mut(owner)
+                        {
+                            bucket.push((f_idx, e_idx, 2));
+                        }
+                    }
+                    LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
+                }
+            }
+        }
+
+        Self {
+            mutation_seq: app.mutation_seq(),
+            doc_counts: Self::doc_counts(doc),
+            nav_folder_count: app.nav.folders.len(),
+            nav_entry_count,
+            first_data_id: doc.data_sheets.first().map(|s| s.id.clone()),
+            last_data_id: doc.data_sheets.last().map(|s| s.id.clone()),
+            first_result_id: doc.result_sheets.first().map(|s| s.id.clone()),
+            first_graph_id: doc.graph_sheets.first().map(|s| s.id.clone()),
+            first_layout_id: doc.layout_sheets.first().map(|s| s.id.clone()),
+            data_entry_pos,
+            children_by_data,
+        }
+    }
+}
+
+fn advance_seen_epoch(seen_epoch: &mut [u32], epoch: &mut u32) -> u32 {
+    *epoch = epoch.wrapping_add(1);
+    if *epoch == 0 {
+        seen_epoch.fill(0);
+        *epoch = 1;
+    }
+    *epoch
+}
+
+fn mark_owner_seen(seen_epoch: &mut [u32], owner: usize, cur_ep: u32) -> bool {
+    let Some(slot) = seen_epoch.get_mut(owner) else {
+        return false;
+    };
+    if *slot == cur_ep {
+        return false;
+    }
+    *slot = cur_ep;
+    true
+}
+
+fn cached_nested_nav_adjacency(ctx: &egui::Context, app: &UiApp) -> Arc<CachedNestedNavAdjacency> {
+    let cache_id = Id::unique("curvebook_nested_nav_adjacency_cache");
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Arc<CachedNestedNavAdjacency>>(cache_id))
+        && cached.matches(app)
+    {
+        return cached;
+    }
+    let built = Arc::new(CachedNestedNavAdjacency::build(app));
+    ctx.data_mut(|d| d.insert_temp(cache_id, Arc::clone(&built)));
+    built
+}
+
 pub(super) fn render_nested_navigator_tree(
     ui: &mut egui::Ui,
     tree: NavigatorTreeCtx<'_>,
@@ -108,26 +299,33 @@ pub(super) fn render_nested_navigator_tree(
 ) {
     let NavigatorTreeCtx { app, dock: ctx_in, row_w, query, visible_ids } = tree;
     let doc = app.document();
-    let entry_map: BTreeMap<SheetId, (usize, &NavigatorEntry)> =
-        app.nav.folders.iter().flat_map(|f| f.entries.iter().enumerate()).map(|(i, e)| (e.sheet_id.clone(), (i, e))).collect();
+    let adjacency = cached_nested_nav_adjacency(ui.ctx(), app);
 
-    let mut placed = BTreeSet::new();
+    let mut placed: HashSet<&SheetId> = HashSet::new();
     let mut any = false;
 
     if state.kind_chip.matches_section(SheetSection::Data) || state.kind_chip == NavigatorKindChip::All {
         for (data_idx, ds) in doc.data_sheets.iter().enumerate() {
-            let Some((_, data_entry)) = entry_map.get(&ds.id) else {
+            let Some((f_idx, e_idx)) = adjacency.data_entry_pos.get(data_idx).copied().flatten() else {
                 continue;
             };
-            let children = collect_data_sheet_children(doc, &ds.id, &entry_map);
-            let matching_children: Vec<(&NavigatorEntry, usize)> =
-                children.into_iter().filter(|(e, _)| state.kind_chip.matches_section(e.section) && entry_matches_query(e, query)).collect();
+            let Some(data_entry) = app.nav.folders.get(f_idx).and_then(|f| f.entries.get(e_idx)).filter(|e| e.sheet_id == ds.id) else {
+                continue;
+            };
+            let child_refs = adjacency.children_by_data.get(data_idx).map_or(&[][..], Vec::as_slice);
+            let matching_children: Vec<(usize, &NavigatorEntry, usize)> = child_refs
+                .iter()
+                .filter_map(|&(cf_idx, ce_idx, depth)| {
+                    let entry = app.nav.folders.get(cf_idx).and_then(|f| f.entries.get(ce_idx))?;
+                    (state.kind_chip.matches_section(entry.section) && entry_matches_query(entry, query)).then_some((ce_idx, entry, depth))
+                })
+                .collect();
             let parent_matches = state.kind_chip.matches_section(SheetSection::Data) && entry_matches_query(data_entry, query);
             if !parent_matches && matching_children.is_empty() {
                 continue;
             }
             any = true;
-            placed.insert(ds.id.clone());
+            placed.insert(&data_entry.sheet_id);
             let has_children = !matching_children.is_empty();
             let collapsed = app.nav.is_nested_parent_collapsed(&ds.id);
             render_navigator_row(
@@ -149,12 +347,11 @@ pub(super) fn render_nested_navigator_tree(
                 meta,
                 intents,
             );
-            for (child, _) in &matching_children {
-                placed.insert(child.sheet_id.clone());
+            for &(_, child, _) in &matching_children {
+                placed.insert(&child.sheet_id);
             }
             if !collapsed {
-                for (child, depth) in matching_children {
-                    let s_idx = entry_map.get(&child.sheet_id).map_or(0, |(idx, _)| *idx);
+                for (s_idx, child, depth) in matching_children {
                     render_navigator_row(
                         ui,
                         NavigatorRowSpec {
@@ -888,4 +1085,66 @@ pub(super) fn render_clipped_label(
             skip_offscreen: false,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use curvebook_doc::SheetId;
+    use serde_json::json;
+
+    use super::{cached_nested_nav_adjacency, collect_data_sheet_children};
+    use crate::UiApp;
+    use crate::workspace_nav::NavigatorEntry;
+
+    fn created_sheet_id(outcome: &curvebook_engine::CommandOutcome) -> Result<SheetId, Box<dyn std::error::Error>> {
+        let id = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("missing sheet_id")?;
+        Ok(SheetId::new(id))
+    }
+
+    #[test]
+    fn nested_nav_adjacency_matches_reference_and_reuses_cache_until_mutation() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = UiApp::new();
+        let d1 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data A", "kind": "xy", "auto_graph": false }))?)?;
+        let d2 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data B", "kind": "xy", "auto_graph": false }))?)?;
+        let g1 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A" }))?)?;
+        let g2 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d2.as_str(), "title": "Graph B" }))?)?;
+        let l1 = created_sheet_id(&app.execute_command("layout.create", json!({ "title": "Layout Shared" }))?)?;
+        app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "graph_sheet_id": g1.as_str() }))?;
+        app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "kind": "table", "source_sheet_id": d2.as_str() }))?;
+        app.sync_views();
+
+        let ctx = egui::Context::default();
+        let first = cached_nested_nav_adjacency(&ctx, &app);
+        let second = cached_nested_nav_adjacency(&ctx, &app);
+        assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse the cached Arc adjacency");
+
+        let doc = app.document();
+        let entry_map: BTreeMap<_, (usize, &NavigatorEntry)> =
+            app.nav.folders.iter().flat_map(|f| f.entries.iter().enumerate()).map(|(i, e)| (e.sheet_id.clone(), (i, e))).collect();
+        for (data_idx, ds) in doc.data_sheets.iter().enumerate() {
+            let expected: Vec<(_, usize)> =
+                collect_data_sheet_children(doc, &ds.id, &entry_map).into_iter().map(|(e, depth)| (e.sheet_id.clone(), depth)).collect();
+            let actual: Vec<(_, usize)> = first.children_by_data[data_idx]
+                .iter()
+                .map(|&(f_idx, e_idx, depth)| (app.nav.folders[f_idx].entries[e_idx].sheet_id.clone(), depth))
+                .collect();
+            assert_eq!(actual, expected, "cached adjacency must match reference for {}", ds.id);
+        }
+        assert!(
+            first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g1 && d == 1))
+        );
+        assert!(
+            first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g2 && d == 1))
+        );
+
+        // Mutating the document bumps mutation_seq and invalidates the cached Arc.
+        let _g3 = app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A2" }))?;
+        app.sync_views();
+        let third = cached_nested_nav_adjacency(&ctx, &app);
+        assert!(!Arc::ptr_eq(&second, &third), "mutation_seq change must rebuild cached adjacency");
+        Ok(())
+    }
 }

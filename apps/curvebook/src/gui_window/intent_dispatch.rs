@@ -416,27 +416,54 @@ impl CurveBookNativeApp {
         }
     }
 
+    fn dispatch_filtered_key(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        popup_open: bool,
+        key: egui::Key,
+        pressed: bool,
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        let is_menu_nav_key = matches!(
+            key,
+            egui::Key::ArrowLeft
+                | egui::Key::ArrowRight
+                | egui::Key::ArrowUp
+                | egui::Key::ArrowDown
+                | egui::Key::Enter
+                | egui::Key::Space
+                | egui::Key::Escape
+                | egui::Key::Tab
+        );
+        if popup_open && is_menu_nav_key {
+            return false;
+        }
+        self.dispatch_key_event(ctx, window_id, key, pressed, modifiers)
+    }
+
+    pub(super) fn dispatch_key_events(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        key_events: &[(egui::Key, bool, egui::Modifiers)],
+    ) -> bool {
+        let popup_open = self.menu_popup_was_open || egui::Popup::is_any_open(ctx);
+        let mut acted = false;
+        for &(key, pressed, modifiers) in key_events {
+            acted |= self.dispatch_filtered_key(ctx, window_id, popup_open, key, pressed, modifiers);
+        }
+        acted
+    }
+
+    #[cfg(test)]
     pub(super) fn dispatch_egui_events(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, events: &[egui::Event]) -> bool {
         let popup_open = self.menu_popup_was_open || egui::Popup::is_any_open(ctx);
         let mut acted = false;
 
         for event in events {
-            if let egui::Event::Key { key, pressed, modifiers, .. } = event {
-                let is_menu_nav_key = matches!(
-                    key,
-                    egui::Key::ArrowLeft
-                        | egui::Key::ArrowRight
-                        | egui::Key::ArrowUp
-                        | egui::Key::ArrowDown
-                        | egui::Key::Enter
-                        | egui::Key::Space
-                        | egui::Key::Escape
-                        | egui::Key::Tab
-                );
-                if popup_open && is_menu_nav_key {
-                    continue;
-                }
-                acted |= self.dispatch_key_event(ctx, window_id, *key, *pressed, *modifiers);
+            if let egui::Event::Key { key, pressed, modifiers, .. } = *event {
+                acted |= self.dispatch_filtered_key(ctx, window_id, popup_open, key, pressed, modifiers);
             }
         }
         acted

@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::{CrashRecoveryJournal, JournalBackend, JournalRecoveryWarning};
+use curvebook_platform::FileIdentity;
 use curvebook_ui_egui::control_io::host_routing::is_read_only_control_method;
 use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent, UiIntentBatchResult};
 use curvebook_ui_egui::interaction::ViewportMetrics;
@@ -24,6 +25,24 @@ use super::types::{
     LiveControlFrameOutput, MenuChromeMode, PendingAllTablesExport, build_control_reauth_line, build_menu_sections, classify_control_frame,
     parse_theme_mode,
 };
+
+#[cfg(unix)]
+fn file_identity_for_path(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
+}
+
+#[cfg(not(unix))]
+fn file_identity_for_path(_path: &Path) -> Option<FileIdentity> {
+    None
+}
+
+pub(super) fn resolve_path_identity(path: &Path) -> (Option<FileIdentity>, Option<PathBuf>) {
+    let identity = file_identity_for_path(path);
+    let canonical = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok();
+    (identity, canonical)
+}
 
 fn is_readonly_control_method(method: &str) -> bool {
     is_read_only_control_method(method) || method == "app.quit"
@@ -249,6 +268,7 @@ where
     if journal_hook_ok && let Some(saved_path) = last_saved_path {
         let final_path = win.app().session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
         win.app_mut().session_mut().set_file_path(Some(final_path), clean_after_save);
+        win.refresh_cached_file_identity();
         if clean_after_save {
             win.dirty_commands.clear();
             win.recovered_unsaved_checkpoint = false;
@@ -306,6 +326,11 @@ pub struct DesktopWindowSession {
     pub(super) concurrent_open_remediation: Option<String>,
     pub(super) hovered_files: Vec<PathBuf>,
     pub(super) last_frame: Option<DesktopFrameOutput>,
+    /// Cached `Session::file_path()` paired with its resolved `(FileIdentity, canonical_path)` so
+    /// [`super::DesktopHostRuntime::find_open_window_for_path`] runs in O(1) syscalls (`CB-347`).
+    pub(super) cached_file_path: Option<PathBuf>,
+    pub(super) cached_file_identity: Option<FileIdentity>,
+    pub(super) cached_file_canonical: Option<PathBuf>,
     /// Export All Data Tables batch waiting for the user to decide what to do about files that
     /// already exist in the chosen folder. The folder is held here, never taken from UI params.
     pub(super) pending_all_tables_export: Option<PendingAllTablesExport>,
@@ -399,7 +424,34 @@ impl DesktopWindowSession {
         self.concurrent_open_remediation.as_deref()
     }
 
+    /// Synchronize cached `(FileIdentity, canonical_path)` when `Session::file_path()` changed (`CB-347`).
+    pub(super) fn sync_cached_file_identity(&mut self) {
+        if self.cached_file_path.as_deref() == self.app.session().file_path() {
+            return;
+        }
+        self.refresh_cached_file_identity();
+    }
+
+    /// Unconditionally refresh cached `(FileIdentity, canonical_path)` for `Session::file_path()`,
+    /// e.g. after atomic save replaces the on-disk inode (`CB-347`).
+    pub(super) fn refresh_cached_file_identity(&mut self) {
+        match self.app.session().file_path().map(Path::to_path_buf) {
+            Some(path) => {
+                let (identity, canonical) = resolve_path_identity(&path);
+                self.cached_file_path = Some(path);
+                self.cached_file_identity = identity;
+                self.cached_file_canonical = canonical;
+            }
+            None => {
+                self.cached_file_path = None;
+                self.cached_file_identity = None;
+                self.cached_file_canonical = None;
+            }
+        }
+    }
+
     pub(super) fn sync_journal_document_path(&mut self) {
+        self.sync_cached_file_identity();
         let file_path = self.app.session().file_path().map(Path::to_path_buf);
         if let Some(journal) = &mut self.recovery_journal {
             sync_journal_document_path(journal, file_path.as_deref());
@@ -524,6 +576,7 @@ impl DesktopWindowSession {
             if self.app.session().file_path().is_none() {
                 self.app.session_mut().set_file_path(Some(saved_path), true);
             }
+            self.refresh_cached_file_identity();
             if !self.app.session().is_dirty() {
                 self.checkpoint_recovery_journal()?;
                 self.dirty_commands.clear();

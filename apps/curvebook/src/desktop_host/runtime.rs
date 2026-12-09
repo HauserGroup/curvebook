@@ -6,9 +6,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 use curvebook_doc::SheetId;
 use curvebook_format::is_unpacked_project_dir;
+use curvebook_format::recovery::ActiveJournalLease;
+use curvebook_platform::FileIdentity;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{ClipboardBundle, SystemPlatformClipboardAdapter, UiApp, normalize_beta_gui_locale, tr};
 use serde_json::{Value, json};
@@ -40,6 +43,38 @@ define_debug_hook!(PreferencesPersistHook, Box<dyn FnMut(&UiApp)>);
 define_debug_hook!(PreferencesInitHook, Box<dyn FnMut(&mut UiApp)>);
 define_debug_hook!(OpenFileDialogHook, Box<dyn FnMut(DesktopWindowId) -> Result<Option<PathBuf>, String>>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DirStamp {
+    pub(super) modified: Option<SystemTime>,
+    #[cfg(unix)]
+    pub(super) nlink: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LockFileStamp {
+    pub(super) identity: Option<FileIdentity>,
+    pub(super) len: u64,
+    pub(super) modified: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedActiveLease {
+    pub(super) lease: ActiveJournalLease,
+    pub(super) lock_stamp: Option<LockFileStamp>,
+    pub(super) dir_canonical: Option<PathBuf>,
+    pub(super) doc_identity: Option<FileIdentity>,
+    pub(super) doc_canonical: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(super) struct CachedConcurrentLeaseScan {
+    pub(super) root: PathBuf,
+    pub(super) root_stamp: Option<DirStamp>,
+    pub(super) primary_lock_stamp: Option<LockFileStamp>,
+    pub(super) scanned_at: Instant,
+    pub(super) active_leases: Vec<CachedActiveLease>,
+}
+
 /// Multi-window desktop host managing event loop dispatch, HiDPI scaling, IME composition,
 /// inertial trackpad coasting, file drops, clipboard pasteboard sync, and crash recovery.
 #[derive(Debug)]
@@ -58,6 +93,8 @@ pub struct DesktopHostRuntime {
     pub(super) file_dialog_adapter: Option<Arc<dyn NativeFileDialogAdapter>>,
     pub(super) url_opener: Option<Arc<dyn curvebook_ui_egui::PlatformUrlOpener>>,
     pub(super) allow_live_os_print_dialog: bool,
+    pub(super) concurrent_lease_scan_cache: Option<CachedConcurrentLeaseScan>,
+    pub(super) concurrent_lease_scan_count: u64,
 }
 
 impl DesktopHostRuntime {
@@ -82,6 +119,8 @@ impl DesktopHostRuntime {
             file_dialog_adapter: None,
             url_opener: None,
             allow_live_os_print_dialog: false,
+            concurrent_lease_scan_cache: None,
+            concurrent_lease_scan_count: 0,
         }
     }
 
@@ -754,10 +793,12 @@ impl DesktopHostRuntime {
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
+        win.refresh_cached_file_identity();
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
         win.recovered_unsaved_checkpoint = false;
         win.checkpoint_recovery_journal()?;
+        self.record_local_lease_update(window_id, false);
         self.notify_preferences_changed(window_id);
         Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
     }
@@ -1187,12 +1228,36 @@ impl DesktopHostRuntime {
         self.clipboard_bundle.as_ref()
     }
 
+    /// Total number of full `scan_recovery_root` directory walks performed by
+    /// concurrent-open lease checks on this runtime (`CB-347`).
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn concurrent_lease_scan_count(&self) -> u64 {
+        self.concurrent_lease_scan_count
+    }
+
     /// Return the ID of an already-open window whose active project path refers to the same file
-    /// as `path`, if any (`R30.1`, `CB-179`).
+    /// as `path`, if any (`R30.1`, `CB-179`, `CB-347`).
+    ///
+    /// Resolves `path`'s identity/canonical form at most once (`O(1)` syscalls) and compares
+    /// against each window's cached `(FileIdentity, canonical_path)`, falling back to
+    /// [`curvebook_platform::paths_refer_to_same_file`] if a window's `Session::file_path` was
+    /// mutated directly outside host hooks.
     #[must_use]
     pub fn find_open_window_for_path(&self, path: &Path) -> Option<DesktopWindowId> {
+        let mut target_resolved: Option<(Option<FileIdentity>, Option<PathBuf>)> = None;
         self.windows.iter().find_map(|(&id, win)| {
-            win.app().session().file_path().filter(|open_path| curvebook_platform::paths_refer_to_same_file(open_path, path)).map(|_| id)
+            let open_path = win.app().session().file_path()?;
+            if open_path == path {
+                return Some(id);
+            }
+            if win.cached_file_path.as_deref() != Some(open_path) {
+                return curvebook_platform::paths_refer_to_same_file(open_path, path).then_some(id);
+            }
+            let (target_identity, target_canonical) = target_resolved.get_or_insert_with(|| super::session::resolve_path_identity(path));
+            let same_identity = target_identity.is_some() && *target_identity == win.cached_file_identity;
+            let same_canonical = target_canonical.is_some() && *target_canonical == win.cached_file_canonical;
+            (same_identity || same_canonical).then_some(id)
         })
     }
 

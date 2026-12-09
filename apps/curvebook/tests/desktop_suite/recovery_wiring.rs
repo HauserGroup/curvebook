@@ -1472,3 +1472,99 @@ fn damaged_primary_recovery_startup_deduplicates_stderr_and_import_warnings() ->
     assert_eq!(fs::read(primary_rec.join(SNAPSHOT_FILE_NAME))?, damaged_sentinel, "damaged primary snapshot must remain untouched");
     Ok(())
 }
+
+#[test]
+fn cached_window_identity_matches_symlink_and_handles_direct_path_mutation() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb347-window-identity")?;
+    let proj_a = dir.child("alpha.curvebook");
+    let proj_b = dir.child("beta.curvebook");
+    let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    save_project_file(&proj_a, &crate::common::build_col_doc("s-a", "Alpha", &[("X", &[1.0, 2.0])])?)?;
+    save_project_file(&proj_b, &crate::common::build_col_doc("s-b", "Beta", &[("Y", &[3.0, 4.0])])?)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let w_a = rt.open_window(Some(proj_a.clone()), viewport)?;
+    let w_b = rt.open_window(Some(proj_b.clone()), viewport)?;
+
+    // Exact path and unnormalized `dir/./alpha.curvebook` match without breaking window routing.
+    assert_eq!(rt.find_open_window_for_path(&proj_a), Some(w_a));
+    assert_eq!(rt.find_open_window_for_path(&dir.path().join(".").join("alpha.curvebook")), Some(w_a));
+    assert_eq!(rt.find_open_window_for_path(&proj_b), Some(w_b));
+
+    #[cfg(unix)]
+    {
+        let alias = dir.child("alpha-link.curvebook");
+        std::os::unix::fs::symlink(&proj_a, &alias)?;
+        assert_eq!(rt.find_open_window_for_path(&alias), Some(w_a));
+        let outcome = rt.handle_os_open_file(w_b, alias, false)?;
+        assert_eq!(outcome.action, "os_open_file.focused_existing");
+        assert_eq!(outcome.window_id, Some(w_a));
+    }
+
+    // Saving refreshes cached FileIdentity even after atomic rename replaces inode.
+    rt.window_mut(w_a)?.execute_and_journal("table.setCell", json!({ "sheet_id": "s-a", "row": 0, "col": 0, "value": 99.0 }))?;
+    rt.window_mut(w_a)?.execute_and_journal("project.save", json!({ "path": proj_a.to_string_lossy() }))?;
+    assert_eq!(rt.find_open_window_for_path(&proj_a), Some(w_a));
+
+    // Direct `Session::set_file_path` bypasses host hooks; fallback must still match accurately.
+    let proj_c = dir.child("gamma.curvebook");
+    save_project_file(&proj_c, &crate::common::build_col_doc("s-c", "Gamma", &[("Z", &[5.0, 6.0])])?)?;
+    rt.window_mut(w_b)?.app_mut().session_mut().set_file_path(Some(proj_c.clone()), true);
+    assert_eq!(rt.find_open_window_for_path(&proj_c), Some(w_b));
+    assert_eq!(rt.find_open_window_for_path(&proj_b), None);
+
+    rt.close_all_force()?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_lease_scan_cache_reuses_locally_and_detects_external_opens_immediately() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb347-lease-cache")?;
+    let recovery_root = dir.child("recovery-root");
+    let file_a = dir.child("a.curvebook");
+    let file_b = dir.child("b.curvebook");
+    let file_c = dir.child("c.curvebook");
+    let file_d = dir.child("d.curvebook");
+    let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    save_project_file(&file_a, &crate::common::build_col_doc("s-a", "A", &[("X", &[1.0])])?)?;
+    save_project_file(&file_b, &crate::common::build_col_doc("s-b", "B", &[("X", &[2.0])])?)?;
+    save_project_file(&file_c, &crate::common::build_col_doc("s-c", "C", &[("X", &[3.0])])?)?;
+    save_project_file(&file_d, &crate::common::build_col_doc("s-d", "D", &[("X", &[4.0])])?)?;
+
+    // 1. Single runtime opening multiple files in sequence reuses its cached lease scan on Unix.
+    let mut rt_a = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w1 = rt_a.open_window(Some(file_a.clone()), viewport)?;
+    assert_eq!(rt_a.concurrent_lease_scan_count(), 1);
+    assert!(rt_a.window(w1)?.concurrent_open_notice().is_none());
+
+    let w2 = rt_a.open_window(Some(file_b.clone()), viewport)?;
+    #[cfg(unix)]
+    assert_eq!(rt_a.concurrent_lease_scan_count(), 1, "local multi-window open should reuse cached lease scan");
+    assert!(rt_a.window(w2)?.concurrent_open_notice().is_none());
+
+    // 2. External runtime immediately opens `c.curvebook` in a new isolated directory: `rt_a` must
+    //    invalidate its cache and surface the R30.7 concurrent-open notice immediately.
+    let mut rt_b = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_b = rt_b.open_window(Some(file_c.clone()), viewport)?;
+    assert!(rt_b.window(w_b)?.concurrent_open_notice().is_none());
+
+    let w3 = rt_a.open_window(Some(file_c.clone()), viewport)?;
+    let notice_c = rt_a.window(w3)?.concurrent_open_notice().ok_or("rt_a must immediately detect external instance lease on c.curvebook")?.to_owned();
+    assert!(notice_c.contains("c.curvebook"), "unexpected notice: {notice_c}");
+    assert!(rt_a.concurrent_lease_scan_count() >= 2, "external recovery dir creation must trigger a fresh scan");
+
+    // 3. External runtime switches its existing window in-place to `d.curvebook` (updating only its
+    //    lockfile, without creating a new directory): `rt_a` must still detect it immediately.
+    let _ = rt_b.handle_os_open_file(w_b, file_d.clone(), false)?;
+    let w4 = rt_a.open_window(Some(file_d.clone()), viewport)?;
+    let notice_d = rt_a
+        .window(w4)?
+        .concurrent_open_notice()
+        .ok_or("rt_a must immediately detect external lockfile document_path switch to d.curvebook")?
+        .to_owned();
+    assert!(notice_d.contains("d.curvebook"), "unexpected notice: {notice_d}");
+
+    rt_b.close_all_force()?;
+    rt_a.close_all_force()?;
+    Ok(())
+}
