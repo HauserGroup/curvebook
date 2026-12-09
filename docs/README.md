@@ -62,7 +62,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 
 ## History
 
-[`history/`](history/README.md) holds frozen records: completed roadmap items, legacy ID mappings, dated milestone evidence reports, and archived `R9` QoL/calculator specs. Do not update their numbers; current facts belong in `ROADMAP.md` and `STATUS.md`.
+Historical roadmap milestones, legacy ID mappings, and archived evidence records live in git history; current facts belong in [`ROADMAP.md`](ROADMAP.md) and [`STATUS.md`](STATUS.md).
 
 ## Directory conventions
 
@@ -73,7 +73,6 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | `implementation/` | Domain and desktop GUI layout specifications |
 | `evidence/` | Living capability evidence checklists |
 | `release/` | Release and website procedures |
-| `history/` | Frozen records (see above) |
 | `schemas/`, `images/` | Generated schemas and attributed screenshots (manual HTML and `_root/{sitemap.xml,llms.txt,llms-full.txt}` are generated in CI into `target/docs-manual/` by `.github/workflows/pages.yml`) |
 
 Add new guides to this index and update every repository link when moving a document. Regenerate command references and schemas through their `cargo xtask` commands.

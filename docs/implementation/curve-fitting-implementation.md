@@ -31,7 +31,7 @@ Given observations $(x_i, y_i)$ for $i = 1, \dots, N$ across $D \ge 1$ data sets
 3. **Robust Nonlinear Regression (Lorentzian / Cauchy $t_1$ distribution):**
    Targets the heavy-tailed Cauchy objective (Motulsky & Brown 2006), implemented as iteratively reweighted least squares (`fit_cauchy_irls` in `crates/fit/src/solver/irls.rs`, Cauchy weights $1/(1 + z_i^2)$ with $z_i = |r_i| / \text{RSDR}$, up to `config.max_iters.clamp(1, 60)` reweighting passes):
    $$\mathcal{L}_{\text{Cauchy}}(\theta, s) = \sum_{i=1}^N \ln\!\left(1 + \frac{w_i (y_i - f(x_i; \theta))^2}{s^2}\right)$$
-   where scale $s$ is updated iteratively from the $68.27\text{th}$ percentile of weighted absolute residuals ($\text{RSDR}$). Pure Robust mode (`FitMethod::RobustCauchy`) requires raw replicates (`FitError::RequiresRawReplicates` on pre-summarized data) and suppresses least-squares inference (`InferenceAvailability::NotApplicableInRobustMode`, [`R4.5`](../history/roadmap/r4.md#r45-suppress-least-squares-inference-in-pure-robust-fit-mode): omits parameter SEs/CIs, covariance matrices, confidence/prediction bands, and *F*/LRT/$\text{AIC}_c$ comparisons while preserving best-fit estimates, `RSDR`, residuals, and point interpolation). Robust mode serves both for outlier-resistant curve estimation and as Stage 1 of **ROUT** automatic outlier elimination ($Q$ default $1\%$).
+   where scale $s$ is updated iteratively from the $68.27\text{th}$ percentile of weighted absolute residuals ($\text{RSDR}$). Pure Robust mode (`FitMethod::RobustCauchy`) requires raw replicates (`FitError::RequiresRawReplicates` on pre-summarized data) and suppresses least-squares inference (`InferenceAvailability::NotApplicableInRobustMode`, `R4.5`: omits parameter SEs/CIs, covariance matrices, confidence/prediction bands, and *F*/LRT/$\text{AIC}_c$ comparisons while preserving best-fit estimates, `RSDR`, residuals, and point interpolation). Robust mode serves both for outlier-resistant curve estimation and as Stage 1 of **ROUT** automatic outlier elimination ($Q$ default $1\%$).
 
 ### 1.2 Damped Levenberg–Marquardt with Trust-Region Scaling & Simplex Warm-Start
 
@@ -107,7 +107,7 @@ $$\text{SS}_{\text{crit}} = \text{SS}(\hat{\theta}) \left(1 + \frac{F_{1, \text{
   $$\text{AIC}_c = N \ln\!\left(\frac{\text{SS}}{N}\right) + 2K + \frac{2K(K+1)}{N - K - 1}, \qquad w_{\text{Akaike}, m} = \frac{e^{-\frac{1}{2}\Delta_m}}{\sum_j e^{-\frac{1}{2}\Delta_j}}$$
 - **Residual diagnostics:** Replicates test for lack of fit, runs test, Spearman homoscedasticity test, D'Agostino–Pearson / Shapiro–Wilk / Anderson–Darling / Lilliefors KS normality of residuals, and residual plots.
 
-### 2.5 Identifiability, Model-Comparison, Output & Quality-Flag Extensions *(implemented in [`R13.1`](../history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays) & `R18.2`)*
+### 2.5 Identifiability, Model-Comparison, Output & Quality-Flag Extensions *(implemented in `R13.1` & `R18.2`)*
 
 1. **Three-way parameter identifiability & greedy Hessian reduction (`IdentifiabilityMode`):**
    - Support three user-selectable modes on the `Confidence` tab:
