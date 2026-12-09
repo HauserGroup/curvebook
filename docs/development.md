@@ -197,7 +197,7 @@ A crash destroys a researcher's unsaved experimental data tables, exclusions, an
 
 ### The safety net
 
-`curvebook_engine::guard::run_guarded` wraps command handlers inside `Session::execute` (and therefore GUI, CLI, and `--control` commands) and MCP `tools/call` dispatch (`crates/mcp/src/tools.rs`) to roll back partial mutations and return an `EngineError` with `ErrorCode::InternalPanic` if an unexpected bug ever unwinds. `Result` discipline remains mandatory everywhere; the guard is defence-in-depth only.
+`curvebook_engine::guard::run_guarded` wraps command handlers inside `Session::execute` (and therefore GUI, CLI, and `--control` commands) and MCP `tools/call` dispatch (`crates/mcp/src/tools/`) to roll back partial mutations and return an `EngineError` with `ErrorCode::InternalPanic` if an unexpected bug ever unwinds. `Result` discipline remains mandatory everywhere; the guard is defence-in-depth only.
 
 ### Fuzzing
 

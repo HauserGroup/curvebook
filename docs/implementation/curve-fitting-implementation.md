@@ -1,6 +1,6 @@
 # Curve Fitting & Nonlinear Regression — Implementation Guidelines
 
-Governing specification for `crates/fit` (`L2`). Parity checklist: [`evidence/curve-fitting.md`](../evidence/curve-fitting.md).
+Governing specification for `crates/fit` (`L2`). Verified status: [`STATUS.md`](../STATUS.md) and [`evidence/overview.md`](../evidence/overview.md).
 
 Primary literature & numerical references (exact optimization, profile CIs, outliers, mechanistic pharmacology/kinetics, GLMs & splines):
 - **Oracle benchmarks:** NIST Statistical Reference Datasets (StRD), Nonlinear Regression ([`crates/fit/tests/core_suite/d1_nist_and_pharma_oracles.rs`](../../crates/fit/tests/core_suite/d1_nist_and_pharma_oracles.rs)).

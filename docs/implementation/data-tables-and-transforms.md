@@ -1,6 +1,6 @@
 # Data Tables, Calculated Variables & Transforms — Implementation Guidelines
 
-Governing specification for `crates/doc` (`L1`), `crates/transform` (`L2`), and data-sheet commands in `crates/engine` (`L5`). Parity checklist: [`evidence/file-formats.md`](../evidence/file-formats.md) and [`evidence/user-interface.md`](../evidence/user-interface.md).
+Governing specification for `crates/doc` (`L1`), `crates/transform` (`L2`), and data-sheet commands in `crates/engine` (`L5`). Verified status: [`STATUS.md`](../STATUS.md), [`file-formats.md`](../file-formats.md), and [`evidence/user-interface.md`](../evidence/user-interface.md).
 
 Clean-room data-model & interchange specifications:
 - [`crates/doc`](../../crates/doc): Eight typed table archetypes (`TableArchetype`), `SubcolumnMode`, non-destructive cell exclusions, and freeze state.

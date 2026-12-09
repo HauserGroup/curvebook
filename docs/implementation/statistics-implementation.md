@@ -1,6 +1,6 @@
 # Biostatistics & Numerical Foundations — Implementation Guidelines
 
-Governing specification for `crates/math` (`L0`) and `crates/stats` (`L2`). Parity checklist: [`evidence/statistics.md`](../evidence/statistics.md).
+Governing specification for `crates/math` (`L0`) and `crates/stats` (`L2`). Verified status: [`STATUS.md`](../STATUS.md) and [`evidence/overview.md`](../evidence/overview.md).
 
 Primary literature & numerical references (exact equations, polynomial approximations & test vectors):
 - **Oracle benchmarks & R cross-validation:** NIST Statistical Reference Datasets (StRD), Statistical Methods (`crates/stats/tests/nist_strd.rs`), and R `4.5.2` independent reference oracles (`crates/stats/tests/core_suite/d1_edge_matrix.rs`).

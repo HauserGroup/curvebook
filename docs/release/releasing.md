@@ -75,7 +75,6 @@ Before tagging or publishing a release, verify both source invariants and packag
        dist/release
      ```
    - `release-scan` unpacks containers through bounded `curvebook-platform` subprocesses (`.zip`, `.tar.gz`/`.tgz`, `.AppImage`, `.dmg` on macOS, `.msi` on Windows, plus historical `.deb`/`.rpm`/`.flatpak`/`.zsync` for Alpha backfill), validates CycloneDX SBOM JSON (`.cdx.json` with `"bomFormat": "CycloneDX"`, non-empty `specVersion`, valid `urn:uuid:...` `serialNumber`, and `components`, plus `brands`, `cleanroom`, and `secrets` scans), enforces zip-slip/tar-slip guards, fails closed on unknown or unextractable formats, checks `SHA256SUMS.txt`, and runs `brands`, `cleanroom`, and `assets` over every unpacked entry.
-   - Backfilling `v0.1.0-alpha.1` requires downloading its published assets from GitHub (see [alpha-branding-clearance.md](../history/release/alpha-branding-clearance.md#6-hosted-release-asset-scan-r026)).
 3. **Cross-platform packaging integrity scripts:**
    - Shared packaging metadata / brand hygiene check:
      ```sh
