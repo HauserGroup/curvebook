@@ -24,6 +24,10 @@ use crate::error::StatsError;
 /// Maximum number of expanded design-matrix columns allowed by [`compile_formula_design`].
 pub const MAX_FORMULA_DESIGN_COLS: usize = 4_096;
 
+/// Maximum number of distinct levels allowed for a single categorical predictor before expansion
+/// (`MAX_FORMULA_DESIGN_COLS + 1`, matching `L - 1` reference or sum-to-zero contrast columns).
+pub const MAX_FORMULA_CATEGORICAL_LEVELS: usize = MAX_FORMULA_DESIGN_COLS + 1;
+
 /// Categorical contrast coding convention used when expanding categorical predictors in a formula.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CategoricalCoding {
@@ -122,6 +126,123 @@ impl CompiledDesignMatrix {
     }
 }
 
+fn projected_single_column_count(pred: &FormulaPredictorColumn<'_>, full_indicators: bool) -> usize {
+    match *pred {
+        FormulaPredictorColumn::Continuous { .. } => 1,
+        FormulaPredictorColumn::Categorical { levels, .. } => {
+            if levels.is_empty() {
+                0
+            } else if full_indicators {
+                levels.len()
+            } else {
+                levels.len().saturating_sub(1)
+            }
+        }
+    }
+}
+
+fn validate_formula_design_budget(
+    predictors: &[FormulaPredictorColumn<'_>],
+    formula: &ModelFormulaSpec,
+    coding: CategoricalCoding,
+    n_rows: usize,
+) -> Result<usize, StatsError> {
+    let get_pred =
+        |idx: usize| -> Result<&FormulaPredictorColumn<'_>, StatsError> { predictors.get(idx).ok_or(StatsError::MissingColumn { index: idx }) };
+    let mut projected_cols = usize::from(formula.include_intercept);
+    let mut expanded_first_cat_full = false;
+
+    for &term in &formula.terms {
+        let term_cols = match term {
+            FormulaTerm::Main(c) => {
+                let p = get_pred(c)?;
+                let use_full = !formula.include_intercept
+                    && coding == CategoricalCoding::ReferenceFirstNoInterceptFull
+                    && !expanded_first_cat_full
+                    && matches!(p, FormulaPredictorColumn::Categorical { levels, .. } if levels.len() >= 2);
+                if use_full {
+                    expanded_first_cat_full = true;
+                }
+                projected_single_column_count(p, use_full)
+            }
+            FormulaTerm::Interaction2(a, b) => {
+                if a == b {
+                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
+                }
+                let pa = get_pred(a)?;
+                let pb = get_pred(b)?;
+                let ca = projected_single_column_count(pa, false);
+                if ca > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: ca as f64 });
+                }
+                let cb = projected_single_column_count(pb, false);
+                if cb > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cb as f64 });
+                }
+                let prod = ca.checked_mul(cb).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
+                if prod > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: prod as f64 });
+                }
+                prod
+            }
+            FormulaTerm::Interaction3(a, b, c) => {
+                if a == b || a == c || b == c {
+                    return Err(StatsError::InvalidParameter { name: "interaction_duplicate_column", value: a as f64 });
+                }
+                let pa = get_pred(a)?;
+                let pb = get_pred(b)?;
+                let pc = get_pred(c)?;
+                let ca = projected_single_column_count(pa, false);
+                if ca > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: ca as f64 });
+                }
+                let cb = projected_single_column_count(pb, false);
+                if cb > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cb as f64 });
+                }
+                let cc = projected_single_column_count(pc, false);
+                if cc > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cc as f64 });
+                }
+                let cab = ca.checked_mul(cb).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
+                if cab > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cab as f64 });
+                }
+                let cabc = cab.checked_mul(cc).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
+                if cabc > MAX_FORMULA_DESIGN_COLS {
+                    return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: cabc as f64 });
+                }
+                cabc
+            }
+            FormulaTerm::Power { column, degree } => {
+                if degree < 2 {
+                    return Err(StatsError::InvalidParameter { name: "power_degree", value: f64::from(degree) });
+                }
+                let _ = get_pred(column)?;
+                1
+            }
+            FormulaTerm::Sqrt(column) | FormulaTerm::Ln(column) | FormulaTerm::Log10(column) => {
+                let _ = get_pred(column)?;
+                1
+            }
+        };
+
+        projected_cols = projected_cols.saturating_add(term_cols);
+        if projected_cols > MAX_FORMULA_DESIGN_COLS {
+            return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: projected_cols as f64 });
+        }
+    }
+
+    if projected_cols == 0 {
+        return Err(StatsError::EmptyInput);
+    }
+    let total_elems = n_rows.checked_mul(projected_cols).ok_or(StatsError::InvalidParameter { name: "matrix_elements", value: f64::INFINITY })?;
+    if total_elems > MAX_MATRIX_ELEMENTS {
+        return Err(StatsError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 });
+    }
+    Ok(projected_cols)
+}
+
 fn encode_single_column(
     pred: &FormulaPredictorColumn<'_>,
     coding: CategoricalCoding,
@@ -129,6 +250,9 @@ fn encode_single_column(
 ) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
     match *pred {
         FormulaPredictorColumn::Continuous { name, values } => {
+            if values.len() > MAX_MATRIX_ELEMENTS {
+                return Err(StatsError::InvalidParameter { name: "matrix_elements", value: values.len() as f64 });
+            }
             if let Some(&bad) = values.iter().find(|v| !v.is_finite()) {
                 return Err(StatsError::InvalidParameter { name: "formula_predictor", value: bad });
             }
@@ -140,13 +264,21 @@ fn encode_single_column(
                 return Ok(Vec::new());
             }
             let n_rows = level_indices.len();
+            let n_cols = if full_indicators { n_levels } else { n_levels - 1 };
+            if n_cols > MAX_FORMULA_DESIGN_COLS {
+                return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: n_cols as f64 });
+            }
+            let total_elems = n_rows.checked_mul(n_cols).ok_or(StatsError::InvalidParameter { name: "matrix_elements", value: f64::INFINITY })?;
+            if total_elems > MAX_MATRIX_ELEMENTS {
+                return Err(StatsError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 });
+            }
             for &idx in level_indices {
                 if idx >= n_levels {
                     return Err(StatsError::InvalidParameter { name: "categorical_level_index", value: idx as f64 });
                 }
             }
             if full_indicators {
-                let mut encoded = Vec::with_capacity(n_levels);
+                let mut encoded = Vec::with_capacity(n_cols);
                 for (k, lvl_name) in levels.iter().enumerate() {
                     let col_name = format!("{name}[{lvl_name}]");
                     let col: Vec<f64> = level_indices.iter().map(|&lvl| if lvl == k { 1.0 } else { 0.0 }).collect();
@@ -154,7 +286,6 @@ fn encode_single_column(
                 }
                 return Ok(encoded);
             }
-            let n_cols = n_levels - 1;
             let mut encoded = Vec::with_capacity(n_cols);
             match coding {
                 CategoricalCoding::SumToZero => {
@@ -189,9 +320,17 @@ fn encode_single_column(
 }
 
 fn kronecker_columns(left: &[(String, Vec<f64>)], right: &[(String, Vec<f64>)]) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
-    let total = left.len().saturating_mul(right.len());
+    if left.is_empty() || right.is_empty() {
+        return Ok(Vec::new());
+    }
+    let total = left.len().checked_mul(right.len()).ok_or(StatsError::InvalidParameter { name: "formula_design_columns", value: f64::INFINITY })?;
     if total > MAX_FORMULA_DESIGN_COLS {
         return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: total as f64 });
+    }
+    let n_rows = left.first().map_or(0, |(_, v)| v.len());
+    let total_elems = n_rows.checked_mul(total).ok_or(StatsError::InvalidParameter { name: "matrix_elements", value: f64::INFINITY })?;
+    if total_elems > MAX_MATRIX_ELEMENTS {
+        return Err(StatsError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 });
     }
     let mut out = Vec::with_capacity(total);
     for (ln, lv) in left {
@@ -250,8 +389,10 @@ pub fn compile_formula_design(
         }
     }
 
-    let mut cols: Vec<Vec<f64>> = Vec::new();
-    let mut column_names: Vec<String> = Vec::new();
+    let projected_cols = validate_formula_design_budget(predictors, formula, coding, n_rows)?;
+
+    let mut cols: Vec<Vec<f64>> = Vec::with_capacity(projected_cols);
+    let mut column_names: Vec<String> = Vec::with_capacity(projected_cols);
     let mut term_spans: Vec<CompiledTermSpan> = Vec::with_capacity(formula.terms.len());
 
     if formula.include_intercept {
@@ -297,8 +438,13 @@ pub fn compile_formula_design(
                 let ea = encode_single_column(pa, coding, false)?;
                 let eb = encode_single_column(pb, coding, false)?;
                 let ec = encode_single_column(pc, coding, false)?;
-                let eab = kronecker_columns(&ea, &eb)?;
-                (format!("{} × {} × {}", pa.name(), pb.name(), pc.name()), kronecker_columns(&eab, &ec)?)
+                let expanded_i3 = if ea.is_empty() || eb.is_empty() || ec.is_empty() {
+                    Vec::new()
+                } else {
+                    let eab = kronecker_columns(&ea, &eb)?;
+                    kronecker_columns(&eab, &ec)?
+                };
+                (format!("{} × {} × {}", pa.name(), pb.name(), pc.name()), expanded_i3)
             }
             FormulaTerm::Power { column, degree } => {
                 if degree < 2 {
@@ -359,12 +505,17 @@ pub fn compile_formula_design(
     if total_elems > MAX_MATRIX_ELEMENTS {
         return Err(StatsError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 });
     }
-    let mut data = vec![0.0_f64; total_elems];
+    let mut data = Vec::new();
+    data.try_reserve_exact(total_elems).map_err(|_| StatsError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 })?;
+    data.resize(total_elems, 0.0_f64);
     for (c, col) in cols.iter().enumerate() {
         for (r, &v) in col.iter().enumerate() {
-            data[r * n_cols + c] = v;
+            if let Some(slot) = data.get_mut(r * n_cols + c) {
+                *slot = v;
+            }
         }
     }
+    drop(cols);
     let matrix = DenseMatrix::from_row_major(n_rows, n_cols, data)?;
     Ok(CompiledDesignMatrix { matrix, column_names, term_spans, has_intercept: formula.include_intercept })
 }

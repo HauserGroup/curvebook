@@ -12,7 +12,9 @@ mod fit_diagnostics;
 mod formats;
 mod inspect;
 
-pub use batch::{BatchCommandStep, BatchStepFailure, command_step_writes_filesystem};
+pub use batch::{
+    BatchCommandStep, BatchStepFailure, BoundedJsonByteCounter, MAX_BATCH_OUTCOME_BYTES, command_step_writes_filesystem, serialized_json_len_bounded,
+};
 pub use equation_library::{
     MAX_USER_EQUATION_DSL_BYTES, MAX_USER_EQUATION_LIBRARY_BYTES, MAX_USER_EQUATIONS, SaveUserEquationRequest, USER_EQUATION_LIBRARY_FILE_NAME,
     USER_EQUATION_LIBRARY_SCHEMA_VERSION, UserEquationEntry, UserEquationLibrary, UserEquationStoreFile, ValidatedUserEquation,

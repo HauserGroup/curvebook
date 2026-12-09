@@ -19,6 +19,7 @@ use crate::error::MathError;
 use crate::roots::safeguarded_halley_step;
 use crate::special::erf::{erfc, erfcx, exp_neg_sq, norm_isf_raw};
 use crate::special::gamma::{deviance_bd0, ln_gamma, stirling_err};
+use crate::special::work_budget::charge_math_work_step;
 
 const TEMME_A_THRESHOLD: f64 = 4096.0;
 const MAX_GAMMA_ITERS: usize = 8192;
@@ -111,6 +112,7 @@ fn ln_p_small_a_series(a: f64, x: f64) -> Result<f64, MathError> {
     let mut sum = 0.0_f64;
     let mut pow_neg_x_over_fact = 1.0_f64;
     for k in 1..=MAX_GAMMA_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         pow_neg_x_over_fact *= -x / kf;
         let term = pow_neg_x_over_fact / (a + kf);
@@ -135,6 +137,7 @@ fn ln_series_sum(a: f64, x: f64) -> Result<f64, MathError> {
     let mut term = 1.0 / a;
     let mut sum = term;
     for _ in 0..MAX_GAMMA_ITERS {
+        charge_math_work_step()?;
         ap += 1.0;
         term *= x / ap;
         let next = sum + term;
@@ -156,6 +159,7 @@ fn ln_legendre_cf_reciprocal(a: f64, x: f64) -> Result<f64, MathError> {
     let mut d = 0.0_f64;
 
     for k in 1..=MAX_GAMMA_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         let an = -kf * (kf - a);
         b += 2.0;
@@ -552,6 +556,7 @@ fn polish_gamma_log_root(a: f64, x_init: f64, mut x_lo: f64, mut x_hi: f64, targ
     }
     let mut x = x_init.clamp_or_lo(x_lo, x_hi);
     for _ in 0..4 {
+        charge_math_work_step()?;
         let (fx, df_du, d2_du) = eval_gamma_objective(a, x, target)?;
         if fx == 0.0 {
             return Ok(x);
@@ -602,6 +607,7 @@ fn solve_gamma_log_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
         let mut lo_bits = 1_u64;
         let mut hi_bits = x_min.to_bits();
         while hi_bits.saturating_sub(lo_bits) > 1 {
+            charge_math_work_step()?;
             let mid_bits = lo_bits + (hi_bits - lo_bits) / 2;
             let x_mid = f64::from_bits(mid_bits);
             let (f_mid, _, _) = eval_gamma_objective(a, x_mid, target)?;
@@ -624,6 +630,7 @@ fn solve_gamma_log_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
     let mut u = if u_guess.is_finite() && u_guess > u_lo && u_guess < u_hi { u_guess } else { 0.5 * (u_lo + u_hi) };
 
     for _ in 0..MAX_GAMMA_INV_ITERS {
+        charge_math_work_step()?;
         let x = u.exp();
         if !x.is_finite() || x <= 0.0 {
             return Err(MathError::NotConverged { algorithm: "solve_gamma_log_space", iterations: MAX_GAMMA_INV_ITERS });
@@ -664,6 +671,7 @@ fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
     let mut bracketed = false;
 
     for _ in 0..MAX_GAMMA_INV_ITERS {
+        charge_math_work_step()?;
         let (f_hi, _, _) = eval_gamma_objective(a, hi, target)?;
         if f_hi == 0.0 {
             return Ok(hi);
@@ -684,6 +692,7 @@ fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
 
     let mut x = if x_guess > lo && x_guess < hi { x_guess } else { 0.5 * (lo + hi) };
     for _ in 0..MAX_GAMMA_INV_ITERS {
+        charge_math_work_step()?;
         let (fx, df_du, d2_du) = eval_gamma_objective(a, x, target)?;
         if fx == 0.0 {
             return Ok(x);

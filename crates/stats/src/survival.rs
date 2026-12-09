@@ -89,8 +89,8 @@ use crate::cox_ext::{
 };
 use crate::error::StatsError;
 use crate::formula_design::{
-    CategoricalCoding, FormulaPredictorColumn, collect_formula_columns, compile_formula_design, remap_formula_columns,
-    validate_formula_predictor_columns,
+    CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_CATEGORICAL_LEVELS, collect_formula_columns, compile_formula_design,
+    remap_formula_columns, validate_formula_predictor_columns,
 };
 use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, adjust_sidak};
 
@@ -3256,6 +3256,9 @@ fn resolve_cox_cat_levels(
         };
         let mut lvls: Vec<String> =
             retained_col.ordered_levels_with(&pv.level_order).into_iter().filter(|s| s.included_count > 0).map(|s| s.level).collect();
+        if lvls.len() > MAX_FORMULA_CATEGORICAL_LEVELS {
+            return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: lvls.len() as f64 });
+        }
         let explicit_ref = reference_levels.iter().rev().find(|(idx, _)| *idx == pc).map(|(_, l)| l.clone());
         let ref_lvl = match explicit_ref {
             Some(req) => {

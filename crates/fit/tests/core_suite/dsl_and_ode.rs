@@ -1458,3 +1458,133 @@ fn dsl_compile_enforces_max_dsl_parameters_ceiling_and_preserves_small_fits() {
     // oracle: analytical (exact noise-free initial curve has zero RSS)
     assert_approx_eq(plot_res.rss, 0.0, 1e-12, 1e-12, "DSL plot_function_only RSS");
 }
+
+#[test]
+fn dsl_special_and_dist_builtins_meter_internal_work_against_fit_budget_and_cancel_promptly() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+    use curvebook_fit::{EquationCategory, fit_nonlinear_cancellable};
+
+    let xs: Vec<f64> = (1..=8).map(|i| i as f64).collect();
+    let cfg = SolverConfig {
+        parameter_rules: vec![rule_local_bounds("A", Some(1.8), None, None), rule_local_bounds("B", Some(1.3), None, None)],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        max_iters: 25,
+        ..SolverConfig::default()
+    };
+
+    // Each model evaluates an iterative special/distribution builtin whose internal work far
+    // exceeds constant-cost `1` op/call (~6-8 bytecode ops per call). Under a tight cap (below
+    // the metered internal work), the fit must fail deterministically with
+    // `ExplicitVmBudgetExceeded`; under a cap just above the metered work, it must converge.
+    let cases: &[(&str, &str)] = &[
+        ("IBeta", "Y = A * ibeta(250, 260, 0.49) + B * X"),
+        ("IGamma", "Y = A * igamma(500, 480) + B * X"),
+        ("TInv", "Y = A * tinv(0.05, 500) + B * X"),
+        ("FInv", "Y = A * finv(0.05, 200, 250) + B * X"),
+        ("ChiInv", "Y = A * chiinv(0.05, 500) + B * X"),
+    ];
+
+    for &(label, src) in cases {
+        let model = dsl_compile(src);
+        let ys: Vec<f64> = xs.iter().map(|&x| model.eval(&[x], &[2.0, 1.5], 0).expect("valid baseline eval")).collect();
+        let ds = series_xy(0, label, &xs, &ys);
+
+        // Find the minimal sufficient budget by doubling from a tight floor so we verify both
+        // failure far below metered work and clean success just above it.
+        let tight_cap = 1_500_usize;
+        let err = {
+            let _cap = enter_explicit_fit_budget_override(tight_cap);
+            fit_nonlinear(&model, std::slice::from_ref(&ds), &HookContext::default(), &cfg)
+                .expect_err("tight budget must fail on metered special/dist builtin work")
+        };
+        assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: tight_cap }, "{label}: expected ExplicitVmBudgetExceeded");
+
+        // Binary-search the exact transition budget [lo, hi] where `lo` fails and `hi` succeeds.
+        let mut lo = tight_cap;
+        let mut hi = tight_cap * 2;
+        loop {
+            let ok = {
+                let _cap = enter_explicit_fit_budget_override(hi);
+                fit_nonlinear(&model, std::slice::from_ref(&ds), &HookContext::default(), &cfg).is_ok()
+            };
+            if ok {
+                break;
+            }
+            lo = hi;
+            hi *= 2;
+            assert!(hi <= 2_000_000, "{label}: metered fit unexpectedly exceeded 2M ops");
+        }
+        while hi - lo > 64 {
+            let mid = lo + (hi - lo) / 2;
+            let ok = {
+                let _cap = enter_explicit_fit_budget_override(mid);
+                fit_nonlinear(&model, std::slice::from_ref(&ds), &HookContext::default(), &cfg).is_ok()
+            };
+            if ok {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let fail_just_below = {
+            let _cap = enter_explicit_fit_budget_override(lo);
+            fit_nonlinear(&model, std::slice::from_ref(&ds), &HookContext::default(), &cfg).expect_err("budget just below metered work must fail")
+        };
+        assert_eq!(fail_just_below, FitError::ExplicitVmBudgetExceeded { limit: lo }, "{label}");
+
+        let ok_just_above = {
+            let _cap = enter_explicit_fit_budget_override(hi);
+            fit_nonlinear(&model, &[ds], &HookContext::default(), &cfg).expect("budget just above metered work must succeed")
+        };
+        assert_eq!(ok_just_above.status, FitStatus::Converged, "{label}");
+        assert!((param_val(&ok_just_above, "A") - 2.0).abs() < 1e-6, "{label}: A");
+        assert!((param_val(&ok_just_above, "B") - 1.5).abs() < 1e-6, "{label}: B");
+    }
+
+    // Prompt AtomicBool cancellation on a special-builtin DSL model within a 16-eval stride.
+    struct CancelOnSpecialModel {
+        inner: CompiledDslModel,
+        evals: AtomicUsize,
+        cancel_at: usize,
+        cancelled: AtomicBool,
+    }
+
+    impl ParametricModel for CancelOnSpecialModel {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn category(&self) -> EquationCategory {
+            self.inner.category()
+        }
+        fn param_names(&self) -> &[String] {
+            self.inner.param_names()
+        }
+        fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
+            let n = self.evals.fetch_add(1, Ordering::Relaxed) + 1;
+            if n >= self.cancel_at {
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+            self.inner.eval(x, params, dataset_index)
+        }
+        fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+            self.inner.initial_guess(points)
+        }
+    }
+
+    let cancel_model = dsl_compile("Y = A * ibeta(250, 260, 0.49) + B * X");
+    let xs_long: Vec<f64> = (1..=200).map(|i| i as f64 * 0.1).collect();
+    let ys_long: Vec<f64> = xs_long.iter().map(|&x| cancel_model.eval(&[x], &[2.0, 1.5], 0).unwrap()).collect();
+    let ds_long = series_xy(0, "CancelSpecial", &xs_long, &ys_long);
+    let wrapper = CancelOnSpecialModel { inner: cancel_model, evals: AtomicUsize::new(0), cancel_at: 20, cancelled: AtomicBool::new(false) };
+    let cancel_res = fit_nonlinear_cancellable(&wrapper, &[ds_long], &HookContext::default(), &cfg, Some(&wrapper.cancelled));
+    assert_eq!(cancel_res.expect_err("special-builtin fit must cancel promptly"), FitError::Cancelled);
+    let total_evals = wrapper.evals.load(Ordering::Relaxed);
+    assert!(total_evals <= 40, "expected cancellation within one 16-eval stride after eval 20, got {total_evals}");
+}

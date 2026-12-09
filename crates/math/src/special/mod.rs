@@ -11,6 +11,7 @@ pub mod gamma;
 pub mod hypergeom;
 pub mod inc_beta;
 pub mod inc_gamma;
+pub mod work_budget;
 
 pub use bessel::{bessel_i, bessel_j, bessel_k, bessel_y};
 pub use erf::{erf, erfc, erfc_inv, erfcx, norm_isf_raw, norm_ppf_raw};
@@ -18,3 +19,4 @@ pub use gamma::{aln1p_minus_arg, beta, deviance_bd0, digamma, gamma, ln_beta, ln
 pub use hypergeom::{confluent_u, hyp1f1, hyp2f1};
 pub use inc_beta::{ibeta, ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy};
 pub use inc_gamma::{igamma, igammac, ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv};
+pub use work_budget::with_math_work_budget;

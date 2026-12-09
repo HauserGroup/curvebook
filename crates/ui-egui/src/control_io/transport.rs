@@ -24,6 +24,12 @@ pub const MAX_AUTHENTICATED_CONTROL_CLIENTS: usize = 32;
 /// Maximum concurrent unauthenticated (pre-auth) control client connections before oldest is evicted.
 pub const MAX_PRE_AUTH_CONTROL_CLIENTS: usize = 16;
 
+/// Hard ceiling on live unauthenticated (pre-auth) client handler threads across active and draining evicted slots.
+pub const MAX_LIVE_PRE_AUTH_CONTROL_THREADS: usize = MAX_PRE_AUTH_CONTROL_CLIENTS * 2;
+
+/// Bounded capacity of the inbound control request queue shared between client threads and the consumer loop.
+pub const CONTROL_REQUEST_QUEUE_CAPACITY: usize = MAX_AUTHENTICATED_CONTROL_CLIENTS + MAX_PRE_AUTH_CONTROL_CLIENTS;
+
 /// Connection-wide wall-clock lifetime permitted for an unauthenticated control client to authenticate.
 pub const CONTROL_PRE_AUTH_LIFETIME: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -175,8 +181,10 @@ struct PreAuthEntry {
 struct ControlClientPoolInner {
     max_authenticated: usize,
     max_pre_auth: usize,
+    max_live_pre_auth_threads: usize,
     next_id: AtomicU64,
     authenticated_count: AtomicUsize,
+    live_pre_auth_threads: AtomicUsize,
     pre_auth_queue: curvebook_platform::sync::Mutex<VecDeque<PreAuthEntry>>,
 }
 
@@ -206,8 +214,10 @@ impl ControlClientPool {
             inner: Arc::new(ControlClientPoolInner {
                 max_authenticated,
                 max_pre_auth,
+                max_live_pre_auth_threads: max_pre_auth.saturating_mul(2),
                 next_id: AtomicU64::new(1),
                 authenticated_count: AtomicUsize::new(0),
+                live_pre_auth_threads: AtomicUsize::new(0),
                 pre_auth_queue: curvebook_platform::sync::Mutex::named("control_client_pool.pre_auth", VecDeque::new()),
             }),
         }
@@ -225,18 +235,29 @@ impl ControlClientPool {
         self.inner.pre_auth_queue.lock().map_or(0, |q| q.len())
     }
 
+    /// Current number of live unauthenticated (pre-auth) client handler threads, including draining evicted slots.
+    #[must_use]
+    pub fn live_pre_auth_thread_count(&self) -> usize {
+        self.inner.live_pre_auth_threads.load(Ordering::Acquire)
+    }
+
     /// Admit a newly accepted connection into the pre-auth pool.
     ///
-    /// Returns `Err(())` only when the authenticated pool is already at capacity.
-    /// When the pre-auth pool is full, the oldest unauthenticated connection is evicted
-    /// (its `evicted` flag is set and its `evict_hook` is invoked outside the lock) before
-    /// admitting the new connection.
+    /// Returns `Err(())` when the authenticated pool is already at capacity or when live
+    /// pre-auth client threads (including draining evicted handlers) have reached the ceiling.
+    /// When the pre-auth pool is full and below the live thread ceiling, the oldest
+    /// unauthenticated connection is evicted (its `evicted` flag is set and its `evict_hook` is
+    /// invoked outside the lock) before admitting the new connection.
     ///
     /// # Errors
-    /// Returns `Err(())` when `authenticated_count >= max_authenticated` or the pool cannot admit.
+    /// Returns `Err(())` when `authenticated_count >= max_authenticated`,
+    /// `live_pre_auth_threads >= max_live_pre_auth_threads`, or the pool cannot admit.
     #[allow(clippy::result_unit_err)]
     pub fn admit_pre_auth(&self, evict_hook: Option<Box<dyn FnOnce() + Send>>) -> Result<ControlClientSlotGuard, ()> {
-        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated || self.inner.max_pre_auth == 0 {
+        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated
+            || self.inner.max_pre_auth == 0
+            || self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads
+        {
             return Err(());
         }
         let mut evicted_hooks: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
@@ -244,7 +265,9 @@ impl ControlClientPool {
             let Ok(mut queue) = self.inner.pre_auth_queue.lock() else {
                 return Err(());
             };
-            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated {
+            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated
+                || self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads
+            {
                 return Err(());
             }
             while queue.len() >= self.inner.max_pre_auth {
@@ -258,6 +281,7 @@ impl ControlClientPool {
             let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
             let evicted = Arc::new(AtomicBool::new(false));
             queue.push_back(PreAuthEntry { id, evicted: Arc::clone(&evicted), evict_hook });
+            self.inner.live_pre_auth_threads.fetch_add(1, Ordering::AcqRel);
             (id, evicted)
         };
         for hook in evicted_hooks {
@@ -316,6 +340,7 @@ impl ControlClientSlotGuard {
         {
             let _ = queue.remove(pos);
         }
+        self.pool.inner.live_pre_auth_threads.fetch_sub(1, Ordering::AcqRel);
         if self.is_evicted() {
             self.state = ControlClientSlotState::Released;
             return false;
@@ -342,6 +367,7 @@ impl Drop for ControlClientSlotGuard {
                 {
                     let _ = queue.remove(pos);
                 }
+                self.pool.inner.live_pre_auth_threads.fetch_sub(1, Ordering::AcqRel);
             }
             ControlClientSlotState::Authenticated => {
                 self.pool.inner.authenticated_count.fetch_sub(1, Ordering::AcqRel);
@@ -355,6 +381,7 @@ impl Drop for ControlClientSlotGuard {
 struct HeadlessClientRequest {
     line: String,
     conn_authenticated: bool,
+    evicted: Option<Arc<AtomicBool>>,
     reply_tx: std::sync::mpsc::Sender<HeadlessClientReply>,
 }
 
@@ -392,7 +419,7 @@ where
     let _restore_blocking = ListenerBlockingGuard(listener);
     let shutdown = Arc::new(AtomicBool::new(false));
     let pool = ControlClientPool::new();
-    let (req_tx, req_rx) = mpsc::channel::<HeadlessClientRequest>();
+    let (req_tx, req_rx) = mpsc::sync_channel::<HeadlessClientRequest>(CONTROL_REQUEST_QUEUE_CAPACITY);
 
     std::thread::scope(|scope| {
         let accept_shutdown = Arc::clone(&shutdown);
@@ -402,6 +429,9 @@ where
         while !shutdown.load(Ordering::Acquire) {
             match req_rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(req) => {
+                    if req.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                        continue;
+                    }
                     let mut conn_auth = req.conn_authenticated;
                     let outcome = handle_authenticated_control_line_outcome(app, &req.line, auth, &mut conn_auth, &mut handler);
                     let quit = outcome.action == ControlLoopAction::Quit;
@@ -429,7 +459,7 @@ where
 fn run_headless_accept_loop<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     listener: &'scope TcpListener,
-    req_tx: std::sync::mpsc::Sender<HeadlessClientRequest>,
+    req_tx: std::sync::mpsc::SyncSender<HeadlessClientRequest>,
     shutdown: Arc<AtomicBool>,
     pool: ControlClientPool,
 ) {
@@ -513,10 +543,59 @@ fn sleep_auth_failure_delay(shutdown: &AtomicBool, evicted: Option<&AtomicBool>,
     }
 }
 
+const REPLY_WAIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+fn recv_reply_bounded<T>(
+    reply_rx: &std::sync::mpsc::Receiver<T>,
+    shutdown: &AtomicBool,
+    evicted: Option<&AtomicBool>,
+    deadline: Option<std::time::Instant>,
+) -> Option<T> {
+    loop {
+        if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return None;
+        }
+        let wait = if let Some(limit) = deadline {
+            let remaining = limit.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            REPLY_WAIT_POLL_INTERVAL.min(remaining)
+        } else {
+            REPLY_WAIT_POLL_INTERVAL
+        };
+        match reply_rx.recv_timeout(wait) {
+            Ok(reply) => return Some(reply),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn send_headless_request_authenticated(
+    req_tx: &std::sync::mpsc::SyncSender<HeadlessClientRequest>,
+    mut msg: HeadlessClientRequest,
+    shutdown: &AtomicBool,
+) -> bool {
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return false;
+        }
+        match req_tx.try_send(msg) {
+            Ok(()) => return true,
+            Err(std::sync::mpsc::TrySendError::Full(returned)) => {
+                msg = returned;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+        }
+    }
+}
+
 fn serve_headless_tcp_client(
     mut stream: std::net::TcpStream,
     mut slot: ControlClientSlotGuard,
-    req_tx: &std::sync::mpsc::Sender<HeadlessClientRequest>,
+    req_tx: &std::sync::mpsc::SyncSender<HeadlessClientRequest>,
     shutdown: &AtomicBool,
 ) -> io::Result<()> {
     use std::sync::mpsc;
@@ -596,11 +675,31 @@ fn serve_headless_tcp_client(
             return Ok(());
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        let msg = HeadlessClientRequest { line: trimmed.to_owned(), conn_authenticated, reply_tx };
-        if req_tx.send(msg).is_err() {
-            return Ok(());
+        let is_authed = conn_authenticated || promoted;
+        let evicted_for_req = (!is_authed).then(|| Arc::clone(slot.evicted_flag()));
+        let msg = HeadlessClientRequest { line: trimmed.to_owned(), conn_authenticated, evicted: evicted_for_req, reply_tx };
+        if is_authed {
+            if !send_headless_request_authenticated(req_tx, msg, shutdown) {
+                return Ok(());
+            }
+        } else {
+            match req_tx.try_send(msg) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    let busy = ControlResponse::err(
+                        Value::String(String::new()),
+                        format!("control server busy: request queue capacity ({CONTROL_REQUEST_QUEUE_CAPACITY}) reached"),
+                    );
+                    let _ = write_control_line(&mut stream, &serialize_response(&busy));
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return Ok(());
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+            }
         }
-        let Ok(reply) = reply_rx.recv() else {
+        let reply_evicted = (!is_authed).then(|| slot.evicted_flag().as_ref());
+        let reply_deadline = (!is_authed).then_some(pre_auth_deadline);
+        let Some(reply) = recv_reply_bounded(&reply_rx, shutdown, reply_evicted, reply_deadline) else {
             return Ok(());
         };
         conn_authenticated = reply.conn_authenticated;
@@ -1170,5 +1269,193 @@ fn read_bounded_control_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io
         line.extend_from_slice(avail);
         let consumed = avail.len();
         reader.consume(consumed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    use curvebook_platform::ControlAuth;
+    use serde_json::{Value, json};
+
+    use super::{
+        CONTROL_REQUEST_QUEUE_CAPACITY, ControlClientPool, MAX_LIVE_PRE_AUTH_CONTROL_THREADS, MAX_PRE_AUTH_CONTROL_CLIENTS,
+        bind_control_tcp_listener, recv_reply_bounded, serve_control_listener_with_handler,
+    };
+    use crate::UiApp;
+    use crate::control_io::{ControlLoopAction, ControlResponse};
+
+    #[test]
+    fn pre_auth_live_thread_ceiling_rejects_beyond_double_pre_auth_cap_until_evicted_guard_drops() {
+        let pool = ControlClientPool::new();
+        assert_eq!(MAX_LIVE_PRE_AUTH_CONTROL_THREADS, MAX_PRE_AUTH_CONTROL_CLIENTS * 2);
+
+        // Wave 1: fill the 16 active pre-auth slots.
+        let mut first_wave = Vec::with_capacity(MAX_PRE_AUTH_CONTROL_CLIENTS);
+        for _ in 0..MAX_PRE_AUTH_CONTROL_CLIENTS {
+            let slot = pool.admit_pre_auth(None).expect("wave 1 pre-auth admission must succeed");
+            assert!(!slot.is_evicted());
+            first_wave.push(slot);
+        }
+        assert_eq!(pool.pre_auth_count(), MAX_PRE_AUTH_CONTROL_CLIENTS);
+        assert_eq!(pool.live_pre_auth_thread_count(), MAX_PRE_AUTH_CONTROL_CLIENTS);
+
+        // Wave 2: admit 16 more while wave 1 guards remain alive (evicting wave 1, hitting ceiling 32).
+        let mut second_wave = Vec::with_capacity(MAX_PRE_AUTH_CONTROL_CLIENTS);
+        for _ in 0..MAX_PRE_AUTH_CONTROL_CLIENTS {
+            let slot = pool.admit_pre_auth(None).expect("wave 2 pre-auth admission must succeed below live thread ceiling");
+            assert!(!slot.is_evicted());
+            second_wave.push(slot);
+        }
+        assert!(first_wave.iter().all(|slot| slot.is_evicted()));
+        assert!(second_wave.iter().all(|slot| !slot.is_evicted()));
+        assert_eq!(pool.pre_auth_count(), MAX_PRE_AUTH_CONTROL_CLIENTS);
+        assert_eq!(pool.live_pre_auth_thread_count(), MAX_LIVE_PRE_AUTH_CONTROL_THREADS);
+
+        // 33rd admission must be rejected immediately without evicting wave 2.
+        assert!(pool.admit_pre_auth(None).is_err(), "33rd pre-auth admission must fail at live thread ceiling");
+        assert!(!second_wave[0].is_evicted(), "rejected admission must not evict an active pre-auth slot");
+        assert_eq!(pool.live_pre_auth_thread_count(), MAX_LIVE_PRE_AUTH_CONTROL_THREADS);
+
+        // Dropping one evicted guard frees one live-thread slot and allows admission again.
+        drop(first_wave.pop());
+        assert_eq!(pool.live_pre_auth_thread_count(), MAX_LIVE_PRE_AUTH_CONTROL_THREADS - 1);
+        let replacement = pool.admit_pre_auth(None).expect("dropping one evicted guard must allow a new admission");
+        assert_eq!(pool.live_pre_auth_thread_count(), MAX_LIVE_PRE_AUTH_CONTROL_THREADS);
+        assert!(second_wave[0].is_evicted());
+
+        drop(replacement);
+        drop(second_wave);
+        drop(first_wave);
+        assert_eq!(pool.live_pre_auth_thread_count(), 0);
+        assert_eq!(pool.pre_auth_count(), 0);
+    }
+
+    #[test]
+    fn headless_evicted_waiter_exits_promptly_and_authenticated_client_succeeds() -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Evicted waiter wakes from recv_reply_bounded within < 200 ms without receiving a reply.
+        let (_reply_tx, reply_rx) = mpsc::channel::<u32>();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let evicted = Arc::new(AtomicBool::new(false));
+        let evict_bg = Arc::clone(&evicted);
+        let evictor = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            evict_bg.store(true, Ordering::Release);
+        });
+        let start = Instant::now();
+        let reply = recv_reply_bounded(&reply_rx, &shutdown, Some(evicted.as_ref()), Some(Instant::now() + Duration::from_secs(2)));
+        let elapsed = start.elapsed();
+        let _ = evictor.join();
+        assert!(reply.is_none(), "evicted waiter must return None without waiting for reply");
+        assert!(elapsed < Duration::from_millis(200), "evicted waiter took {elapsed:?}, expected < 200ms");
+
+        // 2. Deadline expiration also wakes promptly without waiting for a reply.
+        let (_deadline_tx, deadline_rx) = mpsc::channel::<u32>();
+        let dl_start = Instant::now();
+        let dl_reply = recv_reply_bounded(&deadline_rx, &shutdown, None, Some(Instant::now() + Duration::from_millis(20)));
+        assert!(dl_reply.is_none());
+        assert!(dl_start.elapsed() < Duration::from_millis(200));
+
+        // 3. End-to-end headless loopback server: flood pre-auth connections while consumer is briefly
+        //    busy, verify evicted frames are skipped and a legitimate authenticated client succeeds.
+        assert_eq!(CONTROL_REQUEST_QUEUE_CAPACITY, 48);
+        let listener = match bind_control_tcp_listener(SocketAddr::from(([127, 0, 0, 1], 0))) {
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Ok(()),
+            other => other?,
+        };
+        let addr = listener.local_addr()?;
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+            Ok(probe) => {
+                drop(probe);
+                let _ = listener.accept();
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::TimedOut) => return Ok(()),
+            Err(err) => return Err(Box::new(err)),
+        }
+
+        let auth = ControlAuth::from_token("headless-eviction-bounds-secret")?;
+        let server_auth = auth.clone();
+        let release_gate = Arc::new(AtomicBool::new(false));
+        let gate_bg = Arc::clone(&release_gate);
+        let handler_calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = Arc::clone(&handler_calls);
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            let mut app = UiApp::new();
+            serve_control_listener_with_handler(&mut app, &listener, &server_auth, move |_app, req| {
+                calls_bg.fetch_add(1, Ordering::AcqRel);
+                if req.method == "gate.hold" {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !gate_bg.load(Ordering::Acquire) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    return (ControlResponse::ok(req.id, json!({ "released": true })), ControlLoopAction::Continue);
+                }
+                if req.method == "app.quit" {
+                    return (ControlResponse::ok(req.id, json!({ "quit": true })), ControlLoopAction::Quit);
+                }
+                (ControlResponse::ok(req.id, json!({ "method": req.method })), ControlLoopAction::Continue)
+            })
+        });
+
+        // Hold the consumer inside one authenticated request so queued pre-auth frames pile up and get evicted.
+        let tok = auth.as_str().to_owned();
+        let gate_tok = tok.clone();
+        let gate_client = std::thread::spawn(move || -> std::io::Result<Value> {
+            let conn = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+            conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut r = BufReader::new(conn.try_clone()?);
+            let mut w = BufWriter::new(conn);
+            w.write_all(format!("{{\"id\":\"gate\",\"method\":\"gate.hold\",\"token\":\"{gate_tok}\"}}\n").as_bytes())?;
+            w.flush()?;
+            let mut line = String::new();
+            r.read_line(&mut line)?;
+            serde_json::from_str(&line).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
+        });
+
+        let wait_gate = Instant::now() + Duration::from_secs(1);
+        while handler_calls.load(Ordering::Acquire) == 0 && Instant::now() < wait_gate {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(handler_calls.load(Ordering::Acquire), 1);
+
+        // Open 24 pre-auth connections sending complete frames; the oldest 8 are FIFO-evicted while consumer is gated.
+        let mut flood_conns = Vec::new();
+        for i in 0..24usize {
+            if let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                let _ = s.write_all(format!("{{\"id\":\"evict-{i}\",\"method\":\"ping\"}}\n").as_bytes());
+                let _ = s.flush();
+                flood_conns.push(s);
+            }
+        }
+        // Release the gate and immediately send a legitimate authenticated request + quit.
+        release_gate.store(true, Ordering::Release);
+        let gate_resp = gate_client.join().map_err(|_| "gate client panicked")??;
+        assert_eq!(gate_resp["ok"], json!(true));
+
+        let legit = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+        legit.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut r = BufReader::new(legit.try_clone()?);
+        let mut w = BufWriter::new(legit);
+        w.write_all(format!("{{\"id\":\"ok-1\",\"method\":\"ping\",\"token\":\"{tok}\"}}\n").as_bytes())?;
+        w.flush()?;
+        let mut reply = String::new();
+        r.read_line(&mut reply)?;
+        let parsed: Value = serde_json::from_str(&reply)?;
+        assert_eq!(parsed["ok"], json!(true));
+        assert_eq!(parsed["id"], json!("ok-1"));
+
+        w.write_all(format!("{{\"id\":\"bye\",\"method\":\"app.quit\",\"token\":\"{tok}\"}}\n").as_bytes())?;
+        w.flush()?;
+        reply.clear();
+        let _ = r.read_line(&mut reply);
+
+        drop(flood_conns);
+        server.join().map_err(|_| "headless server panicked")??;
+        Ok(())
     }
 }

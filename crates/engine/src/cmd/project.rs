@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, sync_info_linked_data_sheets};
-use crate::cmd::{CommandSpec, Ctx};
+use crate::cmd::{Caller, CommandSpec, Ctx};
 use crate::services::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
     format_import_or_archive_warning, format_pzfx_export_warning, normalize_loaded_document,
@@ -730,6 +730,28 @@ pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) 
     Ok(outcome)
 }
 
+/// Maximum raw archive/export byte size allowed for inline `return_bytes: true` responses from
+/// `Caller::Mcp` (`6 MiB` raw -> `~8 MiB` base64), checked before base64 encoding.
+const MAX_MCP_INLINE_RETURN_BYTES: usize = 6 * 1024 * 1024;
+
+fn check_mcp_inline_return_budget(caller: Caller, return_bytes: bool, command_id: &str, raw_bytes_len: usize) -> Result<(), EngineError> {
+    if return_bytes && caller == Caller::Mcp && raw_bytes_len > MAX_MCP_INLINE_RETURN_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!(
+                "`{command_id}` inline `return_bytes` payload ({raw_bytes_len} raw bytes) exceeds maximum MCP inline budget of {MAX_MCP_INLINE_RETURN_BYTES} bytes"
+            ),
+        )
+        .with_remediation("Pass a guarded `path` with `return_bytes: false` to avoid oversized inline payloads.")
+        .with_details(json!({
+            "command_id": command_id,
+            "bytes_len": raw_bytes_len,
+            "max_inline_bytes": MAX_MCP_INLINE_RETURN_BYTES,
+        })));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveProjectParams {
@@ -775,6 +797,7 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
     }
 
     let bytes_len = archive_bytes.len();
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes_len)?;
     let encoded = if return_bytes { Some(encode_base64(&archive_bytes)) } else { None };
     Ok(CommandOutcome::read_only(
         "project.save",
@@ -803,6 +826,7 @@ pub struct SaveTemplateParams {
 pub(crate) fn exec_project_save_template(ctx: &mut Ctx<'_>, parsed: SaveTemplateParams) -> Result<CommandOutcome, EngineError> {
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let bytes = save_template_bytes(&ctx.session.doc)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.saveTemplate", bytes.len())?;
     if let Some(ref path) = parsed.path {
         let _ = ctx.session.write_guarded_template(path, &bytes)?;
     }
@@ -838,6 +862,7 @@ pub(crate) fn exec_project_export_pzfx(ctx: &mut Ctx<'_>, parsed: ExportPzfxPara
     }
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let report = export_pzfx_bytes(&ctx.session.doc)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.exportPzfx", report.bytes.len())?;
     if let Some(ref path) = parsed.path {
         let _ = ctx.session.write_guarded_export(path, &report.bytes, "pzfx")?;
     }
@@ -889,6 +914,7 @@ pub(crate) fn exec_project_export_prism(ctx: &mut Ctx<'_>, parsed: ExportPrismPa
     let _ = parsed.experimental;
     let report = export_prism_bytes(&ctx.session.doc)?;
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.exportPrism", report.bytes.len())?;
     if let Some(ref path) = parsed.path {
         let _ = ctx.session.write_guarded_export(path, &report.bytes, DESC_PRISM.id)?;
     }

@@ -18,6 +18,7 @@ use crate::roots::safeguarded_halley_step;
 use crate::special::erf::{erfc, erfcx, exp_neg_sq, norm_isf_raw};
 use crate::special::gamma::{aln1p_minus_arg, deviance_bd0, ln_beta, ln_gamma, stirling_err};
 use crate::special::inc_gamma::{ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_q, reg_gamma_q_inv};
+use crate::special::work_budget::{WORK_BUDGET_ALGORITHM, charge_math_work_step};
 
 const MAX_BETA_CF_ITERS: usize = 20_000;
 const MAX_BETA_INV_ITERS: usize = 64;
@@ -105,6 +106,7 @@ fn ln_beta_continued_fraction(x: f64, y: f64, a: f64, b: f64) -> Result<f64, Mat
     let mut h = d;
 
     for m in 1..=MAX_BETA_CF_ITERS {
+        charge_math_work_step()?;
         let mf = m as f64;
         let m2 = 2.0 * mf;
 
@@ -295,12 +297,14 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
         let kern = ln_beta_kernel(xn, yn, a, b)?;
         match ln_beta_continued_fraction(xn, yn, a, b) {
             Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).exp().clamp_or_lo(0.0, 1.0)),
-            Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => Ok(temme_beta_lower(xn, yn, a, b)),
-            Err(MathError::NotConverged { .. }) if b >= 1e12 && a <= 1e-6 * b => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
+                Ok(temme_beta_lower(xn, yn, a, b))
+            }
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
                 let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
                 reg_gamma_p(a, (-b * ln_y).max(0.0))
             }
-            Err(MathError::NotConverged { .. }) if a >= 1e12 && b <= 1e-6 * a => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
                 let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
                 reg_gamma_q(b, (-a * ln_x).max(0.0))
             }
@@ -310,12 +314,14 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
         let kern = ln_beta_kernel(yn, xn, b, a)?;
         match ln_beta_continued_fraction(yn, xn, b, a) {
             Ok(ln_cf) => Ok((-(kern - b.ln() + ln_cf).min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0)),
-            Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => Ok(temme_beta_lower(xn, yn, a, b)),
-            Err(MathError::NotConverged { .. }) if b >= 1e12 && a <= 1e-6 * b => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
+                Ok(temme_beta_lower(xn, yn, a, b))
+            }
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
                 let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
                 reg_gamma_p(a, (-b * ln_y).max(0.0))
             }
-            Err(MathError::NotConverged { .. }) if a >= 1e12 && b <= 1e-6 * a => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
                 let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
                 reg_gamma_q(b, (-a * ln_x).max(0.0))
             }
@@ -366,12 +372,14 @@ pub fn ln_reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> 
         let kern = ln_beta_kernel(xn, yn, a, b)?;
         match ln_beta_continued_fraction(xn, yn, a, b) {
             Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).min(0.0)),
-            Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => Ok(temme_ln_beta_lower(xn, yn, a, b)),
-            Err(MathError::NotConverged { .. }) if b >= 1e12 && a <= 1e-6 * b => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
+                Ok(temme_ln_beta_lower(xn, yn, a, b))
+            }
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
                 let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
                 ln_reg_gamma_p(a, (-b * ln_y).max(0.0))
             }
-            Err(MathError::NotConverged { .. }) if a >= 1e12 && b <= 1e-6 * a => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
                 let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
                 ln_reg_gamma_q(b, (-a * ln_x).max(0.0))
             }
@@ -381,12 +389,14 @@ pub fn ln_reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> 
         let kern = ln_beta_kernel(yn, xn, b, a)?;
         match ln_beta_continued_fraction(yn, xn, b, a) {
             Ok(ln_cf) => Ok(ln_one_minus_exp(kern - b.ln() + ln_cf)),
-            Err(MathError::NotConverged { .. }) if a >= 1e6 && b >= 1e6 => Ok(temme_ln_beta_lower(xn, yn, a, b)),
-            Err(MathError::NotConverged { .. }) if b >= 1e12 && a <= 1e-6 * b => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
+                Ok(temme_ln_beta_lower(xn, yn, a, b))
+            }
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
                 let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
                 ln_reg_gamma_p(a, (-b * ln_y).max(0.0))
             }
-            Err(MathError::NotConverged { .. }) if a >= 1e12 && b <= 1e-6 * a => {
+            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
                 let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
                 ln_reg_gamma_q(b, (-a * ln_x).max(0.0))
             }
@@ -552,6 +562,7 @@ fn polish_beta_log_root(a: f64, b: f64, t_init: f64, mut t_lo: f64, mut t_hi: f6
     }
     let mut t = t_init.clamp_or_lo(t_lo, t_hi);
     for _ in 0..4 {
+        charge_math_work_step()?;
         let (fx, df_dw, d2_dw) = eval_beta_w_objective(a, b, t, target)?;
         if fx == 0.0 {
             return Ok(t);
@@ -606,6 +617,7 @@ fn solve_beta_log_space(a: f64, b: f64, w_guess: f64, target: BetaTarget) -> Res
         let mut lo_bits = 1_u64;
         let mut hi_bits = t_min.to_bits();
         while hi_bits.saturating_sub(lo_bits) > 1 {
+            charge_math_work_step()?;
             let mid_bits = lo_bits + (hi_bits - lo_bits) / 2;
             let t_mid = f64::from_bits(mid_bits);
             let (f_mid, _, _) = eval_beta_w_objective(a, b, t_mid, target)?;
@@ -629,6 +641,7 @@ fn solve_beta_log_space(a: f64, b: f64, w_guess: f64, target: BetaTarget) -> Res
     let t_of_w = |w_val: f64| if w_val >= w_top { 0.5 } else { w_val.exp() };
 
     for _ in 0..MAX_BETA_INV_ITERS {
+        charge_math_work_step()?;
         let t = t_of_w(w);
         if !t.is_finite() || t <= 0.0 {
             return Err(MathError::NotConverged { algorithm: "solve_beta_log_space", iterations: MAX_BETA_INV_ITERS });

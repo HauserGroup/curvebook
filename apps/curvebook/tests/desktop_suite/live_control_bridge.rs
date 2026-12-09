@@ -682,6 +682,7 @@ fn secondary_window_prefs_sync_per_request_token_64k_lift_and_live_screenshot_ta
             raw_bytes: format!("{payload}\n").into_bytes(),
             auth: ControlAuth::from_token("rem-hosts-token-gui")?,
             conn_authenticated: authed,
+            evicted: None,
             reply_tx: tx,
         })?;
         Ok(rx)

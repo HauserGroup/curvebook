@@ -19,6 +19,7 @@ use std::f64::consts::{EULER_GAMMA, FRAC_2_PI, FRAC_PI_4, PI, TAU};
 
 use crate::error::MathError;
 use crate::special::gamma::ln_factorial;
+use crate::special::work_budget::charge_math_work_step;
 
 const MAX_SERIES_ITERS: usize = 2_048;
 const MAX_MILLER_ORDER: u32 = 200_000;
@@ -136,6 +137,7 @@ fn bessel_j_series(m: u32, x: f64) -> Result<f64, MathError> {
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
     for k in 1..=MAX_SERIES_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         term *= neg_q / (kf * (mf + kf));
         let next = sum + term;
@@ -207,6 +209,7 @@ fn miller_j_and_y_sums(m: u32, x: f64) -> Result<(f64, f64, f64, f64, f64), Math
     let mut y1_val = 0.0_f64;
 
     for k in (1..=start).rev() {
+        charge_math_work_step()?;
         let kf = f64::from(k);
         if (k & 1) == 0 {
             let j = k / 2;
@@ -278,6 +281,7 @@ fn bessel_y_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     let mut y_prev = y0;
     let mut y_curr = y1;
     for k in 1..m {
+        charge_math_work_step()?;
         let y_next = (2.0 * f64::from(k) * inv_x) * y_curr - y_prev;
         if !y_next.is_finite() {
             return Ok(y_next);
@@ -296,6 +300,7 @@ fn bessel_y0_series(x: f64) -> Result<f64, MathError> {
     let mut harmonic = 0.0_f64;
     let mut sum = 0.0_f64;
     for k in 1..=MAX_SERIES_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         term *= -q / (kf * kf);
         harmonic += 1.0 / kf;
@@ -317,6 +322,7 @@ fn bessel_y1_series(x: f64) -> Result<f64, MathError> {
     let mut harmonic = 0.0_f64;
     let mut sum = term; // k = 0: 2*H_0 + 1/1 = 1
     for k in 1..=MAX_SERIES_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         term *= -q / (kf * (kf + 1.0));
         harmonic += 1.0 / kf;
@@ -380,6 +386,7 @@ fn bessel_i_series(m: u32, x: f64) -> Result<f64, MathError> {
     let mut sum = 1.0_f64;
     let mut log_scale = 0.0_f64;
     for k in 1..=MAX_SERIES_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         let ratio = (half_x / kf) * (half_x / (mf + kf));
         term *= ratio;
@@ -421,7 +428,7 @@ fn bessel_k_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
         }
         return bessel_k_upward_scaled(m, x, k0, k1, 0.0);
     }
-    let (ek0, ek1) = bessel_k0_k1_scaled_large(x);
+    let (ek0, ek1) = bessel_k0_k1_scaled_large(x)?;
     if m == 0 {
         return Ok(ek0 * (-x).exp());
     }
@@ -439,6 +446,7 @@ fn bessel_k0_small(x: f64) -> Result<f64, MathError> {
     let mut harmonic = 0.0_f64;
     let mut sum = 0.0_f64;
     for k in 1..=MAX_SERIES_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         term *= q / (kf * kf);
         harmonic += 1.0 / kf;
@@ -460,6 +468,7 @@ fn bessel_k1_small(x: f64) -> Result<f64, MathError> {
     let mut harmonic = 0.0_f64;
     let mut sum = term; // k = 0: 2*H_0 + 1 = 1
     for k in 1..=MAX_SERIES_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         term *= q / (kf * (kf + 1.0));
         harmonic += 1.0 / kf;
@@ -475,14 +484,15 @@ fn bessel_k1_small(x: f64) -> Result<f64, MathError> {
 
 /// Evaluate `(e^x K_0(x), e^x K_1(x))` for `x > 2` via the exponentially convergent trapezoidal rule
 /// on `e^x K_nu(x) = int_0^inf exp(-2 x sinh^2(t / 2)) cosh(nu t) dt` (DLMF §10.32.9; Trefethen & Weideman 2014).
-fn bessel_k0_k1_scaled_large(x: f64) -> (f64, f64) {
+fn bessel_k0_k1_scaled_large(x: f64) -> Result<(f64, f64), MathError> {
     if x >= 40.0 {
-        return (bessel_k_scaled_asymptotic(0, x), bessel_k_scaled_asymptotic(1, x));
+        return Ok((bessel_k_scaled_asymptotic(0, x), bessel_k_scaled_asymptotic(1, x)));
     }
     let h = 0.12_f64 / (0.5 * x).sqrt().max(1.0);
     let mut s0 = 0.5_f64;
     let mut s1 = 0.5_f64;
     for k in 1..=2_048_u32 {
+        charge_math_work_step()?;
         let t = f64::from(k) * h;
         let sh = (0.5 * t).sinh();
         let exponent = -2.0 * x * sh * sh;
@@ -493,7 +503,7 @@ fn bessel_k0_k1_scaled_large(x: f64) -> (f64, f64) {
         s0 += w;
         s1 += w * t.cosh();
     }
-    (h * s0, h * s1)
+    Ok((h * s0, h * s1))
 }
 
 fn bessel_k_scaled_asymptotic(m: u32, x: f64) -> f64 {
@@ -527,6 +537,7 @@ fn bessel_k_upward_scaled(m: u32, x: f64, mut k_prev: f64, mut k_curr: f64, mut 
     }
     let inv_x = 1.0 / x;
     for k in 1..m {
+        charge_math_work_step()?;
         let k_next = k_prev + (2.0 * f64::from(k) * inv_x) * k_curr;
         k_prev = k_curr;
         k_curr = k_next;

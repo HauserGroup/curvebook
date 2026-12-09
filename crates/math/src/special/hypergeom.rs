@@ -14,6 +14,7 @@
 use crate::SafeClamp;
 use crate::error::MathError;
 use crate::special::gamma::{digamma, ln_beta, ln_gamma};
+use crate::special::work_budget::{WORK_BUDGET_ALGORITHM, charge_math_work_step};
 
 const MAX_HYPER_ITERS: usize = 16_384;
 const MAX_POLY_DEG: usize = 10_000;
@@ -303,6 +304,7 @@ fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f
     let mut ln_scale = 0.0_f64;
     let a = -(deg as f64);
     for k in 0..deg {
+        charge_math_work_step()?;
         let kf = k as f64;
         let denom = (b + kf) * (kf + 1.0);
         if denom == 0.0 {
@@ -349,6 +351,7 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(0.0);
     for k in 0..MAX_HYPER_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         let denom = (b + kf) * (kf + 1.0);
         if denom == 0.0 {
@@ -406,6 +409,7 @@ fn hyp1f1_laguerre_dd(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<Option<
     let mut ln_sc = 0.0_f64;
     let mut max_amp = f_prev.abs_hi().max(f_curr.abs_hi());
     for k in 1..deg {
+        charge_math_work_step()?;
         let ak = -(k as f64);
         let ak_dd = Dd::from_f64(ak);
         let coeff_curr = Dd::from_f64(2.0 * ak).sub(b_dd).add(x_dd);
@@ -453,6 +457,7 @@ fn bessel_j_seq_dd(nu_start: f64, count: usize, z: Dd) -> Result<Option<(Vec<Dd>
     }
     let two_over_z = Dd::from_f64(2.0).div(z);
     for k in (1..=n_top).rev() {
+        charge_math_work_step()?;
         let nu = Dd::from_f64(nu_start).add(Dd::from_f64(k as f64));
         let j_prev = nu.mul(two_over_z).mul(j_curr).sub(j_next);
         if !j_prev.is_finite() {
@@ -481,6 +486,7 @@ fn bessel_j_seq_dd(nu_start: f64, count: usize, z: Dd) -> Result<Option<(Vec<Dd>
     let mut norm = v0;
     let mut prod_part = Dd::ONE;
     for m in 1..=(n_top / 2) {
+        charge_math_work_step()?;
         if m >= 2 {
             let factor = nu_dd.add(Dd::from_f64((m - 1) as f64)).div_f64(m as f64);
             prod_part = prod_part.mul(factor);
@@ -537,6 +543,7 @@ fn hyp1f1_tricomi_dd(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<Option<f64>,
     let mut max_term = t0.abs_hi().max(t2.abs_hi());
     let mut converged = false;
     for n in 2..(max_n - 1) {
+        charge_math_work_step()?;
         let c1 = Dd::from_f64((n - 1) as f64).add(b_dd).mul(r2);
         let b_next = c1.mul(b_m1).sub(two_kappa_r3.mul(b_m2)).div_f64((n + 1) as f64);
         let Some(&jn1) = j_seq.get(n + 1) else {
@@ -589,6 +596,7 @@ fn hyp1f1_large_neg_x_asymp(a: f64, b: f64, z: f64) -> Result<Option<f64>, MathE
     let mut term = 1.0_f64;
     let mut prev_abs = f64::INFINITY;
     for k in 0..64_u32 {
+        charge_math_work_step()?;
         let kf = f64::from(k);
         let next = term * (a + kf) * (1.0 + a - b + kf) * inv_z / (kf + 1.0);
         let next_abs = next.abs();
@@ -699,6 +707,7 @@ fn confluent_u_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64, sign_p
         let mut ln_abs = ln_pre;
         let mut sign = if (deg & 1) == 0 { sign_pre } else { -sign_pre };
         for j in 0..deg {
+            charge_math_work_step()?;
             let v = b + (j as f64);
             if v == 0.0 {
                 return Ok(0.0);
@@ -758,6 +767,7 @@ fn confluent_u_polynomial_laguerre(deg: usize, b: f64, x: f64, ln_pre: f64, sign
     let mut p1 = x - b;
     let mut ln_scale = 0.0_f64;
     for m in 1..deg {
+        charge_math_work_step()?;
         let mf = m as f64;
         let p2 = (x - 2.0 * mf - b) * p1 - (mf * (mf + b - 1.0)) * p0;
         if !p2.is_finite() {
@@ -779,6 +789,7 @@ fn confluent_u_polynomial_descending_sum(deg: usize, b: f64, x: f64, ln_pre: f64
     let mut ln_scale = 0.0_f64;
     let nf = deg as f64;
     for j in 1..=deg {
+        charge_math_work_step()?;
         let jf = j as f64;
         term *= -((nf - jf + 1.0) * (b + nf - jf)) / (jf * x);
         if !term.is_finite() {
@@ -827,6 +838,7 @@ fn confluent_u_neg_a_b_ge_1_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Resul
 
     let (mut u_prev, mut u_curr, mut ln_scale) = align_scaled_pair(m_prev, ln_prev, m_curr, ln_curr);
     for step in 0..m {
+        charge_math_work_step()?;
         let cur_b = b0 + (step as f64);
         let u_next = ((cur_b + x - 1.0) * u_curr + (a - cur_b + 1.0) * u_prev) / x;
         if !u_next.is_finite() {
@@ -877,6 +889,7 @@ fn confluent_u_downward_a_scaled(a: f64, b: f64, x: f64) -> Result<(f64, f64), M
     let ln_curr = confluent_u_positive_a_ln(a_pos, b, x)?;
     let (mut u_hi, mut u_curr, mut ln_scale) = align_scaled_pair(1.0, ln_hi, 1.0, ln_curr);
     for s in 0..steps {
+        charge_math_work_step()?;
         let cur_a = a_pos - (s as f64);
         let u_prev = (x + 2.0 * cur_a - b) * u_curr - cur_a * (1.0 + cur_a - b) * u_hi;
         if !u_prev.is_finite() {
@@ -899,7 +912,7 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
     let p_scale = a.abs().max((a - b + 1.0).abs()).max(1.0);
     if x >= 40.0 * p_scale
         && x >= 40.0
-        && let Some(ln_val) = confluent_u_asymptotic_ln(a, b, x)
+        && let Some(ln_val) = confluent_u_asymptotic_ln(a, b, x)?
     {
         return Ok(ln_val);
     }
@@ -959,6 +972,7 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 
     let mut s_lo = if a < 1.0 { s_left_peak.min(-1.0) } else { -left_scan_step };
     while s_lo > -700.0 {
+        charge_math_work_step()?;
         let v = phi(s_lo);
         if v > peak_est {
             peak_est = v;
@@ -971,6 +985,7 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 
     let mut s_hi = right_scan_step;
     while s_hi < 700.0 {
+        charge_math_work_step()?;
         let v = phi(s_hi);
         if v > peak_est {
             peak_est = v;
@@ -988,11 +1003,12 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
 
     // Evaluate trapezoidal rule in running log-sum-exp space so large or tiny intermediate
     // integrals never overflow/underflow before dividing by Gamma(a).
-    let eval_trap_ln = |steps: usize| -> f64 {
+    let eval_trap_ln = |steps: usize| -> Result<f64, MathError> {
         let step = span / (steps as f64);
         let mut max_p = f64::NEG_INFINITY;
         let mut total = 0.0_f64;
         for k in 0..=steps {
+            charge_math_work_step()?;
             let s = s_lo + (k as f64) * step;
             let p = phi(s);
             if !p.is_finite() {
@@ -1009,16 +1025,16 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
             }
         }
         if !max_p.is_finite() || total <= 0.0 {
-            return f64::NEG_INFINITY;
+            return Ok(f64::NEG_INFINITY);
         }
-        max_p + (step * total).ln()
+        Ok(max_p + (step * total).ln())
     };
 
     let lg_a = ln_gamma(a)?;
-    let mut prev_ln = eval_trap_ln(n_steps);
+    let mut prev_ln = eval_trap_ln(n_steps)?;
     for _ in 0..7 {
         n_steps *= 2;
-        let curr_ln = eval_trap_ln(n_steps);
+        let curr_ln = eval_trap_ln(n_steps)?;
         if curr_ln.is_finite() && prev_ln.is_finite() && (curr_ln - prev_ln).abs() <= 1e-13 {
             return Ok(curr_ln - lg_a);
         }
@@ -1030,26 +1046,27 @@ fn confluent_u_positive_a_ln(a: f64, b: f64, x: f64) -> Result<f64, MathError> {
     Ok(prev_ln - lg_a)
 }
 
-fn confluent_u_asymptotic_ln(a: f64, b: f64, x: f64) -> Option<f64> {
+fn confluent_u_asymptotic_ln(a: f64, b: f64, x: f64) -> Result<Option<f64>, MathError> {
     let inv_x = 1.0 / x;
     let mut sum = 1.0_f64;
     let mut term = 1.0_f64;
     let mut prev_abs = f64::INFINITY;
     for k in 0..40_u32 {
+        charge_math_work_step()?;
         let kf = f64::from(k);
         let next = -term * (a + kf) * (a - b + 1.0 + kf) * inv_x / (kf + 1.0);
         let next_abs = next.abs();
         if !next.is_finite() || (k > 1 && next_abs > prev_abs) {
-            return None;
+            return Ok(None);
         }
         term = next;
         prev_abs = next_abs;
         sum += term;
         if next_abs <= 0.25 * f64::EPSILON * sum.abs() && sum > 0.0 {
-            return Some(-a * x.ln() + sum.ln());
+            return Ok(Some(-a * x.ln() + sum.ln()));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Gauss hypergeometric function `2F1(a, b; c; x)` for real `x` (DLMF §15.2, §15.8).
@@ -1165,6 +1182,7 @@ fn hyp2f1_polynomial_scaled(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64)
     let mut ln_scale = 0.0_f64;
     let a = -(deg as f64);
     for k in 0..deg {
+        charge_math_work_step()?;
         let kf = k as f64;
         let denom = (c + kf) * (kf + 1.0);
         if denom == 0.0 {
@@ -1190,6 +1208,7 @@ fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(-c).max(0.0);
     for k in 0..MAX_HYPER_ITERS {
+        charge_math_work_step()?;
         let kf = k as f64;
         let denom = (c + kf) * (kf + 1.0);
         if denom == 0.0 {
@@ -1239,6 +1258,7 @@ fn hyp2f1_series_pos_dd(a: f64, b: f64, c: f64, w: Dd) -> Result<Option<(Dd, f64
     let mut sum = Dd::ONE;
     let mut ln_scale = 0.0_f64;
     for k in 0..MAX_HYPER_ITERS {
+        charge_math_work_step()?;
         let k_dd = Dd::from_f64(k as f64);
         let num = a_dd.add(k_dd).mul(b_dd.add(k_dd)).mul(w);
         let den = c_dd.add(k_dd).mul_f64((k + 1) as f64);
@@ -1287,6 +1307,7 @@ fn hyp2f1_recur_b_dd(a: f64, b_target: f64, c: f64, w: Dd, ln_pre: f64) -> Resul
     let c_dd = Dd::from_f64(c);
     let one_minus_w = Dd::ONE.sub(w);
     for s in 0..steps {
+        charge_math_work_step()?;
         let bk = b0 - s as f64;
         let bk_dd = Dd::from_f64(bk);
         let denom = c_dd.sub(bk_dd);
@@ -1430,8 +1451,12 @@ fn hyp2f1_near_one_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_p
     if dist_to_int <= 1e-12 && m_round.abs() <= MAX_INT_D_DIRECT as f64 {
         #[allow(clippy::cast_possible_truncation)]
         let m = m_round as i64;
-        if let Ok(val) = hyp2f1_near_one_int_d(a, b, c, x, one_minus_x, m, ln_pre) {
-            return Ok(val);
+        match hyp2f1_near_one_int_d(a, b, c, x, one_minus_x, m, ln_pre) {
+            Ok(val) => return Ok(val),
+            Err(err @ MathError::NotConverged { algorithm, .. }) if algorithm == WORK_BUDGET_ALGORITHM => {
+                return Err(err);
+            }
+            Err(_) => {}
         }
     }
 
@@ -1479,6 +1504,7 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
         let mut s = 1.0_f64;
         let mut ln_sc = 0.0_f64;
         for k in 1..mu {
+            charge_math_work_step()?;
             let kf = k as f64;
             t *= -((a + kf - 1.0) * (b + kf - 1.0) * w) / (kf * (mf - kf));
             if t == 0.0 {
@@ -1508,6 +1534,7 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
         let min_j = (-(a + mf)).max(-(b + mf)).max(0.0);
         let mut converged = false;
         for j in 1..MAX_HYPER_ITERS {
+            charge_math_work_step()?;
             let jf = j as f64;
             let amj = a + mf + jf - 1.0;
             let bmj = b + mf + jf - 1.0;
@@ -1545,6 +1572,7 @@ fn hyp2f1_near_one_int_d(a: f64, b: f64, c: f64, x: f64, w: f64, m: i64, ln_pre:
 /// Euler integral when inside the Euler strip (directly or after Euler's transformation), or
 /// exact Gauss contiguous lifting (DLMF §15.5) into the Euler strip when outside both strips.
 fn hyp2f1_near_one_euler_or_shift(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64, ln_pre: f64, depth: usize) -> Result<f64, MathError> {
+    charge_math_work_step()?;
     match classify_nonpos_int(a) {
         NonPosInt::Degree(deg) => return hyp2f1_polynomial_scaled(deg, b, c, x, ln_pre),
         NonPosInt::TooLarge => {
@@ -1676,6 +1704,7 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
 
     let mut s_lo = s_min_probe - left_scan_step;
     while s_lo > -700.0 {
+        charge_math_work_step()?;
         let v = phi(s_lo);
         if v > peak_est {
             peak_est = v;
@@ -1687,6 +1716,7 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
     }
     let mut s_hi = s_max_probe + right_scan_step;
     while s_hi < 700.0 {
+        charge_math_work_step()?;
         let v = phi(s_hi);
         if v > peak_est {
             peak_est = v;
@@ -1702,11 +1732,12 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let mut n_steps = ((span / h0).ceil() as usize).clamp_or_lo(32, 4_096);
 
-    let eval_trap_ln = |steps: usize| -> f64 {
+    let eval_trap_ln = |steps: usize| -> Result<f64, MathError> {
         let step = span / (steps as f64);
         let mut max_p = f64::NEG_INFINITY;
         let mut total = 0.0_f64;
         for k in 0..=steps {
+            charge_math_work_step()?;
             let s = s_lo + (k as f64) * step;
             let p = phi(s);
             if !p.is_finite() {
@@ -1723,15 +1754,15 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
             }
         }
         if !max_p.is_finite() || total <= 0.0 {
-            return f64::NEG_INFINITY;
+            return Ok(f64::NEG_INFINITY);
         }
-        max_p + (step * total).ln()
+        Ok(max_p + (step * total).ln())
     };
 
-    let mut prev_ln = eval_trap_ln(n_steps);
+    let mut prev_ln = eval_trap_ln(n_steps)?;
     for _ in 0..7 {
         n_steps *= 2;
-        let curr_ln = eval_trap_ln(n_steps);
+        let curr_ln = eval_trap_ln(n_steps)?;
         if curr_ln.is_finite() && prev_ln.is_finite() && (curr_ln - prev_ln).abs() <= 1e-13 {
             return Ok(signed_exp(curr_ln, 1.0));
         }

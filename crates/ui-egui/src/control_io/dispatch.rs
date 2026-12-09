@@ -464,11 +464,17 @@ fn push_bounded_batch_entry(
     val: Value,
 ) -> bool {
     let entry = json!({ "index": idx, "command": cmd_id, "result": val });
-    let entry_bytes = serde_json::to_string(&entry).map(|s| s.len().saturating_add(1)).unwrap_or(MAX_CONTROL_LINE_BYTES);
-    *accumulated_bytes = accumulated_bytes.saturating_add(entry_bytes);
-    if *accumulated_bytes > max_payload_bytes {
+    let remaining = max_payload_bytes.saturating_sub(*accumulated_bytes);
+    let Some(entry_bytes) = curvebook_engine::services::serialized_json_len_bounded(&entry, remaining) else {
+        return false;
+    };
+    let Some(next_total) = accumulated_bytes.checked_add(entry_bytes.saturating_add(1)) else {
+        return false;
+    };
+    if next_total > max_payload_bytes {
         return false;
     }
+    *accumulated_bytes = next_total;
     results.push(entry);
     true
 }
@@ -503,7 +509,7 @@ fn try_execute_pure_engine_atomic_batch(
         Ok(outcomes) => {
             let persisted_fs_steps: Vec<usize> =
                 steps.iter().enumerate().filter_map(|(i, st)| step_has_filesystem_side_effect(&st.command_id, &st.params).then_some(i)).collect();
-            let max_payload_bytes = MAX_CONTROL_LINE_BYTES.saturating_sub(512);
+            let max_payload_bytes = curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES.min(MAX_CONTROL_LINE_BYTES.saturating_sub(512));
             let mut accumulated_bytes: usize = 64;
             let mut results = Vec::with_capacity(outcomes.len());
             let mut any_mutated = false;
@@ -535,14 +541,20 @@ fn try_execute_pure_engine_atomic_batch(
                     return Some(Err(batch_step_failed_err(
                         idx,
                         &step.command_id,
-                        &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
+                        &format!(
+                            "command.batch serialized payload exceeds maximum outcome budget of {max_payload_bytes} bytes (maximum control line size {MAX_CONTROL_LINE_BYTES} bytes)"
+                        ),
                         BatchFailureMeta {
                             failed_index: Some(idx),
                             failed_command_id: Some(&step.command_id),
                             completed_steps: results.len(),
                             rolled_back: true,
                             persisted_fs_steps: &persisted_fs_steps,
-                            cause: Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                            cause: Some(json!({
+                                "code": "RESOURCE_LIMIT",
+                                "max_batch_outcome_bytes": max_payload_bytes,
+                                "max_control_line_bytes": MAX_CONTROL_LINE_BYTES,
+                            })),
                             completed_results: None,
                         },
                     )));
@@ -630,7 +642,7 @@ fn handle_command_batch(
     };
     let mut batch_steps: Vec<ControlRecordedStep> = Vec::new();
     let mut persisted_fs_steps: Vec<usize> = Vec::new();
-    let max_payload_bytes = MAX_CONTROL_LINE_BYTES.saturating_sub(512);
+    let max_payload_bytes = curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES.min(MAX_CONTROL_LINE_BYTES.saturating_sub(512));
     let mut accumulated_bytes: usize = 64;
 
     let mut results = Vec::with_capacity(items.len());
@@ -672,15 +684,21 @@ fn handle_command_batch(
                     return Err(batch_step_failed_err(
                         idx,
                         &cmd_id,
-                        &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
+                        &format!(
+                            "command.batch serialized payload exceeds maximum outcome budget of {max_payload_bytes} bytes (maximum control line size {MAX_CONTROL_LINE_BYTES} bytes)"
+                        ),
                         BatchFailureMeta {
                             failed_index: Some(idx),
                             failed_command_id: Some(&cmd_id),
                             completed_steps: results.len(),
                             rolled_back: did_rollback,
                             persisted_fs_steps: &persisted_fs_steps,
-                            cause: Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
-                            completed_results: (!did_rollback && !results.is_empty()).then_some(results.as_slice()),
+                            cause: Some(json!({
+                                "code": "RESOURCE_LIMIT",
+                                "max_batch_outcome_bytes": max_payload_bytes,
+                                "max_control_line_bytes": MAX_CONTROL_LINE_BYTES,
+                            })),
+                            completed_results: None,
                         },
                     ));
                 }

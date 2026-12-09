@@ -30,12 +30,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use curvebook_doc::{
-    AnalysisKind, Cell, ClusterDirection, ClusterDistance, ClusterLinkage, ColumnDesignHint, DataSheet, DescriptiveSpec, FactorialAnovaSpec,
-    FactorialComparisonFamilyMode, FormulaTerm, KMeansAlgorithm, LognormalRowTestMode, MixedModelDfMethod, ModelFormulaSpec, MultipleRowTestsSpec,
-    MultiplicityMethod, MultiplicitySpec, MultivariateSpec, OneWayAnovaSpec, OneWayMethod, PcaRetentionRule, PowerAnalysisSpec,
-    PowerEffectSpec as DocPowerEffectSpec, PowerSolveTarget as DocPowerSolveTarget, PowerTailMode, PowerTestFamily as DocPowerTestFamily,
-    RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance, RmSphericityCorrection, SheetId, SubcolumnMode, SurvivalPowerMethod,
-    TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    AnalysisKind, Cell, ClusterDirection, ClusterDistance, ClusterLinkage, ColumnDesignHint, CoxTieMethod, DataSheet, DescriptiveSpec,
+    FactorialAnovaSpec, FactorialComparisonFamilyMode, FormulaTerm, GlmFamily, GlmSpec, KMeansAlgorithm, LognormalRowTestMode, MixedModelDfMethod,
+    ModelFormulaSpec, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, OneWayAnovaSpec, OneWayMethod, PcaRetentionRule,
+    PowerAnalysisSpec, PowerEffectSpec as DocPowerEffectSpec, PowerSolveTarget as DocPowerSolveTarget, PowerTailMode,
+    PowerTestFamily as DocPowerTestFamily, RegressionCiMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance,
+    RmSphericityCorrection, SheetId, SubcolumnMode, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use curvebook_math::{ConfidenceLevel, DenseMatrix};
 use curvebook_stats::StatsError;
@@ -43,7 +44,7 @@ use curvebook_stats::anova::{
     fit_multi_vc_reml_with_policy, fit_random_intercept_reml_with_policy, fit_rm_three_way_anova, fit_rm_two_way_anova_with_sphericity,
 };
 use curvebook_stats::column::{PreferredDistribution, normality_battery};
-use curvebook_stats::formula_design::{CategoricalCoding, FormulaPredictorColumn, compile_formula_design};
+use curvebook_stats::formula_design::{CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_DESIGN_COLS, compile_formula_design};
 use curvebook_stats::lognormal::{
     back_transform_pairwise_contrasts, lognormal_one_way_ordinary, lognormal_one_way_rm, lognormal_one_way_welch_bf, lognormal_welch_t_test,
     multiple_row_lognormal_t_tests, one_sample_ratio_t_test,
@@ -2109,4 +2110,168 @@ fn w1b_mv_three_way_rm_subject_id_invariance_and_lognormal_scheffe_rejection() {
         multiple_row_lognormal_t_tests(&row_labels, &grp_a, &grp_b, false, false, MultiplicityProcedure::Scheffe, 0.05, ConfidenceLevel::DEFAULT_95,),
         Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
+}
+
+#[test]
+fn formula_design_precheck_rejects_oversized_expansions_and_allows_exact_limit() {
+    // 1. 50,000 rows x 50,000 distinct categorical levels must fail before allocating indicators.
+    let levels_50k: Vec<String> = (0..50_000).map(|i| format!("L{i}")).collect();
+    let indices_50k: Vec<usize> = (0..50_000).collect();
+    let pred_50k = [FormulaPredictorColumn::Categorical { name: "HighCard", levels: &levels_50k, level_indices: &indices_50k }];
+    for (include_intercept, coding) in [(true, CategoricalCoding::ReferenceFirst), (false, CategoricalCoding::ReferenceFirstNoInterceptFull)] {
+        let err = compile_formula_design(&pred_50k, &ModelFormulaSpec { include_intercept, terms: vec![FormulaTerm::Main(0)] }, coding).unwrap_err();
+        assert!(
+            matches!(err, StatsError::InvalidParameter { name: "formula_design_columns", .. }),
+            "expected formula_design_columns rejection for 50k levels (intercept={include_intercept}, coding={coding:?}), got {err:?}"
+        );
+    }
+
+    // 2. Interaction2 (200 x 200 = 40,000 > 4,096) and Interaction3 (30 x 30 x 30 = 27,000 > 4,096)
+    //    across 10,000 rows must fail immediately before allocating operands.
+    let n_rows_10k = 10_000;
+    let levels_201: Vec<String> = (0..201).map(|i| format!("A{i}")).collect();
+    let idx_201: Vec<usize> = (0..n_rows_10k).map(|i| i % 201).collect();
+    let err_i2 = compile_formula_design(
+        &[
+            FormulaPredictorColumn::Categorical { name: "A", levels: &levels_201, level_indices: &idx_201 },
+            FormulaPredictorColumn::Categorical { name: "B", levels: &levels_201, level_indices: &idx_201 },
+        ],
+        &ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Interaction2(0, 1)] },
+        CategoricalCoding::ReferenceFirst,
+    )
+    .unwrap_err();
+    assert!(matches!(err_i2, StatsError::InvalidParameter { name: "formula_design_columns", .. }), "got {err_i2:?}");
+
+    let levels_31: Vec<String> = (0..31).map(|i| format!("F{i}")).collect();
+    let idx_31: Vec<usize> = (0..n_rows_10k).map(|i| i % 31).collect();
+    let err_i3 = compile_formula_design(
+        &[
+            FormulaPredictorColumn::Categorical { name: "A", levels: &levels_31, level_indices: &idx_31 },
+            FormulaPredictorColumn::Categorical { name: "B", levels: &levels_31, level_indices: &idx_31 },
+            FormulaPredictorColumn::Categorical { name: "C", levels: &levels_31, level_indices: &idx_31 },
+        ],
+        &ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Interaction3(0, 1, 2)] },
+        CategoricalCoding::ReferenceFirst,
+    )
+    .unwrap_err();
+    assert!(matches!(err_i3, StatsError::InvalidParameter { name: "formula_design_columns", .. }), "got {err_i3:?}");
+
+    // 3. 2,000 levels x 100,000 rows (200M > MAX_MATRIX_ELEMENTS) fails before allocating indicator columns.
+    let levels_2k: Vec<String> = (0..2_000).map(|i| format!("G{i}")).collect();
+    let idx_100k: Vec<usize> = (0..100_000).map(|i| i % 2_000).collect();
+    let err_elems = compile_formula_design(
+        &[FormulaPredictorColumn::Categorical { name: "G", levels: &levels_2k, level_indices: &idx_100k }],
+        &ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0)] },
+        CategoricalCoding::ReferenceFirstNoInterceptFull,
+    )
+    .unwrap_err();
+    assert!(matches!(err_elems, StatsError::InvalidParameter { name: "matrix_elements", .. }), "got {err_elems:?}");
+
+    // 4. End-to-end GLM and Cox PH with a 5,000-level categorical predictor reject cleanly with `formula_design_columns`.
+    let n_high = 5_000;
+    let cat_cells: Vec<Cell> = (0..n_high).map(|i| Cell::text(format!("Lvl{i}"))).collect();
+    let y_cells: Vec<Cell> = (0..n_high).map(|i| Cell::number((i as f64) * 0.01 + 1.0)).collect();
+    let glm_sheet =
+        mv_cells_sheet("glm_high_card", &[("Factor", Some(VariableRole::Categorical), &cat_cells), ("Y", Some(VariableRole::Continuous), &y_cells)]);
+    let err_glm = run_kind(
+        &glm_sheet,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 1,
+            predictor_columns: vec![0],
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap_err();
+    assert!(matches!(err_glm, StatsError::InvalidParameter { name: "formula_design_columns", .. }), "got {err_glm:?}");
+
+    let time_cells: Vec<Cell> = (0..n_high).map(|i| Cell::number((i as f64) + 1.0)).collect();
+    let status_cells: Vec<Cell> = (0..n_high).map(|i| Cell::number(f64::from(i % 2 == 0))).collect();
+    let cox_sheet = mv_cells_sheet(
+        "cox_high_card",
+        &[
+            ("Time", Some(VariableRole::Continuous), &time_cells),
+            ("Status", Some(VariableRole::Continuous), &status_cells),
+            ("Factor", Some(VariableRole::Categorical), &cat_cells),
+        ],
+    );
+    let err_cox = run_kind(
+        &cox_sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            reference_levels: Vec::new(),
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::Exclude,
+        }),
+    )
+    .unwrap_err();
+    assert!(matches!(err_cox, StatsError::InvalidParameter { name: "formula_design_columns", .. }), "got {err_cox:?}");
+
+    // 5. Exact-limit boundary: 10 rows x 4,096 no-intercept indicator columns succeeds cleanly.
+    let levels_4096: Vec<String> = (0..MAX_FORMULA_DESIGN_COLS).map(|i| format!("K{i}")).collect();
+    let idx_10: Vec<usize> = vec![0, 1, 17, 128, 511, 1_024, 2_048, 3_000, 4_000, MAX_FORMULA_DESIGN_COLS - 1];
+    let compiled_full = compile_formula_design(
+        &[FormulaPredictorColumn::Categorical { name: "K", levels: &levels_4096, level_indices: &idx_10 }],
+        &ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0)] },
+        CategoricalCoding::ReferenceFirstNoInterceptFull,
+    )
+    .unwrap();
+    assert_eq!(compiled_full.matrix.nrows(), 10);
+    assert_eq!(compiled_full.matrix.ncols(), MAX_FORMULA_DESIGN_COLS);
+    for (r, &active_col) in idx_10.iter().enumerate() {
+        let row_sum: f64 = (0..MAX_FORMULA_DESIGN_COLS).map(|c| compiled_full.matrix.get(r, c).unwrap()).sum();
+        assert_approx_eq(row_sum, 1.0, 1e-12, 0.0, "4096-col one-hot row sum");
+        assert_approx_eq(compiled_full.matrix.get(r, active_col).unwrap(), 1.0, 1e-12, 0.0, "4096-col active indicator");
+    }
+
+    // 6. Exact-limit boundary: 5 rows x Interaction2(64, 64) = 4,096 columns succeeds cleanly.
+    let levels_65: Vec<String> = (0..65).map(|i| format!("P{i}")).collect();
+    let idx_a = [0, 1, 2, 32, 64];
+    let idx_b = [1, 1, 64, 17, 64];
+    let compiled_i2 = compile_formula_design(
+        &[
+            FormulaPredictorColumn::Categorical { name: "A", levels: &levels_65, level_indices: &idx_a },
+            FormulaPredictorColumn::Categorical { name: "B", levels: &levels_65, level_indices: &idx_b },
+        ],
+        &ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Interaction2(0, 1)] },
+        CategoricalCoding::ReferenceFirst,
+    )
+    .unwrap();
+    assert_eq!(compiled_i2.matrix.nrows(), 5);
+    assert_eq!(compiled_i2.matrix.ncols(), MAX_FORMULA_DESIGN_COLS);
+    for r in 0..5 {
+        let row_sum: f64 = (0..MAX_FORMULA_DESIGN_COLS).map(|c| compiled_i2.matrix.get(r, c).unwrap()).sum();
+        let expected_sum = if idx_a[r] == 0 || idx_b[r] == 0 { 0.0 } else { 1.0 };
+        assert_approx_eq(row_sum, expected_sum, 1e-12, 0.0, "Interaction2(64,64) row sum");
+    }
+
+    // 7. Interaction3 with an empty-contrast 3rd factor (64 x 64 x 0 over 100,000 rows) must short-circuit
+    //    without allocating the 4,096 x 100,000 (~3.2 GB) intermediate `kronecker_columns(&ea, &eb)` buffer.
+    let n_rows_100k = 100_000;
+    let idx_65_100k: Vec<usize> = (0..n_rows_100k).map(|i| i % 65).collect();
+    let single_lvl = vec![String::from("Only")];
+    let idx_zero_100k = vec![0_usize; n_rows_100k];
+    let compiled_i3_zero = compile_formula_design(
+        &[
+            FormulaPredictorColumn::Categorical { name: "A", levels: &levels_65, level_indices: &idx_65_100k },
+            FormulaPredictorColumn::Categorical { name: "B", levels: &levels_65, level_indices: &idx_65_100k },
+            FormulaPredictorColumn::Categorical { name: "C", levels: &single_lvl, level_indices: &idx_zero_100k },
+        ],
+        &ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Interaction3(0, 1, 2)] },
+        CategoricalCoding::ReferenceFirst,
+    )
+    .unwrap();
+    assert_eq!(compiled_i3_zero.matrix.nrows(), n_rows_100k);
+    assert_eq!(compiled_i3_zero.matrix.ncols(), 1);
+    assert_eq!(compiled_i3_zero.term_spans.len(), 1);
+    assert_eq!(compiled_i3_zero.term_spans[0].col_count, 0);
 }

@@ -52,6 +52,12 @@ impl FormulaEvalBudget {
         self.ops_used
     }
 
+    /// Remaining row-level operations available before hitting [`Self::max_row_ops`].
+    #[must_use]
+    pub const fn remaining_ops(&self) -> usize {
+        self.max_row_ops.saturating_sub(self.ops_used)
+    }
+
     /// Cumulative retained UTF-8 text bytes charged so far.
     #[must_use]
     pub const fn text_bytes_used(&self) -> usize {
@@ -781,6 +787,17 @@ pub fn eval_column_expr_cancellable(
     eval_column_expr_with_budget(expr, ctx, cancelled, &mut budget)
 }
 
+#[cfg(test)]
+fn eval_column_expr_with_limit(
+    expr: &Expr,
+    ctx: &dyn FormulaContext,
+    max_ops: usize,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<FormulaValue>, TransformError> {
+    let mut budget = FormulaEvalBudget::new(max_ops, MAX_MATERIALIZED_TEXT_BYTES);
+    eval_column_expr_with_budget(expr, ctx, cancelled, &mut budget)
+}
+
 /// Evaluate a parsed [`Expr`] across every row `0..ctx.row_count()` against a shared
 /// [`FormulaEvalBudget`], enforcing cumulative row-operation and retained text-byte limits
 /// alongside cooperative cancellation polling.
@@ -823,6 +840,10 @@ struct EvalRuntime<'a> {
 impl<'a> EvalRuntime<'a> {
     fn new(cancelled: Option<&'a AtomicBool>, budget: &'a mut FormulaEvalBudget) -> Self {
         Self { rng_counter: 0, col_cache: HashMap::new(), x_col_cache: None, budget, cancelled }
+    }
+
+    fn remaining_ops(&self) -> usize {
+        self.budget.remaining_ops()
     }
 
     fn check_cancelled(&self) -> Result<(), TransformError> {
@@ -3150,10 +3171,6 @@ fn eval_window_rank(
     Ok(out)
 }
 
-fn frame_finite_nums(part: &[usize], lo: usize, hi: usize, vals: &[FormulaValue]) -> Vec<f64> {
-    part.get(lo..=hi).unwrap_or(&[]).iter().filter_map(|&idx| vals.get(idx).and_then(FormulaValue::as_finite_f64)).collect()
-}
-
 fn eval_window_standardize(
     lower: &str,
     args: &[Expr],
@@ -3193,13 +3210,36 @@ fn eval_window_standardize(
                 }
             }
         } else {
-            let nums = frame_finite_nums(part, 0, part.len().saturating_sub(1), &vals);
+            let mut nums = Vec::with_capacity(part.len());
+            for (pos, &r) in part.iter().enumerate() {
+                rt.check_cancelled_periodic(pos)?;
+                if let Some(x) = vals.get(r).and_then(FormulaValue::as_finite_f64) {
+                    nums.push(x);
+                }
+            }
+            let Ok(moments) = sum::SummaryMoments::from_slice(&nums) else {
+                continue;
+            };
+            let sd = if standardize {
+                let Ok(s) = moments.sample_sd() else {
+                    continue;
+                };
+                if s == 0.0 || !s.is_finite() {
+                    continue;
+                }
+                Some(s)
+            } else {
+                None
+            };
             for (pos, &r) in part.iter().enumerate() {
                 rt.check_cancelled_periodic(pos)?;
                 if let Some(x) = vals.get(r).and_then(FormulaValue::as_finite_f64)
                     && let Some(slot) = out.get_mut(r)
                 {
-                    *slot = compute_center_or_z(x, &nums, standardize);
+                    *slot = match sd {
+                        Some(s) => FormulaValue::from_f64((x - moments.mean) / s),
+                        None => FormulaValue::from_f64(x - moments.mean),
+                    };
                 }
             }
         }
@@ -3424,19 +3464,6 @@ fn eval_window_rolling(
     Ok(out)
 }
 
-fn compute_center_or_z(x: f64, nums: &[f64], standardize: bool) -> FormulaValue {
-    let Ok(moments) = sum::SummaryMoments::from_slice(nums) else {
-        return FormulaValue::Missing;
-    };
-    if !standardize {
-        return FormulaValue::from_f64(x - moments.mean);
-    }
-    let Ok(sd) = moments.sample_sd() else {
-        return FormulaValue::Missing;
-    };
-    if sd == 0.0 || !sd.is_finite() { FormulaValue::Missing } else { FormulaValue::from_f64((x - moments.mean) / sd) }
-}
-
 fn compute_center_or_z_from_agg(x: f64, agg: MomentsAgg, standardize: bool) -> FormulaValue {
     if agg.count == 0 || !agg.mean.is_finite() {
         return FormulaValue::Missing;
@@ -3563,6 +3590,25 @@ fn eval_rank_directed(vals: &[FormulaValue], dense: bool, descending: bool) -> V
     out
 }
 
+fn is_iterative_special_fn(lower: &str) -> bool {
+    matches!(
+        lower,
+        "ibeta"
+            | "igamma"
+            | "igammac"
+            | "besselj"
+            | "bessely"
+            | "besseli"
+            | "besselk"
+            | "hypgeometricm"
+            | "hyp1f1"
+            | "hypgeometricu"
+            | "confluent_u"
+            | "hypgeometricf"
+            | "hyp2f1"
+    )
+}
+
 fn eval_scalar_call(lower: &str, args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
     validate_scalar_call_arity(lower, args.len())?;
     match lower {
@@ -3574,6 +3620,21 @@ fn eval_scalar_call(lower: &str, args: &[Expr], ctx: &dyn FormulaContext, rt: &m
 
     let n = ctx.row_count();
     let evaled: Vec<Vec<FormulaValue>> = args.iter().map(|a| eval_column_expr_with_runtime(a, ctx, rt)).collect::<Result<_, _>>()?;
+    if is_iterative_special_fn(lower) {
+        let mut out = Vec::with_capacity(n);
+        for row in 0..n {
+            rt.check_cancelled()?;
+            let remaining = rt.remaining_ops();
+            if remaining == 0 {
+                return Err(TransformError::FormulaWorkLimitExceeded { ops: rt.budget.ops_used().saturating_add(1), limit: rt.budget.max_row_ops });
+            }
+            let (val_res, work, exceeded) = special::with_math_work_budget(remaining, || eval_scalar_row(lower, &evaled, row));
+            let charged = if exceeded { remaining.saturating_add(1) } else { work.max(1) };
+            rt.charge_ops(charged)?;
+            out.push(val_res?);
+        }
+        return Ok(out);
+    }
     rt.charge_ops(n)?;
     let mut out = Vec::with_capacity(n);
     for row in 0..n {
@@ -3969,9 +4030,14 @@ fn eval_unary_math(lower: &str, x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use curvebook_doc::{Cell, DataSheet};
 
-    use super::{FormulaContext, FormulaValue, ScalarEnv, eval_column_expr, eval_scalar_expr, evaluate_formula_for_sheet};
+    use super::{
+        FormulaContext, FormulaValue, ScalarEnv, TableEvalContext, eval_column_expr, eval_column_expr_with_limit, eval_scalar_expr,
+        evaluate_formula_for_sheet,
+    };
     use crate::error::TransformError;
     use crate::formula::parser::parse_formula;
     use crate::test_helpers as th;
@@ -4123,5 +4189,216 @@ mod tests {
         th::assert_close(eval_s("bessely(10, X)", &s)[0].as_finite_f64().unwrap(), curvebook_math::special::bessel_y(10, 15.0).unwrap(), 1e-14);
         th::assert_close(eval_s("besseli(10, 5.0)", &s)[0].as_finite_f64().unwrap(), curvebook_math::special::bessel_i(10, 5.0).unwrap(), 1e-12);
         th::assert_close(eval_s("besselk(10, X)", &s)[0].as_finite_f64().unwrap(), curvebook_math::special::bessel_k(10, 15.0).unwrap(), 1e-14);
+    }
+
+    #[test]
+    fn iterative_special_functions_enforce_metered_work_budget_and_boundary_accuracy() {
+        let rows = 20_usize;
+        let xs_beta: Vec<f64> = (0..rows).map(|i| 0.45 + 0.005 * (i as f64)).collect();
+        let xs_gamma: Vec<f64> = (0..rows).map(|i| 480.0 + 2.0 * (i as f64)).collect();
+        let xs_hyp1f1: Vec<f64> = (0..rows).map(|i| 25.0 + (i as f64)).collect();
+        let xs_hyp2f1: Vec<f64> = (0..rows).map(|i| 0.70 + 0.01 * (i as f64)).collect();
+        let xs_bessel: Vec<f64> = (0..rows).map(|i| 90.0 + (i as f64)).collect();
+
+        type FormulaBudgetCase<'a> = (&'static str, &'a [f64], fn(f64) -> f64);
+        let cases: &[FormulaBudgetCase<'_>] = &[
+            ("ibeta(500, 500, X)", &xs_beta, |x| curvebook_math::special::ibeta(x, 500.0, 500.0).unwrap()),
+            ("igamma(500, X)", &xs_gamma, |x| curvebook_math::special::igamma(500.0, x).unwrap()),
+            ("igammac(500, X)", &xs_gamma, |x| curvebook_math::special::igammac(500.0, x).unwrap()),
+            ("hyp1f1(10, 20, X)", &xs_hyp1f1, |x| curvebook_math::special::hyp1f1(10.0, 20.0, x).unwrap()),
+            ("hyp2f1(5, 5, 10, X)", &xs_hyp2f1, |x| curvebook_math::special::hyp2f1(5.0, 5.0, 10.0, x).unwrap()),
+            ("besselj(100, X)", &xs_bessel, |x| curvebook_math::special::bessel_j(100, x).unwrap()),
+        ];
+
+        for &(formula, xs, reference_fn) in cases {
+            let sheet = th::mv_sheet("special-budget", &[("X", None, th::nums(xs))]);
+            let ctx = TableEvalContext::new(&sheet, None);
+            let expr = parse_formula(formula).unwrap();
+
+            // Tight budget (200 ops = 10x row count): flat 1 op/row would pass, metered work must reject.
+            let tight = eval_column_expr_with_limit(&expr, &ctx, 200, None);
+            assert!(
+                matches!(tight, Err(TransformError::FormulaWorkLimitExceeded { limit: 200, .. })),
+                "{formula} must exceed tight 200-op budget, got {tight:?}"
+            );
+
+            // Measure exact special-function work across all 20 rows + ops for evaluating arguments
+            // (each scalar argument broadcast and column load charges `rows` ops under FormulaEvalBudget).
+            let arg_count = match &expr {
+                super::Expr::Call { args, .. } => args.len(),
+                _ => 1,
+            };
+            let mut exact_work = arg_count * rows;
+            let mut expected = Vec::with_capacity(rows);
+            for &x in xs {
+                let (val, work, exceeded) = curvebook_math::special::with_math_work_budget(100_000, || reference_fn(x));
+                assert!(!exceeded);
+                exact_work += work.max(1);
+                expected.push(val);
+            }
+
+            // One op below the exact metered total must still fail.
+            let just_under = eval_column_expr_with_limit(&expr, &ctx, exact_work - 1, None);
+            assert!(
+                matches!(just_under, Err(TransformError::FormulaWorkLimitExceeded { .. })),
+                "{formula} must fail at exact_work - 1 ({}), got {just_under:?}",
+                exact_work - 1
+            );
+
+            // At the exact metered total, evaluation succeeds and matches the unbudgeted reference to 1e-12.
+            let actual = eval_column_expr_with_limit(&expr, &ctx, exact_work, None).unwrap();
+            assert_eq!(actual.len(), rows);
+            for (row, (got, exp)) in actual.iter().zip(&expected).enumerate() {
+                let got_v = got.as_finite_f64().unwrap();
+                let scale = exp.abs().max(1.0);
+                assert!((got_v - exp).abs() <= 1e-12 * scale, "{formula} row {row}: got {got_v} vs expected {exp}");
+            }
+        }
+    }
+
+    #[test]
+    fn iterative_special_functions_poll_cancellation_on_every_row() {
+        struct CancelOnColumnLoad<'a> {
+            xs: Vec<FormulaValue>,
+            ys: Vec<FormulaValue>,
+            cancel_on_col: usize,
+            cancelled: &'a AtomicBool,
+        }
+
+        impl FormulaContext for CancelOnColumnLoad<'_> {
+            fn row_count(&self) -> usize {
+                self.xs.len()
+            }
+            fn resolve_column_index(&self, name: &str) -> Option<usize> {
+                match name.trim() {
+                    "X" | "x" => Some(0),
+                    "Y" | "y" => Some(1),
+                    _ => None,
+                }
+            }
+            fn column_count(&self) -> usize {
+                2
+            }
+            fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+                if col_idx == self.cancel_on_col {
+                    self.cancelled.store(true, Ordering::Relaxed);
+                }
+                match col_idx {
+                    0 => Some(self.xs.clone()),
+                    1 => Some(self.ys.clone()),
+                    _ => None,
+                }
+            }
+            fn resolve_info_constant(&self, _: &str) -> Option<FormulaValue> {
+                None
+            }
+        }
+
+        // Flip cancellation immediately after loading column X (well below FORMULA_CANCEL_CHECK_INTERVAL = 4096)
+        // with a tight max_ops = 20 (3 args * 5 rows = 15 ops for arg evaluation, leaving 5 ops, which would
+        // otherwise trip FormulaWorkLimitExceeded on row 0's ibeta call).
+        // Because iterative special functions check cancellation on every row before running the kernel,
+        // row 0 must abort with TransformError::Cancelled rather than executing ibeta.
+        let cancelled = AtomicBool::new(false);
+        let ctx = CancelOnColumnLoad {
+            xs: vec![FormulaValue::Number(0.5); 5],
+            ys: vec![FormulaValue::Number(0.5); 5],
+            cancel_on_col: 0,
+            cancelled: &cancelled,
+        };
+        let expr = parse_formula("ibeta(500, 500, X)").unwrap();
+        let res = eval_column_expr_with_limit(&expr, &ctx, 20, Some(&cancelled));
+        assert!(matches!(res, Err(TransformError::Cancelled)), "expected immediate row-level cancellation, got {res:?}");
+
+        // Also verify mid-formula cancellation: first ibeta(500, 500, X) finishes all 4 rows,
+        // loading Y flips the flag, and the second ibeta aborts immediately on row 0.
+        let cancelled2 = AtomicBool::new(false);
+        let ctx2 = CancelOnColumnLoad {
+            xs: vec![FormulaValue::Number(0.5); 4],
+            ys: vec![FormulaValue::Number(0.5); 4],
+            cancel_on_col: 1,
+            cancelled: &cancelled2,
+        };
+        let expr2 = parse_formula("ibeta(500, 500, X) + ibeta(500, 500, Y)").unwrap();
+        let res2 = eval_column_expr_with_limit(&expr2, &ctx2, 50_000, Some(&cancelled2));
+        assert!(matches!(res2, Err(TransformError::Cancelled)), "expected mid-formula cancellation, got {res2:?}");
+    }
+
+    #[test]
+    fn unframed_center_standardize_zscore_are_linear_and_accurate() {
+        let n = 100_000_usize;
+        let x_cells: Vec<Cell> = (1..=n).map(|i| Cell::number(i as f64)).collect();
+        let g_cells: Vec<Cell> = (0..n).map(|i| Cell::text(if i < n / 2 { "A" } else { "B" })).collect();
+        let big = th::mv_sheet("eval-std-linear", &[("X", None, x_cells), ("G", None, g_cells)]);
+
+        let mean = ((n + 1) as f64) * 0.5;
+        let sd = (((n as f64) * ((n + 1) as f64)) / 12.0).sqrt();
+
+        let centered = eval_s("center(X)", &big);
+        let standardized = eval_s("standardize(X)", &big);
+        let zscored = eval_s("zscore(X)", &big);
+
+        for idx in [0, n / 2 - 1, n / 2, n - 1] {
+            let x = (idx + 1) as f64;
+            th::assert_close(centered[idx].as_finite_f64().unwrap(), x - mean, 1e-12);
+            th::assert_close(standardized[idx].as_finite_f64().unwrap(), (x - mean) / sd, 1e-12);
+            th::assert_close(zscored[idx].as_finite_f64().unwrap(), (x - mean) / sd, 1e-12);
+        }
+
+        // Partitioned unframed variant: two equal halves [1..=50_000] and [50_001..=100_000].
+        let half = n / 2;
+        let half_sd = (((half as f64) * ((half + 1) as f64)) / 12.0).sqrt();
+        let mean_a = ((half + 1) as f64) * 0.5;
+        let mean_b = (half as f64) + mean_a;
+        let part_c = eval_s("center(X) OVER (PARTITION BY G)", &big);
+        let part_z = eval_s("standardize(X) OVER (PARTITION BY G)", &big);
+        th::assert_close(part_c[0].as_finite_f64().unwrap(), 1.0 - mean_a, 1e-12);
+        th::assert_close(part_z[0].as_finite_f64().unwrap(), (1.0 - mean_a) / half_sd, 1e-12);
+        th::assert_close(part_c[half].as_finite_f64().unwrap(), ((half + 1) as f64) - mean_b, 1e-12);
+        th::assert_close(part_z[half].as_finite_f64().unwrap(), (((half + 1) as f64) - mean_b) / half_sd, 1e-12);
+
+        // Edge cases: constant column, single-element partition, and missing values.
+        let edge = th::mv_sheet(
+            "eval-std-edge",
+            &[
+                ("Const", None, th::nums(&[5.0, 5.0, 5.0, 5.0])),
+                ("Val", None, vec![Cell::number(10.0), Cell::number(20.0), Cell::empty(), Cell::number(42.0)]),
+                ("Grp", None, th::texts(&["A", "A", "A", "Solo"])),
+            ],
+        );
+        assert_eq!(eval_s("center(Const)", &edge), vec![FormulaValue::Number(0.0); 4]);
+        assert_eq!(eval_s("standardize(Const)", &edge), vec![FormulaValue::Missing; 4]);
+        assert_eq!(eval_s("zscore(Const)", &edge), vec![FormulaValue::Missing; 4]);
+
+        let c_edge = eval_s("center(Val) OVER (PARTITION BY Grp)", &edge);
+        th::assert_close(c_edge[0].as_finite_f64().unwrap(), -5.0, 1e-12);
+        th::assert_close(c_edge[1].as_finite_f64().unwrap(), 5.0, 1e-12);
+        assert_eq!(c_edge[2], FormulaValue::Missing);
+        th::assert_close(c_edge[3].as_finite_f64().unwrap(), 0.0, 1e-12);
+
+        let z_edge = eval_s("standardize(Val) OVER (PARTITION BY Grp)", &edge);
+        let sd_a = 50.0_f64.sqrt();
+        th::assert_close(z_edge[0].as_finite_f64().unwrap(), -5.0 / sd_a, 1e-12);
+        th::assert_close(z_edge[1].as_finite_f64().unwrap(), 5.0 / sd_a, 1e-12);
+        assert_eq!(z_edge[2], FormulaValue::Missing);
+        assert_eq!(z_edge[3], FormulaValue::Missing);
+    }
+
+    #[test]
+    fn unframed_standardize_and_center_cancel_promptly() {
+        use std::sync::atomic::AtomicBool;
+
+        use super::{TableEvalContext, eval_column_expr_cancellable};
+
+        let n = 100_000_usize;
+        let big = th::mv_sheet("eval-std-cancel", &[("X", None, (1..=n).map(|i| Cell::number(i as f64)).collect())]);
+        let ctx = TableEvalContext::new(&big, None);
+        let cancelled = AtomicBool::new(true);
+
+        for expr in ["standardize(X)", "center(X)", "zscore(X)"] {
+            let ast = parse_formula(expr).unwrap();
+            let err = eval_column_expr_cancellable(&ast, &ctx, Some(&cancelled));
+            assert!(matches!(err, Err(TransformError::Cancelled)), "{expr}: expected Cancelled, got {err:?}");
+        }
     }
 }

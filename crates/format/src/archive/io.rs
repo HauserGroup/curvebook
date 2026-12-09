@@ -2,7 +2,7 @@
 //! deterministic serialization, and compression/size limits.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
 use curvebook_doc::{
@@ -22,8 +22,8 @@ use super::unpacked::read_contained_file;
 use super::validation::{validate_project_document, validate_project_document_with_mode};
 use super::{
     ASSETS_DIR, ArchiveKind, ArchiveManifest, AssetManifestEntry, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES,
-    MAX_ARCHIVE_FILE_BYTES, SheetManifestEntry, native_archive_zip_limits, parse_and_validate_manifest, push_metadata_entries, save_project_bytes,
-    save_template_bytes, unique_sheet_csv_path,
+    MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, MAX_MANIFEST_BYTES, SheetManifestEntry, native_archive_zip_limits,
+    parse_and_validate_manifest, push_metadata_entries, save_project_bytes, save_template_bytes, unique_sheet_csv_path,
 };
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,20 @@ impl ArchiveSource<'_> {
         }
     }
 
+    fn read_entry_bounded(&mut self, path: &str, max_bytes: u64) -> Result<Vec<u8>, FormatError> {
+        match self {
+            Self::ZipSlice(index) => {
+                index.read_entry_bounded(path, max_bytes)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() })
+            }
+            Self::ZipFile(index) => {
+                index.read_entry_bounded(path, max_bytes)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() })
+            }
+            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
+                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes.min(max_bytes), remaining_budget)
+            }
+        }
+    }
+
     fn verify_unread_entries_streaming(&mut self) -> Result<(), FormatError> {
         match self {
             Self::ZipSlice(index) => index.verify_unread_entries_streaming(),
@@ -97,7 +111,7 @@ pub(super) fn open_from_source(
     collect_entries: bool,
 ) -> Result<LoadedArchive, FormatError> {
     let mut bytes_read = 0_usize;
-    let manifest_bytes = match source.read_entry(MANIFEST_PATH) {
+    let manifest_bytes = match source.read_entry_bounded(MANIFEST_PATH, MAX_MANIFEST_BYTES) {
         Ok(bytes) => bytes,
         Err(err @ FormatError::MissingArchiveEntry { .. }) => {
             source.verify_unread_entries_streaming()?;
@@ -256,17 +270,21 @@ pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), Forma
     if bytes.is_empty() {
         return Ok(());
     }
-    match ZipArchive::peek_named_entries_bounded(bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
-        Ok(peeked) => {
-            for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
-                if let Some(entry_bytes) = peeked.get(entry_path)
-                    && let Some(version) = peek_json_schema_version(entry_bytes)
-                {
-                    ensure_schema_version_supported(version)?;
-                }
+    match ZipArchive::visit_named_entries_streaming(
+        bytes,
+        &[(MANIFEST_PATH, MAX_MANIFEST_BYTES), (DOCUMENT_PATH, MAX_ARCHIVE_ENTRY_BYTES)],
+        MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+        |_name, reader| {
+            if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(reader))
+                && let Some(version) = peek.schema_version.map(clamp_peek_schema_version)
+            {
+                ensure_schema_version_supported(version)?;
             }
             Ok(())
-        }
+        },
+    ) {
+        Ok(()) => Ok(()),
+        Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => Err(err),
         Err(zip_err) => {
             // Refuse future compression codecs and ZIP64 archives that could belong to a newer
             // release (`rv_07`), while allowing genuinely damaged/truncated/non-ZIP files to be
