@@ -16,7 +16,7 @@ use super::schema::{
     linked_region_conflict_error,
 };
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, column_subcolumn_count, parse_sheet_id, require_data_sheet, x_subcolumn_count};
+use crate::cmd::helpers::{bad_input, column_subcolumn_count, current_utc_timestamp, parse_sheet_id, require_data_sheet, x_subcolumn_count};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -210,11 +210,6 @@ pub struct ExcludeCellsWithReasonParams {
     pub range: Option<CellRangeInput>,
     #[serde(flatten)]
     pub coord: CoordInput,
-}
-
-fn current_utc_timestamp() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |dur| dur.as_secs());
-    format!("unix:{secs}")
 }
 
 fn expand_exclusion_range(range: SheetCellRange, arch: &TableArchetype) -> Result<Vec<CellCoord>, EngineError> {

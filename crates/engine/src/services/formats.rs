@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     AnalysisKind, ErrorCode, GraphSheet, ImportedSnapshotSpec, MAX_TITLE_BYTES, MultiplicityMethod, ProjectDocument, ResultProvenance, ResultSheet,
-    ResultStatus, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_project_cells, validate_sheet_cells,
+    ResultStatus, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, truncate_utf8_to_bytes, validate_project_cells,
+    validate_sheet_cells,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_format::registry::{Exporter, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer};
@@ -424,17 +425,6 @@ fn load_native_archive(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
     Ok(LoadedProject { doc, format_tag, warnings })
 }
 
-fn truncate_utf8_max_bytes(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw.get(..end).unwrap_or("")
-}
-
 fn format_warning_pair(recomputed: f64, cached: f64) -> (String, String) {
     for sig_figs in [4_usize, 6, 9, 12] {
         let rec_str = curvebook_math::format_sig_figs_trimmed(recomputed, sig_figs);
@@ -461,13 +451,13 @@ fn failure_message_for_status(status: &ResultStatus) -> String {
 
 fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisRef, warnings: &mut Vec<ImportWarning>) {
     let fail_msg = failure_message_for_status(&rs.status);
-    let kind_label = truncate_utf8_max_bytes(&pref.fallback.original_kind_label, MAX_TITLE_BYTES).to_owned();
+    let kind_label = truncate_utf8_to_bytes(&pref.fallback.original_kind_label, MAX_TITLE_BYTES).to_owned();
     let snapshot_kind = AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: kind_label.clone() });
     rs.analysis.auto_title = snapshot_kind.derive_auto_title();
     rs.analysis.kind = snapshot_kind;
     rs.analysis.selected_data_sets.clear();
     let raw_reason = format!("recomputation failed ({fail_msg}); preserved cached result");
-    let reason = truncate_utf8_max_bytes(&raw_reason, MAX_TITLE_BYTES).to_owned();
+    let reason = truncate_utf8_to_bytes(&raw_reason, MAX_TITLE_BYTES).to_owned();
     let canonical_format = ".prism".trim_start_matches('.').to_owned();
     rs.provenance = ResultProvenance::Imported { source_format: canonical_format, original_kind_label: kind_label, reason };
     rs.status = ResultStatus::Imported;

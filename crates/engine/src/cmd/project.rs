@@ -3,11 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::{
     DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint,
-    ProjectDocument, SheetId, SheetOrigin, validate_project_cells, validate_title,
+    ProjectDocument, SheetId, SheetOrigin, truncate_utf8_to_bytes, validate_project_cells, validate_title,
 };
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
@@ -20,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{
-    bad_input, bad_input_ptr, check_mcp_inline_return_budget, decode_base64_capped, encode_base64, parse_sheet_id, sync_info_linked_data_sheets,
+    bad_input, bad_input_ptr, check_mcp_inline_return_budget, current_utc_timestamp, decode_base64_capped, encode_base64, parse_sheet_id,
+    sync_info_linked_data_sheets,
 };
 use crate::cmd::{CommandSpec, Ctx};
 use crate::services::{
@@ -100,13 +100,6 @@ pub(super) fn recalculate_dirty_with_links(
     Ok(summary)
 }
 
-/// Format current system wall-clock time as `"unix:<seconds>"`.
-#[must_use]
-pub(super) fn current_utc_timestamp() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0_u64, |dur| dur.as_secs());
-    format!("unix:{secs}")
-}
-
 /// Validate an optional caller-supplied merge timestamp (`unix:<seconds>` or ISO-8601 UTC),
 /// defaulting to [`current_utc_timestamp`] when omitted.
 pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, EngineError> {
@@ -129,17 +122,6 @@ pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, En
     }
 }
 
-fn truncate_utf8_max_bytes(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw.get(..end).unwrap_or("")
-}
-
 /// Extract a sanitized basename-only `source_label` from an optional path (stripping both `/` and `\`
 /// directories and control characters, never leaking full paths, and capping to [`MAX_TITLE_BYTES`]).
 #[must_use]
@@ -153,7 +135,7 @@ pub(super) fn extract_source_label(path: Option<&str>, fallback: &str) -> String
         })
         .filter(|s| !s.is_empty() && s != "." && s != "..");
     let chosen = candidate.unwrap_or_else(|| fallback.to_owned());
-    let clipped = truncate_utf8_max_bytes(&chosen, MAX_TITLE_BYTES).trim().to_owned();
+    let clipped = truncate_utf8_to_bytes(&chosen, MAX_TITLE_BYTES).trim().to_owned();
     if clipped.is_empty() { fallback.to_owned() } else { clipped }
 }
 

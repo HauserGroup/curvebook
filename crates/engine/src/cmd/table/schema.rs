@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     BaselineOperation, Cell, CellCoord, ColumnEqualsFilter, DataSheet, ImportFilterSpec, LinkedDataRegion, PlacementMode, ProjectDocument,
-    SheetCellRange, SheetId, TableKind, validate_project_cells,
+    SheetCellRange, SheetId, validate_project_cells,
 };
 use curvebook_format::CsvOptions;
 use curvebook_transform::TargetArchetypeKind;
@@ -282,21 +282,7 @@ pub(super) fn parse_placement_mode(raw: &str) -> Result<PlacementMode, EngineErr
     }
 }
 
-pub(super) fn parse_table_kind(raw: &str) -> Result<TableKind, EngineError> {
-    let norm: String = raw.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    match norm.as_str() {
-        "xy" => Ok(TableKind::Xy),
-        "column" | "col" => Ok(TableKind::Column),
-        "grouped" | "twoway" => Ok(TableKind::Grouped),
-        "contingency" => Ok(TableKind::Contingency),
-        "survival" => Ok(TableKind::Survival),
-        "partsofwhole" | "pie" => Ok(TableKind::PartsOfWhole),
-        "multiplevariables" | "multivar" => Ok(TableKind::MultipleVariables),
-        "nested" => Ok(TableKind::Nested),
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown table archetype `{raw}`"))
-            .with_remediation("Use XY, Column, Grouped, Contingency, Survival, PartsOfWhole, MultipleVariables, or Nested.")),
-    }
-}
+pub(super) use crate::cmd::helpers::parse_table_kind;
 
 pub(super) fn parse_target_archetype_kind(raw: &str) -> Result<TargetArchetypeKind, EngineError> {
     match raw.trim().to_ascii_lowercase().as_str() {

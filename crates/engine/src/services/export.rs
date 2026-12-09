@@ -627,24 +627,6 @@ impl ExportedArtifact {
             .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("exported UTF-8 artifact was invalid: {err}")))
     }
 
-    /// Atomically write `self.bytes` to `path` under `policy` when `path` is `Some`.
-    ///
-    /// # Errors
-    /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for blank paths or protected native
-    /// archive targets, [`ErrorCode::PathEscape`] on policy violations, [`ErrorCode::Conflict`] on
-    /// read-only targets, or [`ErrorCode::IoError`] on write failure.
-    pub fn write_if_requested(&self, policy: &ExternalPathPolicy, path: Option<&str>) -> Result<(), EngineError> {
-        let Some(dest) = path else {
-            return Ok(());
-        };
-        if dest.trim().is_empty() {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`path` must not be empty")
-                .with_remediation("Provide a non-empty destination file path or omit `path` to return exported bytes inline.")
-                .with_details(json!({ "pointer": "/path" })));
-        }
-        policy.write_atomic_bytes(dest, &self.bytes)
-    }
-
     /// Atomically write `self.bytes` to `path` through `session`'s shared write guard when `path`
     /// is `Some`, refusing to overwrite the open project, native archives, or read-only files.
     ///

@@ -564,14 +564,19 @@ fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams
 }
 
 fn parse_tiff_compression(raw: Option<&str>) -> Result<(&'static str, TiffCompression), EngineError> {
-    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        None | Some("deflate") => Ok(("deflate", TiffCompression::Deflate)),
-        Some("none") => Ok(("none", TiffCompression::None)),
-        Some("lzw") => Ok(("lzw", TiffCompression::Lzw)),
-        Some(other) => Err(bad_input(format!("unknown TIFF compression `{other}`"))
-            .with_remediation("Use `none`, `lzw`, or `deflate`.")
-            .with_details(json!({ "pointer": "/compression", "compression": other }))),
-    }
+    let compression = match raw {
+        None => TiffCompression::Deflate,
+        Some(token) => crate::services::parse_tiff_compression(token).map_err(|mut err| {
+            err.details = Some(json!({ "pointer": "/compression", "compression": token }));
+            err
+        })?,
+    };
+    let label = match compression {
+        TiffCompression::None => "none",
+        TiffCompression::Deflate => "deflate",
+        TiffCompression::Lzw => "lzw",
+    };
+    Ok((label, compression))
 }
 
 pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> Result<CommandOutcome, EngineError> {
@@ -1075,5 +1080,18 @@ mod tests {
         assert!(png_opaque_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png_trans_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_ne!(png_opaque_bytes, png_trans_bytes, "transparent_bg=true PNG must differ from opaque PNG");
+    }
+
+    #[test]
+    fn parse_tiff_compression_delegates_and_rewrites_pointer() {
+        assert_eq!(parse_tiff_compression(None).expect("default"), ("deflate", TiffCompression::Deflate));
+        assert_eq!(parse_tiff_compression(Some("none")).expect("none"), ("none", TiffCompression::None));
+        assert_eq!(parse_tiff_compression(Some(" DEFLATE ")).expect("deflate"), ("deflate", TiffCompression::Deflate));
+        assert_eq!(parse_tiff_compression(Some("Lzw")).expect("lzw"), ("lzw", TiffCompression::Lzw));
+
+        let err = parse_tiff_compression(Some("zip")).expect_err("unsupported codec");
+        assert_eq!(err.code, ErrorCode::BadInput);
+        assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/compression"));
+        assert_eq!(err.details.as_ref().and_then(|d| d.get("compression")).and_then(Value::as_str), Some("zip"));
     }
 }
