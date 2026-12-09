@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 use super::catalog::handle_command_list;
 use super::gui_tools::{execute_live_command_batch, execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
-    MAX_BATCH_COMMANDS, MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty,
-    trim_required_non_empty, validate_command_params_value,
+    MAX_BATCH_COMMANDS, MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, build_progress_notification, deserialize_args,
+    trim_opt_non_empty, trim_required_non_empty, validate_command_params_value,
 };
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
@@ -260,6 +260,7 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
                 Ok(v) => v,
                 Err(_) => json!({}),
             };
+            state.seed_live_inventory_hash(&doc_summary);
             let mut out = build_live_overview_summary(state, doc_summary, &snapshot, detail, sections.as_ref(), max_scalars);
             if let Some(obj) = out.as_object_mut() {
                 obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
@@ -1591,17 +1592,33 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
         steps.push(BatchCommandStep::new(command_id, params));
     }
 
+    let progress_token = state.active_progress_token().cloned();
+    let mut active_sink = state.take_notification_sink();
+    let mut buffered_progress: Vec<Value> = Vec::new();
+
     let exec_result = state.mutate_active_session(|session| {
-        let outcomes = session.execute_batch_atomic(&steps, Caller::Mcp, &cancel)?;
+        let outcomes = session.execute_batch_atomic_with_progress(&steps, Caller::Mcp, &cancel, |done, total, cmd_id| {
+            if let Some(ref token) = progress_token {
+                let notif = build_progress_notification(token, done as u64, Some(total as u64), Some(cmd_id));
+                if let Some(sink) = active_sink.as_mut() {
+                    sink(notif);
+                } else {
+                    buffered_progress.push(notif);
+                }
+            }
+        })?;
         Ok::<_, Box<curvebook_engine::services::BatchStepFailure>>((outcomes, session.is_dirty()))
     });
 
+    if let Some(sink) = active_sink {
+        state.set_notification_sink(sink);
+    }
+    for notif in buffered_progress {
+        state.emit_notification(notif);
+    }
+
     match exec_result {
         Ok((outcomes, dirty)) => {
-            let total = steps.len() as u64;
-            for (idx, step) in steps.iter().enumerate() {
-                state.emit_progress((idx + 1) as u64, Some(total), Some(step.command_id.as_str()));
-            }
             let count = outcomes.len();
             let results: Vec<Value> = outcomes
                 .iter()

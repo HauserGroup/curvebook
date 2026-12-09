@@ -963,6 +963,79 @@ fn extract_progress_token(map: &Map<String, Value>) -> Result<Option<Value>, &'s
     }
 }
 
+fn command_id_may_mutate_doc(command_id: &str) -> bool {
+    if command_id == "ping" || command_id.starts_with("ui.") {
+        return false;
+    }
+    match curvebook_engine::cmd::registry().get(command_id) {
+        Some(spec) => spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT),
+        None => true,
+    }
+}
+
+fn tool_may_change_sheet_inventory(name: &str, arguments: &Value) -> bool {
+    match name {
+        "doc_inspect" | "command_list" | "list_toolsets" | "enable_toolset" | "render_preview" | "export" | "save_file" | "ui_inspect"
+        | "ui_screenshot" | "ui_switch_tab" => false,
+        "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
+        "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_mutate_doc),
+        "command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
+            items.iter().any(|item| {
+                item.get("command_id").or_else(|| item.get("command")).and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_mutate_doc)
+            })
+        }),
+        _ => crate::toolsets::find_command_spec_by_tool_name(name)
+            .is_none_or(|spec| spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT)),
+    }
+}
+
+fn payload_reports_sheet_change(val: &Value) -> bool {
+    let has_non_empty = |key: &str| val.get(key).and_then(Value::as_array).is_some_and(|arr| !arr.is_empty());
+    if has_non_empty("created_sheets") || has_non_empty("deleted_sheets") {
+        return true;
+    }
+    val.get("command_id").and_then(Value::as_str).is_some_and(|cmd_id| {
+        cmd_id.starts_with("sheet.")
+            || matches!(
+                cmd_id,
+                "file.new"
+                    | "project.open"
+                    | "project.merge"
+                    | "project.instantiateTemplate"
+                    | "table.importCsv"
+                    | "table.importXlsx"
+                    | "table.importPzfx"
+                    | "table.importPrism"
+                    | "table.importPlateMap"
+                    | "analysis.add"
+                    | "stats.run"
+                    | "fit.run"
+                    | "transform.run"
+                    | "graph.create"
+                    | "layout.create"
+                    | "edit.undo"
+                    | "edit.redo"
+            )
+    })
+}
+
+fn live_tool_result_reports_sheet_change(name: &str, result: &crate::tools::ToolCallResult) -> bool {
+    if name == "open_file" {
+        return true;
+    }
+    let Some(sc) = result.structured_content.as_ref() else {
+        return false;
+    };
+    if payload_reports_sheet_change(sc) {
+        return true;
+    }
+    sc.get("results").and_then(Value::as_array).is_some_and(|results| {
+        results
+            .iter()
+            .any(|entry| entry.get("ok").and_then(Value::as_bool) == Some(true) && entry.get("outcome").is_some_and(payload_reports_sheet_change))
+    })
+}
+
 fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> JsonRpcResponse {
     let Some(map) = params.as_object() else {
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tools/call params must be an object", None);
@@ -982,15 +1055,30 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
         Err(msg) => return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
     };
 
-    let before_sheets = if state.control_port().is_none() { Some(state.sheet_inventory_fingerprint()) } else { None };
+    let may_change_sheets = tool_may_change_sheet_inventory(name, &arguments);
+    let is_non_atomic_batch = name == "command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);
+    let before_hash = if may_change_sheets && state.control_port().is_none() { Some(state.sheet_inventory_hash()) } else { None };
     let prev_progress = state.set_active_progress_token(progress_token);
     let call_res = call_tool(state, name, arguments);
     let _ = state.set_active_progress_token(prev_progress);
-    if let Some(before) = before_sheets
+    if let Some(before) = before_hash
         && state.control_port().is_none()
-        && state.sheet_inventory_fingerprint() != before
+        && state.sheet_inventory_hash() != before
     {
         state.queue_resources_list_changed();
+    } else if may_change_sheets
+        && state.control_port().is_some()
+        && let Ok(ref result) = call_res
+        && (!result.is_error || is_non_atomic_batch)
+    {
+        let reported_change = live_tool_result_reports_sheet_change(name, result);
+        if let Ok(snap) = state.send_live_control("doc.inspect", json!({})) {
+            match state.update_live_inventory_hash(&snap) {
+                Some(true) => state.queue_resources_list_changed(),
+                None if reported_change => state.queue_resources_list_changed(),
+                _ => {}
+            }
+        }
     }
 
     match call_res {
@@ -1083,6 +1171,7 @@ fn list_live_resources(state: &mut McpServerState) -> Result<Vec<ResourceDescrip
     }
 
     let snap = state.send_live_control("doc.inspect", json!({}))?;
+    state.seed_live_inventory_hash(&snap);
     let mut out = Vec::new();
 
     for ds in json_array(&snap, "data_sheets") {
@@ -1342,15 +1431,14 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
         if id_str.is_empty() {
             return Err(ResourceError::InvalidUri(String::from("result:// URI requires a non-empty result sheet id")));
         }
-        let inspect = state.send_live_control("doc.inspect", json!({ "sheet_id": id_str })).map_err(|err| map_live_resource_error(uri, &err))?;
-        let is_result =
-            inspect.get("section").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("results") || s.eq_ignore_ascii_case("analyses"));
-        if !is_result {
+        let exported = state
+            .send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": true, "require_section": "results" }))
+            .map_err(|err| map_live_resource_error(uri, &err))?;
+        if let Some(section) = exported.get("section").and_then(Value::as_str)
+            && !(section.eq_ignore_ascii_case("results") || section.eq_ignore_ascii_case("analyses"))
+        {
             return Err(ResourceError::NotFound(format!("resource not found: {trimmed}")));
         }
-        let exported = state
-            .send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": true }))
-            .map_err(|err| map_live_resource_error(uri, &err))?;
         let b64 = exported
             .get("data_base64")
             .and_then(Value::as_str)
@@ -1402,14 +1490,13 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
             return Err(ResourceError::InvalidUri(String::from("graph:// URI requires a non-empty graph or layout sheet id")));
         }
         crate::resources::validate_graph_query(&query)?;
-        let inspect = state.send_live_control("doc.inspect", json!({ "sheet_id": id_str })).map_err(|err| map_live_resource_error(uri, &err))?;
-        let is_graph_or_layout =
-            inspect.get("section").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("graphs") || s.eq_ignore_ascii_case("layouts"));
-        if !is_graph_or_layout {
-            return Err(ResourceError::NotFound(format!("resource not found: {trimmed}")));
-        }
         let export_params = crate::resources::read_live_graph_resource_params(id_str, &query);
         let exported = state.send_live_control("doc.export", export_params).map_err(|err| map_live_resource_error(uri, &err))?;
+        if let Some(section) = exported.get("section").and_then(Value::as_str)
+            && !(section.eq_ignore_ascii_case("graphs") || section.eq_ignore_ascii_case("layouts"))
+        {
+            return Err(ResourceError::NotFound(format!("resource not found: {trimmed}")));
+        }
         let b64 = exported
             .get("data_base64")
             .and_then(Value::as_str)

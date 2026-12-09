@@ -703,3 +703,54 @@ fn loopback_tcp_32_slot_full_rejects_pre_auth_inline_token_mutation_and_quit() -
         Ok(())
     })
 }
+
+#[test]
+fn loopback_tcp_keepalive_doc_export_require_section_single_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+    control_fixture::run("loopback_tcp_keepalive_doc_export_require_section_single_roundtrip", || {
+        let Some((listener, local_addr)) = bind_loopback_probe_listener()? else {
+            return Ok(());
+        };
+        let auth = ControlAuth::generate()?;
+        let token_owned = auth.as_str().to_owned();
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d-sec", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))?;
+        app.execute_command("table.setCells", json!({ "sheet_id": "d-sec", "rows": [[1.0], [2.0], [3.0]] }))?;
+        app.execute_command("stats.run", json!({ "sheet_id": "r-sec", "source_sheet_id": "d-sec", "kind": "descriptive" }))?;
+
+        let client = std::thread::spawn(move || -> Result<(), String> {
+            let mut cleanup = control_fixture::QuitOnFailure::new(local_addr, &token_owned);
+            let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let auth_resp = send_json_line(&mut w, &mut r, &json!({ "id": "mcp-auth", "method": "auth", "params": { "token": token_owned } }))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(auth_resp["ok"], json!(true));
+
+            let res_ok = send_json_line(
+                &mut w,
+                &mut r,
+                &json!({ "id": "mcp-1", "method": "doc.export", "params": { "format": "json", "sheet_id": "r-sec", "require_section": "results" } }),
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(res_ok["ok"], json!(true));
+            assert_eq!(res_ok.pointer("/result/section"), Some(&json!("results")));
+
+            let data_err = send_json_line(
+                &mut w,
+                &mut r,
+                &json!({ "id": "mcp-2", "method": "doc.export", "params": { "format": "json", "sheet_id": "d-sec", "require_section": "results" } }),
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(data_err["ok"], json!(false));
+            assert_eq!(data_err.pointer("/error_detail/code"), Some(&json!("not_found")));
+
+            let quit = send_json_line(&mut w, &mut r, &json!({ "id": "mcp-3", "method": "app.quit" })).map_err(|e| e.to_string())?;
+            assert_eq!(quit.pointer("/result/quit"), Some(&json!(true)));
+            drop((r, w));
+            cleanup.disarm();
+            Ok(())
+        });
+
+        serve_control_listener(&mut app, &listener, &auth)?;
+        client.join().map_err(|_| "client thread panicked")??;
+        Ok(())
+    })
+}

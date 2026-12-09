@@ -314,9 +314,30 @@ impl Session {
         caller: Caller,
         cancelled: &AtomicBool,
     ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>> {
-        self.execute_batch_atomic_with_budget(steps, caller, cancelled, MAX_BATCH_OUTCOME_BYTES)
+        self.execute_batch_atomic_with_progress_and_budget(steps, caller, cancelled, MAX_BATCH_OUTCOME_BYTES, |_, _, _| {})
     }
 
+    /// Execute a slice of [`BatchCommandStep`]s atomically against `self`, invoking
+    /// `on_step(completed_count, total_steps, command_id)` immediately after each step completes
+    /// within the outcome byte budget.
+    ///
+    /// # Errors
+    /// Returns [`BatchStepFailure`] after rolling `self` back to its pre-batch state on step
+    /// failure, cancellation, or outcome budget exhaustion.
+    pub fn execute_batch_atomic_with_progress<F>(
+        &mut self,
+        steps: &[BatchCommandStep],
+        caller: Caller,
+        cancelled: &AtomicBool,
+        on_step: F,
+    ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>>
+    where
+        F: FnMut(usize, usize, &str),
+    {
+        self.execute_batch_atomic_with_progress_and_budget(steps, caller, cancelled, MAX_BATCH_OUTCOME_BYTES, on_step)
+    }
+
+    #[cfg(test)]
     pub(crate) fn execute_batch_atomic_with_budget(
         &mut self,
         steps: &[BatchCommandStep],
@@ -324,10 +345,25 @@ impl Session {
         cancelled: &AtomicBool,
         max_outcome_bytes: usize,
     ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>> {
+        self.execute_batch_atomic_with_progress_and_budget(steps, caller, cancelled, max_outcome_bytes, |_, _, _| {})
+    }
+
+    fn execute_batch_atomic_with_progress_and_budget<F>(
+        &mut self,
+        steps: &[BatchCommandStep],
+        caller: Caller,
+        cancelled: &AtomicBool,
+        max_outcome_bytes: usize,
+        mut on_step: F,
+    ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>>
+    where
+        F: FnMut(usize, usize, &str),
+    {
         let baseline = self.clone();
         let mut outcomes = Vec::with_capacity(steps.len());
         let mut rollback = AtomicBatchRollbackState::new();
         let mut cumulative_outcome_bytes: usize = 0;
+        let total = steps.len();
 
         for (idx, step) in steps.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
@@ -365,6 +401,7 @@ impl Session {
                     };
                     cumulative_outcome_bytes = cumulative_outcome_bytes.saturating_add(outcome_bytes);
                     outcomes.push(outcome);
+                    on_step(idx.saturating_add(1), total, &step.command_id);
                 }
                 Err(error) => {
                     return Err(rollback.rollback_and_fail(self, baseline, idx, step.command_id.clone(), error, outcomes));
@@ -639,5 +676,39 @@ mod tests {
         let mut pretty_small = BoundedVecWriter::new(expected_pretty.len() - 1);
         assert!(serde_json::to_writer_pretty(&mut pretty_small, &payload).is_err());
         assert!(pretty_small.exceeded());
+    }
+
+    #[test]
+    fn execute_batch_atomic_with_progress_streams_steps_before_completion_and_on_rollback() {
+        let mut session = Session::from_document(ProjectDocument::new("Progress Batch").unwrap());
+        let cancel = AtomicBool::new(false);
+        let steps = vec![
+            BatchCommandStep::new("sheet.createData", json!({ "sheet_id": "p1", "title": "P1", "kind": "column", "rows": 2, "cols": 1 })),
+            BatchCommandStep::new("table.setCell", json!({ "sheet_id": "p1", "row": 0, "col": 0, "value": 42.0 })),
+            BatchCommandStep::new("nonexistent.boom", json!({})),
+        ];
+
+        let mut seen_before_fail: Vec<(usize, usize, String)> = Vec::new();
+        let err = session
+            .execute_batch_atomic_with_progress(&steps, Caller::Mcp, &cancel, |done, total, cmd| {
+                seen_before_fail.push((done, total, cmd.to_owned()));
+            })
+            .expect_err("step 2 must fail and roll back");
+        assert_eq!(err.failed_index, 2);
+        assert!(session.document().data_sheet(&SheetId::new("p1")).is_none(), "session must roll back");
+        assert_eq!(
+            seen_before_fail,
+            vec![(1, 3, String::from("sheet.createData")), (2, 3, String::from("table.setCell"))],
+            "progress callback must fire live as each step finishes before rollback"
+        );
+
+        let mut seen_ok: Vec<(usize, usize, String)> = Vec::new();
+        let outcomes = session
+            .execute_batch_atomic_with_progress(&steps[..2], Caller::Mcp, &cancel, |done, total, cmd| {
+                seen_ok.push((done, total, cmd.to_owned()));
+            })
+            .expect("2-step batch must succeed");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(seen_ok, vec![(1, 2, String::from("sheet.createData")), (2, 2, String::from("table.setCell"))]);
     }
 }

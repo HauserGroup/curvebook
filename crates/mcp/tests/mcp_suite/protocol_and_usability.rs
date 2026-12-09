@@ -1368,3 +1368,201 @@ fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> Tes
 
     Ok(())
 }
+
+#[test]
+fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progress() -> TestResult {
+    use std::sync::Arc;
+
+    use curvebook_mcp::{McpServerState, dispatch_json_value};
+    use curvebook_platform::sync::Mutex;
+
+    // 1. CB-341 + CB-289: live result:// and graph:// issue ONE doc.export roundtrip (no doc.inspect pre-check),
+    // and live_attach emits notifications/resources/list_changed only when mutating tools change sheet inventory.
+    let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::named("test.live_calls", Vec::new()));
+    let calls_c = Arc::clone(&calls);
+    let sheets: Arc<Mutex<Vec<Value>>> =
+        Arc::new(Mutex::named("test.live_sheets", vec![json!({ "id": "d1", "title": "Data 1", "kind": "column", "rows": 2, "cols": 1 })]));
+    let sheets_c = Arc::clone(&sheets);
+    let res_b64 = encode_base64(br#"{"id":"r1","title":"Result 1","status":"UpToDate","tabs":[],"scalars":[]}"#);
+    let svg_b64 = encode_base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+
+    let mut live = McpServerState::with_control_port(49875).map_err(|e| e.to_string())?.with_control_handler(move |method, params| {
+        calls_c.lock().expect("lock").push(method.to_owned());
+        match method {
+            "doc.inspect" => {
+                let ds = sheets_c.lock().expect("lock").clone();
+                Ok(json!({
+                    "title": "Live",
+                    "counts": { "total": ds.len() },
+                    "data_sheets": ds,
+                    "info_sheets": [],
+                    "result_sheets": [{ "id": "r1", "title": "Result 1" }],
+                    "graph_sheets": [{ "id": "g1", "title": "Graph 1" }],
+                    "layout_sheets": []
+                }))
+            }
+            "doc.export" => match params.get("format").and_then(Value::as_str) {
+                Some("json") => {
+                    assert_eq!(params.get("require_section"), Some(&json!("results")), "result:// must send require_section=results");
+                    if params.get("sheet_id") == Some(&json!("d1")) {
+                        Err(String::from("sheet 'd1' not found in section 'results'"))
+                    } else {
+                        Ok(json!({ "section": "results", "data_base64": res_b64 }))
+                    }
+                }
+                Some("svg") => Ok(json!({ "section": "graphs", "data_base64": svg_b64 })),
+                other => Err(format!("unexpected format {other:?}")),
+            },
+            "engine.execute" => {
+                let cmd = params.get("command_id").and_then(Value::as_str).unwrap_or("");
+                if cmd == "sheet.createData" {
+                    sheets_c.lock().expect("lock").push(json!({ "id": "d2", "title": "Data 2", "kind": "column", "rows": 2, "cols": 1 }));
+                    Ok(json!({ "command_id": cmd, "mutated": true, "created_sheets": ["d2"], "payload": { "sheet_id": "d2" } }))
+                } else {
+                    Ok(json!({ "command_id": cmd, "mutated": cmd != "project.inspect", "payload": {} }))
+                }
+            }
+            "command.batch" => Ok(json!({
+                "results": [
+                    { "index": 0, "command": "project.inspect", "result": { "command_id": "project.inspect", "mutated": false } },
+                    { "index": 1, "command": "project.inspect", "result": { "command_id": "project.inspect", "mutated": false } }
+                ]
+            })),
+            other => Err(format!("unexpected live method {other}")),
+        }
+    });
+
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut live);
+
+    // Single-roundtrip result:// and graph:// reads (zero doc.inspect pre-checks!).
+    calls.lock().expect("lock").clear();
+    let r_ok = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "result://r1" } }), &mut live)
+        .ok_or("missing result reply")?;
+    assert!(r_ok.get("error").is_none(), "result://r1 failed: {r_ok}");
+    assert_eq!(*calls.lock().expect("lock"), vec!["doc.export"]);
+
+    calls.lock().expect("lock").clear();
+    let r_wrong_sec =
+        dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "result://d1" } }), &mut live)
+            .ok_or("missing wrong-section reply")?;
+    assert_eq!(r_wrong_sec["error"]["code"], json!(-32002), "result://d1 must return NotFound: {r_wrong_sec}");
+    assert_eq!(*calls.lock().expect("lock"), vec!["doc.export"]);
+
+    calls.lock().expect("lock").clear();
+    let g_ok = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": "graph://g1?format=svg" } }),
+        &mut live,
+    )
+    .ok_or("missing graph reply")?;
+    assert!(g_ok.get("error").is_none(), "graph://g1 failed: {g_ok}");
+    assert_eq!(*calls.lock().expect("lock"), vec!["doc.export"]);
+
+    // Seed inventory via resources/list, then verify:
+    // - read-only command_run (`project.inspect`) skips post-call doc.inspect & emits 0 notifications
+    // - unchanged mutating command (`table.setCell`) runs 1 post-call doc.inspect & emits 0 notifications
+    // - sheet-creating command (`sheet.createData`) runs 1 post-call doc.inspect & emits notifications/resources/list_changed!
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {} }), &mut live);
+    let _ = live.take_pending_notifications();
+
+    calls.lock().expect("lock").clear();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "project.inspect", "params": {} } } }),
+        &mut live,
+    );
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute"], "read-only command_run must not issue post-call doc.inspect");
+    assert!(live.take_pending_notifications().is_empty());
+
+    calls.lock().expect("lock").clear();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 } } } }),
+        &mut live,
+    );
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute", "doc.inspect"]);
+    assert!(live.take_pending_notifications().is_empty(), "unchanged sheet inventory must not emit list_changed");
+
+    calls.lock().expect("lock").clear();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "sheet.createData", "params": { "sheet_id": "d2", "kind": "column" } } } }),
+        &mut live,
+    );
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute", "doc.inspect"]);
+    let notifs = live.take_pending_notifications();
+    assert!(
+        notifs.iter().any(|n| n.get("method") == Some(&json!("notifications/resources/list_changed"))),
+        "live sheet creation must emit notifications/resources/list_changed: {notifs:?}"
+    );
+
+    // 2. CB-289: live command_batch emits start (0/2) and completion (2/2) progress notifications.
+    let live_prog: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::named("test.live_prog", Vec::new()));
+    let live_prog_c = Arc::clone(&live_prog);
+    live.set_notification_sink(Box::new(move |n| {
+        live_prog_c.lock().expect("lock").push(n);
+    }));
+    let _ = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "atomic": true,
+                    "commands": [
+                        { "command_id": "project.inspect", "params": {} },
+                        { "command_id": "project.inspect", "params": {} }
+                    ]
+                },
+                "_meta": { "progressToken": "live-tok" }
+            }
+        }),
+        &mut live,
+    );
+    let live_events = live_prog.lock().expect("lock").clone();
+    assert_eq!(live_events.len(), 2, "expected start + done progress on live batch: {live_events:?}");
+    assert_eq!((&live_events[0]["params"]["progress"], &live_events[0]["params"]["total"]), (&json!(0), &json!(2)));
+    assert_eq!((&live_events[1]["params"]["progress"], &live_events[1]["params"]["total"]), (&json!(2), &json!(2)));
+
+    // 3. CB-289: headless atomic command_batch streams progress LIVE during execution even before rollback on failure.
+    let mut headless = McpServerState::new();
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut headless);
+    let streamed: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::named("test.streamed_prog", Vec::new()));
+    let streamed_c = Arc::clone(&streamed);
+    headless.set_notification_sink(Box::new(move |n| {
+        streamed_c.lock().expect("lock").push(n);
+    }));
+    let fail_reply = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "atomic": true,
+                    "commands": [
+                        { "command_id": "sheet.createData", "params": { "sheet_id": "prog-1", "title": "P1", "kind": "column", "rows": 2, "cols": 1 } },
+                        { "command_id": "table.setCell", "params": { "sheet_id": "prog-1", "row": 0, "col": 0, "value": 9.0 } },
+                        { "command_id": "nonexistent.step", "params": {} }
+                    ]
+                },
+                "_meta": { "progressToken": "atomic-tok" }
+            }
+        }),
+        &mut headless,
+    )
+    .ok_or("missing atomic batch reply")?;
+    assert_eq!(fail_reply["result"]["isError"], json!(true));
+    assert!(headless.session().document().data_sheet(&curvebook_doc::SheetId::new("prog-1")).is_none(), "atomic batch must roll back");
+    let prog_events = streamed.lock().expect("lock").clone();
+    assert_eq!(prog_events.len(), 2, "steps 1 and 2 must stream progress live before step 3 rolls back: {prog_events:?}");
+    assert_eq!(
+        (&prog_events[0]["params"]["progress"], &prog_events[0]["params"]["total"], &prog_events[0]["params"]["message"]),
+        (&json!(1), &json!(3), &json!("sheet.createData"))
+    );
+    assert_eq!(
+        (&prog_events[1]["params"]["progress"], &prog_events[1]["params"]["total"], &prog_events[1]["params"]["message"]),
+        (&json!(2), &json!(3), &json!("table.setCell"))
+    );
+
+    Ok(())
+}
