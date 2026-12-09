@@ -13,7 +13,29 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::{Value, json};
 
-use crate::{EngineError, ErrorCode, ExternalPathPolicy, Session};
+use crate::{Caller, EngineError, ErrorCode, ExternalPathPolicy, Session};
+
+/// Maximum raw archive/export byte size allowed for inline `return_bytes: true` responses from
+/// `Caller::Mcp` (`6 MiB` raw -> `~8 MiB` base64), checked before base64 encoding or disk writes.
+pub const MAX_MCP_INLINE_RETURN_BYTES: usize = 6 * 1024 * 1024;
+
+pub(crate) fn check_mcp_inline_return_budget(caller: Caller, return_bytes: bool, command_id: &str, raw_bytes_len: usize) -> Result<(), EngineError> {
+    if return_bytes && caller == Caller::Mcp && raw_bytes_len > MAX_MCP_INLINE_RETURN_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!(
+                "`{command_id}` inline `return_bytes` payload ({raw_bytes_len} raw bytes) exceeds maximum MCP inline budget of {MAX_MCP_INLINE_RETURN_BYTES} bytes"
+            ),
+        )
+        .with_remediation("Pass a guarded `path` with `return_bytes: false` to avoid oversized inline payloads.")
+        .with_details(json!({
+            "command_id": command_id,
+            "bytes_len": raw_bytes_len,
+            "max_inline_bytes": MAX_MCP_INLINE_RETURN_BYTES,
+        })));
+    }
+    Ok(())
+}
 
 #[must_use]
 pub(super) fn always_enabled(_session: &Session) -> bool {

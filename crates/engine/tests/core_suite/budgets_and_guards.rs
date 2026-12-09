@@ -472,4 +472,150 @@ mod cell_and_payload_budgets {
         assert_eq!(recalc_err.code, ErrorCode::Cancelled);
         Ok(())
     }
+
+    #[test]
+    fn mcp_project_save_inline_budget_rejects_before_disk_write_and_clean_state() -> TestResult {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::Cell;
+        use curvebook_engine::cmd::helpers::MAX_MCP_INLINE_RETURN_BYTES;
+        use curvebook_engine::{Caller, ExternalPathPolicy};
+
+        use crate::common::TempWorkspace;
+
+        // Generate ~10 MiB of deterministic incompressible ASCII text across cells so the
+        // deflated `.curvebook` archive exceeds `MAX_MCP_INLINE_RETURN_BYTES` (6 MiB).
+        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let rows = 200_usize;
+        let cell_len = 50 * 1024;
+        let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, rows)?;
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for row in 0..rows {
+            let mut buf = String::with_capacity(cell_len);
+            for _ in 0..cell_len {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                buf.push(char::from(ALPHABET[(state as usize) & 63]));
+            }
+            tbl.data_sets[0].cells[row][0] = Cell::text(buf);
+        }
+        let mut doc = ProjectDocument::new("Oversized MCP Save")?;
+        doc.add_data_sheet(DataSheet::new("big-text", "Big Text", TableArchetype::Column(tbl))?)?;
+
+        let ws = TempWorkspace::new("mcp-save-budget");
+        let mut session = Session::from_document(doc).with_path_policy(ExternalPathPolicy::workdir(&ws.workdir)?);
+        let cancel = AtomicBool::new(false);
+
+        // Dirty the session before attempting the save.
+        session.execute("table.setCell", json!({ "sheet_id": "big-text", "row": 0, "col": 0, "value": "dirty-marker" }))?;
+        assert!(session.is_dirty());
+        assert!(session.file_path().is_none());
+
+        // Empty path fails up front with BadInput rather than ResourceLimit.
+        let empty_err = session
+            .execute_with_caller("project.save", json!({ "path": "   ", "return_bytes": true }), Caller::Mcp, &cancel)
+            .expect_err("empty path must fail with BadInput");
+        assert_eq!(empty_err.code, ErrorCode::BadInput);
+
+        // 1. Packed save via Caller::Mcp with return_bytes: true fails BEFORE touching disk or clearing dirty.
+        let packed_target = ws.workdir.join("oversized.curvebook");
+        let mcp_err = session
+            .execute_with_caller("project.save", json!({ "path": "oversized.curvebook", "return_bytes": true }), Caller::Mcp, &cancel)
+            .expect_err("MCP inline project.save over 6 MiB must fail");
+        assert_eq!(mcp_err.code, ErrorCode::ResourceLimit);
+        assert!(!packed_target.exists(), "rejected MCP save must not write packed archive to disk");
+        assert!(session.is_dirty(), "rejected MCP save must leave session dirty");
+        assert!(session.file_path().is_none(), "rejected MCP save must not bind session file_path");
+
+        // 2. Unpacked save via Caller::Mcp with return_bytes: true also fails BEFORE creating directory or clearing dirty.
+        let unpacked_target = ws.workdir.join("oversized.curvebook.d");
+        let unpacked_err = session
+            .execute_with_caller(
+                "project.save",
+                json!({ "path": "oversized.curvebook.d", "unpacked": true, "return_bytes": true }),
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("MCP inline unpacked project.save over 6 MiB must fail");
+        assert_eq!(unpacked_err.code, ErrorCode::ResourceLimit);
+        assert!(!unpacked_target.exists(), "rejected MCP unpacked save must not create directory");
+        assert!(session.is_dirty(), "rejected MCP unpacked save must leave session dirty");
+
+        // 3. Guarded disk save via Caller::Mcp with default return_bytes (false) succeeds and marks session clean.
+        let disk_ok = session.execute_with_caller("project.save", json!({ "path": "oversized.curvebook" }), Caller::Mcp, &cancel)?;
+        assert!(disk_ok.payload["bytes_base64"].is_null());
+        let saved_len = disk_ok.payload["bytes_len"].as_u64().ok_or("missing bytes_len")? as usize;
+        assert!(saved_len > MAX_MCP_INLINE_RETURN_BYTES, "fixture archive must exceed 6 MiB budget");
+        assert!(packed_target.is_file());
+        assert!(!session.is_dirty());
+        assert!(session.file_path().is_some());
+
+        // 4. Non-MCP caller (Caller::Ui) may still request inline bytes alongside path.
+        let ui_ok = session.execute_with_caller("project.save", json!({ "path": "ui_copy.curvebook", "return_bytes": true }), Caller::Ui, &cancel)?;
+        assert!(ui_ok.payload["bytes_base64"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(ws.workdir.join("ui_copy.curvebook").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn fast_set_cell_enforces_project_cell_text_budget_and_invalidates_cache() -> TestResult {
+        use curvebook_doc::{Cell, CellCoord, CellValue, MAX_PROJECT_CELL_TEXT_BYTES, SheetId};
+
+        let mv = MultipleVariablesTable::new(1, 8)?;
+        let mut doc = ProjectDocument::new("Fast SetCell Text Budget")?;
+        doc.add_data_sheet(DataSheet::new("mv-text", "MV Text", TableArchetype::MultipleVariables(mv))?)?;
+        let mut session = Session::from_document(doc);
+
+        // First edit runs slow path and primes `baseline_verified`.
+        session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 0, "col": 0, "value": 1.0 }))?;
+
+        // Fill four cells with 64 MiB each via fast path -> exact 256 MiB ceiling.
+        let chunk = "a".repeat(MAX_PROJECT_CELL_TEXT_BYTES / 4);
+        assert_eq!(chunk.len() * 4, MAX_PROJECT_CELL_TEXT_BYTES);
+        for row in 1..=4 {
+            session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": row, "col": 0, "value": chunk }))?;
+        }
+        assert_eq!(session.document().total_cell_text_bytes()?, MAX_PROJECT_CELL_TEXT_BYTES);
+
+        // Growing by even 1 byte via fast path must fail with ResourceLimit without mutating or poisoning doc.
+        let over_err = session
+            .execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 5, "col": 0, "value": "x" }))
+            .expect_err("fast setCell exceeding MAX_PROJECT_CELL_TEXT_BYTES must fail");
+        assert_eq!(over_err.code, ErrorCode::ResourceLimit);
+        let sheet = session.document().data_sheet(&SheetId::new("mv-text")).ok_or("missing sheet")?;
+        assert_eq!(sheet.cell(CellCoord::new(5, 0, 0)), Some(&Cell::empty()));
+        assert_eq!(session.document().total_cell_text_bytes()?, MAX_PROJECT_CELL_TEXT_BYTES);
+
+        // Numeric fast-path edit at exact ceiling still succeeds in O(1) without error.
+        session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 6, "col": 0, "value": 42.0 }))?;
+
+        // Shrinking cell (4, 0) updates cached text bytes in O(1) so subsequent text grows succeed.
+        session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 4, "col": 0, "value": "small" }))?;
+        session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 5, "col": 0, "value": "fits-now" }))?;
+
+        // Undo both edits (restoring exact 256 MiB ceiling) -> cache invalidates and rejects +1 byte again.
+        assert!(session.undo()?);
+        assert!(session.undo()?);
+        let after_undo_err = session
+            .execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 5, "col": 0, "value": "x" }))
+            .expect_err("after undo restores ceiling, +1 byte must fail");
+        assert_eq!(after_undo_err.code, ErrorCode::ResourceLimit);
+
+        // Redo the shrink -> cache invalidates and allows growing text again.
+        assert!(session.redo()?);
+        session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 5, "col": 0, "value": "ok-after-redo" }))?;
+        let sheet_after = session.document().data_sheet(&SheetId::new("mv-text")).ok_or("missing sheet")?;
+        assert_eq!(sheet_after.cell(CellCoord::new(5, 0, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("ok-after-redo"))));
+
+        // Shrink large chunks first so slow-path snapshot clone stays lightweight, then verify slow-path invalidation.
+        for row in 1..=3 {
+            session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": row, "col": 0, "value": "" }))?;
+        }
+        session.execute("table.setCells", json!({ "sheet_id": "mv-text", "edits": [{ "row": 1, "col": 0, "value": "slow-path-text" }] }))?;
+        session.execute("table.setCell", json!({ "sheet_id": "mv-text", "row": 2, "col": 0, "value": "post-slow-path" }))?;
+        let expected = "small".len() + "ok-after-redo".len() + "slow-path-text".len() + "post-slow-path".len();
+        assert_eq!(session.document().total_cell_text_bytes()?, expected);
+        Ok(())
+    }
 }

@@ -128,6 +128,7 @@ pub struct Session {
     history_epoch: u64,
     clean_epoch: u64,
     baseline_verified: bool,
+    cached_cell_text_bytes: Option<usize>,
 }
 
 impl PartialEq for Session {
@@ -596,6 +597,7 @@ impl Session {
             history_epoch: 0,
             clean_epoch: 0,
             baseline_verified: empty_baseline,
+            cached_cell_text_bytes: empty_baseline.then_some(0),
         }
     }
 
@@ -1010,7 +1012,10 @@ impl Session {
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
         match invoke_spec_run(self, spec, params, caller, cancelled) {
-            Ok(res) => Ok(res),
+            Ok(res) => {
+                self.cached_cell_text_bytes = None;
+                Ok(res)
+            }
             Err(err) => {
                 self.doc = before;
                 self.file_path = before_path;
@@ -1107,10 +1112,39 @@ impl Session {
                 self.dirty = before_dirty;
                 self.history_epoch = before_history_epoch;
                 self.baseline_verified = before_cp_verified;
+                self.cached_cell_text_bytes = None;
             }
             return Err(hook_err);
         }
         Ok(res)
+    }
+
+    fn check_fast_cell_text_budget(&mut self, old_text_bytes: usize, new_text_bytes: usize) -> Result<Option<usize>, EngineError> {
+        if new_text_bytes > old_text_bytes {
+            let delta = new_text_bytes - old_text_bytes;
+            let base = match self.cached_cell_text_bytes {
+                Some(cached) => cached,
+                None => {
+                    let total = self.doc.total_cell_text_bytes().map_err(EngineError::from)?;
+                    self.cached_cell_text_bytes = Some(total);
+                    total
+                }
+            };
+            let projected = base.saturating_add(delta);
+            if projected > curvebook_doc::MAX_PROJECT_CELL_TEXT_BYTES {
+                return Err(curvebook_doc::DocError::ProjectCellTextTooLarge {
+                    total_bytes: projected,
+                    max_bytes: curvebook_doc::MAX_PROJECT_CELL_TEXT_BYTES,
+                }
+                .into());
+            }
+            Ok(Some(projected))
+        } else if old_text_bytes > new_text_bytes {
+            let shrink = old_text_bytes - new_text_bytes;
+            Ok(self.cached_cell_text_bytes.map(|cached| cached.saturating_sub(shrink)))
+        } else {
+            Ok(self.cached_cell_text_bytes)
+        }
     }
 
     fn execute_mutating_typed_with_hook<F>(
@@ -1129,6 +1163,8 @@ impl Session {
         {
             let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?;
             if let Some(fast) = prep {
+                let before_cached_text_bytes = self.cached_cell_text_bytes;
+                let next_cached_text_bytes = self.check_fast_cell_text_budget(fast.old_text_bytes, fast.new_text_bytes)?;
                 let outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
                 let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
                 let before_dirty = self.dirty;
@@ -1160,6 +1196,7 @@ impl Session {
                 if let Err(err) = ds.set_cell(fast.coord, fast.cell) {
                     return Err(err.into());
                 }
+                self.cached_cell_text_bytes = next_cached_text_bytes;
                 self.dirty = true;
                 if let Err(hook_err) = after_commit(self, &outcome) {
                     if let Some(ds_mut) = self.doc.data_sheet_mut(&fast.sheet_id) {
@@ -1179,6 +1216,7 @@ impl Session {
                             ds_mut.plate_well_origins = origins;
                         }
                     }
+                    self.cached_cell_text_bytes = before_cached_text_bytes;
                     self.dirty = before_dirty;
                     return Err(hook_err);
                 }
@@ -1217,6 +1255,7 @@ impl Session {
         let before_fingerprint = self.file_fingerprint.clone();
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
+        let before_cached_text_bytes = self.cached_cell_text_bytes;
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
@@ -1227,6 +1266,7 @@ impl Session {
                     self.file_fingerprint = before_fingerprint;
                     self.dirty = before_dirty;
                     self.authorized_external_link_paths = before_authorized;
+                    self.cached_cell_text_bytes = before_cached_text_bytes;
                     return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", spec.id))
                         .with_retryable(true)
                         .with_details(json!({ "command_id": spec.id })));
@@ -1244,6 +1284,7 @@ impl Session {
                         self.file_fingerprint = before_fingerprint;
                         self.dirty = before_dirty;
                         self.authorized_external_link_paths = before_authorized;
+                        self.cached_cell_text_bytes = before_cached_text_bytes;
                         return Err(err.into());
                     }
                     if clears_file_path_on_mutate {
@@ -1260,9 +1301,11 @@ impl Session {
                         self.file_fingerprint = before_fingerprint;
                         self.dirty = before_dirty;
                         self.authorized_external_link_paths = before_authorized;
+                        self.cached_cell_text_bytes = before_cached_text_bytes;
                         return Err(hook_err);
                     }
                     self.baseline_verified = true;
+                    self.cached_cell_text_bytes = None;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
                     self.push_undo_snapshot(before, before_path, before_fingerprint, before_snapshot_verified);
                     self.redo_stack.clear();
@@ -1281,6 +1324,7 @@ impl Session {
                 self.file_fingerprint = before_fingerprint;
                 self.dirty = before_dirty;
                 self.authorized_external_link_paths = before_authorized;
+                self.cached_cell_text_bytes = before_cached_text_bytes;
                 Err(err)
             }
         }
@@ -1295,6 +1339,7 @@ impl Session {
             prev.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
         self.redo_stack.push(redo_entry);
         self.baseline_verified = restored_verified;
+        self.cached_cell_text_bytes = None;
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1309,6 +1354,7 @@ impl Session {
             next.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
         self.push_undo_entry(undo_entry);
         self.baseline_verified = restored_verified;
+        self.cached_cell_text_bytes = None;
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1321,7 +1367,10 @@ impl Session {
             let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
             Ok(report)
         }) {
-            Ok(report) => Ok(report),
+            Ok(report) => {
+                self.cached_cell_text_bytes = None;
+                Ok(report)
+            }
             Err(err) => {
                 self.doc = before_doc;
                 Err(err)

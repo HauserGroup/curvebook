@@ -12,7 +12,7 @@ use serde::de::{Deserializer, Error as DeError, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::helpers::{bad_input, bad_input_ptr, encode_base64, parse_sheet_id};
+use super::helpers::{bad_input, bad_input_ptr, check_mcp_inline_return_budget, encode_base64, parse_sheet_id};
 use super::params::NonEmptyStrSchema;
 use super::{CommandSpec, Ctx};
 use crate::services::{
@@ -124,6 +124,12 @@ pub(super) fn de_opt_usize<'de, D: Deserializer<'de>>(deserializer: D) -> Result
     raw.map(|v| usize::try_from(v).map_err(|_| D::Error::custom(format!("value {v} exceeds usize::MAX")))).transpose()
 }
 
+fn insert_optional_inline_base64(payload: &mut Value, return_bytes: bool, bytes: &[u8]) {
+    if return_bytes && let Some(obj) = payload.as_object_mut() {
+        obj.insert(String::from("base64"), json!(encode_base64(bytes)));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Schemas & Typed Parameter Structs
 // ---------------------------------------------------------------------------
@@ -138,6 +144,9 @@ pub struct ExportSvgParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include inline `svg` markup in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Format SVG XML with indentation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pretty: Option<bool>,
@@ -176,6 +185,9 @@ pub struct ExportPdfParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded PDF bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// PDF output color space (`srgb`, `cmyk`, or `grayscale`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_space: Option<String>,
@@ -200,6 +212,9 @@ pub struct ExportPngParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded PNG bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Explicit raster width in pixels.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
@@ -230,6 +245,9 @@ pub struct ExportTiffParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded TIFF bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Explicit raster width in pixels.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
@@ -263,6 +281,9 @@ pub struct ExportJpgParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded JPEG bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Explicit raster width in pixels.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32")]
     #[schemars(range(min = 1))]
@@ -294,6 +315,9 @@ pub struct ExportEmfParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded EMF bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -306,6 +330,9 @@ pub struct ExportPptxParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded `.pptx` bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Slide aspect ratio (`16:9` default or `4:3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slide_size: Option<String>,
@@ -348,6 +375,9 @@ pub struct ExportDocxParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub path: Option<String>,
+    /// Include base64-encoded `.docx` bytes in response (defaults to `true` when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
     /// Figure embedding format (`svg` default = PNG + SVG blip, `emf`, or `png`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_format: Option<String>,
@@ -374,6 +404,7 @@ pub(crate) fn exec_graph_export_svg(ctx: &mut Ctx<'_>, params: ExportSvgParams) 
 
 fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
 
     let mut opts = SvgExportOptions::default();
     if let Some(p) = params.pretty {
@@ -400,25 +431,28 @@ fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams
 
     let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Svg { options: opts } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "svg")?;
+    let byte_len = artifact.bytes.len();
     let width_pt = artifact.width_pt.unwrap_or(0.0);
     let height_pt = artifact.height_pt.unwrap_or(0.0);
     let warnings = artifact.warnings.clone();
-    let svg = artifact.into_utf8_string()?;
 
-    Ok(figure_export_outcome(
-        command_id,
-        "exported SVG figure",
-        json!({
-            "sheet_id": id.as_str(),
-            "byte_len": svg.len(),
-            "width_pt": width_pt,
-            "height_pt": height_pt,
-            "path": params.path,
-            "svg": svg,
-        }),
-        &warnings,
-    ))
+    let mut payload = json!({
+        "sheet_id": id.as_str(),
+        "byte_len": byte_len,
+        "width_pt": width_pt,
+        "height_pt": height_pt,
+        "path": params.path,
+    });
+    if return_bytes {
+        let svg = artifact.into_utf8_string()?;
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(String::from("svg"), json!(svg));
+        }
+    }
+
+    Ok(figure_export_outcome(command_id, "exported SVG figure", payload, &warnings))
 }
 
 pub(crate) fn exec_export_pdf(ctx: &mut Ctx<'_>, params: ExportPdfParams) -> Result<CommandOutcome, EngineError> {
@@ -444,6 +478,7 @@ fn exec_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPdfParams
         return Err(bad_input_ptr("/sheet_ids", "cannot specify both `sheet_id` and `sheet_ids`")
             .with_remediation("Pass `sheet_id` for a single page or `sheet_ids` for a multi-page PDF, not both."));
     }
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
 
     let color_space = parse_pdf_color_space(params.color_space.as_deref())?;
     let mut opts = PdfExportOptions { color_space, ..PdfExportOptions::default() };
@@ -473,23 +508,20 @@ fn exec_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPdfParams
 
     let req = ExportArtifactRequest { target, format: ExportArtifactFormat::Pdf { options: opts, all_graphs: false, sheet_ids } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "pdf")?;
 
-    Ok(figure_export_outcome(
-        command_id,
-        "exported PDF figure",
-        json!({
-            "sheet_id": artifact.target_id,
-            "byte_len": artifact.bytes.len(),
-            "page_count": artifact.page_count,
-            "width_pt": artifact.width_pt.unwrap_or(0.0),
-            "height_pt": artifact.height_pt.unwrap_or(0.0),
-            "color_space": color_space,
-            "path": params.path,
-            "base64": encode_base64(&artifact.bytes),
-        }),
-        &artifact.warnings,
-    ))
+    let mut payload = json!({
+        "sheet_id": artifact.target_id,
+        "byte_len": artifact.bytes.len(),
+        "page_count": artifact.page_count,
+        "width_pt": artifact.width_pt.unwrap_or(0.0),
+        "height_pt": artifact.height_pt.unwrap_or(0.0),
+        "color_space": color_space,
+        "path": params.path,
+    });
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
+    Ok(figure_export_outcome(command_id, "exported PDF figure", payload, &artifact.warnings))
 }
 
 pub(crate) fn exec_export_png(ctx: &mut Ctx<'_>, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
@@ -502,6 +534,7 @@ pub(crate) fn exec_graph_export_png(ctx: &mut Ctx<'_>, params: ExportPngParams) 
 
 fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let req = ExportArtifactRequest {
         target: ExportTarget::Explicit(id.clone()),
         format: ExportArtifactFormat::Png {
@@ -514,23 +547,20 @@ fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "png")?;
     let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "PNG export missing raster metadata"))?;
 
-    Ok(figure_export_outcome(
-        command_id,
-        "exported PNG figure",
-        json!({
-            "sheet_id": id.as_str(),
-            "byte_len": artifact.bytes.len(),
-            "width_px": raster.width_px,
-            "height_px": raster.height_px,
-            "dpi": raster.dpi,
-            "path": params.path,
-            "base64": encode_base64(&artifact.bytes),
-        }),
-        &artifact.warnings,
-    ))
+    let mut payload = json!({
+        "sheet_id": id.as_str(),
+        "byte_len": artifact.bytes.len(),
+        "width_px": raster.width_px,
+        "height_px": raster.height_px,
+        "dpi": raster.dpi,
+        "path": params.path,
+    });
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
+    Ok(figure_export_outcome(command_id, "exported PNG figure", payload, &artifact.warnings))
 }
 
 fn parse_tiff_compression(raw: Option<&str>) -> Result<(&'static str, TiffCompression), EngineError> {
@@ -546,6 +576,7 @@ fn parse_tiff_compression(raw: Option<&str>) -> Result<(&'static str, TiffCompre
 
 pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let (compression_label, compression) = parse_tiff_compression(params.compression.as_deref())?;
     let req = ExportArtifactRequest {
         target: ExportTarget::Explicit(id.clone()),
@@ -560,28 +591,26 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.tiff")?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.tiff", artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "tiff")?;
     let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "TIFF export missing raster metadata"))?;
 
-    Ok(figure_export_outcome(
-        "export.tiff",
-        "exported TIFF figure",
-        json!({
-            "sheet_id": id.as_str(),
-            "byte_len": artifact.bytes.len(),
-            "width_px": raster.width_px,
-            "height_px": raster.height_px,
-            "dpi": raster.dpi,
-            "compression": compression_label,
-            "path": params.path,
-            "base64": encode_base64(&artifact.bytes),
-        }),
-        &artifact.warnings,
-    ))
+    let mut payload = json!({
+        "sheet_id": id.as_str(),
+        "byte_len": artifact.bytes.len(),
+        "width_px": raster.width_px,
+        "height_px": raster.height_px,
+        "dpi": raster.dpi,
+        "compression": compression_label,
+        "path": params.path,
+    });
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
+    Ok(figure_export_outcome("export.tiff", "exported TIFF figure", payload, &artifact.warnings))
 }
 
 pub(crate) fn exec_export_jpg(ctx: &mut Ctx<'_>, params: ExportJpgParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let quality = params.quality.unwrap_or(curvebook_render::DEFAULT_JPEG_QUALITY);
     if !(1..=100).contains(&quality) {
         return Err(bad_input(format!("invalid JPEG quality `{quality}` (expected 1..=100)"))
@@ -599,24 +628,21 @@ pub(crate) fn exec_export_jpg(ctx: &mut Ctx<'_>, params: ExportJpgParams) -> Res
         },
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.jpg")?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.jpg", artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "jpg")?;
     let raster = artifact.raster.ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "JPEG export missing raster metadata"))?;
 
-    Ok(figure_export_outcome(
-        "export.jpg",
-        "exported JPEG figure",
-        json!({
-            "sheet_id": id.as_str(),
-            "byte_len": artifact.bytes.len(),
-            "width_px": raster.width_px,
-            "height_px": raster.height_px,
-            "dpi": raster.dpi,
-            "quality": quality,
-            "path": params.path,
-            "base64": encode_base64(&artifact.bytes),
-        }),
-        &artifact.warnings,
-    ))
+    let mut payload = json!({
+        "sheet_id": id.as_str(),
+        "byte_len": artifact.bytes.len(),
+        "width_px": raster.width_px,
+        "height_px": raster.height_px,
+        "dpi": raster.dpi,
+        "quality": quality,
+        "path": params.path,
+    });
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
+    Ok(figure_export_outcome("export.jpg", "exported JPEG figure", payload, &artifact.warnings))
 }
 
 pub(crate) fn exec_graph_export_emf(ctx: &mut Ctx<'_>, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
@@ -629,8 +655,10 @@ pub(crate) fn exec_layout_export_emf(ctx: &mut Ctx<'_>, params: ExportEmfParams)
 
 fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Emf { require_kind: Some(kind) } };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     let bytes_written = if params.path.is_some() {
         artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "emf")?;
         artifact.bytes.len()
@@ -643,24 +671,21 @@ fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, p
         .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
         .map_or_else(String::new, |bytes| format!("0x{:08X}", u32::from_le_bytes(bytes)));
 
-    Ok(figure_export_outcome(
-        command_id,
-        "exported EMF figure",
-        json!({
-            "sheet_id": id.as_str(),
-            "byte_len": artifact.bytes.len(),
-            "bytes_written": bytes_written,
-            "header_magic": magic,
-            "width_pt": artifact.width_pt.unwrap_or(0.0),
-            "height_pt": artifact.height_pt.unwrap_or(0.0),
-            "path": params.path,
-            "base64": encode_base64(&artifact.bytes),
-        }),
-        &artifact.warnings,
-    ))
+    let mut payload = json!({
+        "sheet_id": id.as_str(),
+        "byte_len": artifact.bytes.len(),
+        "bytes_written": bytes_written,
+        "header_magic": magic,
+        "width_pt": artifact.width_pt.unwrap_or(0.0),
+        "height_pt": artifact.height_pt.unwrap_or(0.0),
+        "path": params.path,
+    });
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
+    Ok(figure_export_outcome(command_id, "exported EMF figure", payload, &artifact.warnings))
 }
 
 pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> Result<CommandOutcome, EngineError> {
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let mut parsed_ids = Vec::with_capacity(params.sheet_ids.len());
     for raw_id in &params.sheet_ids {
         parsed_ids.push(parse_sheet_id(raw_id)?);
@@ -684,6 +709,7 @@ pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> R
         }),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.pptx")?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.pptx", artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "pptx")?;
 
     let mut payload = json!({
@@ -695,15 +721,12 @@ pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> R
         "byte_len": artifact.bytes.len(),
         "path": params.path,
     });
-    if params.path.is_none()
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert(String::from("base64"), json!(encode_base64(&artifact.bytes)));
-    }
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
     Ok(figure_export_outcome("export.pptx", "exported PowerPoint presentation", payload, &artifact.warnings))
 }
 
 pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> Result<CommandOutcome, EngineError> {
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let mut figure_ids = Vec::with_capacity(params.figure_sheet_ids.len());
     for raw_id in &params.figure_sheet_ids {
         figure_ids.push(parse_sheet_id(raw_id)?);
@@ -732,6 +755,7 @@ pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> R
         }),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.docx")?;
+    check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.docx", artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "docx")?;
 
     let mut payload = json!({
@@ -744,11 +768,7 @@ pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> R
         "byte_len": artifact.bytes.len(),
         "path": params.path,
     });
-    if params.path.is_none()
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert(String::from("base64"), json!(encode_base64(&artifact.bytes)));
-    }
+    insert_optional_inline_base64(&mut payload, return_bytes, &artifact.bytes);
     Ok(figure_export_outcome("export.docx", "exported Word document", payload, &artifact.warnings))
 }
 

@@ -77,7 +77,7 @@ fn g11_graph_and_layout_export_emf_emit_valid_header_and_are_read_only() {
 
     for (cmd_id, sheet_id, fname) in [("graph.exportEmf", "g-xy", "graph_out.emf"), ("layout.exportEmf", "lay-1", "layout_out.emf")] {
         let path = dir.child(fname);
-        let out = ok_cmd(&mut session, cmd_id, json!({ "sheet_id": sheet_id, "path": path.to_string_lossy() }));
+        let out = ok_cmd(&mut session, cmd_id, json!({ "sheet_id": sheet_id, "path": path.to_string_lossy(), "return_bytes": true }));
         assert_eq!(out.payload["header_magic"], "0x464D4520");
         assert_eq!(out.payload["bytes_written"], out.payload["byte_len"]);
         let disk = std::fs::read(&path).unwrap();

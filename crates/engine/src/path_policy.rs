@@ -564,12 +564,16 @@ impl ExternalPathPolicy {
 
     /// Save `doc` (`.curvebook` archive or `.curvebook.d/` unpacked directory) strictly through
     /// this path policy, returning `(used_unpacked, archive_bytes, saved_path, saved_fingerprint)`.
+    ///
+    /// When `pre_serialized` is `Some(bytes)`, packed saves reuse those serialized archive bytes
+    /// without re-serializing and unpacked saves return them verbatim; when `None`, unpacked saves
+    /// skip archive serialization and return an empty `Vec`.
     pub(crate) fn save_project_via_policy(
         &self,
         doc: &ProjectDocument,
         raw_path: &str,
         explicit_unpacked: bool,
-        return_bytes: bool,
+        pre_serialized: Option<Vec<u8>>,
         guard: &WriteGuardContext<'_>,
     ) -> Result<(bool, Vec<u8>, PathBuf, Option<FileFingerprint>), EngineError> {
         validate_raw_path(raw_path, "output path")?;
@@ -593,7 +597,7 @@ impl ExternalPathPolicy {
                     self.guard_unpacked_project_write_in(&dir, raw_path, guard)?;
                     save_project_unpacked_dir_in(doc, &dir)?;
                     let fp = capture_unpacked_project_fingerprint_in(&dir).ok().flatten();
-                    let bytes = if return_bytes { save_project_bytes(doc)? } else { Vec::new() };
+                    let bytes = pre_serialized.unwrap_or_default();
                     Ok((true, bytes, dir.display_root().to_path_buf(), fp))
                 } else {
                     if wg.is_dir(raw_path).map_err(|err| map_write_platform_err(err, raw_path))? {
@@ -610,7 +614,10 @@ impl ExternalPathPolicy {
                         )
                         .with_details(json!({ "path": raw_path })));
                     }
-                    let bytes = save_project_bytes(doc)?;
+                    let bytes = match pre_serialized {
+                        Some(bytes) => bytes,
+                        None => save_project_bytes(doc)?,
+                    };
                     let fp = self.write_guarded_bytes(raw_path, &bytes, WriteTargetKind::ProjectArchive, guard)?;
                     Ok((false, bytes, display_path, Some(fp)))
                 }
@@ -621,10 +628,13 @@ impl ExternalPathPolicy {
                     self.guard_unpacked_project_write(&resolved, raw_path, guard)?;
                     save_project_unpacked_dir(doc, &resolved)?;
                     let fp = capture_project_fingerprint(&resolved, true);
-                    let bytes = if return_bytes { save_project_bytes(doc)? } else { Vec::new() };
+                    let bytes = pre_serialized.unwrap_or_default();
                     Ok((true, bytes, resolved, fp))
                 } else {
-                    let bytes = save_project_bytes(doc)?;
+                    let bytes = match pre_serialized {
+                        Some(bytes) => bytes,
+                        None => save_project_bytes(doc)?,
+                    };
                     let fp = self.write_guarded_bytes(raw_path, &bytes, WriteTargetKind::ProjectArchive, guard)?;
                     Ok((false, bytes, resolved, Some(fp)))
                 }
