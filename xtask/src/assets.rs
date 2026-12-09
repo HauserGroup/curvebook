@@ -10,9 +10,9 @@ use crate::brands::{
     is_forbidden_bundled_dir, is_plan_prism_path, mask_attributed_upstream_url, scan_binary_or_svg_asset_metadata_checked,
 };
 use crate::scan_util::{
-    MAX_DIST_SCAN_BYTES, ZipOpenError, archive_leaf_name, contains_ascii_word, format_error_list, is_md_table_separator, is_regular_file,
+    MAX_DIST_SCAN_BYTES, ZipOpenError, archive_leaf_name, contains_ascii_word, format_error_list, has_ext_ci, is_md_table_separator, is_regular_file,
     is_zip_container, iter_markdown_lines_outside_fences, lower_ext, open_zip_at_depth, read_non_symlink_regular_bytes, split_md_table_cells,
-    walk_dist_entries, words_has,
+    words_has,
 };
 
 const FONT_EXT: &str = "ttf otf ttc otc woff woff2 eot pfb pfa dfont sfnt bdf pcf fon fnt";
@@ -90,24 +90,15 @@ pub fn is_original_only_visual_asset(path: &str) -> bool {
 fn verify_third_party_base_icon(row: &AssetRow, attr_rows: &BTreeMap<String, AssetRow>) -> Result<(), String> {
     check_row_safety(row)?;
     let lower = row.path.to_ascii_lowercase();
-    let is_svg = lower_ext(&row.path) == "svg";
-    let is_license_doc =
-        THIRD_PARTY_BASE_ICON_PREFIXES.iter().any(|prefix| lower == format!("{prefix}license.txt") || lower == format!("{prefix}license"));
-    if !is_svg && !is_license_doc {
+    let is_license_doc = THIRD_PARTY_BASE_ICON_PREFIXES.iter().any(|p| lower == format!("{p}license.txt") || lower == format!("{p}license"));
+    if lower_ext(&row.path) != "svg" && !is_license_doc {
         return Err(format!("{}: third-party base icon folder allows only .svg icons and LICENSE.txt", row.path));
     }
-    for tok in &row.licence_tokens {
-        if !words_has(THIRD_PARTY_BASE_ICON_LICENCES, tok) {
-            return Err(format!("{}: third-party base icon requires a permissive licence (got `{tok}`)", row.path));
-        }
-    }
-    let Some(attr_row) = attr_rows.get(&row.path) else {
-        return Err(format!("{}: third-party base icon asset lacks an ATTRIBUTION.md row", row.path));
-    };
+    let attr_row = attr_rows.get(&row.path).ok_or_else(|| format!("{}: third-party base icon asset lacks an ATTRIBUTION.md row", row.path))?;
     check_row_safety(attr_row)?;
-    for tok in &attr_row.licence_tokens {
-        if !words_has(THIRD_PARTY_BASE_ICON_LICENCES, tok) {
-            return Err(format!("{}: ATTRIBUTION.md row for base icon requires a permissive licence (got `{tok}`)", row.path));
+    for (label, r) in [("third-party base icon", row), ("ATTRIBUTION.md row for base icon", attr_row)] {
+        if let Some(tok) = r.licence_tokens.iter().find(|tok| !words_has(THIRD_PARTY_BASE_ICON_LICENCES, tok)) {
+            return Err(format!("{}: {label} requires a permissive licence (got `{tok}`)", row.path));
         }
     }
     Ok(())
@@ -317,21 +308,15 @@ pub fn verify_assets(files: &[String], assets_md: &str, attribution_md: &str) ->
     }
     let (asset_rows, attr_rows, mut errors) =
         (parse_attribution_table(assets_md, "ASSETS.md")?, parse_attribution_table(attribution_md, "ATTRIBUTION.md")?, Vec::new());
-    for row in asset_rows.values().chain(attr_rows.values()) {
-        if let Err(err) = check_row_safety(row) {
-            errors.push(err);
-        }
-    }
-    for row in asset_rows.values().filter(|r| is_original_only_visual_asset(&r.path)) {
-        if let Err(err) = verify_original_provenance_chain(row, &asset_rows, &mut BTreeSet::new()) {
-            errors.push(err);
-        }
-    }
-    for row in asset_rows.values().filter(|r| is_third_party_base_icon(&r.path)) {
-        if let Err(err) = verify_third_party_base_icon(row, &attr_rows) {
-            errors.push(err);
-        }
-    }
+    errors.extend(asset_rows.values().chain(attr_rows.values()).filter_map(|r| check_row_safety(r).err()));
+    errors.extend(
+        asset_rows
+            .values()
+            .filter(|r| is_original_only_visual_asset(&r.path))
+            .filter_map(|r| verify_original_provenance_chain(r, &asset_rows, &mut BTreeSet::new()).err()),
+    );
+    errors
+        .extend(asset_rows.values().filter(|r| is_third_party_base_icon(&r.path)).filter_map(|r| verify_third_party_base_icon(r, &attr_rows).err()));
     let mut count = 0usize;
     for file in files.iter().filter(|f| is_asset(f)) {
         count += 1;
@@ -433,16 +418,12 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
             errors.push(format!("ATTRIBUTION.md: entry `{path}` missing corresponding ASSETS.md row"));
         }
     }
-    for row in asset_rows.values().chain(attr_rows.values()) {
-        if let Err(err) = check_licence_note_file(root, row) {
-            errors.push(err);
-        }
-    }
-    for (name, body) in [("ASSETS.md", assets_md), ("ATTRIBUTION.md", attribution_md), ("NOTICE", notice)] {
-        if let Err(err) = check_document_prose(name, body, false) {
-            errors.push(err);
-        }
-    }
+    errors.extend(asset_rows.values().chain(attr_rows.values()).filter_map(|r| check_licence_note_file(root, r).err()));
+    errors.extend(
+        [("ASSETS.md", assets_md), ("ATTRIBUTION.md", attribution_md), ("NOTICE", notice)]
+            .into_iter()
+            .filter_map(|(n, b)| check_document_prose(n, b, false).err()),
+    );
     for path in files {
         let full = root.join(path);
         if !is_regular_file(&full) {
@@ -528,7 +509,7 @@ pub(crate) fn load_repo_asset_catalog(root: &Path) -> Result<RepoAssetCatalog, S
     Ok(RepoAssetCatalog { allowed_sha256 })
 }
 
-fn check_forbidden_bundled_entry(rel: &str, display_path: &str, violations: &mut Vec<String>) -> bool {
+pub(crate) fn check_dist_forbidden_dir(rel: &str, display_path: &str, violations: &mut Vec<String>) -> bool {
     if is_corpus_path(rel) {
         violations.push(format!("{display_path}: bundled `corpus/` directory is forbidden"));
         true
@@ -540,32 +521,28 @@ fn check_forbidden_bundled_entry(rel: &str, display_path: &str, violations: &mut
     }
 }
 
-pub(crate) fn scan_dist_artefacts(catalog: &RepoAssetCatalog, dist_dir: &Path) -> Result<(usize, Vec<String>), String> {
-    let (mut checked, mut violations) = (0usize, Vec::new());
-    walk_dist_entries(dist_dir, |rel, full| {
-        if !check_forbidden_bundled_entry(rel, rel, &mut violations) {
-            let bytes =
-                curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES).map_err(|e| format!("read dist file `{rel}`: {e}"))?;
-            scan_dist_asset_bytes(catalog, rel, &bytes, 0, &mut checked, &mut violations);
-        }
-        Ok(())
-    })?;
-    violations.sort();
-    violations.dedup();
-    Ok((checked, violations))
+pub(crate) fn is_extra_zip_ext(path: &str) -> bool {
+    has_ext_ci(Path::new(path), EXTRA_ZIP_ARCHIVE_EXTS)
 }
 
-fn scan_dist_asset_bytes(
+pub(crate) fn handle_dist_zip_error(display_path: &str, err: &ZipOpenError, violations: &mut Vec<String>) {
+    match err {
+        ZipOpenError::MaxDepth => violations.push(format!("{display_path}: nested archive depth exceeded (max depth 2)")),
+        ZipOpenError::Invalid(e) => violations.push(format!("{display_path}: cannot inspect nested archive: {e}")),
+    }
+}
+
+pub(crate) fn scan_dist_leaf_bytes(
     catalog: &RepoAssetCatalog,
     display_path: &str,
     bytes: &[u8],
-    depth: usize,
     checked: &mut usize,
     violations: &mut Vec<String>,
-) {
+) -> bool {
     if is_font_file(display_path) || has_font_magic(bytes) {
         *checked += 1;
-        return violations.push(format!("{display_path}: bundled font file forbidden by zero-bundled-fonts policy"));
+        violations.push(format!("{display_path}: bundled font file forbidden by zero-bundled-fonts policy"));
+        return false;
     }
     check_bundled_attribution_doc(display_path, bytes, violations);
     if is_asset(display_path) {
@@ -578,20 +555,13 @@ fn scan_dist_asset_bytes(
     } else if detect_binary_asset_magic(bytes).is_some() {
         check_asset_embedded_metadata(display_path, bytes, violations);
     }
-    if is_zip_container(display_path, bytes, EXTRA_ZIP_ARCHIVE_EXTS) {
-        match open_zip_at_depth(bytes, depth) {
-            Ok(zip) => {
-                for (name, entry_bytes) in zip.iter() {
-                    let nested = format!("{display_path}!{name}");
-                    if !check_forbidden_bundled_entry(name, &nested, violations) {
-                        scan_dist_asset_bytes(catalog, &nested, entry_bytes, depth + 1, checked, violations);
-                    }
-                }
-            }
-            Err(ZipOpenError::MaxDepth) => violations.push(format!("{display_path}: nested archive depth exceeded (max depth 2)")),
-            Err(ZipOpenError::Invalid(err)) => violations.push(format!("{display_path}: cannot inspect nested archive: {err}")),
-        }
-    }
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn scan_dist_artefacts(catalog: &RepoAssetCatalog, dist_dir: &Path) -> Result<(usize, Vec<String>), String> {
+    let res = crate::release_scan::scan_dist_tree_combined(Some(catalog), dist_dir, &crate::release_scan::CombinedDistConfig::default(), |_| true)?;
+    Ok((res.checked_assets, res.asset_violations))
 }
 
 fn check_bundled_attribution_doc(display_path: &str, bytes: &[u8], violations: &mut Vec<String>) {

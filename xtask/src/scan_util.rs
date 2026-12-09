@@ -31,16 +31,6 @@ pub(crate) fn skip_workspace_dir(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | "corpus") || s.starts_with('.'))
 }
 
-pub(crate) fn walk_dist_files(dist_dir: &Path) -> Result<Vec<String>, String> {
-    if !dist_dir.exists() {
-        return Err(format!("dist directory `{}` does not exist", dist_dir.display()));
-    }
-    let mut rel_files = Vec::new();
-    collect_dist_files(dist_dir, dist_dir, &mut rel_files)?;
-    rel_files.sort();
-    Ok(rel_files)
-}
-
 pub(crate) fn has_common_binary_magic(bytes: &[u8]) -> bool {
     const MAGICS: &[&[u8]] = &[
         b"\x89PNG\r\n\x1a\n",
@@ -62,11 +52,11 @@ pub(crate) fn has_common_binary_magic(bytes: &[u8]) -> bool {
     MAGICS.iter().any(|sig| bytes.starts_with(sig))
 }
 
-pub(crate) fn strip_nul_bytes(bytes: &[u8]) -> Vec<u8> {
+fn strip_nul_bytes(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().copied().filter(|&b| b != 0).collect()
 }
 
-pub(crate) fn strip_nul_bytes_lossy(bytes: &[u8]) -> String {
+fn strip_nul_bytes_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&strip_nul_bytes(bytes)).into_owned()
 }
 
@@ -148,7 +138,7 @@ pub(crate) enum WordBoundary {
     NonIdent,
 }
 
-pub(crate) fn boundary_ok(byte: Option<u8>, rule: WordBoundary) -> bool {
+fn boundary_ok(byte: Option<u8>, rule: WordBoundary) -> bool {
     match (rule, byte) {
         (WordBoundary::Any, _) | (_, None) => true,
         (WordBoundary::NonAlnum, Some(b)) => !b.is_ascii_alphanumeric(),
@@ -156,21 +146,31 @@ pub(crate) fn boundary_ok(byte: Option<u8>, rule: WordBoundary) -> bool {
     }
 }
 
-pub(crate) fn collect_bounded_spans(haystack: &str, needle: &str, left: WordBoundary, right: WordBoundary, out: &mut Vec<(usize, usize)>) {
+fn visit_bounded_spans(haystack: &str, needle: &str, left: WordBoundary, right: WordBoundary, mut on_span: impl FnMut(usize, usize) -> bool) {
+    if needle.is_empty() {
+        return;
+    }
     let (bytes, mut start) = (haystack.as_bytes(), 0usize);
     while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
         let (pos, end) = (start + rel, start + rel + needle.len());
-        if boundary_ok(pos.checked_sub(1).and_then(|i| bytes.get(i).copied()), left) && boundary_ok(bytes.get(end).copied(), right) {
-            out.push((pos, end));
+        if boundary_ok(pos.checked_sub(1).and_then(|i| bytes.get(i).copied()), left)
+            && boundary_ok(bytes.get(end).copied(), right)
+            && on_span(pos, end)
+        {
+            return;
         }
         start = pos + haystack.get(pos..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
     }
 }
 
+pub(crate) fn collect_bounded_spans(haystack: &str, needle: &str, left: WordBoundary, right: WordBoundary, out: &mut Vec<(usize, usize)>) {
+    visit_bounded_spans(haystack, needle, left, right, |pos, end| (out.push((pos, end)), false).1);
+}
+
 pub(crate) fn contains_bounded_span(haystack: &str, needle: &str, left: WordBoundary, right: WordBoundary) -> bool {
-    let mut spans = Vec::new();
-    collect_bounded_spans(haystack, needle, left, right, &mut spans);
-    !spans.is_empty()
+    let mut found = false;
+    visit_bounded_spans(haystack, needle, left, right, |_, _| (found = true, true).1);
+    found
 }
 
 pub(crate) fn contains_ascii_word(haystack: &str, word: &str) -> bool {
@@ -382,7 +382,7 @@ pub(crate) fn lower_ext(path: &str) -> String {
 pub(crate) fn has_ext_ci(path: &Path, exts: &[&str]) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|ext| exts.iter().any(|c| ext.eq_ignore_ascii_case(c)))
 }
-pub(crate) fn looks_like_zip(bytes: &[u8]) -> bool {
+fn looks_like_zip(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") || bytes.starts_with(b"PK\x07\x08") || crate::zip_read::has_zip_eocd(bytes)
 }
 pub(crate) fn is_zip_container(path: &str, bytes: &[u8], extra_exts: &[&str]) -> bool {
@@ -460,12 +460,16 @@ pub(crate) fn collect_dist_files(root: &Path, dir: &Path, out: &mut Vec<String>)
 }
 
 pub(crate) fn walk_dist_entries(dist_dir: &Path, mut on_entry: impl FnMut(&str, &Path) -> Result<(), String>) -> Result<usize, String> {
-    let rel_files = walk_dist_files(dist_dir)?;
-    let count = rel_files.len();
+    if !dist_dir.exists() {
+        return Err(format!("dist directory `{}` does not exist", dist_dir.display()));
+    }
+    let mut rel_files = Vec::new();
+    collect_dist_files(dist_dir, dist_dir, &mut rel_files)?;
+    rel_files.sort();
     for rel in &rel_files {
         on_entry(rel, &dist_dir.join(rel))?;
     }
-    Ok(count)
+    Ok(rel_files.len())
 }
 
 pub(crate) fn run_repo_and_dist_gate<T: Display>(
@@ -614,11 +618,6 @@ pub(crate) fn format_error_list<T: Display>(heading: &str, items: &[T]) -> Strin
 
 // ---------- Shared HTML5 tag/comment/attribute scanning ----------
 
-pub(crate) struct HtmlAttr<'a> {
-    pub(crate) key: &'a str,
-    pub(crate) value: String,
-}
-
 pub(crate) fn find_html_comment_end(after_open: &str) -> Option<usize> {
     let mut s = 0u8;
     for (i, &b) in after_open.as_bytes().iter().enumerate() {
@@ -635,7 +634,7 @@ pub(crate) fn find_html_comment_end(after_open: &str) -> Option<usize> {
 }
 
 #[must_use]
-pub(crate) fn is_html_tag_start(after_lt: &str) -> bool {
+fn is_html_tag_start(after_lt: &str) -> bool {
     matches!(after_lt.as_bytes().first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'/' | b'!' | b'?'))
 }
 
@@ -650,7 +649,7 @@ pub(crate) fn find_html_raw_close_tag_start(html: &str, body_start: usize, tag_l
     })
 }
 
-pub(crate) fn skip_html_raw_or_rcdata_element(html: &str, body_start: usize, tag_lower: &str) -> Result<(usize, usize), String> {
+fn skip_html_raw_or_rcdata_element(html: &str, body_start: usize, tag_lower: &str) -> Result<(usize, usize), String> {
     let body_end = find_html_raw_close_tag_start(html, body_start, tag_lower).ok_or_else(|| format!("unclosed `<{tag_lower}>` element"))?;
     let close_gt = html.get(body_end + 1..).and_then(find_html_tag_close).ok_or_else(|| format!("unclosed `</{tag_lower}>` closing tag"))?;
     Ok((body_end, body_end + close_gt + 2))
@@ -692,7 +691,7 @@ pub(crate) fn extract_html_tag_name(trimmed_tag: &str) -> &str {
     body.get(..body.bytes().position(|b| b.is_ascii_whitespace() || b == b'/').unwrap_or(body.len())).unwrap_or("")
 }
 
-pub(crate) fn parse_html_tag_attr_spans(tag_body: &str) -> Vec<HtmlAttr<'_>> {
+pub(crate) fn parse_html_tag_attributes(tag_body: &str) -> Vec<(String, String)> {
     let (b, mut attrs) = (tag_body.as_bytes(), Vec::new());
     let skip = |i: &mut usize, pred: fn(&u8) -> bool| {
         while *i < b.len() && pred(&b[*i]) {
@@ -712,7 +711,7 @@ pub(crate) fn parse_html_tag_attr_spans(tag_body: &str) -> Vec<HtmlAttr<'_>> {
         skip(&mut i, u8::is_ascii_whitespace);
         if b.get(i) != Some(&b'=') {
             if !key.is_empty() {
-                attrs.push(HtmlAttr { key, value: String::new() });
+                attrs.push((key.to_owned(), String::new()));
             }
             continue;
         }
@@ -732,42 +731,93 @@ pub(crate) fn parse_html_tag_attr_spans(tag_body: &str) -> Vec<HtmlAttr<'_>> {
             skip(&mut i, |c| !c.is_ascii_whitespace());
             (s, i)
         };
-        attrs.push(HtmlAttr { key, value: unescape_html_attr(tag_body.get(vs..ve).unwrap_or("")) });
+        attrs.push((key.to_owned(), unescape_html_attr(tag_body.get(vs..ve).unwrap_or(""))));
     }
     attrs
 }
 
-pub(crate) fn parse_html_tag_attributes(trimmed_tag: &str) -> Vec<(String, String)> {
-    parse_html_tag_attr_spans(trimmed_tag).into_iter().map(|a| (a.key.to_owned(), a.value)).collect()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HtmlWalkMode {
+    Strict,
+    #[cfg(feature = "docs-site")]
+    Lenient,
 }
 
-pub(crate) fn walk_html_open_tags(html: &str, mut on_tag: impl FnMut(&str, &str) -> Result<(), String>) -> Result<(), String> {
-    let mut rest = html;
-    while let Some((_, after_lt)) = rest.split_once('<') {
+#[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+pub(crate) enum HtmlEvent<'a> {
+    Text(&'a str),
+    Tag { start: usize, end: usize, trimmed: &'a str, tag_lower: &'a str, is_close: bool, self_closing: bool },
+    RawText { tag_lower: &'a str, body: &'a str },
+}
+
+pub(crate) fn walk_html_events(
+    html: &str,
+    mode: HtmlWalkMode,
+    raw_tags: &[&str],
+    mut on_event: impl FnMut(HtmlEvent<'_>) -> Result<std::ops::ControlFlow<()>, String>,
+) -> Result<(), String> {
+    let (mut off, fail) = (0usize, |msg: &str| if mode == HtmlWalkMode::Strict { Err(msg.to_owned()) } else { Ok(()) });
+    while let Some(rel_lt) = html.get(off..).and_then(|r| r.find('<')) {
+        let tag_abs = off + rel_lt;
+        if let Some(before) = html.get(off..tag_abs).filter(|s| !s.is_empty())
+            && on_event(HtmlEvent::Text(before))?.is_break()
+        {
+            return Ok(());
+        }
+        let Some(after_lt) = html.get(tag_abs + 1..) else {
+            off = html.len();
+            break;
+        };
         if !is_html_tag_start(after_lt) {
-            rest = after_lt;
+            off = tag_abs + 1;
             continue;
         }
         if let Some(after_c) = after_lt.strip_prefix("!--") {
-            rest = find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).ok_or_else(|| String::from("unclosed HTML comment `<!--`"))?;
+            let Some(end_rel) = find_html_comment_end(after_c) else { return fail("unclosed HTML comment `<!--`") };
+            off = tag_abs + 4 + end_rel;
             continue;
         }
-        let (tag_body, tail) = find_html_tag_close(after_lt)
-            .and_then(|e| after_lt.split_at_checked(e))
-            .ok_or_else(|| String::from("unclosed HTML tag or attribute quote"))?;
-        rest = tail.strip_prefix('>').unwrap_or(tail);
-        let trimmed = tag_body.trim();
-        if trimmed.starts_with('/') {
-            continue;
+        let Some(tag_end) = find_html_tag_close(after_lt) else { return fail("unclosed HTML tag or attribute quote") };
+        let (after_tag, trimmed) = ((tag_abs + 2 + tag_end).min(html.len()), after_lt.get(..tag_end).unwrap_or("").trim());
+        let (is_close, tag_lower) = (trimmed.starts_with('/'), extract_html_tag_name(trimmed).to_ascii_lowercase());
+        if on_event(HtmlEvent::Tag {
+            start: tag_abs,
+            end: after_tag,
+            trimmed,
+            tag_lower: &tag_lower,
+            is_close,
+            self_closing: !is_close && trimmed.ends_with('/'),
+        })?
+        .is_break()
+        {
+            return Ok(());
         }
-        let tag_lower = extract_html_tag_name(trimmed).to_ascii_lowercase();
-        on_tag(&tag_lower, trimmed)?;
-        if matches!(tag_lower.as_str(), "title" | "textarea" | "script" | "style") {
-            let (_, after_close) = skip_html_raw_or_rcdata_element(rest, 0, &tag_lower)?;
-            rest = rest.get(after_close..).unwrap_or("");
+        off = after_tag;
+        if !is_close && raw_tags.contains(&tag_lower.as_str()) {
+            let rest = html.get(off..).unwrap_or("");
+            let (body_end, after_close) = match skip_html_raw_or_rcdata_element(rest, 0, &tag_lower) {
+                Ok(pair) => pair,
+                Err(e) => return fail(&e),
+            };
+            if on_event(HtmlEvent::RawText { tag_lower: &tag_lower, body: rest.get(..body_end).unwrap_or("") })?.is_break() {
+                return Ok(());
+            }
+            off += after_close;
         }
     }
+    if let Some(tail) = html.get(off..).filter(|s| !s.is_empty()) {
+        let _ = on_event(HtmlEvent::Text(tail))?;
+    }
     Ok(())
+}
+
+pub(crate) fn walk_html_open_tags(html: &str, mut on_tag: impl FnMut(&str, &str) -> Result<(), String>) -> Result<(), String> {
+    walk_html_events(html, HtmlWalkMode::Strict, &["title", "textarea", "script", "style"], |ev| {
+        if let HtmlEvent::Tag { trimmed, tag_lower, is_close: false, .. } = ev {
+            on_tag(tag_lower, trimmed)?;
+        }
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
 }
 
 // ---------- Compact TOML entry scanner (Cargo.toml / deny.toml) ----------
