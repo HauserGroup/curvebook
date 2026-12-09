@@ -1,0 +1,508 @@
+use std::io::Error;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::{
+    check_dir_sync_result, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8, resolve_parent_dir, sync_dir,
+    write_atomic, write_atomic_with_hook,
+};
+use crate::PlatformError;
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(label: &str) -> PathBuf {
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("curvebook-platform-fs-{label}-{}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn list_dir_entries(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn write_atomic_happy_path_creates_and_replaces_without_leftover_temps() {
+    let dir = temp_dir("happy");
+    let target = dir.join("project.curvebook");
+
+    write_atomic(&target, b"first payload").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"first payload");
+    assert_eq!(list_dir_entries(&dir), vec![String::from("project.curvebook")]);
+
+    write_atomic(&target, b"second longer payload").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"second longer payload");
+    assert_eq!(list_dir_entries(&dir), vec![String::from("project.curvebook")]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn write_atomic_with_hook_failure_cleans_temp_and_preserves_target() {
+    let dir = temp_dir("hook-fail");
+    let target = dir.join("missing.txt");
+
+    let err = write_atomic_with_hook(&target, b"partial", |tmp| {
+        assert!(tmp.exists());
+        Err(Error::other("simulated crash before rename"))
+    })
+    .unwrap_err();
+    assert!(matches!(err, PlatformError::Io { .. }));
+    assert!(!target.exists());
+    assert!(list_dir_entries(&dir).is_empty(), "temp files leaked: {:?}", list_dir_entries(&dir));
+
+    write_atomic(&target, b"original intact").unwrap();
+    let err2 = write_atomic_with_hook(&target, b"replacement", |_| Err(Error::other("abort"))).unwrap_err();
+    assert!(matches!(err2, PlatformError::Io { .. }));
+    assert_eq!(std::fs::read(&target).unwrap(), b"original intact");
+    assert_eq!(list_dir_entries(&dir), vec![String::from("missing.txt")]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn empty_parent_normalizes_to_dot_and_invalid_paths_reject() {
+    assert_eq!(resolve_parent_dir(Path::new("relative.txt")), Path::new("."));
+    assert!(matches!(write_atomic(Path::new(""), b"x"), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(write_atomic(Path::new("/"), b"x"), Err(PlatformError::InvalidPath { .. })));
+}
+
+#[test]
+fn read_regular_file_enforces_bounds_type_and_non_blocking_checks() {
+    let dir = temp_dir("bounded-read");
+    let file_path = dir.join("small.txt");
+    std::fs::write(&file_path, b"hello").unwrap();
+
+    assert_eq!(read_regular_file_bytes(&file_path, 5).unwrap(), b"hello");
+    assert_eq!(read_regular_file_utf8(&file_path, 5).unwrap(), "hello");
+    assert!(matches!(read_regular_file_bytes(&file_path, 4), Err(PlatformError::FileTooLarge { actual_bytes: Some(5), limit_bytes: 4, .. })));
+
+    let sparse_path = dir.join("sparse.bin");
+    let sparse = std::fs::File::create(&sparse_path).unwrap();
+    sparse.set_len(64 * 1024 * 1024 + 1).unwrap();
+    assert!(matches!(
+        read_regular_file_bytes(&sparse_path, 1024),
+        Err(PlatformError::FileTooLarge { actual_bytes: Some(67_108_865), limit_bytes: 1024, .. })
+    ));
+
+    let missing_path = dir.join("missing.txt");
+    assert_eq!(read_regular_file_bytes_if_exists(&missing_path, 128).unwrap(), None);
+    assert!(matches!(read_regular_file_bytes(&missing_path, 128), Err(PlatformError::Io { .. })));
+    assert!(matches!(read_regular_file_bytes(Path::new(""), 128), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(read_regular_file_bytes(&dir, 128), Err(PlatformError::InvalidPath { .. })));
+
+    let invalid_utf8 = dir.join("invalid.bin");
+    std::fs::write(&invalid_utf8, [0xff, 0xfe, 0x00]).unwrap();
+    assert!(matches!(read_regular_file_utf8(&invalid_utf8, 16), Err(PlatformError::Io { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_regular_file_rejects_fifo_symlink_to_fifo_and_char_device_without_blocking() {
+    use std::time::{Duration, Instant};
+
+    let dir = temp_dir("unix-special");
+    let fifo = dir.join("input.pipe");
+    let mkfifo_status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(mkfifo_status.success());
+
+    let start = Instant::now();
+    assert!(matches!(read_regular_file_bytes(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(read_regular_file_bytes_if_exists(&fifo, 1024), Err(PlatformError::InvalidPath { .. })));
+
+    // GAP-04-04: directly exercise the O_NONBLOCK open + fstat path on the raw FIFO without
+    // pre-open `metadata()`, proving a TOCTOU swap to a FIFO returns `InvalidPath` immediately
+    // instead of hanging in blocking `open(2)`.
+    assert!(super::unix_o_nonblock().is_some());
+    assert!(matches!(super::open_nonblocking_regular_file(&fifo, 1024, false), Err(PlatformError::InvalidPath { .. })));
+    assert!(start.elapsed() < Duration::from_secs(2), "FIFO check blocked unexpectedly: {:?}", start.elapsed());
+
+    let fifo_link = dir.join("link_to_fifo.csv");
+    std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
+    assert!(matches!(read_regular_file_bytes(&fifo_link, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_nonblocking_regular_file(&fifo_link, 1024, false), Err(PlatformError::InvalidPath { .. })));
+
+    let dev_zero = Path::new("/dev/zero");
+    if dev_zero.exists() {
+        assert!(matches!(read_regular_file_bytes(dev_zero, 1024), Err(PlatformError::InvalidPath { .. })));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn write_atomic_preserves_restrictive_permissions_and_follows_symlinks() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let dir = temp_dir("perms-symlink");
+    let secret = dir.join("secret.curvebook");
+    std::fs::write(&secret, b"v1").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    write_atomic(&secret, b"v2").unwrap();
+    let mode_after = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode_after, 0o600, "restrictive mode must be preserved across atomic overwrite");
+    assert_eq!(std::fs::read(&secret).unwrap(), b"v2");
+
+    // Update through a multi-hop symlink chain: link_outer -> link_inner -> target_dir/prefs.json
+    let target_dir = dir.join("real");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let real_prefs = target_dir.join("prefs.json");
+    std::fs::write(&real_prefs, b"{\"theme\":\"light\"}").unwrap();
+    std::fs::set_permissions(&real_prefs, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    let link_inner = dir.join("inner_prefs.json");
+    symlink("real/prefs.json", &link_inner).unwrap();
+    let link_outer = dir.join("outer_prefs.json");
+    symlink(&link_inner, &link_outer).unwrap();
+
+    write_atomic(&link_outer, b"{\"theme\":\"dark\"}").unwrap();
+    assert!(std::fs::symlink_metadata(&link_outer).unwrap().file_type().is_symlink(), "outer symlink should remain a symlink");
+    assert!(std::fs::symlink_metadata(&link_inner).unwrap().file_type().is_symlink(), "inner symlink should remain a symlink");
+    assert_eq!(std::fs::read(&real_prefs).unwrap(), b"{\"theme\":\"dark\"}");
+    assert_eq!(std::fs::metadata(&real_prefs).unwrap().permissions().mode() & 0o777, 0o640);
+    assert!(list_dir_entries(&target_dir).iter().all(|name| !name.starts_with('.')));
+
+    // Dangling symlink populates target without clobbering the symlink itself.
+    let dangling_target = target_dir.join("future.json");
+    let dangling_link = dir.join("dangling.json");
+    symlink(&dangling_target, &dangling_link).unwrap();
+    write_atomic(&dangling_link, b"created-via-symlink").unwrap();
+    assert!(std::fs::symlink_metadata(&dangling_link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&dangling_target).unwrap(), b"created-via-symlink");
+    assert_eq!(std::fs::read(&dangling_link).unwrap(), b"created-via-symlink");
+
+    // Writing over an existing directory is rejected explicitly.
+    assert!(matches!(write_atomic(&target_dir, b"nope"), Err(PlatformError::InvalidPath { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sync_dir_ignores_unsupported_dir_fsync_but_propagates_storage_failures() {
+    use std::io::ErrorKind;
+
+    let dir = temp_dir("sync-dir");
+    sync_dir(&dir).expect("sync_dir on valid directory");
+
+    for kind in [ErrorKind::InvalidInput, ErrorKind::Unsupported, ErrorKind::PermissionDenied, ErrorKind::IsADirectory] {
+        check_dir_sync_result(&dir, Err(Error::new(kind, "dir sync rejected by filesystem"))).expect("non-fatal dir sync rejection");
+    }
+    #[cfg(unix)]
+    check_dir_sync_result(&dir, Err(Error::from_raw_os_error(9))).expect("EBADF on read-only dir fd is ignored");
+
+    let storage_full = check_dir_sync_result(&dir, Err(Error::new(ErrorKind::StorageFull, "no space left"))).unwrap_err();
+    assert!(matches!(storage_full, PlatformError::Io { .. }));
+
+    #[cfg(unix)]
+    {
+        let eio = check_dir_sync_result(&dir, Err(Error::from_raw_os_error(5))).unwrap_err();
+        assert!(matches!(eio, PlatformError::Io { .. }));
+    }
+
+    let missing = sync_dir(&dir.join("does-not-exist")).unwrap_err();
+    assert!(matches!(missing, PlatformError::Io { .. }));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn write_staged_sibling_cleans_up_on_drop_and_supports_explicit_handoff() {
+    use super::write_staged_sibling;
+
+    let dir = temp_dir("staged-sibling");
+    let target = dir.join("weird name!?.json");
+
+    // Dropping without handoff removes the staged file.
+    let dropped_path = {
+        let staged = write_staged_sibling(&dir, &target, "stage", b"ephemeral", None).unwrap();
+        let p = staged.path().to_path_buf();
+        assert!(p.is_file());
+        assert_eq!(std::fs::read(&p).unwrap(), b"ephemeral");
+        let fname = p.file_name().unwrap().to_string_lossy();
+        assert!(fname.starts_with(".weirdname.json.stage."), "unexpected staged name: {fname}");
+        p
+    };
+    assert!(!dropped_path.exists(), "dropped StagedSibling must remove file");
+
+    // Explicit handoff via `into_path` preserves the file for caller-managed commit/cleanup.
+    let staged = write_staged_sibling(&dir, &target, "stage", b"handed-off", None).unwrap();
+    let handed_off = staged.into_path();
+    assert!(handed_off.is_file());
+    assert_eq!(std::fs::read(&handed_off).unwrap(), b"handed-off");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remove_dir_all_if_not_symlink_removes_regular_dirs_and_rejects_symlinks_and_files() {
+    use super::remove_dir_all_if_not_symlink;
+
+    let dir = temp_dir("remove-dir");
+    let regular_sub = dir.join("nested/child");
+    std::fs::create_dir_all(&regular_sub).unwrap();
+    std::fs::write(regular_sub.join("data.txt"), b"ok").unwrap();
+
+    let regular_file = dir.join("file.txt");
+    std::fs::write(&regular_file, b"not a dir").unwrap();
+    assert!(matches!(remove_dir_all_if_not_symlink(&regular_file), Err(PlatformError::InvalidPath { .. })));
+
+    #[cfg(unix)]
+    {
+        let target_dir = dir.join("kept-target");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::write(target_dir.join("keep.txt"), b"stay").unwrap();
+        let symlink_dir = dir.join("link-dir");
+        std::os::unix::fs::symlink(&target_dir, &symlink_dir).unwrap();
+        assert!(matches!(remove_dir_all_if_not_symlink(&symlink_dir), Err(PlatformError::InvalidPath { .. })));
+        assert!(target_dir.join("keep.txt").is_file(), "symlink target must not be deleted");
+    }
+
+    remove_dir_all_if_not_symlink(&dir.join("nested")).unwrap();
+    assert!(!dir.join("nested").exists());
+    remove_dir_all_if_not_symlink(&dir).unwrap();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn gap_04_07_sweep_stale_temp_files_cleans_dead_orphans_without_touching_live_writers() {
+    use std::time::Duration;
+
+    use super::{parse_sibling_temp_name, sweep_stale_temp_files, sweep_stale_temp_files_inner};
+
+    assert_eq!(parse_sibling_temp_name(".my.proj.curvebook.tmp.4242.7"), Some(("my.proj.curvebook", "tmp", 4242, 7)));
+    assert_eq!(parse_sibling_temp_name(".gitignore"), None);
+    assert_eq!(parse_sibling_temp_name("not_hidden.tmp.4242.7"), None);
+    assert_eq!(parse_sibling_temp_name(".file.tmp.0.1"), None);
+
+    let dir = temp_dir("stale-sweep");
+    let cur_pid = std::process::id();
+
+    // Obtain a guaranteed-dead PID by spawning and reaping a trivial child.
+    #[cfg(unix)]
+    let dead_pid = {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+        pid
+    };
+    #[cfg(not(unix))]
+    let dead_pid = cur_pid.wrapping_add(50_000).max(2);
+
+    let stale_orphan = dir.join(format!(".project.curvebook.tmp.{dead_pid}.1"));
+    let other_stem_orphan = dir.join(format!(".other.curvebook.tmp.{dead_pid}.2"));
+    let live_self = dir.join(format!(".project.curvebook.tmp.{cur_pid}.99"));
+    let unrelated_hidden = dir.join(".gitignore");
+    let non_tmp_tag = dir.join(format!(".project.curvebook.stage.{dead_pid}.3"));
+    std::fs::write(&stale_orphan, b"orphaned").unwrap();
+    std::fs::write(&other_stem_orphan, b"other-orphaned").unwrap();
+    std::fs::write(&live_self, b"active-writer").unwrap();
+    std::fs::write(&unrelated_hidden, b"*.tmp\n").unwrap();
+    std::fs::write(&non_tmp_tag, b"staged").unwrap();
+
+    #[cfg(unix)]
+    let symlink_orphan = {
+        let real_keep = dir.join("keep.txt");
+        std::fs::write(&real_keep, b"do not delete").unwrap();
+        let link = dir.join(format!(".project.curvebook.tmp.{dead_pid}.4"));
+        std::os::unix::fs::symlink(&real_keep, &link).unwrap();
+        link
+    };
+
+    // High max_age must preserve newly created files even for dead PIDs.
+    assert_eq!(sweep_stale_temp_files(&dir, Duration::from_secs(3600)).unwrap(), 0);
+    assert!(stale_orphan.exists());
+
+    // Stem-filtered sweep removes only the matching stem's stale dead-PID `.tmp.` file on Unix
+    // where foreign PID liveness can be determined; on non-Unix unknown foreign PIDs are
+    // conservatively preserved until `STALE_TEMP_HARD_MAX_AGE` (CB-255).
+    #[cfg(unix)]
+    {
+        assert_eq!(sweep_stale_temp_files_inner(&dir, Some("project.curvebook"), Duration::ZERO, 1024).unwrap(), 1);
+        assert!(!stale_orphan.exists(), "matching dead-PID orphan must be removed");
+        assert!(other_stem_orphan.exists(), "non-matching stem must be preserved by stem-filtered sweep");
+        assert!(live_self.exists(), "active current-PID temp file must never be removed");
+        assert!(unrelated_hidden.exists());
+        assert!(non_tmp_tag.exists());
+        assert!(std::fs::symlink_metadata(&symlink_orphan).unwrap().file_type().is_symlink());
+
+        // Full directory sweep cleans the remaining dead-PID `.tmp.` orphan and leaves everything else.
+        assert_eq!(sweep_stale_temp_files(&dir, Duration::ZERO).unwrap(), 1);
+        assert!(!other_stem_orphan.exists());
+        assert!(live_self.exists());
+        assert!(unrelated_hidden.exists());
+        assert!(non_tmp_tag.exists());
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(sweep_stale_temp_files_inner(&dir, Some("project.curvebook"), Duration::ZERO, 1024).unwrap(), 0);
+        assert_eq!(sweep_stale_temp_files(&dir, Duration::ZERO).unwrap(), 0);
+        assert!(stale_orphan.exists(), "unknown-PID orphan must be preserved on non-Unix");
+        assert!(other_stem_orphan.exists(), "unknown-PID orphan must be preserved on non-Unix");
+
+        // Confirmed-dead cleanup still works across platforms via the injected liveness seam.
+        assert_eq!(
+            super::sweep_stale_temp_files_with(&dir, Some("project.curvebook"), Duration::ZERO, 1024, &|pid| Some(pid != dead_pid)).unwrap(),
+            1
+        );
+        assert!(!stale_orphan.exists(), "matching confirmed-dead orphan must be removed");
+        assert!(other_stem_orphan.exists(), "non-matching stem must be preserved by stem-filtered sweep");
+        assert_eq!(super::sweep_stale_temp_files_with(&dir, None, Duration::ZERO, 1024, &|pid| Some(pid != dead_pid)).unwrap(), 1);
+        assert!(!other_stem_orphan.exists());
+        assert!(live_self.exists());
+        assert!(unrelated_hidden.exists());
+        assert!(non_tmp_tag.exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn simultaneous_guarded_writes_serialize_and_reject_losing_writer() {
+    use std::sync::{Arc, Barrier};
+
+    use super::{AtomicWriteGuard, FileFingerprint, write_atomic_guarded_with_hook};
+
+    let dir = temp_dir("simultaneous-guarded");
+    let target = dir.join("shared.curvebook");
+    write_atomic(&target, b"initial-state").unwrap();
+    let expected = FileFingerprint::capture(&target).unwrap().expect("initial fingerprint");
+
+    let barrier = Arc::new(Barrier::new(2));
+    let t1_path = target.clone();
+    let t1_fp = expected.clone();
+    let t1_barrier = Arc::clone(&barrier);
+    let h1 = std::thread::spawn(move || {
+        let guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(t1_fp));
+        write_atomic_guarded_with_hook(&t1_path, b"writer-one-payload", &guard, |_| {
+            t1_barrier.wait();
+            Ok(())
+        })
+    });
+
+    let t2_path = target.clone();
+    let t2_fp = expected;
+    let t2_barrier = Arc::clone(&barrier);
+    let h2 = std::thread::spawn(move || {
+        let guard = AtomicWriteGuard::default().with_expected_fingerprint(Some(t2_fp));
+        write_atomic_guarded_with_hook(&t2_path, b"writer-two-payload", &guard, |_| {
+            t2_barrier.wait();
+            Ok(())
+        })
+    });
+
+    let r1 = h1.join().unwrap();
+    let r2 = h2.join().unwrap();
+    let (ok_bytes, err) = match (r1, r2) {
+        (Ok(_), Err(e)) => (b"writer-one-payload".as_slice(), e),
+        (Err(e), Ok(_)) => (b"writer-two-payload".as_slice(), e),
+        (other1, other2) => panic!("expected exactly one winner and one conflict, got ({other1:?}, {other2:?})"),
+    };
+    assert!(matches!(err, PlatformError::ModifiedExternally { .. }), "losing writer must receive ModifiedExternally, got {err:?}");
+    assert_eq!(std::fs::read(&target).unwrap(), ok_bytes);
+    assert_eq!(list_dir_entries(&dir), vec![String::from("shared.curvebook")]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn write_atomic_preserves_macos_xattrs_and_finder_tags() {
+    let dir = temp_dir("macos-xattr");
+    let target = dir.join("tagged.curvebook");
+    std::fs::write(&target, b"v1").unwrap();
+
+    let status1 = std::process::Command::new("/usr/bin/xattr").args(["-w", "user.note", "important-run", target.to_str().unwrap()]).status().unwrap();
+    assert!(status1.success());
+    let tag_hex = "62706c6973743030a10153526564080a000000000000010100000000000000020000000000000000000000000000000e";
+    let status2 = std::process::Command::new("/usr/bin/xattr")
+        .args(["-wx", "com.apple.metadata:_kMDItemUserTags", tag_hex, target.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status2.success());
+    let status3 = std::process::Command::new("/usr/bin/xattr")
+        .args(["-w", "com.apple.quarantine", "0081;00000000;Test;", target.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status3.success());
+
+    write_atomic(&target, b"v2").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"v2");
+
+    let note_out = std::process::Command::new("/usr/bin/xattr").args(["-p", "user.note", target.to_str().unwrap()]).output().unwrap();
+    assert!(note_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&note_out.stdout).trim(), "important-run");
+
+    let tag_out =
+        std::process::Command::new("/usr/bin/xattr").args(["-px", "com.apple.metadata:_kMDItemUserTags", target.to_str().unwrap()]).output().unwrap();
+    assert!(tag_out.status.success());
+    let got_hex: String = String::from_utf8_lossy(&tag_out.stdout).chars().filter(char::is_ascii_hexdigit).collect();
+    assert_eq!(got_hex.to_ascii_lowercase(), tag_hex);
+
+    let quar_out = std::process::Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine", target.to_str().unwrap()]).output().unwrap();
+    assert!(!quar_out.status.success(), "quarantine xattr must not be copied");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_sweep_deletes_only_when_pid_proven_dead_and_hard_age_overrides() {
+    use std::time::Duration;
+
+    use super::{STALE_TEMP_HARD_MAX_AGE, sweep_stale_temp_files_with};
+
+    let dir = temp_dir("stale-sweep-seam");
+    let other_pid = std::process::id().wrapping_add(7).max(2);
+    for (verdict, expect_removed) in [(None, 0usize), (Some(true), 0), (Some(false), 1)] {
+        let f = dir.join(format!(".p.curvebook.tmp.{other_pid}.1"));
+        std::fs::write(&f, b"x").unwrap();
+        let n = sweep_stale_temp_files_with(&dir, None, Duration::ZERO, 1024, &|_| verdict).unwrap();
+        assert_eq!(n, expect_removed, "verdict {verdict:?}");
+        assert_eq!(f.exists(), expect_removed == 0, "verdict {verdict:?}");
+        let _ = std::fs::remove_file(&f);
+    }
+
+    // Hard age limit removes even a "live" (reused) PID, but not a merely old-by-max_age file.
+    let f = dir.join(format!(".p.curvebook.tmp.{other_pid}.2"));
+    std::fs::write(&f, b"x").unwrap();
+    let ancient = std::time::SystemTime::now() - STALE_TEMP_HARD_MAX_AGE - Duration::from_secs(60);
+    std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(ancient).unwrap();
+    assert_eq!(sweep_stale_temp_files_with(&dir, None, Duration::ZERO, 1024, &|_| Some(true)).unwrap(), 1);
+    assert!(!f.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_sweep_cooldown_throttles_repeat_scans_per_directory() {
+    use std::time::{Duration, Instant};
+
+    use super::{AUTO_SWEEP_COOLDOWN, sanitize_temp_tag, should_run_auto_sweep_at};
+
+    assert_eq!(sanitize_temp_tag("cbexp"), "cbexp");
+    assert_eq!(sanitize_temp_tag("!!!"), "tmp");
+    assert_eq!(sanitize_temp_tag("a_b-c12345678901234567890"), "a_b-c12345678901");
+
+    let dir_a = temp_dir("auto-sweep-a");
+    let dir_b = temp_dir("auto-sweep-b");
+    let t0 = Instant::now();
+
+    assert!(should_run_auto_sweep_at(&dir_a, t0));
+    assert!(!should_run_auto_sweep_at(&dir_a, t0 + Duration::from_secs(1)));
+    assert!(!should_run_auto_sweep_at(&dir_a, t0 + AUTO_SWEEP_COOLDOWN - Duration::from_millis(1)));
+    // Distinct directory is tracked independently.
+    assert!(should_run_auto_sweep_at(&dir_b, t0 + Duration::from_secs(1)));
+    // Once cooldown elapses, the directory becomes eligible again.
+    assert!(should_run_auto_sweep_at(&dir_a, t0 + AUTO_SWEEP_COOLDOWN));
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}

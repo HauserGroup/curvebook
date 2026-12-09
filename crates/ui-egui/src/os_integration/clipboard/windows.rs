@@ -1,0 +1,105 @@
+use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate_with_stdio};
+use super::{ClipboardBundle, build_cf_html_payload, stage_optional_file};
+
+pub(super) fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
+    const PS_WRITE_PASTEBOARD: &str = r#"param(
+  [string]$EmfPath,
+  [string]$PngPath,
+  [string]$HtmlPath,
+  [string]$SvgPath
+)
+Add-Type -AssemblyName System.Windows.Forms
+$dataObj = New-Object System.Windows.Forms.DataObject
+$wrote = 0
+if ($HtmlPath -and (Test-Path -LiteralPath $HtmlPath)) {
+  $htmlBytes = [System.IO.File]::ReadAllBytes($HtmlPath)
+  $htmlStream = New-Object System.IO.MemoryStream(, $htmlBytes)
+  $dataObj.SetData('HTML Format', $false, $htmlStream)
+  $wrote++
+}
+if ($SvgPath -and (Test-Path -LiteralPath $SvgPath)) {
+  $svgBytes = [System.IO.File]::ReadAllBytes($SvgPath)
+  $svgStream = New-Object System.IO.MemoryStream(, $svgBytes)
+  $dataObj.SetData('image/svg+xml', $false, $svgStream)
+  $wrote++
+}
+if ($PngPath -and (Test-Path -LiteralPath $PngPath)) {
+  $pngBytes = [System.IO.File]::ReadAllBytes($PngPath)
+  $pngStream = New-Object System.IO.MemoryStream(, $pngBytes)
+  $dataObj.SetData('PNG', $false, $pngStream)
+  $wrote++
+}
+if ($wrote -gt 0) {
+  [System.Windows.Forms.Clipboard]::SetDataObject($dataObj, $true)
+}
+if ($EmfPath -and (Test-Path -LiteralPath $EmfPath)) {
+  $emfBytes = [System.IO.File]::ReadAllBytes($EmfPath)
+  if ($emfBytes.Length -gt 0) {
+    $src = @"
+using System;
+using System.Runtime.InteropServices;
+public static class LcEmfClip {
+  [DllImport("gdi32.dll")] public static extern IntPtr SetEnhMetaFileBits(uint cbBuffer, byte[] lpData);
+  [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+  [DllImport("user32.dll")] public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+  [DllImport("user32.dll")] public static extern bool CloseClipboard();
+}
+"@
+    Add-Type -TypeDefinition $src -ErrorAction Stop
+    $hemf = [LcEmfClip]::SetEnhMetaFileBits([uint32]$emfBytes.Length, $emfBytes)
+    if ($hemf -ne [IntPtr]::Zero -and [LcEmfClip]::OpenClipboard([IntPtr]::Zero)) {
+      try {
+        [void][LcEmfClip]::SetClipboardData(14, $hemf)
+        $wrote++
+      } finally {
+        [void][LcEmfClip]::CloseClipboard()
+      }
+    }
+  }
+}
+Write-Output $wrote
+"#;
+
+    let stage_dir = StageDirGuard::create("pb-win")?;
+    let emf_bytes = bundle.emf_bytes.as_deref().unwrap_or(&[]);
+    let emf_arg = stage_optional_file(stage_dir.path(), "clip.emf", emf_bytes)?;
+    let png_arg = stage_optional_file(stage_dir.path(), "clip.png", &bundle.png_bytes)?;
+    let cf_html = if bundle.html.is_empty() { String::new() } else { build_cf_html_payload(&bundle.html) };
+    let html_arg = stage_optional_file(stage_dir.path(), "clip.html", cf_html.as_bytes())?;
+    let svg_arg = stage_optional_file(stage_dir.path(), "clip.svg", bundle.svg.as_bytes())?;
+    let ps1_path = stage_dir.path().join("write_bundle.ps1");
+    curvebook_platform::write_atomic(&ps1_path, PS_WRITE_PASTEBOARD.as_bytes())
+        .map_err(|err| format!("failed to stage PowerShell clipboard helper: {err}"))?;
+
+    let candidate = OsCommandCandidate {
+        program: String::from("powershell"),
+        args: vec![
+            String::from("-NoProfile"),
+            String::from("-NonInteractive"),
+            String::from("-STA"),
+            String::from("-ExecutionPolicy"),
+            String::from("Bypass"),
+            String::from("-File"),
+            ps1_path.to_string_lossy().into_owned(),
+            emf_arg,
+            png_arg,
+            html_arg,
+            svg_arg,
+        ],
+    };
+    if let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) {
+        let wrote_count = String::from_utf8_lossy(&output.stdout).trim().parse::<usize>().unwrap_or(0);
+        if wrote_count > 0 {
+            return Ok(OsAdapterStatus::submitted(
+                "powershell-win32-clipboard",
+                format!("wrote {} clipboard flavors ({wrote_count} formats: {})", flavors.len(), flavors.join(", ")),
+            ));
+        }
+    }
+
+    drop(stage_dir);
+    Ok(OsAdapterStatus::unavailable(
+        "powershell-win32-clipboard",
+        "multi-flavor figure clipboard unavailable; refusing to overwrite clipboard with placeholder text",
+    ))
+}

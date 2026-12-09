@@ -1,0 +1,549 @@
+mod bundle;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
+pub use self::bundle::{ClipboardBundle, ClipboardFlavors, FIGURE_CLIPBOARD_DPI, build_cf_html_payload};
+
+#[cfg(all(unix, not(target_os = "macos")))]
+use self::linux::write_os_clipboard_bundle_platform;
+#[cfg(target_os = "macos")]
+use self::macos::write_os_clipboard_bundle_platform;
+#[cfg(target_os = "windows")]
+use self::windows::write_os_clipboard_bundle_platform;
+
+use curvebook_doc::MAX_IMAGE_ASSET_BYTES;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::has_nonempty_env;
+use super::{OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, run_first_available_candidate, spawn_candidate_with_stdin};
+
+/// Injectable platform clipboard adapter used by [`crate::UiApp`] and `EguiHumanPathDriver`.
+///
+/// Production desktop sessions delegate to [`SystemPlatformClipboardAdapter`], while parallel
+/// human-path tests install `StubPlatformClipboardAdapter` (or a custom implementation) to
+/// capture multi-flavor [`ClipboardBundle`] payloads without mutating the live OS pasteboard.
+pub trait PlatformClipboardAdapter: std::fmt::Debug + Send + Sync {
+    /// Write UTF-8 plain/TSV text to the platform clipboard.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the clipboard backend fails unexpectedly.
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String>;
+
+    /// Write a slide/document-friendly multi-flavor [`ClipboardBundle`] (`%PDF-1.7`, `TIFF`, `SVG`,
+    /// `<img>`-backed `HTML`, `PNG`, `EMF`, omitting raw `<svg>` XML plain-text) to the platform clipboard.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the bundle is empty or the clipboard backend fails.
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String>;
+
+    /// Clipboard flavors this adapter consumes when writing a figure bundle (`CB-472`).
+    ///
+    /// Defaults to [`ClipboardFlavors::all`] so test/mock adapters can inspect every flavor;
+    /// [`SystemPlatformClipboardAdapter`] overrides this with [`ClipboardFlavors::platform_default`].
+    fn preferred_flavors(&self) -> ClipboardFlavors {
+        ClipboardFlavors::all()
+    }
+
+    /// Read plain UTF-8 text from the platform clipboard, if supported by the adapter.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when the clipboard backend fails unexpectedly.
+    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+        Ok(OsAdapterStatus::unavailable("platform-clipboard", "clipboard read unsupported on this adapter"))
+    }
+
+    /// Read PNG/JPEG/TIFF raster image bytes from the platform clipboard, if present.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when reading clipboard image data fails unexpectedly.
+    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+}
+
+/// Default platform clipboard adapter delegating to native OS pasteboard tools on desktop targets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemPlatformClipboardAdapter;
+
+impl PlatformClipboardAdapter for SystemPlatformClipboardAdapter {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
+        write_os_pasteboard(text)
+    }
+
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+        write_os_clipboard_bundle(bundle)
+    }
+
+    fn preferred_flavors(&self) -> ClipboardFlavors {
+        ClipboardFlavors::platform_default()
+    }
+
+    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+        read_os_pasteboard()
+    }
+
+    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        read_os_clipboard_image_bytes()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Default)]
+struct StubClipboardInner {
+    bundles: Vec<ClipboardBundle>,
+    texts: Vec<String>,
+    image_bytes: Option<Vec<u8>>,
+    available: bool,
+}
+
+/// Deterministic in-memory clipboard adapter stub used by `EguiHumanPathDriver` and tests
+/// to capture [`ClipboardBundle`] and UTF-8 text writes with zero live OS pasteboard mutation.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone)]
+pub struct StubPlatformClipboardAdapter {
+    inner: std::sync::Arc<curvebook_platform::sync::RwLock<StubClipboardInner>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Default for StubPlatformClipboardAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl StubPlatformClipboardAdapter {
+    fn with_available(lock_name: &'static str, available: bool) -> Self {
+        Self {
+            inner: std::sync::Arc::new(curvebook_platform::sync::RwLock::named(
+                lock_name,
+                StubClipboardInner { available, ..StubClipboardInner::default() },
+            )),
+        }
+    }
+
+    /// Construct an available in-memory clipboard stub with empty capture buffers.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_available("ui.stub_clipboard", true)
+    }
+
+    /// Construct an in-memory clipboard stub simulating a headless environment (`available = false`)
+    /// while still recording submitted payloads.
+    #[must_use]
+    pub fn unavailable() -> Self {
+        Self::with_available("ui.stub_clipboard.unavailable", false)
+    }
+
+    /// Return all captured multi-flavor [`ClipboardBundle`] writes in submission order.
+    #[must_use]
+    pub fn captured_bundles(&self) -> Vec<ClipboardBundle> {
+        self.inner.read_or_recover().map(|guard| guard.bundles.clone()).unwrap_or_default()
+    }
+
+    /// Return the most recently captured [`ClipboardBundle`], if any.
+    #[must_use]
+    pub fn last_bundle(&self) -> Option<ClipboardBundle> {
+        self.inner.read_or_recover().ok().and_then(|guard| guard.bundles.last().cloned())
+    }
+
+    /// Return all captured plain-text / TSV writes in submission order.
+    #[must_use]
+    pub fn captured_texts(&self) -> Vec<String> {
+        self.inner.read_or_recover().map(|guard| guard.texts.clone()).unwrap_or_default()
+    }
+
+    /// Return the most recently captured plain-text / TSV write, if any.
+    #[must_use]
+    pub fn last_text(&self) -> Option<String> {
+        self.inner.read_or_recover().ok().and_then(|guard| guard.texts.last().cloned())
+    }
+
+    /// Seed plain UTF-8 / TSV text into the stub clipboard so raw `Cmd/Ctrl+V` reads it.
+    pub fn seed_text(&self, text: impl Into<String>) {
+        if let Ok(mut guard) = self.inner.write_or_recover() {
+            guard.image_bytes = None;
+            guard.texts.push(text.into());
+        }
+    }
+
+    /// Seed encoded PNG/JPEG/TIFF bytes into the stub clipboard for image paste testing.
+    pub fn seed_image_bytes(&self, bytes: Vec<u8>) {
+        if let Ok(mut guard) = self.inner.write_or_recover() {
+            guard.image_bytes = Some(bytes);
+        }
+    }
+
+    /// Clear all captured bundle, text, and seeded image entries.
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.write_or_recover() {
+            guard.bundles.clear();
+            guard.texts.clear();
+            guard.image_bytes = None;
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PlatformClipboardAdapter for StubPlatformClipboardAdapter {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, String> {
+        let mut guard = self.inner.write_or_recover().map_err(|err| err.to_string())?;
+        guard.image_bytes = None;
+        guard.texts.push(text.to_owned());
+        if guard.available {
+            Ok(OsAdapterStatus::submitted("stub-pasteboard", format!("captured {} UTF-8 bytes", text.len())))
+        } else {
+            Ok(OsAdapterStatus::unavailable("stub-pasteboard", "stubbed pasteboard marked unavailable"))
+        }
+    }
+
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+        let flavors = bundle.available_flavors();
+        if flavors.is_empty() {
+            return Err(String::from("cannot write empty clipboard bundle to pasteboard"));
+        }
+        let mut guard = self.inner.write_or_recover().map_err(|err| err.to_string())?;
+        guard.bundles.push(bundle.clone());
+        if guard.available {
+            Ok(OsAdapterStatus::submitted("stub-pasteboard", format!("captured {} pasteboard flavors ({})", flavors.len(), flavors.join(", "))))
+        } else {
+            Ok(OsAdapterStatus::unavailable("stub-pasteboard", "stubbed pasteboard marked unavailable"))
+        }
+    }
+
+    fn read_text(&self) -> Result<OsAdapterStatus, String> {
+        let guard = self.inner.read_or_recover().map_err(|err| err.to_string())?;
+        if !guard.available {
+            return Ok(OsAdapterStatus::unavailable("stub-pasteboard", "stubbed pasteboard marked unavailable"));
+        }
+        let text = guard.texts.last().cloned();
+        let len = text.as_deref().map_or(0, str::len);
+        Ok(OsAdapterStatus::submitted("stub-pasteboard", format!("read {len} UTF-8 bytes")).with_text(text))
+    }
+
+    fn read_image_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        let guard = self.inner.read_or_recover().map_err(|err| err.to_string())?;
+        if !guard.available {
+            return Ok(None);
+        }
+        Ok(guard.image_bytes.clone())
+    }
+}
+
+/// Write UTF-8 text (`TSV`, `SVG`, or `HTML`) to the host OS clipboard using platform tools
+/// (`pbcopy` on macOS, `wl-copy`/`xclip` on Linux, `clip`/`powershell` on Windows).
+///
+/// Missing OS clipboard binaries or headless display environments return
+/// `Ok(OsAdapterStatus { available: false, availability: OsAdapterAvailability::Unavailable, .. })`
+/// without panicking.
+///
+/// # Errors
+/// Returns a structured error string if spawning or executing an available clipboard adapter fails.
+pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, String> {
+    let candidates = os_pasteboard_write_candidates();
+    if candidates.is_empty() {
+        return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
+    }
+    write_os_pasteboard_with(&candidates, text)
+}
+
+/// Write a slide/document-friendly [`ClipboardBundle`] to the native OS pasteboard without raw
+/// XML `<svg>` plain-text fallback, prioritizing vector (`PDF`/`SVG`/`EMF`), high-DPI bitmap
+/// (`TIFF`/`PNG`), and `<img>`-backed HTML flavors so Word, PowerPoint, Keynote, and Google Docs
+/// paste rendered graphics cleanly instead of raw SVG source text (`R10.42`).
+///
+/// # Errors
+/// Returns an error if `bundle` has no populated flavors or writing to the OS pasteboard fails.
+pub fn write_os_clipboard_bundle(bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
+    let flavors = bundle.available_flavors();
+    if flavors.is_empty() {
+        return Err(String::from("cannot write empty clipboard bundle to OS pasteboard"));
+    }
+    write_os_clipboard_bundle_platform(bundle, &flavors)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn stage_optional_file(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> Result<String, String> {
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    let path = dir.join(filename);
+    curvebook_platform::write_atomic(&path, bytes).map_err(|err| format!("failed to stage '{filename}': {err}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Read binary `%PDF-` bytes from the host OS clipboard when a PDF representation is available.
+///
+/// # Errors
+/// Returns a descriptive error string when the clipboard lacks PDF data or the host OS backend is unavailable.
+pub fn read_os_clipboard_pdf_bytes() -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        const JXA_READ_PDF: &str = "\
+ObjC.import('Foundation');
+ObjC.import('AppKit');
+function run(argv) {
+  var outPath = argv[0];
+  var pb = $.NSPasteboard.generalPasteboard;
+  var data = pb.dataForType($('com.adobe.pdf'));
+  if (!data || data.isNil() || Number(data.length) === 0) return 'EMPTY';
+  return data.writeToFileAtomically($(outPath), true) ? String(data.length) : 'ERR';
+}";
+        let stage_dir = StageDirGuard::create("pb-read-pdf")?;
+        let out_path = stage_dir.path().join("read.pdf");
+        let candidate = OsCommandCandidate {
+            program: String::from("/usr/bin/osascript"),
+            args: vec![
+                String::from("-l"),
+                String::from("JavaScript"),
+                String::from("-e"),
+                String::from(JXA_READ_PDF),
+                out_path.to_string_lossy().into_owned(),
+            ],
+        };
+        let CandidateOutcome::Completed(output) = run_candidate(&candidate, None, ProcessBounds::default())? else {
+            return Err(String::from("macOS osascript clipboard reader is unavailable"));
+        };
+        let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if marker == "EMPTY" {
+            return Err(String::from("OS pasteboard does not contain a `com.adobe.pdf` entry"));
+        }
+        if marker == "ERR" {
+            return Err(String::from("failed to write pasteboard PDF bytes to staging file"));
+        }
+        const MAX_PASTEBOARD_PDF_BYTES: usize = 128 * 1024 * 1024;
+        let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_PASTEBOARD_PDF_BYTES)
+            .map_err(|err| format!("failed to read staged pasteboard PDF: {err}"))?;
+        if bytes.is_empty() {
+            return Err(String::from("staged pasteboard `com.adobe.pdf` entry was empty"));
+        }
+        Ok(bytes)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut candidates = Vec::new();
+        if has_nonempty_env("WAYLAND_DISPLAY") {
+            candidates.push(OsCommandCandidate::new("wl-paste", &["--type", "application/pdf"]));
+        }
+        if has_nonempty_env("DISPLAY") {
+            candidates.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-t", "application/pdf", "-o"]));
+        }
+        for candidate in &candidates {
+            if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
+                && !output.stdout.is_empty()
+            {
+                return Ok(output.stdout);
+            }
+        }
+        Err(String::from("OS clipboard does not contain `application/pdf` data or no display session is active"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Err(String::from("reading binary PDF clipboard entries is not supported on Windows without a host PDF consumer"))
+    }
+}
+
+/// Read PNG, JPEG, or TIFF raster image bytes from the host OS clipboard when available (`WF-57`).
+///
+/// # Errors
+/// Returns a descriptive error string only when a host clipboard backend errors unexpectedly;
+/// returns `Ok(None)` when the clipboard holds no raster image or no display session is active.
+pub fn read_os_clipboard_image_bytes() -> Result<Option<Vec<u8>>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        const JXA_READ_IMG: &str = "\
+ObjC.import('Foundation');
+ObjC.import('AppKit');
+function run(argv) {
+  var outPath = argv[0];
+  var pb = $.NSPasteboard.generalPasteboard;
+  var types = ['public.png', 'public.jpeg', 'public.tiff'];
+  for (var i = 0; i < types.length; i++) {
+    var data = pb.dataForType($(types[i]));
+    if (data && !data.isNil() && Number(data.length) > 0) {
+      return data.writeToFileAtomically($(outPath), true) ? String(data.length) : 'ERR';
+    }
+  }
+  return 'EMPTY';
+}";
+        let stage_dir = StageDirGuard::create("pb-read-img")?;
+        let out_path = stage_dir.path().join("clipboard-image.bin");
+        let candidate = OsCommandCandidate {
+            program: String::from("/usr/bin/osascript"),
+            args: vec![
+                String::from("-l"),
+                String::from("JavaScript"),
+                String::from("-e"),
+                String::from(JXA_READ_IMG),
+                out_path.to_string_lossy().into_owned(),
+            ],
+        };
+        let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
+            return Ok(None);
+        };
+        let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if marker == "EMPTY" || marker == "ERR" || !out_path.exists() {
+            return Ok(None);
+        }
+        let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
+            .map_err(|err| format!("failed to read staged pasteboard image: {err}"))?;
+        Ok((!bytes.is_empty()).then_some(bytes))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut candidates = Vec::new();
+        if has_nonempty_env("WAYLAND_DISPLAY") {
+            candidates.push(OsCommandCandidate::new("wl-paste", &["--type", "image/png"]));
+        }
+        if has_nonempty_env("DISPLAY") {
+            candidates.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]));
+        }
+        for candidate in &candidates {
+            if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
+                && !output.stdout.is_empty()
+                && output.stdout.len() <= MAX_IMAGE_ASSET_BYTES
+            {
+                return Ok(Some(output.stdout));
+            }
+        }
+        Ok(None)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let stage_dir = StageDirGuard::create("pb-read-img")?;
+        let out_path = stage_dir.path().join("clipboard-image.png");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $img = [System.Windows.Forms.Clipboard]::GetImage(); if ($null -ne $img) {{ $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); 'OK' }} else {{ 'EMPTY' }}",
+            out_path.to_string_lossy().replace('\'', "''")
+        );
+        let candidate = OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+        let Ok(CandidateOutcome::Completed(output)) = run_candidate(&candidate, None, ProcessBounds::default()) else {
+            return Ok(None);
+        };
+        let marker = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if marker != "OK" || !out_path.exists() {
+            return Ok(None);
+        }
+        let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_IMAGE_ASSET_BYTES)
+            .map_err(|err| format!("failed to read staged pasteboard image: {err}"))?;
+        Ok((!bytes.is_empty()).then_some(bytes))
+    }
+}
+
+/// Read UTF-8 plain-text payload from the host OS clipboard.
+///
+/// # Errors
+/// Returns a descriptive error string if the OS clipboard adapter is unavailable or holds no UTF-8 text.
+pub fn read_os_clipboard_text() -> Result<String, String> {
+    let status = read_os_pasteboard()?;
+    if status.availability != OsAdapterAvailability::Read {
+        return Err(status.detail);
+    }
+    status.text.ok_or_else(|| String::from("OS clipboard returned no UTF-8 text payload"))
+}
+
+/// Read UTF-8 text from the host OS clipboard using platform tools (`pbpaste` on macOS,
+/// `wl-paste`/`xclip` on Linux, `powershell Get-Clipboard` on Windows).
+///
+/// Missing OS clipboard binaries or headless display environments return
+/// `Ok(OsAdapterStatus { available: false, availability: OsAdapterAvailability::Unavailable, .. })`
+/// without panicking.
+///
+/// # Errors
+/// Returns a structured error string if an available clipboard adapter fails or returns non-UTF-8
+/// output.
+pub fn read_os_pasteboard() -> Result<OsAdapterStatus, String> {
+    let candidates = os_pasteboard_read_candidates();
+    if candidates.is_empty() {
+        return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
+    }
+    read_os_pasteboard_with(&candidates)
+}
+
+#[cfg(test)]
+pub(super) fn write_os_clipboard_bundle_with(
+    candidates: &[OsCommandCandidate],
+    bundle: &ClipboardBundle,
+    primary_text: &str,
+    flavors: &[&str],
+) -> Result<OsAdapterStatus, String> {
+    let _ = bundle;
+    if primary_text.is_empty() {
+        return Ok(OsAdapterStatus::unavailable(
+            "os-pasteboard",
+            "no textual clipboard representation available; refusing to write placeholder text",
+        ));
+    }
+    let mut status = write_os_pasteboard_with(candidates, primary_text)?;
+    if status.available {
+        status.detail = format!("wrote clipboard bundle ({}) via {}", flavors.join(", "), status.backend);
+    }
+    Ok(status)
+}
+
+pub(super) fn write_os_pasteboard_with(candidates: &[OsCommandCandidate], text: &str) -> Result<OsAdapterStatus, String> {
+    run_first_available_candidate(candidates, Some(text.as_bytes()), false, "no OS clipboard adapter binary found on PATH", |candidate, output| {
+        let detail = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let detail = if detail.is_empty() { format!("wrote {} bytes to OS pasteboard", text.len()) } else { detail };
+        Ok(OsAdapterStatus::submitted(candidate.program.clone(), detail))
+    })
+}
+
+pub(super) fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Result<OsAdapterStatus, String> {
+    run_first_available_candidate(candidates, None, true, "no OS clipboard adapter binary found on PATH", |candidate, output| {
+        let text = String::from_utf8(output.stdout).map_err(|err| format!("OS pasteboard returned non-UTF-8 text: {err}"))?;
+        let detail = format!("read {} bytes from OS pasteboard", text.len());
+        Ok(OsAdapterStatus::read_ok(candidate.program.clone(), detail, Some(text)))
+    })
+}
+
+pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![OsCommandCandidate::new("pbcopy", &[]), OsCommandCandidate::new("/usr/bin/pbcopy", &[])]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![
+            OsCommandCandidate::new("clip", &[]),
+            OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "$input | Set-Clipboard"]),
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut out = Vec::new();
+        if has_nonempty_env("WAYLAND_DISPLAY") {
+            out.push(OsCommandCandidate::new("wl-copy", &[]));
+        }
+        if has_nonempty_env("DISPLAY") {
+            out.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard"]));
+        }
+        out
+    }
+}
+
+pub(super) fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![OsCommandCandidate::new("pbpaste", &[]), OsCommandCandidate::new("/usr/bin/pbpaste", &[])]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard"])]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut out = Vec::new();
+        if has_nonempty_env("WAYLAND_DISPLAY") {
+            out.push(OsCommandCandidate::new("wl-paste", &["--no-newline"]));
+        }
+        if has_nonempty_env("DISPLAY") {
+            out.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-o"]));
+        }
+        out
+    }
+}

@@ -1,25 +1,29 @@
 //! Publication-quality SVG 1.1 serializer and structural validator.
 
+mod format;
+mod image;
+mod path;
+#[cfg(test)]
+mod tests;
+mod text;
+
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
-};
+use curvebook_chart::{ChartScene, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_platform::base64::encode as encode_base64;
-use curvebook_text::metrics::split_rich_text_lines;
-use curvebook_text::{
-    BUNDLED_FONTS, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale, outline_rich_text,
-    parse_truetype_font_info, sanitize_metadata_text, script_baseline_offset_pt, strip_invisible_chars,
-};
-use png::{BitDepth, ColorType, Encoder as PngEncoder};
+use curvebook_text::{BUNDLED_FONTS, parse_truetype_font_info, sanitize_metadata_text};
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
 use quick_xml::{Reader as XmlReader, XmlVersion};
 use serde::{Deserialize, Serialize};
 
 use crate::SVG_XMLNS;
+
+use self::format::{build_editable_font_family, escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char};
+use self::image::{encode_rgba_png, write_raster_image_element};
+use self::path::write_path_element;
+use self::text::write_text_element;
 
 /// Hard ceiling on scene primitives serialized into a single SVG document.
 pub const MAX_SVG_PRIMITIVES: usize = 500_000;
@@ -31,7 +35,7 @@ pub const MAX_SVG_PATH_COMMANDS: usize = 2_000_000;
 pub const MAX_SVG_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 const MAX_PRECISION: u8 = 6;
-const DEFAULT_FONT_FAMILY: &str = "Helvetica, Arial, sans-serif";
+pub(super) const DEFAULT_FONT_FAMILY: &str = "Helvetica, Arial, sans-serif";
 
 /// Configuration controlling SVG figure serialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,26 +84,26 @@ impl std::fmt::Display for SvgError {
 impl std::error::Error for SvgError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ClipEntry {
-    id: String,
-    x: String,
-    y: String,
-    width: String,
-    height: String,
+pub(super) struct ClipEntry {
+    pub(super) id: String,
+    pub(super) x: String,
+    pub(super) y: String,
+    pub(super) width: String,
+    pub(super) height: String,
 }
 
 #[derive(Default)]
-struct ClipRegistry {
+pub(super) struct ClipRegistry {
     id_prefix: String,
     entries: Vec<ClipEntry>,
 }
 
 impl ClipRegistry {
-    fn with_prefix(id_prefix: String) -> Self {
+    pub(super) fn with_prefix(id_prefix: String) -> Self {
         Self { id_prefix, entries: Vec::new() }
     }
 
-    fn validate_rect(rect: RectPt) -> Result<(), SvgError> {
+    pub(super) fn validate_rect(rect: RectPt) -> Result<(), SvgError> {
         if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite() || !rect.height.is_finite() {
             return Err(SvgError::InvalidScene { message: String::from("clip rectangle must have finite coordinates and extents") });
         }
@@ -109,7 +113,7 @@ impl ClipRegistry {
         Ok(())
     }
 
-    fn register(&mut self, rect: RectPt, prec: usize) -> Result<String, SvgError> {
+    pub(super) fn register(&mut self, rect: RectPt, prec: usize) -> Result<String, SvgError> {
         Self::validate_rect(rect)?;
         let x = format_scalar(rect.x, prec)?;
         let y = format_scalar(rect.y, prec)?;
@@ -129,36 +133,36 @@ impl ClipRegistry {
     }
 }
 
-struct SvgImageAsset<'a> {
-    id: String,
-    asset_id: &'a str,
-    width: u32,
-    height: u32,
-    rgba: &'a [u8],
-    data_uri: String,
+pub(super) struct SvgImageAsset<'a> {
+    pub(super) id: String,
+    pub(super) asset_id: &'a str,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) rgba: &'a [u8],
+    pub(super) data_uri: String,
 }
 
-struct SvgRenderCtx<'a> {
-    options: &'a SvgExportOptions,
-    embed_faces: bool,
-    editable_font_family: String,
-    prec: usize,
-    style_prec: usize,
-    opacity_prec: usize,
-    id_prefix: String,
-    clips: ClipRegistry,
-    image_assets: Vec<SvgImageAsset<'a>>,
-    image_buckets: BTreeMap<(u32, u32, u32), Vec<usize>>,
-    has_images: bool,
-    body: String,
-    clip_depth: usize,
-    total_path_commands: usize,
-    defs_estimated_bytes: usize,
-    max_output_bytes: usize,
+pub(super) struct SvgRenderCtx<'a> {
+    pub(super) options: &'a SvgExportOptions,
+    pub(super) embed_faces: bool,
+    pub(super) editable_font_family: String,
+    pub(super) prec: usize,
+    pub(super) style_prec: usize,
+    pub(super) opacity_prec: usize,
+    pub(super) id_prefix: String,
+    pub(super) clips: ClipRegistry,
+    pub(super) image_assets: Vec<SvgImageAsset<'a>>,
+    pub(super) image_buckets: BTreeMap<(u32, u32, u32), Vec<usize>>,
+    pub(super) has_images: bool,
+    pub(super) body: String,
+    pub(super) clip_depth: usize,
+    pub(super) total_path_commands: usize,
+    pub(super) defs_estimated_bytes: usize,
+    pub(super) max_output_bytes: usize,
 }
 
 impl<'a> SvgRenderCtx<'a> {
-    fn new(
+    pub(super) fn new(
         options: &'a SvgExportOptions,
         bundled_fonts: &'a [(&'a str, &'a [u8])],
         prec: usize,
@@ -188,7 +192,7 @@ impl<'a> SvgRenderCtx<'a> {
         }
     }
 
-    fn check_output_budget(&self, additional_bytes: usize) -> Result<(), SvgError> {
+    pub(super) fn check_output_budget(&self, additional_bytes: usize) -> Result<(), SvgError> {
         let projected = self
             .body
             .len()
@@ -203,7 +207,7 @@ impl<'a> SvgRenderCtx<'a> {
         Ok(())
     }
 
-    fn validate_raster_buffer(raster: &SceneRasterImage) -> Result<(u32, u32), SvgError> {
+    pub(super) fn validate_raster_buffer(raster: &SceneRasterImage) -> Result<(u32, u32), SvgError> {
         let (w, h) = raster.pixel_size;
         if w == 0 || h == 0 {
             return Err(SvgError::InvalidScene { message: String::from("invalid raster image pixel buffer in SVG scene") });
@@ -226,7 +230,7 @@ impl<'a> SvgRenderCtx<'a> {
         Ok((w, h))
     }
 
-    fn register_image(&mut self, raster: &'a SceneRasterImage) -> Result<usize, SvgError> {
+    pub(super) fn register_image(&mut self, raster: &'a SceneRasterImage) -> Result<usize, SvgError> {
         let (w, h) = Self::validate_raster_buffer(raster)?;
 
         let bucket_key = (w, h, crc32fast::hash(&raster.rgba));
@@ -260,7 +264,7 @@ impl<'a> SvgRenderCtx<'a> {
         Ok(idx)
     }
 
-    fn push_indent(&mut self, extra: usize) {
+    pub(super) fn push_indent(&mut self, extra: usize) {
         if self.options.pretty {
             let depth = 1 + self.clip_depth + extra;
             for _ in 0..depth {
@@ -269,7 +273,7 @@ impl<'a> SvgRenderCtx<'a> {
         }
     }
 
-    fn push_newline(&mut self) {
+    pub(super) fn push_newline(&mut self) {
         if self.options.pretty {
             self.body.push('\n');
         }
@@ -477,7 +481,7 @@ fn render_svg_with_limits(
     Ok(out)
 }
 
-fn face_allows_svg_embedding(name: &str, bytes: &[u8]) -> bool {
+pub(super) fn face_allows_svg_embedding(name: &str, bytes: &[u8]) -> bool {
     if name.is_empty() || bytes.is_empty() {
         return false;
     }
@@ -554,672 +558,6 @@ fn write_defs(
         let _ = write!(out, "{indent2}<style type=\"text/css\"><![CDATA[{safe_cdata}]]></style>{nl}");
     }
     let _ = write!(out, "{indent1}</defs>{nl}");
-}
-
-fn write_path_element(
-    ctx: &mut SvgRenderCtx<'_>,
-    path: &Path2D,
-    fill: Option<FillPaint>,
-    stroke: Option<&StrokePaint>,
-    clip: Option<RectPt>,
-) -> Result<(), SvgError> {
-    ctx.total_path_commands = ctx
-        .total_path_commands
-        .checked_add(path.commands.len())
-        .ok_or_else(|| SvgError::InvalidScene { message: format!("SVG path command count overflows maximum {MAX_SVG_PATH_COMMANDS}") })?;
-    if ctx.total_path_commands > MAX_SVG_PATH_COMMANDS {
-        return Err(SvgError::InvalidScene {
-            message: format!("SVG cumulative path command count {} exceeds maximum {MAX_SVG_PATH_COMMANDS}", ctx.total_path_commands),
-        });
-    }
-    ctx.check_output_budget(path.commands.len().saturating_mul(2))?;
-    if let Some(st) = stroke
-        && (!st.width_pt.is_finite() || st.width_pt < 0.0)
-    {
-        return Err(SvgError::InvalidScene { message: String::from("stroke width must be finite and non-negative") });
-    }
-    let active_fill = fill.filter(|f| f.color.a > 0);
-    let active_stroke = stroke.filter(|s| s.color.a > 0 && s.width_pt > 0.0);
-    if active_fill.is_none() && active_stroke.is_none() {
-        validate_path_finite(path)?;
-        if let Some(rect) = clip {
-            ClipRegistry::validate_rect(rect)?;
-        }
-        return Ok(());
-    }
-    let clip_id = match clip {
-        Some(rect) => Some(ctx.clips.register(rect, ctx.prec)?),
-        None => None,
-    };
-
-    let remaining_budget = ctx.max_output_bytes.saturating_sub(ctx.body.len().saturating_add(ctx.defs_estimated_bytes));
-    ctx.push_indent(0);
-    ctx.body.push_str("<path d=\"");
-    write_path_d_into(&mut ctx.body, path, ctx.prec, remaining_budget)?;
-    ctx.body.push('"');
-    ctx.check_output_budget(64)?;
-
-    if let Some(f) = active_fill {
-        let fill_hex = f.color.to_hex_rgb();
-        let _ = write!(ctx.body, " fill=\"{fill_hex}\"");
-        if f.color.a < u8::MAX {
-            ctx.body.push_str(" fill-opacity=\"");
-            write_opacity(&mut ctx.body, f.color.a, ctx.opacity_prec)?;
-            ctx.body.push('"');
-        }
-    } else {
-        ctx.body.push_str(" fill=\"none\"");
-    }
-
-    if let Some(st) = active_stroke {
-        write_stroke_attrs(ctx, st)?;
-    } else {
-        ctx.body.push_str(" stroke=\"none\"");
-    }
-
-    if let Some(id) = clip_id {
-        let _ = write!(ctx.body, " clip-path=\"url(#{id})\"");
-    }
-    ctx.body.push_str("/>");
-    ctx.push_newline();
-    Ok(())
-}
-
-fn validate_path_finite(path: &Path2D) -> Result<(), SvgError> {
-    let check_pt = |pt: PointPt| -> Result<(), SvgError> {
-        if pt.x.is_finite() && pt.y.is_finite() {
-            Ok(())
-        } else {
-            Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") })
-        }
-    };
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => check_pt(pt)?,
-            PathCmd::QuadTo { control, to } => {
-                check_pt(control)?;
-                check_pt(to)?;
-            }
-            PathCmd::CubicTo { c1, c2, to } => {
-                check_pt(c1)?;
-                check_pt(c2)?;
-                check_pt(to)?;
-            }
-            PathCmd::Close => {}
-        }
-    }
-    Ok(())
-}
-
-fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster: &'a SceneRasterImage) -> Result<(), SvgError> {
-    let _ = SvgRenderCtx::validate_raster_buffer(raster)?;
-    let b = raster.bounds_pt;
-    if !b.x.is_finite() || !b.y.is_finite() || !b.width.is_finite() || !b.height.is_finite() || b.width <= 0.0 || b.height <= 0.0 {
-        return Err(SvgError::InvalidScene { message: String::from("raster image bounds_pt must be finite and positive") });
-    }
-    if !raster.rotation_deg.is_finite() {
-        return Err(SvgError::InvalidScene { message: String::from("raster image rotation_deg must be finite") });
-    }
-    let Some(vis_doc) = raster.crop.visible_rect(curvebook_doc::RectPt::from(b)) else {
-        return Ok(());
-    };
-    let vis = RectPt::from(vis_doc);
-
-    let asset_idx = ctx.register_image(raster)?;
-    let img_id = ctx
-        .image_assets
-        .get(asset_idx)
-        .map(|a| a.id.clone())
-        .ok_or_else(|| SvgError::InvalidScene { message: String::from("missing registered SVG image asset") })?;
-
-    let outer_clip_id = match raster.clip {
-        Some(rect) => Some(ctx.clips.register(rect, ctx.prec)?),
-        None => None,
-    };
-    if let Some(ref clip_id) = outer_clip_id {
-        ctx.push_indent(0);
-        let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
-        ctx.push_newline();
-        ctx.clip_depth += 1;
-    }
-
-    let rotated = raster.rotation_deg.abs() > 1e-9;
-    if rotated {
-        let deg_s = format_scalar(raster.rotation_deg, ctx.prec)?;
-        let cx_s = format_scalar(b.x + 0.5 * b.width, ctx.prec)?;
-        let cy_s = format_scalar(b.y + 0.5 * b.height, ctx.prec)?;
-        ctx.push_indent(0);
-        let _ = write!(ctx.body, "<g transform=\"rotate({deg_s} {cx_s} {cy_s})\">");
-        ctx.push_newline();
-        ctx.clip_depth += 1;
-    }
-
-    let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
-    let crop_clip_id = if is_cropped { Some(ctx.clips.register(vis, ctx.prec)?) } else { None };
-
-    let x_s = format_scalar(b.x, ctx.prec)?;
-    let y_s = format_scalar(b.y, ctx.prec)?;
-    let w_s = format_scalar(b.width, ctx.prec)?;
-    let h_s = format_scalar(b.height, ctx.prec)?;
-    ctx.has_images = true;
-    ctx.push_indent(0);
-    let _ = write!(ctx.body, "<use x=\"{x_s}\" y=\"{y_s}\" width=\"{w_s}\" height=\"{h_s}\"");
-    if let Some(ref cid) = crop_clip_id {
-        let _ = write!(ctx.body, " clip-path=\"url(#{cid})\"");
-    }
-    let _ = write!(ctx.body, " xlink:href=\"#{img_id}\" href=\"#{img_id}\"/>");
-    ctx.push_newline();
-
-    if rotated {
-        ctx.clip_depth -= 1;
-        ctx.push_indent(0);
-        ctx.body.push_str("</g>");
-        ctx.push_newline();
-    }
-    if outer_clip_id.is_some() {
-        ctx.clip_depth -= 1;
-        ctx.push_indent(0);
-        ctx.body.push_str("</g>");
-        ctx.push_newline();
-    }
-    Ok(())
-}
-
-fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, SvgError> {
-    let mut out = Vec::new();
-    {
-        let mut encoder = PngEncoder::new(&mut out, width, height);
-        encoder.set_color(ColorType::Rgba);
-        encoder.set_depth(BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|err| SvgError::InvalidScene { message: format!("PNG header encoding failed: {err}") })?;
-        writer.write_image_data(rgba).map_err(|err| SvgError::InvalidScene { message: format!("PNG scanline encoding failed: {err}") })?;
-        writer.finish().map_err(|err| SvgError::InvalidScene { message: format!("PNG stream finish failed: {err}") })?;
-    }
-    Ok(out)
-}
-
-fn write_stroke_attrs(ctx: &mut SvgRenderCtx<'_>, st: &StrokePaint) -> Result<(), SvgError> {
-    if !st.width_pt.is_finite() || st.width_pt < 0.0 {
-        return Err(SvgError::InvalidScene { message: String::from("stroke width must be finite and non-negative") });
-    }
-    let stroke_hex = st.color.to_hex_rgb();
-    let _ = write!(ctx.body, " stroke=\"{stroke_hex}\"");
-    if st.color.a < u8::MAX {
-        ctx.body.push_str(" stroke-opacity=\"");
-        write_opacity(&mut ctx.body, st.color.a, ctx.opacity_prec)?;
-        ctx.body.push('"');
-    }
-    ctx.body.push_str(" stroke-width=\"");
-    write_style_scalar(&mut ctx.body, st.width_pt, ctx.prec, ctx.style_prec)?;
-    ctx.body.push('"');
-
-    let dash_mults = st.dash.dash_multipliers();
-    if !dash_mults.is_empty() {
-        let mut tokens = Vec::with_capacity(dash_mults.len());
-        for &mult in dash_mults {
-            tokens.push(format_style_scalar(mult * st.width_pt, ctx.prec, ctx.style_prec)?);
-        }
-        if !tokens.iter().all(|tok| is_formatted_zero(tok)) {
-            ctx.body.push_str(" stroke-dasharray=\"");
-            for (idx, len_str) in tokens.iter().enumerate() {
-                if idx > 0 {
-                    ctx.body.push(',');
-                }
-                ctx.body.push_str(len_str);
-            }
-            ctx.body.push('"');
-        }
-    }
-
-    let cap = match st.cap {
-        LineCap::Butt => "butt",
-        LineCap::Round => "round",
-        LineCap::Square => "square",
-    };
-    let join = match st.join {
-        LineJoin::Miter => "miter",
-        LineJoin::Round => "round",
-        LineJoin::Bevel => "bevel",
-    };
-    let _ = write!(ctx.body, " stroke-linecap=\"{cap}\" stroke-linejoin=\"{join}\"");
-    Ok(())
-}
-
-fn write_path_d_into(dst: &mut String, path: &Path2D, prec: usize, max_bytes: usize) -> Result<(), SvgError> {
-    let start_len = dst.len();
-    for (idx, cmd) in path.commands.iter().enumerate() {
-        if idx > 0 {
-            dst.push(' ');
-        }
-        match *cmd {
-            PathCmd::MoveTo(pt) => {
-                dst.push('M');
-                write_pt(dst, pt, prec)?;
-            }
-            PathCmd::LineTo(pt) => {
-                dst.push('L');
-                write_pt(dst, pt, prec)?;
-            }
-            PathCmd::QuadTo { control, to } => {
-                dst.push('Q');
-                write_pt(dst, control, prec)?;
-                dst.push(' ');
-                write_pt(dst, to, prec)?;
-            }
-            PathCmd::CubicTo { c1, c2, to } => {
-                dst.push('C');
-                write_pt(dst, c1, prec)?;
-                dst.push(' ');
-                write_pt(dst, c2, prec)?;
-                dst.push(' ');
-                write_pt(dst, to, prec)?;
-            }
-            PathCmd::Close => dst.push('Z'),
-        }
-        if dst.len().saturating_sub(start_len) > max_bytes {
-            return Err(SvgError::InvalidScene { message: format!("SVG path data exceeds remaining byte budget {max_bytes}") });
-        }
-    }
-    Ok(())
-}
-
-fn write_text_element(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
-    if !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() || !text.font_size_pt.is_finite() || !text.rotation_deg.is_finite() {
-        return Err(SvgError::InvalidScene { message: String::from("text position, size, and rotation must be finite") });
-    }
-    if text.font_size_pt < 0.0 {
-        return Err(SvgError::InvalidScene { message: String::from("text font size must be non-negative") });
-    }
-    if text.rich.is_empty() || text.font_size_pt == 0.0 {
-        return Ok(());
-    }
-    let has_visible = text.rich.spans.iter().any(|s| !s.text.is_empty() && s.color.unwrap_or(text.color).a > 0);
-    if !has_visible {
-        return Ok(());
-    }
-
-    if ctx.options.outline_text { write_outlined_text(ctx, text) } else { write_editable_text(ctx, text) }
-}
-
-fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
-    let (x, y) = format_pt(text.anchor_pt, ctx.prec)?;
-    let font_size = format_style_scalar(text.font_size_pt, ctx.prec, ctx.style_prec)?;
-    let anchor = match text.anchor {
-        TextAnchor::Start => "start",
-        TextAnchor::Middle => "middle",
-        TextAnchor::End => "end",
-    };
-    let color = text.color.to_hex_rgb();
-    let lines = split_rich_text_lines(&text.rich);
-    let preserve_space = needs_xml_space_preserve_lines(&lines);
-
-    ctx.push_indent(0);
-    let _ = write!(
-        ctx.body,
-        "<text x=\"{x}\" y=\"{y}\" font-family=\"{}\" font-size=\"{font_size}\" text-anchor=\"{anchor}\" fill=\"{color}\"",
-        ctx.editable_font_family
-    );
-    if text.color.a < u8::MAX {
-        ctx.body.push_str(" fill-opacity=\"");
-        write_opacity(&mut ctx.body, text.color.a, ctx.opacity_prec)?;
-        ctx.body.push('"');
-    }
-    let deg_str = format_scalar(text.rotation_deg, ctx.prec)?;
-    if !is_formatted_zero(&deg_str) {
-        let _ = write!(ctx.body, " transform=\"rotate({deg_str}, {x}, {y})\"");
-    }
-    if preserve_space {
-        ctx.body.push_str(" xml:space=\"preserve\"");
-    }
-    ctx.body.push('>');
-
-    let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
-    let mut current_y_offset = 0.0_f64;
-    for (line_idx, line) in lines.iter().enumerate() {
-        let line_y = (line_idx as f64) * line_step;
-        let mut need_line_x = line_idx > 0;
-        for span in &line.spans {
-            let clean_text = strip_invisible_chars(&span.text);
-            if clean_text.is_empty() {
-                continue;
-            }
-            let script_y_offset = script_baseline_offset_pt(span.script, text.font_size_pt);
-            let target_y_offset = line_y + script_y_offset;
-            let dy = target_y_offset - current_y_offset;
-            current_y_offset = target_y_offset;
-
-            let effective_scale = effective_span_scale(span);
-            ctx.body.push_str("<tspan");
-            if need_line_x {
-                let _ = write!(ctx.body, " x=\"{x}\"");
-                need_line_x = false;
-            }
-
-            let dy_str = format_scalar(dy, ctx.prec)?;
-            if !is_formatted_zero(&dy_str) {
-                let _ = write!(ctx.body, " dy=\"{dy_str}\"");
-            }
-            if (effective_scale - 1.0).abs() > 1e-6 {
-                let span_size = format_style_scalar(text.font_size_pt * effective_scale, ctx.prec, ctx.style_prec)?;
-                let _ = write!(ctx.body, " font-size=\"{span_size}\"");
-            }
-            if span.weight == SpanWeight::Bold {
-                ctx.body.push_str(" font-weight=\"bold\"");
-            }
-            if span.slope == SpanSlope::Italic {
-                ctx.body.push_str(" font-style=\"italic\"");
-            }
-            if span.underline {
-                ctx.body.push_str(" text-decoration=\"underline\"");
-            }
-            if let Some(fam) = &span.font_family
-                && !fam.is_empty()
-            {
-                let escaped_fam = escape_xml(fam);
-                let _ = write!(ctx.body, " font-family=\"{escaped_fam}\"");
-            }
-            if let Some(c) = span.color {
-                let span_hex = c.to_hex_rgb();
-                let _ = write!(ctx.body, " fill=\"{span_hex}\"");
-                if c.a != text.color.a {
-                    let span_op = format_opacity(c.a, ctx.opacity_prec)?;
-                    let _ = write!(ctx.body, " fill-opacity=\"{span_op}\"");
-                }
-            }
-            let escaped_text = escape_xml(&clean_text);
-            let _ = write!(ctx.body, ">{escaped_text}</tspan>");
-        }
-    }
-
-    ctx.body.push_str("</text>");
-    ctx.push_newline();
-    Ok(())
-}
-
-fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
-    let lines = split_rich_text_lines(&text.rich);
-    let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
-    let cos_sin = if text.rotation_deg != 0.0 {
-        let rad = text.rotation_deg.to_radians();
-        Some((rad.cos(), rad.sin()))
-    } else {
-        None
-    };
-
-    let mut line_glyphs = Vec::with_capacity(lines.len());
-    let mut has_any_glyph = false;
-    for (line_idx, line) in lines.iter().enumerate() {
-        let y_line = (line_idx as f64) * line_step;
-        let glyphs = outline_rich_text(line, 0.0, y_line, text.font_size_pt);
-        let total_width: f64 = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
-        let dx_anchor = text.anchor.horizontal_offset_pt(total_width);
-        if glyphs.iter().any(|g| !g.commands.is_empty()) {
-            has_any_glyph = true;
-        }
-        line_glyphs.push((dx_anchor, glyphs));
-    }
-    if !has_any_glyph {
-        return Ok(());
-    }
-
-    ctx.push_indent(0);
-    ctx.body.push_str("<g>");
-    ctx.push_newline();
-    for (dx_anchor, glyphs) in &line_glyphs {
-        for glyph in glyphs {
-            if glyph.commands.is_empty() {
-                continue;
-            }
-            ctx.push_indent(1);
-            ctx.body.push_str("<path d=\"");
-            write_glyph_path_d_into(&mut ctx.body, &glyph.commands, *dx_anchor, text.anchor_pt, cos_sin, ctx.prec)?;
-            let color = glyph.color.unwrap_or(text.color);
-            let fill_hex = color.to_hex_rgb();
-            let _ = write!(ctx.body, "\" fill=\"{fill_hex}\"");
-            if color.a < u8::MAX {
-                ctx.body.push_str(" fill-opacity=\"");
-                write_opacity(&mut ctx.body, color.a, ctx.opacity_prec)?;
-                ctx.body.push('"');
-            }
-            ctx.body.push_str(" fill-rule=\"nonzero\" stroke=\"none\"/>");
-            ctx.push_newline();
-        }
-    }
-    ctx.push_indent(0);
-    ctx.body.push_str("</g>");
-    ctx.push_newline();
-    Ok(())
-}
-
-fn write_glyph_path_d_into(
-    dst: &mut String,
-    commands: &[GlyphOutlineCmd],
-    dx_anchor: f64,
-    anchor: PointPt,
-    cos_sin: Option<(f64, f64)>,
-    prec: usize,
-) -> Result<(), SvgError> {
-    for (idx, cmd) in commands.iter().enumerate() {
-        if idx > 0 {
-            dst.push(' ');
-        }
-        match *cmd {
-            GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
-                dst.push('M');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
-                dst.push('L');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
-                dst.push('Q');
-                write_transformed_pt(dst, cx_pt, cy_pt, dx_anchor, anchor, cos_sin, prec)?;
-                dst.push(' ');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
-                dst.push('C');
-                write_transformed_pt(dst, c1x_pt, c1y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                dst.push(' ');
-                write_transformed_pt(dst, c2x_pt, c2y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                dst.push(' ');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::Close => dst.push('Z'),
-        }
-    }
-    Ok(())
-}
-
-fn write_transformed_pt(
-    dst: &mut String,
-    lx: f64,
-    ly: f64,
-    dx_anchor: f64,
-    anchor: PointPt,
-    cos_sin: Option<(f64, f64)>,
-    prec: usize,
-) -> Result<(), SvgError> {
-    if !lx.is_finite() || !ly.is_finite() {
-        return Err(SvgError::InvalidScene { message: String::from("glyph outline point must be finite") });
-    }
-    let sx = lx + dx_anchor;
-    let sy = ly;
-    let (rx, ry) = match cos_sin {
-        Some((cos_a, sin_a)) => (sx * cos_a - sy * sin_a, sx * sin_a + sy * cos_a),
-        None => (sx, sy),
-    };
-    write_scalar(dst, anchor.x + rx, prec)?;
-    dst.push(' ');
-    write_scalar(dst, anchor.y + ry, prec)
-}
-
-fn needs_xml_space_preserve_lines(lines: &[RichText]) -> bool {
-    for line in lines {
-        let mut prev_space = false;
-        for span in &line.spans {
-            let clean = strip_invisible_chars(&span.text);
-            if clean.is_empty() {
-                continue;
-            }
-            // Inkscape strips leading/trailing spaces on inner <tspan> boundaries (e.g. after <sub>/<sup>)
-            // unless xml:space="preserve" is set on the enclosing <text> element.
-            if clean.starts_with(char::is_whitespace) || clean.ends_with(char::is_whitespace) {
-                return true;
-            }
-            for ch in clean.chars() {
-                if ch.is_whitespace() {
-                    if prev_space || ch != ' ' {
-                        return true;
-                    }
-                    prev_space = true;
-                } else {
-                    prev_space = false;
-                }
-            }
-        }
-        if prev_space {
-            return true;
-        }
-    }
-    false
-}
-
-fn write_pt(dst: &mut String, pt: PointPt, prec: usize) -> Result<(), SvgError> {
-    write_scalar(dst, pt.x, prec)?;
-    dst.push(' ');
-    write_scalar(dst, pt.y, prec)
-}
-
-fn write_opacity(dst: &mut String, alpha: u8, prec: usize) -> Result<(), SvgError> {
-    write_scalar(dst, f64::from(alpha) / 255.0, prec)
-}
-
-fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
-    if !value.is_finite() {
-        return Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") });
-    }
-    let clean = if value == 0.0 { 0.0 } else { value };
-    let start = dst.len();
-    let _ = write!(dst, "{clean:.prec$}");
-    if let Some(slice) = dst.get(start..)
-        && let Some(rest) = slice.strip_prefix('-')
-        && rest.bytes().all(|b| b == b'0' || b == b'.')
-    {
-        dst.remove(start);
-    }
-    Ok(())
-}
-
-fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
-    if prec >= style_prec {
-        return write_scalar(dst, value, prec);
-    }
-    let start = dst.len();
-    write_scalar(dst, value, style_prec)?;
-    if let Some(rel_dot) = dst.get(start..).and_then(|s| s.find('.')) {
-        let min_len = start + rel_dot + 1 + prec;
-        while dst.len() > min_len && dst.ends_with('0') {
-            dst.pop();
-        }
-        if dst.ends_with('.') {
-            dst.pop();
-        }
-    }
-    Ok(())
-}
-
-fn format_pt(pt: PointPt, prec: usize) -> Result<(String, String), SvgError> {
-    Ok((format_scalar(pt.x, prec)?, format_scalar(pt.y, prec)?))
-}
-
-fn format_opacity(alpha: u8, prec: usize) -> Result<String, SvgError> {
-    let mut s = String::with_capacity(12);
-    write_opacity(&mut s, alpha, prec)?;
-    Ok(s)
-}
-
-fn format_scalar(value: f64, prec: usize) -> Result<String, SvgError> {
-    let mut s = String::with_capacity(16);
-    write_scalar(&mut s, value, prec)?;
-    Ok(s)
-}
-
-/// Format stroke widths, dash lengths, and font sizes with at least `style_prec` decimals so low
-/// coordinate `prec` (e.g. `0`) never rounds hairlines (0.25 pt) or fractional font sizes to zero,
-/// while trimming superfluous trailing zeros beyond `prec`.
-fn format_style_scalar(value: f64, prec: usize, style_prec: usize) -> Result<String, SvgError> {
-    let mut s = String::with_capacity(16);
-    write_style_scalar(&mut s, value, prec, style_prec)?;
-    Ok(s)
-}
-
-fn is_formatted_zero(s: &str) -> bool {
-    let rest = s.strip_prefix('-').unwrap_or(s);
-    !rest.is_empty() && rest.bytes().all(|b| b == b'0' || b == b'.')
-}
-
-const fn is_valid_xml_char(ch: char) -> bool {
-    matches!(ch as u32, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10_FFFF)
-}
-
-fn escape_xml(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if !is_valid_xml_char(ch) {
-            continue;
-        }
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn build_editable_font_family(bundled_fonts: &[(&str, &[u8])], embed_faces: bool) -> String {
-    if !embed_faces {
-        return String::from(DEFAULT_FONT_FAMILY);
-    }
-    let mut stack = String::new();
-    for &(name, bytes) in bundled_fonts {
-        if !face_allows_svg_embedding(name, bytes) {
-            continue;
-        }
-        let quoted = format!("\"{}\"", escape_css_string(name));
-        stack.push_str(&escape_xml(&quoted));
-        stack.push_str(", ");
-    }
-    stack.push_str(DEFAULT_FONT_FAMILY);
-    stack
-}
-
-fn escape_css_string(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if !is_valid_xml_char(ch) {
-            continue;
-        }
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '>' => out.push_str("\\3e "),
-            '\n' => out.push_str("\\a "),
-            '\r' => out.push_str("\\d "),
-            '\u{000C}' => out.push_str("\\c "),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn escape_cdata_text(raw: &str) -> String {
-    raw.replace("]]>", "]]]]><![CDATA[>")
 }
 
 #[derive(Default)]
@@ -1539,138 +877,4 @@ fn is_valid_xml_name(name: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_svg_structure;
-    use crate::SVG_XMLNS;
-
-    #[test]
-    fn validator_accepts_tolerated_xml_constructs_and_entities() {
-        let fixtures = [
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!-- header comment -->\
-                 <svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 120 80\">\
-                 <style><![CDATA[.axis {{ stroke: #000; }}]]></style>\
-                 <text x=\"10\" y=\"20\" data-label=\"A &amp; B &#x03B1;\">1 &lt; 2 &amp; &#160; &#x03B2;</text>\
-                 </svg><!-- trailing comment -->"
-            ),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/>"),
-            format!("<?xml-stylesheet type=\"text/css\" href=\"fig.css\"?><svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"></svg>"),
-        ];
-        for fixture in fixtures {
-            validate_svg_structure(&fixture).unwrap_or_else(|err| panic!("expected valid fixture `{fixture}`, got {err}"));
-        }
-    }
-
-    #[test]
-    fn validator_rejects_malformed_xml_comments_cdata_attrs_and_entities() {
-        let invalid = [
-            format!("<!-- unclosed comment <svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/>"),
-            format!("<!-- bad -- comment --><svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/>"),
-            format!("<![CDATA[outside]]><svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/>"),
-            format!("stray text<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/><![CDATA[after]]>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"/>stray"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" id=\"a<b\"/>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" id=\"a\" id=\"b\"/>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" id=\"&#x0B;\"/>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" id=\"A & B\"/>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><text>&foo bar;</text></svg>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><g>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><1bad/></svg>"),
-            format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" 1bad=\"x\"/>"),
-        ];
-        for bad in invalid {
-            assert!(validate_svg_structure(&bad).is_err(), "expected validation failure for: {bad}");
-        }
-    }
-
-    #[test]
-    fn sec10_07_font_face_family_alignment_and_cdata_escaping() {
-        use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
-        use curvebook_palette::Rgba8;
-        use curvebook_text::{RichSpan, RichText};
-
-        use super::{escape_cdata_text, render_svg_with_bundled_fonts};
-        use crate::SvgExportOptions;
-
-        assert_eq!(escape_cdata_text("x]]>y"), "x]]]]><![CDATA[>y");
-
-        let mut scene = ChartScene::new("svg-sec10-07", "Font Alignment", 320.0, 120.0, Some(Rgba8::WHITE));
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::new(vec![
-                RichSpan::plain("Default Family "),
-                RichSpan { font_family: Some(String::from("ChartSerif")), ..RichSpan::plain("Explicit") },
-            ]),
-            anchor_pt: PointPt::new(20.0, 60.0),
-            font_size_pt: 12.0,
-            anchor: TextAnchor::Start,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-
-        let synthetic_fonts: &[(&str, &[u8])] = &[("Plot]]>Sans", b"\x00\x01\x00\x00fontbytes")];
-        let opts = SvgExportOptions { outline_text: false, embed_fonts: true, ..SvgExportOptions::default() };
-        let svg = render_svg_with_bundled_fonts(&scene, &opts, synthetic_fonts).expect("render svg with bundled fonts");
-
-        validate_svg_structure(&svg).expect("SVG with ]]> font name must pass XML validation");
-        assert!(svg.contains("@font-face"), "expected @font-face rule: {svg}");
-        assert!(svg.contains("Plot]]\\3e Sans"), "CSS font-family must escape '>' inside CDATA: {svg}");
-        assert_eq!(svg.matches("]]></style>").count(), 1, "CDATA must terminate exactly once at </style>: {svg}");
-        assert!(svg.contains("font-family=\"&quot;Plot]]\\3e Sans&quot;"), "text font-family must include aligned @font-face name: {svg}");
-        assert!(svg.contains("ChartSerif"), "explicit span font-family should remain in fallback stack: {svg}");
-
-        let no_embed = SvgExportOptions { outline_text: false, embed_fonts: false, ..SvgExportOptions::default() };
-        let plain_svg = render_svg_with_bundled_fonts(&scene, &no_embed, synthetic_fonts).expect("render without font embed");
-        assert!(!plain_svg.contains("@font-face"));
-        assert!(!plain_svg.contains("Plot]]"));
-    }
-
-    #[test]
-    fn transparent_bg_omits_sheet_background_and_preserves_foreground() {
-        use curvebook_chart::{ChartScene, FillPaint, Path2D, RectPt, ScenePrimitive};
-        use curvebook_palette::Rgba8;
-
-        use crate::{SvgExportOptions, render_svg, validate_svg_structure};
-
-        let mut scene = ChartScene::new("svg-trans", "Transparent SVG", 200.0, 120.0, Some(Rgba8::WHITE));
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(RectPt::new(20.0, 20.0, 60.0, 40.0)),
-            fill: Some(FillPaint::solid(Rgba8::rgb(12, 90, 180))),
-            stroke: None,
-            clip: None,
-        });
-
-        let opaque = render_svg(&scene, &SvgExportOptions { transparent_bg: false, ..SvgExportOptions::default() }).expect("opaque svg");
-        validate_svg_structure(&opaque).expect("opaque svg valid");
-        assert!(opaque.contains("fill=\"#FFFFFF\""), "opaque SVG must include white sheet background: {opaque}");
-        assert!(opaque.contains("fill=\"#0C5AB4\""), "opaque SVG must include foreground path: {opaque}");
-
-        let transparent = render_svg(&scene, &SvgExportOptions { transparent_bg: true, ..SvgExportOptions::default() }).expect("transparent svg");
-        validate_svg_structure(&transparent).expect("transparent svg valid");
-        assert!(!transparent.contains("fill=\"#FFFFFF\""), "transparent SVG must omit opaque white background: {transparent}");
-        assert!(transparent.contains("fill=\"#0C5AB4\""), "transparent SVG must preserve foreground path: {transparent}");
-    }
-
-    #[test]
-    fn aud11_07_svg_output_byte_budget_enforced_incrementally() {
-        use curvebook_chart::{ChartScene, Path2D, PointPt, ScenePrimitive, StrokePaint};
-        use curvebook_palette::Rgba8;
-
-        use super::{SvgError, SvgExportOptions, render_svg_with_limits};
-
-        let mut scene = ChartScene::new("svg-budget", "Budget", 200.0, 100.0, Some(Rgba8::WHITE));
-        for i in 0..50u32 {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(0.0, f64::from(i)), PointPt::new(100.0, f64::from(i))),
-                fill: None,
-                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
-                clip: None,
-            });
-        }
-        let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 1024).expect_err("must reject over-budget SVG");
-        assert!(matches!(err, SvgError::InvalidScene { .. }));
-    }
 }
