@@ -17,7 +17,7 @@ use curvebook_doc::{
     ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ResultCell, ResultStatus, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
     format_significant_digits,
 };
-use curvebook_fit::diagnostics::compute_covariance_diagnostics;
+use curvebook_fit::diagnostics::{compare_models_aicc, compute_covariance_diagnostics, compute_information_criteria};
 use curvebook_fit::{
     DatasetSeries, FitIdentifiability, FitStatus, HookContext, ModelComparisonOutcome, NonlinearFitResult, ParameterNote, SolverConfig,
     assemble_objective_hessian, compare_models_question, evaluate_fit_flags, get_builtin_model, greedy_hessian_reduction, hessian_condition_number,
@@ -265,6 +265,29 @@ fn r18_2_four_model_comparison_questions_and_prefer_well_defined_r_oracle() {
     oracles.assert_case(
         "model_comparison_q1_aicc",
         &[("aicc_a", ActualValue::from(a1.aicc_a)), ("aicc_b", ActualValue::from(a1.aicc_b)), ("delta_aicc", ActualValue::from(a1.delta_aicc))],
+    );
+
+    // Published D1 oracle: Burnham & Anderson (2002) §3.2 Table 3.2 p. 102 (Hald cement data, n = 13, 15 models).
+    let ba_case = oracles.case("burnham_anderson_2002_table3_2_cement_aicc").unwrap();
+    let n_ba = ba_case.input_f64(&oracles.file, "n").unwrap() as usize;
+    let p_free_ba: Vec<usize> = ba_case.input_f64_vec(&oracles.file, "p_free").unwrap().into_iter().map(|v| v as usize).collect();
+    let s2_ba = ba_case.input_f64_vec(&oracles.file, "s2").unwrap();
+    let aiccs: Vec<f64> =
+        s2_ba.iter().zip(&p_free_ba).map(|(&s2, &p)| compute_information_criteria(s2 * (n_ba as f64), n_ba, p).unwrap().aicc).collect();
+    let aicc_min = aiccs.iter().copied().fold(f64::INFINITY, f64::min);
+    let deltas: Vec<f64> = aiccs.iter().map(|&a| a - aicc_min).collect();
+    let raw_w: Vec<f64> = deltas.iter().map(|&d| (-0.5 * d).exp()).collect();
+    let sum_w: f64 = raw_w.iter().sum();
+    let weights: Vec<f64> = raw_w.iter().map(|&w| w / sum_w).collect();
+    let pair_12_124 = compare_models_aicc(s2_ba[0] * (n_ba as f64), p_free_ba[0], s2_ba[1] * (n_ba as f64), p_free_ba[1], n_ba).unwrap();
+    oracles.assert_case(
+        "burnham_anderson_2002_table3_2_cement_aicc",
+        &[
+            ("aicc_min", ActualValue::from(aicc_min)),
+            ("delta_aicc", ActualValue::from(deltas)),
+            ("akaike_weights", ActualValue::from(weights)),
+            ("pair_12_vs_124_delta", ActualValue::from(pair_12_124.delta_aicc)),
+        ],
     );
 
     // Pre-check `prefer_well_defined_fit`

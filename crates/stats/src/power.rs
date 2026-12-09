@@ -35,6 +35,12 @@
 //!   sizes for comparing independent proportions. *Biometrics*, 36(2), 343-346. doi:10.2307/2529990.
 //! - Freedman, L. S. (1982). Tables of the number of patients required in clinical trials using
 //!   the logrank test. *Statistics in Medicine*, 1(2), 121-129. doi:10.1002/sim.4780010204.
+//! - Jan, S.-L., & Shieh, G. (2011). Optimal sample sizes for Welch's test under various
+//!   allocation and cost considerations. *Behavior Research Methods*, 43(4), 1098-1106.
+//!   doi:10.3758/s13428-011-0095-7.
+//! - Moser, B. K., Stevens, G. R., & Watts, C. L. (1989). The two-sample *t* test versus
+//!   Satterthwaite's approximate *F* test. *Communications in Statistics - Theory and Methods*,
+//!   18(11), 3963-3975. doi:10.1080/03610928908830135.
 //! - Owen, D. B. (1965). The power of Student's t-test. *Journal of the American Statistical
 //!   Association*, 60(309), 320-333. doi:10.2307/2283156.
 //! - Schoenfeld, D. A. (1983). Sample-size formula for the proportional-hazards regression model.
@@ -54,7 +60,7 @@ use curvebook_math::dist::{
     norm_isf, norm_ppf, norm_sf, norm_two_sided_isf, schoenfeld_logrank_detectable_hr, schoenfeld_logrank_events, schoenfeld_logrank_power,
     student_t_isf, student_t_two_sided_isf, survival_sample_size_from_events,
 };
-use curvebook_math::quad::gauss_legendre_32;
+use curvebook_math::quad::{QuadOptions, gauss_legendre_32, integrate_adaptive};
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::special::ln_gamma;
 use curvebook_math::sum::SummaryMoments;
@@ -676,14 +682,28 @@ fn welch_satterthwaite_df(n1: f64, n2: f64, sd1: f64, sd2: f64) -> Result<f64, S
     if !n1.is_finite() || !n2.is_finite() || n1 <= 1.0 || n2 <= 1.0 {
         return Err(StatsError::InvalidParameter { name: "sample_size", value: n1 });
     }
-    let v1 = (sd1 * sd1) / n1;
-    let v2 = (sd2 * sd2) / n2;
-    let v_sum = v1 + v2;
-    let denom = (v1 * v1) / (n1 - 1.0) + (v2 * v2) / (n2 - 1.0);
-    if !v_sum.is_finite() || !denom.is_finite() || denom <= 0.0 {
+    if !sd1.is_finite() || sd1 <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "sd", value: sd1 });
+    }
+    if !sd2.is_finite() || sd2 <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "sd_group2", value: sd2 });
+    }
+    let s1 = sd1 / n1.sqrt();
+    let s2 = sd2 / n2.sqrt();
+    let scale = s1.max(s2);
+    if !scale.is_finite() || scale <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "df", value: f64::NAN });
     }
-    Ok((v_sum * v_sum) / denom)
+    let u1 = s1 / scale;
+    let u2 = s2 / scale;
+    let u_sum = u1 * u1 + u2 * u2;
+    let w1 = (u1 * u1) / u_sum;
+    let w2 = (u2 * u2) / u_sum;
+    let denom = (w1 * w1) / (n1 - 1.0) + (w2 * w2) / (n2 - 1.0);
+    if !denom.is_finite() || denom <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "df", value: f64::NAN });
+    }
+    Ok(1.0 / denom)
 }
 
 /// Resolve the unpaired-*t* effect to Cohen's `d` (or carry `(mean_diff, sd1, sd2)` for Welch's *t*-test
@@ -1122,6 +1142,178 @@ fn t_power(df: f64, delta: f64, alpha: f64, tail_mode: TailMode, numerator_df: O
     Ok(PowerEval { power, actual_df: Some(df), numerator_df, noncentrality_param: delta, critical_value: t_crit })
 }
 
+/// Exact unconditional power of Welch's unequal-variance two-sample *t*-test via
+/// Jan & Shieh (2011, Eq. 3) and Moser, Stevens & Watts (1989).
+///
+/// Conditions on the variance-ratio Beta variable
+/// `B = U_1 / (U_1 + U_2) ~ Beta((n1 - 1)/2, (n2 - 1)/2)` and integrates the conditional
+/// noncentral-*t* rejection probability over `theta in [0, pi/2]` via `B = sin^2(theta)`,
+/// which removes the integrable endpoint singularities at `n1 = 2` or `n2 = 2`.
+fn welch_exact_power(n1: f64, n2: f64, mean_diff: f64, sd1: f64, sd2: f64, alpha: f64, tail_mode: TailMode) -> Result<PowerEval, StatsError> {
+    if !n1.is_finite() || !n2.is_finite() || n1 <= 1.0 || n2 <= 1.0 {
+        return Err(StatsError::InvalidParameter { name: "sample_size", value: n1 });
+    }
+    if !mean_diff.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "mean_diff", value: mean_diff });
+    }
+    if !sd1.is_finite() || sd1 <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "sd", value: sd1 });
+    }
+    if !sd2.is_finite() || sd2 <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "sd_group2", value: sd2 });
+    }
+
+    let nu1 = n1 - 1.0;
+    let nu2 = n2 - 1.0;
+    let s1 = sd1 / n1.sqrt();
+    let s2 = sd2 / n2.sqrt();
+    let scale = s1.max(s2);
+    let u1 = s1 / scale;
+    let u2 = s2 / scale;
+    let u_sum = u1 * u1 + u2 * u2;
+    let w1 = (u1 * u1) / u_sum;
+    let w2 = (u2 * u2) / u_sum;
+    let se = scale * u_sum.sqrt();
+    let delta = mean_diff / se;
+    let df0 = welch_satterthwaite_df(n1, n2, sd1, sd2)?;
+
+    if !delta.is_finite() {
+        let t_crit = match tail_mode {
+            TailMode::TwoSided => student_t_two_sided_isf(alpha, df0)?,
+            TailMode::OneSided(OneSidedDirection::Greater) => student_t_isf(alpha, df0)?,
+            TailMode::OneSided(OneSidedDirection::Less) => -student_t_isf(alpha, df0)?,
+        };
+        let power = match tail_mode {
+            TailMode::TwoSided => 1.0,
+            TailMode::OneSided(OneSidedDirection::Greater) => {
+                if delta.is_sign_positive() {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            TailMode::OneSided(OneSidedDirection::Less) => {
+                if delta.is_sign_negative() {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        };
+        return Ok(PowerEval { power, actual_df: Some(df0), numerator_df: None, noncentrality_param: delta, critical_value: t_crit });
+    }
+
+    // Extreme variance-ratio or very large sample-size limits: exact to < 1e-10.
+    if w1 <= 1e-15 {
+        return t_power(nu2, delta, alpha, tail_mode, None);
+    }
+    if w2 <= 1e-15 {
+        return t_power(nu1, delta, alpha, tail_mode, None);
+    }
+    if nu1.min(nu2) >= 1e5 {
+        return t_power(df0, delta, alpha, tail_mode, None);
+    }
+
+    let t_crit_nom = match tail_mode {
+        TailMode::TwoSided => student_t_two_sided_isf(alpha, df0)?,
+        TailMode::OneSided(OneSidedDirection::Greater) => student_t_isf(alpha, df0)?,
+        TailMode::OneSided(OneSidedDirection::Less) => -student_t_isf(alpha, df0)?,
+    };
+
+    let nu_tot = nu1 + nu2;
+    let log_norm = 2.0_f64.ln() + ln_gamma(0.5 * nu_tot)? - ln_gamma(0.5 * nu1)? - ln_gamma(0.5 * nu2)?;
+    let integrand = |theta: f64| -> f64 {
+        let s = theta.sin();
+        let c = theta.cos();
+        let lp = if (nu1 - 1.0).abs() < f64::EPSILON && (nu2 - 1.0).abs() < f64::EPSILON {
+            log_norm
+        } else {
+            let t1 = if (nu1 - 1.0).abs() < f64::EPSILON {
+                0.0
+            } else if s <= 0.0 {
+                return 0.0;
+            } else {
+                (nu1 - 1.0) * s.ln()
+            };
+            let t2 = if (nu2 - 1.0).abs() < f64::EPSILON {
+                0.0
+            } else if c <= 0.0 {
+                return 0.0;
+            } else {
+                (nu2 - 1.0) * c.ln()
+            };
+            log_norm + t1 + t2
+        };
+        if !lp.is_finite() || lp < -745.0 {
+            return 0.0;
+        }
+        let dens = lp.exp();
+        let b = s * s;
+        let om_b = c * c;
+        let a1 = (w1 * b) / nu1;
+        let a2 = (w2 * om_b) / nu2;
+        let s_a = a1 + a2;
+        let denom_df = (a1 * a1) / nu1 + (a2 * a2) / nu2;
+        if !s_a.is_finite() || !denom_df.is_finite() || denom_df <= 0.0 {
+            return 0.0;
+        }
+        let nu_hat = (s_a * s_a) / denom_df;
+        let scale_t = (nu_tot * s_a).sqrt();
+        let p_cond = match tail_mode {
+            TailMode::TwoSided => {
+                let Ok(tc) = student_t_two_sided_isf(alpha, nu_hat) else {
+                    return f64::NAN;
+                };
+                let crit = tc * scale_t;
+                let (Ok(hi), Ok(lo)) = (nct_sf(crit, nu_tot, delta), nct_cdf(-crit, nu_tot, delta)) else {
+                    return f64::NAN;
+                };
+                (hi + lo).clamp_or_lo(0.0, 1.0)
+            }
+            TailMode::OneSided(OneSidedDirection::Greater) => {
+                let Ok(tc) = student_t_isf(alpha, nu_hat) else {
+                    return f64::NAN;
+                };
+                let crit = tc * scale_t;
+                nct_sf(crit, nu_tot, delta).map_or(f64::NAN, |p| p.clamp_or_lo(0.0, 1.0))
+            }
+            TailMode::OneSided(OneSidedDirection::Less) => {
+                let Ok(tc) = student_t_isf(alpha, nu_hat) else {
+                    return f64::NAN;
+                };
+                let crit = tc * scale_t;
+                nct_cdf(-crit, nu_tot, delta).map_or(f64::NAN, |p| p.clamp_or_lo(0.0, 1.0))
+            }
+        };
+        p_cond * dens
+    };
+
+    let opts = QuadOptions { abs_tol: 1e-10, rel_tol: 1e-9, max_subdivisions: 256 };
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let integral = if nu1 > 1.0 && nu2 > 1.0 {
+        let theta_mode = ((nu1 - 1.0) / (nu_tot - 2.0)).clamp_or_lo(0.0, 1.0).sqrt().asin();
+        let (lo, hi) = if nu_tot > 200.0 {
+            let sigma_theta = (2.0 * nu_tot).sqrt().recip();
+            ((theta_mode - 12.0 * sigma_theta).max(0.0), (theta_mode + 12.0 * sigma_theta).min(half_pi))
+        } else {
+            (0.0, half_pi)
+        };
+        let left = integrate_adaptive(integrand, lo, theta_mode, opts)?;
+        let right = integrate_adaptive(integrand, theta_mode, hi, opts)?;
+        left + right
+    } else {
+        integrate_adaptive(integrand, 0.0, half_pi, opts)?
+    };
+
+    Ok(PowerEval {
+        power: integral.clamp_or_lo(0.0, 1.0),
+        actual_df: Some(df0),
+        numerator_df: None,
+        noncentrality_param: delta,
+        critical_value: t_crit_nom,
+    })
+}
+
 fn z_critical_value(alpha: f64, tail_mode: TailMode) -> Result<f64, StatsError> {
     Ok(match tail_mode {
         TailMode::TwoSided => norm_two_sided_isf(alpha)?,
@@ -1423,10 +1615,7 @@ fn eval_power_at(ctx: &ResolvedContext, n1: f64, n2_explicit: Option<f64>) -> Re
         ResolvedEffect::UnpairedT { d, welch_sds, .. } => {
             let n2 = eff_n2.unwrap_or(ctx.allocation_ratio * n1);
             if let Some((mean_diff, sd1, sd2)) = welch_sds {
-                let df = welch_satterthwaite_df(n1, n2, *sd1, *sd2)?;
-                let se = ((sd1 * sd1) / n1 + (sd2 * sd2) / n2).sqrt();
-                let delta = *mean_diff / se;
-                t_power(df, delta, ctx.alpha, ctx.tail_mode, None)
+                welch_exact_power(n1, n2, *mean_diff, *sd1, *sd2, ctx.alpha, ctx.tail_mode)
             } else {
                 let df = n1 + n2 - 2.0;
                 if n1 < 1.0 || n2 < 1.0 || df <= 0.0 {
@@ -1880,6 +2069,59 @@ fn solve_t_delta(df: f64, alpha: f64, tail_mode: TailMode, target_power: f64) ->
     Err(StatsError::NotConverged { algorithm: "solve_t_delta" })
 }
 
+fn solve_welch_mean_diff(n1: f64, n2: f64, sd1: f64, sd2: f64, alpha: f64, tail_mode: TailMode, target_power: f64) -> Result<f64, StatsError> {
+    let p_zero = welch_exact_power(n1, n2, 0.0, sd1, sd2, alpha, tail_mode)?.power;
+    if (p_zero - target_power).abs() <= 1e-13 && matches!(tail_mode, TailMode::OneSided(_)) {
+        return Ok(0.0);
+    }
+    if matches!(tail_mode, TailMode::TwoSided) && target_power <= p_zero {
+        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
+    }
+
+    let search_positive = match tail_mode {
+        TailMode::TwoSided | TailMode::OneSided(OneSidedDirection::Greater) => target_power >= p_zero,
+        TailMode::OneSided(OneSidedDirection::Less) => target_power < p_zero,
+    };
+
+    let se = ((sd1 * sd1) / n1 + (sd2 * sd2) / n2).sqrt();
+    let eval = |delta: f64| -> f64 { welch_exact_power(n1, n2, delta * se, sd1, sd2, alpha, tail_mode).map_or(f64::NAN, |e| e.power - target_power) };
+    let f_zero = p_zero - target_power;
+    if search_positive {
+        let mut lo = 0.0_f64;
+        let mut f_lo = f_zero;
+        let mut hi = 2.0_f64;
+        for _ in 0..48 {
+            let f_hi = eval(hi);
+            if !f_hi.is_finite() {
+                break;
+            }
+            if f_lo * f_hi <= 0.0 {
+                return Ok(brent_root(eval, lo, hi, ROOT_TOL)? * se);
+            }
+            lo = hi;
+            f_lo = f_hi;
+            hi *= 2.0;
+        }
+    } else {
+        let mut hi = 0.0_f64;
+        let mut f_hi = f_zero;
+        let mut lo = -2.0_f64;
+        for _ in 0..48 {
+            let f_lo = eval(lo);
+            if !f_lo.is_finite() {
+                break;
+            }
+            if f_lo * f_hi <= 0.0 {
+                return Ok(brent_root(eval, lo, hi, ROOT_TOL)? * se);
+            }
+            hi = lo;
+            f_hi = f_lo;
+            lo *= 2.0;
+        }
+    }
+    Err(StatsError::NotConverged { algorithm: "solve_welch_mean_diff" })
+}
+
 fn solve_anova_f(k: usize, n_per_group: f64, alpha: f64, target_power: f64) -> Result<f64, StatsError> {
     let df1 = (k - 1) as f64;
     let df2 = (k as f64) * (n_per_group - 1.0);
@@ -2043,10 +2285,7 @@ fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_explicit: Opti
     match &mut ctx.effect {
         ResolvedEffect::UnpairedT { d, welch_sds, .. } => {
             if let Some((mean_diff, sd1, sd2)) = welch_sds {
-                let df = welch_satterthwaite_df(n1, n2, *sd1, *sd2)?;
-                let delta = solve_t_delta(df, ctx.alpha, ctx.tail_mode, target_power)?;
-                let se = ((*sd1 * *sd1) / n1 + (*sd2 * *sd2) / n2).sqrt();
-                *mean_diff = delta * se;
+                *mean_diff = solve_welch_mean_diff(n1, n2, *sd1, *sd2, ctx.alpha, ctx.tail_mode, target_power)?;
                 let eff_sd = ((ctx.allocation_ratio * *sd1 * *sd1 + *sd2 * *sd2) / (ctx.allocation_ratio + 1.0)).sqrt();
                 *d = *mean_diff / eff_sd;
             } else {
@@ -2283,7 +2522,7 @@ fn build_convention_notes(ctx: &ResolvedContext) -> Vec<String> {
                 None => format!("n2/n1 = {:.3}", ctx.allocation_ratio),
             };
             if matches!(&ctx.effect, ResolvedEffect::UnpairedT { welch_sds: Some(_), .. }) {
-                notes.push(format!("Unpaired Welch t-test using Welch-Satterthwaite df and exact noncentral-t distribution ({alloc_desc})."));
+                notes.push(format!("Unpaired Welch t-test using exact unconditional power (Jan & Shieh 2011; {alloc_desc})."));
             } else {
                 notes.push(format!("Unpaired Student t-test using exact noncentral-t distribution ({alloc_desc})."));
             }

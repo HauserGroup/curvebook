@@ -867,6 +867,93 @@
         "kind": "abs",
         "tol": 1e-05
       }
+    },
+    {
+      "id": "welch_unpaired_t_power_n5_n25",
+      "kind": "exact",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §12 (Jan & Shieh 2011 Eq. 3 exact unconditional Welch power via scipy.integrate.quad over B in (0, 1) + scipy.stats.beta.pdf/nct)",
+      "inputs": {
+        "n1": 5.0,
+        "n2": 25.0,
+        "mean_diff": 10.0,
+        "sd1": 10.0,
+        "sd2": 1.0,
+        "alpha": 0.05
+      },
+      "assertions": [
+        {
+          "name": "df",
+          "expected": 4.0160133226577841,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "ncp",
+          "expected": 2.2338352580438512,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "crit",
+          "expected": 2.7720844833608012,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "power",
+          "expected": 0.40200359784553646,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        }
+      ]
+    },
+    {
+      "id": "welch_unpaired_t_exact_small_and_onesided",
+      "kind": "exact",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §12 (Jan & Shieh 2011 Eq. 3 exact Welch power at n1=n2=2, n1=6/n2=10 two-sided and one-sided via scipy.integrate.quad)",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "n2_n2_two_sided",
+          "expected": 0.11581863572207826,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "n6_n10_two_sided",
+          "expected": 0.26542229967794329,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "n6_n10_greater",
+          "expected": 0.39006609542146703,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        },
+        {
+          "name": "n6_n10_less",
+          "expected": 0.39006609542146703,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-08
+          }
+        }
+      ]
     }
   ]
 }

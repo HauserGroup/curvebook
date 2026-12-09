@@ -202,7 +202,7 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
     let ok_h = solve_power(&unr.with_sample_size(10.0)).unwrap();
     assert!(ok_h.effect_size.abs() <= PI && ok_h.achieved_power >= 0.90 - 1e-9);
 
-    // 2. Welch unpaired t power R oracle & MDE round-trip (R2-S02-03).
+    // 2. Exact unconditional Welch unpaired t power (Jan & Shieh 2011 Eq. 3) & MDE round-trip.
     let welch = solve_power(
         &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
             .with_target(PowerSolveTarget::Power)
@@ -212,8 +212,12 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
             .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 10.0, sd: 10.0, sd_group2: Some(1.0), within_pair_correlation: None }),
     )
     .unwrap();
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("power_and_roc.json", include_str!("../oracles/power_and_roc.json")).unwrap();
-    oracles.assert_case(
+    let sm_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "scipy_statsmodels_oracles.json",
+        include_str!("../oracles/scipy_statsmodels_oracles.json"),
+    )
+    .unwrap();
+    sm_oracles.assert_case(
         "welch_unpaired_t_power_n5_n25",
         &[
             ("df", welch.actual_df.unwrap().into()),
@@ -222,6 +226,106 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
             ("power", welch.achieved_power.into()),
         ],
     );
+
+    // Small-sample endpoint-singularity (n1 = n2 = 2) and one-sided exact Welch power checks.
+    let w_n2 = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(2.0)
+            .with_sample_size_group2(2.0)
+            .with_alpha(0.05)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 3.0, sd: 1.0, sd_group2: Some(2.0), within_pair_correlation: None }),
+    )
+    .unwrap();
+    let w_6_10 = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(6.0)
+            .with_sample_size_group2(10.0)
+            .with_alpha(0.05)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.5, sd: 1.0, sd_group2: Some(3.0), within_pair_correlation: None }),
+    )
+    .unwrap();
+    let w_gt = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(6.0)
+            .with_sample_size_group2(10.0)
+            .with_alpha(0.05)
+            .with_tail(TailMode::OneSided(OneSidedDirection::Greater))
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.5, sd: 1.0, sd_group2: Some(3.0), within_pair_correlation: None }),
+    )
+    .unwrap();
+    let w_lt = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(6.0)
+            .with_sample_size_group2(10.0)
+            .with_alpha(0.05)
+            .with_tail(TailMode::OneSided(OneSidedDirection::Less))
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: -1.5, sd: 1.0, sd_group2: Some(3.0), within_pair_correlation: None }),
+    )
+    .unwrap();
+    sm_oracles.assert_case(
+        "welch_unpaired_t_exact_small_and_onesided",
+        &[
+            ("n2_n2_two_sided", w_n2.achieved_power.into()),
+            ("n6_n10_two_sided", w_6_10.achieved_power.into()),
+            ("n6_n10_greater", w_gt.achieved_power.into()),
+            ("n6_n10_less", w_lt.achieved_power.into()),
+        ],
+    );
+
+    // Degenerate Welch inputs: extreme variance ratio, sigma -> 0 saturation, and NaN/Inf/<=0 guards.
+    let w_extreme = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(10.0)
+            .with_sample_size_group2(10.0)
+            .with_alpha(0.05)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.0, sd: 1e-10, sd_group2: Some(1.0), within_pair_correlation: None }),
+    )
+    .unwrap();
+    let one_sample = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::OneSampleT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(10.0)
+            .with_alpha(0.05)
+            .with_effect(PowerEffectSpec::Standardized(1.0)),
+    )
+    .unwrap();
+    assert_close(w_extreme.achieved_power, one_sample.achieved_power, 1e-10, "extreme variance ratio -> one-sample t(n2-1)");
+
+    let w_tiny_sd = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_sample_size(5.0)
+            .with_sample_size_group2(5.0)
+            .with_alpha(0.05)
+            .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.0, sd: 1e-200, sd_group2: Some(1e-200), within_pair_correlation: None }),
+    )
+    .unwrap();
+    assert_close(w_tiny_sd.achieved_power, 1.0, 1e-12, "sigma -> 0 saturates cleanly to 1");
+
+    for bad in [
+        PowerEffectSpec::MeanDiffAndSd { mean_diff: f64::NAN, sd: 1.0, sd_group2: Some(1.0), within_pair_correlation: None },
+        PowerEffectSpec::MeanDiffAndSd { mean_diff: f64::INFINITY, sd: 1.0, sd_group2: Some(1.0), within_pair_correlation: None },
+        PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.0, sd: 0.0, sd_group2: Some(1.0), within_pair_correlation: None },
+        PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.0, sd: 1.0, sd_group2: Some(f64::NAN), within_pair_correlation: None },
+        PowerEffectSpec::MeanDiffAndSd { mean_diff: 1.0, sd: 1.0, sd_group2: Some(f64::INFINITY), within_pair_correlation: None },
+    ] {
+        assert!(matches!(
+            solve_power(
+                &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+                    .with_target(PowerSolveTarget::Power)
+                    .with_sample_size(5.0)
+                    .with_sample_size_group2(5.0)
+                    .with_alpha(0.05)
+                    .with_effect(bad),
+            ),
+            Err(StatsError::InvalidParameter { .. })
+        ));
+    }
     let wmde = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
         .with_target(PowerSolveTarget::DetectableEffect)
         .with_sample_size(8.0)

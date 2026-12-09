@@ -28,7 +28,7 @@ import sys
 
 import numpy as np
 import scipy
-from scipy import optimize, stats
+from scipy import integrate, optimize, stats
 import statsmodels
 import statsmodels.api as sm
 from statsmodels.stats.diagnostic import lilliefors, normal_ad
@@ -346,6 +346,57 @@ def update_scipy_statsmodels_oracles() -> None:
         return_results=True,
     )
     oracle_io.set_expected(cf, "two_proportions_pooled_null_unpooled_alt_51_3", float(tp_res.power))
+
+    # 12. Exact unconditional Welch two-sample t-test power (Jan & Shieh 2011 Eq. 3 via scipy.integrate.quad over B in (0, 1))
+    def welch_exact_scipy(n1: float, n2: float, diff: float, sd1: float, sd2: float, alpha: float, tail: str = "two-sided") -> tuple[float, float, float, float]:
+        nu1, nu2 = n1 - 1.0, n2 - 1.0
+        v1, v2 = (sd1 * sd1) / n1, (sd2 * sd2) / n2
+        df0 = (v1 + v2) ** 2 / (v1 * v1 / nu1 + v2 * v2 / nu2)
+        delta = diff / math.sqrt(v1 + v2)
+        w1, w2 = v1 / (v1 + v2), v2 / (v1 + v2)
+        nu_tot = nu1 + nu2
+        crit0 = float(stats.t.ppf(1.0 - alpha / 2.0 if tail == "two-sided" else 1.0 - alpha, df0))
+
+        def integrand(b: float) -> float:
+            a1 = w1 * b / nu1
+            a2 = w2 * (1.0 - b) / nu2
+            s_a = a1 + a2
+            nu_hat = (s_a * s_a) / ((a1 * a1) / nu1 + (a2 * a2) / nu2)
+            scale_t = math.sqrt(nu_tot * s_a)
+            if tail == "two-sided":
+                c = float(stats.t.ppf(1.0 - alpha / 2.0, nu_hat)) * scale_t
+                p = float(stats.nct.sf(c, nu_tot, delta) + stats.nct.cdf(-c, nu_tot, delta))
+            elif tail == "greater":
+                c = float(stats.t.ppf(1.0 - alpha, nu_hat)) * scale_t
+                p = float(stats.nct.sf(c, nu_tot, delta))
+            else:
+                c = float(stats.t.ppf(1.0 - alpha, nu_hat)) * scale_t
+                p = float(stats.nct.cdf(-c, nu_tot, delta))
+            return p * float(stats.beta.pdf(b, 0.5 * nu1, 0.5 * nu2))
+
+        pwr, _ = integrate.quad(integrand, 0.0, 1.0, epsabs=1e-12, epsrel=1e-11)
+        return float(df0), float(delta), crit0, float(pwr)
+
+    w_inp = oracle_io.get_inputs(cf, "welch_unpaired_t_power_n5_n25")
+    w_df, w_ncp, w_crit, w_pwr = welch_exact_scipy(
+        float(w_inp["n1"]), float(w_inp["n2"]), float(w_inp["mean_diff"]), float(w_inp["sd1"]), float(w_inp["sd2"]), float(w_inp["alpha"])
+    )
+    oracle_io.set_expected_many(
+        cf,
+        "welch_unpaired_t_power_n5_n25",
+        {"df": w_df, "ncp": w_ncp, "crit": w_crit, "power": w_pwr},
+    )
+
+    w2_inp = oracle_io.get_inputs(cf, "welch_unpaired_t_exact_small_and_onesided")
+    _, _, _, p_n2 = welch_exact_scipy(2.0, 2.0, 3.0, 1.0, 2.0, 0.05, "two-sided")
+    _, _, _, p_6_10 = welch_exact_scipy(6.0, 10.0, 1.5, 1.0, 3.0, 0.05, "two-sided")
+    _, _, _, p_gt = welch_exact_scipy(6.0, 10.0, 1.5, 1.0, 3.0, 0.05, "greater")
+    _, _, _, p_lt = welch_exact_scipy(6.0, 10.0, -1.5, 1.0, 3.0, 0.05, "less")
+    oracle_io.set_expected_many(
+        cf,
+        "welch_unpaired_t_exact_small_and_onesided",
+        {"n2_n2_two_sided": p_n2, "n6_n10_two_sided": p_6_10, "n6_n10_greater": p_gt, "n6_n10_less": p_lt},
+    )
 
     oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
     oracle_io.save_case_file(path, cf)
