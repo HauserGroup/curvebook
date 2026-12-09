@@ -30,8 +30,8 @@ fn load_pharma_r452() -> CaseFile {
 
 use crate::common::{
     assert_converged, assert_params_approx, cfg_rules, dataset_param_val, dsl_compile, find_derived, find_param_ds, fit_default, fit_with, nl_fast,
-    param_ds_val, rule_col_title, rule_const, rule_hook, rule_local, rule_local_bounds, rule_shared, rule_shared_bounds, series_from_pts, series_xy,
-    xy_sheet,
+    param_ds_val, param_val, rule_col_title, rule_const, rule_hook, rule_local, rule_local_bounds, rule_shared, rule_shared_bounds, series_from_pts,
+    series_xy, xy_sheet,
 };
 
 fn info_hook(param: &str, sheet_id: &str, constant: &str) -> ParameterRule {
@@ -996,6 +996,63 @@ fn rout_outlier_elimination_q1_percent_and_guards_oracle() {
         pt.n = Some(3.0);
     }
     assert!(matches!(fit_nonlinear(ag_m.as_ref(), &[pre_ds], &HookContext::default(), &rout_cfg), Err(FitError::RequiresRawReplicates)));
+}
+
+#[test]
+fn motulsky_brown_2006_published_rout_worked_examples() {
+    let oracles = CaseFile::from_json_str("solver_weighting_rout.json", include_str!("../oracles/solver_weighting_rout.json")).unwrap();
+    let decay = get_builtin_model("one_phase_decay").unwrap();
+
+    // Worked example 1 (Figs. 16, 18, 21 & Table 1): one-phase decay with outliers (X=3 at Q=1%; X=1,3 at Q=5%).
+    let c1 = oracles.case("motulsky_brown_2006_fig16_18_21_table1").unwrap();
+    let x1 = c1.input_f64_vec(&oracles.file, "x").unwrap();
+    let y1 = c1.input_f64_vec(&oracles.file, "y").unwrap();
+    let ds1 = series_xy(0, "MB2006_Ex1", &x1, &y1);
+
+    let ols = fit_default(decay.as_ref(), std::slice::from_ref(&ds1));
+    assert_converged(&ols, "MB2006 Ex1 OLS");
+    let ols_y0 = param_val(&ols, "Y0");
+    let ols_plateau = param_val(&ols, "Plateau");
+    let ols_k = param_val(&ols, "K");
+
+    let rob_cfg = SolverConfig { method: FitMethod::RobustCauchy, ..SolverConfig::default() };
+    let rob = fit_with(decay.as_ref(), std::slice::from_ref(&ds1), &rob_cfg);
+    assert_converged(&rob, "MB2006 Ex1 Robust");
+    let rob_y0 = param_val(&rob, "Y0");
+    let rob_plateau = param_val(&rob, "Plateau");
+    let rob_k = param_val(&rob, "K");
+    let rob_rsdr = rob.datasets[0].rsdr.expect("robust RSDR");
+
+    let rout_q1_cfg = SolverConfig { method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, ..SolverConfig::default() };
+    let rout_q1 = fit_with(decay.as_ref(), std::slice::from_ref(&ds1), &rout_q1_cfg);
+    assert_converged(&rout_q1, "MB2006 Ex1 ROUT Q=1%");
+    assert_eq!(rout_q1.rout.as_ref().unwrap().outlier_indices, vec![3]);
+    let q1_y0 = param_val(&rout_q1, "Y0");
+    let q1_plateau = param_val(&rout_q1, "Plateau");
+    let q1_k = param_val(&rout_q1, "K");
+
+    let rout_q5_cfg = SolverConfig { method: FitMethod::RoutOutlierElimination { fdr_q_percent: 5.0 }, ..SolverConfig::default() };
+    let rout_q5 = fit_with(decay.as_ref(), std::slice::from_ref(&ds1), &rout_q5_cfg);
+    assert_converged(&rout_q5, "MB2006 Ex1 ROUT Q=5%");
+    assert_eq!(rout_q5.rout.as_ref().unwrap().outlier_indices, vec![1, 3]);
+
+    oracles.assert_case(
+        "motulsky_brown_2006_fig16_18_21_table1",
+        &[
+            ("ols_span", (ols_y0 - ols_plateau).into()),
+            ("ols_k", ols_k.into()),
+            ("ols_plateau", ols_plateau.into()),
+            ("robust_span", (rob_y0 - rob_plateau).into()),
+            ("robust_k", rob_k.into()),
+            ("robust_plateau", rob_plateau.into()),
+            ("robust_rsdr", rob_rsdr.into()),
+            ("rout_q1_span", (q1_y0 - q1_plateau).into()),
+            ("rout_q1_k", q1_k.into()),
+            ("rout_q1_plateau", q1_plateau.into()),
+            ("rout_q1_outliers", ActualValue::Int(rout_q1.n_outliers_excluded as i64)),
+            ("rout_q5_outliers", ActualValue::Int(rout_q5.n_outliers_excluded as i64)),
+        ],
+    );
 }
 
 #[test]

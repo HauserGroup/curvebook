@@ -588,6 +588,115 @@
           }
         }
       ]
+    },
+    {
+      "id": "motulsky_brown_2006_fig16_18_21_table1",
+      "kind": "published",
+      "source": "Motulsky & Brown (2006) BMC Bioinformatics 7:123, Figs. 16, 18, 21 & Table 1 (pp. 16-18): one-phase exponential decay with outliers (N=13, K=3, df=10)",
+      "inputs": {
+        "x": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "y": [1105.7, 550.60000000000002, 566.60000000000002, 136, 440.69999999999999, 329.60000000000002, 302.60000000000002, 220.80000000000001, 136.90000000000001, 20.300000000000001, 48, -1, 68.299999999999997]
+      },
+      "settings": {
+        "model": "one_phase_decay"
+      },
+      "assertions": [
+        {
+          "name": "ols_span",
+          "expected": 931.5,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.5
+          }
+        },
+        {
+          "name": "ols_k",
+          "expected": 0.37240000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.001
+          }
+        },
+        {
+          "name": "ols_plateau",
+          "expected": 73.310000000000002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.5
+          }
+        },
+        {
+          "name": "robust_span",
+          "expected": 1142,
+          "comparator": {
+            "kind": "abs",
+            "tol": 5
+          }
+        },
+        {
+          "name": "robust_k",
+          "expected": 0.21529999999999999,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.002
+          }
+        },
+        {
+          "name": "robust_plateau",
+          "expected": -67.439999999999998,
+          "comparator": {
+            "kind": "abs",
+            "tol": 3
+          }
+        },
+        {
+          "name": "robust_rsdr",
+          "expected": 78.239999999999995,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1
+          }
+        },
+        {
+          "name": "rout_q1_span",
+          "expected": 1002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1
+          }
+        },
+        {
+          "name": "rout_q1_k",
+          "expected": 0.22120000000000001,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.00050000000000000001
+          }
+        },
+        {
+          "name": "rout_q1_plateau",
+          "expected": -38.170000000000002,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.10000000000000001
+          }
+        },
+        {
+          "name": "rout_q1_outliers",
+          "expected": 1,
+          "comparator": {
+            "kind": "exact"
+          }
+        },
+        {
+          "name": "rout_q5_outliers",
+          "expected": 2,
+          "comparator": {
+            "kind": "exact"
+          }
+        }
+      ],
+      "notes": "Fig. 16 prints simulated Y values rounded to 1 decimal place, shifting OLS K by ~8e-4 and Plateau by ~0.35 relative to full-precision inputs (confirmed by R stats::nls)."
     }
   ]
 }
