@@ -37,7 +37,8 @@ use scale_and_app::show_native_graphics_error_dialog;
 use scale_and_app::{
     AdapterCandidate, app_icon, build_wgpu_configuration, classify_wgpu_surface_status, format_graphics_init_diagnostic_for_platform,
     format_graphics_init_error, format_graphics_runtime_diagnostic, format_graphics_runtime_diagnostic_for_platform,
-    format_no_compatible_windows_adapter_error, is_macos_app_bundle_exe, queue_runtime_graphics_error, select_windows_adapter_index,
+    format_no_compatible_windows_adapter_error, is_macos_app_bundle_exe, queue_runtime_graphics_error, rank_windows_adapter_indices,
+    resolve_windows_wgpu_backends, select_windows_adapter_index,
 };
 pub use scale_and_app::{
     NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,

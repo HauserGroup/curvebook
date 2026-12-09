@@ -801,6 +801,23 @@ fn build_wgpu_configuration_preserves_low_latency_surface_config() {
 }
 
 #[test]
+fn windows_default_backends_avoid_vulkan_and_honor_env_overrides() {
+    use eframe::egui_wgpu::wgpu::{BackendOptions, Backends};
+
+    let default_backends = super::resolve_windows_wgpu_backends(None);
+    assert_eq!(default_backends, Backends::DX12);
+    assert!(!default_backends.contains(Backends::VULKAN));
+    assert!(!default_backends.contains(Backends::GL));
+
+    assert_eq!(super::resolve_windows_wgpu_backends(Some(Backends::VULKAN)), Backends::VULKAN);
+    assert_eq!(super::resolve_windows_wgpu_backends(Some(Backends::DX12 | Backends::VULKAN)), Backends::DX12 | Backends::VULKAN);
+
+    // Ensure `BackendOptions::from_env_or_default()` used in the `cfg(target_os = "windows")`
+    // configuration block compiles cleanly against `wgpu` on all host targets.
+    let _opts = BackendOptions::from_env_or_default();
+}
+
+#[test]
 fn windows_adapter_selector_ranks_power_preference_backends_and_warp_fallback() {
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
 
@@ -810,6 +827,8 @@ fn windows_adapter_selector_ranks_power_preference_backends_and_warp_fallback() 
         AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, surface_supported: true, name: "Intel Iris Xe (DX12)" },
         AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: true, name: "Microsoft Basic Render Driver" },
     ];
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower), vec![2, 0, 1, 3]);
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance), vec![1, 2, 0, 3]);
     // LowPower prefers IntegratedGpu DX12 over IntegratedGpu Vulkan and over DiscreteGpu DX12.
     assert_eq!(super::select_windows_adapter_index(&hybrid, PowerPreference::LowPower), Some(2));
     // HighPerformance prefers DiscreteGpu DX12 over IntegratedGpu.

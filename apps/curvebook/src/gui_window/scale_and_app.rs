@@ -262,6 +262,11 @@ pub(super) fn classify_wgpu_surface_status(
 }
 
 #[cfg(any(target_os = "windows", test))]
+pub(super) fn resolve_windows_wgpu_backends(env_override: Option<eframe::egui_wgpu::wgpu::Backends>) -> eframe::egui_wgpu::wgpu::Backends {
+    env_override.unwrap_or(eframe::egui_wgpu::wgpu::Backends::DX12)
+}
+
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AdapterCandidate<'a> {
     pub(super) backend: eframe::egui_wgpu::wgpu::Backend,
@@ -271,46 +276,61 @@ pub(super) struct AdapterCandidate<'a> {
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn windows_adapter_rank_key(
+    backend: eframe::egui_wgpu::wgpu::Backend,
+    device_type: eframe::egui_wgpu::wgpu::DeviceType,
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+) -> (u8, u8) {
+    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
+
+    let device_rank = match power_preference {
+        PowerPreference::HighPerformance => match device_type {
+            DeviceType::DiscreteGpu => 0,
+            DeviceType::IntegratedGpu => 1,
+            DeviceType::VirtualGpu => 2,
+            DeviceType::Other => 3,
+            DeviceType::Cpu => 4,
+        },
+        PowerPreference::LowPower | PowerPreference::None => match device_type {
+            DeviceType::IntegratedGpu => 0,
+            DeviceType::DiscreteGpu => 1,
+            DeviceType::VirtualGpu => 2,
+            DeviceType::Other => 3,
+            DeviceType::Cpu => 4,
+        },
+    };
+
+    let backend_rank = match backend {
+        Backend::Dx12 => 0,
+        Backend::Vulkan => 1,
+        Backend::Gl => 2,
+        Backend::Metal | Backend::BrowserWebGpu | Backend::Noop => 3,
+    };
+
+    (device_rank, backend_rank)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn rank_windows_adapter_indices(
+    candidates: &[AdapterCandidate<'_>],
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..candidates.len()).collect();
+    indices.sort_by_key(|&idx| {
+        let (device_rank, backend_rank) = candidates
+            .get(idx)
+            .map_or((u8::MAX, u8::MAX), |c| windows_adapter_rank_key(c.backend, c.device_type, power_preference));
+        (device_rank, backend_rank, idx)
+    });
+    indices
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(super) fn select_windows_adapter_index(
     candidates: &[AdapterCandidate<'_>],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
 ) -> Option<usize> {
-    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
-
-    let device_rank = |device_type: DeviceType| -> u8 {
-        match power_preference {
-            PowerPreference::HighPerformance => match device_type {
-                DeviceType::DiscreteGpu => 0,
-                DeviceType::IntegratedGpu => 1,
-                DeviceType::VirtualGpu => 2,
-                DeviceType::Other => 3,
-                DeviceType::Cpu => 4,
-            },
-            PowerPreference::LowPower | PowerPreference::None => match device_type {
-                DeviceType::IntegratedGpu => 0,
-                DeviceType::DiscreteGpu => 1,
-                DeviceType::VirtualGpu => 2,
-                DeviceType::Other => 3,
-                DeviceType::Cpu => 4,
-            },
-        }
-    };
-
-    let backend_rank = |backend: Backend| -> u8 {
-        match backend {
-            Backend::Dx12 => 0,
-            Backend::Vulkan => 1,
-            Backend::Gl => 2,
-            Backend::Metal | Backend::BrowserWebGpu | Backend::Noop => 3,
-        }
-    };
-
-    candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, candidate)| candidate.surface_supported)
-        .min_by_key(|(idx, candidate)| (device_rank(candidate.device_type), backend_rank(candidate.backend), *idx))
-        .map(|(idx, _)| idx)
+    rank_windows_adapter_indices(candidates, power_preference).into_iter().find(|&idx| candidates.get(idx).is_some_and(|c| c.surface_supported))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -329,26 +349,23 @@ pub(super) fn format_no_compatible_windows_adapter_error(candidates: &[AdapterCa
 #[cfg(target_os = "windows")]
 fn build_windows_adapter_selector(power_preference: eframe::egui_wgpu::wgpu::PowerPreference) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
     Arc::new(move |adapters, surface| {
-        let infos: Vec<(eframe::egui_wgpu::wgpu::AdapterInfo, bool)> = adapters
-            .iter()
-            .map(|adapter| {
-                let supported = surface.is_none_or(|s| adapter.is_surface_supported(s));
-                (adapter.get_info(), supported)
-            })
-            .collect();
+        let infos: Vec<eframe::egui_wgpu::wgpu::AdapterInfo> = adapters.iter().map(eframe::egui_wgpu::wgpu::Adapter::get_info).collect();
         let candidates: Vec<AdapterCandidate<'_>> = infos
             .iter()
-            .map(|(info, supported)| AdapterCandidate {
+            .map(|info| AdapterCandidate {
                 backend: info.backend,
                 device_type: info.device_type,
-                surface_supported: *supported,
+                surface_supported: false,
                 name: info.name.as_str(),
             })
             .collect();
-        if let Some(idx) = select_windows_adapter_index(&candidates, power_preference)
-            && let Some(adapter) = adapters.get(idx)
-        {
-            return Ok(adapter.clone());
+        for idx in rank_windows_adapter_indices(&candidates, power_preference) {
+            let Some(adapter) = adapters.get(idx) else {
+                continue;
+            };
+            if surface.is_none_or(|s| adapter.is_surface_supported(s)) {
+                return Ok(adapter.clone());
+            }
         }
         let err = format_no_compatible_windows_adapter_error(&candidates);
         crate::startup_log::log_line("wgpu.adapter_selector", &err);
@@ -368,9 +385,12 @@ pub(super) fn build_wgpu_configuration(
     #[cfg(target_os = "windows")]
     {
         let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        let backends = resolve_windows_wgpu_backends(wgpu::Backends::from_env());
         create_new.power_preference = power_preference;
-        create_new.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
+        create_new.instance_descriptor.backends = backends;
+        create_new.instance_descriptor.backend_options = wgpu::BackendOptions::from_env_or_default();
         create_new.native_adapter_selector = Some(build_windows_adapter_selector(power_preference));
+        crate::startup_log::log_line("wgpu.config", &format!("backends={backends:?} power_preference={power_preference:?}"));
     }
 
     let logged_surface_diagnostic = Arc::new(AtomicBool::new(false));

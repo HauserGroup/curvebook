@@ -136,14 +136,14 @@ You see `min_font_size`, `hairline_stroke`, or `text_outside_canvas` warnings.
 
 ### The desktop window is blank or fails with a GPU error {#gpu-graphics}
 
-The window opens blank, or an error appears at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
+The window opens blank, closes immediately on launch, or shows an error at startup or when you resize the window. Typical messages are `RequestAdapterError`, `RequestDeviceError`, `CreateSurfaceError`, `NoSurfaceFormatsAvailable`, and `GPU device lost`.
 
-**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12, Vulkan, or OpenGL on Windows; and Vulkan or OpenGL on Linux. Older Macs without full Metal support, hybrid-GPU driver handoffs, virtualized desktops, and outdated GPU drivers can cause blank frames or startup failures.
+**Cause:** The desktop window uses native GPU acceleration: Metal only on macOS; DirectX 12 by default on Windows (with Vulkan or OpenGL available via `WGPU_BACKEND`); and Vulkan or OpenGL on Linux. Older Macs without full Metal support, hybrid-GPU driver handoffs, virtualized desktops, and buggy or outdated GPU drivers—such as older Intel Iris Plus Vulkan drivers (`igvk64.dll`) on earlier Beta releases—can cause silent startup crashes, blank frames, or initialization failures.
 
 **Fix:** Try these steps in order:
 
 1. Update your operating system or graphics drivers. On macOS, use a supported macOS release with native Metal acceleration; in a virtual machine, enable host 3D acceleration in the VM settings. On Windows and Linux, install current Vulkan, DirectX 12, or OpenGL drivers.
-2. From a terminal, try another graphics backend or Windows presentation setting that your platform supports, or override the adapter check:
+2. From a terminal (or Windows User Environment Variables for Start Menu / Microsoft Store launches), try another graphics backend or Windows presentation setting that your platform supports, or override the adapter check:
 
    - macOS: CurveBook uses the native Metal graphics backend on macOS, so OpenGL fallback (`WGPU_BACKEND=gl`) is unavailable there. If your GPU or virtualized adapter is flagged as non-compliant, try:
 
@@ -158,6 +158,8 @@ The window opens blank, or an error appears at startup or when you resize the wi
      ```
 
      You can also use `WGPU_BACKEND=vulkan`, `WGPU_BACKEND=dx12` on Windows, or `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`.
+
+   - Microsoft Store on Windows (immediate workaround for older Beta builds that crash before opening): Microsoft Store apps launched from the Start menu inherit Windows User Environment Variables. Open Windows Search, choose **Edit environment variables for your account**, add a new User variable `WGPU_BACKEND` set to `dx12`, click **OK**, and relaunch CurveBook from the Start menu (try `WGPU_BACKEND=gl` if DirectX 12 also fails).
 
    - Windows blank window: On hybrid-GPU laptops, try `WGPU_POWER_PREF=low` to select the integrated adapter. If the window still opens blank under DirectX 12, try `WGPU_DX12_PRESENTATION_SYSTEM=Visual`:
 
