@@ -251,13 +251,31 @@ impl ConfinedDir {
     /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
     /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
     pub fn read_regular_file_bytes(&self, rel: &Path, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
-        let Some(bytes) = self.read_regular_file_inner(rel, max_bytes, false)? else {
+        let Some((bytes, _)) = self.read_regular_file_inner(rel, max_bytes, false)? else {
             return Err(PlatformError::Io {
                 context: format!("inspect file `{}`", self.display_root.join(rel).display()),
                 message: String::from("file not found"),
             });
         };
         Ok(bytes)
+    }
+
+    /// Read all bytes from an existing regular file at `rel` strictly beneath this handle and
+    /// derive a [`FileFingerprint`] from the exact opened descriptor metadata and bytes read in a
+    /// single pass (`R30.13`, `AUD-05`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_bytes_with_fingerprint(&self, rel: &Path, max_bytes: usize) -> Result<(Vec<u8>, FileFingerprint), PlatformError> {
+        let Some((bytes, fd_meta)) = self.read_regular_file_inner(rel, max_bytes, false)? else {
+            return Err(PlatformError::Io {
+                context: format!("inspect file `{}`", self.display_root.join(rel).display()),
+                message: String::from("file not found"),
+            });
+        };
+        let fingerprint = FileFingerprint::from_metadata_and_bytes(&fd_meta, &bytes);
+        Ok((bytes, fingerprint))
     }
 
     /// Read all bytes from `rel` strictly beneath this handle if it exists, returning `Ok(None)`
@@ -267,7 +285,25 @@ impl ConfinedDir {
     /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
     /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
     pub fn read_regular_file_bytes_if_exists(&self, rel: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
-        self.read_regular_file_inner(rel, max_bytes, true)
+        Ok(self.read_regular_file_inner(rel, max_bytes, true)?.map(|(bytes, _)| bytes))
+    }
+
+    /// Read all bytes from `rel` strictly beneath this handle if it exists, deriving a
+    /// [`FileFingerprint`] from the exact opened descriptor metadata and bytes read in a single
+    /// pass (`R30.13`, `AUD-05`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_bytes_with_fingerprint_if_exists(
+        &self,
+        rel: &Path,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, FileFingerprint)>, PlatformError> {
+        Ok(self.read_regular_file_inner(rel, max_bytes, true)?.map(|(bytes, fd_meta)| {
+            let fingerprint = FileFingerprint::from_metadata_and_bytes(&fd_meta, &bytes);
+            (bytes, fingerprint)
+        }))
     }
 
     /// Read valid UTF-8 text from an existing regular file at `rel` strictly beneath this handle.
@@ -770,7 +806,7 @@ impl ConfinedDir {
         }
     }
 
-    fn read_regular_file_inner(&self, rel: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<Vec<u8>>, PlatformError> {
+    fn read_regular_file_inner(&self, rel: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(Vec<u8>, Metadata)>, PlatformError> {
         let clean = validate_relative_subpath(rel, &self.display_root, false)?;
         let display_path = self.display_root.join(&clean);
         let pre_meta = match self.dir.metadata(&clean) {
@@ -793,7 +829,7 @@ impl ConfinedDir {
         if bytes.len() > max_bytes {
             return Err(PlatformError::FileTooLarge { path: display_path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
         }
-        Ok(Some(bytes))
+        Ok(Some((bytes, fd_meta)))
     }
 
     fn open_nonblocking_regular_file(&self, clean: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(File, Metadata)>, PlatformError> {

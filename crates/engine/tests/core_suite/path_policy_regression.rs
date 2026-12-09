@@ -1581,4 +1581,137 @@ mod unpacked_dir_size_accounting_bounds {
         let entries_err = dir_size_bytes(&wide_unpacked).expect_err("dir_size_bytes must enforce MAX_DIR_SIZE_ENTRIES");
         assert_eq!(entries_err.code, ErrorCode::ResourceLimit);
     }
+
+    #[test]
+    fn single_pass_open_and_save_fingerprints_match_and_avoid_redundant_disk_hash() {
+        use curvebook_engine::{ExternalPathPolicy, Session, capture_project_fingerprint};
+
+        use crate::common::{TempWorkspace, ok_cmd};
+
+        let ws = TempWorkspace::new("single-pass-fp");
+        let packed_abs = ws.workdir.join("study.curvebook");
+        let unpacked_abs = ws.workdir.join("study.curvebook.d");
+
+        // 1. Save & open both packed and unpacked under Unconstrained and Workdir policies:
+        //    installed single-pass fingerprints must match `capture_project_fingerprint` bit-for-bit.
+        let mut writer = Session::new();
+        ok_cmd(&mut writer, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut writer, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }));
+        ok_cmd(&mut writer, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        let packed_disk_fp = capture_project_fingerprint(&packed_abs, false).expect("packed fp on disk");
+        assert_eq!(writer.file_fingerprint(), Some(&packed_disk_fp));
+
+        ok_cmd(&mut writer, "project.save", json!({ "path": unpacked_abs.to_string_lossy() }));
+        let unpacked_disk_fp = capture_project_fingerprint(&unpacked_abs, true).expect("unpacked fp on disk");
+        assert_eq!(writer.file_fingerprint(), Some(&unpacked_disk_fp));
+
+        for (policy, packed_arg, unpacked_arg) in [
+            (ExternalPathPolicy::Unconstrained, packed_abs.to_string_lossy().into_owned(), unpacked_abs.to_string_lossy().into_owned()),
+            (ExternalPathPolicy::workdir(&ws.workdir).expect("workdir"), String::from("study.curvebook"), String::from("study.curvebook.d")),
+        ] {
+            let mut s_packed = Session::new().with_path_policy(policy.clone());
+            ok_cmd(&mut s_packed, "project.open", json!({ "path": packed_arg }));
+            assert!(!s_packed.is_dirty());
+            assert_eq!(s_packed.file_fingerprint(), Some(&packed_disk_fp));
+
+            let mut s_unpacked = Session::new().with_path_policy(policy);
+            ok_cmd(&mut s_unpacked, "project.open", json!({ "path": unpacked_arg }));
+            assert!(!s_unpacked.is_dirty());
+            assert_eq!(s_unpacked.file_fingerprint(), Some(&unpacked_disk_fp));
+        }
+
+        // 2. Deterministic proof of zero redundant disk read/hash (`AUD-10` / `CB-272`):
+        //    overwrite disk with v2, then install v1's fingerprint directly via `set_file_path_with_fingerprint`.
+        //    If the setter touched disk, it would overwrite v1's fingerprint with v2's (or `None` on missing path).
+        ok_cmd(&mut writer, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 }));
+        ok_cmd(&mut writer, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        let packed_v2_fp = capture_project_fingerprint(&packed_abs, false).expect("v2 fp");
+        assert_ne!(packed_v2_fp, packed_disk_fp);
+
+        let mut pinned = Session::new();
+        pinned.set_file_path_with_fingerprint(Some(packed_abs.clone()), Some(packed_disk_fp.clone()), true);
+        assert!(!pinned.is_dirty());
+        assert_eq!(pinned.file_fingerprint(), Some(&packed_disk_fp), "must install provided fingerprint without rereading disk");
+
+        // Saving with the pinned stale v1 fingerprint against v2 on disk must detect external modification.
+        let conflict = pinned.execute("project.save", json!({ "path": packed_abs.to_string_lossy() })).expect_err("stale fp must conflict");
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+        assert_eq!(conflict.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+
+        // Passing a missing path alongside Some(fp) also preserves `fp` verbatim without probing disk.
+        let nonexistent = ws.workdir.join("never_created.curvebook");
+        pinned.set_file_path_with_fingerprint(Some(nonexistent), Some(packed_disk_fp.clone()), true);
+        assert_eq!(pinned.file_fingerprint(), Some(&packed_disk_fp));
+    }
+
+    #[test]
+    fn concurrent_unpacked_engine_saves_and_external_modification_detection_across_policies() {
+        use std::sync::{Arc, Barrier};
+
+        use curvebook_engine::{ExternalPathPolicy, Session};
+
+        use crate::common::{TempWorkspace, ok_cmd};
+
+        let ws = TempWorkspace::new("concurrent-unpacked-engine");
+        let packed_abs = ws.workdir.join("race.curvebook");
+        let unpacked_abs = ws.workdir.join("race.curvebook.d");
+
+        let mut seed = Session::new();
+        ok_cmd(&mut seed, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut seed, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": unpacked_abs.to_string_lossy() }));
+
+        // 1. Under Workdir containment, open v1 -> external writer replaces packed & unpacked -> save conflicts without clobbering v2.
+        let wd_policy = ExternalPathPolicy::workdir(&ws.workdir).expect("workdir");
+        let mut wd_packed = Session::new().with_path_policy(wd_policy.clone());
+        ok_cmd(&mut wd_packed, "project.open", json!({ "path": "race.curvebook" }));
+        let mut wd_unpacked = Session::new().with_path_policy(wd_policy);
+        ok_cmd(&mut wd_unpacked, "project.open", json!({ "path": "race.curvebook.d" }));
+
+        ok_cmd(&mut seed, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 222.0 }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": unpacked_abs.to_string_lossy() }));
+        let packed_v2_bytes = fs::read(&packed_abs).unwrap();
+        let unpacked_v2_doc = fs::read(unpacked_abs.join("document.json")).unwrap();
+
+        ok_cmd(&mut wd_packed, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 333.0 }));
+        let err_p = wd_packed.execute("project.save", json!({ "path": "race.curvebook" })).expect_err("packed race must conflict");
+        assert_eq!(err_p.code, ErrorCode::Conflict);
+        assert_eq!(err_p.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert_eq!(fs::read(&packed_abs).unwrap(), packed_v2_bytes);
+
+        ok_cmd(&mut wd_unpacked, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 444.0 }));
+        let err_u = wd_unpacked.execute("project.save", json!({ "path": "race.curvebook.d" })).expect_err("unpacked race must conflict");
+        assert_eq!(err_u.code, ErrorCode::Conflict);
+        assert_eq!(err_u.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert_eq!(fs::read(unpacked_abs.join("document.json")).unwrap(), unpacked_v2_doc);
+
+        // 2. Concurrent engine unpacked saves targeting the same `.curvebook.d` serialize cleanly via per-directory write lock.
+        let target_str = Arc::new(unpacked_abs.to_string_lossy().into_owned());
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for tid in 0_usize..4 {
+            let p = Arc::clone(&target_str);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let mut s = Session::new();
+                ok_cmd(&mut s, "project.new", json!({ "title": format!("Thread {tid}") }));
+                ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": format!("d_{tid}"), "title": "T", "kind": "column", "rows": 2, "cols": 1 }));
+                ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": format!("d_{tid}"), "row": 0, "col": 0, "value": (tid + 1) as f64 }));
+                b.wait();
+                for _ in 0..3 {
+                    s.execute("project.save", json!({ "path": p.as_str(), "overwrite": true }))?;
+                }
+                Ok::<(), curvebook_engine::EngineError>(())
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread must not panic").expect("concurrent engine unpacked save must succeed");
+        }
+        assert!(!unpacked_abs.join(".curvebook.tx").exists());
+        let mut verify = Session::new();
+        ok_cmd(&mut verify, "project.open", json!({ "path": unpacked_abs.to_string_lossy() }));
+        assert!(verify.file_fingerprint().is_some());
+    }
 }

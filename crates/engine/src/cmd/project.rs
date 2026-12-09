@@ -585,19 +585,19 @@ pub struct OpenProjectParams {
 
 pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) -> Result<CommandOutcome, EngineError> {
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
-    let (mut loaded, mut open_warnings, used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
+    let (mut loaded, mut open_warnings, used_unpacked, opened_path, opened_fingerprint) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
             return Err(bad_input("project.open `path` must not be empty"));
         }
-        let (doc, warnings, use_unpacked, resolved) = ctx.session.path_policy.open_project_via_policy(path, explicit_unpacked)?;
-        (doc, warnings, use_unpacked, Some(resolved))
+        let opened = ctx.session.path_policy.open_project_via_policy(path, explicit_unpacked)?;
+        (opened.doc, opened.warnings, opened.used_unpacked, Some(opened.resolved_path), opened.fingerprint)
     } else if explicit_unpacked {
         return Err(bad_input("project.open with `unpacked: true` requires `path`")
             .with_remediation("Provide a directory path in `path` when opening an unpacked project."));
     } else if let Some(ref b64) = parsed.bytes_base64 {
         let bytes = decode_base64_capped(b64, MAX_ARCHIVE_FILE_BYTES, "/bytes_base64")?;
         let (doc, warnings) = open_project_bytes_with_warnings(&bytes)?;
-        (doc, warnings, false, None)
+        (doc, warnings, false, None, None)
     } else {
         return Err(bad_input("project.open requires `path` or `bytes_base64`").with_remediation("Pass either `path` or `bytes_base64`."));
     };
@@ -606,7 +606,7 @@ pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) ->
     let opened_from_path = opened_path.is_some();
     ctx.session.doc = loaded;
     ctx.session.clear_authorized_external_link_paths();
-    ctx.session.set_file_path(opened_path, opened_from_path);
+    ctx.session.set_file_path_with_fingerprint(opened_path, opened_fingerprint, opened_from_path);
     Ok(CommandOutcome::mutated(
         "project.open",
         "opened project",

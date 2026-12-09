@@ -1024,10 +1024,43 @@ fn sweep_stale_temp_files_with(
 /// file, [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
 /// [`PlatformError::Io`] on OS inspection, open, or read failure.
 pub fn read_regular_file_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
-    let Some(bytes) = read_regular_file_inner(path, max_bytes, false)? else {
+    let Some((bytes, _)) = read_regular_file_inner(path, max_bytes, false)? else {
         return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
     };
     Ok(bytes)
+}
+
+/// Read all bytes from an existing regular file at `path`, enforcing a hard `max_bytes` cap, and
+/// derive a [`FileFingerprint`] from the exact opened descriptor metadata and bytes read in a
+/// single pass (`R30.13`, `AUD-05`).
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular
+/// file, [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
+/// [`PlatformError::Io`] on OS inspection, open, or read failure.
+pub fn read_regular_file_bytes_with_fingerprint(path: &Path, max_bytes: usize) -> Result<(Vec<u8>, FileFingerprint), PlatformError> {
+    let Some((bytes, fd_meta)) = read_regular_file_inner(path, max_bytes, false)? else {
+        return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
+    };
+    let fingerprint = FileFingerprint::from_metadata_and_bytes(&fd_meta, &bytes);
+    Ok((bytes, fingerprint))
+}
+
+/// Read all bytes from `path` if it exists, deriving a [`FileFingerprint`] from the exact opened
+/// descriptor metadata and bytes read in a single pass.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] when `path` is empty or non-regular,
+/// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
+/// non-`NotFound` OS failures.
+pub fn read_regular_file_bytes_with_fingerprint_if_exists(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<(Vec<u8>, FileFingerprint)>, PlatformError> {
+    Ok(read_regular_file_inner(path, max_bytes, true)?.map(|(bytes, fd_meta)| {
+        let fingerprint = FileFingerprint::from_metadata_and_bytes(&fd_meta, &bytes);
+        (bytes, fingerprint)
+    }))
 }
 
 /// Open an existing regular file for reading (e.g. to pass a read-only descriptor to an OS portal).
@@ -1082,7 +1115,7 @@ pub fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<(File,
 /// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
 /// non-`NotFound` OS failures.
 pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
-    read_regular_file_inner(path, max_bytes, true)
+    Ok(read_regular_file_inner(path, max_bytes, true)?.map(|(bytes, _)| bytes))
 }
 
 /// Read valid UTF-8 text from an existing regular file at `path`, bounded by `max_bytes`.
@@ -1280,7 +1313,7 @@ fn open_nonblocking_regular_file(path: &Path, max_bytes: usize, allow_missing: b
     Ok(Some((file, fd_meta)))
 }
 
-fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<Vec<u8>>, PlatformError> {
+fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(Vec<u8>, Metadata)>, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
     }
@@ -1302,7 +1335,7 @@ fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -
     if bytes.len() > max_bytes {
         return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, fd_meta)))
 }
 
 pub(crate) fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) -> Result<(), PlatformError> {
@@ -1973,5 +2006,23 @@ mod tests {
         assert!(super::acquire_os_flock_with_timeout(&second_fd, &lock_path, Duration::from_secs(1)).unwrap());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_regular_file_bytes_with_fingerprint_matches_capture_and_handles_missing() {
+        let dir = temp_dir("read-with-fp");
+        let file = dir.join("payload.bin");
+        let missing = dir.join("missing.bin");
+        let payload = b"single-pass-fingerprint-payload";
+        write_atomic(&file, payload).unwrap();
+
+        let (bytes, fp) = super::read_regular_file_bytes_with_fingerprint(&file, 1024).unwrap();
+        assert_eq!(bytes, payload);
+        assert_eq!(Some(fp.clone()), super::FileFingerprint::capture(&file).unwrap());
+        assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&file, 1024).unwrap(), Some((payload.to_vec(), fp)));
+        assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&missing, 1024).unwrap(), None);
+        assert!(matches!(super::read_regular_file_bytes_with_fingerprint(&file, payload.len() - 1), Err(PlatformError::FileTooLarge { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

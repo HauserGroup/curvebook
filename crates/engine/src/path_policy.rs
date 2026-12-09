@@ -8,13 +8,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::{ErrorCode, LinkSource, ProjectDocument};
+use curvebook_format::archive::{
+    open_project_file_with_warnings_and_fingerprint, open_project_unpacked_dir_in_with_warnings_and_fingerprint,
+    open_project_unpacked_dir_with_warnings_and_fingerprint,
+};
 use curvebook_format::{
     ArchiveKind, ArchiveManifest, FormatError, MAX_ARCHIVE_FILE_BYTES, ZipArchive, ensure_existing_archive_not_newer,
     ensure_existing_archive_not_newer_bytes, ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in,
     is_unpacked_project_dir, is_unpacked_project_dir_in, native_archive_zip_limits, open_archive_bytes_with_warnings,
-    open_project_bytes_with_warnings, open_project_file_with_warnings, open_project_unpacked_dir_in_with_warnings,
-    open_project_unpacked_dir_with_warnings, save_project_bytes, save_project_unpacked_dir, save_project_unpacked_dir_in,
-    strip_project_data_for_template,
+    open_project_bytes_with_warnings, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_with_warnings, save_project_bytes,
+    save_project_unpacked_dir, save_project_unpacked_dir_in, strip_project_data_for_template,
 };
 use curvebook_platform::{
     AtomicWriteGuard, ConfinedDir, FileFingerprint, PlatformError, WorkdirGuard, ensure_regular_file, paths_refer_to_same_file,
@@ -58,6 +61,15 @@ pub struct WriteGuardContext<'a> {
     pub expected_fingerprint: Option<&'a FileFingerprint>,
     /// Whether the caller explicitly confirmed overwriting an externally modified file.
     pub allow_overwrite_conflict: bool,
+}
+
+/// Structured outcome of [`ExternalPathPolicy::open_project_via_policy`].
+pub(crate) struct OpenedProjectViaPolicy {
+    pub(crate) doc: ProjectDocument,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) used_unpacked: bool,
+    pub(crate) resolved_path: PathBuf,
+    pub(crate) fingerprint: Option<FileFingerprint>,
 }
 
 /// Capture the on-disk [`FileFingerprint`] for a project archive or unpacked `.curvebook.d`
@@ -464,12 +476,9 @@ impl ExternalPathPolicy {
     }
 
     /// Open a project (`.curvebook` archive or `.curvebook.d/` unpacked directory) strictly through
-    /// this path policy, returning `(document, warnings, used_unpacked, display_path)`.
-    pub(crate) fn open_project_via_policy(
-        &self,
-        raw_path: &str,
-        explicit_unpacked: bool,
-    ) -> Result<(ProjectDocument, Vec<String>, bool, PathBuf), EngineError> {
+    /// this path policy, returning the opened document, warnings, unpacked flag, display path, and
+    /// baseline [`FileFingerprint`] derived directly from the opened snapshot (`R30.13`, `AUD-05`).
+    pub(crate) fn open_project_via_policy(&self, raw_path: &str, explicit_unpacked: bool) -> Result<OpenedProjectViaPolicy, EngineError> {
         validate_raw_path(raw_path, "project")?;
         match self {
             Self::RejectExternal => Err(reject_external_err(raw_path)),
@@ -489,21 +498,25 @@ impl ExternalPathPolicy {
                             .with_details(json!({ "path": raw_path })));
                     }
                     let dir = guard.open_dir(raw_path).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?;
-                    let (doc, warnings) = open_project_unpacked_dir_in_with_warnings(&dir)?;
-                    Ok((doc, warnings, true, dir.display_root().to_path_buf()))
+                    let (doc, warnings, fingerprint) = open_project_unpacked_dir_in_with_warnings_and_fingerprint(&dir)?;
+                    Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked: true, resolved_path: dir.display_root().to_path_buf(), fingerprint })
                 } else {
-                    let bytes = guard
-                        .read_regular_file_bytes(raw_path, MAX_ARCHIVE_FILE_BYTES)
+                    let (bytes, fp) = guard
+                        .read_regular_file_bytes_with_fingerprint(raw_path, MAX_ARCHIVE_FILE_BYTES)
                         .map_err(|err| map_read_platform_err(err, raw_path, "project file"))?;
                     let (doc, warnings) = open_project_bytes_with_warnings(&bytes)?;
-                    Ok((doc, warnings, false, display_path))
+                    Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked: false, resolved_path: display_path, fingerprint: Some(fp) })
                 }
             }
             Self::Unconstrained => {
-                let (resolved, use_unpacked) = self.resolve_project_open_target(raw_path, explicit_unpacked)?;
-                let (doc, warnings) =
-                    if use_unpacked { open_project_unpacked_dir_with_warnings(&resolved)? } else { open_project_file_with_warnings(&resolved)? };
-                Ok((doc, warnings, use_unpacked, resolved))
+                let (resolved_path, used_unpacked) = self.resolve_project_open_target(raw_path, explicit_unpacked)?;
+                let (doc, warnings, fingerprint) = if used_unpacked {
+                    open_project_unpacked_dir_with_warnings_and_fingerprint(&resolved_path)?
+                } else {
+                    let (doc, warnings, fp) = open_project_file_with_warnings_and_fingerprint(&resolved_path)?;
+                    (doc, warnings, Some(fp))
+                };
+                Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked, resolved_path, fingerprint })
             }
         }
     }

@@ -1,12 +1,12 @@
 //! Unpacked `.curvebook.d/` directory read/write, capability-anchored symlink containment,
 //! transactional staging, rollback, and crash recovery.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 
 use curvebook_doc::ProjectDocument;
-use curvebook_platform::{AtomicWriteGuard, ConfinedDir, ConfinedPermissions, PlatformError};
+use curvebook_platform::{AtomicWriteGuard, ConfinedDir, ConfinedPermissions, FileFingerprint, PlatformError};
 
 use crate::error::FormatError;
 use crate::zip::{ZipLimits, sanitize_zip_path};
@@ -186,6 +186,7 @@ where
     R: FnMut(&ConfinedDir, &str, &[u8]) -> Result<(), FormatError>,
 {
     let entries = build_archive_entries(doc, ArchiveKind::Project)?;
+    let _write_lock = curvebook_platform::acquire_path_write_lock(root.display_root())?;
     preflight_unpacked_save(root, &entries)?;
     reconcile_pending_unpacked_tx(root)?;
 
@@ -258,6 +259,19 @@ pub fn open_project_unpacked_dir_with_warnings_and_bytes(dir: &Path) -> Result<(
     open_project_unpacked_dir_in_with_warnings_and_bytes(&root)
 }
 
+/// Read and validate an unpacked `.curvebook.d/` project directory, returning the validated
+/// [`ProjectDocument`], any non-fatal load warnings, and the combined [`FileFingerprint`]
+/// derived from the exact snapshot entries read in a single pass (`R30.13`, `AUD-05`).
+pub fn open_project_unpacked_dir_with_warnings_and_fingerprint(
+    dir: &Path,
+) -> Result<(ProjectDocument, Vec<String>, Option<FileFingerprint>), FormatError> {
+    if !std::fs::metadata(dir).map_err(|err| FormatError::io_context("failed to inspect directory", dir, &err))?.is_dir() {
+        return Err(FormatError::Io(format!("`{}` is not a directory", dir.display())));
+    }
+    let root = ConfinedDir::open_ambient(dir).map_err(FormatError::from)?;
+    open_project_unpacked_dir_in_with_warnings_and_fingerprint(&root)
+}
+
 /// Read and validate an unpacked `.curvebook.d/` project from an already-open anchored [`ConfinedDir`].
 pub fn open_project_unpacked_dir_in(root: &ConfinedDir) -> Result<ProjectDocument, FormatError> {
     open_project_unpacked_dir_in_with_warnings(root).map(|(doc, _)| doc)
@@ -273,19 +287,33 @@ pub fn open_project_unpacked_dir_in_with_warnings(root: &ConfinedDir) -> Result<
 /// [`ConfinedDir`], returning the validated [`ProjectDocument`], any non-fatal load warnings, and
 /// the exact sum of verified manifest-referenced bytes read from the active snapshot.
 pub fn open_project_unpacked_dir_in_with_warnings_and_bytes(root: &ConfinedDir) -> Result<(ProjectDocument, Vec<String>, usize), FormatError> {
+    open_project_unpacked_dir_in_loaded(root, false).map(|snap| (snap.doc, snap.warnings, snap.bytes_read))
+}
+
+/// Read and validate an unpacked `.curvebook.d/` project from an already-open anchored
+/// [`ConfinedDir`], returning the validated [`ProjectDocument`], any non-fatal load warnings, and
+/// the combined [`FileFingerprint`] derived from the exact snapshot entries read in a single pass
+/// (`R30.13`, `AUD-05`).
+pub fn open_project_unpacked_dir_in_with_warnings_and_fingerprint(
+    root: &ConfinedDir,
+) -> Result<(ProjectDocument, Vec<String>, Option<FileFingerprint>), FormatError> {
+    open_project_unpacked_dir_in_loaded(root, true).map(|snap| (snap.doc, snap.warnings, snap.unpacked_fingerprint))
+}
+
+fn open_project_unpacked_dir_in_loaded(root: &ConfinedDir, record_fingerprints: bool) -> Result<LoadedArchive, FormatError> {
     let limits = native_archive_zip_limits();
     match inspect_pending_tx_state(root)? {
-        PendingUnpackedTx::None => open_validated_unpacked_snapshot_with_warnings_and_bytes(root, limits),
-        PendingUnpackedTx::Committing { next_dir, prev_dir } => match open_validated_unpacked_snapshot_with_warnings_and_bytes(&next_dir, limits) {
-            Ok(triple) => Ok(triple),
+        PendingUnpackedTx::None => verify_and_read_snapshot_opts(root, limits, false, record_fingerprints),
+        PendingUnpackedTx::Committing { next_dir, prev_dir } => match verify_and_read_snapshot_opts(&next_dir, limits, false, record_fingerprints) {
+            Ok(loaded) => Ok(loaded),
             Err(err @ (FormatError::UnsupportedSchemaVersion { .. } | FormatError::InvalidArchiveKind { .. } | FormatError::UnsafePath { .. })) => {
                 Err(err)
             }
             Err(next_err) => {
                 if let Some(prev) = prev_dir
-                    && let Ok(triple) = open_validated_unpacked_snapshot_with_warnings_and_bytes(&prev, limits)
+                    && let Ok(loaded) = verify_and_read_snapshot_opts(&prev, limits, false, record_fingerprints)
                 {
-                    return Ok(triple);
+                    return Ok(loaded);
                 }
                 Err(next_err)
             }
@@ -376,6 +404,46 @@ pub(super) fn read_contained_file(root: &ConfinedDir, rel: &str, max_entry_bytes
     };
     *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
     Ok(buf)
+}
+
+pub(super) fn read_contained_file_with_fingerprint(
+    root: &ConfinedDir,
+    rel: &str,
+    max_entry_bytes: u64,
+    remaining_budget: &mut u64,
+) -> Result<(Vec<u8>, FileFingerprint), FormatError> {
+    validate_unpacked_relative_path(rel)?;
+    let entry_cap = max_entry_bytes.min(*remaining_budget);
+    let cap_usize = usize::try_from(entry_cap).unwrap_or(usize::MAX);
+    let (buf, fp) = match root.read_regular_file_bytes_with_fingerprint_if_exists(Path::new(rel), cap_usize) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return Err(FormatError::MissingArchiveEntry { path: rel.to_owned() }),
+        Err(PlatformError::PathEscape { .. }) => return Err(FormatError::UnsafePath { path: rel.to_owned() }),
+        Err(PlatformError::FileTooLarge { actual_bytes: Some(actual), .. }) => {
+            return Err(FormatError::ZipBomb { reason: format!("entry `{rel}` size {actual} exceeds security limit {entry_cap}") });
+        }
+        Err(PlatformError::FileTooLarge { actual_bytes: None, .. }) => {
+            return Err(FormatError::ZipBomb { reason: format!("entry `{rel}` payload exceeds security limit") });
+        }
+        Err(err) => return Err(FormatError::from(err)),
+    };
+    *remaining_budget = remaining_budget.saturating_sub(buf.len() as u64);
+    Ok((buf, fp))
+}
+
+pub(super) fn combine_unpacked_entry_fingerprints(entry_fps: &BTreeMap<String, FileFingerprint>) -> Option<FileFingerprint> {
+    let manifest_fp = entry_fps.get(MANIFEST_PATH)?;
+    let mut hasher = curvebook_platform::sha256::Sha256::new();
+    let mut total_len = 0_u64;
+    for (rel, fp) in entry_fps {
+        hasher.update(rel.as_bytes());
+        hasher.update(&[0u8]);
+        hasher.update(b"F");
+        hasher.update(&fp.len.to_le_bytes());
+        hasher.update(&fp.sha256);
+        total_len = total_len.saturating_add(fp.len);
+    }
+    Some(FileFingerprint { len: total_len, modified: manifest_fp.modified, identity: manifest_fp.identity, sha256: hasher.finalize() })
 }
 
 fn check_subdir_symlinks_contained(root: &ConfinedDir, subdir: &str) -> Result<(), FormatError> {
@@ -513,15 +581,22 @@ fn inspect_pending_tx_state(root: &ConfinedDir) -> Result<PendingUnpackedTx, For
 }
 
 fn verify_and_read_snapshot(snap_dir: &ConfinedDir, limits: ZipLimits, collect_entries: bool) -> Result<LoadedArchive, FormatError> {
-    let mut source = ArchiveSource::UnpackedDir { snap_dir, limits, remaining_budget: limits.max_total_uncompressed_bytes };
-    open_from_source(&mut source, Some(ArchiveKind::Project), Some(limits.max_entries), collect_entries)
+    verify_and_read_snapshot_opts(snap_dir, limits, collect_entries, false)
 }
 
-fn open_validated_unpacked_snapshot_with_warnings_and_bytes(
+fn verify_and_read_snapshot_opts(
     snap_dir: &ConfinedDir,
     limits: ZipLimits,
-) -> Result<(ProjectDocument, Vec<String>, usize), FormatError> {
-    verify_and_read_snapshot(snap_dir, limits, false).map(|snap| (snap.doc, snap.warnings, snap.bytes_read))
+    collect_entries: bool,
+    record_fingerprints: bool,
+) -> Result<LoadedArchive, FormatError> {
+    let mut source = ArchiveSource::UnpackedDir {
+        snap_dir,
+        limits,
+        remaining_budget: limits.max_total_uncompressed_bytes,
+        entry_fps: record_fingerprints.then(BTreeMap::new),
+    };
+    open_from_source(&mut source, Some(ArchiveKind::Project), Some(limits.max_entries), collect_entries)
 }
 
 fn check_snapshot_project_dir(snap_dir: &ConfinedDir, verify_doc_crc: bool) -> Result<bool, FormatError> {

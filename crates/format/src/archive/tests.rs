@@ -807,3 +807,98 @@ fn overwrite_preflight_streams_large_padded_document_and_accepts_just_below_limi
     let reopened = open_project_bytes(&ok_zip).unwrap();
     assert_eq!(reopened, doc);
 }
+
+#[test]
+fn concurrent_unpacked_project_saves_serialize_cleanly_without_torn_state() {
+    use std::sync::{Arc, Barrier};
+
+    let root = std::env::temp_dir().join(format!("cb-unpacked-concurrent-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let proj_dir = Arc::new(root.join("shared.curvebook.d"));
+
+    // Build 6 distinct valid documents with different titles and sheet sets so staging,
+    // `.curvebook.tx/` markers, renames, and stale-CSV pruning all actively contend.
+    let docs: Vec<ProjectDocument> = (0_usize..6)
+        .map(|i| {
+            let mut d = ProjectDocument::new(format!("Writer {i}")).unwrap();
+            d.add_data_sheet(test_col_sheet(&format!("sheet_{i}_a"), &format!("Col {i}A"), (i + 1) as f64)).unwrap();
+            if i % 2 == 0 {
+                d.add_data_sheet(test_col_sheet(&format!("sheet_{i}_b"), &format!("Col {i}B"), (i + 10) as f64)).unwrap();
+            }
+            d
+        })
+        .collect();
+    save_project_unpacked_dir(&docs[0], &proj_dir).unwrap();
+
+    let barrier = Arc::new(Barrier::new(docs.len()));
+    let mut handles = Vec::new();
+    for doc in &docs {
+        let doc = doc.clone();
+        let dir = Arc::clone(&proj_dir);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            for _ in 0..4 {
+                save_project_unpacked_dir(&doc, &dir)?;
+            }
+            Ok::<(), crate::FormatError>(())
+        }));
+    }
+
+    for h in handles {
+        h.join().expect("writer thread must not panic").expect("concurrent unpacked save must serialize cleanly");
+    }
+    assert!(!proj_dir.join(UNPACKED_TX_DIR).exists(), "no stale .curvebook.tx directory may remain");
+    let (reopened, warnings, fp) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&proj_dir).unwrap();
+    assert!(warnings.is_empty());
+    assert!(fp.is_some());
+    assert!(docs.iter().any(|candidate| candidate == &reopened), "reopened unpacked dir must match one complete writer snapshot");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_pass_open_fingerprints_match_on_disk_for_packed_and_unpacked() {
+    use curvebook_platform::{ConfinedDir, FileFingerprint, WorkdirGuard};
+
+    let root = std::env::temp_dir().join(format!("cb-single-pass-open-fp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mut doc = ProjectDocument::new("Single Pass FP").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 7.25)).unwrap();
+
+    // 1. Packed archive: open_project_file_with_warnings_and_fingerprint matches FileFingerprint::capture and WorkdirGuard read.
+    let packed_path = root.join("study.curvebook");
+    super::save_project_file(&packed_path, &doc).unwrap();
+    let (opened_packed, packed_warnings, packed_fp) = super::open_project_file_with_warnings_and_fingerprint(&packed_path).unwrap();
+    assert_eq!(opened_packed, doc);
+    assert!(packed_warnings.is_empty());
+    assert_eq!(Some(packed_fp.clone()), FileFingerprint::capture(&packed_path).unwrap());
+
+    let wg = WorkdirGuard::new(&root).unwrap();
+    let (wg_bytes, wg_fp) = wg.read_regular_file_bytes_with_fingerprint("study.curvebook", super::MAX_ARCHIVE_FILE_BYTES).unwrap();
+    assert_eq!(wg_fp, packed_fp);
+    assert_eq!(super::open_project_bytes(&wg_bytes).unwrap(), doc);
+
+    // 2. Unpacked directory: ambient and confined single-pass open fingerprints agree and track manifest + document + CSV bytes.
+    let unpacked_dir = root.join("study.curvebook.d");
+    save_project_unpacked_dir(&doc, &unpacked_dir).unwrap();
+    let (opened_unpacked, unpacked_warnings, unpacked_fp) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&unpacked_dir).unwrap();
+    assert_eq!(opened_unpacked, doc);
+    assert!(unpacked_warnings.is_empty());
+    let fp_ambient = unpacked_fp.expect("unpacked open must return fingerprint");
+
+    let confined = ConfinedDir::open_ambient(&unpacked_dir).unwrap();
+    let (opened_confined, _, fp_confined) = super::open_project_unpacked_dir_in_with_warnings_and_fingerprint(&confined).unwrap();
+    assert_eq!(opened_confined, doc);
+    assert_eq!(fp_confined, Some(fp_ambient.clone()));
+
+    let expected_len = std::fs::metadata(unpacked_dir.join(MANIFEST_PATH)).unwrap().len()
+        + std::fs::metadata(unpacked_dir.join(DOCUMENT_PATH)).unwrap().len()
+        + std::fs::metadata(unpacked_dir.join("sheets/sheet-a.csv")).unwrap().len();
+    assert_eq!(fp_ambient.len, expected_len);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

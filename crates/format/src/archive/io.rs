@@ -1,7 +1,7 @@
 //! ZIP archive read/write, platform I/O helpers, schema-version peek guards,
 //! deterministic serialization, and compression/size limits.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use curvebook_doc::{
     CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, NamedCheckpoint, ProjectDocument,
     ResultSheet, SheetId, SheetSection, TableArchetype, ValidationMode,
 };
-use curvebook_platform::ConfinedDir;
+use curvebook_platform::{ConfinedDir, FileFingerprint};
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
@@ -18,7 +18,7 @@ use crate::error::FormatError;
 use crate::zip::{ZipArchive, ZipFileIndex, ZipIndex, ZipLimits, ZipWriter};
 
 use super::streaming::{DocumentSchemaPeek, hydrate_archive_image_assets, parse_and_migrate_document_with_mode};
-use super::unpacked::read_contained_file;
+use super::unpacked::{combine_unpacked_entry_fingerprints, read_contained_file, read_contained_file_with_fingerprint};
 use super::validation::{validate_project_document, validate_project_document_with_mode};
 use super::{
     ASSETS_DIR, ArchiveKind, ArchiveManifest, AssetManifestEntry, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES,
@@ -51,7 +51,7 @@ impl ArchiveOpenOptions {
 pub(super) enum ArchiveSource<'a> {
     ZipSlice(ZipIndex<'a>),
     ZipFile(ZipFileIndex),
-    UnpackedDir { snap_dir: &'a ConfinedDir, limits: ZipLimits, remaining_budget: u64 },
+    UnpackedDir { snap_dir: &'a ConfinedDir, limits: ZipLimits, remaining_budget: u64, entry_fps: Option<BTreeMap<String, FileFingerprint>> },
 }
 
 impl ArchiveSource<'_> {
@@ -59,8 +59,14 @@ impl ArchiveSource<'_> {
         match self {
             Self::ZipSlice(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
             Self::ZipFile(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
-            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
-                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget)
+            Self::UnpackedDir { snap_dir, limits, remaining_budget, entry_fps } => {
+                if let Some(fps) = entry_fps.as_mut() {
+                    let (bytes, fp) = read_contained_file_with_fingerprint(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget)?;
+                    fps.insert(path.to_owned(), fp);
+                    Ok(bytes)
+                } else {
+                    read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget)
+                }
             }
         }
     }
@@ -73,8 +79,15 @@ impl ArchiveSource<'_> {
             Self::ZipFile(index) => {
                 index.read_entry_bounded(path, max_bytes)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() })
             }
-            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
-                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes.min(max_bytes), remaining_budget)
+            Self::UnpackedDir { snap_dir, limits, remaining_budget, entry_fps } => {
+                let cap = limits.max_entry_uncompressed_bytes.min(max_bytes);
+                if let Some(fps) = entry_fps.as_mut() {
+                    let (bytes, fp) = read_contained_file_with_fingerprint(snap_dir, path, cap, remaining_budget)?;
+                    fps.insert(path.to_owned(), fp);
+                    Ok(bytes)
+                } else {
+                    read_contained_file(snap_dir, path, cap, remaining_budget)
+                }
             }
         }
     }
@@ -86,6 +99,13 @@ impl ArchiveSource<'_> {
             Self::UnpackedDir { .. } => Ok(()),
         }
     }
+
+    fn unpacked_fingerprint(&self) -> Option<FileFingerprint> {
+        match self {
+            Self::UnpackedDir { entry_fps: Some(fps), .. } => combine_unpacked_entry_fingerprints(fps),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct LoadedArchive {
@@ -94,6 +114,7 @@ pub(super) struct LoadedArchive {
     pub(super) doc: ProjectDocument,
     pub(super) warnings: Vec<String>,
     pub(super) bytes_read: usize,
+    pub(super) unpacked_fingerprint: Option<FileFingerprint>,
 }
 
 pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
@@ -201,7 +222,8 @@ pub(super) fn open_from_source(
     drop(doc_bytes);
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
-    Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read })
+    let unpacked_fingerprint = source.unpacked_fingerprint();
+    Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read, unpacked_fingerprint })
 }
 
 pub(super) fn open_archive_bytes_with_options(
@@ -226,6 +248,16 @@ pub(super) fn open_archive_file_with_options(
     let index = ZipFileIndex::open_path(path, opts.limits, max_file_bytes)?;
     let loaded = open_from_source(&mut ArchiveSource::ZipFile(index), opts.expected_kind, None, false)?;
     Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
+}
+
+pub(super) fn open_archive_file_with_options_and_fingerprint(
+    path: &Path,
+    opts: ArchiveOpenOptions,
+) -> Result<(ArchiveKind, ProjectDocument, Vec<String>, FileFingerprint), FormatError> {
+    let max_file_bytes = opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES);
+    let (bytes, fingerprint) = curvebook_platform::fs::read_regular_file_bytes_with_fingerprint(path, max_file_bytes)?;
+    let (kind, doc, warnings) = open_archive_bytes_with_options(&bytes, opts)?;
+    Ok((kind, doc, warnings, fingerprint))
 }
 
 pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {

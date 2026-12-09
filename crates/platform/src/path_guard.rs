@@ -217,6 +217,18 @@ impl WorkdirGuard {
         self.root_dir.read_regular_file_bytes(&rel, max_bytes)
     }
 
+    /// Read all bytes from an existing regular file strictly beneath the anchored workdir handle
+    /// and derive a [`FileFingerprint`] from the exact opened descriptor metadata and bytes read
+    /// in a single pass (`R30.13`, `AUD-05`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_bytes_with_fingerprint(&self, raw_path: &str, max_bytes: usize) -> Result<(Vec<u8>, FileFingerprint), PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.read_regular_file_bytes_with_fingerprint(&rel, max_bytes)
+    }
+
     /// Read all bytes from a regular file strictly beneath the anchored workdir handle if it exists.
     ///
     /// # Errors
@@ -225,6 +237,22 @@ impl WorkdirGuard {
     pub fn read_regular_file_bytes_if_exists(&self, raw_path: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
         let rel = self.relative_path(raw_path)?;
         self.root_dir.read_regular_file_bytes_if_exists(&rel, max_bytes)
+    }
+
+    /// Read all bytes from a regular file strictly beneath the anchored workdir handle if it
+    /// exists, deriving a [`FileFingerprint`] from the exact opened descriptor metadata and bytes
+    /// read in a single pass (`R30.13`, `AUD-05`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::FileTooLarge`], or [`PlatformError::Io`].
+    pub fn read_regular_file_bytes_with_fingerprint_if_exists(
+        &self,
+        raw_path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, FileFingerprint)>, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.read_regular_file_bytes_with_fingerprint_if_exists(&rel, max_bytes)
     }
 
     /// Read valid UTF-8 text from an existing regular file strictly beneath the anchored workdir handle.

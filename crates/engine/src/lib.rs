@@ -745,6 +745,16 @@ impl Session {
     /// paths are canonicalized against the workdir guard so host callers cannot clobber a
     /// canonicalized `file_path` with a raw relative parameter (`AUD-13-23`).
     pub fn set_file_path(&mut self, path: Option<PathBuf>, mark_clean: bool) {
+        self.set_file_path_with_fingerprint(path, None, mark_clean);
+    }
+
+    /// Associate or clear the archive file path, installing an already-captured `fingerprint`
+    /// directly without performing a redundant disk read/hash pass (`R30.13`, `AUD-05`, `AUD-10`).
+    ///
+    /// When `path` is `Some` and `fingerprint` is `Some(fp)`, `fp` is installed directly without
+    /// touching the filesystem. When `path` is `Some` and `fingerprint` is `None`, the fingerprint
+    /// is captured from disk only if `mark_clean || path_changed`.
+    pub fn set_file_path_with_fingerprint(&mut self, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>, mark_clean: bool) {
         let normalized = match (&self.path_policy, path) {
             (ExternalPathPolicy::Workdir(guard), Some(raw)) => {
                 if let Some(raw_str) = raw.to_str()
@@ -761,6 +771,9 @@ impl Session {
         self.file_path = normalized;
         match self.file_path.as_deref() {
             None => self.file_fingerprint = None,
+            Some(_) if fingerprint.is_some() => {
+                self.file_fingerprint = fingerprint;
+            }
             Some(p) if mark_clean || path_changed => {
                 let is_unpacked = curvebook_format::is_unpacked_project_dir(p)
                     || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
@@ -774,10 +787,7 @@ impl Session {
     }
 
     pub(crate) fn mark_saved_clean_with_fingerprint(&mut self, path: PathBuf, fingerprint: Option<FileFingerprint>) {
-        self.set_file_path(Some(path), true);
-        if fingerprint.is_some() {
-            self.file_fingerprint = fingerprint;
-        }
+        self.set_file_path_with_fingerprint(Some(path), fingerprint, true);
         self.clean_epoch = self.clean_epoch.wrapping_add(1);
     }
 
