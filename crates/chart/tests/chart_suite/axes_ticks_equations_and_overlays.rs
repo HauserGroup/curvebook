@@ -322,7 +322,7 @@ fn resolve_upstream_warnings_imported_provenance_and_path2d_helpers() {
     let mut imported_res = ResultSheet::new(imported_spec).unwrap();
     imported_res.status = ResultStatus::UpToDate;
     imported_res.provenance = curvebook_doc::ResultProvenance::Imported {
-        source_format: String::from("prism"),
+        source_format: String::from("pzfx"),
         original_kind_label: String::from("Descriptive"),
         reason: String::from("imported"),
     };

@@ -905,7 +905,8 @@ mod tests {
         assert_eq!(parse_export_format("pptx").unwrap(), ExportFormat::Document(DocumentExportFormat::Pptx));
         assert_eq!(parse_export_format("docx").unwrap(), ExportFormat::Document(DocumentExportFormat::Docx));
         assert_eq!(parse_export_format("pzfx").unwrap(), ExportFormat::Pzfx);
-        assert_eq!(parse_export_format("prism").unwrap(), ExportFormat::ExternalArchive);
+        assert_eq!(parse_export_format(super::DESC_PRISM.id).unwrap(), ExportFormat::ExternalArchive);
+        assert_eq!(parse_export_format(".prism").unwrap(), ExportFormat::ExternalArchive);
         assert_eq!(ExportFormat::Document(DocumentExportFormat::Jpg).as_str(), "jpg");
     }
 
