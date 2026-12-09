@@ -17,7 +17,7 @@ use super::io::{
 };
 use super::streaming::DocumentSchemaPeek;
 use super::{
-    ASSETS_DIR, ArchiveKind, ArchiveManifest, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES, SHEETS_DIR,
+    ASSETS_DIR, ArchiveKind, ArchiveManifest, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES, MAX_MANIFEST_BYTES, SHEETS_DIR,
     native_archive_zip_limits, parse_and_validate_manifest, validate_asset_rel_path, validate_sheet_csv_path, validate_tracked_subpath,
 };
 
@@ -423,8 +423,8 @@ fn ensure_non_symlink_subpath(parent: &ConfinedDir, child_name: &str, rel_label:
 }
 
 fn ensure_unpacked_metadata_files_not_newer(dir_root: &ConfinedDir, allow_corrupt_json: bool) -> Result<(), FormatError> {
-    let cap = usize::try_from(MAX_ARCHIVE_ENTRY_BYTES).unwrap_or(usize::MAX);
-    for rel in [MANIFEST_PATH, DOCUMENT_PATH] {
+    for (rel, limit) in [(MANIFEST_PATH, MAX_MANIFEST_BYTES), (DOCUMENT_PATH, MAX_ARCHIVE_ENTRY_BYTES)] {
+        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
         let bytes = match dir_root.read_regular_file_bytes_if_exists(Path::new(rel), cap) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => continue,
@@ -527,7 +527,8 @@ fn open_validated_unpacked_snapshot_with_warnings_and_bytes(
 fn check_snapshot_project_dir(snap_dir: &ConfinedDir, verify_doc_crc: bool) -> Result<bool, FormatError> {
     let limits = native_archive_zip_limits();
     let mut remaining_budget = limits.max_total_uncompressed_bytes;
-    let manifest_bytes = read_contained_file(snap_dir, MANIFEST_PATH, limits.max_entry_uncompressed_bytes, &mut remaining_budget)?;
+    let manifest_bytes =
+        read_contained_file(snap_dir, MANIFEST_PATH, limits.max_entry_uncompressed_bytes.min(MAX_MANIFEST_BYTES), &mut remaining_budget)?;
     let manifest_text = std::str::from_utf8(&manifest_bytes)
         .map_err(|err| FormatError::InvalidZip { reason: format!("entry `{MANIFEST_PATH}` is not valid UTF-8: {err}") })?;
     let manifest = parse_and_validate_manifest(manifest_text)?;
@@ -836,7 +837,7 @@ fn sync_unpacked_target_dirs(root: &ConfinedDir) -> Result<(), FormatError> {
 }
 
 fn collect_prior_manifest_csv_paths(root: &ConfinedDir) -> Result<Vec<String>, FormatError> {
-    let cap = usize::try_from(MAX_ARCHIVE_ENTRY_BYTES).unwrap_or(usize::MAX);
+    let cap = usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX);
     let bytes = match root.read_regular_file_bytes_if_exists(Path::new(MANIFEST_PATH), cap) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(Vec::new()),

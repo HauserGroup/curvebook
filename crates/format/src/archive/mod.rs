@@ -68,6 +68,13 @@ pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 /// `.cbtemplate`, or `.curvebook.d/` archive (`256 MiB`).
 pub const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Maximum uncompressed byte length permitted for `manifest.json` inside a native `.curvebook`,
+/// `.cbtemplate`, or `.curvebook.d/` archive (`4 MiB`).
+///
+/// Generously accommodates the maximum valid manifest (`4,096` sheets + `256` image assets) while
+/// bounding metadata decompression and deserialization memory before semantic limits run.
+pub const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Canonical [`ZipLimits`] shared across native `.curvebook`, `.cbtemplate`, and `.curvebook.d/`
 /// save, reopen, and post-import validation paths.
 #[must_use]
@@ -305,6 +312,14 @@ fn reject_legacy_archive_magic(format: &str) -> Result<(), FormatError> {
 }
 
 pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<ArchiveManifest, FormatError> {
+    let manifest_limit = usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX);
+    if (manifest_text.len() as u64) > MAX_MANIFEST_BYTES {
+        return Err(FormatError::FileTooLarge {
+            path: String::from(MANIFEST_PATH),
+            actual_bytes: Some(manifest_text.len() as u64),
+            limit_bytes: manifest_limit,
+        });
+    }
     if let Ok(peek) = serde_json::from_str::<ManifestHeaderPeek>(manifest_text) {
         if let Some(format) = peek.format.as_deref() {
             reject_legacy_archive_magic(format)?;
@@ -319,12 +334,14 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
         return Err(FormatError::UnsupportedFormat { reason: format!("unexpected archive format `{}`", manifest.format) });
     }
     ensure_schema_version_supported(manifest.schema_version)?;
+    validate_title(&manifest.title)?;
     if manifest.sheets.len() > crate::zip::MAX_ZIP_ENTRIES {
         return Err(FormatError::ZipBomb {
             reason: format!("manifest sheet count {} exceeds limit {}", manifest.sheets.len(), crate::zip::MAX_ZIP_ENTRIES),
         });
     }
     for entry in &manifest.sheets {
+        validate_title(&entry.title)?;
         if let Some(csv_path) = &entry.csv_path {
             validate_sheet_csv_path(csv_path)?;
         }

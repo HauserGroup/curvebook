@@ -28,7 +28,7 @@ pub mod zip;
 
 pub use archive::{
     ArchiveKind, ArchiveManifest, AssetManifestEntry, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES,
-    SheetManifestEntry, detect_dependency_cycles, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes,
+    MAX_MANIFEST_BYTES, SheetManifestEntry, detect_dependency_cycles, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes,
     ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in, instantiate_template_bytes,
     instantiate_template_bytes_with_warnings, is_unpacked_project_dir, is_unpacked_project_dir_in, migrate_document_json, native_archive_zip_limits,
     open_archive_bytes, open_archive_bytes_with_limits, open_archive_bytes_with_limits_and_warnings, open_archive_bytes_with_warnings,
