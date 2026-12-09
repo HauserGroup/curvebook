@@ -39,6 +39,50 @@ const MAX_XLSX_SPARSE_COL: usize = 1_048_576;
 const MAX_SHEET_ID_SUFFIX_HEADROOM: usize = 16;
 /// Example coordinates listed in the warning for formula cells without a stored result.
 const MAX_UNCACHED_FORMULA_EXAMPLES: usize = 5;
+/// Maximum UTF-8 byte length retained per diagnostic sample stored on [`ParsedWorksheet`].
+const MAX_DIAGNOSTIC_SAMPLE_BYTES: usize = 256;
+
+#[derive(Debug)]
+struct BoundedDiagnosticCounter<const MAX_SAMPLES: usize> {
+    count: usize,
+    samples: Vec<String>,
+}
+
+impl<const MAX_SAMPLES: usize> Default for BoundedDiagnosticCounter<MAX_SAMPLES> {
+    fn default() -> Self {
+        Self { count: 0, samples: Vec::new() }
+    }
+}
+
+impl<const MAX_SAMPLES: usize> BoundedDiagnosticCounter<MAX_SAMPLES> {
+    fn record(&mut self, cumulative_text_bytes: &mut usize, build_sample: impl FnOnce() -> String) -> Result<(), FormatError> {
+        self.count = self.count.saturating_add(1);
+        if self.samples.len() < MAX_SAMPLES {
+            let raw = build_sample();
+            let truncated = truncate_utf8_to_bytes(&raw, MAX_DIAGNOSTIC_SAMPLE_BYTES);
+            reserve_text_bytes(cumulative_text_bytes, truncated.len(), "workbook")?;
+            let sample = if truncated.len() == raw.len() { raw } else { truncated.to_owned() };
+            self.samples.push(sample);
+        }
+        Ok(())
+    }
+
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn first(&self) -> Option<&str> {
+        self.samples.first().map(String::as_str)
+    }
+
+    fn samples(&self) -> &[String] {
+        &self.samples
+    }
+}
 
 /// Metadata describing one worksheet entry inside an `.xlsx` workbook.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -177,11 +221,9 @@ struct ParsedWorksheet {
     merge_tag_count: usize,
     formula_cells: usize,
     /// Formula cells without a stored result (`<f>` and no `<v>` or inline string), imported as empty.
-    uncached_formula_cells: usize,
-    /// First [`MAX_UNCACHED_FORMULA_EXAMPLES`] coordinates of `uncached_formula_cells`.
-    uncached_formula_examples: Vec<String>,
-    error_cells: Vec<(String, String)>,
-    coerced_numeric_cells: Vec<String>,
+    uncached_formula_cells: BoundedDiagnosticCounter<MAX_UNCACHED_FORMULA_EXAMPLES>,
+    error_cells: BoundedDiagnosticCounter<1>,
+    coerced_numeric_cells: BoundedDiagnosticCounter<1>,
     date_time_cells: Vec<(usize, usize, XlsxDateFormatKind)>,
 }
 
@@ -1158,10 +1200,7 @@ fn commit_cell(
         // A formula without a stored result is not a blank cell: the workbook was saved without
         // calculating it (common for files written by scripts). Record it so the import can say so.
         if in_range && state.has_formula {
-            ws.uncached_formula_cells = ws.uncached_formula_cells.saturating_add(1);
-            if ws.uncached_formula_examples.len() < MAX_UNCACHED_FORMULA_EXAMPLES {
-                ws.uncached_formula_examples.push(state.coord_label);
-            }
+            ws.uncached_formula_cells.record(cumulative_text_bytes, || state.coord_label)?;
         }
         return Ok(());
     }
@@ -1211,7 +1250,7 @@ fn commit_cell(
                 Cell::text("FALSE")
             } else {
                 if in_range {
-                    ws.coerced_numeric_cells.push(state.coord_label.clone());
+                    ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
                 }
                 Cell::text(trimmed.to_owned())
             }
@@ -1222,7 +1261,7 @@ fn commit_cell(
                 Cell::empty()
             } else {
                 if in_range {
-                    ws.error_cells.push((state.coord_label.clone(), err_txt.to_owned()));
+                    ws.error_cells.record(cumulative_text_bytes, || format!("{}={err_txt}", state.coord_label))?;
                 }
                 Cell::text(err_txt.to_owned())
             }
@@ -1266,7 +1305,7 @@ fn commit_cell(
                 }
             } else {
                 if in_range {
-                    ws.coerced_numeric_cells.push(state.coord_label.clone());
+                    ws.coerced_numeric_cells.record(cumulative_text_bytes, || state.coord_label.clone())?;
                 }
                 Cell::text(raw.to_owned())
             }
@@ -1446,7 +1485,7 @@ fn emit_worksheet_warnings(
     parsed_range: Option<MergeRange>,
     warnings: &mut Vec<ImportWarning>,
 ) {
-    let cached_formula_cells = ws.formula_cells.saturating_sub(ws.uncached_formula_cells);
+    let cached_formula_cells = ws.formula_cells.saturating_sub(ws.uncached_formula_cells.count());
     if cached_formula_cells > 0 {
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
@@ -1454,8 +1493,8 @@ fn emit_worksheet_warnings(
             format!("worksheet `{sheet_name}` contained {cached_formula_cells} formula cell(s); imported their stored results"),
         ));
     }
-    if ws.uncached_formula_cells > 0 {
-        let more = if ws.uncached_formula_cells > ws.uncached_formula_examples.len() { ", ..." } else { "" };
+    if !ws.uncached_formula_cells.is_empty() {
+        let more = if ws.uncached_formula_cells.count() > ws.uncached_formula_cells.samples().len() { ", ..." } else { "" };
         warnings.push(ImportWarning::new(
             ImportWarningKind::MissingCachedValue,
             sheet_name,
@@ -1463,25 +1502,28 @@ fn emit_worksheet_warnings(
                 "worksheet `{sheet_name}` contained {} formula cell(s) without a stored result (first: {}{more}); \
                  they were imported as empty cells. Open the workbook in a spreadsheet application, recalculate, \
                  save it, and import again.",
-                ws.uncached_formula_cells,
-                ws.uncached_formula_examples.join(", ")
+                ws.uncached_formula_cells.count(),
+                ws.uncached_formula_cells.samples().join(", ")
             ),
         ));
     }
     if !ws.error_cells.is_empty() {
-        let sample = ws.error_cells.first().map(|(coord, code)| format!("{coord}={code}")).unwrap_or_default();
+        let sample = ws.error_cells.first().unwrap_or_default();
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             sheet_name,
-            format!("worksheet `{sheet_name}` contained {} error cell(s) (first: {sample})", ws.error_cells.len()),
+            format!("worksheet `{sheet_name}` contained {} error cell(s) (first: {sample})", ws.error_cells.count()),
         ));
     }
     if !ws.coerced_numeric_cells.is_empty() {
-        let sample = ws.coerced_numeric_cells.first().cloned().unwrap_or_default();
+        let sample = ws.coerced_numeric_cells.first().unwrap_or_default();
         warnings.push(ImportWarning::new(
             ImportWarningKind::CoercedValue,
             sheet_name,
-            format!("worksheet `{sheet_name}` had {} non-finite/non-numeric value(s) kept as text (first: {sample})", ws.coerced_numeric_cells.len()),
+            format!(
+                "worksheet `{sheet_name}` had {} non-finite/non-numeric value(s) kept as text (first: {sample})",
+                ws.coerced_numeric_cells.count()
+            ),
         ));
     }
     let body_merges = ws
@@ -2560,5 +2602,74 @@ mod tests {
             "expected date warning mentioning both date columns, got {:?}",
             report.warnings
         );
+    }
+
+    #[test]
+    fn bounded_diagnostic_counter_caps_samples_for_one_million_events() {
+        let mut counter = BoundedDiagnosticCounter::<1>::default();
+        let mut cumulative_text_bytes = 0_usize;
+        let mut built_samples = 0_usize;
+
+        for idx in 0..1_000_000_usize {
+            counter
+                .record(&mut cumulative_text_bytes, || {
+                    built_samples += 1;
+                    format!("B{idx}=#DIV/0!")
+                })
+                .expect("record diagnostic");
+        }
+
+        assert_eq!(counter.count(), 1_000_000);
+        assert!(!counter.is_empty());
+        assert_eq!(counter.samples().len(), 1);
+        assert_eq!(counter.first(), Some("B0=#DIV/0!"));
+        assert_eq!(built_samples, 1);
+        assert_eq!(cumulative_text_bytes, "B0=#DIV/0!".len());
+    }
+
+    #[test]
+    fn bounded_diagnostic_counter_enforces_text_budget_and_skips_past_cap() {
+        let mut counter = BoundedDiagnosticCounter::<2>::default();
+        let mut cumulative_text_bytes = MAX_IMPORT_TEXT_BYTES - 5;
+
+        counter.record(&mut cumulative_text_bytes, || String::from("A1=OK")).expect("first sample fits budget");
+        assert_eq!(cumulative_text_bytes, MAX_IMPORT_TEXT_BYTES);
+        assert_eq!(counter.samples(), ["A1=OK"]);
+
+        let err = counter.record(&mut cumulative_text_bytes, || String::from("B2=ERR")).expect_err("second sample exceeds budget");
+        assert!(matches!(err, FormatError::ZipBomb { .. }));
+        assert_eq!(cumulative_text_bytes, MAX_IMPORT_TEXT_BYTES);
+        assert_eq!(counter.samples(), ["A1=OK"]);
+
+        let mut capped = BoundedDiagnosticCounter::<1>::default();
+        let mut exact_budget = MAX_IMPORT_TEXT_BYTES - 2;
+        capped.record(&mut exact_budget, || String::from("A1")).expect("first sample fills budget");
+        assert_eq!(exact_budget, MAX_IMPORT_TEXT_BYTES);
+
+        let mut callback_called = false;
+        capped
+            .record(&mut exact_budget, || {
+                callback_called = true;
+                String::from("B2")
+            })
+            .expect("events past MAX_SAMPLES charge zero additional bytes");
+        assert!(!callback_called);
+        assert_eq!(exact_budget, MAX_IMPORT_TEXT_BYTES);
+        assert_eq!(capped.count(), 2);
+        assert_eq!(capped.first(), Some("A1"));
+    }
+
+    #[test]
+    fn bounded_diagnostic_counter_truncates_oversized_utf8_samples() {
+        let mut counter = BoundedDiagnosticCounter::<1>::default();
+        let mut cumulative_text_bytes = 0_usize;
+        let oversized = "€".repeat(200); // 600 UTF-8 bytes (3 bytes per char)
+
+        counter.record(&mut cumulative_text_bytes, || oversized).expect("record oversized sample");
+
+        let sample = counter.first().expect("retained sample");
+        assert!(sample.len() <= MAX_DIAGNOSTIC_SAMPLE_BYTES);
+        assert_eq!(sample, "€".repeat(MAX_DIAGNOSTIC_SAMPLE_BYTES / 3));
+        assert_eq!(cumulative_text_bytes, sample.len());
     }
 }
