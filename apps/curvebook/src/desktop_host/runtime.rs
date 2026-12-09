@@ -18,10 +18,10 @@ use serde_json::{Value, json};
 
 use super::file_ops::{
     DEFAULT_TEMPLATE_FILE_NAME, IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, InterchangeExportKind, NATIVE_IMAGE_FILE_EXTENSIONS,
-    NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, NativeExportTargetKind, OPEN_BLOCKED_BY_DIALOG_MESSAGE, StartupImportWarnings,
-    execute_native_import_at_path_with_params, export_path_is_occupied, file_dialog_req, has_unpacked_dir_suffix,
+    NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, NativeExportSpec, NativeExportTargetKind, OPEN_BLOCKED_BY_DIALOG_MESSAGE,
+    StartupImportWarnings, execute_native_import_at_path_with_params, export_path_is_occupied, file_dialog_req, has_unpacked_dir_suffix,
     menu_action_triggers_native_file_dialog, native_export_spec_for_command, open_document_from_files_with_warnings,
-    open_import_mode_prompt_if_needed, plan_all_tables_export_paths, resolve_native_export_sheet_id_with_hint, write_staged_export_batch_with_hook,
+    open_import_mode_prompt_if_needed, plan_all_tables_export_paths, resolve_native_export_sheet_id_with_hint, write_staged_export_batch,
 };
 use super::recovery::validate_path_with_policy;
 use super::session::DesktopWindowSession;
@@ -122,6 +122,13 @@ impl DesktopHostRuntime {
             concurrent_lease_scan_cache: None,
             concurrent_lease_scan_count: 0,
         }
+    }
+
+    /// Returns `true` when `command_id` is handled by the unified native save-export descriptor
+    /// table (`CB-370`), including `export.pptx` and `export.docx`.
+    #[must_use]
+    pub fn is_native_export_command(command_id: &str) -> bool {
+        native_export_spec_for_command(command_id).is_some()
     }
 
     /// Replace the OS clipboard backend (used in deterministic tests to simulate
@@ -450,7 +457,6 @@ impl DesktopHostRuntime {
             "project.exportPrism" => {
                 self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Archive, &win_locale, adapter.as_ref())?
             }
-            "export.pptx" | "export.docx" => self.dispatch_ooxml_export(window_id, command_id, params, adapter.as_ref())?,
             "project.instantiateTemplate" | "table.importCsv" | "table.importPrism" | "table.importPzfx" | "table.importXlsx" => {
                 // Refuse before showing the picker: neither replace-or-merge prompts nor file
                 // imports/templates may open behind an active modal dialog (`R0.36`).
@@ -540,10 +546,12 @@ impl DesktopHostRuntime {
             }
             _ => {
                 let spec = native_export_spec_for_command(command_id).ok_or_else(|| format!("unhandled file command `{command_id}`"))?;
-                let sheet_hint = Self::extract_native_export_sheet_hint(params, true)?;
-                let target_sheet_id = {
+                let target_sheet_id = if let Some(kind) = spec.target_kind {
+                    let sheet_hint = Self::extract_native_export_sheet_hint(params, true)?;
                     let win = self.window(window_id)?;
-                    resolve_native_export_sheet_id_with_hint(win.app().document(), spec.target_kind, sheet_hint, spec.command)?
+                    Some(resolve_native_export_sheet_id_with_hint(win.app().document(), kind, sheet_hint, spec.command)?)
+                } else {
+                    None
                 };
                 let default_file_name = if spec.command == "result.generateReport" {
                     match params.get("format").and_then(Value::as_str).map(str::trim) {
@@ -558,22 +566,10 @@ impl DesktopHostRuntime {
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
-                        let export_params = Self::build_native_export_params(spec.command, &target_sheet_id, &path, &path_str, params);
+                        let export_params = Self::build_native_export_params(spec, target_sheet_id.as_ref(), &path, &path_str, params);
                         let mut export_outcome = self.window_mut(window_id)?.execute_and_journal(spec.command, export_params)?;
-                        if self.window(window_id)?.app().canvas_dialogs.export_figure.open_folder_after_export
-                            && matches!(
-                                spec.command,
-                                "export.svg"
-                                    | "graph.exportSvg"
-                                    | "export.pdf"
-                                    | "graph.exportPdf"
-                                    | "export.png"
-                                    | "graph.exportPng"
-                                    | "export.tiff"
-                                    | "export.jpg"
-                                    | "graph.exportEmf"
-                                    | "layout.exportEmf"
-                            )
+                        if spec.reveal_in_folder
+                            && self.window(window_id)?.app().canvas_dialogs.export_figure.open_folder_after_export
                             && let Err(err) = curvebook_platform::reveal_in_file_manager(&path)
                         {
                             export_outcome
@@ -587,42 +583,6 @@ impl DesktopHostRuntime {
             }
         };
         Ok(Some(outcome))
-    }
-
-    fn dispatch_ooxml_export(
-        &mut self,
-        window_id: DesktopWindowId,
-        command_id: &str,
-        params: &Value,
-        adapter: &dyn NativeFileDialogAdapter,
-    ) -> Result<DesktopEventOutcome, String> {
-        let (filter_label, extensions, default_name, allowed_keys): (&str, &[&str], &str, &[&str]) = if command_id == "export.pptx" {
-            (
-                "PowerPoint Presentation",
-                &["pptx"],
-                "presentation.pptx",
-                &["sheet_ids", "slide_size", "include_titles", "vector_format", "outline_text", "dpi"],
-            )
-        } else {
-            (
-                "Word Document",
-                &["docx"],
-                "document.docx",
-                &["figure_sheet_ids", "result_sheet_ids", "include_methods", "methods_scope", "title", "vector_format", "outline_text", "dpi"],
-            )
-        };
-        let req = file_dialog_req(command_id, NativeFileDialogKind::SaveFile, filter_label, extensions, Some(default_name.to_owned()));
-        match adapter.pick(&req)? {
-            Some(path) => {
-                let path_str = path.to_string_lossy().into_owned();
-                let mut map = serde_json::Map::new();
-                Self::copy_present_params(&mut map, params, allowed_keys);
-                map.insert(String::from("path"), Value::String(path_str));
-                let export_outcome = self.window_mut(window_id)?.execute_and_journal(command_id, Value::Object(map))?;
-                Ok(Self::completed_file_dialog_outcome_with_warnings(window_id, command_id, &path, &export_outcome.warnings))
-            }
-            None => Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
-        }
     }
 
     fn extract_native_export_sheet_hint(params: &Value, allow_result_sheet_id: bool) -> Result<Option<&str>, String> {
@@ -650,31 +610,15 @@ impl DesktopHostRuntime {
         }
     }
 
-    fn allowed_native_export_keys(command: &str) -> &'static [&'static str] {
-        match command {
-            "export.svg" | "graph.exportSvg" => {
-                &["pretty", "include_xml_declaration", "include_metadata", "embed_fonts", "precision", "outline_text", "transparent_bg"]
-            }
-            "export.pdf" | "graph.exportPdf" => &["color_space", "compress_streams", "title", "outline_text", "sheet_ids"],
-            "export.png" | "graph.exportPng" => &["width_px", "height_px", "dpi", "transparent_bg", "grayscale"],
-            "export.tiff" => &["width_px", "height_px", "dpi", "compression", "transparent_bg", "grayscale"],
-            "export.jpg" => &["width_px", "height_px", "dpi", "quality", "grayscale"],
-            "table.exportCsv" => &["delimiter", "decimal_separator"],
-            "analysis.exportJson" => &["pretty"],
-            "analysis.exportCsv" => &["tab_id", "tab_index", "delimiter", "decimal_separator"],
-            _ => &[],
-        }
-    }
-
     fn build_native_export_params(
-        command: &str,
-        target_sheet_id: &curvebook_doc::SheetId,
+        spec: &NativeExportSpec,
+        target_sheet_id: Option<&curvebook_doc::SheetId>,
         path: &std::path::Path,
         path_str: &str,
         caller_params: &Value,
     ) -> Value {
         let mut map = serde_json::Map::new();
-        if command == "result.generateReport" {
+        if spec.command == "result.generateReport" {
             let ext_fmt = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
                 Some("tex") => Some("latex"),
                 Some("txt") => Some("plain"),
@@ -686,7 +630,9 @@ impl DesktopHostRuntime {
                     caller_params.get("format").and_then(Value::as_str).map(str::trim).filter(|s| matches!(*s, "plain" | "markdown" | "latex"))
                 })
                 .unwrap_or("markdown");
-            map.insert(String::from("result_sheet_id"), Value::String(target_sheet_id.as_str().to_owned()));
+            if let Some(sid) = target_sheet_id {
+                map.insert(String::from("result_sheet_id"), Value::String(sid.as_str().to_owned()));
+            }
             map.insert(String::from("format"), Value::String(report_fmt.to_owned()));
             if let Some(scope) = caller_params.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 map.insert(String::from("scope"), Value::String(scope.to_owned()));
@@ -695,16 +641,16 @@ impl DesktopHostRuntime {
             return Value::Object(map);
         }
 
-        Self::copy_present_params(&mut map, caller_params, Self::allowed_native_export_keys(command));
-        if matches!(command, "table.exportCsv" | "analysis.exportCsv")
+        Self::copy_present_params(&mut map, caller_params, spec.allowed_keys);
+        if matches!(spec.command, "table.exportCsv" | "analysis.exportCsv")
             && path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"))
         {
             map.insert(String::from("delimiter"), Value::String(String::from("\t")));
         }
-        let has_multi_pdf =
-            matches!(command, "export.pdf" | "graph.exportPdf") && map.get("sheet_ids").and_then(Value::as_array).is_some_and(|arr| !arr.is_empty());
-        if !has_multi_pdf {
-            map.insert(String::from("sheet_id"), Value::String(target_sheet_id.as_str().to_owned()));
+        let has_multi_pdf = matches!(spec.command, "export.pdf" | "graph.exportPdf")
+            && map.get("sheet_ids").and_then(Value::as_array).is_some_and(|arr| !arr.is_empty());
+        if !has_multi_pdf && let Some(sid) = target_sheet_id {
+            map.insert(String::from("sheet_id"), Value::String(sid.as_str().to_owned()));
         }
         map.insert(String::from("path"), Value::String(path_str.to_owned()));
         Value::Object(map)
@@ -986,7 +932,7 @@ impl DesktopHostRuntime {
                 .ok_or_else(|| format!("table `{}` export did not produce CSV payload", sheet_id.as_str()))?;
             staged_entries.push((file_path, csv_text.as_bytes().to_vec()));
         }
-        let report = write_staged_export_batch_with_hook(&dir, &staged_entries, |_| Ok(()))?;
+        let report = write_staged_export_batch(&dir, &staged_entries)?;
         let count = report.exported_files.len();
         let mut payload = json!({
             "path": dir.to_string_lossy(),

@@ -888,14 +888,6 @@ impl DesktopHostRuntime {
         })
     }
 
-    /// Open or import `path` into `window_id` without an import-mode prompt: CSV/TSV become a new
-    /// table, and projects, templates, and interchange files load in place (or in a new window when
-    /// the target has unsaved changes or `new_instance` is set). Used by File › Open (for non-interchange
-    /// files or empty windows) and by drops that need no prompt.
-    pub(super) fn find_window_by_file_path(&self, target: &Path) -> Option<DesktopWindowId> {
-        self.find_open_window_for_path(target)
-    }
-
     /// Route an OS open-file request (macOS Finder double-click / Open With / Dock drop) for
     /// `path` against `window_id` (`R30.4` / `CB-183`).
     ///
@@ -912,7 +904,7 @@ impl DesktopHostRuntime {
     /// opened while a modal dialog is blocking `window_id`.
     pub fn handle_os_open_file(&mut self, window_id: DesktopWindowId, path: PathBuf, force_new_window: bool) -> Result<DesktopEventOutcome, String> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
-        if let Some(existing_id) = self.find_window_by_file_path(&resolved_path) {
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
             let _ = self.focus_window(existing_id)?;
             return Ok(DesktopEventOutcome::window_action(true, existing_id, "os_open_file.focused_existing"));
         }

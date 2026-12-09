@@ -1,0 +1,291 @@
+#![forbid(unsafe_code)]
+
+//! Non-blocking stream control bridge for live `eframe`/`egui` desktop windows (`R7.3`).
+
+mod transport;
+mod ui_dispatch;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use curvebook_platform::sync::Mutex;
+pub use curvebook_ui_egui::control_io::{
+    CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
+    read_bounded_control_line_with_shutdown,
+};
+use curvebook_ui_egui::control_io::{CONTROL_REQUEST_QUEUE_CAPACITY, MAX_AUTHENTICATED_CONTROL_CLIENTS, recv_control_reply_bounded};
+#[cfg(test)]
+use curvebook_ui_egui::egui_shell::control_bridge;
+use curvebook_ui_egui::{ControlAuth, ControlPostRequestContext, ControlResponse, UiApp};
+use eframe::egui;
+use serde_json::Value;
+
+use crate::desktop_host::LiveControlFrameOutput;
+
+#[cfg(test)]
+use transport::{promote_current_live_control_slot, serve_live_control_io_with_slot};
+pub use transport::{
+    serve_live_control_io, spawn_live_control_accept_loop, spawn_live_control_accept_loop_with_reject, write_busy_control_error,
+    write_oversized_control_error, write_oversized_control_error_with_limit,
+};
+#[cfg(test)]
+pub(crate) use ui_dispatch::finalize_live_screenshot_payload_with_limit;
+pub(crate) use ui_dispatch::{DeferredLiveRequest, PendingLiveUiAction};
+
+/// Hard bound on concurrent authenticated live-window control client connections (`RV-10`).
+pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = MAX_AUTHENTICATED_CONTROL_CLIENTS;
+
+const CLIENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum wall-clock wait for an authenticated live-control request to enter the UI queue
+/// while the queue is saturated (separate from waiting for long-running replies).
+pub(super) const AUTHENTICATED_SEND_DEADLINE: Duration = Duration::from_secs(2);
+
+/// RAII guard that stops and joins the live-window control accept thread (and drains active client
+/// response flushes up to a bounded timeout) on drop.
+pub struct LiveControlServerGuard {
+    shutdown: Arc<AtomicBool>,
+    accept_thread: Option<std::thread::JoinHandle<()>>,
+    active_clients: Arc<AtomicUsize>,
+    drain_rx: Mutex<mpsc::Receiver<()>>,
+}
+
+impl LiveControlServerGuard {
+    /// Wrap an already-spawned accept thread handle and its shared shutdown flag.
+    #[must_use]
+    pub fn new(shutdown: Arc<AtomicBool>, accept_thread: std::thread::JoinHandle<()>) -> Self {
+        let (_tx, rx) = mpsc::channel();
+        Self {
+            shutdown,
+            accept_thread: Some(accept_thread),
+            active_clients: Arc::new(AtomicUsize::new(0)),
+            drain_rx: Mutex::named("live_control_client_drain", rx),
+        }
+    }
+
+    pub(super) fn with_client_tracking(mut self, active_clients: Arc<AtomicUsize>, drain_rx: mpsc::Receiver<()>) -> Self {
+        self.active_clients = active_clients;
+        self.drain_rx = Mutex::named("live_control_client_drain", drain_rx);
+        self
+    }
+
+    /// Signal shutdown, join the accept thread, and wait (bounded) for active client handlers to flush replies.
+    pub fn stop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        let deadline = Instant::now() + CLIENT_DRAIN_TIMEOUT;
+        let Ok(rx) = self.drain_rx.lock() else {
+            return;
+        };
+        while self.active_clients.load(Ordering::Acquire) > 0 {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            if rx.recv_timeout(remaining).is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Shared shutdown signal observed by the accept loop, client threads, and live window.
+    #[must_use]
+    pub fn shutdown_flag(&self) -> &Arc<AtomicBool> {
+        &self.shutdown
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_client_count(&self) -> usize {
+        self.active_clients.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for LiveControlServerGuard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Cloneable thread-safe bridge forwarding control frames into a live [`LiveControlChannel`].
+#[derive(Clone)]
+pub struct LiveControlBridge {
+    pub(super) auth: ControlAuth,
+    pub(super) request_tx: mpsc::SyncSender<LiveControlRequest>,
+    pub(super) egui_ctx_cell: Arc<OnceLock<egui::Context>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl LiveControlBridge {
+    /// Construct a paired [`LiveControlBridge`] and [`LiveControlChannel`].
+    #[must_use]
+    pub fn new(auth: ControlAuth) -> (Self, LiveControlChannel) {
+        let (request_tx, request_rx) = mpsc::sync_channel::<LiveControlRequest>(CONTROL_REQUEST_QUEUE_CAPACITY);
+        let egui_ctx_cell = Arc::new(OnceLock::new());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let bridge = Self { auth, request_tx, egui_ctx_cell: Arc::clone(&egui_ctx_cell), shutdown: Arc::clone(&shutdown) };
+        let channel = LiveControlChannel { request_rx, egui_ctx_cell, shutdown, post_hook: None };
+        (bridge, channel)
+    }
+
+    /// Shared shutdown signal observed by the accept loop, client threads, and live window.
+    #[must_use]
+    pub fn shutdown_flag(&self) -> &Arc<AtomicBool> {
+        &self.shutdown
+    }
+
+    /// Whether shutdown has already been requested.
+    #[must_use]
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire)
+    }
+
+    /// Request shutdown across the accept loop and active client connections.
+    pub fn signal_shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+    }
+
+    /// Queue one bounded raw frame onto the live UI window thread and await its response.
+    #[must_use]
+    pub fn dispatch_frame(&self, raw_bytes: Vec<u8>, conn_authenticated: bool) -> Option<LiveControlFrameOutput> {
+        self.dispatch_frame_with_limits(raw_bytes, conn_authenticated, None, None)
+    }
+
+    /// Queue one bounded raw frame onto the live UI window thread and await its response while
+    /// observing eviction, pre-auth deadlines, and server shutdown.
+    #[must_use]
+    pub fn dispatch_frame_with_limits(
+        &self,
+        raw_bytes: Vec<u8>,
+        conn_authenticated: bool,
+        evicted: Option<Arc<AtomicBool>>,
+        deadline: Option<Instant>,
+    ) -> Option<LiveControlFrameOutput> {
+        self.dispatch_frame_with_options(
+            raw_bytes,
+            LiveDispatchOptions {
+                conn_authenticated,
+                queue_authenticated: conn_authenticated,
+                evicted,
+                reply_deadline: deadline,
+                send_timeout: AUTHENTICATED_SEND_DEADLINE,
+            },
+        )
+    }
+
+    pub(super) fn dispatch_frame_with_options(&self, raw_bytes: Vec<u8>, opts: LiveDispatchOptions) -> Option<LiveControlFrameOutput> {
+        if self.is_shutdown()
+            || opts.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire))
+            || opts.reply_deadline.is_some_and(|limit| Instant::now() >= limit)
+        {
+            return None;
+        }
+        let (reply_tx, reply_rx) = mpsc::channel::<Result<LiveControlFrameOutput, String>>();
+        let request = LiveControlRequest {
+            raw_bytes,
+            auth: self.auth.clone(),
+            conn_authenticated: opts.conn_authenticated,
+            evicted: opts.evicted.clone(),
+            reply_tx,
+        };
+        if !self.enqueue_live_request(request, &opts) {
+            return None;
+        }
+        if let Some(egui_ctx) = self.egui_ctx_cell.get() {
+            egui_ctx.request_repaint();
+        }
+        match recv_control_reply_bounded(&reply_rx, &self.shutdown, opts.evicted.as_deref(), opts.reply_deadline) {
+            Some(Ok(out)) => Some(out),
+            Some(Err(err)) => Some(closing_window_error_output(&err)),
+            None => None,
+        }
+    }
+
+    fn enqueue_live_request(&self, request: LiveControlRequest, opts: &LiveDispatchOptions) -> bool {
+        if !opts.queue_authenticated {
+            if self.request_tx.try_send(request).is_err() {
+                if let Some(egui_ctx) = self.egui_ctx_cell.get() {
+                    egui_ctx.request_repaint();
+                }
+                return false;
+            }
+            return true;
+        }
+        let send_deadline = match opts.reply_deadline {
+            Some(limit) => (Instant::now() + opts.send_timeout).min(limit),
+            None => Instant::now() + opts.send_timeout,
+        };
+        let mut pending_request = request;
+        loop {
+            if self.is_shutdown() || opts.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return false;
+            }
+            match self.request_tx.try_send(pending_request) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    pending_request = returned;
+                    if let Some(egui_ctx) = self.egui_ctx_cell.get() {
+                        egui_ctx.request_repaint();
+                    }
+                    let remaining = send_deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5).min(remaining));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+            }
+        }
+    }
+}
+
+pub(super) struct LiveDispatchOptions {
+    pub(super) conn_authenticated: bool,
+    pub(super) queue_authenticated: bool,
+    pub(super) evicted: Option<Arc<AtomicBool>>,
+    pub(super) reply_deadline: Option<Instant>,
+    pub(super) send_timeout: Duration,
+}
+
+fn closing_window_error_output(err: &str) -> LiveControlFrameOutput {
+    let resp = ControlResponse { id: Value::String(String::new()), ok: false, result: Value::Null, error: Some(err.to_owned()), error_detail: None };
+    let mut response_bytes =
+        serde_json::to_vec(&resp).unwrap_or_else(|_| b"{\"id\":\"\",\"ok\":false,\"result\":null,\"error\":\"closing\"}".to_vec());
+    response_bytes.push(b'\n');
+    LiveControlFrameOutput { response_bytes, quit: true, close_connection: true, auth_succeeded: None }
+}
+
+/// UI-thread callback invoked after each live-control request executes.
+pub type LiveControlPostHook = Box<dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
+
+/// One inbound control request queued for execution on the live UI thread.
+pub struct LiveControlRequest {
+    pub raw_bytes: Vec<u8>,
+    pub auth: ControlAuth,
+    pub conn_authenticated: bool,
+    pub evicted: Option<Arc<AtomicBool>>,
+    pub reply_tx: mpsc::Sender<Result<LiveControlFrameOutput, String>>,
+}
+
+/// Non-blocking channel and repaint/shutdown handles wiring a live control server into [`CurveBookNativeApp`].
+pub struct LiveControlChannel {
+    pub request_rx: mpsc::Receiver<LiveControlRequest>,
+    pub egui_ctx_cell: Arc<OnceLock<egui::Context>>,
+    pub shutdown: Arc<AtomicBool>,
+    pub post_hook: Option<LiveControlPostHook>,
+}
+
+impl LiveControlChannel {
+    /// Attach a UI-thread post-request hook invoked after each live-control request executes.
+    #[must_use]
+    pub fn with_post_hook(mut self, hook: LiveControlPostHook) -> Self {
+        self.post_hook = Some(hook);
+        self
+    }
+}

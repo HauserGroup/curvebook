@@ -66,24 +66,8 @@ pub(crate) fn should_bypass_native_file_picker(command_id: &str, params: &serde_
                 || has_non_null_field(params, "bytes_base64")
                 || has_non_null_field(params, "xml")
         }
-        "export.svg"
-        | "file.export_svg"
-        | "graph.exportSvg"
-        | "export.pdf"
-        | "file.export_pdf"
-        | "graph.exportPdf"
-        | "export.png"
-        | "file.export_png"
-        | "graph.exportPng"
-        | "export.tiff"
-        | "export.jpg"
-        | "graph.exportEmf"
-        | "layout.exportEmf"
-        | "table.exportCsv"
-        | "analysis.exportJson"
-        | "analysis.exportCsv"
-        | "result.generateReport"
-        | "project.saveTemplate" => has_non_null_field(params, "path"),
+        "project.saveTemplate" => has_non_null_field(params, "path"),
+        _ if crate::desktop_host::DesktopHostRuntime::is_native_export_command(command_id) => has_non_null_field(params, "path"),
         _ => false,
     }
 }
@@ -459,5 +443,40 @@ impl CurveBookNativeApp {
                 );
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::should_bypass_native_file_picker;
+
+    #[test]
+    fn native_export_commands_including_ooxml_bypass_picker_when_path_present() {
+        for cmd in [
+            "export.svg",
+            "file.export_svg",
+            "export.pdf",
+            "file.export_pdf",
+            "export.png",
+            "file.export_png",
+            "export.tiff",
+            "export.jpg",
+            "graph.exportSvg",
+            "graph.exportPdf",
+            "graph.exportPng",
+            "graph.exportEmf",
+            "layout.exportEmf",
+            "table.exportCsv",
+            "analysis.exportJson",
+            "analysis.exportCsv",
+            "result.generateReport",
+            "export.pptx",
+            "export.docx",
+        ] {
+            assert!(should_bypass_native_file_picker(cmd, &json!({ "path": "/tmp/out.bin" })), "`{cmd}` must bypass picker when path is set");
+            assert!(!should_bypass_native_file_picker(cmd, &json!({})), "`{cmd}` must open picker when path is omitted");
+        }
     }
 }
