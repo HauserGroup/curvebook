@@ -1603,58 +1603,6 @@ fn append_independent_nonlinear_gof_tab(
         }
     }
     result.tabs.push(gof.build());
-
-    if fit.has_shared_parameters && fit.datasets.len() > 1 {
-        let ds_names = dataset_display_names(fit);
-        let headers: Vec<String> =
-            fit.datasets.iter().map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone())).collect();
-        let mut ds_gof = TabBuilder::new("nonlinear_gof_per_dataset", "Goodness of Fit (Per-Dataset)", ResultTabKind::MainSummary).headers(headers);
-        ds_gof.push_row(
-            "Effective parameters (k)",
-            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.effective_k()) } else { ResultCell::Empty }),
-        );
-        ds_gof.push_row(
-            "Degrees of Freedom",
-            fit.datasets.iter().map(|ds| {
-                if !ds.is_converged_or_ambiguous() {
-                    ResultCell::Empty
-                } else if (ds.effective_df_or() - ds.df as f64).abs() > 1e-9 {
-                    num_cell(ds.effective_df_or())
-                } else {
-                    count_cell(ds.df)
-                }
-            }),
-        );
-        ds_gof.push_row(
-            "R squared",
-            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.r_squared) } else { ResultCell::Empty }),
-        );
-        ds_gof.push_row(
-            "Adjusted R squared",
-            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.adj_r_squared) } else { ResultCell::Empty }),
-        );
-        ds_gof.push_row(
-            "Sum of Squares (RSS)",
-            fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.ss_residual) } else { ResultCell::Empty }),
-        );
-        ds_gof.push_row(
-            "Sy.x",
-            fit.datasets.iter().map(|ds| {
-                if !ds.is_converged_or_ambiguous() {
-                    ResultCell::Empty
-                } else if is_robust {
-                    na_cell()
-                } else {
-                    num_cell(ds.sy_x)
-                }
-            }),
-        );
-        ds_gof.push_row("Number of points analyzed", fit.datasets.iter().map(|ds| count_cell(ds.n_obs)));
-        ds_gof.push_footnote(
-            "Shared parameters are apportioned equally (1 / m) across their m contributing datasets so effective k sums to global k and matches per-dataset Sy.x and Adjusted R squared.",
-        );
-        result.tabs.push(ds_gof.build());
-    }
 }
 
 fn append_nonlinear_gof_tab(

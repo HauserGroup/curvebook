@@ -24,7 +24,7 @@ use crate::solver::layout::{
     project_theta, reset_observations_unweighted,
 };
 use crate::solver::lm::{
-    LmRunOptions, LmRunOutput, compute_jacobian, eval_residuals_with_domain, eval_residuals_with_domain_ordered, nelder_mead_optimize,
+    LmRunOptions, LmRunOutput, compute_jacobian, compute_sweep_order, eval_residuals_with_domain_ordered, nelder_mead_optimize,
     nelder_mead_poisson_feasibility_rescue, run_trust_region_lm, run_trust_region_lm_with_domain, run_trust_region_lm_with_options,
     solve_with_warm_start, solve_with_warm_start_with_domain,
 };
@@ -51,6 +51,61 @@ pub(in crate::solver) fn assign_poisson_irls_weights(work_obs: &mut [ObsRecord],
         rec.sqrt_weight = inv_sqrt;
     }
     Ok(())
+}
+
+/// Inputs for [`poisson_deviance_step_halving`], shared by full Poisson IRLS (`fit_poisson_irls`)
+/// and reduced profile-likelihood Poisson IRLS (`solve_profile_subproblem_poisson`).
+pub(in crate::solver) struct PoissonStepHalvingInput<'a> {
+    pub(in crate::solver) model: &'a dyn ParametricModel,
+    pub(in crate::solver) layout: &'a ParameterLayout,
+    pub(in crate::solver) work_obs: &'a [ObsRecord],
+    pub(in crate::solver) curr_theta: &'a [f64],
+    pub(in crate::solver) trial_theta: &'a [f64],
+    pub(in crate::solver) active_indices: Option<&'a [usize]>,
+    pub(in crate::solver) bounds: &'a [(Option<f64>, Option<f64>)],
+    pub(in crate::solver) curr_dev: f64,
+    pub(in crate::solver) sweep_order: Option<&'a [usize]>,
+    pub(in crate::solver) cancelled: Option<&'a AtomicBool>,
+}
+
+/// Accepted step produced by [`poisson_deviance_step_halving`].
+pub(in crate::solver) struct PoissonStepHalvingHit {
+    pub(in crate::solver) theta: Vec<f64>,
+    pub(in crate::solver) weighted_res: Vec<f64>,
+    pub(in crate::solver) y_hat: Vec<f64>,
+    pub(in crate::solver) weighted_ss: f64,
+    pub(in crate::solver) deviance: f64,
+}
+
+/// 8-step backtracking line search (`alpha = 0.5, 0.25, ..., 2^-8`) restoring strict Poisson
+/// deviance decrease when a linearized IRLS step overshoots or lands outside the `mu > 0` domain.
+pub(in crate::solver) fn poisson_deviance_step_halving(input: &PoissonStepHalvingInput<'_>) -> Option<PoissonStepHalvingHit> {
+    let mut alpha = 0.5_f64;
+    for _ in 0..8 {
+        if is_cancelled(input.cancelled) || dsl_budget_error().is_some() {
+            return None;
+        }
+        let mut blended = match input.active_indices {
+            Some(indices) => {
+                let mut v = input.curr_theta.to_vec();
+                for &idx in indices {
+                    v[idx] = input.curr_theta[idx] + alpha * (input.trial_theta[idx] - input.curr_theta[idx]);
+                }
+                v
+            }
+            None => input.curr_theta.iter().zip(input.trial_theta.iter()).map(|(&a, &b)| a + alpha * (b - a)).collect(),
+        };
+        project_theta(&mut blended, input.bounds);
+        if let Some((w_res, y_hat, ss)) =
+            eval_residuals_with_domain_ordered(input.model, input.layout, input.work_obs, &blended, true, input.sweep_order, input.cancelled)
+            && let Some(deviance) = poisson_deviance(input.work_obs, &y_hat)
+            && deviance < input.curr_dev
+        {
+            return Some(PoissonStepHalvingHit { theta: blended, weighted_res: w_res, y_hat, weighted_ss: ss, deviance });
+        }
+        alpha *= 0.5;
+    }
+    None
 }
 
 /// Poisson maximum-likelihood regression by iteratively reweighted least squares
@@ -80,7 +135,9 @@ pub(in crate::solver) fn fit_poisson_irls(
     }
     let mut theta = init_theta.to_vec();
     let mut work_obs = obs.to_vec();
-    let mut last_out = if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, true, None, cancelled).is_some() {
+    let sweep_order = compute_sweep_order(&work_obs);
+    let sweep_ref = sweep_order.as_deref();
+    let mut last_out = if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, true, sweep_ref, cancelled).is_some() {
         solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, true, cancelled)?
     } else {
         check_fit_abort(cancelled)?;
@@ -89,7 +146,7 @@ pub(in crate::solver) fn fit_poisson_irls(
                 reason: "Poisson deviance regression requires strictly positive fitted means (mu > 0)".to_owned(),
             });
         } else if !config.use_simplex_warm_start {
-            if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, false, None, cancelled).is_some() {
+            if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, false, sweep_ref, cancelled).is_some() {
                 return Err(FitError::BadInitialValues {
                     reason: "Starting parameters produce non-positive Poisson predicted means (mu <= 0)".to_owned(),
                 });
@@ -100,7 +157,7 @@ pub(in crate::solver) fn fit_poisson_irls(
             // When initial parameters give mu <= 0, rescue via unconstrained LS pre-fit and/or a
             // feasibility-barrier Nelder-Mead search inside parameter bounds before rejecting as impossible.
             let mut ls_cand = None;
-            if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, false, None, cancelled).is_some() {
+            if eval_residuals_with_domain_ordered(model, layout, &work_obs, &theta, false, sweep_ref, cancelled).is_some() {
                 match solve_with_warm_start_with_domain(model, layout, &work_obs, &theta, config, false, cancelled) {
                     Ok(out) => ls_cand = Some(out),
                     Err(err) if is_hard_fit_abort(&err) => return Err(err),
@@ -109,7 +166,7 @@ pub(in crate::solver) fn fit_poisson_irls(
             }
             check_fit_abort(cancelled)?;
             let ls_outcome = ls_cand.map(|out| {
-                if eval_residuals_with_domain_ordered(model, layout, &work_obs, &out.theta, true, None, cancelled).is_some() {
+                if eval_residuals_with_domain_ordered(model, layout, &work_obs, &out.theta, true, sweep_ref, cancelled).is_some() {
                     Ok(out)
                 } else {
                     Err(out.theta)
@@ -171,36 +228,40 @@ pub(in crate::solver) fn fit_poisson_irls(
             }
 
             // Step-halving line search on IRLS step when linearization overshoots Poisson deviance
-            // or lands at non-positive fitted means (matching `solve_profile_subproblem_poisson`).
-            let mut improved = false;
-            let mut alpha = 0.5_f64;
-            for _ in 0..8 {
-                let mut blended: Vec<f64> = theta.iter().zip(next.theta.iter()).map(|(&a, &b)| a + alpha * (b - a)).collect();
-                project_theta(&mut blended, &bounds);
-                if let Some((w_res, blend_yh, ss)) = eval_residuals_with_domain(model, layout, &work_obs, &blended, true)
-                    && let Some(blend_dev) = poisson_deviance(&work_obs, &blend_yh)
-                    && blend_dev < prev_dev
-                {
-                    let rel_change = (prev_dev - blend_dev).abs() / prev_dev.max(1.0);
-                    let j_mat = compute_jacobian(model, layout, &work_obs, &blended, &blend_yh, &bounds).unwrap_or_else(|| next.j_mat.clone());
-                    last_out = LmRunOutput {
-                        theta: blended,
-                        weighted_res: w_res,
-                        y_hat: blend_yh,
-                        weighted_ss: ss,
-                        j_mat,
-                        status: next.status,
-                        iterations: next.iterations,
-                    };
-                    prev_dev = blend_dev;
-                    improved = true;
-                    if next.status == FitStatus::Converged && rel_change < 1e-10 {
-                        outer_converged = true;
-                    }
-                    break;
+            // or lands at non-positive fitted means (shared with `solve_profile_subproblem_poisson`).
+            let halving_in = PoissonStepHalvingInput {
+                model,
+                layout,
+                work_obs: &work_obs,
+                curr_theta: &theta,
+                trial_theta: &next.theta,
+                active_indices: None,
+                bounds: &bounds,
+                curr_dev: prev_dev,
+                sweep_order: sweep_ref,
+                cancelled,
+            };
+            let improved = if let Some(hit) = poisson_deviance_step_halving(&halving_in) {
+                let rel_change = (prev_dev - hit.deviance).abs() / prev_dev.max(1.0);
+                let j_mat = compute_jacobian(model, layout, &work_obs, &hit.theta, &hit.y_hat, &bounds).unwrap_or_else(|| next.j_mat.clone());
+                last_out = LmRunOutput {
+                    theta: hit.theta,
+                    weighted_res: hit.weighted_res,
+                    y_hat: hit.y_hat,
+                    weighted_ss: hit.weighted_ss,
+                    j_mat,
+                    status: next.status,
+                    iterations: next.iterations,
+                };
+                prev_dev = hit.deviance;
+                if next.status == FitStatus::Converged && rel_change < 1e-10 {
+                    outer_converged = true;
                 }
-                alpha *= 0.5;
-            }
+                true
+            } else {
+                check_fit_abort(cancelled)?;
+                false
+            };
             if outer_converged {
                 break;
             }
@@ -221,7 +282,7 @@ pub(in crate::solver) fn fit_poisson_irls(
     }
     assign_poisson_irls_weights(&mut work_obs, &last_out.y_hat)?;
     if let (Some((wr, _, _)), Some(jm)) = (
-        eval_residuals_with_domain(model, layout, &work_obs, &last_out.theta, true),
+        eval_residuals_with_domain_ordered(model, layout, &work_obs, &last_out.theta, true, sweep_ref, cancelled),
         compute_jacobian(model, layout, &work_obs, &last_out.theta, &last_out.y_hat, &bounds),
     ) {
         last_out.weighted_res = wr;
@@ -401,18 +462,20 @@ pub(in crate::solver) fn fit_cauchy_irls(
     // Cauchy IRLS directly from a Lorentzian-merit simplex search seeded at `init_theta`.
     if k_free > 0 && config.use_simplex_warm_start {
         let bounds = layout.u_bounds();
+        let sweep_order = compute_sweep_order(obs);
+        let sweep_ref = sweep_order.as_deref();
         let nm_seed = nelder_mead_optimize(layout, init_theta, 500, 0.05, cancelled, |th| {
             if is_cancelled(cancelled) || dsl_budget_error().is_some() {
                 return f64::INFINITY;
             }
             let mut clamped = th.to_vec();
             project_theta(&mut clamped, &bounds);
-            eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, None, cancelled)
+            eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref, cancelled)
                 .map_or(f64::INFINITY, |(_, y_hat, _)| cauchy_marginal_nll(obs, &y_hat, k_free, w_y_scale))
         });
         check_fit_abort(cancelled)?;
         if let Some(seed_th) = nm_seed
-            && let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &seed_th, false, None, cancelled)
+            && let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &seed_th, false, sweep_ref, cancelled)
             && let Ok(j_mat) = DenseMatrix::zeros(obs.len(), k_free)
         {
             let seed_out =
@@ -469,11 +532,13 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
     let mut total_iters = last_out.iterations;
     let mut outer_converged = false;
     let max_passes = config.max_iters.clamp_or_lo(1, 25);
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
     for _ in 0..max_passes {
         check_fit_abort(cancelled)?;
         let prev_theta = last_out.theta.clone();
         let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
-        let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &prev_theta, false, None, cancelled) else {
+        let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &prev_theta, false, sweep_ref, cancelled) else {
             check_fit_abort(cancelled)?;
             last_out.iterations = total_iters;
             last_out.status = FitStatus::ImpossibleWeights;
@@ -544,7 +609,9 @@ pub(in crate::solver) fn fit_predicted_y_irls(
         return Ok(last_out);
     }
     let bounds = layout.u_bounds();
-    if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain_ordered(model, layout, obs, &last_out.theta, false, None, cancelled) {
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
+    if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain_ordered(model, layout, obs, &last_out.theta, false, sweep_ref, cancelled) {
         last_out.weighted_res = w_res;
         last_out.y_hat = y_hat;
         last_out.weighted_ss = ss_no_within;
@@ -594,7 +661,9 @@ pub(in crate::solver) fn fit_predicted_y_irls(
         let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
         let max_step = irls_theta_step(&prev_theta, &next.theta, &next.j_mat, w_y_scale);
         last_out = next;
-        if let Some((w_res, y_hat, ss_no_within)) = eval_residuals_with_domain_ordered(model, layout, obs, &last_out.theta, false, None, cancelled) {
+        if let Some((w_res, y_hat, ss_no_within)) =
+            eval_residuals_with_domain_ordered(model, layout, obs, &last_out.theta, false, sweep_ref, cancelled)
+        {
             last_out.weighted_res = w_res;
             last_out.y_hat = y_hat;
             last_out.weighted_ss = ss_no_within;
