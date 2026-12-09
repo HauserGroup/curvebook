@@ -12,10 +12,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::diagnostics::{
     CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_with_log_weight_penalty, compute_rsdr,
 };
-use crate::dsl::{
-    DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, enter_explicit_fit_budget,
-    enter_implicit_fit_budget, enter_ode_fit_budget,
-};
+use crate::dsl::SharedFitBudget;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::assembly::{DatasetAssemblyConfig, assemble_dataset_results, build_fitted_parameter_summaries};
@@ -669,9 +666,11 @@ fn solve_independent_batch(
     hooks: &HookContext,
     config: &SolverConfig,
     all_column_titles: &[f64],
+    budget: &SharedFitBudget,
     cancelled: Option<&AtomicBool>,
 ) -> Result<IndependentSolveBatch, FitError> {
     check_fit_abort(cancelled)?;
+    budget.check_exceeded()?;
     let outlier_handling = config.effective_outlier_handling();
     let mut first_hard_err: Option<FitError> = None;
     let mut any_non_hard = false;
@@ -685,12 +684,14 @@ fn solve_independent_batch(
             all_column_titles,
             config.effective_rout_q_percent(),
             outlier_handling == OutlierHandling::Eliminate,
+            budget,
             cancelled,
         )?;
         let mut active = Vec::with_capacity(datasets.len());
         let mut built = Vec::with_capacity(datasets.len());
         for (d_idx, (ds, slot)) in datasets.iter().zip(pre.slots).enumerate() {
             check_fit_abort(cancelled)?;
+            budget.check_exceeded()?;
             match slot {
                 RoutSlotOutcome::Failed { outcome, hard_error } => {
                     if let Some(err) = hard_error {
@@ -703,9 +704,6 @@ fn solve_independent_batch(
                 }
                 RoutSlotOutcome::Ready { cleaned, seed, n_outliers } => {
                     let ds_rules = rules_for_dataset(&config.parameter_rules, cleaned.data_set_index);
-                    let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
-                    let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
-                    let _ds_explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT);
                     let mut sub = match solve_single_dataset_unit(
                         model,
                         &cleaned,
@@ -718,10 +716,14 @@ fn solve_independent_batch(
                         cancelled,
                     ) {
                         Ok(sub) => {
+                            budget.check_exceeded()?;
+                            check_fit_abort(cancelled)?;
                             any_non_hard = true;
                             sub
                         }
                         Err(err) => {
+                            budget.check_exceeded()?;
+                            check_fit_abort(cancelled)?;
                             let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
                                 return Err(err);
                             };
@@ -749,16 +751,18 @@ fn solve_independent_batch(
     let mut built = Vec::with_capacity(datasets.len());
     for (d_idx, ds) in datasets.iter().enumerate() {
         check_fit_abort(cancelled)?;
+        budget.check_exceeded()?;
         let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
-        let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
-        let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
-        let _ds_explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT);
         let sub = match solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, config, None, Some(all_column_titles), cancelled) {
             Ok(sub) => {
+                budget.check_exceeded()?;
+                check_fit_abort(cancelled)?;
                 any_non_hard = true;
                 sub
             }
             Err(err) => {
+                budget.check_exceeded()?;
+                check_fit_abort(cancelled)?;
                 let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
                     return Err(err);
                 };
@@ -848,12 +852,13 @@ pub(in crate::solver) fn fit_independent_datasets(
     hooks: &HookContext,
     config: &SolverConfig,
     global_layout: ParameterLayout,
+    budget: &SharedFitBudget,
     cancelled: Option<&AtomicBool>,
 ) -> Result<NonlinearFitResult, FitError> {
     let k_free = global_layout.k_free();
     let all_column_titles = collect_column_title_values(datasets);
     let IndependentSolveBatch { active_datasets: active_datasets_owned, sub_fits, rout_result, n_outliers_excluded } =
-        solve_independent_batch(model, datasets, hooks, config, &all_column_titles, cancelled)?;
+        solve_independent_batch(model, datasets, hooks, config, &all_column_titles, budget, cancelled)?;
 
     let active_datasets = active_datasets_owned.as_deref().unwrap_or(datasets);
     let any_converged = sub_fits.iter().any(|s| s.status.is_converged_or_ambiguous());
@@ -1213,6 +1218,7 @@ fn run_independent_rout_prefilter(
     column_titles: &[f64],
     fdr_q_percent: f64,
     eliminate_outliers: bool,
+    budget: &SharedFitBudget,
     cancelled: Option<&AtomicBool>,
 ) -> Result<IndependentRoutPrefilter, FitError> {
     let mut cauchy_cfg = config.clone();
@@ -1234,17 +1240,19 @@ fn run_independent_rout_prefilter(
 
     for (d_idx, ds) in datasets.iter().enumerate() {
         check_fit_abort(cancelled)?;
+        budget.check_exceeded()?;
         let ds_len = ds.points.len();
         let ds_rules = rules_for_dataset(&config.parameter_rules, ds.data_set_index);
-        let stage1 = {
-            let _ds_ode_budget = enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT);
-            let _ds_implicit_budget = enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT);
-            let _ds_explicit_budget = enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT);
-            solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles), cancelled)
-        };
+        let stage1 = solve_single_dataset_unit(model, ds, d_idx, hooks, &ds_rules, &cauchy_cfg, None, Some(column_titles), cancelled);
         let sub = match stage1 {
-            Ok(sub) => sub,
+            Ok(sub) => {
+                budget.check_exceeded()?;
+                check_fit_abort(cancelled)?;
+                sub
+            }
             Err(err) => {
+                budget.check_exceeded()?;
+                check_fit_abort(cancelled)?;
                 let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
                     return Err(err);
                 };
@@ -1266,6 +1274,8 @@ fn run_independent_rout_prefilter(
         let rout_d = match rout_detect_outliers_mb2006(&ds.points, &w_res_d, &sqrt_w_d, p_d, fdr_q_percent) {
             Ok(rout_d) => rout_d,
             Err(err) => {
+                budget.check_exceeded()?;
+                check_fit_abort(cancelled)?;
                 let Some((status, reason)) = classify_recoverable_dataset_error(&err) else {
                     return Err(err);
                 };

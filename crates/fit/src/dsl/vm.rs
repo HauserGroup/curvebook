@@ -41,6 +41,7 @@ struct VmScratch {
 struct ExplicitFitBudgetState {
     used_vm_ops: usize,
     max_vm_ops: usize,
+    report_max_vm_ops: usize,
     exceeded: bool,
 }
 
@@ -56,13 +57,25 @@ thread_local! {
 /// RAII scope bounding total explicit DSL VM operations across a single nonlinear fit execution.
 pub(crate) struct ExplicitFitBudgetGuard {
     prev: Option<ExplicitFitBudgetState>,
+    clamped_to_parent: bool,
 }
 
 impl Drop for ExplicitFitBudgetGuard {
     fn drop(&mut self) {
         let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
             if let Ok(mut cell) = slot.try_borrow_mut() {
-                *cell = self.prev;
+                let child = *cell;
+                *cell = match (self.prev, child) {
+                    (Some(mut parent), Some(c)) => {
+                        parent.used_vm_ops = parent.used_vm_ops.saturating_add(c.used_vm_ops);
+                        let child_exceeded_parent = c.exceeded && self.clamped_to_parent;
+                        if parent.exceeded || child_exceeded_parent || parent.used_vm_ops > parent.max_vm_ops {
+                            parent.exceeded = true;
+                        }
+                        Some(parent)
+                    }
+                    (prev, _) => prev,
+                };
             }
         });
     }
@@ -106,12 +119,25 @@ pub(crate) fn enter_explicit_fit_budget(limit: usize) -> ExplicitFitBudgetGuard 
         }
     });
     let mut prev = None;
+    let mut clamped_to_parent = false;
     let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
         if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = cell.replace(ExplicitFitBudgetState { used_vm_ops: 0, max_vm_ops: effective_limit, exceeded: false });
+            prev = *cell;
+            let (max_vm_ops, report_max_vm_ops, exceeded) = if let Some(parent) = prev {
+                let parent_remaining = if parent.exceeded { 0 } else { parent.max_vm_ops.saturating_sub(parent.used_vm_ops) };
+                if parent.exceeded || effective_limit >= parent_remaining {
+                    clamped_to_parent = true;
+                    (parent_remaining, parent.report_max_vm_ops, parent.exceeded)
+                } else {
+                    (effective_limit, effective_limit, false)
+                }
+            } else {
+                (effective_limit, effective_limit, false)
+            };
+            *cell = Some(ExplicitFitBudgetState { used_vm_ops: 0, max_vm_ops, report_max_vm_ops, exceeded });
         }
     });
-    ExplicitFitBudgetGuard { prev }
+    ExplicitFitBudgetGuard { prev, clamped_to_parent }
 }
 
 pub(crate) fn explicit_fit_budget_exceeded() -> Option<usize> {
@@ -121,7 +147,7 @@ pub(crate) fn explicit_fit_budget_exceeded() -> Option<usize> {
             && let Some(state) = *cell
             && state.exceeded
         {
-            out = Some(state.max_vm_ops);
+            out = Some(state.report_max_vm_ops);
         }
     });
     out
@@ -145,12 +171,15 @@ pub(in crate::dsl) fn consume_explicit_fit_vm_ops(ops: usize) -> bool {
         if let Ok(mut cell) = slot.try_borrow_mut()
             && let Some(state) = cell.as_mut()
         {
-            let next_vm_ops = state.used_vm_ops.saturating_add(ops);
-            if state.exceeded || next_vm_ops > state.max_vm_ops {
-                state.exceeded = true;
+            if state.exceeded {
                 allowed = false;
             } else {
+                let next_vm_ops = state.used_vm_ops.saturating_add(ops);
                 state.used_vm_ops = next_vm_ops;
+                if next_vm_ops > state.max_vm_ops {
+                    state.exceeded = true;
+                    allowed = false;
+                }
             }
         }
     });
@@ -713,4 +742,49 @@ fn eval_simple_special_or_dist(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
 
 fn unreachable_is_defined(x: f64) -> f64 {
     if x.is_finite() { 1.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_explicit_fit_budget_guards_propagate_usage_without_resetting() {
+        let _outer = enter_explicit_fit_budget(100);
+        assert_eq!(explicit_fit_remaining_budget(), Some(100));
+
+        {
+            let _child1 = enter_explicit_fit_budget(1_000);
+            assert_eq!(explicit_fit_remaining_budget(), Some(100));
+            assert!(consume_explicit_fit_vm_ops(45));
+            assert_eq!(explicit_fit_remaining_budget(), Some(55));
+        }
+        assert_eq!(explicit_fit_remaining_budget(), Some(55));
+        assert_eq!(explicit_fit_budget_exceeded(), None);
+
+        {
+            let _tight_child = enter_explicit_fit_budget(20);
+            assert_eq!(explicit_fit_remaining_budget(), Some(20));
+            assert!(!consume_explicit_fit_vm_ops(25));
+            assert_eq!(explicit_fit_budget_exceeded(), Some(20));
+        }
+        assert_eq!(explicit_fit_remaining_budget(), Some(30));
+        assert_eq!(explicit_fit_budget_exceeded(), None);
+
+        {
+            let _child3 = enter_explicit_fit_budget(1_000);
+            assert_eq!(explicit_fit_remaining_budget(), Some(30));
+            assert!(!consume_explicit_fit_vm_ops(35));
+            assert_eq!(explicit_fit_budget_exceeded(), Some(100));
+        }
+        assert_eq!(explicit_fit_remaining_budget(), Some(0));
+        assert_eq!(explicit_fit_budget_exceeded(), Some(100));
+
+        {
+            let _child4 = enter_explicit_fit_budget(1_000);
+            assert_eq!(explicit_fit_remaining_budget(), Some(0));
+            assert_eq!(explicit_fit_budget_exceeded(), Some(100));
+            assert!(!consume_explicit_fit_vm_ops(1));
+        }
+    }
 }

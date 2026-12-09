@@ -935,3 +935,454 @@ fn nonlinear_fit_cancellable_aborts_promptly_during_sweep_and_jacobian() {
         .expect_err("pre-cancelled analysis must return Cancelled");
     assert_eq!(err, FitError::Cancelled);
 }
+
+#[test]
+fn multi_dataset_independent_fits_share_one_aggregate_budget_across_explicit_implicit_ode_and_rout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_doc::FitMethod;
+    use curvebook_fit::EquationCategory;
+    use curvebook_fit::dsl::{enter_explicit_fit_budget_override, enter_implicit_fit_budget_override, enter_ode_fit_budget_override};
+
+    struct DatasetEvalTracker {
+        inner: CompiledDslModel,
+        per_dataset_evals: Vec<AtomicUsize>,
+    }
+
+    impl DatasetEvalTracker {
+        fn new(inner: CompiledDslModel, n_datasets: usize) -> Self {
+            Self { inner, per_dataset_evals: (0..n_datasets).map(|_| AtomicUsize::new(0)).collect() }
+        }
+
+        fn reset(&self) {
+            for slot in &self.per_dataset_evals {
+                slot.store(0, Ordering::Relaxed);
+            }
+        }
+
+        fn count(&self, ds_idx: usize) -> usize {
+            self.per_dataset_evals[ds_idx].load(Ordering::Relaxed)
+        }
+    }
+
+    impl ParametricModel for DatasetEvalTracker {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn category(&self) -> EquationCategory {
+            self.inner.category()
+        }
+        fn param_names(&self) -> &[String] {
+            self.inner.param_names()
+        }
+        fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
+            if let Some(slot) = self.per_dataset_evals.get(dataset_index) {
+                slot.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.eval(x, params, dataset_index)
+        }
+        fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+            self.inner.initial_guess(points)
+        }
+    }
+
+    let n_ds = 6_usize;
+    let xs: Vec<f64> = (1..=10).map(|i| i as f64 * 0.5).collect();
+
+    // 1. Explicit DSL: 1 dataset succeeds under tight cap, 6 independent datasets exhaust shared budget and abort early.
+    let explicit_model = DatasetEvalTracker::new(dsl_compile("Y = A * exp(-K * X) + B"), n_ds);
+    let explicit_datasets: Vec<_> = (0..n_ds)
+        .map(|d| {
+            let amp = 40.0 + (d as f64) * 5.0;
+            let ys: Vec<f64> = xs.iter().map(|&x| amp * (-0.4 * x).exp() + 5.0).collect();
+            series_xy(d, &format!("ExpDs{d}"), &xs, &ys)
+        })
+        .collect();
+    let explicit_cfg = SolverConfig {
+        parameter_rules: vec![
+            rule_local_bounds("A", Some(20.0), None, None),
+            rule_local_bounds("K", Some(0.2), None, None),
+            rule_local_bounds("B", Some(2.0), None, None),
+        ],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 60,
+        ..SolverConfig::default()
+    };
+    {
+        let _cap = enter_explicit_fit_budget_override(20_000);
+        let one = fit_nonlinear(&explicit_model, &explicit_datasets[..1], &HookContext::default(), &explicit_cfg)
+            .expect("single explicit dataset should succeed under cap");
+        assert_eq!(one.status, FitStatus::Converged);
+
+        explicit_model.reset();
+        let err = fit_nonlinear(&explicit_model, &explicit_datasets, &HookContext::default(), &explicit_cfg)
+            .expect_err("6 independent explicit datasets must exhaust shared fit-wide budget");
+        assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: 20_000 });
+        assert!(explicit_model.count(0) > 0);
+        assert_eq!(explicit_model.count(n_ds - 1), 0, "remaining explicit datasets must not run after budget exhaustion");
+    }
+
+    // 2. Implicit DSL: 1 dataset succeeds under tight cap, 6 independent datasets exhaust shared budget and abort early
+    //    (must return Err(FitError::ImplicitSolveFailed) rather than downgrading to per-dataset FitStatus::Diverged).
+    let implicit_model = DatasetEvalTracker::new(dsl_compile("Y + C * sin(Y) = A * X"), n_ds);
+    let implicit_datasets: Vec<_> = (0..n_ds)
+        .map(|d| {
+            let true_a = 1.2 + (d as f64) * 0.1;
+            let true_c = 0.35;
+            let ys: Vec<f64> = (1..=10).map(|i| 0.4 * (i as f64)).collect();
+            let ds_xs: Vec<f64> = ys.iter().map(|&y| (y + true_c * y.sin()) / true_a).collect();
+            series_xy(d, &format!("ImpDs{d}"), &ds_xs, &ys)
+        })
+        .collect();
+    let implicit_cfg = SolverConfig {
+        parameter_rules: vec![rule_local_bounds("C", Some(0.1), Some(-0.8), Some(0.8)), rule_local_bounds("A", Some(1.0), Some(0.1), Some(5.0))],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 60,
+        ..SolverConfig::default()
+    };
+    {
+        let _cap = enter_implicit_fit_budget_override(350_000);
+        let one = fit_nonlinear(&implicit_model, &implicit_datasets[..1], &HookContext::default(), &implicit_cfg)
+            .expect("single implicit dataset should succeed under cap");
+        assert_eq!(one.status, FitStatus::Converged);
+
+        implicit_model.reset();
+        let err = fit_nonlinear(&implicit_model, &implicit_datasets, &HookContext::default(), &implicit_cfg)
+            .expect_err("6 independent implicit datasets must exhaust shared budget and fail immediately");
+        match err {
+            FitError::ImplicitSolveFailed { reason } => {
+                assert!(reason.contains("350000 VM steps per fit"), "unexpected implicit budget error: {reason}");
+            }
+            other => panic!("expected ImplicitSolveFailed, got {other:?}"),
+        }
+        assert!(implicit_model.count(0) > 0);
+        assert_eq!(implicit_model.count(n_ds - 1), 0, "remaining implicit datasets must not run after budget exhaustion");
+    }
+
+    // 3. ODE DSL: 1 dataset succeeds under tight cap, 6 independent datasets exhaust shared budget and abort early
+    //    (must return Err(FitError::OdeIntegrationFailed) rather than downgrading to per-dataset FitStatus::Diverged).
+    let ode_model = DatasetEvalTracker::new(dsl_compile("Y0 = A0\ndY/dX = -K * Y"), n_ds);
+    let ode_xs: Vec<f64> = (0..10).map(|i| i as f64 * 0.5).collect();
+    let ode_datasets: Vec<_> = (0..n_ds)
+        .map(|d| {
+            let a0 = 30.0 + (d as f64) * 5.0;
+            let ys: Vec<f64> = ode_xs.iter().map(|&x| a0 * (-0.35 * x).exp()).collect();
+            series_xy(d, &format!("OdeDs{d}"), &ode_xs, &ys)
+        })
+        .collect();
+    let ode_cfg = SolverConfig {
+        parameter_rules: vec![
+            rule_local_bounds("K", Some(0.15), Some(1e-4), Some(10.0)),
+            rule_local_bounds("A0", Some(20.0), Some(1.0), Some(200.0)),
+        ],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 60,
+        ..SolverConfig::default()
+    };
+    {
+        let _cap = enter_ode_fit_budget_override(2_500);
+        let one =
+            fit_nonlinear(&ode_model, &ode_datasets[..1], &HookContext::default(), &ode_cfg).expect("single ODE dataset should succeed under cap");
+        assert_eq!(one.status, FitStatus::Converged);
+
+        ode_model.reset();
+        let err = fit_nonlinear(&ode_model, &ode_datasets, &HookContext::default(), &ode_cfg)
+            .expect_err("6 independent ODE datasets must exhaust shared step budget and fail immediately");
+        match err {
+            FitError::OdeIntegrationFailed { reason } => {
+                assert!(reason.contains("2500 adaptive RK45 steps per fit"), "unexpected ODE budget error: {reason}");
+            }
+            other => panic!("expected OdeIntegrationFailed, got {other:?}"),
+        }
+        assert!(ode_model.count(0) > 0);
+        assert_eq!(ode_model.count(n_ds - 1), 0, "remaining ODE datasets must not run after budget exhaustion");
+    }
+
+    // 4. ROUT independent mode (Stage-1 Cauchy prefilter + Stage-2 OLS refit share the same fit-wide budget).
+    let mut rout_datasets = explicit_datasets.clone();
+    for ds in &mut rout_datasets {
+        ds.points[4].y += 250.0;
+    }
+    let rout_cfg = SolverConfig { method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, ..explicit_cfg.clone() };
+    {
+        // Measure single-dataset ROUT cost, then set cap at ~2x single-dataset cost so 1 dataset succeeds
+        // while 6 independent ROUT datasets exhaust the shared budget during Stage-1 Cauchy prefiltering.
+        explicit_model.reset();
+        let one_uncapped = fit_nonlinear(&explicit_model, &rout_datasets[..1], &HookContext::default(), &rout_cfg).unwrap();
+        assert_eq!(one_uncapped.status, FitStatus::Converged);
+        let stage1_cap = explicit_model.count(0) * 22;
+
+        let _cap = enter_explicit_fit_budget_override(stage1_cap);
+        let one = fit_nonlinear(&explicit_model, &rout_datasets[..1], &HookContext::default(), &rout_cfg)
+            .expect("single ROUT dataset should succeed under cap");
+        assert_eq!(one.status, FitStatus::Converged);
+
+        explicit_model.reset();
+        let err = fit_nonlinear(&explicit_model, &rout_datasets, &HookContext::default(), &rout_cfg)
+            .expect_err("6 independent ROUT datasets must exhaust shared fit-wide budget in Stage-1");
+        assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: stage1_cap });
+        assert_eq!(explicit_model.count(n_ds - 1), 0, "remaining ROUT datasets must not run after Stage-1 exhaustion");
+    }
+    {
+        // Cap large enough for Stage-1 Cauchy across all 6 datasets, but exhausted partway through Stage-2 OLS refits.
+        explicit_model.reset();
+        {
+            let _cap = enter_explicit_fit_budget_override(1_000_000);
+            let _ = fit_nonlinear(&explicit_model, &rout_datasets, &HookContext::default(), &rout_cfg).unwrap();
+        }
+        let stage1_plus_stage2_evals_per_ds = explicit_model.count(0);
+        // Each explicit eval uses ~11 VM ops; 75% of full 6-dataset cost passes Stage-1 and fails mid-Stage-2.
+        let stage2_cap = stage1_plus_stage2_evals_per_ds * n_ds * 8;
+        explicit_model.reset();
+        let _cap = enter_explicit_fit_budget_override(stage2_cap);
+        let err = fit_nonlinear(&explicit_model, &rout_datasets, &HookContext::default(), &rout_cfg)
+            .expect_err("6 independent ROUT datasets must exhaust shared fit-wide budget in Stage-2 refit");
+        assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: stage2_cap });
+    }
+}
+
+#[test]
+fn splitting_points_across_multiple_datasets_cannot_multiply_allowed_fit_work() {
+    use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+
+    let model = dsl_compile("Y = A * exp(-K * X) + B");
+    let xs_40: Vec<f64> = (0..40).map(|i| i as f64 * 0.3).collect();
+    let ys_40: Vec<f64> = xs_40.iter().map(|&x| 50.0 * (-0.4 * x).exp() + 5.0).collect();
+
+    let single_40 = [series_xy(0, "All40", &xs_40, &ys_40)];
+    let split_4x10: Vec<_> = (0..4)
+        .map(|d| {
+            let sub_x: Vec<f64> = xs_40.iter().skip(d).step_by(4).copied().collect();
+            let sub_y: Vec<f64> = ys_40.iter().skip(d).step_by(4).copied().collect();
+            assert_eq!(sub_x.len(), 10);
+            series_xy(d, &format!("Split4_{d}"), &sub_x, &sub_y)
+        })
+        .collect();
+    let split_8x5: Vec<_> = (0..8)
+        .map(|d| {
+            let sub_x: Vec<f64> = xs_40.iter().skip(d).step_by(8).copied().collect();
+            let sub_y: Vec<f64> = ys_40.iter().skip(d).step_by(8).copied().collect();
+            assert_eq!(sub_x.len(), 5);
+            series_xy(d, &format!("Split8_{d}"), &sub_x, &sub_y)
+        })
+        .collect();
+
+    let cfg = SolverConfig {
+        parameter_rules: vec![
+            rule_local_bounds("A", Some(20.0), None, None),
+            rule_local_bounds("K", Some(0.1), None, None),
+            rule_local_bounds("B", Some(1.0), None, None),
+        ],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 80,
+        ..SolverConfig::default()
+    };
+
+    let cap_b = 12_000_usize;
+    let _cap = enter_explicit_fit_budget_override(cap_b);
+
+    // One 10-point or 5-point slice easily fits within cap B on its own.
+    assert_eq!(fit_nonlinear(&model, &split_4x10[..1], &HookContext::default(), &cfg).unwrap().status, FitStatus::Converged);
+    assert_eq!(fit_nonlinear(&model, &split_8x5[..1], &HookContext::default(), &cfg).unwrap().status, FitStatus::Converged);
+
+    // Fitting all 40 points as 1 dataset fails at cap B, and splitting the same 40 points into
+    // 4x10 or 8x5 independent datasets must ALSO fail at cap B rather than multiplying the allowance.
+    assert_eq!(
+        fit_nonlinear(&model, &single_40, &HookContext::default(), &cfg).expect_err("1x40 dataset must fail under cap B"),
+        FitError::ExplicitVmBudgetExceeded { limit: cap_b }
+    );
+    assert_eq!(
+        fit_nonlinear(&model, &split_4x10, &HookContext::default(), &cfg).expect_err("4x10 split datasets must also fail under cap B"),
+        FitError::ExplicitVmBudgetExceeded { limit: cap_b }
+    );
+    assert_eq!(
+        fit_nonlinear(&model, &split_8x5, &HookContext::default(), &cfg).expect_err("8x5 split datasets must also fail under cap B"),
+        FitError::ExplicitVmBudgetExceeded { limit: cap_b }
+    );
+}
+
+#[test]
+fn multi_dataset_cancellable_fit_aborts_promptly_between_and_within_subfits() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use curvebook_fit::{EquationCategory, fit_nonlinear_cancellable};
+
+    struct MultiDatasetCancelProbe {
+        inner: CompiledDslModel,
+        cancel_on_dataset: usize,
+        cancel_after_ds_evals: usize,
+        per_dataset_evals: Vec<AtomicUsize>,
+        cancelled: AtomicBool,
+    }
+
+    impl MultiDatasetCancelProbe {
+        fn new(inner: CompiledDslModel, n_datasets: usize, cancel_on_dataset: usize, cancel_after_ds_evals: usize) -> Self {
+            Self {
+                inner,
+                cancel_on_dataset,
+                cancel_after_ds_evals,
+                per_dataset_evals: (0..n_datasets).map(|_| AtomicUsize::new(0)).collect(),
+                cancelled: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl ParametricModel for MultiDatasetCancelProbe {
+        fn id(&self) -> &str {
+            self.inner.id()
+        }
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn category(&self) -> EquationCategory {
+            self.inner.category()
+        }
+        fn param_names(&self) -> &[String] {
+            self.inner.param_names()
+        }
+        fn eval(&self, x: &[f64], params: &[f64], dataset_index: usize) -> Option<f64> {
+            let ds_eval = self.per_dataset_evals[dataset_index].fetch_add(1, Ordering::Relaxed) + 1;
+            if dataset_index == self.cancel_on_dataset && ds_eval >= self.cancel_after_ds_evals {
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+            self.inner.eval(x, params, dataset_index)
+        }
+        fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+            self.inner.initial_guess(points)
+        }
+    }
+
+    let inner = dsl_compile("Y = A * exp(-K * X) + B");
+    let xs: Vec<f64> = (0..16).map(|i| i as f64 * 0.25).collect();
+    let datasets: Vec<_> = (0..5)
+        .map(|d| {
+            let ys: Vec<f64> = xs.iter().map(|&x| (25.0 + d as f64 * 5.0) * (-0.3 * x).exp() + 2.0).collect();
+            series_xy(d, &format!("CancelDs{d}"), &xs, &ys)
+        })
+        .collect();
+    let cfg = SolverConfig {
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 100,
+        ..SolverConfig::default()
+    };
+
+    // Measure exact evaluations for dataset 0 when uncancelled so we can trigger cancellation right as dataset 0 finishes
+    // (between sub-fit 0 and sub-fit 1).
+    let baseline = MultiDatasetCancelProbe::new(inner.clone(), 5, usize::MAX, usize::MAX);
+    let ok = fit_nonlinear_cancellable(&baseline, &datasets, &HookContext::default(), &cfg, Some(&baseline.cancelled)).unwrap();
+    assert_eq!(ok.status, FitStatus::Converged);
+    let ds0_total_evals = baseline.per_dataset_evals[0].load(Ordering::Relaxed);
+    assert!(ds0_total_evals > 0);
+
+    // 1. Cancelled on the final evaluation of sub-fit 0 (between sub-fit 0 and sub-fit 1): sub-fits 1..5 never run.
+    let between = MultiDatasetCancelProbe::new(inner.clone(), 5, 0, ds0_total_evals);
+    let err_between = fit_nonlinear_cancellable(&between, &datasets, &HookContext::default(), &cfg, Some(&between.cancelled))
+        .expect_err("cancellation between independent sub-fits must return Cancelled");
+    assert_eq!(err_between, FitError::Cancelled);
+    for trailing in 1..5 {
+        assert_eq!(between.per_dataset_evals[trailing].load(Ordering::Relaxed), 0, "dataset {trailing} must not start after cancellation");
+    }
+
+    // 2. Cancelled mid-way within sub-fit 1: aborts promptly without starting sub-fits 2..5.
+    let within = MultiDatasetCancelProbe::new(inner, 5, 1, 5);
+    let err_within = fit_nonlinear_cancellable(&within, &datasets, &HookContext::default(), &cfg, Some(&within.cancelled))
+        .expect_err("cancellation within sub-fit 1 must return Cancelled");
+    assert_eq!(err_within, FitError::Cancelled);
+    for trailing in 2..5 {
+        assert_eq!(within.per_dataset_evals[trailing].load(Ordering::Relaxed), 0, "dataset {trailing} must not start after sub-fit 1 cancellation");
+    }
+}
+
+#[test]
+fn nested_fit_budget_scopes_propagate_consumed_work_to_outer_fit_guard() {
+    use curvebook_fit::EquationCategory;
+    use curvebook_fit::dsl::enter_explicit_fit_budget_override;
+
+    // Evaluating this outer model executes an entire inner `fit_nonlinear` call (which enters its own
+    // nested `SharedFitBudget` / `enter_*_fit_budget` guards on the same thread). Consumed VM ops from
+    // each inner fit must accumulate into the outer fit's active budget rather than resetting it.
+    struct NestedFitModel {
+        inner_dsl: CompiledDslModel,
+        inner_ds: [curvebook_fit::DatasetSeries; 1],
+        inner_cfg: SolverConfig,
+        param_names: Vec<String>,
+    }
+
+    impl ParametricModel for NestedFitModel {
+        fn id(&self) -> &str {
+            "nested_fit_probe"
+        }
+        fn name(&self) -> &str {
+            "NestedFitProbe"
+        }
+        fn category(&self) -> EquationCategory {
+            EquationCategory::UserDefined
+        }
+        fn param_names(&self) -> &[String] {
+            &self.param_names
+        }
+        fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+            let _ = fit_nonlinear(&self.inner_dsl, &self.inner_ds, &HookContext::default(), &self.inner_cfg).ok()?;
+            Some(params[0] * x[0] + params[1])
+        }
+        fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
+            vec![1.0, 0.0]
+        }
+    }
+
+    let inner_dsl = dsl_compile("Y = A * exp(-K * X) + B");
+    let inner_xs: Vec<f64> = (0..8).map(|i| i as f64 * 0.5).collect();
+    let inner_ys: Vec<f64> = inner_xs.iter().map(|&x| 30.0 * (-0.4 * x).exp() + 3.0).collect();
+    let inner_ds = [series_xy(0, "Inner", &inner_xs, &inner_ys)];
+    let inner_cfg = SolverConfig {
+        parameter_rules: vec![
+            rule_local_bounds("A", Some(20.0), None, None),
+            rule_local_bounds("K", Some(0.2), None, None),
+            rule_local_bounds("B", Some(1.0), None, None),
+        ],
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 30,
+        ..SolverConfig::default()
+    };
+
+    // Cap of 25,000 ops is more than enough for ONE inner fit, so resetting on nested entry
+    // would let an outer fit run arbitrarily many inner fits without ever failing. With hierarchical
+    // propagation, repeated inner fits accumulate against the outer 25,000-op cap and fail deterministically.
+    let _cap = enter_explicit_fit_budget_override(25_000);
+    assert_eq!(fit_nonlinear(&inner_dsl, &inner_ds, &HookContext::default(), &inner_cfg).unwrap().status, FitStatus::Converged);
+
+    let outer_model = NestedFitModel { inner_dsl, inner_ds, inner_cfg, param_names: vec!["M".to_owned(), "C".to_owned()] };
+    let outer_ds = [series_xy(0, "Outer", &[1.0, 2.0, 3.0, 4.0, 5.0], &[3.0, 5.0, 7.0, 9.0, 11.0])];
+    let outer_cfg = SolverConfig {
+        use_simplex_warm_start: false,
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        curve_overlay_segments: 0,
+        max_iters: 30,
+        ..SolverConfig::default()
+    };
+    let err = fit_nonlinear(&outer_model, &outer_ds, &HookContext::default(), &outer_cfg)
+        .expect_err("nested fit scopes must propagate consumed VM ops to outer fit-wide budget");
+    assert_eq!(err, FitError::ExplicitVmBudgetExceeded { limit: 25_000 });
+}

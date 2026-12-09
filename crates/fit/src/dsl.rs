@@ -48,6 +48,8 @@ mod vm;
 
 pub use ast::{BinaryKind, BuiltinFn, DatasetFilter, DslCompileWarning, DslEquationKind, DslWarningKind, OpCode, UnaryKind};
 pub(crate) use ast::{BinaryOp, Expr, UnaryOp};
+#[doc(hidden)]
+pub use implicit::{ImplicitFitBudgetOverrideGuard, enter_implicit_fit_budget_override};
 pub(crate) use implicit::{enter_implicit_fit_budget, implicit_fit_budget_exceeded};
 pub(crate) use limits::{
     DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, MAX_DSL_SOURCE_BYTES,
@@ -55,6 +57,8 @@ pub(crate) use limits::{
 };
 pub use model::CompiledDslModel;
 pub use ode::integrate_rk45;
+#[doc(hidden)]
+pub use ode::{OdeFitBudgetOverrideGuard, enter_ode_fit_budget_override};
 pub(crate) use ode::{enter_ode_fit_budget, ode_fit_budget_exceeded};
 pub(crate) use parser::parse_expr_collecting_locs;
 pub(crate) use statements::{
@@ -63,3 +67,41 @@ pub(crate) use statements::{
 #[doc(hidden)]
 pub use vm::{ExplicitFitBudgetOverrideGuard, enter_explicit_fit_budget_override};
 pub(crate) use vm::{enter_explicit_fit_budget, explicit_fit_budget_exceeded};
+
+use crate::error::FitError;
+
+/// Unscaled fit-wide DSL evaluation budget shared across all datasets and solver stages of one fit.
+pub(crate) struct SharedFitBudget {
+    _ode: ode::OdeFitBudgetGuard,
+    _implicit: implicit::ImplicitFitBudgetGuard,
+    _explicit: vm::ExplicitFitBudgetGuard,
+}
+
+impl SharedFitBudget {
+    /// Enter one fit-wide scope for ODE, implicit, and explicit DSL budgets invariant to dataset count.
+    pub(crate) fn enter_default() -> Self {
+        Self {
+            _ode: enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT),
+            _implicit: enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT),
+            _explicit: enter_explicit_fit_budget(DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT),
+        }
+    }
+
+    /// Return the structured [`FitError`] immediately if any fit-wide DSL evaluation budget was exhausted.
+    pub(crate) fn check_exceeded(&self) -> Result<(), FitError> {
+        if let Some(max_steps) = ode_fit_budget_exceeded() {
+            return Err(FitError::OdeIntegrationFailed {
+                reason: format!("ODE integration step budget exceeded ({max_steps} adaptive RK45 steps per fit)"),
+            });
+        }
+        if let Some(max_ops) = implicit_fit_budget_exceeded() {
+            return Err(FitError::ImplicitSolveFailed {
+                reason: format!("implicit root-finding VM step budget exceeded ({max_ops} VM steps per fit)"),
+            });
+        }
+        if let Some(limit) = explicit_fit_budget_exceeded() {
+            return Err(FitError::ExplicitVmBudgetExceeded { limit });
+        }
+        Ok(())
+    }
+}
