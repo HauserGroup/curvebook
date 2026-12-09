@@ -32,7 +32,7 @@ use crate::anova::sheet::one_way::{
 };
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
-    enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
+    enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
     record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
@@ -1067,9 +1067,16 @@ pub(in crate::anova) fn run_grouped_factorial(
                     RepeatedMeasuresDesign::RowFactorMatched => {
                         let first_active = active_rows.first().copied().unwrap_or(0);
                         let last_active = active_rows.last().copied().unwrap_or(0);
-                        (0..grouped.row_count())
+                        let row_count = grouped.row_count();
+                        let mut is_active = vec![false; row_count];
+                        for &r in &active_rows {
+                            if let Some(slot) = is_active.get_mut(r) {
+                                *slot = true;
+                            }
+                        }
+                        (0..row_count)
                             .filter(|&r| {
-                                if active_rows.contains(&r) {
+                                if is_active[r] {
                                     return false;
                                 }
                                 let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
@@ -1422,9 +1429,16 @@ fn resolve_unstructured_rm_clusters(
 fn declared_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<usize> {
     let first_active = active_rows.first().copied().unwrap_or(0);
     let last_active = active_rows.last().copied().unwrap_or(0);
-    (0..grouped.row_count())
+    let row_count = grouped.row_count();
+    let mut is_active = vec![false; row_count];
+    for &r in active_rows {
+        if let Some(slot) = is_active.get_mut(r) {
+            *slot = true;
+        }
+    }
+    (0..row_count)
         .filter(|&r| {
-            if active_rows.contains(&r) {
+            if is_active[r] {
                 return true;
             }
             let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
@@ -1796,24 +1810,6 @@ fn is_subject_like_title(title: &str) -> bool {
         || t.contains("donor")
         || t.contains("animal")
         || t.contains("block")
-}
-
-fn mv_cell_token(cell: &curvebook_doc::Cell) -> Option<String> {
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        curvebook_doc::CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-            let vn = if *v == 0.0 { 0.0 } else { *v };
-            let rounded = vn.round();
-            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
-        }
-        _ => None,
-    }
 }
 
 type WithinCellMap = BTreeMap<Vec<usize>, f64>;

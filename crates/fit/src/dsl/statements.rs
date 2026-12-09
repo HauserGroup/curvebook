@@ -1691,7 +1691,7 @@ pub(in crate::dsl) fn compile_transforms(
     Ok((compiled, local_map.len()))
 }
 
-pub(in crate::dsl) fn expr_references_y(expr: &Expr) -> bool {
+pub(crate) fn expr_references_y(expr: &Expr) -> bool {
     let mut stack = vec![expr];
     while let Some(node) = stack.pop() {
         match node {

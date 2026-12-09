@@ -46,7 +46,7 @@ use crate::CancellableStatsError;
 use crate::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
     init_result_sheet, int_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
-    resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided, unpaired_observation_accounting,
+    resolve_selected_indices, sanitize_result_sheet_floats, t_crit_two_sided, unpaired_observation_accounting, validate_selected_data_sets,
 };
 use crate::error::StatsError;
 use crate::regression::multiple_linear_regression;
@@ -1359,20 +1359,6 @@ const fn cluster_linkage_label(linkage: ClusterLinkage) -> &'static str {
         ClusterLinkage::Centroid => "Centroid",
         ClusterLinkage::Median => "Median",
     }
-}
-
-fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), StatsError> {
-    let mut seen = Vec::with_capacity(selected.len());
-    for &idx in selected {
-        if idx >= total {
-            return Err(StatsError::MissingColumn { index: idx });
-        }
-        if seen.contains(&idx) {
-            return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: idx as f64 });
-        }
-        seen.push(idx);
-    }
-    Ok(())
 }
 
 struct ExtractedOptionalColumns {

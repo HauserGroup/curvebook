@@ -165,8 +165,11 @@ pub(in crate::dsl) fn bessel_dd_consts() -> &'static BesselDdConsts {
 }
 
 /// 106-bit natural logarithm `ln(u)` for positive finite `u` via power-of-2 reduction into
-/// `[sqrt(0.5), sqrt(2)]` and `atanh` series.
-pub(in crate::dsl) fn ln_dd(u: f64, consts: &BesselDdConsts) -> Dd {
+/// `[sqrt(0.5), sqrt(2)]` and `atanh` series. Returns `None` for non-positive or non-finite `u`.
+pub(in crate::dsl) fn ln_dd(u: f64, consts: &BesselDdConsts) -> Option<Dd> {
+    if !u.is_finite() || u <= 0.0 {
+        return None;
+    }
     let mut f = u;
     let mut k: i32 = 0;
     while f >= core::f64::consts::SQRT_2 {
@@ -190,7 +193,7 @@ pub(in crate::dsl) fn ln_dd(u: f64, consts: &BesselDdConsts) -> Dd {
         }
         pow = pow.mul(t2);
     }
-    acc.mul(Dd::from_f64(2.0)).add(Dd::from_f64(f64::from(k)).mul(consts.ln2))
+    Some(acc.mul(Dd::from_f64(2.0)).add(Dd::from_f64(f64::from(k)).mul(consts.ln2)))
 }
 
 pub(in crate::dsl) fn parse_bessel_order(v: f64) -> Option<i32> {
@@ -236,7 +239,10 @@ pub(in crate::dsl) fn bessel_j0_y0_series(ax: f64, need_y0: bool) -> (f64, Optio
         return (j0_val, None);
     }
     let consts = bessel_dd_consts();
-    let log_factor = ln_dd(0.5 * ax, consts).add(consts.euler_gamma);
+    let Some(ln_ax) = ln_dd(ax, consts) else {
+        return (j0_val, None);
+    };
+    let log_factor = ln_ax.sub(consts.ln2).add(consts.euler_gamma);
     let y0_val = consts.two_over_pi.mul(log_factor.mul(j0_sum).add(y0_sum)).to_f64();
     (j0_val, y0_val.is_finite().then_some(y0_val))
 }
@@ -274,7 +280,10 @@ pub(in crate::dsl) fn bessel_j1_y1_series(ax: f64, need_y1: bool) -> (f64, Optio
         return (j1_val, None);
     }
     let consts = bessel_dd_consts();
-    let log_factor = ln_dd(0.5 * ax, consts).add(consts.euler_gamma);
+    let Some(ln_ax) = ln_dd(ax, consts) else {
+        return (j1_val, None);
+    };
+    let log_factor = ln_ax.sub(consts.ln2).add(consts.euler_gamma);
     let inv_ax = Dd::ONE.div(Dd::from_f64(ax));
     let y1_inner = log_factor.mul(j1_sum).sub(inv_ax).sub(y1_sum.mul(Dd::from_f64(0.5)));
     let y1_val = consts.two_over_pi.mul(y1_inner).to_f64();
@@ -1502,26 +1511,30 @@ fn hyp2f1_euler_integral_counted(a: f64, b: f64, c: f64, dom: NearOneDomain, max
 }
 
 fn hyp2f1_near_one_euler_or_shift_counted(a: f64, b: f64, c: f64, dom: NearOneDomain, depth: usize, max_work: usize) -> (Option<f64>, usize) {
-    if b > 0.0 && c - b > 0.0 {
+    // Require min(beta, gamma - beta) >= 0.25 so the fixed s in [-6, 6] tanh-sinh window
+    // (|arg| = pi * sinh(6) ~= 633.7) captures tail mass to better than exp(-158) < 1e-68;
+    // smaller positive parameters route through the exact Gauss contiguous +1 shift recurrence.
+    const MIN_EULER_PARAM: f64 = 0.25;
+    if b >= MIN_EULER_PARAM && c - b >= MIN_EULER_PARAM {
         return hyp2f1_euler_integral_counted(a, b, c, dom, max_work);
     }
-    if a > 0.0 && c - a > 0.0 {
+    if a >= MIN_EULER_PARAM && c - a >= MIN_EULER_PARAM {
         return hyp2f1_euler_integral_counted(b, a, c, dom, max_work);
     }
     let d = c - a - b;
     let (a2, b2) = (c - a, c - b);
     let dom2 = dom.shifted_ln_pre(d * dom.one_minus_x.ln());
-    if b2 > 0.0 && c - b2 > 0.0 {
+    if b2 >= MIN_EULER_PARAM && c - b2 >= MIN_EULER_PARAM {
         return hyp2f1_euler_integral_counted(a2, b2, c, dom2, max_work);
     }
-    if a2 > 0.0 && c - a2 > 0.0 {
+    if a2 >= MIN_EULER_PARAM && c - a2 >= MIN_EULER_PARAM {
         return hyp2f1_euler_integral_counted(b2, a2, c, dom2, max_work);
     }
     if depth >= 8 || max_work < 4 {
         return (None, 1);
     }
     let mut total_work = 1_usize;
-    if c <= 0.0 || (b > 0.0 && c - b <= 0.0) || (a > 0.0 && c - a <= 0.0) {
+    if c <= 0.0 || (b >= MIN_EULER_PARAM && c - b < MIN_EULER_PARAM) || (a >= MIN_EULER_PARAM && c - a < MIN_EULER_PARAM) {
         let (t1_opt, w1) = hyp2f1_near_one_euler_or_shift_counted(a, b, c + 1.0, dom, depth + 1, max_work);
         total_work = total_work.saturating_add(w1);
         let Some(t1) = t1_opt else {
