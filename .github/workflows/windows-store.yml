@@ -89,11 +89,14 @@ jobs:
         run: cargo test --locked -p xtask msix::tests
       - name: Build desktop and CLI with static CRT
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -p curvebook -p curvebook-cli
-      - name: Check CLI executable
+      - name: Check CLI and desktop headless smoke
         shell: pwsh
         run: |
           & ./target/x86_64-pc-windows-msvc/release/curvebook-cli.exe --version
           if ($LASTEXITCODE -ne 0) { throw 'CLI smoke check failed' }
+          $env:CURVEBOOK_NO_PREFS = '1'
+          & ./target/x86_64-pc-windows-msvc/release/curvebook.exe --headless-once
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop headless smoke check failed' }
       - name: Package and validate with Windows SDK
         env:
           STORE_PACKAGE_VERSION: ${{ inputs.package_version || '1.0.0.0' }}
@@ -119,7 +122,7 @@ jobs:
             '',
             'This package is unsigned. Microsoft signs it after certification. It is not a direct-download installer.',
             '',
-            'Package construction and CLI smoke checks do not establish installed CLI/MCP or GUI acceptance. Those checks remain open under R8.9.'
+            'Package construction, CLI smoke checks, and headless desktop smoke checks do not establish installed CLI/MCP or interactive GPU/Store GUI acceptance. Those checks remain open under R8.9 and R10.24.'
           ) >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

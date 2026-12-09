@@ -4,7 +4,7 @@
 //! and native desktop launch entrypoints.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use curvebook_text::TrueTypeFont;
 use eframe::egui;
@@ -261,21 +261,148 @@ pub(super) fn classify_wgpu_surface_status(
     }
 }
 
-fn build_wgpu_configuration() -> eframe::egui_wgpu::WgpuConfiguration {
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AdapterCandidate<'a> {
+    pub(super) backend: eframe::egui_wgpu::wgpu::Backend,
+    pub(super) device_type: eframe::egui_wgpu::wgpu::DeviceType,
+    pub(super) surface_supported: bool,
+    pub(super) name: &'a str,
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn select_windows_adapter_index(
+    candidates: &[AdapterCandidate<'_>],
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+) -> Option<usize> {
+    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
+
+    let device_rank = |device_type: DeviceType| -> u8 {
+        match power_preference {
+            PowerPreference::HighPerformance => match device_type {
+                DeviceType::DiscreteGpu => 0,
+                DeviceType::IntegratedGpu => 1,
+                DeviceType::VirtualGpu => 2,
+                DeviceType::Other => 3,
+                DeviceType::Cpu => 4,
+            },
+            PowerPreference::LowPower | PowerPreference::None => match device_type {
+                DeviceType::IntegratedGpu => 0,
+                DeviceType::DiscreteGpu => 1,
+                DeviceType::VirtualGpu => 2,
+                DeviceType::Other => 3,
+                DeviceType::Cpu => 4,
+            },
+        }
+    };
+
+    let backend_rank = |backend: Backend| -> u8 {
+        match backend {
+            Backend::Dx12 => 0,
+            Backend::Vulkan => 1,
+            Backend::Gl => 2,
+            Backend::Metal | Backend::BrowserWebGpu | Backend::Noop => 3,
+        }
+    };
+
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.surface_supported)
+        .min_by_key(|(idx, candidate)| (device_rank(candidate.device_type), backend_rank(candidate.backend), *idx))
+        .map(|(idx, _)| idx)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn format_no_compatible_windows_adapter_error(candidates: &[AdapterCandidate<'_>]) -> String {
+    if candidates.is_empty() {
+        return String::from("no wgpu adapters were enumerated on Windows");
+    }
+    let summary = candidates
+        .iter()
+        .map(|c| format!("{:?} ({:?}/{:?}, surface_supported={})", c.name, c.backend, c.device_type, c.surface_supported))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("no surface-compatible wgpu adapter found on Windows; enumerated adapters: {summary}")
+}
+
+#[cfg(target_os = "windows")]
+fn build_windows_adapter_selector(power_preference: eframe::egui_wgpu::wgpu::PowerPreference) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
+    Arc::new(move |adapters, surface| {
+        let infos: Vec<(eframe::egui_wgpu::wgpu::AdapterInfo, bool)> = adapters
+            .iter()
+            .map(|adapter| {
+                let supported = surface.is_none_or(|s| adapter.is_surface_supported(s));
+                (adapter.get_info(), supported)
+            })
+            .collect();
+        let candidates: Vec<AdapterCandidate<'_>> = infos
+            .iter()
+            .map(|(info, supported)| AdapterCandidate {
+                backend: info.backend,
+                device_type: info.device_type,
+                surface_supported: *supported,
+                name: info.name.as_str(),
+            })
+            .collect();
+        if let Some(idx) = select_windows_adapter_index(&candidates, power_preference)
+            && let Some(adapter) = adapters.get(idx)
+        {
+            return Ok(adapter.clone());
+        }
+        let err = format_no_compatible_windows_adapter_error(&candidates);
+        crate::startup_log::log_line("wgpu.adapter_selector", &err);
+        Err(err)
+    })
+}
+
+const MAX_SURFACE_SKIP_REPAINTS: u32 = 8;
+
+pub(super) fn build_wgpu_configuration(
+    surface_repaint_ctx: Arc<curvebook_platform::sync::Mutex<Option<egui::Context>>>,
+) -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
+
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut create_new = WgpuSetupCreateNew::without_display_handle();
+    #[cfg(target_os = "windows")]
+    {
+        let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        create_new.power_preference = power_preference;
+        create_new.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
+        create_new.native_adapter_selector = Some(build_windows_adapter_selector(power_preference));
+    }
+
     let logged_surface_diagnostic = Arc::new(AtomicBool::new(false));
-    eframe::egui_wgpu::WgpuConfiguration {
+    let skipped_frame_repaints = Arc::new(AtomicU32::new(0));
+    WgpuConfiguration {
+        surface: SurfaceConfig::LOW_LATENCY,
+        wgpu_setup: WgpuSetup::CreateNew(create_new),
         on_surface_status: Arc::new(move |status| {
             let (action, detail) = classify_wgpu_surface_status(status);
             if let Some(reason) = detail {
+                crate::startup_log::log_line("wgpu.surface", reason);
                 if !logged_surface_diagnostic.swap(true, Ordering::AcqRel) {
                     eprintln!("{}", format_graphics_runtime_diagnostic("surface error", reason));
                 } else {
                     eprintln!("curvebook graphics warning: {reason}");
                 }
+            } else if matches!(status, wgpu::CurrentSurfaceTexture::Occluded) && skipped_frame_repaints.load(Ordering::Relaxed) == 0 {
+                crate::startup_log::log_line("wgpu.surface", "GPU surface occluded; skipping frame and requesting recovery repaint");
+            }
+            if matches!(action, SurfaceErrorAction::SkipFrame)
+                && matches!(
+                    status,
+                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation
+                )
+                && skipped_frame_repaints.fetch_add(1, Ordering::AcqRel) < MAX_SURFACE_SKIP_REPAINTS
+                && let Ok(guard) = surface_repaint_ctx.lock()
+                && let Some(ctx) = guard.as_ref()
+            {
+                ctx.request_repaint();
             }
             action
         }),
-        ..eframe::egui_wgpu::WgpuConfiguration::default()
     }
 }
 
@@ -302,35 +429,64 @@ pub(super) fn show_native_graphics_error_dialog(title: &str, message: &str) {
         .show();
 }
 
+pub(super) fn queue_runtime_graphics_error(
+    reported: &AtomicBool,
+    pending_slot: &curvebook_platform::sync::Mutex<Option<String>>,
+    egui_ctx: &egui::Context,
+    log_category: &str,
+    event: &str,
+    detail: &str,
+) {
+    crate::startup_log::log_line(log_category, detail);
+    if !reported.swap(true, Ordering::AcqRel) {
+        let diagnostic = format_graphics_runtime_diagnostic(event, detail);
+        eprintln!("{diagnostic}");
+        // Never invoke AppKit/OS dialogs from a background wgpu callback thread; queue onto the main UI thread instead.
+        if let Ok(mut slot) = pending_slot.lock()
+            && slot.is_none()
+        {
+            *slot = Some(diagnostic);
+        }
+        egui_ctx.request_repaint();
+    } else {
+        eprintln!("curvebook graphics warning ({event}): {detail}");
+    }
+}
+
 fn install_wgpu_device_error_handlers(
     render_state: &eframe::egui_wgpu::RenderState,
     egui_ctx: egui::Context,
     pending_device_lost: Arc<curvebook_platform::sync::Mutex<Option<String>>>,
 ) {
     let device_lost_reported = Arc::new(AtomicBool::new(false));
+    let pending_for_device_lost = Arc::clone(&pending_device_lost);
+    let egui_ctx_for_device_lost = egui_ctx.clone();
     render_state.device.set_device_lost_callback(move |reason, message| {
         if reason == eframe::egui_wgpu::wgpu::DeviceLostReason::Destroyed {
             return;
         }
         let detail = if message.trim().is_empty() { format!("{reason:?}") } else { format!("{reason:?}: {message}") };
-        let diagnostic = format_graphics_runtime_diagnostic("GPU device lost", &detail);
-        eprintln!("{diagnostic}");
-        // Never invoke AppKit/OS dialogs from a background wgpu/Metal callback thread; queue onto the main UI thread instead.
-        if !device_lost_reported.swap(true, Ordering::AcqRel) {
-            if let Ok(mut slot) = pending_device_lost.lock() {
-                *slot = Some(diagnostic);
-            }
-            egui_ctx.request_repaint();
-        }
+        queue_runtime_graphics_error(
+            &device_lost_reported,
+            &pending_for_device_lost,
+            &egui_ctx_for_device_lost,
+            "wgpu.device_lost",
+            "GPU device lost",
+            &detail,
+        );
     });
 
     let uncaptured_error_reported = Arc::new(AtomicBool::new(false));
     render_state.device.on_uncaptured_error(Arc::new(move |err| {
-        if !uncaptured_error_reported.swap(true, Ordering::AcqRel) {
-            eprintln!("{}", format_graphics_runtime_diagnostic("uncaptured GPU error", &err.to_string()));
-        } else {
-            eprintln!("curvebook graphics warning (uncaptured GPU error): {err}");
-        }
+        let detail = err.to_string();
+        queue_runtime_graphics_error(
+            &uncaptured_error_reported,
+            &pending_device_lost,
+            &egui_ctx,
+            "wgpu.uncaptured_error",
+            "uncaptured GPU error",
+            &detail,
+        );
     }));
 }
 
@@ -374,9 +530,10 @@ pub fn run_native_desktop_with_control(
     let initial_title = runtime.window(primary_window_id).map(|w| w.window_title()).unwrap_or_else(|_| String::from("CurveBook"));
     let in_window_menus = runtime.window(primary_window_id).is_ok_and(|w| w.in_window_menus());
 
+    let surface_repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
     let native_options = eframe::NativeOptions {
         viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
-        wgpu_options: build_wgpu_configuration(),
+        wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx)),
         ..Default::default()
     };
 
@@ -385,8 +542,19 @@ pub fn run_native_desktop_with_control(
         "CurveBook",
         native_options,
         Box::new(move |cc| {
+            if let Ok(mut guard) = surface_repaint_ctx.lock() {
+                *guard = Some(cc.egui_ctx.clone());
+            }
             let pending_device_lost = Arc::new(curvebook_platform::sync::Mutex::new(None));
             if let Some(ref render_state) = cc.wgpu_render_state {
+                let info = render_state.adapter.get_info();
+                crate::startup_log::log_line(
+                    "wgpu.adapter",
+                    &format!(
+                        "backend={:?} device_type={:?} name={:?} driver={:?} driver_info={:?}",
+                        info.backend, info.device_type, info.name, info.driver, info.driver_info
+                    ),
+                );
                 install_wgpu_device_error_handlers(render_state, cc.egui_ctx.clone(), Arc::clone(&pending_device_lost));
             }
             install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
@@ -400,14 +568,15 @@ pub fn run_native_desktop_with_control(
             }
             if let Some(ctrl) = control {
                 let _ = ctrl.egui_ctx_cell.set(cc.egui_ctx.clone());
-                cc.egui_ctx.request_repaint();
                 app = app.with_live_control(ctrl);
             }
+            cc.egui_ctx.request_repaint();
             Ok(Box::new(app))
         }),
     )
     .map_err(|err| {
         let diagnostic = format_graphics_init_error(&err);
+        crate::startup_log::log_line("wgpu.init_error", &diagnostic);
         eprintln!("{diagnostic}");
         if interactive_dialogs {
             show_native_graphics_error_dialog("CurveBook Graphics Initialization Error", &diagnostic);
