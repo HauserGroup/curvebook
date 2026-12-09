@@ -41,6 +41,19 @@ pub struct InsertRowsParams {
     pub count: Option<usize>,
 }
 
+/// Parameters for `table.duplicateColumn` (`CB-423`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateColumnParams {
+    /// Target data sheet identifier or title.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Zero-based source column index to duplicate.
+    pub col: usize,
+    /// Optional header title for the duplicated column (defaults to `"<source> (Copy)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
 /// Parameters for `table.insertColumn`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -654,6 +667,173 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         json!({
             "sheet_id": id.as_str(),
             "at_col": insert_idx,
+            "title": resolved_title,
+            "column_count": new_col_count,
+        }),
+    ))
+}
+
+pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams) -> Result<CommandOutcome, EngineError> {
+    let raw_id = p.sheet_id.clone();
+    let src_col = p.col;
+    let requested_title = p.title.clone();
+    if let Some(ref title) = requested_title {
+        validate_title(title)?;
+    }
+
+    let (id, (new_col_idx, resolved_title, new_col_count), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
+        let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
+        let (existing_cols, next_cols, title) = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            let existing_cols = ds.archetype.column_count();
+            if src_col >= existing_cols {
+                return Err(bad_input(format!("`col` ({src_col}) exceeds column count ({existing_cols})"))
+                    .with_remediation("Supply a valid zero-based source column index (`col < column_count`).")
+                    .with_details(json!({ "pointer": "/col" })));
+            }
+            let next_cols = existing_cols.saturating_add(1);
+            curvebook_doc::validate_data_sets(next_cols)?;
+
+            let row_count = ds.archetype.row_count();
+            let added_slots = match &ds.archetype {
+                TableArchetype::Xy(t) => row_count.saturating_mul(t.y_subcolumn_mode.subcolumn_count()),
+                TableArchetype::Column(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
+                TableArchetype::Grouped(t) => row_count.saturating_mul(t.subcolumn_mode.subcolumn_count()),
+                TableArchetype::Nested(t) => {
+                    row_count.saturating_mul(t.groups.get(src_col).map_or(2, curvebook_doc::NestedGroupColumn::biological_unit_count))
+                }
+                TableArchetype::Contingency(_)
+                | TableArchetype::Survival(_)
+                | TableArchetype::PartsOfWhole(_)
+                | TableArchetype::MultipleVariables(_) => row_count,
+            };
+            let next_sheet_slots = cur_slots.saturating_add(added_slots);
+            if next_sheet_slots > MAX_SHEET_CELLS {
+                return Err(DocError::TooManyCells { count: next_sheet_slots, max: MAX_SHEET_CELLS }.into());
+            }
+            validate_project_cells(other_cells, next_sheet_slots)?;
+
+            let src_title = match &ds.archetype {
+                TableArchetype::Xy(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::Column(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::Grouped(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::Contingency(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::PartsOfWhole(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::Survival(t) => t.cohorts.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::MultipleVariables(mv) => mv.variables.get(src_col).map(|c| c.title.as_str()),
+                TableArchetype::Nested(t) => t.groups.get(src_col).map(|g| g.title.as_str()),
+            }
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| default_column_label(src_col), str::to_owned);
+
+            let title = if let Some(req) = requested_title {
+                req
+            } else {
+                let suffix = " (Copy)";
+                let max_base = curvebook_doc::MAX_TITLE_BYTES.saturating_sub(suffix.len());
+                let base = curvebook_doc::truncate_utf8_to_bytes(&src_title, max_base);
+                format!("{base}{suffix}")
+            };
+            validate_title(&title)?;
+            (existing_cols, next_cols, title)
+        };
+
+        let pending_mv_rewrites = if let Some(ds) = doc.data_sheet(id)
+            && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
+        {
+            Some(plan_mv_formula_rewrites_on_insert_column(doc, id, mv, existing_cols, &title)?)
+        } else {
+            None
+        };
+
+        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+        let mut needs_mv_eval = false;
+        let missing_col_err = || bad_input(format!("`col` ({src_col}) exceeds column count"));
+        match &mut ds.archetype {
+            TableArchetype::Xy(t) => {
+                let mut cloned = t.data_sets.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.data_sets.push(cloned);
+            }
+            TableArchetype::Column(t) => {
+                let mut cloned = t.data_sets.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.data_sets.push(cloned);
+            }
+            TableArchetype::Grouped(t) => {
+                let mut cloned = t.data_sets.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.data_sets.push(cloned);
+            }
+            TableArchetype::Contingency(t) => {
+                let mut cloned = t.data_sets.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.data_sets.push(cloned);
+            }
+            TableArchetype::PartsOfWhole(t) => {
+                let mut cloned = t.data_sets.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.data_sets.push(cloned);
+            }
+            TableArchetype::Survival(t) => {
+                let mut cloned = t.cohorts.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.cohorts.push(cloned);
+            }
+            TableArchetype::MultipleVariables(mv) => {
+                let mut cloned = mv.variables.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                if matches!(cloned.source, VariableSource::Calculated { .. }) {
+                    needs_mv_eval = true;
+                }
+                mv.variables.push(cloned);
+            }
+            TableArchetype::Nested(t) => {
+                let mut cloned = t.groups.get(src_col).cloned().ok_or_else(missing_col_err)?;
+                cloned.title = title.clone();
+                t.groups.push(cloned);
+            }
+        }
+
+        if needs_mv_eval {
+            let info_snapshot = doc
+                .data_sheet(id)
+                .and_then(|d| d.info_sheet_id.as_ref())
+                .and_then(|iid| doc.info_sheet(iid))
+                .or_else(|| doc.info_sheets.first())
+                .cloned();
+            let ds_mut = require_unfrozen_data_sheet_mut(doc, id)?;
+            evaluate_data_sheet_calculated_variables(ds_mut, info_snapshot.as_ref())?;
+        }
+        if let Some(rewrites) = pending_mv_rewrites {
+            apply_mv_insert_formula_rewrites(doc, id, rewrites);
+        }
+
+        let updated_ds = doc.data_sheet(id).cloned();
+        if let Some(updated_ds) = updated_ds {
+            let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
+            for g in &mut doc.graph_sheets {
+                if g.spec.primary_source_sheet_id == *id
+                    && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
+                    && g.spec.series.len() == existing_cols
+                    && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+                    && let Some(new_series) = default_spec.series.get(existing_cols..next_cols)
+                {
+                    g.spec.series.extend(new_series.iter().cloned());
+                }
+            }
+        }
+        Ok((existing_cols, title, next_cols))
+    })?;
+    Ok(recalc.outcome(
+        "table.duplicateColumn",
+        "duplicated column",
+        json!({
+            "sheet_id": id.as_str(),
+            "source_col": src_col,
+            "new_col": new_col_idx,
             "title": resolved_title,
             "column_count": new_col_count,
         }),

@@ -27,7 +27,9 @@ pub use formatting::{
     format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
 };
 #[allow(unused_imports)]
-pub(crate) use formatting::{build_grid_paste_params, cell_existing_text, parse_grid_scalar_value};
+pub(crate) use formatting::{
+    build_grid_paste_params, cell_existing_text, format_localized_draft_f64, localize_decimal_str, parse_grid_scalar_value,
+};
 pub(crate) use formatting::{parse_grid_cell_widget_id, parse_x_cell_widget_id};
 #[cfg(test)]
 use formula_bar::FORMULA_BUILTINS;
@@ -40,7 +42,8 @@ pub use navigation::{
     linked_region_for_cell_subcol, total_flat_data_subcolumns,
 };
 pub(crate) use navigation::{
-    data_set_subcolumn_count, flat_index_for_coord, paste_text_into_active_x_cell, resolve_flat_coord, selection_cell_count,
+    data_set_subcolumn_count, flat_index_for_coord, paste_text_into_active_x_cell, range_overlaps_linked_region, resolve_flat_coord,
+    selection_cell_count,
 };
 pub use quick_stats::GridQuickStats;
 pub use variables_dialog::{VariableRoleHeader, VariablesDialogState};

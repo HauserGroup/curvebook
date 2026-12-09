@@ -346,6 +346,7 @@ pub struct StatsModalsEguiState {
     pub custom_title_draft: String,
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
+    pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
 }
 
 /// Frame geometry and modal capture report emitted by `stats_modals`.

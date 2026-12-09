@@ -33,6 +33,9 @@ pub(super) struct SelectionFastLookup<'a> {
     rect_bounds: Option<(usize, usize, usize, usize)>,
     discontig_slice: Option<&'a [GridCellCoord]>,
     discontig_set: Option<HashSet<GridCellCoord>>,
+    discontig_rows: Option<HashSet<usize>>,
+    discontig_cols: Option<HashSet<usize>>,
+    discontig_col_subcols: Option<HashSet<(usize, usize)>>,
 }
 
 impl<'a> SelectionFastLookup<'a> {
@@ -57,20 +60,60 @@ impl<'a> SelectionFastLookup<'a> {
                     None
                 }
             };
-            return Self { active: Some(active), rect_bounds, discontig_slice: None, discontig_set: None };
+            return Self {
+                active: Some(active),
+                rect_bounds,
+                discontig_slice: None,
+                discontig_set: None,
+                discontig_rows: None,
+                discontig_cols: None,
+                discontig_col_subcols: None,
+            };
         }
         if !app.grid.selection_belongs_to(sheet_id) {
-            return Self { active: None, rect_bounds: None, discontig_slice: None, discontig_set: None };
+            return Self {
+                active: None,
+                rect_bounds: None,
+                discontig_slice: None,
+                discontig_set: None,
+                discontig_rows: None,
+                discontig_cols: None,
+                discontig_col_subcols: None,
+            };
         }
         let active = app.grid.active_cell_for_sheet(sheet_id);
         let coords = app.grid.selected_coords_for_sheet(sheet_id);
-        let has_discontig = coords.len() > 1 || (coords.len() == 1 && app.grid.tool.anchor != app.grid.tool.active);
-        if has_discontig {
+        if app.grid.has_discontiguous_selection_for_sheet(sheet_id) {
             if coords.len() > 8 {
-                let set = coords.iter().copied().collect();
-                return Self { active, rect_bounds: None, discontig_slice: None, discontig_set: Some(set) };
+                let mut set = HashSet::with_capacity(coords.len());
+                let mut rows = HashSet::new();
+                let mut cols = HashSet::new();
+                let mut col_subcols = HashSet::new();
+                for &c in coords {
+                    set.insert(c);
+                    rows.insert(c.row);
+                    cols.insert(c.col);
+                    col_subcols.insert((c.col, c.subcol));
+                }
+                return Self {
+                    active,
+                    rect_bounds: None,
+                    discontig_slice: None,
+                    discontig_set: Some(set),
+                    discontig_rows: Some(rows),
+                    discontig_cols: Some(cols),
+                    discontig_col_subcols: Some(col_subcols),
+                };
             }
-            return Self { active, rect_bounds: None, discontig_slice: Some(coords), discontig_set: None };
+            return Self {
+                active,
+                rect_bounds: None,
+                discontig_slice: Some(coords),
+                discontig_set: None,
+                discontig_rows: None,
+                discontig_cols: None,
+                discontig_col_subcols: None,
+            };
         }
         let rect_bounds = if geom.row_count == 0 || geom.total_data_flat_cols == 0 {
             None
@@ -87,7 +130,15 @@ impl<'a> SelectionFastLookup<'a> {
         } else {
             None
         };
-        Self { active, rect_bounds, discontig_slice: None, discontig_set: None }
+        Self {
+            active,
+            rect_bounds,
+            discontig_slice: None,
+            discontig_set: None,
+            discontig_rows: None,
+            discontig_cols: None,
+            discontig_col_subcols: None,
+        }
     }
 
     pub(super) fn contains(&self, coord: GridCellCoord, flat_data_col: usize) -> bool {
@@ -122,8 +173,8 @@ impl<'a> SelectionFastLookup<'a> {
         if let Some((r0, r1, _, _)) = self.rect_bounds {
             return (r0..=r1).contains(&row);
         }
-        if let Some(set) = &self.discontig_set {
-            return set.iter().any(|c| c.row == row);
+        if let Some(rows) = &self.discontig_rows {
+            return rows.contains(&row);
         }
         if let Some(slice) = self.discontig_slice {
             return slice.iter().any(|c| c.row == row);
@@ -141,7 +192,7 @@ impl<'a> SelectionFastLookup<'a> {
             return (f0..=f1).contains(&flat_data_col);
         }
         geom.flat_data_to_coord(flat_data_col).is_some_and(|(col, subcol)| {
-            self.discontig_set.as_ref().is_some_and(|s| s.iter().any(|c| c.col == col && c.subcol == subcol))
+            self.discontig_col_subcols.as_ref().is_some_and(|s| s.contains(&(col, subcol)))
                 || self.discontig_slice.is_some_and(|s| s.iter().any(|c| c.col == col && c.subcol == subcol))
         })
     }
@@ -153,8 +204,8 @@ impl<'a> SelectionFastLookup<'a> {
         if let Some((_, _, f0, f1)) = self.rect_bounds {
             return f0 <= col_f1 && col_f0 <= f1;
         }
-        if let Some(set) = &self.discontig_set {
-            return set.iter().any(|c| c.col == col);
+        if let Some(cols) = &self.discontig_cols {
+            return cols.contains(&col);
         }
         if let Some(slice) = self.discontig_slice {
             return slice.iter().any(|c| c.col == col);

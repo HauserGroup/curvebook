@@ -38,9 +38,7 @@ pub(super) struct ButtonEntry<'a> {
 }
 
 pub(super) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> String {
-    let normalized = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{normalized}");
-    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
+    crate::grid_view::format_localized_draft_f64(value, preset)
 }
 
 pub(super) fn reset_all_graph_modal_transient_state(state: &mut GraphModalEguiState) {

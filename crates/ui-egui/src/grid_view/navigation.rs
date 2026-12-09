@@ -207,15 +207,40 @@ impl GridViewState {
         self.selected_coords.clear();
     }
 
-    /// Replace discontiguous selected coordinates and bind selection ownership to `sheet_id` (`W3`).
+    /// Replace discontiguous selected coordinates and bind selection ownership to `sheet_id` (`W3`, `CB-397`).
     pub fn set_selected_coords_for_sheet(&mut self, sheet_id: &SheetId, coords: Vec<GridCellCoord>) {
         self.selection_sheet_id = Some(sheet_id.clone());
         self.active_x_cell = None;
+        match coords.as_slice() {
+            [] => {
+                self.tool.anchor = None;
+                self.tool.active = None;
+            }
+            [single] => {
+                self.tool.select_single(*single);
+            }
+            [first, .., last] => {
+                self.tool.anchor = Some(*first);
+                self.tool.active = Some(*last);
+            }
+        }
         let mut rows: Vec<usize> = coords.iter().map(|c| c.row).collect();
         rows.sort_unstable();
         rows.dedup();
         self.selected_rows = rows;
         self.selected_coords = coords;
+    }
+
+    /// Return `true` when `sheet_id` has an active discontiguous selection that takes precedence
+    /// over `self.tool` rectangular bounds (`CB-397`).
+    ///
+    /// A single-cell `selected_coords` alongside a dragged `tool.anchor != tool.active` box is
+    /// treated as the contiguous dragged rectangle, matching both `SelectionFastLookup` and
+    /// `resolve_grid_selection`.
+    #[must_use]
+    pub fn has_discontiguous_selection_for_sheet(&self, sheet_id: &SheetId) -> bool {
+        let coords = self.selected_coords_for_sheet(sheet_id);
+        coords.len() > 1 || (coords.len() == 1 && self.tool.anchor.is_none() && self.tool.active.is_none())
     }
 
     /// Extend a contiguous rectangular / multi-row selection (`Shift+Click` or pointer drag) in `O(1)`
@@ -1315,7 +1340,7 @@ pub(crate) fn apply_type_text_to_x_cell(
     let final_text = if clear_existing {
         text.to_owned()
     } else {
-        let existing = cell_existing_text(app.document().data_sheet(sheet_id).and_then(|ds| ds.x_or_time_cell(x_row, x_subcol)));
+        let existing = cell_existing_text(app.document().data_sheet(sheet_id).and_then(|ds| ds.x_or_time_cell(x_row, x_subcol)), &app.locale_preset);
         format!("{existing}{text}")
     };
     let scalar = parse_grid_scalar_value(&final_text, &app.locale_preset);
@@ -1421,20 +1446,43 @@ enum ClearSelectionPlan {
     Execute { requests: Vec<Value> },
 }
 
+fn range_contains_coord(range: SheetCellRange, coord: CellCoord) -> bool {
+    let min_r = range.start.row.min(range.end.row);
+    let max_r = range.start.row.max(range.end.row);
+    let a_cs = (range.start.col, range.start.subcol);
+    let b_cs = (range.end.col, range.end.subcol);
+    let (min_cs, max_cs) = if a_cs <= b_cs { (a_cs, b_cs) } else { (b_cs, a_cs) };
+    let cs = (coord.col, coord.subcol);
+    coord.row >= min_r && coord.row <= max_r && cs >= min_cs && cs <= max_cs
+}
+
+/// Canonical linked-region overlap predicate honoring `is_empty_footprint()` and sparse
+/// `owned_cells` (`CB-396`).
+#[must_use]
+pub(crate) fn range_overlaps_linked_region(range: SheetCellRange, reg: &curvebook_doc::LinkedDataRegion) -> bool {
+    if reg.is_empty_footprint() {
+        return false;
+    }
+    if let Some(coords) = &reg.owned_cells {
+        return coords.iter().any(|&c| range_contains_coord(range, c));
+    }
+    let rr = reg.target_range;
+    let r_start = range.start.row.min(range.end.row).max(rr.start.row.min(rr.end.row));
+    let r_end = range.start.row.max(range.end.row).min(rr.start.row.max(rr.end.row));
+    if r_start > r_end {
+        return false;
+    }
+    let r_a = (range.start.col, range.start.subcol);
+    let r_b = (range.end.col, range.end.subcol);
+    let (r_cs_min, r_cs_max) = if r_a <= r_b { (r_a, r_b) } else { (r_b, r_a) };
+    let rr_a = (rr.start.col, rr.start.subcol);
+    let rr_b = (rr.end.col, rr.end.subcol);
+    let (rr_cs_min, rr_cs_max) = if rr_a <= rr_b { (rr_a, rr_b) } else { (rr_b, rr_a) };
+    r_cs_min.max(rr_cs_min) <= r_cs_max.min(rr_cs_max)
+}
+
 fn first_overlapping_linked_cell(ds: &DataSheet, range: SheetCellRange) -> bool {
-    let r_lo = range.start.row.min(range.end.row);
-    let r_hi = range.start.row.max(range.end.row);
-    let cs_lo = (range.start.col, range.start.subcol).min((range.end.col, range.end.subcol));
-    let cs_hi = (range.start.col, range.start.subcol).max((range.end.col, range.end.subcol));
-    ds.linked_regions.iter().any(|region| {
-        let rr_lo = region.target_range.start.row.min(region.target_range.end.row);
-        let rr_hi = region.target_range.start.row.max(region.target_range.end.row);
-        let rcs_lo =
-            (region.target_range.start.col, region.target_range.start.subcol).min((region.target_range.end.col, region.target_range.end.subcol));
-        let rcs_hi =
-            (region.target_range.start.col, region.target_range.start.subcol).max((region.target_range.end.col, region.target_range.end.subcol));
-        r_lo <= rr_hi && rr_lo <= r_hi && cs_lo <= rcs_hi && rcs_lo <= cs_hi
-    })
+    ds.linked_regions.iter().any(|region| range_overlaps_linked_region(range, region))
 }
 
 fn prepare_clear_selected_cells(ds: &DataSheet, grid: &GridViewState) -> ClearSelectionPlan {

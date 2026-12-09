@@ -9,8 +9,8 @@ use egui::{Id, Ui, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::EditAnalysisParametersState;
-use crate::grid_view::parse_localized_number_input;
-use crate::i18n::{normalize_locale, tr};
+use crate::grid_view::{localize_decimal_str, parse_localized_number_input};
+use crate::i18n::{LocalePreset, normalize_locale, tr};
 use crate::modal_predicates::{
     ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_bayes_factor,
     r4_two_group_graph_differences, r4_two_group_nonparametric_options, r4_two_group_welch_correction,
@@ -461,8 +461,6 @@ fn render_brunner_munzel_permutation_controls(
     let count_key = Id::unique(("edit_tg_bm_perm_count", sid));
     let seed_key = Id::unique(("edit_tg_bm_perm_seed", sid));
     let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
-    let mut seed_draft: String =
-        form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| t.permutation_seed.map_or_else(String::new, |s| format!("{s}")));
     let count_label = tr(locale, "two_group.bm.permutation_count");
     let seed_label = tr(locale, "two_group.bm.permutation_seed");
 
@@ -483,30 +481,17 @@ fn render_brunner_munzel_permutation_controls(
         }
 
         row.ui.add_space(8.0);
-        row.ui.label(seed_label);
-        let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
-        });
-        row.record_visible(&s_resp, TWO_GROUP_BM_SEED_ERR_KEY, "textbox", seed_label, None, Some(serde_json::json!(seed_draft)), true, None);
-        if s_resp.changed() {
-            row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
-            let trimmed = seed_draft.trim();
-            if trimmed.is_empty() {
-                state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-                edit_two_group(spec, intents, |tg| tg.permutation_seed = None);
-            } else if let Ok(parsed) = trimmed.parse::<u64>() {
-                state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-                edit_two_group(spec, intents, |tg| tg.permutation_seed = Some(parsed));
-            } else {
-                state
-                    .numeric_field_errors
-                    .insert(String::from(TWO_GROUP_BM_SEED_ERR_KEY), tr(locale, "two_group.bm.permutation_seed_err").to_owned());
-            }
-        } else if !s_resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_BM_SEED_ERR_KEY) {
-            let canonical = t.permutation_seed.map_or_else(String::new, |s| format!("{s}"));
-            if seed_draft != canonical {
-                row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, canonical));
-            }
+        if let Some(new_seed) = row.optional_u64_input(
+            TWO_GROUP_BM_SEED_ERR_KEY,
+            TWO_GROUP_BM_SEED_ERR_KEY,
+            seed_key,
+            seed_label,
+            88.0,
+            t.permutation_seed,
+            tr(locale, "two_group.bm.permutation_seed_err"),
+            &mut state.numeric_field_errors,
+        ) {
+            edit_two_group(spec, intents, |tg| tg.permutation_seed = new_seed);
         }
     });
 
@@ -550,51 +535,29 @@ fn render_tost_equivalence_fields(
     };
     form.ui.add_space(2.0);
 
-    let mut lo_draft: String = form.ui.ctx().data(|d| d.get_temp(lo_key)).unwrap_or_else(|| format!("{}", eq.lower));
-    let mut hi_draft: String = form.ui.ctx().data(|d| d.get_temp(hi_key)).unwrap_or_else(|| format!("{}", eq.upper));
     let lo_label = tr(locale, "two_group.tost.lower");
     let hi_label = tr(locale, "two_group.tost.upper");
     let raw_label = tr(locale, "two_group.tost.unit_raw");
     let std_label = tr(locale, "two_group.tost.unit_standardized");
+    let lo_has_err = state.numeric_field_errors.contains_key(TWO_GROUP_TOST_LOWER_ERR_KEY)
+        || state.numeric_field_errors.contains_key(TWO_GROUP_TOST_ORDER_ERR_KEY);
+    let hi_has_err = state.numeric_field_errors.contains_key(TWO_GROUP_TOST_UPPER_ERR_KEY)
+        || state.numeric_field_errors.contains_key(TWO_GROUP_TOST_ORDER_ERR_KEY);
 
+    let mut lo_draft = String::new();
+    let mut hi_draft = String::new();
     let mut bounds_changed = false;
     form.horizontal_wrapped(|row| {
-        row.ui.label(lo_label);
-        let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(72.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut lo_draft).id(lo_key))
-        });
-        row.record_visible(&lo_resp, TWO_GROUP_TOST_LOWER_ERR_KEY, "textbox", lo_label, None, Some(serde_json::json!(lo_draft)), true, None);
-        if lo_resp.changed() {
-            row.ui.ctx().data_mut(|d| d.insert_temp(lo_key, lo_draft.clone()));
-            bounds_changed = true;
-        } else if !lo_resp.has_focus()
-            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_LOWER_ERR_KEY)
-            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_ORDER_ERR_KEY)
-        {
-            let canonical = format!("{}", eq.lower);
-            if lo_draft != canonical {
-                row.ui.ctx().data_mut(|d| d.insert_temp(lo_key, canonical));
-            }
-        }
+        let (ld, l_changed) =
+            row.f64_draft_textbox(TWO_GROUP_TOST_LOWER_ERR_KEY, lo_key, lo_label, 72.0, eq.lower, &app.locale_preset, lo_has_err);
+        lo_draft = ld;
+        bounds_changed |= l_changed;
 
         row.ui.add_space(6.0);
-        row.ui.label(hi_label);
-        let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(72.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut hi_draft).id(hi_key))
-        });
-        row.record_visible(&hi_resp, TWO_GROUP_TOST_UPPER_ERR_KEY, "textbox", hi_label, None, Some(serde_json::json!(hi_draft)), true, None);
-        if hi_resp.changed() {
-            row.ui.ctx().data_mut(|d| d.insert_temp(hi_key, hi_draft.clone()));
-            bounds_changed = true;
-        } else if !hi_resp.has_focus()
-            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_UPPER_ERR_KEY)
-            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_ORDER_ERR_KEY)
-        {
-            let canonical = format!("{}", eq.upper);
-            if hi_draft != canonical {
-                row.ui.ctx().data_mut(|d| d.insert_temp(hi_key, canonical));
-            }
-        }
+        let (hd, h_changed) =
+            row.f64_draft_textbox(TWO_GROUP_TOST_UPPER_ERR_KEY, hi_key, hi_label, 72.0, eq.upper, &app.locale_preset, hi_has_err);
+        hi_draft = hd;
+        bounds_changed |= h_changed;
 
         row.ui.add_space(6.0);
         let en = ControlEnablement::enabled();
@@ -799,18 +762,22 @@ fn render_bootstrap_ci_fields(
 }
 
 /// Formats a JZS Cauchy prior scale `r` for the editable text box without truncating small
-/// positive values (e.g., `1e-5`) to `"0.0000"` or silently rounding user-entered decimals.
-pub(crate) fn format_prior_scale_r(r: f64) -> String {
+/// positive values (e.g., `1e-5`) to `"0.0000"` or silently rounding user-entered decimals,
+/// honoring `locale_preset.decimal_separator` (`CB-394`).
+pub(crate) fn format_prior_scale_r(r: f64, locale_preset: &LocalePreset) -> String {
     if !r.is_finite() {
         return format!("{r}");
     }
-    if (r - std::f64::consts::FRAC_1_SQRT_2).abs() <= 1e-12 {
-        return String::from("0.7071");
-    }
-    if (r - std::f64::consts::SQRT_2).abs() <= 1e-12 {
-        return String::from("1.4142");
-    }
-    if r > 0.0 && !(1e-4..1e6).contains(&r) { format!("{r:e}") } else { format!("{r}") }
+    let raw = if (r - std::f64::consts::FRAC_1_SQRT_2).abs() <= 1e-12 {
+        String::from("0.7071")
+    } else if (r - std::f64::consts::SQRT_2).abs() <= 1e-12 {
+        String::from("1.4142")
+    } else if r > 0.0 && !(1e-4..1e6).contains(&r) {
+        format!("{r:e}")
+    } else {
+        format!("{r}")
+    };
+    localize_decimal_str(raw, locale_preset)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -836,28 +803,26 @@ fn render_bayes_factor_controls(
         form.ui.ctx().data_mut(|d| d.remove::<String>(r_key));
         return;
     }
-    let canonical = format_prior_scale_r(bf.prior_scale_r);
-    let mut r_draft: String = form.ui.ctx().data(|d| d.get_temp(r_key)).unwrap_or_else(|| canonical.clone());
     let label = tr(locale, "two_group.bf.prior_scale");
 
     form.ui.add_space(2.0);
     form.horizontal_wrapped(|row| {
-        row.ui.label(label);
-        let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut r_draft).id(r_key))
-        });
-        row.record_visible(&resp, TWO_GROUP_BF_SCALE_ERR_KEY, "textbox", label, None, Some(serde_json::json!(r_draft)), true, None);
-        if resp.changed() {
-            row.ui.ctx().data_mut(|d| d.insert_temp(r_key, r_draft.clone()));
-            let parsed_opt = parse_localized_number_input(&r_draft, &app.locale_preset).filter(|v| v.is_finite() && *v > 0.0);
-            if let Some(parsed) = parsed_opt {
-                state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
-                edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec { prior_scale_r: parsed }));
-            } else {
-                state.numeric_field_errors.insert(String::from(TWO_GROUP_BF_SCALE_ERR_KEY), tr(locale, "two_group.bf.prior_scale_err").to_owned());
-            }
-        } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_BF_SCALE_ERR_KEY) && r_draft != canonical {
-            row.ui.ctx().data_mut(|d| d.insert_temp(r_key, canonical.clone()));
+        if let Some(parsed) = row.f64_input_with_formatter(
+            NumericFieldSpec {
+                widget_id: TWO_GROUP_BF_SCALE_ERR_KEY,
+                error_key: TWO_GROUP_BF_SCALE_ERR_KEY,
+                draft_id: r_key,
+                label,
+                width_pt: 76.0,
+                bounds: NumericBounds::StrictlyPositive,
+                invalid_message: tr(locale, "two_group.bf.prior_scale_err").into(),
+            },
+            bf.prior_scale_r,
+            &app.locale_preset,
+            &mut state.numeric_field_errors,
+            format_prior_scale_r,
+        ) {
+            edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec { prior_scale_r: parsed }));
         }
 
         row.ui.add_space(6.0);
@@ -869,7 +834,7 @@ fn render_bayes_factor_controls(
         for (wid, plabel, pval) in presets {
             let active = (bf.prior_scale_r - pval).abs() <= 1e-4;
             if row.modal_seg_btn(wid, plabel, active, bf_en) {
-                row.ui.ctx().data_mut(|d| d.insert_temp(r_key, format_prior_scale_r(pval)));
+                row.ui.ctx().data_mut(|d| d.insert_temp(r_key, format_prior_scale_r(pval, &app.locale_preset)));
                 state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
                 edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec { prior_scale_r: pval }));
             }
@@ -891,10 +856,17 @@ mod tests {
 
     #[test]
     fn format_prior_scale_r_preserves_small_and_precise_values() {
-        assert_eq!(format_prior_scale_r(0.00001), "1e-5");
-        assert_eq!(format_prior_scale_r(0.12345), "0.12345");
-        assert_eq!(format_prior_scale_r(std::f64::consts::FRAC_1_SQRT_2), "0.7071");
-        assert_eq!(format_prior_scale_r(1.0), "1");
-        assert_eq!(format_prior_scale_r(std::f64::consts::SQRT_2), "1.4142");
+        let us = crate::i18n::LocalePreset::for_locale("en");
+        let de = crate::i18n::LocalePreset::for_locale("de");
+        assert_eq!(format_prior_scale_r(0.00001, &us), "1e-5");
+        assert_eq!(format_prior_scale_r(0.12345, &us), "0.12345");
+        assert_eq!(format_prior_scale_r(std::f64::consts::FRAC_1_SQRT_2, &us), "0.7071");
+        assert_eq!(format_prior_scale_r(1.0, &us), "1");
+        assert_eq!(format_prior_scale_r(std::f64::consts::SQRT_2, &us), "1.4142");
+        // CB-394: comma-decimal locales format prior_scale_r with `,` and round-trip without 1000x corruption
+        assert_eq!(format_prior_scale_r(std::f64::consts::FRAC_1_SQRT_2, &de), "0,7071");
+        assert_eq!(format_prior_scale_r(1.125, &de), "1,125");
+        assert_eq!(format_prior_scale_r(std::f64::consts::SQRT_2, &de), "1,4142");
+        assert!((crate::grid_view::parse_localized_number_input(&format_prior_scale_r(1.125, &de), &de).unwrap() - 1.125).abs() < 1e-12);
     }
 }

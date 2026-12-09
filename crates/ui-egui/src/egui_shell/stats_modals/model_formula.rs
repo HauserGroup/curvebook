@@ -4,6 +4,7 @@ use curvebook_doc::{AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, Multiva
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
+use crate::UiApp;
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r_km_trend_test, survival_group_count};
 
@@ -402,15 +403,18 @@ pub(super) fn render_stat_mv_data_tab(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_survival_design(
     ui: &mut Ui,
-    doc: &ProjectDocument,
+    app: &UiApp,
+    state: &mut super::StatsModalsEguiState,
     spec: &AnalysisSpec,
     surv: &SurvivalAnalysisSpec,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let doc = app.document();
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
         SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. } => {
@@ -481,6 +485,8 @@ pub(super) fn render_survival_design(
                     let mut row_form = FormCtx::modal(ui, form.tokens, form.meta);
                     updated_tau = super::linear_regression::render_optional_numeric_input(
                         &mut row_form,
+                        state,
+                        &app.locale_preset,
                         ("km_rmst_tau", spec.id.as_str()),
                         "edit.km.rmst_horizon",
                         tr(locale, "stat_params.km.rmst_horizon"),
@@ -488,6 +494,7 @@ pub(super) fn render_survival_design(
                         *rmst_horizon,
                     );
                 });
+                super::linear_regression::render_numeric_field_errors(&mut form, state, &["edit.km.rmst_horizon"]);
                 if let Some(new_tau) = updated_tau {
                     edit_analysis_draft(spec, intents, |kind| {
                         if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { rmst_horizon: rh, .. }) = kind {
@@ -495,6 +502,8 @@ pub(super) fn render_survival_design(
                         }
                     });
                 }
+            } else {
+                state.numeric_field_errors.remove("edit.km.rmst_horizon");
             }
             form.ui.add_space(6.0);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);

@@ -1630,94 +1630,14 @@ pub fn build_duplicate_column_intent_for_col(ds: &DataSheet, src_col: usize) -> 
         });
     }
 
-    let n_rows = ds.archetype.row_count().max(1);
-    let n_sub = crate::grid_view::data_set_subcolumn_count(&ds.archetype, src_col).max(1);
-    let mut rows_json = Vec::with_capacity(n_rows);
-    let mut excluded_cells = Vec::new();
-    for r in 0..n_rows {
-        let mut row_vals = Vec::with_capacity(n_sub);
-        for s in 0..n_sub {
-            let cell_opt = ds.archetype.data_cell(CellCoord::new(r, src_col, s));
-            let val = match cell_opt.map(|c| &c.value) {
-                Some(CellValue::Number(v)) => json!(v),
-                Some(CellValue::Text(t)) => json!(t),
-                Some(CellValue::Empty) | None => serde_json::Value::Null,
-            };
-            let is_excl = cell_opt.is_some_and(|c| c.excluded);
-            if is_excl {
-                excluded_cells.push(json!({ "row": r, "col": col_count, "subcol": s }));
-            }
-            row_vals.push(json!({ "value": val, "excluded": is_excl, "parse_asterisk_exclusion": false }));
-        }
-        rows_json.push(row_vals);
-    }
-
-    let mut commands = vec![
-        (
-            String::from("table.paste"),
-            json!({
-                "sheet_id": ds.id.as_str(),
-                "mode": "append_columns",
-                "start_row": 0,
-                "rows": rows_json,
-            }),
-        ),
-        (
-            String::from("table.setTitles"),
-            json!({
-                "sheet_id": ds.id.as_str(),
-                "col": col_count,
-                "title": new_title,
-            }),
-        ),
-    ];
-    if !excluded_cells.is_empty() {
-        commands.push((
-            String::from("table.excludeCells"),
-            json!({
-                "sheet_id": ds.id.as_str(),
-                "cells": excluded_cells,
-                "excluded": true,
-            }),
-        ));
-    }
-    if let TableArchetype::Nested(nt) = &ds.archetype
-        && let Some(grp) = nt.groups.get(src_col)
-    {
-        for (s, sub_title) in grp.subcolumn_titles.iter().enumerate() {
-            if !sub_title.is_empty() {
-                commands.push((
-                    String::from("table.setSubcolumnTitles"),
-                    json!({
-                        "sheet_id": ds.id.as_str(),
-                        "col": col_count,
-                        "subcol": s,
-                        "title": sub_title,
-                    }),
-                ));
-            }
-        }
-    }
-    if let TableArchetype::MultipleVariables(mv) = &ds.archetype
-        && let Some(var) = mv.variables.get(src_col)
-        && var.role != VariableRole::Calculated
-    {
-        let role_slug = match var.role {
-            VariableRole::Continuous => "continuous",
-            VariableRole::Categorical => "categorical",
-            VariableRole::Label => "label",
-            VariableRole::Calculated => "continuous",
-        };
-        commands.push((
-            String::from("table.setVariableRole"),
-            json!({
-                "sheet_id": ds.id.as_str(),
-                "col": col_count,
-                "role": role_slug,
-            }),
-        ));
-    }
-    Some(UiIntent::EngineCommandGroup { commands })
+    Some(UiIntent::EngineCommand {
+        command_id: String::from("table.duplicateColumn"),
+        params: json!({
+            "sheet_id": ds.id.as_str(),
+            "col": src_col,
+            "title": new_title,
+        }),
+    })
 }
 
 fn handle_grid_ctx_exclude(

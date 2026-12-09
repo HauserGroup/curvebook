@@ -32,8 +32,8 @@ pub(super) fn render_fit_range_tab(
             edit_fit_draft(spec, intents, |fit| fit.x_range_filter = None);
         } else {
             let (seed_min, seed_max) = seed_x_domain_bounds(doc, spec, nl);
-            state.x_min_draft = format_fit_number(seed_min);
-            state.x_max_draft = format_fit_number(seed_max);
+            state.x_min_draft = format_fit_number(seed_min, locale_preset);
+            state.x_max_draft = format_fit_number(seed_max, locale_preset);
             edit_fit_draft(spec, intents, |fit| fit.x_range_filter = Some((Some(seed_min), Some(seed_max))));
         }
     }

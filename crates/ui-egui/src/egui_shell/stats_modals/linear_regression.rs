@@ -1,14 +1,13 @@
 //! Linear / Deming Regression, Simple Logistic Regression, and shared numeric input helpers.
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DemingErrorSpec, SheetId};
-use egui::{Id, Ui, Vec2};
+use egui::{Id, Ui};
 
 use crate::UiApp;
-use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds as FormNumericBounds, RadioItem, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::StatsModalsEguiState;
@@ -23,59 +22,24 @@ pub(super) enum NumericBounds {
     ClosedRange(f64, f64),
 }
 
+impl From<NumericBounds> for FormNumericBounds {
+    fn from(bounds: NumericBounds) -> Self {
+        match bounds {
+            NumericBounds::AnyFinite => Self::AnyFinite,
+            NumericBounds::NonNegative => Self::NonNegative,
+            NumericBounds::Positive => Self::StrictlyPositive,
+            NumericBounds::OpenRange(lo, hi) => Self::OpenRange(lo, hi),
+            NumericBounds::ClosedRange(lo, hi) => Self::ClosedRange(lo, hi),
+        }
+    }
+}
+
 pub(super) struct NumericInputSpec<'a> {
     pub(super) salt: (&'a str, &'a str),
     pub(super) widget_id: &'a str,
     pub(super) label: &'a str,
     pub(super) current: f64,
     pub(super) bounds: NumericBounds,
-}
-
-fn format_locale_f64(value: f64, locale_preset: &LocalePreset) -> String {
-    let norm = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{norm}");
-    if locale_preset.decimal_separator != '.' { text.replace('.', &locale_preset.decimal_separator.to_string()) } else { text }
-}
-
-fn validate_numeric_draft(raw: &str, locale_preset: &LocalePreset, bounds: NumericBounds, label: &str) -> Result<f64, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{label}: enter a finite number."));
-    }
-    let Some(parsed) = parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) else {
-        return Err(format!("{label}: invalid number `{trimmed}`."));
-    };
-    match bounds {
-        NumericBounds::AnyFinite => Ok(parsed),
-        NumericBounds::NonNegative => {
-            if parsed >= 0.0 {
-                Ok(parsed)
-            } else {
-                Err(format!("{label}: value must be >= 0."))
-            }
-        }
-        NumericBounds::Positive => {
-            if parsed > 0.0 {
-                Ok(parsed)
-            } else {
-                Err(format!("{label}: value must be > 0."))
-            }
-        }
-        NumericBounds::OpenRange(lo, hi) => {
-            if parsed > lo && parsed < hi {
-                Ok(parsed)
-            } else {
-                Err(format!("{label}: value must be strictly between {lo} and {hi}."))
-            }
-        }
-        NumericBounds::ClosedRange(lo, hi) => {
-            if parsed >= lo && parsed <= hi {
-                Ok(parsed)
-            } else {
-                Err(format!("{label}: value must be between {lo} and {hi}."))
-            }
-        }
-    }
 }
 
 pub(super) fn render_linear_numeric_input(
@@ -86,49 +50,17 @@ pub(super) fn render_linear_numeric_input(
 ) -> Option<f64> {
     let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
     let key = Id::unique((input.salt.0, session_tag, state.open_generation, input.salt.1));
-    let canonical = format_locale_f64(input.current, locale_preset);
-    let mut draft: String = form.ui.ctx().data(|d| d.get_temp(key)).unwrap_or_else(|| canonical.clone());
-    let mut updated = None;
-    let err_label = if input.label.is_empty() { input.widget_id } else { input.label };
-    if !input.label.is_empty() {
-        form.ui.label(input.label);
-    }
-    let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
-        ui.add_sized(Vec2::new(72.0, 24.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(key))
-    });
-    form.record_visible(&resp, input.widget_id, "textbox", input.label, None, Some(serde_json::json!(draft)), true, None);
-    if resp.changed() {
-        form.ui.ctx().data_mut(|d| d.insert_temp(key, draft.clone()));
-        match validate_numeric_draft(&draft, locale_preset, input.bounds, err_label) {
-            Ok(parsed) => {
-                state.numeric_field_errors.remove(input.widget_id);
-                updated = Some(parsed);
-            }
-            Err(err) => {
-                state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
-            }
-        }
-    } else if resp.has_focus() || resp.lost_focus() {
-        match validate_numeric_draft(&draft, locale_preset, input.bounds, err_label) {
-            Ok(parsed) => {
-                state.numeric_field_errors.remove(input.widget_id);
-                if (parsed - input.current).abs() > 1e-12 {
-                    updated = Some(parsed);
-                }
-            }
-            Err(err) => {
-                state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
-            }
-        }
-    } else if let Err(err) = validate_numeric_draft(&draft, locale_preset, input.bounds, err_label) {
-        state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
-    } else {
-        state.numeric_field_errors.remove(input.widget_id);
-        if draft != canonical {
-            form.ui.ctx().data_mut(|d| d.insert_temp(key, canonical));
-        }
-    }
-    updated
+    form.f64_input_validated(
+        input.widget_id,
+        key,
+        input.label,
+        72.0,
+        24.0,
+        input.current,
+        input.bounds.into(),
+        locale_preset,
+        &mut state.numeric_field_errors,
+    )
 }
 
 pub(super) fn render_numeric_field_errors(form: &mut FormCtx<'_>, state: &StatsModalsEguiState, widget_ids: &[&str]) {
@@ -139,41 +71,20 @@ pub(super) fn render_numeric_field_errors(form: &mut FormCtx<'_>, state: &StatsM
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_optional_numeric_input(
     form: &mut FormCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    locale_preset: &LocalePreset,
     salt: (&str, &str),
     widget_id: &str,
     label: &str,
     hint: &str,
     current: Option<f64>,
 ) -> Option<Option<f64>> {
-    let key = Id::unique(salt);
-    let mut draft: String = form.ui.ctx().data(|d| d.get_temp(key)).unwrap_or_else(|| current.map_or_else(String::new, |v| format!("{v}")));
-    let mut updated = None;
-    if !label.is_empty() {
-        form.ui.label(label);
-    }
-    let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
-        ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(key).hint_text(hint).desired_width(82.0))
-    });
-    form.record_visible(&resp, widget_id, "textbox", label, None, Some(serde_json::json!(draft)), true, None);
-    if resp.changed() {
-        form.ui.ctx().data_mut(|d| d.insert_temp(key, draft.clone()));
-        let trimmed = draft.trim();
-        if trimmed.is_empty() {
-            updated = Some(None);
-        } else if let Ok(parsed) = trimmed.replace(',', ".").parse::<f64>()
-            && parsed.is_finite()
-        {
-            updated = Some(Some(parsed));
-        }
-    } else if !resp.has_focus() {
-        let canonical = current.map_or_else(String::new, |v| format!("{v}"));
-        if draft != canonical {
-            form.ui.ctx().data_mut(|d| d.insert_temp(key, canonical));
-        }
-    }
-    updated
+    let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
+    let key = Id::unique((salt.0, session_tag, state.open_generation, salt.1));
+    form.optional_f64_input(widget_id, widget_id, key, label, hint, 82.0, current, locale_preset, &mut state.numeric_field_errors)
 }
 
 #[allow(clippy::too_many_arguments)]
