@@ -2,9 +2,10 @@
 
 use super::{
     CloneDataSheetOptions, ColumnDesignHint, ColumnTable, ContingencyTable, Deserialize, DocError, GroupedTable, MultipleVariablesTable, NestedTable,
-    PartsOfWholeTable, SAMPLE_FIXTURES, Serialize, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ToolCommandIntent, XColumnMode,
-    XyTable, json,
+    PartsOfWholeTable, SAMPLE_FIXTURES, Serialize, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
 };
+#[cfg(any(test, feature = "test-support"))]
+use super::{ToolCommandIntent, json};
 
 /// Active tab inside the Welcome / Project Initialization dialog (`docs/evidence/user-interface.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

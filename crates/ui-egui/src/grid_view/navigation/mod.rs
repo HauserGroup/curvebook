@@ -26,9 +26,11 @@ pub(super) use input::grid_disabled_err;
 pub(crate) use input::{apply_type_text_to_x_cell, paste_text_into_active_x_cell, range_overlaps_linked_region};
 pub use input::{handle_grid_key_down, handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol};
 
+#[cfg(any(test, feature = "test-support"))]
+use coords::append_row_coords_bounded;
 use coords::{
-    append_row_coords_bounded, bounded_row_range_vec, build_exclusion_ranges, first_populated_row_in_range, graph_target_for_coord,
-    last_populated_row_in_range, populated_row_bound_for_sheet,
+    bounded_row_range_vec, build_exclusion_ranges, first_populated_row_in_range, graph_target_for_coord, last_populated_row_in_range,
+    populated_row_bound_for_sheet,
 };
 use input::{jump_boundary_step, single_step};
 

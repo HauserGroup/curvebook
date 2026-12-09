@@ -1,5 +1,6 @@
 //! Flat-subcolumn coordinate mapping, populated-row scanning, and exclusion/linked-region helpers.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeSet;
 
 use curvebook_doc::{Cell, CellCoord, DataSheet, LinkedDataRegion, SheetCellRange, TableArchetype, XColumnMode};
