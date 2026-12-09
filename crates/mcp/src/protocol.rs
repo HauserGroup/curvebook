@@ -51,6 +51,9 @@ fn server_icon_data_uri() -> &'static str {
 /// Maximum JSON-RPC payload size accepted by default (16 MiB).
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum serialized JSON-RPC response payload size emitted by default (16 MiB).
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Maximum pending frames buffered between the MCP stdio reader and dispatcher.
 pub const MAX_QUEUED_FRAMES: usize = 64;
 
@@ -646,6 +649,10 @@ pub fn dispatch_json_value(value: Value, state: &mut McpServerState) -> Option<V
 }
 
 fn dispatch_batch(items: &[Value], state: &mut McpServerState) -> Option<Value> {
+    dispatch_batch_with_max_response_bytes(items, state, MAX_RESPONSE_BYTES)
+}
+
+fn dispatch_batch_with_max_response_bytes(items: &[Value], state: &mut McpServerState, max_response_bytes: usize) -> Option<Value> {
     if items.is_empty() {
         let resp = JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "empty JSON-RPC batch", None);
         return serde_json::to_value(resp).ok();
@@ -657,12 +664,22 @@ fn dispatch_batch(items: &[Value], state: &mut McpServerState) -> Option<Value> 
     }
 
     let mut replies = Vec::new();
+    // Account for enclosing JSON array brackets `[]`.
+    let mut cumulative_bytes: usize = 2;
     for item in items {
         let reply = match item {
             Value::Object(obj) => dispatch_single(obj, state),
             _ => Some(JsonRpcResponse::err(Value::Null, ERR_INVALID_REQUEST, "invalid batch request element", None)),
         };
         if let Some(r) = reply {
+            let sep_bytes = usize::from(!replies.is_empty());
+            let remaining = max_response_bytes.checked_sub(cumulative_bytes.saturating_add(sep_bytes));
+            let Some(reply_len) = remaining.and_then(|budget| serialized_json_len_bounded(&r, budget)) else {
+                let resp =
+                    JsonRpcResponse::err(Value::Null, ERR_INTERNAL_ERROR, format!("batch response exceeds maximum {max_response_bytes} bytes"), None);
+                return serde_json::to_value(resp).ok();
+            };
+            cumulative_bytes = cumulative_bytes.saturating_add(sep_bytes).saturating_add(reply_len);
             replies.push(r);
         }
     }
@@ -1919,12 +1936,80 @@ const fn is_http_token_byte(b: u8) -> bool {
     )
 }
 
+struct BoundedByteCounter {
+    count: usize,
+    limit: usize,
+}
+
+impl BoundedByteCounter {
+    const fn new(limit: usize) -> Self {
+        Self { count: 0, limit }
+    }
+}
+
+impl Write for BoundedByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(next) = self.count.checked_add(buf.len()) else {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
+        };
+        if next > self.limit {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
+        }
+        self.count = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_len_bounded<T: Serialize>(value: &T, limit: usize) -> Option<usize> {
+    let mut counter = BoundedByteCounter::new(limit);
+    serde_json::to_writer(&mut counter, value).ok()?;
+    Some(counter.count)
+}
+
+fn build_oversized_response_fallback(id: Value, max_response_bytes: usize) -> JsonRpcResponse {
+    let message = format!("response payload exceeds maximum {max_response_bytes} bytes");
+    let with_id = JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, message.clone(), None);
+    if serialized_json_len_bounded(&with_id, max_response_bytes).is_some() {
+        with_id
+    } else {
+        JsonRpcResponse::err(Value::Null, ERR_INTERNAL_ERROR, message, None)
+    }
+}
+
 fn write_response<W: Write>(writer: &mut W, response: &JsonRpcResponse, mode: FramingMode) -> io::Result<()> {
+    write_response_with_limit(writer, response, mode, MAX_RESPONSE_BYTES)
+}
+
+fn write_response_with_limit<W: Write>(writer: &mut W, response: &JsonRpcResponse, mode: FramingMode, max_response_bytes: usize) -> io::Result<()> {
+    if serialized_json_len_bounded(response, max_response_bytes).is_none() {
+        let fallback = build_oversized_response_fallback(response.id.clone(), max_response_bytes);
+        let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
+        return write_frame(writer, &bytes, mode);
+    }
     let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
     write_frame(writer, &bytes, mode)
 }
 
 fn write_json_value<W: Write>(writer: &mut W, value: &Value, mode: FramingMode) -> io::Result<()> {
+    write_json_value_with_limit(writer, value, mode, MAX_RESPONSE_BYTES)
+}
+
+fn write_json_value_with_limit<W: Write>(writer: &mut W, value: &Value, mode: FramingMode, max_response_bytes: usize) -> io::Result<()> {
+    if serialized_json_len_bounded(value, max_response_bytes).is_none() {
+        let id = value
+            .as_object()
+            .and_then(|obj| obj.get("id"))
+            .filter(|v| matches!(v, Value::Null | Value::String(_) | Value::Number(_)))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let fallback = build_oversized_response_fallback(id, max_response_bytes);
+        let bytes = serde_json::to_vec(&fallback).map_err(io::Error::other)?;
+        return write_frame(writer, &bytes, mode);
+    }
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     write_frame(writer, &bytes, mode)
 }
@@ -2887,5 +2972,94 @@ mod tests {
             sender.join().expect("sender thread");
             reader_handle.join().expect("reader thread must exit cleanly after BrokenPipe");
         }
+    }
+
+    #[test]
+    fn dispatch_batch_with_max_response_bytes_rejects_oversized_batch_and_stops_early() {
+        let mut state = McpServerState::new();
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        });
+        let _ = super::dispatch_json_value(init_req, &mut state);
+
+        // Two ping replies plus a mutating sheet creation that must NOT run once budget is exceeded.
+        let batch = vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "command_run",
+                    "arguments": {
+                        "command_id": "sheet.createData",
+                        "params": { "sheet_id": "should_not_exist", "title": "Late", "kind": "xy" }
+                    }
+                }
+            }),
+        ];
+        // One ping reply is ~36 bytes (`{"jsonrpc":"2.0","id":1,"result":{}}`), so 60 bytes fits
+        // the first reply but rejects the second before reaching item 3.
+        let reply = super::dispatch_batch_with_max_response_bytes(&batch, &mut state, 60).expect("error reply");
+        assert!(reply.is_object(), "oversized batch must collapse to a single JSON-RPC error object: {reply}");
+        assert_eq!(reply["id"], Value::Null);
+        assert_eq!(reply["error"]["code"], json!(super::ERR_INTERNAL_ERROR));
+        assert!(
+            reply["error"]["message"].as_str().is_some_and(|m| m.contains("batch response exceeds maximum 60 bytes")),
+            "unexpected error message: {reply}"
+        );
+        assert!(
+            state.session().document().data_sheet(&curvebook_doc::SheetId::new("should_not_exist")).is_none(),
+            "remaining batch items after budget overflow must not be dispatched"
+        );
+    }
+
+    #[test]
+    fn write_json_value_and_write_response_reject_oversized_payload_preserving_id() {
+        let big_payload = "x".repeat(512);
+        let oversized_obj = json!({
+            "jsonrpc": "2.0",
+            "id": "req-42",
+            "result": { "blob": big_payload }
+        });
+        let mut out = Vec::new();
+        super::write_json_value_with_limit(&mut out, &oversized_obj, FramingMode::Newline, 128).expect("write fallback");
+        let parsed: Value = serde_json::from_slice(&out).expect("valid fallback json");
+        assert_eq!(parsed["id"], json!("req-42"));
+        assert_eq!(parsed["error"]["code"], json!(super::ERR_INTERNAL_ERROR));
+        assert!(parsed["error"]["message"].as_str().is_some_and(|m| m.contains("response payload exceeds maximum 128 bytes")));
+
+        // Array payload (no top-level `id`) falls back to `id: null`.
+        let oversized_arr = json!([oversized_obj]);
+        let mut out_arr = Vec::new();
+        super::write_json_value_with_limit(&mut out_arr, &oversized_arr, FramingMode::ContentLength, 128).expect("write array fallback");
+        let frames = decode_content_length_frames(&out_arr);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["id"], Value::Null);
+        assert_eq!(frames[0]["error"]["code"], json!(super::ERR_INTERNAL_ERROR));
+
+        // `write_response_with_limit` also enforces the ceiling and preserves numeric id.
+        let resp = super::JsonRpcResponse::ok(json!(7), json!({ "blob": "y".repeat(512) }));
+        let mut out_resp = Vec::new();
+        super::write_response_with_limit(&mut out_resp, &resp, FramingMode::Newline, 128).expect("write response fallback");
+        let parsed_resp: Value = serde_json::from_slice(&out_resp).expect("valid fallback response");
+        assert_eq!(parsed_resp["id"], json!(7));
+        assert_eq!(parsed_resp["error"]["code"], json!(super::ERR_INTERNAL_ERROR));
+        assert!(parsed_resp["error"]["message"].as_str().is_some_and(|m| m.contains("response payload exceeds maximum 128 bytes")));
+
+        // Oversized string `id` that would push the fallback error envelope over `max_response_bytes`
+        // must collapse to `id: null` so the emitted frame stays within the limit.
+        let huge_id_resp = super::JsonRpcResponse::ok(json!("z".repeat(96)), json!({ "blob": "y".repeat(512) }));
+        let mut out_huge_id = Vec::new();
+        super::write_response_with_limit(&mut out_huge_id, &huge_id_resp, FramingMode::Newline, 128).expect("write null-id fallback");
+        let trimmed = out_huge_id.strip_suffix(b"\n").unwrap_or(&out_huge_id);
+        assert!(trimmed.len() <= 128, "fallback frame with oversized id must fit within 128 bytes (got {})", trimmed.len());
+        let parsed_huge: Value = serde_json::from_slice(trimmed).expect("valid null-id fallback response");
+        assert_eq!(parsed_huge["id"], Value::Null);
+        assert_eq!(parsed_huge["error"]["code"], json!(super::ERR_INTERNAL_ERROR));
     }
 }
