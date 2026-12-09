@@ -470,9 +470,18 @@ fn private_secret_dir_and_file_harden_intermediate_ancestors_and_confined_stagin
 
     let permissive_ancestor = root.join("permissive_ancestor");
     fs::create_dir(&permissive_ancestor).expect("mkdir permissive");
-    fs::set_permissions(&permissive_ancestor, fs::Permissions::from_mode(0o775)).expect("chmod 0775");
+    fs::set_permissions(&permissive_ancestor, fs::Permissions::from_mode(0o777)).expect("chmod 0777");
     assert!(matches!(ensure_private_secret_dir(&permissive_ancestor.join("tokens")), Err(PlatformError::InvalidPath { .. })));
     assert!(!permissive_ancestor.join("tokens").exists());
+
+    // 1b. User-owned 0o775 existing ancestor (standard Linux UPG umask 0002) succeeds,
+    // creating the missing child strictly as 0o700.
+    let upg_ancestor = root.join("upg_ancestor");
+    fs::create_dir(&upg_ancestor).expect("mkdir upg_ancestor");
+    fs::set_permissions(&upg_ancestor, fs::Permissions::from_mode(0o775)).expect("chmod 0775");
+    let upg_tokens = upg_ancestor.join("tokens");
+    ensure_private_secret_dir(&upg_tokens).expect("0775 user-owned existing ancestor must succeed");
+    assert_eq!(fs::symlink_metadata(&upg_tokens).expect("lstat upg tokens").mode() & 0o777, 0o700);
 
     // 2. Concurrent callers racing `AlreadyExists` all verify and succeed with 0o700 dirs.
     let raced_dir = Arc::new(root.join("raced").join("a").join("b"));

@@ -600,7 +600,11 @@ fn verify_unix_dir_checked(
         ));
     }
     if (meta.mode() & forbidden_mode_bits) != 0 {
-        let requirement = if forbidden_mode_bits == 0o077 { "must be private 0700" } else { "must not be group/world-writable" };
+        let requirement = match forbidden_mode_bits {
+            0o077 => "must be private 0700",
+            0o002 => "must not be world-writable",
+            _ => "must not be group/world-writable",
+        };
         return Err((
             false,
             PlatformError::InvalidPath {
@@ -726,7 +730,7 @@ fn ensure_private_secret_dir_unix_with_hook(parent: &Path, before_create: &mut d
     if let Some(ancestor) = existing_ancestor.as_deref()
         && !is_unix_system_ancestor(ancestor)
     {
-        verify_unix_dir(ancestor, uid, "control token parent directory", true, 0o022)?;
+        verify_unix_dir(ancestor, uid, "control token parent directory", true, 0o002)?;
     }
 
     let mut created_dirs: Vec<PathBuf> = Vec::new();
@@ -1604,9 +1608,19 @@ mod tests {
 
             let open_mid = root.join("open_mid");
             std::fs::create_dir(&open_mid).unwrap();
-            std::fs::set_permissions(&open_mid, std::fs::Permissions::from_mode(0o775)).unwrap();
+            std::fs::set_permissions(&open_mid, std::fs::Permissions::from_mode(0o777)).unwrap();
             assert!(matches!(ensure_private_secret_dir(&open_mid.join("leaf")), Err(PlatformError::InvalidPath { .. })));
             assert!(!open_mid.join("leaf").exists());
+
+            // 1b. User-owned 0o775 existing parent (standard Linux UPG umask 0002) is allowed,
+            // and the newly created missing child is still strictly 0o700.
+            let upg_mid = root.join("upg_mid");
+            std::fs::create_dir(&upg_mid).unwrap();
+            std::fs::set_permissions(&upg_mid, std::fs::Permissions::from_mode(0o775)).unwrap();
+            let upg_leaf = upg_mid.join("nested").join("leaf");
+            ensure_private_secret_dir(&upg_leaf).unwrap();
+            assert_eq!(std::fs::symlink_metadata(upg_mid.join("nested")).unwrap().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::symlink_metadata(&upg_leaf).unwrap().mode() & 0o777, 0o700);
 
             // 2. Deterministic AlreadyExists race loser: symlink planted at intermediate component is rejected.
             let target_sym = root.join("race_sym").join("mid").join("leaf");
