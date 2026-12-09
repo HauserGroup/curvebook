@@ -13,7 +13,7 @@ use curvebook_render::RenderTargetSpec;
 use curvebook_ui_egui::control_io::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_PRE_AUTH_LIFETIME, CONTROL_REQUEST_QUEUE_CAPACITY, ControlClientPool,
     ControlClientSlotGuard, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES,
-    drain_oversized_control_reader_briefly, read_bounded_control_line_with_eviction,
+    drain_oversized_control_reader_briefly, read_bounded_control_line_with_eviction, recv_control_reply_bounded,
 };
 pub use curvebook_ui_egui::control_io::{
     CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
@@ -189,25 +189,10 @@ impl LiveControlBridge {
         if let Some(egui_ctx) = self.egui_ctx_cell.get() {
             egui_ctx.request_repaint();
         }
-        loop {
-            if self.is_shutdown() || evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                return None;
-            }
-            let wait = if let Some(limit) = deadline {
-                let remaining = limit.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return None;
-                }
-                Duration::from_millis(25).min(remaining)
-            } else {
-                Duration::from_millis(25)
-            };
-            match reply_rx.recv_timeout(wait) {
-                Ok(Ok(out)) => return Some(out),
-                Ok(Err(err)) => return Some(closing_window_error_output(&err)),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-            }
+        match recv_control_reply_bounded(&reply_rx, &self.shutdown, evicted.as_deref(), deadline) {
+            Some(Ok(out)) => Some(out),
+            Some(Err(err)) => Some(closing_window_error_output(&err)),
+            None => None,
         }
     }
 }

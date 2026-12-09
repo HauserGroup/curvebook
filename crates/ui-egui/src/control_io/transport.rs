@@ -545,20 +545,30 @@ fn sleep_auth_failure_delay(shutdown: &AtomicBool, evicted: Option<&AtomicBool>,
 
 const REPLY_WAIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-fn recv_reply_bounded<T>(
+/// Wait for a control-plane reply while observing eviction, server shutdown, and an optional
+/// pre-auth deadline.
+///
+/// When `shutdown` has already been signalled (for example immediately after the consumer sends
+/// an `app.quit` acknowledgement and sets `shutdown.store(true, Ordering::Release)`), any reply
+/// already queued on `reply_rx` is drained and returned instead of being dropped.
+#[must_use]
+pub fn recv_control_reply_bounded<T>(
     reply_rx: &std::sync::mpsc::Receiver<T>,
     shutdown: &AtomicBool,
     evicted: Option<&AtomicBool>,
     deadline: Option<std::time::Instant>,
 ) -> Option<T> {
     loop {
-        if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        if evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             return None;
+        }
+        if shutdown.load(Ordering::Acquire) {
+            return reply_rx.try_recv().ok();
         }
         let wait = if let Some(limit) = deadline {
             let remaining = limit.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
-                return None;
+                return reply_rx.try_recv().ok();
             }
             REPLY_WAIT_POLL_INTERVAL.min(remaining)
         } else {
@@ -699,20 +709,20 @@ fn serve_headless_tcp_client(
         }
         let reply_evicted = (!is_authed).then(|| slot.evicted_flag().as_ref());
         let reply_deadline = (!is_authed).then_some(pre_auth_deadline);
-        let Some(reply) = recv_reply_bounded(&reply_rx, shutdown, reply_evicted, reply_deadline) else {
+        let Some(reply) = recv_control_reply_bounded(&reply_rx, shutdown, reply_evicted, reply_deadline) else {
             return Ok(());
         };
         conn_authenticated = reply.conn_authenticated;
+        if reply.quit {
+            let _ = write_control_line(&mut stream, &reply.response_json);
+            return Ok(());
+        }
         if reply.token_verified_on_frame && !slot.is_authenticated() && !slot.promote_to_authenticated() {
             let busy = ControlResponse::err(
                 Value::String(String::new()),
                 format!("control server busy: maximum concurrent clients ({MAX_AUTHENTICATED_CONTROL_CLIENTS}) reached"),
             );
             let _ = write_control_line(&mut stream, &serialize_response(&busy));
-            return Ok(());
-        }
-        if reply.quit {
-            let _ = write_control_line(&mut stream, &reply.response_json);
             return Ok(());
         }
         write_control_line(&mut stream, &reply.response_json)?;
@@ -1285,7 +1295,7 @@ mod tests {
 
     use super::{
         CONTROL_REQUEST_QUEUE_CAPACITY, ControlClientPool, MAX_LIVE_PRE_AUTH_CONTROL_THREADS, MAX_PRE_AUTH_CONTROL_CLIENTS,
-        bind_control_tcp_listener, recv_reply_bounded, serve_control_listener_with_handler,
+        bind_control_tcp_listener, recv_control_reply_bounded, serve_control_listener_with_handler,
     };
     use crate::UiApp;
     use crate::control_io::{ControlLoopAction, ControlResponse};
@@ -1338,7 +1348,7 @@ mod tests {
 
     #[test]
     fn headless_evicted_waiter_exits_promptly_and_authenticated_client_succeeds() -> Result<(), Box<dyn std::error::Error>> {
-        // 1. Evicted waiter wakes from recv_reply_bounded within < 200 ms without receiving a reply.
+        // 1. Evicted waiter wakes from recv_control_reply_bounded within < 200 ms without receiving a reply.
         let (_reply_tx, reply_rx) = mpsc::channel::<u32>();
         let shutdown = Arc::new(AtomicBool::new(false));
         let evicted = Arc::new(AtomicBool::new(false));
@@ -1348,7 +1358,7 @@ mod tests {
             evict_bg.store(true, Ordering::Release);
         });
         let start = Instant::now();
-        let reply = recv_reply_bounded(&reply_rx, &shutdown, Some(evicted.as_ref()), Some(Instant::now() + Duration::from_secs(2)));
+        let reply = recv_control_reply_bounded(&reply_rx, &shutdown, Some(evicted.as_ref()), Some(Instant::now() + Duration::from_secs(2)));
         let elapsed = start.elapsed();
         let _ = evictor.join();
         assert!(reply.is_none(), "evicted waiter must return None without waiting for reply");
@@ -1357,9 +1367,20 @@ mod tests {
         // 2. Deadline expiration also wakes promptly without waiting for a reply.
         let (_deadline_tx, deadline_rx) = mpsc::channel::<u32>();
         let dl_start = Instant::now();
-        let dl_reply = recv_reply_bounded(&deadline_rx, &shutdown, None, Some(Instant::now() + Duration::from_millis(20)));
+        let dl_reply = recv_control_reply_bounded(&deadline_rx, &shutdown, None, Some(Instant::now() + Duration::from_millis(20)));
         assert!(dl_reply.is_none());
         assert!(dl_start.elapsed() < Duration::from_millis(200));
+
+        // 2b. A reply queued immediately before shutdown (e.g. `app.quit`) must still be delivered,
+        //     while an empty channel under shutdown returns None immediately.
+        let (quit_tx, quit_rx) = mpsc::channel::<u32>();
+        quit_tx.send(42)?;
+        let shutdown_set = AtomicBool::new(true);
+        assert_eq!(recv_control_reply_bounded(&quit_rx, &shutdown_set, None, None), Some(42));
+        let (_empty_tx, empty_rx) = mpsc::channel::<u32>();
+        let empty_start = Instant::now();
+        assert_eq!(recv_control_reply_bounded(&empty_rx, &shutdown_set, None, None), None);
+        assert!(empty_start.elapsed() < Duration::from_millis(100));
 
         // 3. End-to-end headless loopback server: flood pre-auth connections while consumer is briefly
         //    busy, verify evicted frames are skipped and a legitimate authenticated client succeeds.
