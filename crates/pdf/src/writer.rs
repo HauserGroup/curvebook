@@ -10,8 +10,8 @@ use std::io::Write as IoWrite;
 use std::sync::OnceLock;
 
 use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage,
+    StrokePaint, TextAnchor,
 };
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_palette::Rgba8;
@@ -1134,11 +1134,14 @@ impl<'a> StreamCtx<'a, '_> {
         }
         self.emit_path_commands(path)?;
 
-        match (active_fill.is_some(), active_stroke.is_some()) {
-            (true, true) => self.buf.push_str("B\n"),
-            (true, false) => self.buf.push_str("f\n"),
-            (false, true) => self.buf.push_str("S\n"),
-            (false, false) => {}
+        let even_odd = active_fill.is_some_and(|f| f.fill_rule == FillRule::EvenOdd);
+        match (active_fill.is_some(), active_stroke.is_some(), even_odd) {
+            (true, true, true) => self.buf.push_str("B*\n"),
+            (true, true, false) => self.buf.push_str("B\n"),
+            (true, false, true) => self.buf.push_str("f*\n"),
+            (true, false, false) => self.buf.push_str("f\n"),
+            (false, true, _) => self.buf.push_str("S\n"),
+            (false, false, _) => {}
         }
         self.buf.push_str("Q\n");
         Ok(())

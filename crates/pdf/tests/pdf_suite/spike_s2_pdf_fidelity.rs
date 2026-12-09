@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
 };
 use curvebook_palette::{LineDashStyle, OKABE_ITO_BLUE, OKABE_ITO_ORANGE, OKABE_ITO_VERMILION, Rgba8};
 use curvebook_pdf::{PdfColorSpace, PdfError, PdfExportOptions, render_pdf, render_pdf_pages};
@@ -439,4 +439,55 @@ fn pdf_extreme_coords_and_invalid_stroke_or_clip_guards() {
         s.primitives.push(prim);
         assert!(matches!(render_pdf(&s, &opts), Err(PdfError::InvalidScene { .. })), "expected InvalidScene for bad primitive {idx}");
     }
+}
+
+#[test]
+fn pdf_path_emits_even_odd_paint_operators_and_preserves_nonzero_bytes() -> Result<(), String> {
+    let mut hole_path = Path2D::new();
+    for (x0, y0, x1, y1) in [(10.0, 10.0, 90.0, 90.0), (30.0, 30.0, 70.0, 70.0)] {
+        hole_path.commands.push(PathCmd::MoveTo(PointPt::new(x0, y0)));
+        hole_path.commands.push(PathCmd::LineTo(PointPt::new(x1, y0)));
+        hole_path.commands.push(PathCmd::LineTo(PointPt::new(x1, y1)));
+        hole_path.commands.push(PathCmd::LineTo(PointPt::new(x0, y1)));
+        hole_path.commands.push(PathCmd::Close);
+    }
+
+    let raw_opts = PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() };
+    let render_stream = |fill: Option<FillPaint>, stroke: Option<StrokePaint>| -> Result<(Vec<u8>, String), String> {
+        let mut scene = ChartScene::new("pdf-fill-rule", "FillRule", 100.0, 100.0, None);
+        scene.primitives.push(ScenePrimitive::Path { path: hole_path.clone(), fill, stroke, clip: None });
+        let bytes = render_pdf(&scene, &raw_opts).map_err(|e| format!("render_pdf: {e}"))?;
+        let parsed = parse_and_verify_pdf(&bytes)?;
+        let stream = String::from_utf8(parsed.streams[0].2.clone()).map_err(|e| format!("UTF-8 stream: {e}"))?;
+        Ok((bytes, stream))
+    };
+
+    let color = Rgba8::rgb(24, 92, 168);
+    let stroke = Some(StrokePaint::solid(Rgba8::BLACK, 1.0));
+
+    // 1. EvenOdd fill-only emits `f*` and not `f`.
+    let (_, eo_fill) = render_stream(Some(FillPaint::with_rule(color, FillRule::EvenOdd)), None)?;
+    assert!(eo_fill.lines().any(|l| l == "f*"), "EvenOdd fill-only must emit `f*`: {eo_fill}");
+    assert!(!eo_fill.lines().any(|l| l == "f" || l == "B" || l == "B*"), "unexpected non-zero operator: {eo_fill}");
+
+    // 2. EvenOdd fill + stroke emits `B*` and not `B`.
+    let (_, eo_both) = render_stream(Some(FillPaint::with_rule(color, FillRule::EvenOdd)), stroke)?;
+    assert!(eo_both.lines().any(|l| l == "B*"), "EvenOdd fill+stroke must emit `B*`: {eo_both}");
+    assert!(!eo_both.lines().any(|l| l == "B" || l == "f" || l == "f*"), "unexpected operator: {eo_both}");
+
+    // 3. NonZero fill-only and fill+stroke remain byte-identical to FillPaint::solid and emit `f` / `B`.
+    let (nz_fill_solid, nz_fill_stream) = render_stream(Some(FillPaint::solid(color)), None)?;
+    let (nz_fill_explicit, _) = render_stream(Some(FillPaint::with_rule(color, FillRule::NonZero)), None)?;
+    assert_eq!(nz_fill_solid, nz_fill_explicit, "NonZero fill-only PDF must match FillPaint::solid byte-for-byte");
+    assert!(nz_fill_stream.lines().any(|l| l == "f") && !nz_fill_stream.lines().any(|l| l == "f*"), "{nz_fill_stream}");
+
+    let (nz_both_solid, nz_both_stream) = render_stream(Some(FillPaint::solid(color)), stroke)?;
+    let (nz_both_explicit, _) = render_stream(Some(FillPaint::with_rule(color, FillRule::NonZero)), stroke)?;
+    assert_eq!(nz_both_solid, nz_both_explicit, "NonZero fill+stroke PDF must match FillPaint::solid byte-for-byte");
+    assert!(nz_both_stream.lines().any(|l| l == "B") && !nz_both_stream.lines().any(|l| l == "B*"), "{nz_both_stream}");
+
+    // 4. Transparent EvenOdd fill with active stroke emits `S` only.
+    let (_, stroke_only) = render_stream(Some(FillPaint::with_rule(Rgba8::TRANSPARENT, FillRule::EvenOdd)), stroke)?;
+    assert!(stroke_only.lines().any(|l| l == "S") && !stroke_only.lines().any(|l| l == "f*" || l == "B*"), "{stroke_only}");
+    Ok(())
 }

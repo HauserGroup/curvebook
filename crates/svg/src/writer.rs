@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage,
+    StrokePaint, TextAnchor,
 };
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_palette::Rgba8;
@@ -326,6 +326,9 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
                 feed(&path.commands.len().to_le_bytes());
                 if let Some(f) = fill {
                     feed(&[f.color.r, f.color.g, f.color.b, f.color.a]);
+                    if f.fill_rule == FillRule::EvenOdd {
+                        feed(&[1]);
+                    }
                 }
                 if let Some(s) = stroke {
                     feed(&[s.color.r, s.color.g, s.color.b, s.color.a]);
@@ -607,7 +610,7 @@ fn write_path_element(
     ctx.body.push_str("<path d=\"");
     write_path_d_into(&mut ctx.body, path, ctx.prec, remaining_budget)?;
     ctx.body.push('"');
-    ctx.check_output_budget(64)?;
+    ctx.check_output_budget(88)?;
 
     if let Some(f) = active_fill {
         let fill_hex = f.color.to_hex_rgb();
@@ -616,6 +619,9 @@ fn write_path_element(
             ctx.body.push_str(" fill-opacity=\"");
             write_opacity(&mut ctx.body, f.color.a, ctx.opacity_prec)?;
             ctx.body.push('"');
+        }
+        if f.fill_rule == FillRule::EvenOdd {
+            ctx.body.push_str(" fill-rule=\"evenodd\"");
         }
     } else {
         ctx.body.push_str(" fill=\"none\"");
