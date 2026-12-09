@@ -46,15 +46,26 @@ fn glm_cov_to_corr_sandwich_and_hosmer_lemeshow_match_r_4_5_2() {
     oracles.assert_single("glm_cov2cor", corr_rows);
     oracles.assert_single("glm_cov2cor", corr_dense);
 
-    // Huber-White sandwich covariance HC0 (scale=1.0) and HC1 (scale=6/4=1.5).
-    let x = DenseMatrix::from_row_major(6, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0, 1.0, 5.0, 1.0, 6.0]).unwrap();
-    let u = oracles.case("glm_sandwich_hc0_hc1").unwrap().input_f64_vec(&oracles.file, "u").unwrap();
+    // Huber-White sandwich covariance HC0 (scale=1.0) and HC1 (scale=6/4=1.5) vs statsmodels.api.OLS.
+    let sm_oracles = CaseFile::from_json_str("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json")).unwrap();
+    let sw_case = sm_oracles.case("glm_sandwich_hc0_hc1").unwrap();
+    let sw_x = sw_case.input_f64_vec(&sm_oracles.file, "x").unwrap();
+    let sw_y = sw_case.input_f64_vec(&sm_oracles.file, "y").unwrap();
+    let n = sw_x.len() as f64;
+    let x_mean = sw_x.iter().sum::<f64>() / n;
+    let y_mean = sw_y.iter().sum::<f64>() / n;
+    let sxx: f64 = sw_x.iter().map(|&xi| (xi - x_mean).powi(2)).sum();
+    let sxy: f64 = sw_x.iter().zip(&sw_y).map(|(&xi, &yi)| (xi - x_mean) * (yi - y_mean)).sum();
+    let slope = sxy / sxx;
+    let intercept = y_mean - slope * x_mean;
+    let u: Vec<f64> = sw_x.iter().zip(&sw_y).map(|(&xi, &yi)| yi - (intercept + slope * xi)).collect();
+    let x = DenseMatrix::from_row_major(sw_x.len(), 2, sw_x.iter().flat_map(|&xi| [1.0, xi]).collect()).unwrap();
     // Bread B = (X^T X)^-1 for x = 1..6: [[13/15, -1/5], [-1/5, 2/35]]
     let bread = DenseMatrix::from_row_major(2, 2, vec![13.0 / 15.0, -0.2, -0.2, 2.0 / 35.0]).unwrap();
     let hc0 = compute_glm_sandwich_cov(&x, &u, &bread, 1.0).unwrap();
     let hc1 = compute_glm_sandwich_cov(&x, &u, &bread, 6.0 / 4.0).unwrap();
     let to_rows = |m: &DenseMatrix| (0..2).map(|r| (0..2).map(|c| m.get(r, c).unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
-    oracles.assert_case("glm_sandwich_hc0_hc1", &[("hc0", to_rows(&hc0).into()), ("hc1", to_rows(&hc1).into())]);
+    sm_oracles.assert_case("glm_sandwich_hc0_hc1", &[("resid", u.into()), ("hc0", to_rows(&hc0).into()), ("hc1", to_rows(&hc1).into())]);
 
     // Hosmer-Lemeshow calibration bins: sum(count) == n, sum(observed) == sum(y), sum(expected) == sum(p).
     let hl_case = oracles.case("hosmer_lemeshow_totals").unwrap();

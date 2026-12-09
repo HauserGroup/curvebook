@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 # Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/linear_and_deming.json` (R28.8).
 #
-# Uses bundled base R `stats` only. Preserves the `regression` case verbatim.
+# Uses bundled base R `stats` only.
 #
 # Usage:
 #   Rscript crates/fit/tests/reference/linear_deming.R [path/to/case_file.json]
@@ -127,8 +127,21 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, "ancova_compare_lines_origin", unname(stats::coef(m_c0)["x"]), "pooled_slope")
 }
 
+# 4. dahlberg_duplicate_pair_repeatability_sd (one-way ANOVA within-subject SD = sqrt(MS_within))
+{
+  cid <- "dahlberg_duplicate_pair_repeatability_sd"
+  inp <- oracle_get_inputs(cf, cid)
+  x_d <- oracle_as_num_vec(inp$x)
+  y_d <- oracle_as_num_vec(inp$y)
+  n_d <- length(x_d)
+  df_d <- data.frame(val = c(x_d, y_d), subj = factor(rep(seq_len(n_d), 2L)))
+  fit_d <- stats::aov(val ~ subj, data = df_d)
+  ms_within <- summary(fit_d)[[1L]][["Mean Sq"]][2L]
+  cf <- oracle_set_expected(cf, cid, sqrt(ms_within))
+}
+
 cf$generator <- "crates/fit/tests/reference/linear_deming.R"
-cf$notes <- "Fixed-point linear, Standard Addition Fieller, and ANCOVA line-comparison oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim."
+cf$notes <- "Fixed-point linear, Standard Addition Fieller, Dahlberg repeatability (stats::aov within-subject MS), and ANCOVA line-comparison oracles regenerated under pinned R 4.6.1."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)
 cat(sprintf("Updated %s (R %s)\n", case_path, cf$versions[["R"]]))

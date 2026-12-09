@@ -388,7 +388,7 @@ fn oracle_normality_shapiro_wilk_lognormality_and_outliers() {
     assert_eq!(r_res.outliers.len(), 2);
 
     oracles.assert_case(
-        "normality_shapiro_wilk_and_rout",
+        "normality_shapiro_wilk",
         &[
             ("skew25_w", sw_r.statistic.into()),
             ("skew25_p", sw_r.p_value.into()),
@@ -396,6 +396,11 @@ fn oracle_normality_shapiro_wilk_lognormality_and_outliers() {
             ("norm12_p", sw_n.p_value.into()),
             ("small_w", small_sw.iter().map(|r| r.statistic).collect::<Vec<_>>().into()),
             ("small_p", small_sw.iter().map(|r| r.p_value).collect::<Vec<_>>().into()),
+        ],
+    );
+    oracles.assert_case(
+        "rout_cauchy_irls_r_mirror",
+        &[
             ("rout_center", r_res.robust_center.into()),
             ("rout_rsdr", r_res.rsdr.into()),
             ("rout_t0", r_res.outliers[0].score.into()),
@@ -902,21 +907,26 @@ fn oracle_kruskal_wallis_dunn_and_friedman_with_ties() {
     assert_approx_eq(fr.kendalls_w, fr.q_statistic / (6.0 * 3.0), 1e-12, 0.0, "Kendall W");
 
     oracles.assert_case(
-        "kruskal_wallis_dunn_friedman_with_ties",
+        "kruskal_wallis_friedman_with_ties",
         &[
             ("kw_h", kw_asymp.h_statistic.into()),
             ("kw_df", kw_asymp.df.into()),
             ("kw_asymp_p", kw_asymp.p_value.into()),
             ("kw_exact_p", kw.p_value.into()),
+            ("friedman_q", fr.q_statistic.into()),
+            ("friedman_df", fr.df.into()),
+            ("friedman_p", fr.p_value.into()),
+        ],
+    );
+    oracles.assert_case(
+        "dunn_rank_sum_ties_r_mirror",
+        &[
             ("dunn_se0", dunn_bonf[0].se_diff.into()),
             ("dunn_z", dunn_bonf.iter().map(|r| r.statistic).collect::<Vec<_>>().into()),
             ("dunn_raw_p", dunn_bonf.iter().map(|r| r.raw_p).collect::<Vec<_>>().into()),
             ("dunn_bonf_p", dunn_bonf.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>().into()),
             ("dunn_sidak_0", dunn_sidak[0].adjusted_p_or_q.into()),
             ("dunn_sidak_1", dunn_sidak[1].adjusted_p_or_q.into()),
-            ("friedman_q", fr.q_statistic.into()),
-            ("friedman_df", fr.df.into()),
-            ("friedman_p", fr.p_value.into()),
         ],
     );
 }

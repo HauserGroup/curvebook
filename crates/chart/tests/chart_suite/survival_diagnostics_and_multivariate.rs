@@ -26,6 +26,11 @@ use super::common::{
     xy_single_sheet,
 };
 
+fn forest_meta_oracles() -> CaseFile {
+    CaseFile::from_json_str("crates/chart/tests/oracles/forest_meta_oracles.json", include_str!("../oracles/forest_meta_oracles.json"))
+        .expect("load forest meta-analysis oracles")
+}
+
 fn legacy_chart_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/chart/tests/oracles/chart_diagnostics.json", include_str!("../oracles/chart_diagnostics.json"))
         .expect("load legacy chart oracles")
@@ -1668,7 +1673,7 @@ fn delta_km_duplicate_cohort_titles_keep_separate_censor_schedules() -> TestResu
 
 #[test]
 fn delta_forest_raw_table_pooled_diamond_states_assumed_95_ci() -> TestResult {
-    let oracles = legacy_chart_oracles();
+    let oracles = forest_meta_oracles();
     let case = oracles.case("forest_raw_table_pooled_ci_label")?;
     let z = case.input_f64(&oracles.file, "z_95")?;
     let est = case.input_f64_vec(&oracles.file, "estimates")?;

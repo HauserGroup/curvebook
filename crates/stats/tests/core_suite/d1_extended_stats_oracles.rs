@@ -520,7 +520,7 @@ fn oracle_harmonic_and_quadratic_mean_cis() {
 
 #[test]
 fn oracle_brown_forsythe_f_star_and_satterthwaite_df() {
-    let file = legacy_oracles();
+    let file = CaseFile::from_json_str("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json")).unwrap();
 
     let g1 = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3];
     let g2 = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1];

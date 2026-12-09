@@ -597,6 +597,276 @@
           }
         }
       ]
+    },
+    {
+      "id": "glm_sandwich_hc0_hc1",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §9 (statsmodels.api.OLS(y, X).fit(cov_type='HC0'/'HC1'))",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0
+        ],
+        "y": [
+          2.5,
+          3.2,
+          6.3,
+          9.2,
+          9.4,
+          11.4
+        ]
+      },
+      "assertions": [
+        {
+          "name": "resid",
+          "expected": [
+            0.21428571428571619,
+            -0.97142857142857064,
+            0.24285714285714199,
+            1.2571428571428545,
+            -0.4285714285714306,
+            -0.3142857142857185
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-13,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "hc0",
+          "expected": [
+            [
+              0.25137777777777848,
+              -0.046361904761905014
+            ],
+            [
+              -0.046361904761905014,
+              0.012573760932944694
+            ]
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "hc1",
+          "expected": [
+            [
+              0.37706666666666766,
+              -0.069542857142857531
+            ],
+            [
+              -0.069542857142857517,
+              0.018860641399417039
+            ]
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "brown_forsythe_f_star_satterthwaite",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §10 (statsmodels.stats.oneway.anova_oneway use_var='unequal'/'bf' + scipy.stats.f_oneway & f.sf)",
+      "inputs": {
+        "het_groups": [
+          [
+            10.2,
+            10.8,
+            9.9,
+            11.1,
+            10.5,
+            10.3
+          ],
+          [
+            12.1,
+            14.8,
+            11.2,
+            15.6,
+            13.4,
+            16.2,
+            12.9,
+            14.1
+          ],
+          [
+            18.5,
+            22.0,
+            16.4,
+            24.1,
+            19.8
+          ],
+          [
+            25.0,
+            25.4,
+            24.8,
+            25.7,
+            25.1,
+            25.5,
+            24.9
+          ]
+        ],
+        "bal_groups": [
+          [
+            10.0,
+            10.2,
+            9.8,
+            10.1,
+            9.9
+          ],
+          [
+            12.0,
+            14.5,
+            11.2,
+            13.8,
+            12.5
+          ],
+          [
+            15.0,
+            19.0,
+            14.2,
+            17.8,
+            16.0
+          ],
+          [
+            20.0,
+            20.5,
+            19.7,
+            20.3,
+            19.5
+          ]
+        ]
+      },
+      "assertions": [
+        {
+          "name": "het_welch_w",
+          "expected": 1383.1021801474335,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-08,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "het_welch_df1",
+          "expected": 3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "het_welch_df2",
+          "expected": 10.124470300778276,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "het_welch_p",
+          "expected": 1.5974051554544322e-13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-16,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "het_bf_f_star",
+          "expected": 89.887067108391022,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "het_bf_df1",
+          "expected": 3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 0.0
+          }
+        },
+        {
+          "name": "het_bf_df2",
+          "expected": 6.5979536651047832,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "het_bf_p",
+          "expected": 1.0043497983588263e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "bal_ordinary_f",
+          "expected": 63.891708967850967,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "bal_bf_df2",
+          "expected": 7.5041774201778395,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "bal_bf_p",
+          "expected": 1.0719660730421366e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "two_proportions_pooled_null_unpooled_alt_51_3",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py §11 (statsmodels.stats.proportion.power_proportions_2indep at n1=51, n2=3)",
+      "inputs": {
+        "p1": 0.001,
+        "p2": 0.2,
+        "alpha": 0.05,
+        "target_power": 0.7,
+        "ratio": 0.05,
+        "n1": 51,
+        "n2": 3
+      },
+      "expected": 0.70126859932210872,
+      "comparator": {
+        "kind": "abs",
+        "tol": 1e-05
+      }
     }
   ]
 }

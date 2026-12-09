@@ -340,7 +340,11 @@ fn audit_fa_sec05_08_power_one_sided_mde_and_bounds() {
     )
     .unwrap();
     assert_eq!((trap.n_per_group, trap.n_group2), (51, Some(3)));
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("power_and_roc.json", include_str!("../oracles/power_and_roc.json")).unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "scipy_statsmodels_oracles.json",
+        include_str!("../oracles/scipy_statsmodels_oracles.json"),
+    )
+    .unwrap();
     oracles.assert_single("two_proportions_pooled_null_unpooled_alt_51_3", trap.achieved_power);
 
     assert!(matches!(

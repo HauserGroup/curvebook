@@ -219,9 +219,9 @@
       ]
     },
     {
-      "id": "normality_shapiro_wilk_and_rout",
+      "id": "normality_shapiro_wilk",
       "kind": "tool",
-      "source": "R 4.5.2 stats::shapiro.test (n=25, n=12, n=3..5) and ROUT Cauchy IRLS mirror",
+      "source": "R 4.6.1 stats::shapiro.test (n=25, n=12, n=3..5)",
       "inputs": {},
       "assertions": [
         {
@@ -277,7 +277,15 @@
             "abs_tol": 1.0000000000000001e-09,
             "rel_tol": 1.0000000000000001e-09
           }
-        },
+        }
+      ]
+    },
+    {
+      "id": "rout_cauchy_irls_r_mirror",
+      "kind": "regression",
+      "source": "Derivation note (white-box mirror per Rule 1): Motulsky & Brown (2006) Cauchy IRLS + Type-7 p68 RSDR in base R 4.6.1",
+      "inputs": {},
+      "assertions": [
         {
           "name": "rout_center",
           "expected": 10.174278356595796,

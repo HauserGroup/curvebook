@@ -30,9 +30,12 @@ import numpy as np
 import scipy
 from scipy import optimize, stats
 import statsmodels
+import statsmodels.api as sm
 from statsmodels.stats.diagnostic import lilliefors, normal_ad
 from statsmodels.stats.inter_rater import cohens_kappa
 from statsmodels.stats.multitest import multipletests
+from statsmodels.stats.oneway import anova_oneway
+from statsmodels.stats.proportion import power_proportions_2indep
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
@@ -280,6 +283,69 @@ def update_scipy_statsmodels_oracles() -> None:
             "anova_low_eta2_ci_hi": eta2_low_hi,
         },
     )
+
+    # 9. GLM / OLS Huber-White sandwich covariance HC0 & HC1 (statsmodels.api.OLS)
+    sw_inp = oracle_io.get_inputs(cf, "glm_sandwich_hc0_hc1")
+    x_sw = np.column_stack([np.ones(len(sw_inp["x"])), np.asarray(sw_inp["x"], dtype=float)])
+    y_sw = np.asarray(sw_inp["y"], dtype=float)
+    fit_hc0 = sm.OLS(y_sw, x_sw).fit(cov_type="HC0")
+    fit_hc1 = sm.OLS(y_sw, x_sw).fit(cov_type="HC1")
+    oracle_io.set_expected_many(
+        cf,
+        "glm_sandwich_hc0_hc1",
+        {
+            "resid": [float(v) for v in fit_hc0.resid],
+            "hc0": [[float(v) for v in row] for row in fit_hc0.cov_params()],
+            "hc1": [[float(v) for v in row] for row in fit_hc1.cov_params()],
+        },
+    )
+
+    # 10. Brown-Forsythe F* & Satterthwaite df2 + Welch one-way ANOVA (statsmodels.stats.oneway)
+    bf_inp = oracle_io.get_inputs(cf, "brown_forsythe_f_star_satterthwaite")
+    het_groups = [np.asarray(g, dtype=float) for g in bf_inp["het_groups"]]
+    bal_groups = [np.asarray(g, dtype=float) for g in bf_inp["bal_groups"]]
+    welch_het = anova_oneway(het_groups, use_var="unequal")
+    bf_het = anova_oneway(het_groups, use_var="bf")
+    df1_het = len(het_groups) - 1
+    ord_bal = stats.f_oneway(*bal_groups)
+    bf_bal = anova_oneway(bal_groups, use_var="bf")
+    df1_bal = len(bal_groups) - 1
+    oracle_io.set_expected_many(
+        cf,
+        "brown_forsythe_f_star_satterthwaite",
+        {
+            "het_welch_w": float(welch_het.statistic),
+            "het_welch_df1": float(welch_het.df_num),
+            "het_welch_df2": float(welch_het.df_denom),
+            "het_welch_p": float(welch_het.pvalue),
+            "het_bf_f_star": float(bf_het.statistic),
+            "het_bf_df1": float(df1_het),
+            "het_bf_df2": float(bf_het.df_denom),
+            "het_bf_p": float(stats.f.sf(float(bf_het.statistic), df1_het, float(bf_het.df_denom))),
+            "bal_ordinary_f": float(ord_bal.statistic),
+            "bal_bf_df2": float(bf_bal.df_denom),
+            "bal_bf_p": float(stats.f.sf(float(bf_bal.statistic), df1_bal, float(bf_bal.df_denom))),
+        },
+    )
+
+    # 11. Two-proportion pooled-null / unpooled-alt normal power (statsmodels.stats.proportion)
+    tp_inp = oracle_io.get_inputs(cf, "two_proportions_pooled_null_unpooled_alt_51_3")
+    p1_tp = float(tp_inp["p1"])
+    p2_tp = float(tp_inp["p2"])
+    alpha_tp = float(tp_inp["alpha"])
+    n1_tp = int(tp_inp["n1"])
+    n2_tp = int(tp_inp["n2"])
+    tp_res = power_proportions_2indep(
+        diff=p1_tp - p2_tp,
+        prop2=p2_tp,
+        nobs1=n1_tp,
+        ratio=n2_tp / n1_tp,
+        alpha=alpha_tp,
+        value=0,
+        alternative="two-sided",
+        return_results=True,
+    )
+    oracle_io.set_expected(cf, "two_proportions_pooled_null_unpooled_alt_51_3", float(tp_res.power))
 
     oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
     oracle_io.save_case_file(path, cf)

@@ -273,9 +273,9 @@
       ]
     },
     {
-      "id": "kruskal_wallis_dunn_friedman_with_ties",
+      "id": "kruskal_wallis_friedman_with_ties",
       "kind": "tool",
-      "source": "R 4.5.2 stats::kruskal.test, stats::friedman.test, exact KW DP, and Dunn rank-sum mirror",
+      "source": "R 4.6.1 stats::kruskal.test, stats::friedman.test, and exact KW DP",
       "inputs": {},
       "assertions": [
         {
@@ -314,6 +314,41 @@
             "rel_tol": 9.9999999999999998e-13
           }
         },
+        {
+          "name": "friedman_q",
+          "expected": 17.431034482758619,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "friedman_df",
+          "expected": 3,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-15,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "friedman_p",
+          "expected": 0.00057617948869351395,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "dunn_rank_sum_ties_r_mirror",
+      "kind": "regression",
+      "source": "Derivation note (white-box mirror per Rule 1): Dunn (1964) tie-corrected rank-sum mirror in base R 4.6.1; independent scipy.stats Dunn oracle lives in stats_scipy_posthoc_and_gaps.json",
+      "inputs": {},
+      "assertions": [
         {
           "name": "dunn_se0",
           "expected": 2.81830749615033,
@@ -362,33 +397,6 @@
         {
           "name": "dunn_sidak_1",
           "expected": 0.19657244995516887,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 1e-10
-          }
-        },
-        {
-          "name": "friedman_q",
-          "expected": 17.431034482758619,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1e-10,
-            "rel_tol": 1e-10
-          }
-        },
-        {
-          "name": "friedman_df",
-          "expected": 3,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-15,
-            "rel_tol": 0
-          }
-        },
-        {
-          "name": "friedman_p",
-          "expected": 0.00057617948869351395,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,

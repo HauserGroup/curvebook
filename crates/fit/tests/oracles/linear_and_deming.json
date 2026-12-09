@@ -4,7 +4,7 @@
   "versions": {
     "R": "4.6.1"
   },
-  "notes": "Fixed-point linear, Standard Addition Fieller, and ANCOVA line-comparison oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim.",
+  "notes": "Fixed-point linear, Standard Addition Fieller, Dahlberg repeatability (stats::aov within-subject MS), and ANCOVA line-comparison oracles regenerated under pinned R 4.6.1.",
   "cases": [
     {
       "id": "fixed_point_linear_2_5",
@@ -316,14 +316,14 @@
     },
     {
       "id": "dahlberg_duplicate_pair_repeatability_sd",
-      "kind": "regression",
-      "source": "Derivation note (Dahlberg 1940; Bland & Altman 1996 BMJ 313:744): sqrt(sum((x_i - y_i)^2) / (2 * n)) = sqrt(1.24 / 12) (Rule 1 mirror tagged regression)",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_deming.R §4 (R 4.6.1 stats::aov(val ~ subj) within-subject SD = sqrt(MS_within); Bland & Altman 1996 BMJ 313:744)",
       "inputs": {
         "x": [10.1, 20.300000000000001, 30, 40.200000000000003, 50.799999999999997, 60.399999999999999],
         "y": [10.4, 19.899999999999999, 30.5, 40.200000000000003, 50.100000000000001, 60.899999999999999]
       },
       "settings": {},
-      "expected": 0.321455025366431,
+      "expected": 0.32145502536643,
       "comparator": {
         "kind": "approx",
         "abs_tol": 1e-14,
