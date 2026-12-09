@@ -26,9 +26,9 @@ pub use base64::Base64Error;
 pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{
-    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, open_regular_file_readonly, paths_refer_to_same_file,
-    read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8, sweep_stale_temp_files, sync_dir, write_atomic,
-    write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook,
+    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
+    open_regular_file_readonly, paths_refer_to_same_file, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,
+    sweep_stale_temp_files, sync_dir, write_atomic, write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook,
 };
 #[cfg(feature = "confined-fs")]
 pub use path_guard::PATH_PARAM_KEYS;

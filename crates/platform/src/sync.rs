@@ -1326,6 +1326,109 @@ mod platform_impl {
     }
 }
 
+const KEYED_LOCK_IDLE_SHRINK_CAPACITY: usize = 64;
+
+/// Per-key mutual exclusion table backed by a live active-key table and [`std::sync::Condvar`].
+///
+/// Entries exist only while a key is held and table capacity shrinks back when idle (`CB-307`),
+/// avoiding unbounded `Box::leak` allocations without introducing fixed-size stripe aliasing
+/// (so holding a lock on a parent directory while acquiring locks on child files never
+/// self-deadlocks).
+#[derive(Debug)]
+pub(crate) struct KeyedLockTable {
+    name: &'static str,
+    #[allow(clippy::disallowed_types)]
+    held: std::sync::Mutex<std::collections::HashMap<[u8; 32], std::thread::ThreadId>>,
+    cv: std::sync::Condvar,
+}
+
+impl KeyedLockTable {
+    /// Construct an empty [`KeyedLockTable`] with diagnostic `name`.
+    #[must_use]
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            held: {
+                #[allow(clippy::disallowed_types)]
+                std::sync::Mutex::new(std::collections::HashMap::new())
+            },
+            cv: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Acquire exclusive ownership of `key`, waiting up to `timeout` if held by another thread.
+    ///
+    /// # Errors
+    /// Returns [`LockError::WouldDeadlock`] if the current thread already holds `key`, or
+    /// [`LockError::TimedOut`] if another thread holds `key` past `timeout`.
+    pub(crate) fn lock_with_timeout(&self, key: [u8; 32], timeout: Duration) -> Result<KeyedLockGuard<'_>, LockError> {
+        let current_tid = std::thread::current().id();
+        let started = std::time::Instant::now();
+        let deadline = started.checked_add(timeout);
+        let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match held.get(&key) {
+                None => {
+                    held.insert(key, current_tid);
+                    return Ok(KeyedLockGuard { table: self, key });
+                }
+                Some(&holder_tid) if holder_tid == current_tid => {
+                    return Err(LockError::WouldDeadlock {
+                        lock_name: self.name.to_owned(),
+                        cycle: vec![format!("{current_tid:?} already holds keyed lock `{}`", self.name)],
+                    });
+                }
+                Some(_) => {}
+            }
+            let remaining = match deadline {
+                Some(end) => end.saturating_duration_since(std::time::Instant::now()),
+                None => timeout,
+            };
+            if remaining.is_zero() {
+                return Err(LockError::TimedOut { lock_name: self.name.to_owned(), wait_ms: duration_to_ms_u64(started.elapsed().max(timeout)) });
+            }
+            let (next_held, wait_res) = self.cv.wait_timeout(held, remaining).unwrap_or_else(std::sync::PoisonError::into_inner);
+            held = next_held;
+            if wait_res.timed_out() && held.contains_key(&key) {
+                return Err(LockError::TimedOut { lock_name: self.name.to_owned(), wait_ms: duration_to_ms_u64(started.elapsed()) });
+            }
+        }
+    }
+
+    /// Number of keys currently locked (diagnostic/test inspection helper).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn active_len(&self) -> usize {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
+    }
+
+    /// Current allocated hash table capacity (diagnostic/test inspection helper).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn capacity(&self) -> usize {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).capacity()
+    }
+}
+
+/// RAII guard releasing a key acquired from [`KeyedLockTable`].
+#[derive(Debug)]
+pub(crate) struct KeyedLockGuard<'a> {
+    table: &'a KeyedLockTable,
+    key: [u8; 32],
+}
+
+impl Drop for KeyedLockGuard<'_> {
+    fn drop(&mut self) {
+        let mut held = self.table.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = held.remove(&self.key);
+        if held.is_empty() && held.capacity() > KEYED_LOCK_IDLE_SHRINK_CAPACITY {
+            held.shrink_to_fit();
+        }
+        drop(held);
+        self.table.cv.notify_all();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1706,5 +1809,56 @@ mod tests {
         let err_poison = LockError::Poisoned { lock_name: String::from("c") };
         assert!(err_poison.to_string().contains("poisoned"));
         assert!(TryLockError::WouldBlock.to_string().contains("another thread"));
+    }
+
+    #[test]
+    fn keyed_lock_table_evicts_shrinks_and_supports_nested_distinct_keys() {
+        use super::KeyedLockTable;
+
+        let table = Arc::new(KeyedLockTable::new("test.keyed"));
+        let mut key_a = [0_u8; 32];
+        key_a[0] = 1;
+        let mut key_b = [0_u8; 32];
+        key_b[0] = 2;
+
+        // Distinct keys (e.g. parent dir + child file) never alias or self-deadlock.
+        {
+            let _ga = table.lock_with_timeout(key_a, Duration::from_secs(1)).unwrap();
+            let _gb = table.lock_with_timeout(key_b, Duration::from_secs(1)).unwrap();
+            assert_eq!(table.active_len(), 2);
+            // Same-thread re-entry on same key returns WouldDeadlock immediately.
+            assert!(matches!(table.lock_with_timeout(key_a, Duration::from_secs(1)), Err(LockError::WouldDeadlock { .. })));
+        }
+        assert_eq!(table.active_len(), 0);
+
+        // Concurrent contention on same key honors timeout and wakes promptly on release.
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let t_bg = Arc::clone(&table);
+        let holder = std::thread::spawn(move || {
+            let _g = t_bg.lock_with_timeout(key_a, Duration::from_secs(1)).unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+        assert!(matches!(table.lock_with_timeout(key_a, Duration::from_millis(25)), Err(LockError::TimedOut { .. })));
+        release_tx.send(()).unwrap();
+        let _reacquired = table.lock_with_timeout(key_a, Duration::from_secs(2)).unwrap();
+        holder.join().unwrap();
+        drop(_reacquired);
+
+        // Holding many distinct keys concurrently and releasing all shrinks capacity back when idle.
+        {
+            let mut guards = Vec::new();
+            for i in 0_u32..160 {
+                let mut k = [0_u8; 32];
+                k[..4].copy_from_slice(&i.to_le_bytes());
+                guards.push(table.lock_with_timeout(k, Duration::from_secs(1)).unwrap());
+            }
+            assert_eq!(table.active_len(), 160);
+            assert!(table.capacity() >= 160);
+        }
+        assert_eq!(table.active_len(), 0);
+        assert_eq!(table.capacity(), 0, "idle KeyedLockTable must shrink back to 0");
     }
 }

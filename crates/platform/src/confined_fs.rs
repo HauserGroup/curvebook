@@ -6,6 +6,8 @@
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
@@ -16,13 +18,13 @@ use cap_std::fs::{Dir as CapDir, Metadata as CapMetadata, OpenOptions as CapOpen
 use cap_std::fs::{MetadataExt as CapMetadataExt, OpenOptionsExt as CapOpenOptionsExt};
 
 use crate::PlatformError;
-#[cfg(unix)]
-use crate::fs::unix_o_nonblock;
 use crate::fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FINGERPRINT_CHUNK_BYTES, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES,
-    MAX_TEMP_CREATE_ATTEMPTS, STALE_TEMP_HARD_MAX_AGE, TMP_FILE_SEQ, acquire_target_write_lock, check_dir_sync_result, file_identity_from_meta,
+    MAX_TEMP_CREATE_ATTEMPTS, STALE_TEMP_HARD_MAX_AGE, TMP_FILE_SEQ, acquire_path_write_lock, check_dir_sync_result, file_identity_from_meta,
     is_pid_alive, parse_sibling_temp_name, sanitize_sibling_stem, validate_regular_file_meta,
 };
+#[cfg(unix)]
+use crate::fs::{unix_o_nofollow, unix_o_nonblock};
 use crate::sha256::{Sha256, sha256_bytes};
 
 /// Opaque file permissions captured from a [`ConfinedDir`] entry so callers outside
@@ -324,6 +326,120 @@ impl ConfinedDir {
         }))
     }
 
+    /// Verify the open Unix directory file descriptor matches `expected_uid`, `forbidden_mode_bits`,
+    /// and an optional pre-inspected `(dev, ino)` identity (`CB-304`, `CB-305`).
+    #[cfg(unix)]
+    pub(crate) fn verify_unix_dir_handle(
+        &self,
+        expected_uid: u32,
+        forbidden_mode_bits: u32,
+        expected_dev_ino: Option<(u64, u64)>,
+        label: &str,
+    ) -> Result<(), PlatformError> {
+        let cloned = self.dir.try_clone().map_err(|err| PlatformError::Io {
+            context: format!("inspect open {label} `{}`", self.display_root.display()),
+            message: err.to_string(),
+        })?;
+        let std_file = cloned.into_std_file();
+        let meta = std_file.metadata().map_err(|err| PlatformError::Io {
+            context: format!("inspect open {label} `{}`", self.display_root.display()),
+            message: err.to_string(),
+        })?;
+        if !meta.is_dir() {
+            return Err(PlatformError::InvalidPath { reason: format!("refusing unsafe non-directory {label} `{}`", self.display_root.display()) });
+        }
+        if meta.uid() != expected_uid {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("refusing {label} `{}` owned by uid {} (expected uid {expected_uid})", self.display_root.display(), meta.uid()),
+            });
+        }
+        if (meta.mode() & forbidden_mode_bits) != 0 {
+            let requirement = if forbidden_mode_bits == 0o077 { "must be private 0700" } else { "must not be group/world-writable" };
+            return Err(PlatformError::InvalidPath {
+                reason: format!("refusing {label} `{}` with permissions {:04o} ({requirement})", self.display_root.display(), meta.mode() & 0o777),
+            });
+        }
+        if let Some((dev, ino)) = expected_dev_ino
+            && (meta.dev() != dev || meta.ino() != ino)
+        {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("{label} `{}` changed identity while opening handle", self.display_root.display()),
+            });
+        }
+        Ok(())
+    }
+
+    /// Create an empty private (`0o600` on Unix) exclusive sibling staging file inside this
+    /// directory handle, returning both the open writable [`File`] and armed cleanup/rename guard
+    /// (`CB-305`).
+    pub(crate) fn stage_private_sibling_empty(&self, target_name: &OsStr) -> Result<(File, StagedConfinedSibling), PlatformError> {
+        let stem = sanitize_sibling_stem(Path::new(target_name));
+        let (cap_file, staged_name) = self.create_unique_sibling_temp(&stem, "tmp", true)?;
+        let parent_clone = self.try_clone()?;
+        let staged = StagedConfinedSibling { parent: parent_clone, file_name: staged_name, armed: true };
+        Ok((cap_file.into_std(), staged))
+    }
+
+    /// Open or create a private regular advisory lockfile strictly beneath this directory handle,
+    /// refusing pre-existing or raced symlinks, non-regular entries, wrong UID, or permissive modes
+    /// (`CB-304`).
+    pub(crate) fn open_lock_file(&self, file_name: &str) -> Result<File, PlatformError> {
+        let clean = validate_relative_subpath(Path::new(file_name), &self.display_root, false)?;
+        let display_path = self.display_root.join(&clean);
+        if let Some(meta) = self.symlink_metadata_if_exists(&clean)?
+            && (meta.is_symlink || !meta.is_file)
+        {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("refusing unsafe symlink or non-regular write lock file `{}`", display_path.display()),
+            });
+        }
+        let mut opts = CapOpenOptions::new();
+        opts.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+            if let Some(flag) = unix_o_nofollow() {
+                opts.custom_flags(flag);
+            }
+        }
+        let cap_file = self.dir.open_with(&clean, &opts).map_err(|err| {
+            if is_escape_io_error(&err) || crate::fs::is_unix_eloop(&err) {
+                PlatformError::InvalidPath { reason: format!("refusing unsafe symlink or escaping write lock file `{}`", display_path.display()) }
+            } else {
+                PlatformError::Io { context: format!("open write lock file `{}`", display_path.display()), message: err.to_string() }
+            }
+        })?;
+        let std_file = cap_file.into_std();
+        let fmeta = std_file.metadata().map_err(|err| PlatformError::Io {
+            context: format!("inspect write lock file `{}`", display_path.display()),
+            message: err.to_string(),
+        })?;
+        if !fmeta.file_type().is_file() {
+            return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular write lock file `{}`", display_path.display()) });
+        }
+        #[cfg(unix)]
+        {
+            let expected_uid = crate::private_fs::current_unix_uid()?;
+            if fmeta.uid() != expected_uid || (fmeta.mode() & 0o077) != 0 {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!(
+                        "refusing write lock file `{}` (uid {}, mode {:04o}; expected uid {expected_uid}, mode 0600)",
+                        display_path.display(),
+                        fmeta.uid(),
+                        fmeta.mode() & 0o777
+                    ),
+                });
+            }
+        }
+        #[cfg(windows)]
+        if crate::private_fs::is_unsafe_symlink_or_reparse(&fmeta) {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("refusing symlink or reparse-point write lock file `{}`", display_path.display()),
+            });
+        }
+        Ok(std_file)
+    }
+
     /// Create, write, permission-restore, and `sync_all` an exclusive sibling staging file directly
     /// inside this directory handle.
     ///
@@ -417,7 +533,7 @@ impl ConfinedDir {
         before_rename(&staged_display)
             .map_err(|err| PlatformError::Io { context: format!("pre-rename hook for `{}`", display_target.display()), message: err.to_string() })?;
 
-        let _write_lock = acquire_target_write_lock(&display_target);
+        let _write_lock = acquire_path_write_lock(&display_target)?;
         if let Some(lmeta) = parent_dir.symlink_metadata_if_exists(target_name_path)? {
             if lmeta.is_symlink {
                 return Err(PlatformError::PathEscape {
