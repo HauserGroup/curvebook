@@ -1,8 +1,11 @@
 //! Loopback TCP listener, bounded JSON-lines framing, HTTP rejection, and auth handshake.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::EngineError;
@@ -14,6 +17,24 @@ use crate::UiApp;
 use super::dispatch::{dispatch_request, dispatch_request_with_hook};
 use super::host_routing;
 use super::{ControlLoopAction, ControlPostRequestContext, ControlRequest, ControlResponse};
+
+/// Maximum concurrent authenticated control client connections.
+pub const MAX_AUTHENTICATED_CONTROL_CLIENTS: usize = 32;
+
+/// Maximum concurrent unauthenticated (pre-auth) control client connections before oldest is evicted.
+pub const MAX_PRE_AUTH_CONTROL_CLIENTS: usize = 16;
+
+/// Connection-wide wall-clock lifetime permitted for an unauthenticated control client to authenticate.
+pub const CONTROL_PRE_AUTH_LIFETIME: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Maximum authentication failures permitted on a pre-auth control connection before closing it.
+pub const MAX_PRE_AUTH_FAILURES: usize = 3;
+
+/// Maximum empty or whitespace-only lines permitted on a pre-auth control connection before closing it.
+pub const MAX_PRE_AUTH_EMPTY_LINES: usize = 8;
+
+/// Brief backoff delay applied after a failed pre-auth attempt before reading the next frame.
+pub const CONTROL_AUTH_FAILURE_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// Hard bound per JSON-lines control request/response frame (16 MiB).
 pub const MAX_CONTROL_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -130,7 +151,191 @@ where
     serve_control_listener_with_handler(app, listener, auth, |app_ref, req| dispatch_request_with_hook(app_ref, req, &mut on_post_request))
 }
 
-const MAX_HEADLESS_CONTROL_CLIENTS: usize = 32;
+struct PreAuthEntry {
+    id: u64,
+    evicted: Arc<AtomicBool>,
+    evict_hook: Option<Box<dyn FnOnce() + Send>>,
+}
+
+struct ControlClientPoolInner {
+    max_authenticated: usize,
+    max_pre_auth: usize,
+    next_id: AtomicU64,
+    authenticated_count: AtomicUsize,
+    pre_auth_queue: curvebook_platform::sync::Mutex<VecDeque<PreAuthEntry>>,
+}
+
+/// Separate pre-auth (bounded FIFO eviction) and authenticated client pool manager for control servers.
+#[derive(Clone)]
+pub struct ControlClientPool {
+    inner: Arc<ControlClientPoolInner>,
+}
+
+impl Default for ControlClientPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ControlClientPool {
+    /// Create a pool with default limits ([`MAX_AUTHENTICATED_CONTROL_CLIENTS`] and [`MAX_PRE_AUTH_CONTROL_CLIENTS`]).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_limits(MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_CLIENTS)
+    }
+
+    /// Create a pool with explicit authenticated and pre-auth caps.
+    #[must_use]
+    pub fn with_limits(max_authenticated: usize, max_pre_auth: usize) -> Self {
+        Self {
+            inner: Arc::new(ControlClientPoolInner {
+                max_authenticated,
+                max_pre_auth,
+                next_id: AtomicU64::new(1),
+                authenticated_count: AtomicUsize::new(0),
+                pre_auth_queue: curvebook_platform::sync::Mutex::named("control_client_pool.pre_auth", VecDeque::new()),
+            }),
+        }
+    }
+
+    /// Current number of active authenticated clients.
+    #[must_use]
+    pub fn authenticated_count(&self) -> usize {
+        self.inner.authenticated_count.load(Ordering::Acquire)
+    }
+
+    /// Current number of active unauthenticated (pre-auth) clients.
+    #[must_use]
+    pub fn pre_auth_count(&self) -> usize {
+        self.inner.pre_auth_queue.lock().map_or(0, |q| q.len())
+    }
+
+    /// Admit a newly accepted connection into the pre-auth pool.
+    ///
+    /// Returns `Err(())` only when the authenticated pool is already at capacity.
+    /// When the pre-auth pool is full, the oldest unauthenticated connection is evicted
+    /// (its `evicted` flag is set and its `evict_hook` is invoked outside the lock) before
+    /// admitting the new connection.
+    ///
+    /// # Errors
+    /// Returns `Err(())` when `authenticated_count >= max_authenticated` or the pool cannot admit.
+    #[allow(clippy::result_unit_err)]
+    pub fn admit_pre_auth(&self, evict_hook: Option<Box<dyn FnOnce() + Send>>) -> Result<ControlClientSlotGuard, ()> {
+        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated || self.inner.max_pre_auth == 0 {
+            return Err(());
+        }
+        let mut evicted_hooks: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        let (id, evicted) = {
+            let Ok(mut queue) = self.inner.pre_auth_queue.lock() else {
+                return Err(());
+            };
+            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated {
+                return Err(());
+            }
+            while queue.len() >= self.inner.max_pre_auth {
+                if let Some(mut oldest) = queue.pop_front() {
+                    oldest.evicted.store(true, Ordering::Release);
+                    if let Some(hook) = oldest.evict_hook.take() {
+                        evicted_hooks.push(hook);
+                    }
+                }
+            }
+            let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+            let evicted = Arc::new(AtomicBool::new(false));
+            queue.push_back(PreAuthEntry { id, evicted: Arc::clone(&evicted), evict_hook });
+            (id, evicted)
+        };
+        for hook in evicted_hooks {
+            hook();
+        }
+        Ok(ControlClientSlotGuard { pool: self.clone(), id, evicted, state: ControlClientSlotState::PreAuth })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlClientSlotState {
+    PreAuth,
+    Authenticated,
+    Released,
+}
+
+/// RAII slot guard representing one client connection in either the pre-auth or authenticated pool.
+pub struct ControlClientSlotGuard {
+    pool: ControlClientPool,
+    id: u64,
+    evicted: Arc<AtomicBool>,
+    state: ControlClientSlotState,
+}
+
+impl ControlClientSlotGuard {
+    /// Whether this pre-auth slot has been evicted to make room for a newer connection.
+    #[must_use]
+    pub fn is_evicted(&self) -> bool {
+        self.evicted.load(Ordering::Acquire)
+    }
+
+    /// Shared eviction flag observed by bounded pre-auth read loops.
+    #[must_use]
+    pub fn evicted_flag(&self) -> &Arc<AtomicBool> {
+        &self.evicted
+    }
+
+    /// Whether this slot has already been promoted to the authenticated pool.
+    #[must_use]
+    pub fn is_authenticated(&self) -> bool {
+        self.state == ControlClientSlotState::Authenticated
+    }
+
+    /// Promote this slot from the pre-auth queue into the authenticated pool.
+    ///
+    /// Idempotent once promoted. Returns `false` if the slot was already evicted or if the
+    /// authenticated pool reached capacity concurrently.
+    pub fn promote_to_authenticated(&mut self) -> bool {
+        match self.state {
+            ControlClientSlotState::Authenticated => return true,
+            ControlClientSlotState::Released => return false,
+            ControlClientSlotState::PreAuth => {}
+        }
+        if let Ok(mut queue) = self.pool.inner.pre_auth_queue.lock()
+            && let Some(pos) = queue.iter().position(|entry| entry.id == self.id)
+        {
+            let _ = queue.remove(pos);
+        }
+        if self.is_evicted() {
+            self.state = ControlClientSlotState::Released;
+            return false;
+        }
+        let max_auth = self.pool.inner.max_authenticated;
+        let reserved =
+            self.pool.inner.authenticated_count.try_update(Ordering::AcqRel, Ordering::Acquire, |c| (c < max_auth).then_some(c + 1)).is_ok();
+        if reserved {
+            self.state = ControlClientSlotState::Authenticated;
+            true
+        } else {
+            self.state = ControlClientSlotState::Released;
+            false
+        }
+    }
+}
+
+impl Drop for ControlClientSlotGuard {
+    fn drop(&mut self) {
+        match self.state {
+            ControlClientSlotState::PreAuth => {
+                if let Ok(mut queue) = self.pool.inner.pre_auth_queue.lock()
+                    && let Some(pos) = queue.iter().position(|entry| entry.id == self.id)
+                {
+                    let _ = queue.remove(pos);
+                }
+            }
+            ControlClientSlotState::Authenticated => {
+                self.pool.inner.authenticated_count.fetch_sub(1, Ordering::AcqRel);
+            }
+            ControlClientSlotState::Released => {}
+        }
+        self.state = ControlClientSlotState::Released;
+    }
+}
 
 struct HeadlessClientRequest {
     line: String,
@@ -141,15 +346,16 @@ struct HeadlessClientRequest {
 struct HeadlessClientReply {
     response_json: String,
     conn_authenticated: bool,
+    token_verified_on_frame: bool,
+    auth_failed_on_frame: bool,
     quit: bool,
 }
 
-struct HeadlessActiveGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl Drop for HeadlessActiveGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
+struct AuthenticatedLineOutcome {
+    response_json: String,
+    action: ControlLoopAction,
+    token_verified_on_frame: bool,
+    auth_failed_on_frame: bool,
 }
 
 struct ListenerBlockingGuard<'a>(&'a TcpListener);
@@ -164,28 +370,33 @@ pub(super) fn serve_control_listener_with_handler<F>(app: &mut UiApp, listener: 
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::mpsc;
     use std::time::Duration;
 
     listener.set_nonblocking(true)?;
     let _restore_blocking = ListenerBlockingGuard(listener);
     let shutdown = Arc::new(AtomicBool::new(false));
-    let active_clients = Arc::new(AtomicUsize::new(0));
+    let pool = ControlClientPool::new();
     let (req_tx, req_rx) = mpsc::channel::<HeadlessClientRequest>();
 
     std::thread::scope(|scope| {
         let accept_shutdown = Arc::clone(&shutdown);
-        let accept_active = Arc::clone(&active_clients);
-        scope.spawn(move || run_headless_accept_loop(scope, listener, req_tx, accept_shutdown, accept_active));
+        let accept_pool = pool.clone();
+        scope.spawn(move || run_headless_accept_loop(scope, listener, req_tx, accept_shutdown, accept_pool));
 
         while !shutdown.load(Ordering::Acquire) {
             match req_rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(req) => {
                     let mut conn_auth = req.conn_authenticated;
-                    let (response_json, action) = handle_authenticated_control_line(app, &req.line, auth, &mut conn_auth, &mut handler);
-                    let quit = action == ControlLoopAction::Quit;
-                    let _ = req.reply_tx.send(HeadlessClientReply { response_json, conn_authenticated: conn_auth, quit });
+                    let outcome = handle_authenticated_control_line_outcome(app, &req.line, auth, &mut conn_auth, &mut handler);
+                    let quit = outcome.action == ControlLoopAction::Quit;
+                    let _ = req.reply_tx.send(HeadlessClientReply {
+                        response_json: outcome.response_json,
+                        conn_authenticated: conn_auth,
+                        token_verified_on_frame: outcome.token_verified_on_frame,
+                        auth_failed_on_frame: outcome.auth_failed_on_frame,
+                        quit,
+                    });
                     if quit {
                         shutdown.store(true, Ordering::Release);
                         break;
@@ -204,25 +415,25 @@ fn run_headless_accept_loop<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     listener: &'scope TcpListener,
     req_tx: std::sync::mpsc::Sender<HeadlessClientRequest>,
-    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    active_clients: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    shutdown: Arc<AtomicBool>,
+    pool: ControlClientPool,
 ) {
-    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     let mut last_err_log: Option<Instant> = None;
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let reserved =
-                    active_clients.try_update(Ordering::AcqRel, Ordering::Acquire, |c| (c < MAX_HEADLESS_CONTROL_CLIENTS).then_some(c + 1)).is_ok();
-                if reserved {
-                    let guard = HeadlessActiveGuard(std::sync::Arc::clone(&active_clients));
+                let evict_hook: Option<Box<dyn FnOnce() + Send>> = stream.try_clone().ok().map(|clone| {
+                    Box::new(move || {
+                        let _ = clone.shutdown(std::net::Shutdown::Both);
+                    }) as Box<dyn FnOnce() + Send>
+                });
+                if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
                     let client_tx = req_tx.clone();
-                    let client_shutdown = std::sync::Arc::clone(&shutdown);
+                    let client_shutdown = Arc::clone(&shutdown);
                     scope.spawn(move || {
-                        let _guard = guard;
-                        if let Err(err) = serve_headless_tcp_client(stream, &client_tx, &client_shutdown) {
+                        if let Err(err) = serve_headless_tcp_client(stream, slot, &client_tx, &client_shutdown) {
                             eprintln!("control connection closed after error: {err}");
                         }
                     });
@@ -270,19 +481,31 @@ fn reject_busy_headless_tcp_client(mut stream: std::net::TcpStream) {
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(50)));
     let resp = ControlResponse::err(
         Value::String(String::new()),
-        format!("control server busy: maximum concurrent clients ({MAX_HEADLESS_CONTROL_CLIENTS}) reached"),
+        format!("control server busy: maximum concurrent clients ({MAX_AUTHENTICATED_CONTROL_CLIENTS}) reached"),
     );
     let _ = write_control_line(&mut stream, &serialize_response(&resp));
     let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
+fn sleep_auth_failure_delay(shutdown: &AtomicBool, evicted: Option<&AtomicBool>, pre_auth_deadline: std::time::Instant) {
+    if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return;
+    }
+    let remaining = pre_auth_deadline.saturating_duration_since(std::time::Instant::now());
+    let delay = CONTROL_AUTH_FAILURE_DELAY.min(remaining);
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+}
+
 fn serve_headless_tcp_client(
     mut stream: std::net::TcpStream,
+    mut slot: ControlClientSlotGuard,
     req_tx: &std::sync::mpsc::Sender<HeadlessClientRequest>,
-    shutdown: &std::sync::atomic::AtomicBool,
+    shutdown: &AtomicBool,
 ) -> io::Result<()> {
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -290,30 +513,66 @@ fn serve_headless_tcp_client(
     let reader_stream = stream.try_clone()?;
     let mut reader = io::BufReader::new(reader_stream);
     let mut conn_authenticated = false;
+    let pre_auth_deadline = Instant::now() + CONTROL_PRE_AUTH_LIFETIME;
+    let mut pre_auth_failures: usize = 0;
+    let mut pre_auth_empty_lines: usize = 0;
 
     loop {
-        let line_cap = if conn_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
-        let raw_bytes = match read_bounded_control_line_with_shutdown(&mut reader, line_cap, shutdown)? {
-            ControlLineReadStatus::Line(bytes) => bytes,
-            ControlLineReadStatus::Eof | ControlLineReadStatus::IdleTimeout | ControlLineReadStatus::Shutdown => return Ok(()),
-            ControlLineReadStatus::Oversized => {
-                let resp = ControlResponse::err(Value::String(String::new()), format!("control line exceeds {line_cap} bytes"));
-                let _ = write_control_line(&mut stream, &serialize_response(&resp));
-                let _ = stream.shutdown(std::net::Shutdown::Write);
-                drain_oversized_control_reader_briefly(&mut reader);
+        let promoted = slot.is_authenticated();
+        if !promoted && (slot.is_evicted() || Instant::now() >= pre_auth_deadline) {
+            return Ok(());
+        }
+        let line_cap = if conn_authenticated || promoted { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let (idle_timeout, line_deadline, hard_deadline, evicted_flag) = if promoted {
+            (CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_LINE_READ_DEADLINE, None, None)
+        } else {
+            let remaining = pre_auth_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Ok(());
             }
+            (
+                CONTROL_CLIENT_IDLE_TIMEOUT.min(remaining),
+                CONTROL_LINE_READ_DEADLINE.min(remaining),
+                Some(pre_auth_deadline),
+                Some(slot.evicted_flag().as_ref()),
+            )
         };
+        let raw_bytes =
+            match read_bounded_control_line_with_eviction(&mut reader, line_cap, idle_timeout, line_deadline, hard_deadline, shutdown, evicted_flag)?
+            {
+                ControlLineReadStatus::Line(bytes) => bytes,
+                ControlLineReadStatus::Eof | ControlLineReadStatus::IdleTimeout | ControlLineReadStatus::Shutdown => return Ok(()),
+                ControlLineReadStatus::Oversized => {
+                    let resp = ControlResponse::err(Value::String(String::new()), format!("control line exceeds {line_cap} bytes"));
+                    let _ = write_control_line(&mut stream, &serialize_response(&resp));
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    drain_oversized_control_reader_briefly(&mut reader);
+                    return Ok(());
+                }
+            };
         let line = match std::str::from_utf8(&raw_bytes) {
             Ok(text) => text,
             Err(err) => {
                 let resp = ControlResponse::err(Value::String(String::new()), format!("control line is not valid UTF-8: {err}"));
                 write_control_line(&mut stream, &serialize_response(&resp))?;
+                if !promoted {
+                    pre_auth_failures = pre_auth_failures.saturating_add(1);
+                    if pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
+                        return Ok(());
+                    }
+                    sleep_auth_failure_delay(shutdown, Some(slot.evicted_flag().as_ref()), pre_auth_deadline);
+                }
                 continue;
             }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            if !promoted {
+                pre_auth_empty_lines = pre_auth_empty_lines.saturating_add(1);
+                if pre_auth_empty_lines >= MAX_PRE_AUTH_EMPTY_LINES || Instant::now() >= pre_auth_deadline {
+                    return Ok(());
+                }
+            }
             continue;
         }
         if is_http_request_line(trimmed) {
@@ -330,11 +589,26 @@ fn serve_headless_tcp_client(
             return Ok(());
         };
         conn_authenticated = reply.conn_authenticated;
+        if reply.token_verified_on_frame && !slot.is_authenticated() && !slot.promote_to_authenticated() {
+            let busy = ControlResponse::err(
+                Value::String(String::new()),
+                format!("control server busy: maximum concurrent clients ({MAX_AUTHENTICATED_CONTROL_CLIENTS}) reached"),
+            );
+            let _ = write_control_line(&mut stream, &serialize_response(&busy));
+            return Ok(());
+        }
         if reply.quit {
             let _ = write_control_line(&mut stream, &reply.response_json);
             return Ok(());
         }
         write_control_line(&mut stream, &reply.response_json)?;
+        if !slot.is_authenticated() && reply.auth_failed_on_frame {
+            pre_auth_failures = pre_auth_failures.saturating_add(1);
+            if pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
+                return Ok(());
+            }
+            sleep_auth_failure_delay(shutdown, Some(slot.evicted_flag().as_ref()), pre_auth_deadline);
+        }
     }
 }
 
@@ -371,19 +645,37 @@ pub fn read_bounded_control_line_with_deadlines<R: BufRead>(
     max_bytes: usize,
     idle_timeout: std::time::Duration,
     line_deadline: std::time::Duration,
-    shutdown: &std::sync::atomic::AtomicBool,
+    shutdown: &AtomicBool,
 ) -> io::Result<ControlLineReadStatus> {
-    use std::sync::atomic::Ordering;
+    read_bounded_control_line_with_eviction(reader, max_bytes, idle_timeout, line_deadline, None, shutdown, None)
+}
+
+/// Read one bounded newline-terminated control frame with explicit `idle_timeout`, `line_deadline`,
+/// optional connection-wide `hard_deadline`, `shutdown`, and optional per-slot `evicted` flag.
+///
+/// # Errors
+/// Propagates underlying non-timeout `BufRead` errors.
+pub fn read_bounded_control_line_with_eviction<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    idle_timeout: std::time::Duration,
+    line_deadline: std::time::Duration,
+    hard_deadline: Option<std::time::Instant>,
+    shutdown: &AtomicBool,
+    evicted: Option<&AtomicBool>,
+) -> io::Result<ControlLineReadStatus> {
     use std::time::Instant;
 
     let mut line = Vec::new();
     let idle_start = Instant::now();
     let mut line_start: Option<Instant> = None;
     loop {
-        if shutdown.load(Ordering::Acquire) {
+        if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             return Ok(ControlLineReadStatus::Shutdown);
         }
-        if has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline) {
+        if hard_deadline.is_some_and(|d| Instant::now() >= d)
+            || has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline)
+        {
             return Ok(ControlLineReadStatus::IdleTimeout);
         }
         match reader.fill_buf() {
@@ -410,15 +702,17 @@ pub fn read_bounded_control_line_with_deadlines<R: BufRead>(
                 line.extend_from_slice(avail);
                 let consumed = avail.len();
                 reader.consume(consumed);
-                if started.elapsed() >= line_deadline {
+                if started.elapsed() >= line_deadline || hard_deadline.is_some_and(|d| Instant::now() >= d) {
                     return Ok(ControlLineReadStatus::IdleTimeout);
                 }
             }
             Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if shutdown.load(Ordering::Acquire) {
+                if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                     return Ok(ControlLineReadStatus::Shutdown);
                 }
-                if has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline) {
+                if hard_deadline.is_some_and(|d| Instant::now() >= d)
+                    || has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline)
+                {
                     return Ok(ControlLineReadStatus::IdleTimeout);
                 }
             }
@@ -594,7 +888,30 @@ fn handle_authenticated_control_line<F>(
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    guard_control_line(line, || process_authenticated_line(app, line, auth, connection_authenticated, handler))
+    let outcome = handle_authenticated_control_line_outcome(app, line, auth, connection_authenticated, handler);
+    (outcome.response_json, outcome.action)
+}
+
+fn handle_authenticated_control_line_outcome<F>(
+    app: &mut UiApp,
+    line: &str,
+    auth: &ControlAuth,
+    connection_authenticated: &mut bool,
+    handler: &mut F,
+) -> AuthenticatedLineOutcome
+where
+    F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
+{
+    let best_effort_id = extract_best_effort_request_id(line);
+    match catch_unwind(AssertUnwindSafe(|| process_authenticated_line(app, line, auth, connection_authenticated, handler))) {
+        Ok(outcome) => outcome,
+        Err(payload) => AuthenticatedLineOutcome {
+            response_json: serialize_response(&panic_control_response(best_effort_id, &*payload)),
+            action: ControlLoopAction::Continue,
+            token_verified_on_frame: false,
+            auth_failed_on_frame: false,
+        },
+    }
 }
 
 fn process_authenticated_line<F>(
@@ -603,28 +920,40 @@ fn process_authenticated_line<F>(
     auth: &ControlAuth,
     connection_authenticated: &mut bool,
     handler: &mut F,
-) -> (String, ControlLoopAction)
+) -> AuthenticatedLineOutcome
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
     let raw: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(err) => {
+            let unauth = !*connection_authenticated;
             let resp = if *connection_authenticated {
                 ControlResponse::err(Value::String(String::new()), format!("invalid control JSON: {err}"))
             } else {
                 unauthorized_control_response(Value::String(String::new()), "authentication required")
             };
-            return (serialize_response(&resp), ControlLoopAction::Continue);
+            return AuthenticatedLineOutcome {
+                response_json: serialize_response(&resp),
+                action: ControlLoopAction::Continue,
+                token_verified_on_frame: false,
+                auth_failed_on_frame: unauth,
+            };
         }
     };
     let Some(obj) = raw.as_object() else {
+        let unauth = !*connection_authenticated;
         let resp = if *connection_authenticated {
             ControlResponse::err(Value::String(String::new()), "control request must be a JSON object")
         } else {
             unauthorized_control_response(Value::String(String::new()), "authentication required")
         };
-        return (serialize_response(&resp), ControlLoopAction::Continue);
+        return AuthenticatedLineOutcome {
+            response_json: serialize_response(&resp),
+            action: ControlLoopAction::Continue,
+            token_verified_on_frame: false,
+            auth_failed_on_frame: unauth,
+        };
     };
 
     let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
@@ -638,22 +967,38 @@ where
         } else {
             unauthorized_control_response(id, "invalid or missing control authentication token")
         };
-        return (serialize_response(&resp), ControlLoopAction::Continue);
+        return AuthenticatedLineOutcome {
+            response_json: serialize_response(&resp),
+            action: ControlLoopAction::Continue,
+            token_verified_on_frame: valid,
+            auth_failed_on_frame: !valid,
+        };
     }
 
     if let Err(reason) = authorize_request_envelope(obj, auth, *connection_authenticated) {
-        return (serialize_response(&unauthorized_control_response(id, reason)), ControlLoopAction::Continue);
+        return AuthenticatedLineOutcome {
+            response_json: serialize_response(&unauthorized_control_response(id, reason)),
+            action: ControlLoopAction::Continue,
+            token_verified_on_frame: false,
+            auth_failed_on_frame: !*connection_authenticated,
+        };
     }
 
+    let token_verified_on_frame = obj.get("token").is_some();
     let Some(method) = raw_method.filter(|s| !s.is_empty()) else {
         let resp = ControlResponse::err(id, "missing non-empty 'method' or 'op' field");
-        return (serialize_response(&resp), ControlLoopAction::Continue);
+        return AuthenticatedLineOutcome {
+            response_json: serialize_response(&resp),
+            action: ControlLoopAction::Continue,
+            token_verified_on_frame,
+            auth_failed_on_frame: false,
+        };
     };
 
     let params = host_routing::normalize_control_request_params(method, obj);
     let req = ControlRequest { id, method: method.to_owned(), params };
     let (response, action) = handler(app, req);
-    (serialize_response(&response), action)
+    AuthenticatedLineOutcome { response_json: serialize_response(&response), action, token_verified_on_frame, auth_failed_on_frame: false }
 }
 
 fn extract_auth_handshake_token(obj: &Map<String, Value>) -> Option<&str> {

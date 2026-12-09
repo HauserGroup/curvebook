@@ -10,7 +10,11 @@ use std::time::{Duration, Instant};
 use curvebook_math::SafeClamp;
 use curvebook_platform::sync::Mutex;
 use curvebook_render::RenderTargetSpec;
-use curvebook_ui_egui::control_io::drain_oversized_control_reader_briefly;
+use curvebook_ui_egui::control_io::{
+    CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_PRE_AUTH_LIFETIME, ControlClientPool, ControlClientSlotGuard,
+    MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, drain_oversized_control_reader_briefly,
+    read_bounded_control_line_with_eviction,
+};
 pub use curvebook_ui_egui::control_io::{
     CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
     read_bounded_control_line_with_shutdown,
@@ -26,8 +30,8 @@ use serde_json::Value;
 use crate::desktop_host::{ControlFrameKind, LiveControlFrameOutput, classify_control_frame};
 use crate::gui_window::CurveBookNativeApp;
 
-/// Hard bound on concurrent live-window control client connections (`RV-10`).
-pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = 32;
+/// Hard bound on concurrent authenticated live-window control client connections (`RV-10`).
+pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = MAX_AUTHENTICATED_CONTROL_CLIENTS;
 
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(25);
 const ACCEPT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(1);
@@ -167,6 +171,59 @@ impl Drop for ActiveClientGuard {
     }
 }
 
+thread_local! {
+    static CURRENT_LIVE_CONTROL_SLOT: std::cell::RefCell<Option<ControlClientSlotGuard>> = const { std::cell::RefCell::new(None) };
+}
+
+struct ThreadSlotGuard;
+
+impl ThreadSlotGuard {
+    fn install(slot: ControlClientSlotGuard) -> Self {
+        CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                *guard = Some(slot);
+            }
+        });
+        Self
+    }
+}
+
+impl Drop for ThreadSlotGuard {
+    fn drop(&mut self) {
+        CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                let _ = guard.take();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+fn promote_current_live_control_slot() -> bool {
+    CURRENT_LIVE_CONTROL_SLOT.with(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut guard| guard.as_mut().map(ControlClientSlotGuard::promote_to_authenticated)).unwrap_or(false)
+    })
+}
+
+fn build_stream_evict_hook<S: 'static>(stream: &S) -> Option<Box<dyn FnOnce() + Send>> {
+    let tcp = (stream as &dyn std::any::Any).downcast_ref::<std::net::TcpStream>()?;
+    let clone = tcp.try_clone().ok()?;
+    Some(Box::new(move || {
+        let _ = clone.shutdown(std::net::Shutdown::Both);
+    }))
+}
+
+fn sleep_live_auth_failure_delay(bridge: &LiveControlBridge, slot: Option<&ControlClientSlotGuard>, pre_auth_deadline: Instant) {
+    if bridge.is_shutdown() || slot.is_some_and(ControlClientSlotGuard::is_evicted) {
+        return;
+    }
+    let remaining = pre_auth_deadline.saturating_duration_since(Instant::now());
+    let delay = CONTROL_AUTH_FAILURE_DELAY.min(remaining);
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+}
+
 /// Spawn the background non-blocking accept loop dispatching accepted streams via `serve_client`.
 ///
 /// Connections beyond [`MAX_CONCURRENT_CONTROL_CLIENTS`] are dropped immediately without blocking
@@ -204,6 +261,7 @@ where
 {
     let shutdown = Arc::clone(bridge.shutdown_flag());
     let active_clients = Arc::new(AtomicUsize::new(0));
+    let pool = ControlClientPool::new();
     let (drain_tx, drain_rx) = mpsc::channel();
     let loop_clients = Arc::clone(&active_clients);
     let accept_thread = std::thread::Builder::new()
@@ -212,7 +270,7 @@ where
             let mut last_error_log: Option<Instant> = None;
             while !bridge.is_shutdown() {
                 match accept_next() {
-                    Ok(stream) => dispatch_accepted_stream(stream, &bridge, &loop_clients, &drain_tx, &serve_client, &mut on_rejected),
+                    Ok(stream) => dispatch_accepted_stream(stream, &bridge, &pool, &loop_clients, &drain_tx, &serve_client, &mut on_rejected),
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(10));
                     }
@@ -241,6 +299,7 @@ where
 fn dispatch_accepted_stream<S, F, R>(
     stream: S,
     bridge: &LiveControlBridge,
+    pool: &ControlClientPool,
     active_clients: &Arc<AtomicUsize>,
     drain_tx: &mpsc::Sender<()>,
     serve_client: &F,
@@ -250,13 +309,15 @@ fn dispatch_accepted_stream<S, F, R>(
     F: Fn(S, &LiveControlBridge) -> io::Result<()> + Clone + Send + Sync + 'static,
     R: FnMut(S),
 {
-    let reserved = active_clients.try_update(Ordering::AcqRel, Ordering::Acquire, |c| (c < MAX_CONCURRENT_CONTROL_CLIENTS).then_some(c + 1)).is_ok();
-    if reserved {
+    let evict_hook = build_stream_evict_hook(&stream);
+    if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
+        active_clients.fetch_add(1, Ordering::AcqRel);
         let guard = ActiveClientGuard { active_clients: Arc::clone(active_clients), drain_tx: drain_tx.clone() };
         let client_bridge = bridge.clone();
         let client_serve = serve_client.clone();
         let spawned = std::thread::Builder::new().name(String::from("curvebook-control-client")).spawn(move || {
             let _guard = guard;
+            let _slot_guard = ThreadSlotGuard::install(slot);
             if let Err(err) = client_serve(stream, &client_bridge) {
                 eprintln!("live control connection closed after error: {err}");
             }
@@ -285,10 +346,52 @@ pub fn serve_live_control_io<R: BufRead, W: Write>(
     bridge: &LiveControlBridge,
     on_oversized: impl FnOnce(&mut W),
 ) -> io::Result<()> {
+    let mut thread_slot = CURRENT_LIVE_CONTROL_SLOT.with(|cell| cell.try_borrow_mut().ok().and_then(|mut guard| guard.take()));
+    serve_live_control_io_with_slot(reader, writer, bridge, thread_slot.as_mut(), on_oversized)
+}
+
+fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    bridge: &LiveControlBridge,
+    mut slot: Option<&mut ControlClientSlotGuard>,
+    on_oversized: impl FnOnce(&mut W),
+) -> io::Result<()> {
     let mut conn_authenticated = false;
+    let mut slot_promoted = slot.as_deref().is_some_and(ControlClientSlotGuard::is_authenticated);
+    let pre_auth_deadline = Instant::now() + CONTROL_PRE_AUTH_LIFETIME;
+    let mut pre_auth_failures: usize = 0;
+    let mut pre_auth_empty_lines: usize = 0;
+
     loop {
-        let line_cap = if conn_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
-        let raw_bytes = match read_bounded_control_line_with_shutdown(reader, line_cap, bridge.shutdown_flag())? {
+        let is_authed = conn_authenticated || slot_promoted;
+        if !is_authed && (slot.as_deref().is_some_and(ControlClientSlotGuard::is_evicted) || Instant::now() >= pre_auth_deadline) {
+            return Ok(());
+        }
+        let line_cap = if is_authed { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let (idle_timeout, line_deadline, hard_deadline, evicted_flag) = if is_authed {
+            (CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_LINE_READ_DEADLINE, None, None)
+        } else {
+            let remaining = pre_auth_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            (
+                CONTROL_CLIENT_IDLE_TIMEOUT.min(remaining),
+                CONTROL_LINE_READ_DEADLINE.min(remaining),
+                Some(pre_auth_deadline),
+                slot.as_deref().map(|s| s.evicted_flag().as_ref()),
+            )
+        };
+        let raw_bytes = match read_bounded_control_line_with_eviction(
+            reader,
+            line_cap,
+            idle_timeout,
+            line_deadline,
+            hard_deadline,
+            bridge.shutdown_flag(),
+            evicted_flag,
+        )? {
             LiveReadStatus::Line(bytes) => bytes,
             LiveReadStatus::Eof | LiveReadStatus::IdleTimeout | LiveReadStatus::Shutdown => return Ok(()),
             LiveReadStatus::Oversized => {
@@ -299,13 +402,35 @@ pub fn serve_live_control_io<R: BufRead, W: Write>(
             }
         };
         if classify_control_frame(&raw_bytes) == ControlFrameKind::Empty {
+            if !is_authed {
+                pre_auth_empty_lines = pre_auth_empty_lines.saturating_add(1);
+                if pre_auth_empty_lines >= MAX_PRE_AUTH_EMPTY_LINES || Instant::now() >= pre_auth_deadline {
+                    return Ok(());
+                }
+            }
             continue;
         }
         let Some(out) = bridge.dispatch_frame(raw_bytes, conn_authenticated) else {
             return Ok(());
         };
+        let mut auth_failed_pre_auth = false;
         if let Some(auth_ok) = out.auth_succeeded {
             conn_authenticated = auth_ok;
+            if auth_ok {
+                if !slot_promoted {
+                    if let Some(ref mut s) = slot
+                        && !s.promote_to_authenticated()
+                    {
+                        write_busy_control_error(writer);
+                        return Ok(());
+                    }
+                    slot_promoted = true;
+                }
+            } else if !is_authed {
+                auth_failed_pre_auth = true;
+            }
+        } else if !is_authed && !out.close_connection {
+            auth_failed_pre_auth = true;
         }
         writer.write_all(&out.response_bytes)?;
         writer.flush()?;
@@ -314,6 +439,13 @@ pub fn serve_live_control_io<R: BufRead, W: Write>(
         }
         if out.close_connection {
             return Ok(());
+        }
+        if auth_failed_pre_auth {
+            pre_auth_failures = pre_auth_failures.saturating_add(1);
+            if pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
+                return Ok(());
+            }
+            sleep_live_auth_failure_delay(bridge, slot.as_deref(), pre_auth_deadline);
         }
     }
 }
@@ -1693,6 +1825,7 @@ mod tests {
                 Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(ErrorKind::WouldBlock, "closed")),
             },
             move |client_rx: mpsc::Receiver<u8>, client_bridge: &LiveControlBridge| {
+                let _ = super::promote_current_live_control_slot();
                 served_bg.fetch_add(1, Ordering::AcqRel);
                 while !client_bridge.is_shutdown() {
                     match client_rx.recv_timeout(Duration::from_millis(20)) {
@@ -1783,13 +1916,23 @@ mod tests {
             },
         )?;
 
-        let mut tcp_idles = Vec::with_capacity(MAX_CONCURRENT_CONTROL_CLIENTS);
+        let mut tcp_authed = Vec::with_capacity(MAX_CONCURRENT_CONTROL_CLIENTS);
+        let auth_line = format!("{{\"id\":\"auth\",\"method\":\"auth\",\"params\":{{\"token\":\"{}\"}}}}\n", auth.as_str());
         for _ in 0..MAX_CONCURRENT_CONTROL_CLIENTS {
-            tcp_idles.push(TcpStream::connect_timeout(&addr, Duration::from_secs(1))?);
+            let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+            s.set_read_timeout(Some(Duration::from_secs(2)))?;
+            s.write_all(auth_line.as_bytes())?;
+            s.flush()?;
+            let mut r = BufReader::new(s.try_clone()?);
+            let mut reply = String::new();
+            r.read_line(&mut reply)?;
+            let parsed: Value = serde_json::from_str(&reply)?;
+            assert_eq!(parsed["ok"], json!(true));
+            tcp_authed.push(s);
         }
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(40));
 
-        // 33rd TCP connection receives immediate busy error without blocking accept loop.
+        // 33rd TCP connection arrives while all 32 authenticated slots are occupied: immediate busy error.
         let busy_conn = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
         busy_conn.set_read_timeout(Some(Duration::from_millis(500)))?;
         let mut busy_line = String::new();
@@ -1800,8 +1943,8 @@ mod tests {
             assert!(busy_json["error"].as_str().is_some_and(|m| m.contains("busy")));
         }
 
-        // Closing 1 idle TCP slot immediately lets a legitimate client succeed.
-        drop(tcp_idles.pop());
+        // Closing 1 authenticated TCP slot immediately lets a legitimate client succeed.
+        drop(tcp_authed.pop());
         std::thread::sleep(Duration::from_millis(80));
         let legit = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
         legit.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -1814,7 +1957,7 @@ mod tests {
         let legit_json: Value = serde_json::from_str(&legit_reply)?;
         assert_eq!(legit_json["ok"], json!(true));
 
-        drop(tcp_idles);
+        drop(tcp_authed);
         tcp_bridge.signal_shutdown();
         tcp_guard.stop();
         let _ = responder.join();

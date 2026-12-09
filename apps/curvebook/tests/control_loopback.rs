@@ -498,3 +498,143 @@ fn tcp_fixture_deadline_kills_a_stalled_child() {
     let error = control_fixture::run_child(NAME, Duration::from_millis(250)).expect_err("a stalled child must time out");
     assert!(matches!(error.downcast_ref::<curvebook_platform::PlatformError>(), Some(curvebook_platform::PlatformError::TimedOut { .. })));
 }
+
+#[test]
+fn loopback_tcp_closes_after_three_pre_auth_failures() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+
+    control_fixture::run("loopback_tcp_closes_after_three_pre_auth_failures", || {
+        let Some((listener, local_addr)) = bind_loopback_probe_listener()? else {
+            return Ok(());
+        };
+        let auth = ControlAuth::generate()?;
+        let token_owned = auth.as_str().to_owned();
+        let mut app = UiApp::new();
+        let client = std::thread::spawn(move || -> Result<(), String> {
+            let mut cleanup = control_fixture::QuitOnFailure::new(local_addr, &token_owned);
+            {
+                let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+                for idx in 1..=3 {
+                    let resp =
+                        send_json_line(&mut w, &mut r, &json!({"id": format!("bad-{idx}"), "method": "auth", "params": {"token": "wrong-secret"}}))
+                            .map_err(|e| e.to_string())?;
+                    assert_eq!(resp["ok"], json!(false));
+                    assert_eq!(resp.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+                }
+                // 4th attempt must see EOF / closed connection.
+                let _ = w.write_all(b"{\"id\":\"bad-4\",\"method\":\"ping\"}\n");
+                let _ = w.flush();
+                let mut fourth = String::new();
+                match r.read_line(&mut fourth) {
+                    Ok(0) => {}
+                    Err(err) if matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof) => {}
+                    Ok(n) => return Err(format!("expected EOF after 3 pre-auth failures, got {n} bytes: {fourth:?}")),
+                    Err(err) => return Err(format!("unexpected read error on 4th attempt: {err}")),
+                }
+            }
+            let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let quit = send_json_line(&mut w, &mut r, &json!({"id": "q", "method": "app.quit", "token": token_owned})).map_err(|e| e.to_string())?;
+            assert_eq!(quit.pointer("/result/quit"), Some(&json!(true)));
+            cleanup.disarm();
+            Ok(())
+        });
+        serve_control_listener(&mut app, &listener, &auth)?;
+        client.join().map_err(|_| "client thread panicked")??;
+        Ok(())
+    })
+}
+
+#[test]
+fn loopback_tcp_pre_auth_saturation_does_not_block_legitimate_client() -> Result<(), Box<dyn std::error::Error>> {
+    control_fixture::run("loopback_tcp_pre_auth_saturation_does_not_block_legitimate_client", || {
+        let Some((listener, local_addr)) = bind_loopback_probe_listener()? else {
+            return Ok(());
+        };
+        let auth = ControlAuth::generate()?;
+        let token_owned = auth.as_str().to_owned();
+        let mut app = UiApp::new();
+        let client = std::thread::spawn(move || -> Result<(), String> {
+            let mut cleanup = control_fixture::QuitOnFailure::new(local_addr, &token_owned);
+            let mut unauth_sockets = Vec::with_capacity(32);
+            for _ in 0..32 {
+                let s = TcpStream::connect_timeout(&local_addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+                unauth_sockets.push(s);
+            }
+            std::thread::sleep(Duration::from_millis(80));
+
+            let start = std::time::Instant::now();
+            let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let auth_resp = send_json_line(&mut w, &mut r, &json!({"id": "a1", "method": "auth", "params": {"token": token_owned}}))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(auth_resp["ok"], json!(true), "legitimate auth must not receive busy: {auth_resp}");
+            let ping_resp = send_json_line(&mut w, &mut r, &json!({"id": "p1", "method": "ping"})).map_err(|e| e.to_string())?;
+            assert_eq!(ping_resp["ok"], json!(true), "legitimate ping must succeed: {ping_resp}");
+            assert!(start.elapsed() < Duration::from_millis(1200), "legitimate client must succeed promptly under pre-auth saturation");
+
+            let quit_resp = send_json_line(&mut w, &mut r, &json!({"id": "q1", "method": "app.quit"})).map_err(|e| e.to_string())?;
+            assert_eq!(quit_resp.pointer("/result/quit"), Some(&json!(true)));
+            drop(unauth_sockets);
+            cleanup.disarm();
+            Ok(())
+        });
+        serve_control_listener(&mut app, &listener, &auth)?;
+        client.join().map_err(|_| "client thread panicked")??;
+        Ok(())
+    })
+}
+
+#[test]
+fn loopback_tcp_enforces_single_connection_wide_pre_auth_lifetime() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+
+    control_fixture::run("loopback_tcp_enforces_single_connection_wide_pre_auth_lifetime", || {
+        let Some((listener, local_addr)) = bind_loopback_probe_listener()? else {
+            return Ok(());
+        };
+        let auth = ControlAuth::generate()?;
+        let token_owned = auth.as_str().to_owned();
+        let mut app = UiApp::new();
+        let client = std::thread::spawn(move || -> Result<(), String> {
+            let mut cleanup = control_fixture::QuitOnFailure::new(local_addr, &token_owned);
+            {
+                let start = std::time::Instant::now();
+                let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(4))?;
+
+                // Frame 1 at ~0ms (unauthenticated)
+                let r1 = send_json_line(&mut w, &mut r, &json!({"id": "f1", "method": "ping"})).map_err(|e| e.to_string())?;
+                assert_eq!(r1["ok"], json!(false));
+
+                // Wait 800ms (< 2s idle timeout), send Frame 2 (unauthenticated)
+                std::thread::sleep(Duration::from_millis(800));
+                let r2 = send_json_line(&mut w, &mut r, &json!({"id": "f2", "method": "ping"})).map_err(|e| e.to_string())?;
+                assert_eq!(r2["ok"], json!(false));
+
+                // Wait another 800ms (total ~1.6s), send an empty newline; connection must still close at ~2s total, NOT reset to +2s.
+                std::thread::sleep(Duration::from_millis(800));
+                let _ = w.write_all(b"\n");
+                let _ = w.flush();
+
+                let mut eof_buf = String::new();
+                match r.read_line(&mut eof_buf) {
+                    Ok(0) => {}
+                    Err(err) if matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof) => {}
+                    Ok(n) => return Err(format!("expected pre-auth lifetime EOF, got {n} bytes: {eof_buf:?}")),
+                    Err(err) => return Err(format!("unexpected read error waiting for pre-auth lifetime EOF: {err}")),
+                }
+                let elapsed = start.elapsed();
+                assert!(
+                    elapsed >= Duration::from_millis(1800) && elapsed < Duration::from_millis(3200),
+                    "expected closure near 2s connection-wide pre-auth lifetime, got {elapsed:?}"
+                );
+            }
+            let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let quit = send_json_line(&mut w, &mut r, &json!({"id": "q", "method": "app.quit", "token": token_owned})).map_err(|e| e.to_string())?;
+            assert_eq!(quit.pointer("/result/quit"), Some(&json!(true)));
+            cleanup.disarm();
+            Ok(())
+        });
+        serve_control_listener(&mut app, &listener, &auth)?;
+        client.join().map_err(|_| "client thread panicked")??;
+        Ok(())
+    })
+}
