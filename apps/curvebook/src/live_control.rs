@@ -205,14 +205,6 @@ fn promote_current_live_control_slot() -> bool {
     })
 }
 
-fn build_stream_evict_hook<S: 'static>(stream: &S) -> Option<Box<dyn FnOnce() + Send>> {
-    let tcp = (stream as &dyn std::any::Any).downcast_ref::<std::net::TcpStream>()?;
-    let clone = tcp.try_clone().ok()?;
-    Some(Box::new(move || {
-        let _ = clone.shutdown(std::net::Shutdown::Both);
-    }))
-}
-
 fn sleep_live_auth_failure_delay(bridge: &LiveControlBridge, slot: Option<&ControlClientSlotGuard>, pre_auth_deadline: Instant) {
     if bridge.is_shutdown() || slot.is_some_and(ControlClientSlotGuard::is_evicted) {
         return;
@@ -309,7 +301,7 @@ fn dispatch_accepted_stream<S, F, R>(
     F: Fn(S, &LiveControlBridge) -> io::Result<()> + Clone + Send + Sync + 'static,
     R: FnMut(S),
 {
-    let evict_hook = build_stream_evict_hook(&stream);
+    let evict_hook = curvebook_ui_egui::build_control_stream_evict_hook(&stream);
     if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
         active_clients.fetch_add(1, Ordering::AcqRel);
         let guard = ActiveClientGuard { active_clients: Arc::clone(active_clients), drain_tx: drain_tx.clone() };

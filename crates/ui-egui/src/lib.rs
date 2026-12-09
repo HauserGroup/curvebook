@@ -46,7 +46,8 @@ pub use control_io::{
     serve_control_stream, serve_control_stream_with_quit, serve_control_stream_with_quit_and_hook, serve_control_stream_with_quit_and_token,
 };
 pub use control_io::{
-    bind_control_tcp_listener, run_control_tcp_server, serve_control_listener, serve_control_listener_with_hook, validate_loopback_addr,
+    bind_control_tcp_listener, build_control_stream_evict_hook, run_control_tcp_server, serve_control_listener, serve_control_listener_with_hook,
+    validate_loopback_addr,
 };
 pub use dialogs_canvas::{
     ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, ConvertArchetypeDialogState, CsvExportOptionsState, CsvExportTargetKind,

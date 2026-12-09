@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -125,6 +125,21 @@ pub fn bind_control_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
         ));
     }
     TcpListener::bind(addr)
+}
+
+/// Build an eviction shutdown callback for an accepted loopback control [`TcpStream`].
+///
+/// Returns `None` for non-TCP test streams or any stream whose local address is not loopback.
+#[must_use]
+pub fn build_control_stream_evict_hook<S: 'static>(stream: &S) -> Option<Box<dyn FnOnce() + Send>> {
+    let tcp = (stream as &dyn std::any::Any).downcast_ref::<TcpStream>()?;
+    if !tcp.local_addr().is_ok_and(|addr| addr.ip().is_loopback()) {
+        return None;
+    }
+    let clone = tcp.try_clone().ok()?;
+    Some(Box::new(move || {
+        let _ = clone.shutdown(Shutdown::Both);
+    }))
 }
 
 /// Accept and process JSON-lines control connections from `listener` until `app.quit` or accept error.

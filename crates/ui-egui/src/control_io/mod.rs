@@ -33,10 +33,11 @@ pub use transport::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_LINE_READ_DEADLINE, CONTROL_PRE_AUTH_LIFETIME,
     ControlClientPool, ControlClientSlotGuard, ControlLineReadStatus, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_CONTROL_LINE_BYTES,
     MAX_PRE_AUTH_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_LINE_BYTES, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, bind_control_tcp_listener,
-    drain_oversized_control_reader_briefly, handle_control_line, handle_control_line_with_action, is_http_request_line, parse_control_port,
-    parse_control_request, read_bounded_control_line_with_deadlines, read_bounded_control_line_with_eviction,
-    read_bounded_control_line_with_shutdown, run_control_tcp_server, serve_control_listener, serve_control_listener_with_hook, serve_control_stream,
-    serve_control_stream_with_quit, serve_control_stream_with_quit_and_hook, serve_control_stream_with_quit_and_token, validate_loopback_addr,
+    build_control_stream_evict_hook, drain_oversized_control_reader_briefly, handle_control_line, handle_control_line_with_action,
+    is_http_request_line, parse_control_port, parse_control_request, read_bounded_control_line_with_deadlines,
+    read_bounded_control_line_with_eviction, read_bounded_control_line_with_shutdown, run_control_tcp_server, serve_control_listener,
+    serve_control_listener_with_hook, serve_control_stream, serve_control_stream_with_quit, serve_control_stream_with_quit_and_hook,
+    serve_control_stream_with_quit_and_token, validate_loopback_addr,
 };
 pub(crate) use ui_commands::open_graph_inspector_direct;
 
