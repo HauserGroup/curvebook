@@ -334,6 +334,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tok_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
             std::fs::set_permissions(&tok_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert_eq!(

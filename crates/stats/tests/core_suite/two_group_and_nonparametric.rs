@@ -1356,7 +1356,10 @@ fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
                 &mid_b,
                 AlternativeHypothesis::TwoSided,
                 conf(95.0),
-                BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 10_000_000, seed: 11 },
+                BrunnerMunzelPMethod::StudentizedPermutation {
+                    n_permutations: curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS,
+                    seed: 11,
+                },
                 Some(&mid_flag),
             )
         });

@@ -1485,11 +1485,7 @@ pub fn find_switch_tab_widget_in_meta<'a>(meta: &'a FrameInspectMeta, target: &P
                 })
                 .or_else(|| {
                     let idx = tab_id.parse::<usize>().ok()?;
-                    meta.entries
-                        .iter()
-                        .filter(|e| e.role == "tab" && entry_belongs_to_scope(e, "tabs"))
-                        .nth(idx)
-                        .or_else(|| meta.entries.iter().filter(|e| entry_belongs_to_scope(e, "tabs")).nth(idx))
+                    crate::egui_shell::control_bridge::find_indexed_tab_widget_in_meta(meta, idx)
                 })
         }
     }

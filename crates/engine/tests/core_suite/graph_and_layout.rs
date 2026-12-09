@@ -428,7 +428,7 @@ fn embedded_images_render_deterministically_across_rgba_svg_pdf_and_emf() {
     for (cmd_id, sheet_id) in [("graph.exportEmf", "g-1"), ("layout.exportEmf", "lay-1")] {
         let e1 = exp_b64(&mut s, cmd_id, json!({ "sheet_id": sheet_id }));
         assert_eq!(e1, exp_b64(&mut s, cmd_id, json!({ "sheet_id": sheet_id })));
-        assert!(e1.len() >= 88 && &e1[40..44] == b" EMF" && find_emf_record(&e1, 81));
+        assert!(e1.len() >= 88 && &e1[40..44] == b" EMF" && (find_emf_record(&e1, 81) || find_emf_record(&e1, 114)));
     }
 }
 

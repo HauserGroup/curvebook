@@ -1540,7 +1540,9 @@ fn r2_s06_09_batch_schema_and_version_validator_match_cli_contract() -> TestResu
 
     let input_props = schema["$defs"]["BatchInput"]["properties"].as_object().unwrap();
     assert!(["sheet_id", "sheetId", "table_kind", "tableKind", "subcolumnMode", "decimalSeparator"].iter().all(|k| input_props.contains_key(*k)));
-    assert!(input_props["delimiter"].get("maxLength").is_none() && schema["$defs"]["BatchInput"]["anyOf"].as_array().map(Vec::len) == Some(4));
+    assert!(
+        input_props["delimiter"].get("maxLength") == Some(&json!(4096)) && schema["$defs"]["BatchInput"]["anyOf"].as_array().map(Vec::len) == Some(4)
+    );
 
     let cmd_def = &schema["$defs"]["BatchCommand"];
     assert_eq!((&cmd_def["properties"]["params"]["type"], cmd_def["anyOf"].as_array().map(Vec::len)), (&json!(["object", "null"]), Some(3)));
@@ -1551,7 +1553,7 @@ fn r2_s06_09_batch_schema_and_version_validator_match_cli_contract() -> TestResu
     assert!(["tif", "curvebook-dir", "unpacked", "dir", "emf"].iter().all(|f| formats.contains(f)) && !formats.contains("cbtemplate"));
     assert_eq!(
         (&exp_props["dpi"]["type"], &exp_props["dpi"]["minimum"], &exp_props["dpi"]["maximum"]),
-        (&json!(["integer", "null"]), &json!(1), &json!(65_535))
+        (&json!(["integer", "null"]), &json!(18), &json!(2_400))
     );
 
     assert!(validate_batch_manifest_version(&json!({ "schema": "curvebook.batch.v1" })).is_ok());

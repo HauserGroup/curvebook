@@ -1330,7 +1330,7 @@ fn build_sheet_reorder_params(doc: &ProjectDocument) -> Result<Value, String> {
 fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Result<Option<HostCommandRoute>, String> {
     let route = match base_cmd {
         "table.exclusionAuditReport" | "table.simulateXy" => HostCommandRoute::engine(base_cmd, json!({})),
-        "table.setCell" | "table.setCells" | "table.setXCells" | "table.clearCells" | "table.excludeCells" => {
+        "table.setCell" | "table.setCells" | "table.setXCells" | "table.clearCells" | "table.excludeCells" | "table.duplicateColumn" => {
             HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
         "table.excludeCellsWithReason" => HostCommandRoute::ui_sheet("ui.grid.excludeWithReason", resolve_data_sheet_id(doc)),
@@ -1453,6 +1453,7 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
     let subcol = active.subcol;
 
     match cmd {
+        "table.duplicateColumn" => Ok(json!({ "sheet_id": id.as_str(), "col": col })),
         "table.setCell" => {
             let existing = ds.cell(CellCoord::new(row, col, subcol)).map_or(Value::Null, |c| cell_value_to_json(&c.value));
             Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "value": existing }))
