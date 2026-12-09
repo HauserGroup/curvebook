@@ -4,6 +4,7 @@
 !/plan/curvebook-rename.md
 /target
 /dist
+/mutants.out*
 /corpus
 /log
 /.cb-worktrees/
