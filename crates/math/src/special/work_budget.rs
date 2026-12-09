@@ -1,5 +1,5 @@
 //! Scoped, thread-local iteration work meter for iterative special-function kernels
-//! (`inc_beta`, `inc_gamma`, and the distribution tails/quantiles built atop them).
+//! (`inc_beta`, `inc_gamma`, `bessel`, `hypergeom`, and the distribution tails/quantiles built atop them).
 //!
 //! When no work budget is active (all normal statistical and numerical callers), each
 //! [`charge_math_work_step`] call performs a single `Cell::get()` returning `None` and leaves
@@ -126,7 +126,7 @@ pub(crate) fn charge_math_work_step() -> Result<(), MathError> {
 mod tests {
     use super::{WORK_BUDGET_ALGORITHM, with_math_work_budget};
     use crate::error::MathError;
-    use crate::special::{reg_beta, reg_beta_inv, reg_gamma_p, reg_gamma_q_inv};
+    use crate::special::{bessel_j, bessel_k, confluent_u, hyp1f1, hyp2f1, reg_beta, reg_beta_inv, reg_gamma_p, reg_gamma_q_inv};
 
     #[test]
     fn meters_nontrivial_special_functions_aborts_when_tight_and_is_bit_identical_when_sufficient() {
@@ -196,5 +196,34 @@ mod tests {
             assert!(inner_hit);
         });
         assert!(outer_hit);
+    }
+
+    #[test]
+    fn meters_bessel_and_hypergeom_aborts_when_tight_and_is_bit_identical_when_sufficient() {
+        // oracle: analytical (exact bit-identity between unmetered and budgeted special evaluation)
+        type SpecialCase = (&'static str, fn() -> Result<f64, MathError>);
+        let cases: &[SpecialCase] = &[
+            ("bessel_j(100, 95.0)", || bessel_j(100, 95.0)),
+            ("bessel_k(40, 5.0)", || bessel_k(40, 5.0)),
+            ("hyp1f1(10.0, 20.0, 30.0)", || hyp1f1(10.0, 20.0, 30.0)),
+            ("confluent_u(1.5, 2.0, 1.0)", || confluent_u(1.5, 2.0, 1.0)),
+            ("hyp2f1(5.0, 5.0, 10.0, 0.8)", || hyp2f1(5.0, 5.0, 10.0, 0.8)),
+            ("hyp2f1(5.0, 5.0, 10.0, 0.9)", || hyp2f1(5.0, 5.0, 10.0, 0.9)),
+        ];
+
+        for &(label, f) in cases {
+            let reference = f().unwrap();
+            let (budgeted, work, exceeded) = with_math_work_budget(50_000, f);
+            assert!(!exceeded, "{label} should fit within 50_000 steps");
+            assert!(work > 10, "expected {label} to charge > 10 steps, got {work}");
+            assert_eq!(budgeted.unwrap().to_bits(), reference.to_bits(), "{label} must be bit-identical when budget is sufficient");
+
+            let (aborted, _, hit) = with_math_work_budget(work - 1, f);
+            assert!(hit, "{label} must set exceeded when budget is {} (< {work})", work - 1);
+            assert!(
+                matches!(aborted, Err(MathError::NotConverged { algorithm: WORK_BUDGET_ALGORITHM, .. })),
+                "{label} must abort with WORK_BUDGET_ALGORITHM, got {aborted:?}"
+            );
+        }
     }
 }
