@@ -486,7 +486,8 @@ fn verify_target_with_cache(
         }
         let target_path = root.join("docs").join(docs_rel);
         let is_generated_wf_img = docs_rel.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
-        if !is_generated_wf_img && !is_regular_file(&target_path) {
+        let is_generated_root = crate::pages_site::GENERATED_SITE_FILES.contains(&docs_rel);
+        if !is_generated_wf_img && !is_generated_root && !is_regular_file(&target_path) {
             return Err(format!("{from_rel}: broken parent-docs asset/page `{raw_ref}` -> `{}`", target_path.display()));
         }
         if let Some(frag) = frag_part

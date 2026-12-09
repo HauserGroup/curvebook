@@ -38,7 +38,7 @@ pub const SERVER_INSTRUCTIONS: &str = concat!(
 );
 
 /// MCP protocol revisions accepted when explicitly requested by a client during `initialize`.
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// Compact 64x64 CurveBook PNG app icon embedded offline for `serverInfo.icons`.
 const SERVER_ICON_PNG_64: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/64x64/apps/org.curvebook.CurveBook.png");
