@@ -1383,3 +1383,92 @@ fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), B
     assert_eq!(renews.load(Ordering::Acquire), 1, "mutating command past interval must renew recovery lease once");
     Ok(())
 }
+
+#[test]
+fn damaged_primary_recovery_startup_deduplicates_stderr_and_import_warnings() -> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Stdio;
+
+    let dir = TempDirGuard::new("cb292-dedup-primary")?;
+    let viewport = ViewportMetrics::new(960.0, 600.0, 1.0);
+
+    // 1. Direct runtime API: excluding `failed_primary_dir` skips the damaged primary directory
+    //    while still recovering healthy sibling crashed journals under `recovery_root`.
+    let unit_root = dir.child("unit-recovery");
+    fs::create_dir_all(&unit_root)?;
+    let damaged_sentinel = b"not-a-valid-curvebook-snapshot";
+    fs::write(unit_root.join(SNAPSHOT_FILE_NAME), damaged_sentinel)?;
+    let stale_lease = curvebook_format::JournalLockLease::new("crashed-primary", 1_000, 1_000)?;
+    fs::write(unit_root.join(LOCKFILE_NAME), serde_json::to_vec(&stale_lease)?)?;
+
+    let healthy_dir = unit_root.join("instance-healthy-win-1");
+    {
+        let (mut s, mut j, _) = Session::open_dir_with_recovery(&healthy_dir, "crashed-sibling", 1_000, 1_000)?;
+        s.execute_and_record(
+            &mut j,
+            "sheet.createData",
+            json!({ "sheet_id": "sib-1", "title": "Sibling Recovered", "kind": "column", "cols": 1, "rows": 2 }),
+        )?;
+    }
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(unit_root.clone()), ..DesktopHostConfig::default() });
+    let (recovered_ids, failures) = rt.recover_stale_journals_with_failures_excluding(viewport, now_epoch_ms(), std::slice::from_ref(&unit_root));
+    assert!(failures.is_empty(), "excluded primary dir must not re-report failure, got: {failures:?}");
+    assert_eq!(recovered_ids.len(), 1, "healthy sibling crashed journal must still recover");
+    assert!(rt.window(recovered_ids[0])?.app().document().data_sheet(&SheetId::new("sib-1")).is_some());
+    assert_eq!(fs::read(unit_root.join(SNAPSHOT_FILE_NAME))?, damaged_sentinel);
+    rt.close_all_force()?;
+
+    // 2. End-to-end binary startup on a damaged primary recovery directory: stderr logs the
+    //    primary recovery warning ONCE and the ImportWarnings modal holds exactly ONE entry.
+    let bin = env!("CARGO_BIN_EXE_curvebook");
+    let portable_root = dir.child("portable-bin");
+    let primary_rec = portable_root.join("curvebook-data").join("recovery");
+    fs::create_dir_all(&primary_rec)?;
+    fs::write(primary_rec.join(SNAPSHOT_FILE_NAME), damaged_sentinel)?;
+    fs::write(primary_rec.join(LOCKFILE_NAME), serde_json::to_vec(&stale_lease)?)?;
+
+    let Some(port) = reserve_ephemeral_port()? else {
+        return Ok(());
+    };
+    let token_dir = dir.child("private-control-cfg");
+    let child = Command::new(bin)
+        .env("HOME", dir.path())
+        .env("CURVEBOOK_CONFIG_DIR", &token_dir)
+        .args(["--portable-dir"])
+        .arg(&portable_root)
+        .args(["--control", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut guard = ChildGuard(child);
+    let token = wait_for_token_file(&mut guard.0, &token_dir.join(format!("control-{port}.token")), Duration::from_secs(10))?;
+    let Some((mut r, mut w)) = tcp_connect_loopback(SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2))? else {
+        return Ok(());
+    };
+
+    let warn_resp = send_json_line(&mut w, &mut r, &json!({ "id": "w1", "method": "ui.import.warnings.open", "token": token, "params": {} }))?;
+    assert_eq!(warn_resp["ok"], json!(true), "unexpected ui.import.warnings.open response: {warn_resp}");
+    assert_eq!(
+        warn_resp["result"]["count"],
+        json!(1),
+        "damaged primary recovery startup must emit exactly 1 ImportWarnings entry (CB-292), got: {warn_resp}"
+    );
+    let quit_resp = send_json_line(&mut w, &mut r, &json!({ "id": "q1", "method": "app.quit", "token": token, "params": {} }))?;
+    assert_eq!(quit_resp["ok"], json!(true));
+    drop((r, w));
+
+    let mut stderr_text = String::new();
+    if let Some(mut stderr) = guard.0.stderr.take() {
+        use std::io::Read as _;
+        let _ = stderr.read_to_string(&mut stderr_text);
+    }
+    let status = guard.0.wait()?;
+    assert!(status.success(), "curvebook exited non-zero: {stderr_text}");
+    let warning_lines = stderr_text.lines().filter(|line| line.contains("curvebook recovery warning:")).count();
+    assert_eq!(
+        warning_lines, 1,
+        "damaged primary recovery startup must log exactly 1 stderr recovery warning (CB-292), got {warning_lines}:\n{stderr_text}"
+    );
+    assert_eq!(fs::read(primary_rec.join(SNAPSHOT_FILE_NAME))?, damaged_sentinel, "damaged primary snapshot must remain untouched");
+    Ok(())
+}

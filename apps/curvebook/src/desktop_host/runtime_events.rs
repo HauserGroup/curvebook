@@ -94,6 +94,18 @@ impl DesktopHostRuntime {
     /// so they never abort startup or hide other windows' recovered work (`CB-257`).
     #[must_use]
     pub fn recover_stale_journals_with_failures(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> (Vec<DesktopWindowId>, Vec<String>) {
+        self.recover_stale_journals_with_failures_excluding(viewport, now_epoch_ms, &[])
+    }
+
+    /// Like [`Self::recover_stale_journals_with_failures`], skipping any recovery directory in
+    /// `skip_dirs` that was already attempted and reported during startup (`CB-292`).
+    #[must_use]
+    pub fn recover_stale_journals_with_failures_excluding(
+        &mut self,
+        viewport: ViewportMetrics,
+        now_epoch_ms: u64,
+        skip_dirs: &[PathBuf],
+    ) -> (Vec<DesktopWindowId>, Vec<String>) {
         let Some(root) = self.config.recovery_root.clone() else {
             return (Vec::new(), Vec::new());
         };
@@ -103,7 +115,7 @@ impl DesktopHostRuntime {
         let mut recovered_ids = Vec::new();
         let mut failures = Vec::new();
         for dir in candidates {
-            if paths_contain_equivalent(&open_dirs, &dir) {
+            if paths_contain_equivalent(&open_dirs, &dir) || paths_contain_equivalent(skip_dirs, &dir) {
                 continue;
             }
             match self.recover_window_from_dir(dir.clone(), viewport, now_epoch_ms) {

@@ -517,3 +517,62 @@ fn private_secret_dir_and_file_harden_intermediate_ancestors_and_confined_stagin
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn confined_dir_open_regular_file_append_creates_private_file_and_refuses_symlinks_and_non_regular() {
+    use curvebook_platform::ConfinedDir;
+    use std::io::Write as _;
+    use std::path::Path;
+
+    let root = fresh_test_dir("confined-append").expect("create temp root");
+    let log_dir = root.join("logs");
+    let outside = root.join("outside");
+    fs::create_dir_all(&log_dir).expect("mkdir logs");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let victim = outside.join("victim.txt");
+    fs::write(&victim, b"DO_NOT_TOUCH").expect("write victim");
+    let sub_dir = log_dir.join("dir_target");
+    fs::create_dir_all(&sub_dir).expect("mkdir dir_target");
+
+    let confined = ConfinedDir::open_ambient(&log_dir).expect("open confined logs");
+
+    // 1. Creates new file with private 0o600 permissions on Unix and appends cleanly.
+    {
+        let mut f = confined.open_regular_file_append(Path::new("startup.log")).expect("create append target");
+        writeln!(f, "line-1").expect("write line 1");
+    }
+    {
+        let mut f = confined.open_regular_file_append(Path::new("startup.log")).expect("reopen append target");
+        writeln!(f, "line-2").expect("write line 2");
+    }
+    assert_eq!(fs::read_to_string(log_dir.join("startup.log")).expect("read log"), "line-1\nline-2\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::symlink_metadata(log_dir.join("startup.log")).expect("lstat startup.log").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "newly created append file must be 0o600, got {mode:04o}");
+    }
+
+    // 2. Refuses directory, escaping paths, symlinks, and Unix FIFOs.
+    assert!(matches!(confined.open_regular_file_append(Path::new("dir_target")), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(confined.open_regular_file_append(Path::new("../outside/victim.txt")), Err(PlatformError::PathEscape { .. })));
+
+    let sym_log = log_dir.join("sym.log");
+    if create_file_symlink(&victim, &sym_log).expect("create file symlink") {
+        let err = confined.open_regular_file_append(Path::new("sym.log")).expect_err("symlink append must fail");
+        assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for symlink, got {err:?}");
+        assert_eq!(fs::read(&victim).expect("victim untouched"), b"DO_NOT_TOUCH");
+    }
+
+    #[cfg(unix)]
+    {
+        let fifo_path = log_dir.join("pipe.log");
+        let status = std::process::Command::new("mkfifo").arg(&fifo_path).status().expect("spawn mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        let err = confined.open_regular_file_append(Path::new("pipe.log")).expect_err("FIFO append must fail");
+        assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for FIFO, got {err:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

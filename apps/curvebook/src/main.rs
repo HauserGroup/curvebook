@@ -127,10 +127,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env_port = std::env::var("CURVEBOOK_CONTROL_PORT").ok();
     let env_token = std::env::var("CURVEBOOK_CONTROL_TOKEN").ok();
-    curvebook::startup_log::install_panic_hook(should_show_native_startup_error_dialog(&args, env_port.as_deref(), &|key| std::env::var_os(key)));
-    match run_with_process_env(&args, env_port.as_deref(), env_token.as_deref(), |key| std::env::var_os(key)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
+    let show_dialog = should_show_native_startup_error_dialog(&args, env_port.as_deref(), &|key| std::env::var_os(key));
+    curvebook::startup_log::install_panic_hook();
+    match curvebook::startup_log::run_main_guarded_with_dialog(
+        show_dialog,
+        || run_with_process_env(&args, env_port.as_deref(), env_token.as_deref(), |key| std::env::var_os(key)),
+        curvebook::startup_log::show_native_panic_dialog,
+    ) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(err)) => {
             curvebook::startup_log::log_line("startup_error", &err.message);
             if !err.dialog_already_shown {
                 eprintln!("error: {}", err.message);
@@ -145,6 +150,7 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+        Err(_) => ExitCode::FAILURE,
     }
 }
 
@@ -586,11 +592,11 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         let _ = curvebook::mac_menu::enqueue_os_open_files(deferred_os_files);
     }
 
-    let (initial_win_id, startup_warnings) = if cfg.new_instance {
+    let (initial_win_id, startup_warnings, failed_primary_dir) = if cfg.new_instance {
         let (session, warnings) = open_document_from_files_with_warnings(&startup_files)?;
         let attach_recovery = recovery_root.is_some();
         let win_id = runtime_guard.get_mut()?.open_window_with_session(session, initial_viewport, attach_recovery)?;
-        (win_id, warnings)
+        (win_id, warnings, None)
     } else {
         let startup = open_startup_session_with_recovery(&startup_files, &app_paths, enable_recovery, now_epoch_ms())?;
         let recovery_dir = startup.recovery_dir.unwrap_or_else(|| app_paths.recovery_dir.clone());
@@ -599,13 +605,15 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         } else {
             runtime_guard.get_mut()?.open_window_with_session(startup.session, initial_viewport, false)?
         };
-        (win_id, startup.startup_warnings)
+        (win_id, startup.startup_warnings, startup.failed_primary_dir)
     };
     if let Some(ref warnings) = startup_warnings {
         runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, warnings);
     }
     if enable_recovery && !cfg.headless_once {
-        let (_, recovery_failures) = runtime_guard.get_mut()?.recover_stale_journals_with_failures(initial_viewport, now_epoch_ms());
+        let skip_dirs: Vec<PathBuf> = failed_primary_dir.into_iter().collect();
+        let (_, recovery_failures) =
+            runtime_guard.get_mut()?.recover_stale_journals_with_failures_excluding(initial_viewport, now_epoch_ms(), &skip_dirs);
         let remaining_failures: Vec<String> = recovery_failures
             .into_iter()
             .filter(|failure| {
@@ -963,6 +971,7 @@ struct StartupRecoveryState {
     journal: Option<CrashRecoveryJournal<DirectoryJournalBackend>>,
     report: Option<RecoveryReport>,
     recovery_dir: Option<PathBuf>,
+    failed_primary_dir: Option<PathBuf>,
     startup_warnings: Option<StartupImportWarnings>,
 }
 
@@ -993,25 +1002,25 @@ fn open_startup_session_with_recovery(
 ) -> Result<StartupRecoveryState, String> {
     if !enable_recovery {
         let (session, startup_warnings) = open_document_from_files_with_warnings(files)?;
-        return Ok(StartupRecoveryState { session, journal: None, report: None, recovery_dir: None, startup_warnings });
+        return Ok(StartupRecoveryState { session, journal: None, report: None, recovery_dir: None, failed_primary_dir: None, startup_warnings });
     }
 
     let (session, startup_warnings) = open_document_from_files_with_warnings(files)?;
     if !ensure_primary_recovery_dir(app_paths)? {
-        return Ok(StartupRecoveryState { session, journal: None, report: None, recovery_dir: None, startup_warnings });
+        return Ok(StartupRecoveryState { session, journal: None, report: None, recovery_dir: None, failed_primary_dir: None, startup_warnings });
     }
 
     if files.is_empty() {
         let primary_dir = app_paths.recovery_dir.clone();
-        let (target_dir, recovered_session, journal, report, recovery_warning) = if dir_has_active_lease(&primary_dir, now_ms) {
+        let (target_dir, recovered_session, journal, report, failed_primary_dir, recovery_warning) = if dir_has_active_lease(&primary_dir, now_ms) {
             let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
             let (fresh_session, fresh_journal, fresh_report) =
                 open_dir_with_policy_safe_recovery(&isolated_dir, recovery_owner_id(), RECOVERY_LOCK_TTL_MS, now_ms, &ExternalPathPolicy::default())?;
-            (isolated_dir, fresh_session, fresh_journal, fresh_report, None)
+            (isolated_dir, fresh_session, fresh_journal, fresh_report, None, None)
         } else {
             match open_dir_with_policy_safe_recovery(&primary_dir, recovery_owner_id(), RECOVERY_LOCK_TTL_MS, now_ms, &ExternalPathPolicy::default())
             {
-                Ok((recovered_session, journal, report)) => (primary_dir, recovered_session, journal, report, None),
+                Ok((recovered_session, journal, report)) => (primary_dir, recovered_session, journal, report, None, None),
                 Err(err)
                     if err.contains("is actively held by")
                         || err.contains("claimed concurrently by another writer")
@@ -1025,7 +1034,7 @@ fn open_startup_session_with_recovery(
                         now_ms,
                         &ExternalPathPolicy::default(),
                     )?;
-                    (isolated_dir, fresh_session, fresh_journal, fresh_report, None)
+                    (isolated_dir, fresh_session, fresh_journal, fresh_report, None, None)
                 }
                 Err(err) => {
                     // Preserve an unreadable or newer-schema primary recovery directory untouched
@@ -1040,7 +1049,7 @@ fn open_startup_session_with_recovery(
                         &ExternalPathPolicy::default(),
                     )?;
                     let warning = StartupImportWarnings {
-                        path: primary_dir,
+                        path: primary_dir.clone(),
                         command_id: Some("recovery.scan"),
                         warnings: vec![curvebook_format::ImportWarning::new(
                             curvebook_format::ImportWarningKind::MissingMetadata,
@@ -1048,7 +1057,7 @@ fn open_startup_session_with_recovery(
                             format_recovery_failure_warning(&err),
                         )],
                     };
-                    (isolated_dir, fresh_session, fresh_journal, fresh_report, Some(warning))
+                    (isolated_dir, fresh_session, fresh_journal, fresh_report, Some(primary_dir), Some(warning))
                 }
             }
         };
@@ -1058,6 +1067,7 @@ fn open_startup_session_with_recovery(
             journal: Some(journal),
             report: Some(report),
             recovery_dir: Some(target_dir),
+            failed_primary_dir,
             startup_warnings: recovery_warning,
         });
     }
@@ -1080,7 +1090,14 @@ fn open_startup_session_with_recovery(
         now_ms,
         &session,
     )?;
-    Ok(StartupRecoveryState { session, journal: Some(journal), report: None, recovery_dir: Some(target_dir), startup_warnings })
+    Ok(StartupRecoveryState {
+        session,
+        journal: Some(journal),
+        report: None,
+        recovery_dir: Some(target_dir),
+        failed_primary_dir: None,
+        startup_warnings,
+    })
 }
 
 fn log_recovery_warnings(dir: &Path, report: &RecoveryReport) {
