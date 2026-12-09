@@ -12,7 +12,11 @@
 //! - Passing, H., & Bablok, W. (1983), *Journal of Clinical Chemistry and Clinical Biochemistry*, 21(11), 709–720
 //!   (rank CIs, `K` shift offset, and CUSUM Kolmogorov supremum test independently verified in both
 //!   `R 4.5.2 (2025-10-31)` via `crates/stats/tests/reference/stats_extended_oracles.R` 2026-11-27 and
-//!   Python 3.13 stdlib 2026-11-13).
+//!   Python 3.13 stdlib 2026-11-13; both mirror the routine, so they are `regression` cases). Independent `tool`
+//!   cases (`R30.17`) take the slope as the root of `scipy.stats.kendalltau(x + y, y - m x)` (Dufey, F. (2020),
+//!   *International Journal of Biostatistics*, 16(2), 20190157, Table 1) and the CUSUM from `scipy.stats.ks_2samp` +
+//!   `kstwobign`; the slope-interval false-positive rate is checked against Passing, H., & Bablok, W. (1984),
+//!   *J Clin Chem Clin Biochem*, 22(6), 431–445, Table 1.
 //! - Rubin, D. B. (1987), *Multiple Imputation for Nonresponse in Surveys*; Barnard, J., & Rubin, D. B. (1999), *Biometrika*, 86(4), 948–955;
 //!   van Buuren, S. & Groothuis-Oudshoorn, K. (2011), *Journal of Statistical Software*, 45(3), 1–67
 //!   (Rubin/Barnard-Rubin *t*/df/CI oracle verified in R 4.5.2 `pt`/`qt` 2026-11-13).
@@ -23,6 +27,7 @@ use curvebook_doc::{
     VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::rng::DeterministicRng;
 use curvebook_stats::StatsError;
 use curvebook_stats::categorical::{BarnardOrdering, barnard_exact_2x2, barnard_exact_2x2_with_ordering, fisher_exact_2x2};
 use curvebook_stats::multivariate::{MultipleImputationConfig, mice_predictive_mean_matching, rubin_pool_estimates};
@@ -200,6 +205,60 @@ fn passing_bablok_k_offset_symmetry_permutation_and_nonlinear_cusum() {
 
     assert!(passing_bablok_regression(&[1.0, 2.0], &[3.0, 4.0], conf).is_err());
     assert!(passing_bablok_regression(&[1.0, 2.0, 3.0], &[1.0, f64::NAN, 3.0], conf).is_err());
+}
+
+/// Slope, intercept, and CUSUM linearity test against independent `scipy` routes: the slope as the
+/// root of Kendall's tau between `x + y` and `y - m x` (Dufey 2020, Table 1) and the CUSUM as a
+/// scaled two-sample Kolmogorov-Smirnov test (Passing & Bablok 1983, pp. 719-720).
+#[test]
+fn passing_bablok_regression_matches_scipy_kendall_root_and_ks_cusum() {
+    let oracles = load_oracles();
+    let tool_cases: Vec<_> = oracles.cases.iter().filter(|c| c.id.starts_with("passing_bablok_tau_")).collect();
+    assert_eq!(tool_cases.len(), 8, "every Passing-Bablok tool case is exercised");
+    for case in tool_cases {
+        let xs = case.input_f64_vec(&oracles.file, "xs").unwrap();
+        let ys = case.input_f64_vec(&oracles.file, "ys").unwrap();
+        let pb = passing_bablok_regression(&xs, &ys, ConfidenceLevel::DEFAULT_95).unwrap();
+        oracles.assert_case(
+            &case.id,
+            &[
+                ("slope", pb.slope.into()),
+                ("intercept", pb.intercept.into()),
+                ("cusum_statistic", pb.cusum_statistic.into()),
+                ("cusum_p", pb.cusum_p_value.into()),
+            ],
+        );
+    }
+}
+
+/// False-positive rate of the 95% slope interval when the methods agree (beta = 1), against
+/// Passing & Bablok (1984), Table 1, for equal CVs under the paper's simulation model (p. 434).
+#[test]
+fn passing_bablok_regression_slope_ci_false_positive_rate_matches_published_table() {
+    let oracles = load_oracles();
+    let case_id = "passing_bablok_false_positive_rate_equal_cvs";
+    let case = oracles.case(case_id).unwrap();
+    let n = usize::try_from(case.input_i64(&oracles.file, "n").unwrap()).unwrap();
+    let reps = usize::try_from(case.input_i64(&oracles.file, "replications").unwrap()).unwrap();
+    let seed = u64::try_from(case.input_i64(&oracles.file, "seed").unwrap()).unwrap();
+    let ranges = case.input_f64_vec(&oracles.file, "range_c").unwrap();
+    let cvs = case.input_f64_vec(&oracles.file, "cv_percent").unwrap();
+    let mut rng = DeterministicRng::from_seed(seed);
+    for (&c, &cv_percent) in ranges.iter().zip(&cvs) {
+        let cv = cv_percent / 100.0;
+        let lo = 1.0 / c;
+        let truth: Vec<f64> = (0..n).map(|i| lo + (1.0 - lo) * i as f64 / (n - 1) as f64).collect();
+        let mut rejections = 0usize;
+        for _ in 0..reps {
+            let x: Vec<f64> = truth.iter().map(|&t| t + cv * t * rng.standard_normal()).collect();
+            let y: Vec<f64> = truth.iter().map(|&t| t + cv * t * rng.standard_normal()).collect();
+            let (ci_lo, ci_hi) = passing_bablok_regression(&x, &y, ConfidenceLevel::DEFAULT_95).unwrap().slope_ci;
+            if !(ci_lo <= 1.0 && 1.0 <= ci_hi) {
+                rejections += 1;
+            }
+        }
+        oracles.assert_assertion(case_id, &format!("rate_c{c}_cv{cv_percent}"), rejections as f64 / reps as f64);
+    }
 }
 
 #[test]

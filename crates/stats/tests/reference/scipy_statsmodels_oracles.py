@@ -13,7 +13,7 @@
 Updates:
   - crates/stats/tests/oracles/scipy_statsmodels_oracles.json
   - crates/stats/tests/oracles/reference_python_and_exact_oracles.json (tool cases only; exact cases preserved)
-  - crates/stats/tests/oracles/barnard_pb_mi.json (tool cases only; regression cases preserved)
+  - crates/stats/tests/oracles/barnard_pb_mi.json (tool cases only; regression and published cases preserved)
 
 Run via:
     uv run --script crates/stats/tests/reference/scipy_statsmodels_oracles.py
@@ -495,15 +495,79 @@ def update_reference_python_and_exact_oracles() -> None:
     print(f"Updated {path} ({len(cf['cases'])} cases; exact cases preserved)")
 
 
+def passing_bablok_kendall_root(x: np.ndarray, y: np.ndarray) -> float:
+    """Classic Passing-Bablok (1983) slope as the root of Kendall's tau.
+
+    Dufey (2020, Int J Biostat 16(2):20190157, Table 1) shows the 1983 estimator solves
+    tau(X + Y, Y - m X) = 0. Kendall's tau is a decreasing step function of m, so bisect for
+    the lower and upper edges of its zero set and return their midpoint (the paper's arithmetic
+    mean of the two middle slopes when their count is even; a single point when it is odd).
+    """
+
+    def tau(m: float) -> float:
+        t = float(stats.kendalltau(x + y, y - m * x).statistic)
+        return 0.0 if math.isnan(t) else t
+
+    lo, hi = -1.0, 1.0
+    while tau(lo) <= 0.0:
+        lo *= 2.0
+    while tau(hi) >= 0.0:
+        hi *= 2.0
+
+    def edge(lower_edge: bool) -> float:
+        a, b = lo, hi
+        while True:
+            mid = 0.5 * (a + b)
+            if mid in (a, b):
+                return b if lower_edge else a
+            t = tau(mid)
+            if lower_edge:
+                a, b = (a, mid) if t <= 0.0 else (mid, b)
+            else:
+                a, b = (mid, b) if t >= 0.0 else (a, mid)
+
+    return 0.5 * (edge(True) + edge(False))
+
+
+def passing_bablok_ks_cusum(x: np.ndarray, y: np.ndarray, a: float, b: float) -> tuple[float, float]:
+    """Passing & Bablok (1983, pp. 719-720) linearity statistic as a two-sample Kolmogorov-Smirnov test.
+
+    Points above and below the line are ordered by their projection D onto it (p. 713); the cusum
+    statistic is the two-sample KS distance scaled by sqrt(l L / (l + L)), with its asymptotic
+    Kolmogorov p-value.
+    """
+    r = y - (a + b * x)
+    tol = 1e-12 * (1.0 + float(np.max(np.abs(y))) + abs(b) * float(np.max(np.abs(x))))
+    d = (y + x / b - a) / math.sqrt(1.0 + 1.0 / (b * b))
+    above, below = d[r > tol], d[r < -tol]
+    l_count, big_l = len(above), len(below)
+    ks = float(stats.ks_2samp(above, below).statistic)
+    statistic = math.sqrt(l_count * big_l / (l_count + big_l)) * ks
+    return statistic, float(stats.kstwobign.sf(statistic))
+
+
+def update_passing_bablok_tool_cases(cf: dict) -> None:
+    for case in cf["cases"]:
+        if not case["id"].startswith("passing_bablok_tau_"):
+            continue
+        x = np.array(case["inputs"]["xs"], dtype=float)
+        y = np.array(case["inputs"]["ys"], dtype=float)
+        b = passing_bablok_kendall_root(x, y)
+        a = float(np.median(y - b * x))
+        statistic, p_value = passing_bablok_ks_cusum(x, y, a, b)
+        oracle_io.set_expected_many(cf, case["id"], {"slope": b, "intercept": a, "cusum_statistic": statistic, "cusum_p": p_value})
+
+
 def update_barnard_pb_mi() -> None:
     path = ORACLES_DIR / "barnard_pb_mi.json"
     cf = oracle_io.load_case_file(path)
     cf["generator"] = GENERATOR_REL
     cf["notes"] = (
-        "Barnard exact (Suissa & Shuster 1985 / scipy.stats.barnard_exact) and "
-        "Rubin/Barnard-Rubin pooling (scipy.stats.t) regenerated via scipy_statsmodels_oracles.py; "
-        "Passing-Bablok regression cases preserved verbatim."
+        "Barnard exact (Suissa & Shuster 1985 / scipy.stats.barnard_exact), Rubin/Barnard-Rubin pooling "
+        "(scipy.stats.t), and Passing-Bablok tool cases (scipy.stats.kendalltau root, ks_2samp, kstwobign) "
+        "regenerated via scipy_statsmodels_oracles.py; Passing-Bablok regression and published cases preserved verbatim."
     )
+    update_passing_bablok_tool_cases(cf)
 
     # 1. Barnard exact score tables
     b_inp = oracle_io.get_inputs(cf, "barnard_exact_score_tables")
