@@ -273,7 +273,7 @@ pub struct LiveControlRequest {
     pub reply_tx: mpsc::Sender<Result<LiveControlFrameOutput, String>>,
 }
 
-/// Non-blocking channel and repaint/shutdown handles wiring a live control server into [`CurveBookNativeApp`].
+/// Non-blocking channel and repaint/shutdown handles wiring a live control server into `CurveBookNativeApp`.
 pub struct LiveControlChannel {
     pub request_rx: mpsc::Receiver<LiveControlRequest>,
     pub egui_ctx_cell: Arc<OnceLock<egui::Context>>,

@@ -624,7 +624,7 @@ pub(crate) fn acquire_os_flock_with_timeout(file: &File, display_path: &Path, ti
 /// components so pre-creation and post-creation writes across symlinked ancestors serialize on
 /// the same key (`CB-269`). OS advisory lockfiles live inside a UID-verified `0o700` per-user
 /// directory (not shared `/tmp/curvebook-write-locks`) and use bounded `File::try_lock()` polling
-/// (`CB-304`) with a leak-free, unstriped in-process [`KeyedLockTable`] (`CB-307`).
+/// (`CB-304`) with a leak-free, unstriped in-process `KeyedLockTable` (`CB-307`).
 ///
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] if `path` is empty or the per-user lock directory/file
