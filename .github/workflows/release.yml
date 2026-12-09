@@ -955,6 +955,90 @@ jobs:
           path: dist/scan-report-freebsd-x86_64.json
           if-no-files-found: error
 
+  smoke-linux:
+    name: Smoke test Linux (${{ matrix.arch }})
+    needs: [linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/release
+      - name: Launch Linux AppImage in clean VM
+        run: ./packaging/linux/smoke-test.sh dist/release
+
+  smoke-macos:
+    name: Smoke test macOS universal
+    if: >-
+      always() &&
+      github.event_name != 'schedule' &&
+      needs.git-sources.result == 'success' &&
+      needs.macos.result == 'success' &&
+      ((needs.git-sources.outputs.allow_signing == 'true' && needs.macos-sign.result == 'success') ||
+       (needs.git-sources.outputs.allow_signing != 'true' && needs.macos-sign.result == 'skipped'))
+    needs: [git-sources, macos, macos-sign]
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-universal
+          path: dist/release
+      - name: Launch macOS app from DMG in clean VM
+        env:
+          ALLOW_SIGNING: ${{ needs.git-sources.outputs.allow_signing }}
+        run: |
+          set -euo pipefail
+          if [ "${ALLOW_SIGNING:-}" = "true" ]; then
+            ./packaging/macos/smoke-test.sh --require-notarized dist/release
+          else
+            ./packaging/macos/smoke-test.sh dist/release
+          fi
+
+  smoke-windows:
+    name: Smoke test Windows (${{ matrix.arch }})
+    if: >-
+      always() &&
+      needs.git-sources.result == 'success' &&
+      needs.windows.result == 'success' &&
+      ((needs.git-sources.outputs.allow_signing == 'true' && needs.windows-sign.result == 'success') ||
+       (needs.git-sources.outputs.allow_signing != 'true' && needs.windows-sign.result == 'skipped'))
+    needs: [git-sources, windows, windows-sign]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: dist/release
+      - name: Install and launch Windows MSI in clean VM
+        shell: pwsh
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: ./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH
+
   publish:
     name: Draft GitHub Release
     if: >-
@@ -967,9 +1051,12 @@ jobs:
       needs.macos.result == 'success' &&
       needs.windows.result == 'success' &&
       needs.freebsd.result == 'success' &&
+      needs.smoke-linux.result == 'success' &&
+      needs.smoke-macos.result == 'success' &&
+      needs.smoke-windows.result == 'success' &&
       ((needs.git-sources.outputs.allow_signing == 'true' && needs.macos-sign.result == 'success' && needs.windows-sign.result == 'success') ||
        (needs.git-sources.outputs.allow_signing != 'true' && needs.macos-sign.result == 'skipped' && needs.windows-sign.result == 'skipped'))
-    needs: [git-sources, linux, macos, macos-sign, windows, windows-sign, freebsd]
+    needs: [git-sources, linux, macos, macos-sign, windows, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30
