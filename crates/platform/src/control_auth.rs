@@ -15,9 +15,15 @@ pub const CONTROL_AUTH_TOKEN_BYTES: usize = 32;
 pub const MAX_CONTROL_TOKEN_BYTES: usize = 512;
 
 /// Per-instance bearer secret enforcing authentication on local control sockets and streams.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct ControlAuth {
     token: String,
+}
+
+impl PartialEq for ControlAuth {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.token.as_bytes().ct_eq(other.token.as_bytes()))
+    }
 }
 
 impl fmt::Debug for ControlAuth {

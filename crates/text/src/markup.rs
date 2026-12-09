@@ -1898,27 +1898,11 @@ pub fn is_rtl_locale(code: &str) -> bool {
     !parts.any(|sub| sub.eq_ignore_ascii_case("latn"))
 }
 
-/// Return `true` if `text` contains any Hebrew or Arabic script character.
-///
-/// Covers Hebrew (`U+0590..=U+05FF`, `U+FB1D..=U+FB4F`) and Arabic (`U+0600..=U+06FF`,
-/// Supplement `U+0750..=U+077F`, Extended `U+0870..=U+08FF`, Presentation `U+FB50..=U+FDFF` /
-/// `U+FE70..=U+FEFF`).
+/// Return `true` if `text` contains any strong right-to-left script character
+/// (`BidiClass::R` or `BidiClass::AL`, covering Hebrew, Arabic, Syriac, Thaana, NKo, etc.).
 #[must_use]
 pub fn contains_rtl_script(text: &str) -> bool {
-    text.chars().any(is_rtl_script_char)
-}
-
-const fn is_rtl_script_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0590..=0x05FF
-            | 0x0600..=0x06FF
-            | 0x0750..=0x077F
-            | 0x0870..=0x08FF
-            | 0xFB1D..=0xFB4F
-            | 0xFB50..=0xFDFF
-            | 0xFE70..=0xFEFF
-    )
+    text.chars().any(|ch| matches!(unicode_bidi::bidi_class(ch), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL))
 }
 
 /// Shape `text` into visually ordered (left-to-right) [`BidiRun`] segments under `base_dir`.
