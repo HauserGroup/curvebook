@@ -1058,7 +1058,10 @@ fn eval_column_expr_shared_with_runtime(
             }
         }
     }
-    stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })?.into_shared_column(n, rt)
+    stack
+        .pop()
+        .ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })?
+        .into_shared_column(n, rt)
 }
 
 fn eval_var_ref(vref: &VarRef, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<EvalSlot, TransformError> {

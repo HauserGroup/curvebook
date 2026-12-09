@@ -1825,7 +1825,9 @@ mod tests {
                 Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(ErrorKind::WouldBlock, "closed")),
             },
             move |client_rx: mpsc::Receiver<u8>, client_bridge: &LiveControlBridge| {
-                let _ = super::promote_current_live_control_slot();
+                if !super::promote_current_live_control_slot() {
+                    return Ok(());
+                }
                 served_bg.fetch_add(1, Ordering::AcqRel);
                 while !client_bridge.is_shutdown() {
                     match client_rx.recv_timeout(Duration::from_millis(20)) {
@@ -1842,14 +1844,16 @@ mod tests {
         )?;
 
         let mut idle_senders = Vec::with_capacity(MAX_CONCURRENT_CONTROL_CLIENTS);
-        for _ in 0..MAX_CONCURRENT_CONTROL_CLIENTS {
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        for expected in 1..=MAX_CONCURRENT_CONTROL_CLIENTS {
             let (tx, rx) = mpsc::channel::<u8>();
             accept_tx.send(rx)?;
             idle_senders.push(tx);
-        }
-        let wait_deadline = Instant::now() + Duration::from_secs(2);
-        while served_count.load(Ordering::Acquire) < MAX_CONCURRENT_CONTROL_CLIENTS && Instant::now() < wait_deadline {
-            std::thread::sleep(Duration::from_millis(5));
+            // Wait for this synthetic client to promote out of the 16-slot pre-auth pool
+            // before enqueueing more, so the accept loop never evicts unpromoted test slots.
+            while served_count.load(Ordering::Acquire) < expected && Instant::now() < wait_deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         assert_eq!(served_count.load(Ordering::Acquire), MAX_CONCURRENT_CONTROL_CLIENTS);
 

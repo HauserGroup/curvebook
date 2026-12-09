@@ -7,12 +7,11 @@ use curvebook_doc::{
     ConstantValue, ContingencyTable, DataSheet, DocError, FloatingNote, GraphKind, GraphSheet, GraphSpec, GroupedTable, HookSource, ImageMimeKind,
     ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, JournalWidthPreset, LayoutSheet, LayoutSpec, LevelOrderKind,
     LevelOrderSpec, LinkSource, LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES,
-    MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEET_CELLS,
-    MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable, PlacementMode, PowerAnalysisSpec,
-    PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, PowerTestFamily, ProjectDocument, ProjectImageAsset, RectPt, ResultCell,
-    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SequenceProgression, SheetCellRange, SheetId, SubcolumnMode,
-    SummaryPointError, SurvivalTable, TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable, all_analysis_descriptors,
-    project_document_schema,
+    MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT,
+    MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable, PlacementMode, PowerAnalysisSpec, PowerEffectSpec,
+    PowerOneSidedDirection, PowerTailMode, PowerTestFamily, ProjectDocument, ProjectImageAsset, RectPt, ResultCell, ResultScalarEntry, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, SequenceProgression, SheetCellRange, SheetId, SubcolumnMode, SummaryPointError, SurvivalTable,
+    TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable, all_analysis_descriptors, project_document_schema,
 };
 use std::time::{Duration, Instant};
 
