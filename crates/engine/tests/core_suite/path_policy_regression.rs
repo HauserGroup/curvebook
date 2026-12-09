@@ -668,6 +668,69 @@ mod output_file_atomic_policy {
     }
 
     #[test]
+    fn read_binary_file_and_if_exists_enforce_path_policy() -> TestResult {
+        let (dir, outside_dir) = (TempDir::try_new("read-bin-policy")?, TempDir::try_new("read-bin-outside")?);
+        let inside_file = dir.child("inside.bin");
+        let outside_file = outside_dir.child("secret.bin");
+        let nested_dir = dir.child("subdir");
+        fs::create_dir_all(&nested_dir)?;
+        fs::write(&inside_file, b"hello-inside")?;
+        fs::write(&outside_file, b"secret-outside")?;
+
+        // 1. Unconstrained: reads existing, returns Ok(None) on missing, enforces cap & regular-file/input checks.
+        let unc = ExternalPathPolicy::Unconstrained;
+        assert_eq!(unc.read_binary_file(&inside_file.to_string_lossy(), "blob", 64)?, b"hello-inside");
+        assert_eq!(unc.read_binary_file_if_exists(&inside_file.to_string_lossy(), "blob", 64)?, Some(b"hello-inside".to_vec()));
+        assert_eq!(unc.read_binary_file_if_exists(&dir.child("missing.bin").to_string_lossy(), "blob", 64)?, None);
+        assert_eq!(unc.read_binary_file(&dir.child("missing.bin").to_string_lossy(), "blob", 64).expect_err("missing").code, ErrorCode::IoError);
+        assert_eq!(unc.read_binary_file(&inside_file.to_string_lossy(), "blob", 4).expect_err("cap").code, ErrorCode::ResourceLimit);
+        assert_eq!(unc.read_binary_file_if_exists(&inside_file.to_string_lossy(), "blob", 4).expect_err("cap").code, ErrorCode::ResourceLimit);
+        assert_eq!(unc.read_binary_file(&nested_dir.to_string_lossy(), "blob", 64).expect_err("dir").code, ErrorCode::BadInput);
+        assert_eq!(unc.read_binary_file_if_exists(&nested_dir.to_string_lossy(), "blob", 64).expect_err("dir").code, ErrorCode::BadInput);
+        assert_eq!(unc.read_binary_file("bad\0path", "blob", 64).expect_err("nul").code, ErrorCode::BadInput);
+        assert_eq!(unc.read_binary_file_if_exists("   ", "blob", 64).expect_err("blank").code, ErrorCode::BadInput);
+
+        // 2. RejectExternal: both methods fail closed with PathEscape (for existing and missing paths).
+        let rej = ExternalPathPolicy::RejectExternal;
+        assert_eq!(rej.read_binary_file(&inside_file.to_string_lossy(), "blob", 64).expect_err("reject read").code, ErrorCode::PathEscape);
+        assert_eq!(
+            rej.read_binary_file_if_exists(&inside_file.to_string_lossy(), "blob", 64).expect_err("reject read_if_exists").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            rej.read_binary_file_if_exists(&dir.child("missing.bin").to_string_lossy(), "blob", 64).expect_err("reject missing").code,
+            ErrorCode::PathEscape
+        );
+
+        // 3. Workdir: allows contained reads, returns Ok(None) on missing contained file, blocks traversal & outside paths.
+        let wd = ExternalPathPolicy::workdir(&dir.path)?;
+        assert_eq!(wd.read_binary_file("inside.bin", "blob", 64)?, b"hello-inside");
+        assert_eq!(wd.read_binary_file_if_exists("inside.bin", "blob", 64)?, Some(b"hello-inside".to_vec()));
+        assert_eq!(wd.read_binary_file_if_exists("absent/nested.bin", "blob", 64)?, None);
+        assert_eq!(wd.read_binary_file("../secret.bin", "blob", 64).expect_err("traversal read").code, ErrorCode::PathEscape);
+        assert_eq!(wd.read_binary_file_if_exists("../secret.bin", "blob", 64).expect_err("traversal if_exists").code, ErrorCode::PathEscape);
+        assert_eq!(wd.read_binary_file(&outside_file.to_string_lossy(), "blob", 64).expect_err("outside abs read").code, ErrorCode::PathEscape);
+        assert_eq!(
+            wd.read_binary_file_if_exists(&outside_file.to_string_lossy(), "blob", 64).expect_err("outside abs if_exists").code,
+            ErrorCode::PathEscape
+        );
+
+        // 4. Workdir blocks escaping symlinks (both existing target and dangling outside target).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside_file, dir.child("escape_link.bin"))?;
+            symlink(outside_dir.child("nonexistent.bin"), dir.child("dangling_escape.bin"))?;
+            assert_eq!(wd.read_binary_file("escape_link.bin", "blob", 64).expect_err("symlink read").code, ErrorCode::PathEscape);
+            assert_eq!(wd.read_binary_file_if_exists("escape_link.bin", "blob", 64).expect_err("symlink if_exists").code, ErrorCode::PathEscape);
+            assert_eq!(wd.read_binary_file("dangling_escape.bin", "blob", 64).expect_err("dangling read").code, ErrorCode::PathEscape);
+            assert_eq!(wd.read_binary_file_if_exists("dangling_escape.bin", "blob", 64).expect_err("dangling if_exists").code, ErrorCode::PathEscape);
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn write_guard_refuses_external_modification_cross_format_overwrite_and_readonly() -> TestResult {
         let dir = TempDir::try_new("write-guard-engine")?;
         let project_path = dir.child("shared.curvebook");

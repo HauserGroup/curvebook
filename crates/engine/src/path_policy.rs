@@ -313,16 +313,7 @@ impl ExternalPathPolicy {
     /// Read delimited text from a regular file if it exists, returning `Ok(None)` when the path
     /// is missing after full path-policy validation.
     pub(crate) fn read_delimited_text_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<String>, EngineError> {
-        validate_raw_path(raw_path, label)?;
-        let bytes = match self {
-            Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes_if_exists(Path::new(raw_path), max_bytes)
-                .map_err(|err| map_read_platform_err(err, raw_path, label))?,
-            Self::Workdir(guard) => {
-                guard.read_regular_file_bytes_if_exists(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))?
-            }
-            Self::RejectExternal => return Err(reject_external_err(raw_path)),
-        };
-        let Some(bytes) = bytes else {
+        let Some(bytes) = self.read_binary_file_if_exists(raw_path, label, max_bytes)? else {
             return Ok(None);
         };
         curvebook_format::decode_delimited_text_bytes(&bytes, label).map(Some).map_err(EngineError::from)
@@ -332,14 +323,33 @@ impl ExternalPathPolicy {
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] for empty paths or non-regular files, [`ErrorCode::ResourceLimit`]
-    /// if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
-    pub(crate) fn read_binary_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Vec<u8>, EngineError> {
+    /// [`ErrorCode::BadInput`] for empty paths, NUL bytes, or non-regular files,
+    /// [`ErrorCode::ResourceLimit`] if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
+    pub fn read_binary_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Vec<u8>, EngineError> {
         validate_raw_path(raw_path, label)?;
         match self {
             Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes(Path::new(raw_path), max_bytes)
                 .map_err(|err| map_read_platform_err(err, raw_path, label)),
             Self::Workdir(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label)),
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+        }
+    }
+
+    /// Read raw bytes from a regular file if it exists, returning `Ok(None)` when the path
+    /// is missing after full path-policy validation, regular-file validation, and `max_bytes` cap.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
+    /// [`ErrorCode::BadInput`] for empty paths, NUL bytes, or non-regular files,
+    /// [`ErrorCode::ResourceLimit`] if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
+    pub fn read_binary_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, EngineError> {
+        validate_raw_path(raw_path, label)?;
+        match self {
+            Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes_if_exists(Path::new(raw_path), max_bytes)
+                .map_err(|err| map_read_platform_err(err, raw_path, label)),
+            Self::Workdir(guard) => {
+                guard.read_regular_file_bytes_if_exists(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))
+            }
             Self::RejectExternal => Err(reject_external_err(raw_path)),
         }
     }

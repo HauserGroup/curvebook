@@ -2290,6 +2290,7 @@ fn wf_assert_split_preamble(run: &WorkflowRun, t1: &str, t2: &str, k_txt: (&str,
 
 #[test]
 fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
+    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_s)?;
     let dir = temp_dir("r17-7-xlsx-auc-plate")?;
     let xlsx_path = dir.path().join("kinetic_multiblock.xlsx");
     fs::write(&xlsx_path, build_kinetic_multiblock_xlsx()?).map_err(|e| format!("write xlsx: {e}"))?;
@@ -2390,6 +2391,7 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
 
 #[test]
 fn r17_7_workflow_csv_split_and_preamble_info_wizard() -> TestRes {
+    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_s)?;
     let csv_payload = concat!(
         "Operator: LabOne,,,\nGain: 2.5,,,\nBlock,Ctrl,Drug\n",
         "Plate1,10,20\nPlate1,12,24\nPlate1,14,28\n",
@@ -3980,5 +3982,205 @@ fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> Te
     assert_eq!(clear_res.get("applied"), Some(&json!(false)));
     assert_eq!(ds(&app, "xs-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(111.0));
     assert_eq!(ds(&app, "xs-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(999.0));
+    Ok(())
+}
+
+fn run_single_plate_intent(app: &mut UiApp, intent: UiIntent) -> Result<(), curvebook_engine::EngineError> {
+    let mut intents = PendingUiIntents::new();
+    intents.push(intent);
+    let batch = intents.commit_all_if_settled(app, false);
+    match batch.results.into_iter().next() {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(err)) => Err(err),
+        None => Err(curvebook_engine::EngineError::new("expected single intent result")),
+    }
+}
+
+fn seed_sample_plate_map_file() -> Result<(curvebook_format::PlateMapFile, String), String> {
+    use curvebook_format::{PlateMapFile, serialize_cbplate_json};
+    let mut seed_wells = vec![PlateWellRole::Excluded; PlateGeometry::Wells96.well_count()];
+    if let Some(first) = seed_wells.first_mut() {
+        *first = PlateWellRole::Blank;
+    }
+    let valid_plate = PlateMapFile::new("Seed Plate", PlateGeometry::Wells96, "Conc", seed_wells).map_err(err_s)?;
+    let valid_json = serialize_cbplate_json(&valid_plate, true).map_err(err_s)?;
+    Ok((valid_plate, valid_json))
+}
+
+#[test]
+fn cbplate_ui_controls_reflect_external_path_policy() -> TestRes {
+    let workdir = temp_dir("cbplate-ui-policy")?;
+
+    let mut app_rej_ui = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app_rej_ui, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
+    let mut dr_rej = make_commit_driver(app_rej_ui);
+    dr_rej.click_widget_id("import_plate.subtab.grids_io")?;
+    for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
+        let entry = dr_rej.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` under RejectExternal"))?;
+        ensure(!entry.enabled, format!("expected `{wid}` to be disabled under RejectExternal"))?;
+        ensure(entry.disabled_reason.is_some(), format!("expected `{wid}` to record disabled_reason under RejectExternal"))?;
+    }
+
+    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
+    let mut app_wd_ui = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app_wd_ui, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
+    let mut dr_wd = make_commit_driver(app_wd_ui);
+    dr_wd.click_widget_id("import_plate.subtab.grids_io")?;
+    for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
+        let entry = dr_wd.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` under Workdir"))?;
+        ensure(entry.enabled, format!("expected `{wid}` to be enabled under Workdir"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cbplate_save_load_enforces_external_path_policy_and_symlinks() -> TestRes {
+    let workdir = temp_dir("cbplate-policy-workdir")?;
+    let outside = temp_dir("cbplate-policy-outside")?;
+    let (_, valid_json) = seed_sample_plate_map_file()?;
+    let outside_valid = outside.path().join("outside_valid.cbplate");
+    fs::write(&outside_valid, &valid_json).map_err(err_s)?;
+
+    // 1. Direct executor enforcement under `RejectExternal`.
+    let mut app_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+    let rej_target = outside.path().join("should_not_create").join("blocked");
+    let save_rej_err = run_single_plate_intent(&mut app_rej, UiIntent::SavePlateMapFile { path: rej_target.to_string_lossy().into_owned() })
+        .expect_err("RejectExternal must refuse SavePlateMapFile");
+    assert_eq!(save_rej_err.code, ErrorCode::PathEscape);
+    assert!(!outside.path().join("should_not_create").exists());
+
+    let load_rej_err = run_single_plate_intent(&mut app_rej, UiIntent::LoadPlateMapFile { path: outside_valid.to_string_lossy().into_owned() })
+        .expect_err("RejectExternal must refuse LoadPlateMapFile");
+    assert_eq!(load_rej_err.code, ErrorCode::PathEscape);
+    assert!(app_rej.grid.import_reshape.plate_roles.is_empty());
+
+    // 2. `Workdir` containment: contained relative save/load round-trips cleanly while traversal/outside/symlinks fail.
+    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
+    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+    app_wd.grid.import_reshape.mode = ImportReshapeMode::Plate96;
+    app_wd.grid.import_reshape.title = String::from("Contained Screen");
+    app_wd.grid.import_reshape.plate_roles = vec![json!("Blank")];
+    run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("nested/contained_layout") }).map_err(err_s)?;
+    ensure(workdir.path().join("nested").join("contained_layout.cbplate").is_file(), "expected contained_layout.cbplate inside workdir")?;
+    app_wd.grid.import_reshape.plate_roles.clear();
+    run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("nested/contained_layout.cbplate") }).map_err(err_s)?;
+    assert_eq!(app_wd.grid.import_reshape.plate_roles.first(), Some(&json!("Blank")));
+
+    for escape_path in ["../escape_plate", "../escape_plate.cbplate", &outside.path().join("abs_escape.cbplate").to_string_lossy()] {
+        let err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: escape_path.to_owned() })
+            .expect_err("Workdir must refuse escaping SavePlateMapFile");
+        assert_eq!(err.code, ErrorCode::PathEscape, "save escape `{escape_path}`");
+    }
+    assert!(!outside.path().join("abs_escape.cbplate").exists());
+    for escape_path in ["../outside_valid.cbplate", &outside_valid.to_string_lossy()] {
+        let err = run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: escape_path.to_owned() })
+            .expect_err("Workdir must refuse escaping LoadPlateMapFile");
+        assert_eq!(err.code, ErrorCode::PathEscape, "load escape `{escape_path}`");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside_valid, workdir.path().join("link_file.cbplate")).map_err(err_s)?;
+        symlink(outside.path(), workdir.path().join("link_dir")).map_err(err_s)?;
+
+        assert_eq!(
+            run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("link_file.cbplate") })
+                .expect_err("Workdir must block symlink load")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_file.cbplate") })
+                .expect_err("Workdir must block symlink overwrite")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(fs::read_to_string(&outside_valid).map_err(err_s)?, valid_json);
+        assert_eq!(
+            run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_dir/via_symlink") })
+                .expect_err("Workdir must block save through escaping dir symlink")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert!(!outside.path().join("via_symlink.cbplate").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn cbplate_save_load_rejects_invalid_paths_future_schema_and_cross_format_overwrite() -> TestRes {
+    let workdir = temp_dir("cbplate-guards-workdir")?;
+    let (valid_plate, _) = seed_sample_plate_map_file()?;
+    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
+    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+
+    // 1. Reject NUL bytes and trailing `/` or `\` (and `.` / `/.`) BEFORE appending `.cbplate`.
+    for bad in ["bad\0name", "bad\0name.cbplate", "trailing_slash/", "trailing_backslash\\", "/", "\\", ".", "sub/."] {
+        let save_err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(bad) })
+            .expect_err("invalid path must fail SavePlateMapFile");
+        assert_eq!(save_err.code, ErrorCode::BadInput, "save invalid `{bad:?}`");
+        let load_err = run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from(bad) })
+            .expect_err("invalid path must fail LoadPlateMapFile");
+        assert_eq!(load_err.code, ErrorCode::BadInput, "load invalid `{bad:?}`");
+    }
+    assert!(!workdir.path().join("trailing_slash.cbplate").exists());
+    assert!(!workdir.path().join("trailing_backslash.cbplate").exists());
+    assert!(!workdir.path().join("plate_layout.cbplate").exists());
+
+    // 2. Newer-schema `.cbplate` refusal (`format_version: 2`) on both save and load (preserving bytes).
+    let mut v2_val = serde_json::to_value(&valid_plate).map_err(err_s)?;
+    if let Some(obj) = v2_val.as_object_mut() {
+        obj.insert(String::from("format_version"), json!(2_u32));
+    }
+    let v2_raw = serde_json::to_string_pretty(&v2_val).map_err(err_s)?;
+    let future_file = workdir.path().join("future_schema.cbplate");
+    fs::write(&future_file, &v2_raw).map_err(err_s)?;
+    assert_eq!(
+        run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("future_schema.cbplate") })
+            .expect_err("SavePlateMapFile must refuse overwriting newer-schema .cbplate")
+            .code,
+        ErrorCode::UnsupportedVersion
+    );
+    assert_eq!(fs::read_to_string(&future_file).map_err(err_s)?, v2_raw);
+    assert_eq!(
+        run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("future_schema.cbplate") })
+            .expect_err("LoadPlateMapFile must refuse loading newer-schema .cbplate")
+            .code,
+        ErrorCode::UnsupportedVersion
+    );
+
+    // 3. Cross-format `.curvebook` overwrite refusal (both by `.curvebook` path and disguised `.cbplate` archive)
+    //    plus dirty-flag preservation.
+    exec(&mut app_wd, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 2, "cols": 1 }))?;
+    exec(&mut app_wd, "project.save", json!({ "path": "study.curvebook" }))?;
+    let project_bytes = fs::read(workdir.path().join("study.curvebook")).map_err(err_s)?;
+    fs::write(workdir.path().join("disguised.cbplate"), &project_bytes).map_err(err_s)?;
+    exec(&mut app_wd, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] }))?;
+    assert!(app_wd.session().is_dirty());
+
+    for protected in ["study.curvebook", "disguised.cbplate"] {
+        let err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(protected) })
+            .expect_err("SavePlateMapFile must refuse overwriting CurveBook archive");
+        assert_eq!(err.code, ErrorCode::BadInput, "protected `{protected}`");
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str),
+            Some("cross_format_overwrite"),
+            "protected `{protected}` must report cross_format_overwrite"
+        );
+        assert!(app_wd.session().is_dirty(), "refused save must preserve dirty flag");
+    }
+    assert_eq!(fs::read(workdir.path().join("study.curvebook")).map_err(err_s)?, project_bytes);
+    assert_eq!(fs::read(workdir.path().join("disguised.cbplate")).map_err(err_s)?, project_bytes);
+    assert!(!workdir.path().join("study.curvebook.cbplate").exists());
+
+    // 4. Invalid UTF-8 on load fails cleanly with `CorruptData`.
+    fs::write(workdir.path().join("bad_utf8.cbplate"), [0xff_u8, 0xfe_u8, 0x00_u8]).map_err(err_s)?;
+    assert_eq!(
+        run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("bad_utf8.cbplate") })
+            .expect_err("invalid UTF-8 .cbplate must fail")
+            .code,
+        ErrorCode::CorruptData
+    );
     Ok(())
 }

@@ -1083,7 +1083,7 @@ fn aud_08_progress_modal_pointer_hover_crop_raster_and_rebound_copy_paste_guards
 // Five-Stage WorkflowRun Harness Self-Tests
 // ===========================================================================
 
-static SELF_TEST_GATE: LazyLock<RwLock<()>> = LazyLock::new(|| RwLock::named("r10_26_self_test_gate", ()));
+pub(crate) static SELF_TEST_GATE: LazyLock<RwLock<()>> = LazyLock::new(|| RwLock::named("r10_26_self_test_gate", ()));
 
 fn expect_err_contains<T: std::fmt::Debug>(res: Result<T, String>, needle: &str, ctx: &str) -> TestRes {
     let err = res.expect_err(ctx);

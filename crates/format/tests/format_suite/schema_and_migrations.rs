@@ -857,6 +857,49 @@ fn cbplate_v0_migration_forward_refusal_and_validation() -> TestResult {
 }
 
 #[test]
+fn cbplate_ensure_existing_not_newer_bytes_refuses_future_and_oversized() -> TestResult {
+    let plate96 = sample_plate_map(PlateGeometry::Wells96, "Standard 96-Well Screen")?;
+    let mut v0_omitted = serde_json::to_value(&plate96)?;
+    if let Some(obj) = v0_omitted.as_object_mut() {
+        obj.remove("format_version");
+    }
+    let mut v0_zero = serde_json::to_value(&plate96)?;
+    if let Some(obj) = v0_zero.as_object_mut() {
+        obj.insert(String::from("format_version"), json!(0_u32));
+    }
+    let mut v2_val = serde_json::to_value(&plate96)?;
+    if let Some(obj) = v2_val.as_object_mut() {
+        obj.insert(String::from("format_version"), json!(2_u32));
+    }
+    let mut huge_ver_val = serde_json::to_value(&plate96)?;
+    if let Some(obj) = huge_ver_val.as_object_mut() {
+        obj.insert(String::from("format_version"), json!(9_999_999_999_999_u64));
+    }
+
+    assert_eq!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(b""), Ok(()));
+    assert_eq!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(b"not-json"), Ok(()));
+    assert_eq!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(b"[1, 2, 3]"), Ok(()));
+    assert_eq!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(serde_json::to_string(&v0_omitted)?.as_bytes()), Ok(()));
+    assert_eq!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(serde_json::to_string(&v0_zero)?.as_bytes()), Ok(()));
+    assert_eq!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(serialize_cbplate_json(&plate96, false)?.as_bytes()), Ok(()));
+    assert_eq!(
+        curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(serde_json::to_string(&v2_val)?.as_bytes()),
+        Err(FormatError::UnsupportedSchemaVersion { version: 2, max_supported: 1 })
+    );
+    assert_eq!(
+        curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(serde_json::to_string(&huge_ver_val)?.as_bytes()),
+        Err(FormatError::UnsupportedSchemaVersion { version: u32::MAX, max_supported: 1 })
+    );
+    assert!(matches!(curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(br#"{"format_version":"two"}"#), Err(FormatError::Json(_))));
+    let oversized = vec![b' '; curvebook_format::MAX_PLATE_MAP_FILE_BYTES + 1];
+    assert!(matches!(
+        curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(&oversized),
+        Err(FormatError::FileTooLarge { limit_bytes, .. }) if limit_bytes == curvebook_format::MAX_PLATE_MAP_FILE_BYTES
+    ));
+    Ok(())
+}
+
+#[test]
 fn r1_s06_06_valid_document_round_trips_archive_and_unpacked_dir() -> Result<(), FormatError> {
     let doc = build_rich_valid_project()?;
     assert_eq!(open_project_bytes(&save_project_bytes(&doc)?)?, doc);

@@ -7,17 +7,64 @@ use crate::UiApp;
 use crate::egui_shell::intents::UiIntentOutcome;
 use crate::egui_shell::{import_wizard, plate_editor};
 
+fn validate_cbplate_raw_path(trimmed: &str) -> Result<(), EngineError> {
+    if trimmed.contains('\0') {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "plate map path must not contain NUL bytes"));
+    }
+    if trimmed.ends_with('/') || trimmed.ends_with('\\') || trimmed == "." || trimmed.ends_with("/.") || trimmed.ends_with("\\.") {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "plate map path must name a file, not a directory"));
+    }
+    Ok(())
+}
+
+fn normalize_cbplate_save_path(trimmed: &str) -> std::path::PathBuf {
+    let mut path = std::path::PathBuf::from(trimmed);
+    let has_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(curvebook_format::PLATE_MAP_EXTENSION));
+    let is_protected_native = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(curvebook_format::EXTENSION) || e.eq_ignore_ascii_case(curvebook_format::TEMPLATE_EXTENSION))
+        || path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
+    if !has_ext
+        && !is_protected_native
+        && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
+    {
+        path.set_file_name(format!("{file_name}.{}", curvebook_format::PLATE_MAP_EXTENSION));
+    }
+    path
+}
+
 pub(super) fn execute_save_plate_map_file(app: &mut UiApp, raw_path: &str) -> Result<UiIntentOutcome, EngineError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         app.grid.import_reshape.plate_status_message = Some(String::from("Enter a .cbplate file path before saving."));
         return Err(EngineError::with_code(ErrorCode::BadInput, "enter a .cbplate file path before saving"));
     }
-    let mut path = std::path::PathBuf::from(trimmed);
-    let has_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(curvebook_format::PLATE_MAP_EXTENSION));
-    if !has_ext {
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("plate_layout");
-        path.set_file_name(format!("{file_name}.{}", curvebook_format::PLATE_MAP_EXTENSION));
+    if let Err(err) = validate_cbplate_raw_path(trimmed) {
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+        return Err(err);
+    }
+    let path = normalize_cbplate_save_path(trimmed);
+    let path_str = path.to_string_lossy().into_owned();
+
+    let existing_bytes =
+        app.session().path_policy().read_binary_file_if_exists(&path_str, "plate map file", curvebook_format::MAX_PLATE_MAP_FILE_BYTES).map_err(
+            |err| {
+                app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+                err
+            },
+        )?;
+    if path.file_name().is_none() {
+        let err = EngineError::with_code(ErrorCode::BadInput, "plate map path must name a file, not a directory");
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+        return Err(err);
+    }
+    if let Some(bytes) = existing_bytes {
+        curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(&bytes).map_err(|err| {
+            let engine_err = EngineError::from(err);
+            app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {engine_err}"));
+            engine_err
+        })?;
     }
 
     let geom = if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::Plate384 {
@@ -34,16 +81,20 @@ pub(super) fn execute_save_plate_map_file(app: &mut UiApp, raw_path: &str) -> Re
         app.grid.import_reshape.x_title.trim().to_owned()
     };
     let file = curvebook_format::PlateMapFile::new(name, geom, x_title, roles).map_err(|err| {
-        let msg = err.to_string();
-        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {msg}"));
-        EngineError::with_code(ErrorCode::BadInput, msg)
+        let engine_err = EngineError::from(err);
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {engine_err}"));
+        engine_err
     })?;
-    curvebook_format::save_cbplate_file(&path, &file, true).map_err(|err| {
-        let msg = err.to_string();
-        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {msg}"));
-        EngineError::with_code(ErrorCode::Conflict, msg)
+    let json = curvebook_format::serialize_cbplate_json(&file, true).map_err(|err| {
+        let engine_err = EngineError::from(err);
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {engine_err}"));
+        engine_err
     })?;
-    let path_str = path.to_string_lossy().into_owned();
+    let _ = app.session().write_guarded_export(&path_str, json.as_bytes(), curvebook_format::PLATE_MAP_EXTENSION).map_err(|err| {
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+        err
+    })?;
+
     app.grid.import_reshape.plate_template_path = path_str.clone();
     app.grid.import_reshape.plate_status_message = Some(format!("Saved .cbplate ({} wells): {path_str}", file.wells.len()));
     app.egui_views.import_wizard.plate_cbplate_path_draft = path_str;
@@ -56,10 +107,24 @@ pub(super) fn execute_load_plate_map_file(app: &mut UiApp, raw_path: &str) -> Re
         app.grid.import_reshape.plate_status_message = Some(String::from("Enter a .cbplate file path before loading."));
         return Err(EngineError::with_code(ErrorCode::BadInput, "enter a .cbplate file path before loading"));
     }
-    let file = curvebook_format::load_cbplate_file(std::path::Path::new(trimmed)).map_err(|err| {
-        let msg = err.to_string();
+    if let Err(err) = validate_cbplate_raw_path(trimmed) {
+        app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {err}"));
+        return Err(err);
+    }
+    let bytes =
+        app.session().path_policy().read_binary_file(trimmed, "plate map file", curvebook_format::MAX_PLATE_MAP_FILE_BYTES).map_err(|err| {
+            app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {err}"));
+            err
+        })?;
+    let raw = String::from_utf8(bytes).map_err(|err| {
+        let msg = format!("plate map file `{trimmed}` is not valid UTF-8: {err}");
         app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {msg}"));
-        EngineError::with_code(ErrorCode::BadInput, msg)
+        EngineError::with_code(ErrorCode::CorruptData, msg)
+    })?;
+    let file = curvebook_format::parse_cbplate_json(&raw).map_err(|err| {
+        let engine_err = EngineError::from(err);
+        app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {engine_err}"));
+        engine_err
     })?;
     app.grid.import_reshape.mode = match file.geometry {
         curvebook_doc::PlateGeometry::Wells96 => crate::grid_view::ImportReshapeMode::Plate96,
