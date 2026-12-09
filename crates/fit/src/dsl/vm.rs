@@ -16,9 +16,8 @@ use crate::dsl::ast::{BinaryKind, BuiltinFn, CompiledProgram, OpCode, UnaryKind}
 use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedBudgetGuard};
 use crate::dsl::limits::MAX_VM_STEPS;
 use crate::dsl::special::{
-    bessel_i0_counted, bessel_i1_counted, bessel_in_counted, bessel_j0, bessel_j1, bessel_jn_counted, bessel_k0, bessel_k1, bessel_kn_counted,
-    bessel_y0, bessel_y1, bessel_yn_counted, binomial_upper_tail, confluent_u_counted, factorial_f64, hyp1f1_counted, hyp2f1_counted, ln_gamma_abs,
-    parse_bessel_order,
+    binomial_upper_tail, dsl_bessel_i, dsl_bessel_j, dsl_bessel_k, dsl_bessel_y, dsl_confluent_u, dsl_hyp1f1, dsl_hyp2f1, factorial_f64,
+    ln_gamma_abs, parse_bessel_order,
 };
 
 pub(in crate::dsl) trait CurveTransformHost {
@@ -541,40 +540,28 @@ pub(in crate::dsl) fn eval_builtin_counted(bf: BuiltinFn, a: &[f64], max_work: u
 }
 
 fn eval_special_or_dist_builtin(bf: BuiltinFn, a: &[f64], max_work: usize) -> (Option<f64>, usize) {
+    let (res, work, exceeded) = with_math_work_budget(max_work, || eval_simple_special_or_dist(bf, a));
+    if exceeded { (None, max_work.saturating_add(1)) } else { (res, work.max(1)) }
+}
+
+fn eval_bessel_or_hypergeom(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
     match bf {
-        BuiltinFn::BesselJn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_jn_counted(n, a[1], max_work)
-        }
-        BuiltinFn::BesselYn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_yn_counted(n, a[1], max_work)
-        }
-        BuiltinFn::BesselI0 => bessel_i0_counted(a[0], max_work),
-        BuiltinFn::BesselI1 => bessel_i1_counted(a[0], max_work),
-        BuiltinFn::BesselIn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_in_counted(n, a[1], max_work)
-        }
-        BuiltinFn::BesselKn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_kn_counted(n, a[1], max_work)
-        }
-        BuiltinFn::Hyp1F1 => hyp1f1_counted(a[0], a[1], a[2], max_work),
-        BuiltinFn::Hyp2F1 => hyp2f1_counted(a[0], a[1], a[2], a[3], max_work),
-        BuiltinFn::ConfluentU => confluent_u_counted(a[0], a[1], a[2], max_work),
-        other => {
-            let (res, work, exceeded) = with_math_work_budget(max_work, || eval_simple_special_or_dist(other, a));
-            if exceeded { (None, max_work.saturating_add(1)) } else { (res, work.max(1)) }
-        }
+        BuiltinFn::BesselJ0 => dsl_bessel_j(0, a[0]),
+        BuiltinFn::BesselJ1 => dsl_bessel_j(1, a[0]),
+        BuiltinFn::BesselJn => dsl_bessel_j(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselY0 => dsl_bessel_y(0, a[0]),
+        BuiltinFn::BesselY1 => dsl_bessel_y(1, a[0]),
+        BuiltinFn::BesselYn => dsl_bessel_y(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselI0 => dsl_bessel_i(0, a[0]),
+        BuiltinFn::BesselI1 => dsl_bessel_i(1, a[0]),
+        BuiltinFn::BesselIn => dsl_bessel_i(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselK0 => dsl_bessel_k(0, a[0]),
+        BuiltinFn::BesselK1 => dsl_bessel_k(1, a[0]),
+        BuiltinFn::BesselKn => dsl_bessel_k(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::Hyp1F1 => dsl_hyp1f1(a[0], a[1], a[2]),
+        BuiltinFn::Hyp2F1 => dsl_hyp2f1(a[0], a[1], a[2], a[3]),
+        BuiltinFn::ConfluentU => dsl_confluent_u(a[0], a[1], a[2]),
+        _ => None,
     }
 }
 
@@ -628,13 +615,7 @@ fn eval_simple_special_or_dist(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
         BuiltinFn::LnGamma => ln_gamma_abs(a[0])?,
         BuiltinFn::Beta => beta(a[0], a[1]).ok()?,
         BuiltinFn::Digamma => digamma(a[0]).ok()?,
-        BuiltinFn::BesselJ0 => bessel_j0(a[0]),
-        BuiltinFn::BesselJ1 => bessel_j1(a[0]),
-        BuiltinFn::BesselY0 => bessel_y0(a[0])?,
-        BuiltinFn::BesselY1 => bessel_y1(a[0])?,
-        BuiltinFn::BesselK0 => bessel_k0(a[0])?,
-        BuiltinFn::BesselK1 => bessel_k1(a[0])?,
-        _ => return None,
+        other => eval_bessel_or_hypergeom(other, a)?,
     };
     Some(val)
 }

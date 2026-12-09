@@ -373,7 +373,7 @@ fn aud_03_01_02_dsl_branch_and_special_fn_budgets() {
     assert!(t0.elapsed().as_secs_f64() < 0.05, "besseli overflow should reject in O(1)");
     assert_eq!(dsl_compile("Y = besselk(2000, 2000)").eval(&[0.0], &[], 0), Some(0.0));
 
-    for (call, count) in [("besseli(1000, 1000)", 200), ("besseljn(5000, 5000)", 40), ("besselk(1500, 1000)", 80)] {
+    for (call, count) in [("besseli(1000, 1000)", 400), ("besseljn(5000, 5000)", 40), ("besselk(1500, 1000)", 80)] {
         let src = format!("s = 0\n{}Y = s", format!("s = s + {call}\n").repeat(count));
         let m = dsl_compile(&src);
         let t = Instant::now();
