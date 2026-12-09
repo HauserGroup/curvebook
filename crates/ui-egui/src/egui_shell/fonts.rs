@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use curvebook_math::SafeClamp as _;
-use curvebook_platform::fs::{read_regular_file_bytes_if_exists, read_regular_file_utf8};
 use curvebook_text::BUNDLED_FONTS;
 use curvebook_text::metrics::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
+
+use crate::font_discovery::{cached_host_fonts, discover_env_fonts_in_dir};
 
 /// Required UI and scientific symbols guaranteed to have non-missing glyph coverage in `egui`
 /// (`R15.1` font & symbol gate).
@@ -84,12 +85,6 @@ pub enum NumeralFontStrategy {
     /// Cap-height-matched system monospace fallback when no proportional face has uniform digits.
     MonospaceFallback,
 }
-
-const MAX_FONT_FILE_BYTES: usize = 48 * 1024 * 1024;
-const MAX_MANIFEST_BYTES: usize = 256 * 1024;
-const MAX_ENV_FONT_FILES: usize = 48;
-const MAX_OS_FONT_FILES: usize = 36;
-const MAX_DIR_DEPTH: usize = 3;
 
 type SharedFontBlob = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
@@ -232,20 +227,35 @@ pub fn face_has_uniform_ascii_digits(bytes: &[u8], face_index: u32) -> bool {
     (max_adv - min_adv) <= 0.005
 }
 
+fn cached_default_font_bundle() -> &'static (egui::FontDefinitions, bool, bool) {
+    static DEFAULT_FONT_DEFS: OnceLock<(egui::FontDefinitions, bool, bool)> = OnceLock::new();
+    DEFAULT_FONT_DEFS.get_or_init(|| {
+        let built = build_egui_font_definitions();
+        let has_num = built.definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
+        (built.definitions, built.report.bold_face_loaded, has_num)
+    })
+}
+
+/// Return process-wide cached default [`egui::FontDefinitions`] when `CURVEBOOK_FONTS_DIR` is
+/// unset, avoiding redundant `fontdb` indexing and SFNT metric parsing across test/window setups (`CB-454`).
+#[must_use]
+pub fn default_egui_font_definitions_cached() -> egui::FontDefinitions {
+    let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
+    if has_env_override {
+        return build_egui_font_definitions().definitions;
+    }
+    cached_default_font_bundle().0.clone()
+}
+
 /// Install [`egui::FontDefinitions`] into `ctx`, reusing a process-wide cached default build when
 /// `CURVEBOOK_FONTS_DIR` is unset so offscreen inspection/raster passes do not re-index host fonts.
 pub fn install_default_egui_fonts_cached(ctx: &egui::Context) {
-    static DEFAULT_FONT_DEFS: OnceLock<(egui::FontDefinitions, bool, bool)> = OnceLock::new();
     let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
     if has_env_override {
         let _ = install_egui_fonts(ctx);
         return;
     }
-    let (defs, has_bold, has_numeral) = DEFAULT_FONT_DEFS.get_or_init(|| {
-        let built = build_egui_font_definitions();
-        let has_num = built.definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
-        (built.definitions, built.report.bold_face_loaded, has_num)
-    });
+    let (defs, has_bold, has_numeral) = cached_default_font_bundle();
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY), *has_bold);
         d.insert_temp(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY), *has_numeral);
@@ -274,8 +284,9 @@ pub fn build_egui_font_definitions_for_platform(config: &FontDiscoveryConfig, pl
         load_bundled_into_db(&mut db, &mut bundled_ids);
     }
     if config.include_os_fonts {
-        for blob in cached_host_font_blobs() {
-            let ids = db.load_font_source(fontdb::Source::Binary(Arc::clone(blob)));
+        for font in cached_host_fonts() {
+            let blob: SharedFontBlob = Arc::clone(&font.bytes) as SharedFontBlob;
+            let ids = db.load_font_source(fontdb::Source::Binary(blob));
             os_ids.extend(ids);
         }
     }
@@ -874,335 +885,10 @@ fn load_bundled_into_db(db: &mut fontdb::Database, out_ids: &mut Vec<fontdb::ID>
 }
 
 fn load_dir_into_db(dir: &Path, db: &mut fontdb::Database, out_ids: &mut Vec<fontdb::ID>) {
-    let mut loaded_paths = HashSet::new();
-    let manifest_specs = [(dir.join("fonts").join("manifest.txt"), dir.join("fonts")), (dir.join("manifest.txt"), dir.to_path_buf())];
-    for (manifest_path, base_dir) in manifest_specs {
-        let Ok(canonical_base) = std::fs::canonicalize(&base_dir) else {
-            continue;
-        };
-        if let Ok(text) = read_regular_file_utf8(&manifest_path, MAX_MANIFEST_BYTES) {
-            for line in text.lines() {
-                let rel = line.split('#').next().unwrap_or_default().trim();
-                if rel.is_empty() {
-                    continue;
-                }
-                let rel_path = Path::new(rel);
-                if rel_path.is_absolute() || !rel_path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
-                    continue;
-                }
-                let candidate = base_dir.join(rel_path);
-                let Ok(canonical_candidate) = std::fs::canonicalize(&candidate) else {
-                    continue;
-                };
-                if !canonical_candidate.starts_with(&canonical_base) {
-                    continue;
-                }
-                if loaded_paths.len() >= MAX_ENV_FONT_FILES {
-                    break;
-                }
-                if is_sfnt_extension(&canonical_candidate)
-                    && !loaded_paths.contains(&canonical_candidate)
-                    && let Some(blob) = read_font_blob(&canonical_candidate)
-                {
-                    loaded_paths.insert(canonical_candidate);
-                    out_ids.extend(db.load_font_source(fontdb::Source::Binary(blob)));
-                }
-            }
-        }
+    for font in discover_env_fonts_in_dir(dir) {
+        let blob: SharedFontBlob = font.bytes;
+        out_ids.extend(db.load_font_source(fontdb::Source::Binary(blob)));
     }
-
-    if let Ok(canonical_dir) = std::fs::canonicalize(dir) {
-        let mut discovered = Vec::new();
-        collect_sfnt_files_bounded(dir, 0, MAX_ENV_FONT_FILES, &mut discovered);
-        discovered.sort();
-        for path in discovered {
-            if loaded_paths.len() >= MAX_ENV_FONT_FILES {
-                break;
-            }
-            let Ok(dedup_key) = std::fs::canonicalize(&path) else {
-                continue;
-            };
-            if !dedup_key.starts_with(&canonical_dir) {
-                continue;
-            }
-            if !loaded_paths.contains(&dedup_key)
-                && let Some(blob) = read_font_blob(&dedup_key)
-            {
-                loaded_paths.insert(dedup_key);
-                out_ids.extend(db.load_font_source(fontdb::Source::Binary(blob)));
-            }
-        }
-    }
-}
-
-fn cached_host_font_blobs() -> &'static [SharedFontBlob] {
-    static HOST_BLOBS: OnceLock<Vec<SharedFontBlob>> = OnceLock::new();
-    HOST_BLOBS.get_or_init(discover_host_font_blobs)
-}
-
-fn discover_host_font_blobs() -> Vec<SharedFontBlob> {
-    let mut seen_paths = HashSet::new();
-    let mut blobs = Vec::new();
-
-    for candidate in curated_os_font_candidates() {
-        if blobs.len() >= MAX_OS_FONT_FILES {
-            break;
-        }
-        let path = Path::new(candidate);
-        if !seen_paths.contains(path)
-            && let Some(blob) = read_font_blob(path)
-        {
-            seen_paths.insert(path.to_path_buf());
-            blobs.push(blob);
-        }
-    }
-
-    let curated_found = !blobs.is_empty();
-    // Also traverse standard OS font directories cleanly (bounded, zero memmap) so fonts
-    // installed in distro-specific paths or user font directories are always discoverable.
-    // Once curated primary faces are loaded, skip unrelated serif/display/TeX files so cold
-    // startup avoids unnecessary disk reads across large system font trees.
-    let mut dir_candidates = Vec::new();
-    for dir in os_font_directories() {
-        if dir_candidates.len() >= MAX_OS_FONT_FILES * 2 {
-            break;
-        }
-        collect_sfnt_files_bounded(&dir, 0, MAX_OS_FONT_FILES * 2, &mut dir_candidates);
-    }
-    dir_candidates.sort();
-    for path in dir_candidates {
-        if blobs.len() >= MAX_OS_FONT_FILES {
-            break;
-        }
-        if is_skipped_huge_bitmap_font(&path) || seen_paths.contains(&path) || (curated_found && !is_relevant_host_font_filename(&path)) {
-            continue;
-        }
-        if let Some(blob) = read_font_blob(&path) {
-            seen_paths.insert(path);
-            blobs.push(blob);
-        }
-    }
-
-    blobs
-}
-
-fn os_font_directories() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(home).join("Library/Fonts"));
-        }
-        dirs.push(PathBuf::from("/Library/Fonts"));
-        dirs.push(PathBuf::from("/System/Library/Fonts/Supplemental"));
-        dirs.push(PathBuf::from("/System/Library/Fonts"));
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(local).join("Microsoft/Windows/Fonts"));
-        }
-        if let Some(win) = std::env::var_os("WINDIR").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(win).join("Fonts"));
-        } else {
-            dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(data_home).join("fonts"));
-        } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            let home_dir = PathBuf::from(home);
-            dirs.push(home_dir.join(".local/share/fonts"));
-            dirs.push(home_dir.join(".fonts"));
-        }
-        dirs.push(PathBuf::from("/usr/local/share/fonts"));
-        dirs.push(PathBuf::from("/usr/share/fonts"));
-    }
-    dirs
-}
-
-fn curated_os_font_candidates() -> &'static [&'static str] {
-    #[cfg(target_os = "macos")]
-    {
-        &[
-            "/System/Library/Fonts/SFNS.ttf",
-            "/System/Library/Fonts/HelveticaNeue.ttc",
-            "/System/Library/Fonts/LucidaGrande.ttc",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-            "/System/Library/Fonts/SFNSMono.ttf",
-            "/System/Library/Fonts/Menlo.ttc",
-            "/System/Library/Fonts/Supplemental/Courier New.ttf",
-            "/System/Library/Fonts/Apple Symbols.ttf",
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-            "/System/Library/Fonts/GeezaPro.ttc",
-            "/System/Library/Fonts/Supplemental/Damascus.ttc",
-            "/System/Library/Fonts/Supplemental/ArialHB.ttc",
-            "/System/Library/Fonts/SFArabic.ttf",
-        ]
-    }
-    #[cfg(target_os = "windows")]
-    {
-        &[
-            r"C:\Windows\Fonts\SegUIVar.ttf",
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-            r"C:\Windows\Fonts\tahoma.ttf",
-            r"C:\Windows\Fonts\consola.ttf",
-            r"C:\Windows\Fonts\cour.ttf",
-            r"C:\Windows\Fonts\seguisym.ttf",
-            r"C:\Windows\Fonts\msyh.ttc",
-            r"C:\Windows\Fonts\msgothic.ttc",
-            r"C:\Windows\Fonts\malgun.ttf",
-        ]
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        &[
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
-            "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        ]
-    }
-}
-
-fn is_skipped_huge_bitmap_font(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    lower.contains("emoji") || lower.contains("lastresort")
-}
-
-fn is_relevant_host_font_filename(path: &Path) -> bool {
-    const RELEVANT_TOKENS: &[&str] = &[
-        "sans",
-        "mono",
-        "inter",
-        "dejavu",
-        "liberation",
-        "noto",
-        "ubuntu",
-        "roboto",
-        "cantarell",
-        "segoe",
-        "arial",
-        "helvetica",
-        "sfns",
-        "sfpro",
-        "sfarabic",
-        "sfcompact",
-        "menlo",
-        "consola",
-        "courier",
-        "symbol",
-        "stix",
-        "cambria",
-        "hiragino",
-        "pingfang",
-        "heiti",
-        "gothic",
-        "mincho",
-        "meiryo",
-        "malgun",
-        "msyh",
-        "yahei",
-        "simhei",
-        "simsun",
-        "geeza",
-        "damascus",
-        "tahoma",
-        "arabic",
-        "hebrew",
-        "cjk",
-        "han",
-        "apple",
-        "lucida",
-        "fira",
-        "source",
-        "ibm",
-        "plex",
-        "jetbrains",
-        "hack",
-        "cascadia",
-    ];
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    RELEVANT_TOKENS.iter().any(|tok| lower.contains(tok))
-}
-
-fn read_font_blob(path: &Path) -> Option<SharedFontBlob> {
-    let bytes = read_regular_file_bytes_if_exists(path, MAX_FONT_FILE_BYTES).ok()??;
-    if bytes.is_empty() {
-        return None;
-    }
-    let blob: SharedFontBlob = Arc::new(bytes);
-    Some(blob)
-}
-
-fn collect_sfnt_files_bounded(dir: &Path, depth: usize, cap: usize, out: &mut Vec<PathBuf>) {
-    if depth > MAX_DIR_DEPTH || out.len() >= cap {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut subdirs = Vec::new();
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            subdirs.push(path);
-        } else if is_sfnt_extension(&path) {
-            files.push(path);
-        }
-    }
-    files.sort();
-    for path in files {
-        if out.len() >= cap {
-            return;
-        }
-        out.push(path);
-    }
-    subdirs.sort();
-    for sub in subdirs {
-        if out.len() >= cap {
-            return;
-        }
-        collect_sfnt_files_bounded(&sub, depth + 1, cap, out);
-    }
-}
-
-fn is_sfnt_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("ttc"))
 }
 
 #[cfg(test)]

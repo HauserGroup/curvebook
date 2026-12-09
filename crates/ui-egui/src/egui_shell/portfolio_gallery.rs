@@ -3,7 +3,7 @@
 //! `NameAsc` / `SeriesOrRows`), batch workflows, card context menu, and keyboard grid nav.
 
 use curvebook_math::SafeClamp;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use curvebook_doc::{ProjectDocument, SheetFolderKind, SheetId, TableArchetype};
 use egui::{Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2};
@@ -1007,10 +1007,29 @@ pub(super) fn render_portfolio_gallery(
         io.views.center_stage.last_synced_gallery_search = app.nav.gallery.search_query.clone();
     }
     let effective_search = io.views.center_stage.gallery_search.clone();
-    let cards = app.nav.build_gallery_cards_with(doc, &effective_search, app.nav.gallery.sort_order, app.nav.gallery.current_family_only);
-    let counts = GalleryFolderCounts::from_document(doc);
     let selected_ids_snapshot = app.nav.gallery.selected_ids.clone();
     let sort_order = app.nav.gallery.sort_order;
+    let cache_key = crate::egui_shell::center_stage::GalleryCardsCacheKey {
+        mutation_seq: app.mutation_seq(),
+        filter_folder: app.nav.gallery.filter_folder,
+        search_query: effective_search.clone(),
+        sort_order,
+        current_family_only: app.nav.gallery.current_family_only,
+        active_sheet_id: doc.active_sheet_id.clone(),
+    };
+    let cards: Vec<PortfolioCard> = if let Some((cached_key, cached_cards)) = io.views.center_stage.gallery_cards_cache.as_mut()
+        && *cached_key == cache_key
+    {
+        for card in cached_cards.iter_mut() {
+            card.selected = selected_ids_snapshot.contains(&card.sheet_id);
+        }
+        cached_cards.clone()
+    } else {
+        let built = app.nav.build_gallery_cards_with(doc, &effective_search, sort_order, app.nav.gallery.current_family_only);
+        io.views.center_stage.gallery_cards_cache = Some((cache_key, built.clone()));
+        built
+    };
+    let counts = GalleryFolderCounts::from_document(doc);
     let show_sections = app.nav.gallery.filter_folder.is_none() && sort_order.uses_collapsible_sections();
     let visible_ids: Vec<SheetId> = if show_sections {
         gallery_section_order(sort_order)
@@ -1021,10 +1040,15 @@ pub(super) fn render_portfolio_gallery(
     } else {
         cards.iter().map(|c| c.sheet_id.clone()).collect()
     };
-    let mut selected_ordered: Vec<SheetId> =
-        cards.iter().filter(|c| selected_ids_snapshot.contains(&c.sheet_id)).map(|c| c.sheet_id.clone()).collect();
+    let mut selected_seen: HashSet<&SheetId> = HashSet::with_capacity(selected_ids_snapshot.len());
+    let mut selected_ordered: Vec<SheetId> = Vec::with_capacity(selected_ids_snapshot.len());
+    for card in &cards {
+        if selected_ids_snapshot.contains(&card.sheet_id) && selected_seen.insert(&card.sheet_id) {
+            selected_ordered.push(card.sheet_id.clone());
+        }
+    }
     for id in &selected_ids_snapshot {
-        if !selected_ordered.contains(id) {
+        if selected_seen.insert(id) {
             selected_ordered.push(id.clone());
         }
     }

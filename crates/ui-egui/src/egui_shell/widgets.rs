@@ -84,34 +84,27 @@ fn choice_row(ui: &mut Ui, text: &str, enabled: bool) -> (Rect, Response, Color3
 
 /// Panel-style checkbox with a disabled state. Returns `true` when toggled.
 pub fn check(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> bool {
-    check3(ui, label, Some(value), enabled)
+    check_row_translated(ui, label, Some(value), enabled, None)
 }
 
 /// [`check`] with hover tooltip `tip`. Returns `true` when toggled.
 pub fn check_tip(ui: &mut Ui, label: &str, value: bool, enabled: bool, tip: &str) -> bool {
-    check3_tip(ui, label, Some(value), enabled, tip)
+    check_row_translated(ui, label, Some(value), enabled, Some(tip))
 }
 
 /// [`check3`] with hover tooltip `tip`. Returns `true` when clicked.
 pub fn check3_tip(ui: &mut Ui, label: &str, value: Option<bool>, enabled: bool, tip: &str) -> bool {
-    let text = tr_text(ui, label).into_owned();
-    let tip_text = tr_text(ui, tip).into_owned();
-    let (clicked, resp) = check_row(ui, &text, value, enabled);
-    if !tip_text.is_empty() {
-        resp.on_hover_text(tip_text);
-    }
-    clicked
+    check_row_translated(ui, label, value, enabled, Some(tip))
 }
 
 /// Three-state [`check`]: `None` shows an indeterminate dash. Returns `true` when clicked.
 pub fn check3(ui: &mut Ui, label: &str, value: Option<bool>, enabled: bool) -> bool {
-    let text = tr_text(ui, label).into_owned();
-    check_row(ui, &text, value, enabled).0
+    check_row_translated(ui, label, value, enabled, None)
 }
 
 /// [`check`] for untranslated user data names (sheet titles, datasets). Returns `true` when toggled.
 pub fn check_name(ui: &mut Ui, name: &str, value: bool) -> bool {
-    check_row(ui, name, Some(value), true).0
+    check_row_named(ui, name, name, Some(value), true).0
 }
 
 /// Checkbox without visible label text, exposing `name` to screen readers.
@@ -119,8 +112,16 @@ pub fn check_box(ui: &mut Ui, name: &str, value: bool, enabled: bool) -> bool {
     check_row_named(ui, "", name, Some(value), enabled).0
 }
 
-fn check_row(ui: &mut Ui, text: &str, value: Option<bool>, enabled: bool) -> (bool, Response) {
-    check_row_named(ui, text, text, value, enabled)
+fn check_row_translated(ui: &mut Ui, label: &str, value: Option<bool>, enabled: bool, tip: Option<&str>) -> bool {
+    let text = tr_text(ui, label).into_owned();
+    let (clicked, resp) = check_row_named(ui, &text, &text, value, enabled);
+    if let Some(tip_key) = tip {
+        let tip_text = tr_text(ui, tip_key).into_owned();
+        if !tip_text.is_empty() {
+            resp.on_hover_text(tip_text);
+        }
+    }
+    clicked
 }
 
 fn check_row_named(ui: &mut Ui, text: &str, name: &str, value: Option<bool>, enabled: bool) -> (bool, Response) {

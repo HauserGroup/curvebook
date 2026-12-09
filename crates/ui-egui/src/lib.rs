@@ -12,6 +12,7 @@ pub mod control_io;
 pub mod dialogs_canvas;
 pub use dialogs_canvas as dialogs_r9;
 pub mod egui_shell;
+pub(crate) mod font_discovery;
 pub mod grid_view;
 mod headless_render;
 pub mod i18n;

@@ -288,6 +288,13 @@ impl ShortcutRegistry {
     /// Returns an error without mutating `self` if the JSON is invalid, contains non-string or
     /// malformed shortcut values, or introduces duplicate conflicts among bindings.
     pub fn import_overrides_json(&mut self, raw_json: &str) -> Result<usize, String> {
+        const MAX_OVERRIDES_JSON_BYTES: usize = 256 * 1024;
+        const MAX_OVERRIDE_ENTRIES: usize = 1024;
+        const MAX_UNKNOWN_ID_WARNINGS: usize = 10;
+
+        if raw_json.len() > MAX_OVERRIDES_JSON_BYTES {
+            return Err(format!("shortcut overrides JSON exceeds maximum size of {MAX_OVERRIDES_JSON_BYTES} bytes"));
+        }
         let parsed: Value = serde_json::from_str(raw_json).map_err(|err| format!("invalid shortcut overrides JSON: {err}"))?;
         let Some(root_obj) = parsed.as_object() else {
             return Err(String::from("shortcut overrides JSON must be an object"));
@@ -299,8 +306,12 @@ impl ShortcutRegistry {
             }
             _ => root_obj,
         };
+        if overrides_map.len() > MAX_OVERRIDE_ENTRIES {
+            return Err(format!("shortcut overrides map exceeds maximum of {MAX_OVERRIDE_ENTRIES} entries"));
+        }
 
         let mut parsed_entries = Vec::with_capacity(overrides_map.len());
+        let mut unknown_warnings = 0usize;
         for (command_id, combo_val) in overrides_map {
             let Some(combo) = combo_val.as_str() else {
                 return Err(format!("shortcut override for `{command_id}` must be a string"));
@@ -308,8 +319,14 @@ impl ShortcutRegistry {
             if self.bindings.contains_key(command_id) {
                 parsed_entries.push((command_id.as_str(), combo));
             } else {
-                eprintln!("warning: ignoring shortcut override for unknown command `{command_id}`");
+                if unknown_warnings < MAX_UNKNOWN_ID_WARNINGS {
+                    eprintln!("warning: ignoring shortcut override for unknown command `{command_id}`");
+                }
+                unknown_warnings += 1;
             }
+        }
+        if unknown_warnings > MAX_UNKNOWN_ID_WARNINGS {
+            eprintln!("warning: suppressed {} additional unknown shortcut command IDs", unknown_warnings - MAX_UNKNOWN_ID_WARNINGS);
         }
 
         let mut staged = self.clone();
@@ -711,5 +728,22 @@ mod tests {
         assert!(!crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, false, true, true, false));
         assert!(crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, true, false, true, false));
         assert!(crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(false, true, false, false, false));
+    }
+
+    #[test]
+    fn import_overrides_json_enforces_size_and_entry_caps() {
+        let mut reg = ShortcutRegistry::default();
+        let oversized = format!("{{\"a\":\"{}\"}}", "x".repeat(256 * 1024 + 32));
+        assert!(reg.import_overrides_json(&oversized).is_err());
+
+        let mut many = String::from("{");
+        for i in 0..1030 {
+            if i > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!("\"unknown.cmd.{i}\":\"Cmd+Shift+F1\""));
+        }
+        many.push('}');
+        assert!(reg.import_overrides_json(&many).is_err());
     }
 }

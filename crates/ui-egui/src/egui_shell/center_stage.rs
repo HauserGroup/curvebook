@@ -23,7 +23,8 @@ use crate::egui_shell::results_view::{
     ResultsViewEguiState, render_horizontal_line_comparison_popup, render_results_view_for_sheet_with_options, trigger_horizontal_line_comparison,
 };
 use crate::egui_shell::sheet_find_bar::{
-    DataSheetFindMatch, DataSheetFindOverlay, ResultSheetFindOverlay, find_matches_in_data_sheet_cached, find_matches_in_result_sheet_cached,
+    DataSheetFindMatch, DataSheetFindOverlay, ResultSheetFindOverlay, find_matches_in_data_sheet_cached_bounded,
+    find_matches_in_result_sheet_cached_bounded,
     render_sheet_find_bar, set_active_find_locale,
 };
 use crate::egui_shell::welcome_hub::render_welcome_hub;
@@ -182,6 +183,19 @@ pub struct CenterStageEguiState {
     pub gallery_context_menu: Option<GalleryContextMenuState>,
     /// Active inline rename editor for a gallery card.
     pub gallery_renaming: Option<GalleryInlineRenameState>,
+    /// Memoized Portfolio Gallery cards keyed by `(mutation_seq, filter, query, sort, family_only, active_id)` (`CB-464`).
+    pub gallery_cards_cache: Option<(GalleryCardsCacheKey, Vec<crate::workspace_nav::PortfolioCard>)>,
+}
+
+/// Cache key for memoizing `PortfolioCard` builds in [`CenterStageEguiState`] (`CB-464`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalleryCardsCacheKey {
+    pub mutation_seq: u64,
+    pub filter_folder: Option<SheetFolderKind>,
+    pub search_query: String,
+    pub sort_order: crate::workspace_nav::GallerySortOrder,
+    pub current_family_only: bool,
+    pub active_sheet_id: Option<SheetId>,
 }
 
 impl Default for CenterStageEguiState {
@@ -223,6 +237,7 @@ impl Default for CenterStageEguiState {
             gallery_last_stage_w_pt: 720.0,
             gallery_context_menu: None,
             gallery_renaming: None,
+            gallery_cards_cache: None,
         }
     }
 }
@@ -502,7 +517,7 @@ fn sync_sheet_find_before_stage(
     let doc = app.document();
     if is_data && let Some(ds) = doc.data_sheet(sheet_id) {
         let _ = set_active_find_locale(sheet_id, &app.locale_preset);
-        let matches = find_matches_in_data_sheet_cached(
+        let found = find_matches_in_data_sheet_cached_bounded(
             app.mutation_seq(),
             ds,
             &views.sheet_find.query,
@@ -510,12 +525,12 @@ fn sync_sheet_find_before_stage(
             views.sheet_find.match_entire_cell,
             &app.locale_preset,
         );
-        views.sheet_find.sync_match_count(matches.len());
-        let overlay = DataSheetFindOverlay::from_matches(&matches, views.sheet_find.active_match_index);
+        views.sheet_find.sync_match_count_with_truncated(found.matches.len(), found.truncated);
+        let overlay = DataSheetFindOverlay::from_matches(&found.matches, views.sheet_find.active_match_index);
         views.column_grid.active_find_matches = (!overlay.is_empty()).then(|| overlay.to_grid_highlight());
         views.results_view.active_find_matches = None;
         if views.sheet_find.pending_scroll_to_active {
-            if let Some(active) = matches.get(views.sheet_find.active_match_index) {
+            if let Some(active) = found.matches.get(views.sheet_find.active_match_index) {
                 let target = match active {
                     DataSheetFindMatch::Cell(coord) => DataGridScrollTarget::Cell(*coord),
                     DataSheetFindMatch::ColumnTitle { col } => DataGridScrollTarget::ColumnTitle { col: *col },
@@ -525,12 +540,12 @@ fn sync_sheet_find_before_stage(
             }
             views.sheet_find.pending_scroll_to_active = false;
         }
-        return Some((true, false, matches.len()));
+        return Some((true, false, found.matches.len()));
     }
 
     if is_result && let Some(rs) = doc.result_sheet(sheet_id) {
         let active_tab_idx = views.results_view.active_tab_for_sheet(sheet_id, rs.tabs.len(), app.canvas_dialogs.result_view.active_tab_index);
-        let matches = find_matches_in_result_sheet_cached(
+        let found = find_matches_in_result_sheet_cached_bounded(
             app.mutation_seq(),
             rs,
             active_tab_idx,
@@ -539,12 +554,12 @@ fn sync_sheet_find_before_stage(
             views.sheet_find.match_case,
             views.sheet_find.match_entire_cell,
         );
-        views.sheet_find.sync_match_count(matches.len());
-        let overlay = ResultSheetFindOverlay::from_matches(&matches, views.sheet_find.active_match_index);
+        views.sheet_find.sync_match_count_with_truncated(found.matches.len(), found.truncated);
+        let overlay = ResultSheetFindOverlay::from_matches(&found.matches, views.sheet_find.active_match_index);
         views.results_view.active_find_matches = (!overlay.is_empty()).then(|| overlay.to_results_highlight(active_tab_idx));
         views.column_grid.active_find_matches = None;
         if views.sheet_find.pending_scroll_to_active {
-            if let Some(active) = matches.get(views.sheet_find.active_match_index) {
+            if let Some(active) = found.matches.get(views.sheet_find.active_match_index) {
                 if active.tab_idx != active_tab_idx {
                     views.results_view.per_sheet_active_tab.insert(sheet_id.clone(), active.tab_idx);
                     intents.push(UiIntent::SelectResultTab { index: active.tab_idx, sheet_id: Some(sheet_id.clone()) });
@@ -553,7 +568,7 @@ fn sync_sheet_find_before_stage(
             }
             views.sheet_find.pending_scroll_to_active = false;
         }
-        return Some((false, true, matches.len()));
+        return Some((false, true, found.matches.len()));
     }
 
     views.column_grid.active_find_matches = None;

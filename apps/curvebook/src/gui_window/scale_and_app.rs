@@ -21,7 +21,7 @@ const DEFAULT_WINDOW_HEIGHT_PT: f32 = 800.0;
 /// Build `egui` font definitions using `curvebook_ui_egui::egui_shell::fonts`, optionally prepending an extra CLI TTF override.
 #[must_use]
 pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefinitions {
-    let mut defs = curvebook_ui_egui::egui_shell::fonts::build_egui_font_definitions().definitions;
+    let mut defs = curvebook_ui_egui::egui_shell::fonts::default_egui_font_definitions_cached();
     if let Some(bytes) = extra_ttf
         && TrueTypeFont::parse(bytes).is_some()
     {

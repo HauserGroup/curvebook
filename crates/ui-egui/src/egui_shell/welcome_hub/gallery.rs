@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{
     ActionButtonSpec, ArchRailButtonSpec, LabelSpec, StepperSpec, WelcomeArchetypeChoice, WelcomeHubEguiState, WelcomeImportSource, WelcomeLeftMode,
     WelcomeMiddleCtx, WelcomeSchemaDraft, begin_pending_open, clear_pending_open, rect_visible_in_clip, render_action_button,
-    render_check_toggle_mut, render_clipped_text_label, render_disclosure_button, render_glyph_row_button, render_i64_stepper, render_pill_button,
+    render_check_toggle_mut, render_clipped_text_label, render_disclosure_button, render_glyph_row_button, render_int_stepper, render_pill_button,
     render_plain_clipped_label, render_plain_clipped_label_w, render_radio_grid_2col, render_radio_list, render_title_field, render_usize_stepper,
     render_wrapped_status_text,
 };
@@ -659,7 +659,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 cx.state.schema.survival_time_kind = idx;
             }
             ui.add_space(4.0);
-            cx.state.schema.survival_event_code = render_i64_stepper(
+            cx.state.schema.survival_event_code = render_int_stepper(
                 ui,
                 tokens,
                 cx.meta,
@@ -672,7 +672,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                     z_layer,
                 },
             );
-            cx.state.schema.survival_censored_code = render_i64_stepper(
+            cx.state.schema.survival_censored_code = render_int_stepper(
                 ui,
                 tokens,
                 cx.meta,

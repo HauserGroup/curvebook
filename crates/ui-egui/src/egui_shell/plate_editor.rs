@@ -377,10 +377,17 @@ fn render_plate_values_subtab(
                     Some(state.plate_source_row_draft.clone()),
                     true,
                 );
-                if ed.changed()
-                    && let Ok(n_row) = state.plate_source_row_draft.trim().parse::<usize>()
-                {
-                    update_ir(ir, intents, |n| n.plate_source_row_index = n_row);
+                let trimmed = state.plate_source_row_draft.trim();
+                let parsed_row = trimmed.parse::<usize>().ok();
+                if ed.changed() {
+                    if let Some(n_row) = parsed_row {
+                        update_ir(ir, intents, |n| n.plate_source_row_index = n_row);
+                    } else if trimmed.is_empty() {
+                        update_ir(ir, intents, |n| n.plate_source_row_index = 0);
+                    }
+                }
+                if !trimmed.is_empty() && parsed_row.is_none() {
+                    row.colored_label(tokens.link_red, "Expected non-negative integer");
                 }
             });
         }
@@ -398,10 +405,14 @@ fn render_plate_values_subtab(
                     Some(state.plate_source_xmin_draft.clone()),
                     true,
                 );
-                if e0.changed()
-                    && let Some(v) = parse_localized_number_input(&state.plate_source_xmin_draft, &app.locale_preset)
-                {
-                    update_ir(ir, intents, |n| n.plate_source_x_min = Some(v));
+                let xmin_trimmed = state.plate_source_xmin_draft.trim();
+                let xmin_parsed = parse_localized_number_input(xmin_trimmed, &app.locale_preset);
+                if e0.changed() {
+                    if xmin_trimmed.is_empty() {
+                        update_ir(ir, intents, |n| n.plate_source_x_min = None);
+                    } else if let Some(v) = xmin_parsed {
+                        update_ir(ir, intents, |n| n.plate_source_x_min = Some(v));
+                    }
                 }
                 row.label(tr(locale, "auc.x_max"));
                 let e1 = ui_kit::input_border_scope(row, tokens, |ui| {
@@ -415,10 +426,17 @@ fn render_plate_values_subtab(
                     Some(state.plate_source_xmax_draft.clone()),
                     true,
                 );
-                if e1.changed()
-                    && let Some(v) = parse_localized_number_input(&state.plate_source_xmax_draft, &app.locale_preset)
-                {
-                    update_ir(ir, intents, |n| n.plate_source_x_max = Some(v));
+                let xmax_trimmed = state.plate_source_xmax_draft.trim();
+                let xmax_parsed = parse_localized_number_input(xmax_trimmed, &app.locale_preset);
+                if e1.changed() {
+                    if xmax_trimmed.is_empty() {
+                        update_ir(ir, intents, |n| n.plate_source_x_max = None);
+                    } else if let Some(v) = xmax_parsed {
+                        update_ir(ir, intents, |n| n.plate_source_x_max = Some(v));
+                    }
+                }
+                if (!xmin_trimmed.is_empty() && xmin_parsed.is_none()) || (!xmax_trimmed.is_empty() && xmax_parsed.is_none()) {
+                    row.colored_label(tokens.link_red, "Expected finite number");
                 }
             });
         }

@@ -177,7 +177,8 @@ pub fn normalize_indexed_switch_tab_params(params: &Value) -> Result<(Value, Opt
 }
 
 /// Look up the `idx`-th tab widget in `meta` across `edit.tab.`, `fit.tab.`, and `result.tab.`
-/// prefix groups (in precedence order).
+/// prefix groups (in precedence order), falling back to any `tab.*`, `*.tab.*`, or `role == "tab"`
+/// widget (`CB-388`).
 #[must_use]
 pub fn find_indexed_tab_widget_in_meta(meta: &FrameInspectMeta, idx: usize) -> Option<&FrameInspectNodeMeta> {
     for prefix in ["edit.tab.", "fit.tab.", "result.tab."] {
@@ -189,7 +190,7 @@ pub fn find_indexed_tab_widget_in_meta(meta: &FrameInspectMeta, idx: usize) -> O
             matches.clear();
         }
     }
-    None
+    meta.entries.iter().filter(|w| w.widget_id.starts_with("tab.") || w.widget_id.contains(".tab.") || w.role == "tab").nth(idx)
 }
 
 /// Commit `intents` onto `app` once a frame pass has settled, keeping `views` synchronized with

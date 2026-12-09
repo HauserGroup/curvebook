@@ -388,7 +388,11 @@ pub(super) fn show_resolved_tooltip(
     let Some(spec) = resolve_structured_tooltip(enabled, disabled_reason, ellipsized, label, custom_tip) else {
         return resp;
     };
-    show_tooltip_for_control_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+    if spec.summary.is_some() {
+        show_domain_help_tooltip_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+    } else {
+        show_tooltip_for_control_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

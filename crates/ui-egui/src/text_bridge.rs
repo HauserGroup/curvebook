@@ -140,10 +140,12 @@ pub use desktop::DesktopTextMeasurer;
 #[cfg(any(test, feature = "test-support"))]
 mod desktop {
     use curvebook_math::SafeClamp;
-    use std::collections::BTreeMap;
-    use std::sync::OnceLock;
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Arc, OnceLock};
 
-    use curvebook_text::{RichText, SpanScript, SpanWeight, TextDirection, contains_rtl_script, is_rtl_locale, measure_text_pt, reorder_visual_bidi};
+    use curvebook_text::{
+        RichText, SpanScript, SpanWeight, TextDirection, contains_rtl_script, is_rtl_locale, measure_text_pt, reorder_visual_bidi, shape_bidi_runs,
+    };
 
     use super::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, TextMeasurer, UiTextStyle};
     use crate::theme::FontBook;
@@ -161,14 +163,46 @@ mod desktop {
     const PRECOMPUTED_NON_ASCII: &[char] =
         &['…', '–', '—', '±', '×', '÷', '≤', '≥', '≠', '≈', '°', 'µ', 'μ', 'α', 'β', 'γ', 'σ', 'Δ', '∑', '√', '•', '→', '←', '↑', '↓'];
 
+    const MAX_DYNAMIC_GLYPH_CACHE_ENTRIES: usize = 4096;
+
+    #[derive(Clone)]
+    struct DynamicGlyphCache(Arc<curvebook_platform::sync::Mutex<HashMap<char, CachedGlyphEntry>>>);
+
+    impl DynamicGlyphCache {
+        fn new() -> Self {
+            Self(Arc::new(curvebook_platform::sync::Mutex::named("text_bridge_dynamic_glyph_cache", HashMap::new())))
+        }
+
+        fn get(&self, ch: char) -> Option<CachedGlyphEntry> {
+            self.0.lock().ok().and_then(|guard| guard.get(&ch).copied())
+        }
+
+        fn insert(&self, ch: char, entry: CachedGlyphEntry) {
+            if let Ok(mut guard) = self.0.lock() {
+                if guard.len() >= MAX_DYNAMIC_GLYPH_CACHE_ENTRIES {
+                    guard.clear();
+                }
+                guard.insert(ch, entry);
+            }
+        }
+    }
+
+    impl std::fmt::Debug for DynamicGlyphCache {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("DynamicGlyphCache").finish_non_exhaustive()
+        }
+    }
+
     /// Desktop / headless CPU text measurer wrapping [`FontBook`] and `curvebook-text` clean-room
     /// outlines without any external font bundle requirement.
     #[derive(Debug, Clone)]
     pub struct DesktopTextMeasurer {
         font_book: FontBook,
         book_fingerprint: u64,
+        face_tabular_em: Vec<f64>,
         ascii_cache: [CachedGlyphEntry; 128],
         non_ascii_cache: BTreeMap<char, CachedGlyphEntry>,
+        dynamic_glyph_cache: DynamicGlyphCache,
     }
 
     impl Default for DesktopTextMeasurer {
@@ -208,7 +242,7 @@ mod desktop {
             for &ch in PRECOMPUTED_NON_ASCII {
                 non_ascii_cache.insert(ch, compute_cached_glyph_entry(&parsed, &face_tabular_em, ch));
             }
-            Self { font_book, book_fingerprint, ascii_cache, non_ascii_cache }
+            Self { font_book, book_fingerprint, face_tabular_em, ascii_cache, non_ascii_cache, dynamic_glyph_cache: DynamicGlyphCache::new() }
         }
 
         /// Return the process-wide cached default [`DesktopTextMeasurer`].
@@ -256,38 +290,13 @@ mod desktop {
             if let Some(&entry) = self.non_ascii_cache.get(&ch) {
                 return apply_cached_glyph(entry, ch, style, eff_size);
             }
+            if let Some(entry) = self.dynamic_glyph_cache.get(ch) {
+                return apply_cached_glyph(entry, ch, style, eff_size);
+            }
             let parsed = parsed_cache.get_or_insert_with(|| self.font_book.parsed_faces());
-            let tabular_digit =
-                (style.tabular_nums || matches!(style.family, FontFamilyKind::GridTabular | FontFamilyKind::UiMono)) && ch.is_ascii_digit();
-            for (face_idx, (_, ttf)) in parsed.iter().enumerate() {
-                if let Some(gid) = ttf.glyph_id(ch) {
-                    let raw_adv = if tabular_digit {
-                        tabular_digit_advance_em(ttf).max(0.55) * eff_size
-                    } else if style.family == FontFamilyKind::UiMono {
-                        0.60 * eff_size
-                    } else {
-                        ttf.advance_em(ch).unwrap_or_else(|| fallback_char_advance_em(ch)) * eff_size
-                    };
-                    let bold_pad = if style.weight == SpanWeight::Bold { 1.04 } else { 1.0 };
-                    return GlyphResolution {
-                        advance_px: (raw_adv * bold_pad).max(eff_size * 0.22),
-                        glyph_id: Some(gid),
-                        face_index: Some(face_idx),
-                        used_vector_fallback: false,
-                        missing_glyph: false,
-                    };
-                }
-            }
-            let fallback_em = if tabular_digit || style.family == FontFamilyKind::UiMono { 0.60 } else { fallback_char_advance_em(ch) };
-            let bold_pad = if style.weight == SpanWeight::Bold { 1.04 } else { 1.0 };
-            let has_vector = has_cleanroom_outline(ch);
-            GlyphResolution {
-                advance_px: (fallback_em * eff_size * bold_pad).max(eff_size * 0.22),
-                glyph_id: None,
-                face_index: None,
-                used_vector_fallback: has_vector,
-                missing_glyph: !has_vector && !ch.is_whitespace(),
-            }
+            let entry = compute_cached_glyph_entry(parsed, &self.face_tabular_em, ch);
+            self.dynamic_glyph_cache.insert(ch, entry);
+            apply_cached_glyph(entry, ch, style, eff_size)
         }
     }
 
@@ -440,36 +449,109 @@ mod desktop {
             let mut missing_glyph_count = 0usize;
 
             if let Some(rich) = &style.rich {
-                for span in &rich.spans {
-                    let (scale, y_off) = match span.script {
-                        SpanScript::Baseline => (span.scale.max(0.5), 0.0),
-                        SpanScript::Superscript => (span.scale.max(0.5) * 0.72, -size * 0.34),
-                        SpanScript::Subscript => (span.scale.max(0.5) * 0.72, size * 0.18),
-                    };
-                    let eff = size * scale;
-                    let span_style = UiTextStyle { weight: span.weight, slope: span.slope, ..style.clone() };
-                    let reordered = shape_visual_text(&span.text, direction);
-                    for ch in reordered.chars() {
-                        visual_text.push(ch);
-                        let res = self.resolve_glyph_fast(&mut parsed, ch, &span_style, eff);
-                        if res.missing_glyph {
-                            missing_glyph_count += 1;
+                let mut full_text = String::new();
+                let mut orig_byte_to_span = Vec::new();
+                for (span_idx, span) in rich.spans.iter().enumerate() {
+                    full_text.push_str(&span.text);
+                    orig_byte_to_span.resize(full_text.len(), span_idx);
+                }
+                let needs_bidi = direction == TextDirection::Rtl
+                    || contains_rtl_script(&full_text)
+                    || full_text.chars().any(is_bidi_format_char);
+                if !needs_bidi {
+                    for span in &rich.spans {
+                        let (scale, y_off) = match span.script {
+                            SpanScript::Baseline => (span.scale.max(0.5), 0.0),
+                            SpanScript::Superscript => (span.scale.max(0.5) * 0.72, -size * 0.34),
+                            SpanScript::Subscript => (span.scale.max(0.5) * 0.72, size * 0.18),
+                        };
+                        let eff = size * scale;
+                        let span_style = UiTextStyle { weight: span.weight, slope: span.slope, ..style.clone() };
+                        for ch in span.text.chars() {
+                            visual_text.push(ch);
+                            let res = self.resolve_glyph_fast(&mut parsed, ch, &span_style, eff);
+                            if res.missing_glyph {
+                                missing_glyph_count += 1;
+                            }
+                            glyphs.push(ShapedGlyphRun {
+                                ch,
+                                x_px: pen_x,
+                                y_px: y_off,
+                                advance_px: res.advance_px,
+                                glyph_id: res.glyph_id,
+                                face_index: res.face_index,
+                                font_scale: scale,
+                                weight: span.weight,
+                                slope: span.slope,
+                                color_override: span.color,
+                                used_vector_fallback: res.used_vector_fallback,
+                                missing_glyph: res.missing_glyph,
+                            });
+                            pen_x += res.advance_px;
                         }
-                        glyphs.push(ShapedGlyphRun {
-                            ch,
-                            x_px: pen_x,
-                            y_px: y_off,
-                            advance_px: res.advance_px,
-                            glyph_id: res.glyph_id,
-                            face_index: res.face_index,
-                            font_scale: scale,
-                            weight: span.weight,
-                            slope: span.slope,
-                            color_override: span.color,
-                            used_vector_fallback: res.used_vector_fallback,
-                            missing_glyph: res.missing_glyph,
-                        });
-                        pen_x += res.advance_px;
+                    }
+                } else if !rich.spans.is_empty() {
+                    let (prepared, prep_byte_to_span, added_isolates) = if direction == TextDirection::Rtl {
+                        isolate_rtl_scientific_spans_with_spans(&full_text, &orig_byte_to_span)
+                    } else {
+                        (full_text, orig_byte_to_span.into_iter().map(Some).collect(), false)
+                    };
+                    let runs = shape_bidi_runs(&prepared, direction);
+                    for run in runs {
+                        let mut char_spans = Vec::new();
+                        if let Some(logical_slice) = prepared.get(run.start_byte..run.end_byte) {
+                            for (rel_byte, ch) in logical_slice.char_indices() {
+                                if added_isolates && matches!(ch, '\u{2066}' | '\u{2069}') {
+                                    continue;
+                                }
+                                let abs_byte = run.start_byte + rel_byte;
+                                if let Some(Some(s_idx)) = prep_byte_to_span.get(abs_byte).copied() {
+                                    char_spans.push(s_idx);
+                                }
+                            }
+                        }
+                        if run.direction == TextDirection::Rtl {
+                            char_spans.reverse();
+                        }
+                        let fallback_span_idx = char_spans.first().copied().unwrap_or(0);
+                        let mut char_pos = 0usize;
+                        for ch in run.text.chars() {
+                            if added_isolates && matches!(ch, '\u{2066}' | '\u{2069}') {
+                                continue;
+                            }
+                            let span_idx = char_spans.get(char_pos).copied().unwrap_or(fallback_span_idx);
+                            char_pos += 1;
+                            let Some(span) = rich.spans.get(span_idx) else {
+                                continue;
+                            };
+                            let (scale, y_off) = match span.script {
+                                SpanScript::Baseline => (span.scale.max(0.5), 0.0),
+                                SpanScript::Superscript => (span.scale.max(0.5) * 0.72, -size * 0.34),
+                                SpanScript::Subscript => (span.scale.max(0.5) * 0.72, size * 0.18),
+                            };
+                            let eff = size * scale;
+                            let span_style = UiTextStyle { weight: span.weight, slope: span.slope, ..style.clone() };
+                            visual_text.push(ch);
+                            let res = self.resolve_glyph_fast(&mut parsed, ch, &span_style, eff);
+                            if res.missing_glyph {
+                                missing_glyph_count += 1;
+                            }
+                            glyphs.push(ShapedGlyphRun {
+                                ch,
+                                x_px: pen_x,
+                                y_px: y_off,
+                                advance_px: res.advance_px,
+                                glyph_id: res.glyph_id,
+                                face_index: res.face_index,
+                                font_scale: scale,
+                                weight: span.weight,
+                                slope: span.slope,
+                                color_override: span.color,
+                                used_vector_fallback: res.used_vector_fallback,
+                                missing_glyph: res.missing_glyph,
+                            });
+                            pen_x += res.advance_px;
+                        }
                     }
                 }
             } else {
@@ -530,6 +612,59 @@ mod desktop {
         let (prepared, added_isolates) = isolate_rtl_scientific_spans(text);
         let reordered = reorder_visual_bidi(&prepared, TextDirection::Rtl);
         if added_isolates { reordered.chars().filter(|&ch| !matches!(ch, '\u{2066}' | '\u{2069}')).collect() } else { reordered }
+    }
+
+    fn isolate_rtl_scientific_spans_with_spans(text: &str, orig_byte_to_span: &[usize]) -> (String, Vec<Option<usize>>, bool) {
+        let mut out = String::with_capacity(text.len() + 16);
+        let mut out_spans = Vec::with_capacity(text.len() + 16);
+        let mut added = false;
+        let mut i = 0usize;
+        let mut lri_depth = 0usize;
+
+        while let Some(tail) = text.get(i..) {
+            let Some(ch) = tail.chars().next() else {
+                break;
+            };
+            let ch_len = ch.len_utf8();
+            if ch == '\u{2066}' {
+                lri_depth += 1;
+                out.push(ch);
+                let s = orig_byte_to_span.get(i).copied();
+                out_spans.resize(out.len(), s);
+                i += ch_len;
+                continue;
+            }
+            if ch == '\u{2069}' {
+                lri_depth = lri_depth.saturating_sub(1);
+                out.push(ch);
+                let s = orig_byte_to_span.get(i).copied();
+                out_spans.resize(out.len(), s);
+                i += ch_len;
+                continue;
+            }
+            if lri_depth == 0
+                && let Some(end) =
+                    match_bracketed_interval(text, i).or_else(|| match_formula_span(text, i)).or_else(|| match_signed_number_span(text, i))
+                && let Some(span) = text.get(i..end)
+            {
+                out.push('\u{2066}');
+                out_spans.resize(out.len(), None);
+                out.push_str(span);
+                for b in i..end {
+                    out_spans.push(orig_byte_to_span.get(b).copied());
+                }
+                out.push('\u{2069}');
+                out_spans.resize(out.len(), None);
+                added = true;
+                i = end;
+                continue;
+            }
+            out.push(ch);
+            let s = orig_byte_to_span.get(i).copied();
+            out_spans.resize(out.len(), s);
+            i += ch_len;
+        }
+        (out, out_spans, added)
     }
 
     fn isolate_rtl_scientific_spans(text: &str) -> (String, bool) {
@@ -791,5 +926,16 @@ mod tests {
         assert_eq!(measurer.shape_line("التركيز [IC50] = 5.2", &style, "ar").visual_text, "5.2 = [IC50] زيكرتلا");
         assert_eq!(measurer.shape_line("שלום (123)", &style, "he").visual_text, "(123) םולש");
         assert!(measurer.shape_line("احتمال p < 0.0001", &style, "ar").visual_text.contains("p < 0.0001"));
+
+        // CB-390: Multi-span RTL RichText reorders at paragraph level while preserving span styles.
+        let mut s0 = curvebook_text::RichText::plain("שלום ").spans.pop().unwrap_or_else(|| curvebook_text::RichSpan::plain("שלום "));
+        s0.weight = curvebook_text::SpanWeight::Bold;
+        let s1 = curvebook_text::RichSpan::plain("עולם");
+        let rich = curvebook_text::RichText { spans: vec![s0, s1] };
+        let rich_style = UiTextStyle { rich: Some(rich), ..style };
+        let shaped = measurer.shape_line("", &rich_style, "he");
+        assert_eq!(shaped.visual_text, "םלוע םולש");
+        assert_eq!(shaped.glyphs.first().map(|g| g.weight), Some(curvebook_text::SpanWeight::Regular));
+        assert_eq!(shaped.glyphs.last().map(|g| g.weight), Some(curvebook_text::SpanWeight::Bold));
     }
 }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
     TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped,
-    paint_vline_snapped, record_visible_viewport, show_card_frame, show_resolved_tooltip, show_tooltip_for_control, snap_px, snap_rect_px,
+    paint_vline_snapped, record_visible_viewport, show_card_frame, show_domain_tooltip, show_resolved_tooltip, snap_px, snap_rect_px,
     snap_stroke_px,
 };
 use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
@@ -480,7 +480,7 @@ pub(in crate::egui_shell) fn settings_row<R>(
                 ui.spacing_mut().item_spacing.x = m.space_md;
                 let resp = ui.label(egui::RichText::new(spec.title).size(m.font_ui_body_pt).color(title_col));
                 if let Some(tip) = spec.tooltip {
-                    let _ = show_tooltip_for_control(&resp, tokens, spec.title, false, TooltipSpec::new(spec.title).with_summary(tip));
+                    let _ = show_domain_tooltip(&resp, tokens, spec.title, false, TooltipSpec::new(spec.title).with_summary(tip));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add_control(ui, meta)).inner
             })
@@ -511,7 +511,7 @@ pub(in crate::egui_shell) fn settings_row<R>(
                 ui.spacing_mut().item_spacing.y = m.space_xxs;
                 let title_resp = ui.add(egui::Label::new(egui::RichText::new(spec.title).size(m.font_ui_body_pt).color(title_col)).wrap());
                 if let Some(tip) = spec.tooltip {
-                    let _ = show_tooltip_for_control(&title_resp, tokens, spec.title, false, TooltipSpec::new(spec.title).with_summary(tip));
+                    let _ = show_domain_tooltip(&title_resp, tokens, spec.title, false, TooltipSpec::new(spec.title).with_summary(tip));
                 }
                 if let Some(desc) = spec.description
                     && !desc.trim().is_empty()

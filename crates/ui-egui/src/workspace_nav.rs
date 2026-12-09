@@ -1000,11 +1000,12 @@ impl WorkspaceNavState {
         sort_order: GallerySortOrder,
         current_family_only: bool,
     ) -> Vec<PortfolioCard> {
+        let index = doc.sheet_index();
         let active = doc.active_sheet_id.as_ref();
         let selected = &self.gallery.selected_ids;
         let filter = self.gallery.filter_folder;
         let needle = search_query.trim().to_ascii_lowercase();
-        let family_ids = current_family_only.then(|| self.collect_current_family_ids(doc));
+        let family_ids = current_family_only.then(|| collect_current_family_ids_with_index(doc, &index));
         let mut cards = Vec::new();
         let mut nav_idx = 0usize;
 
@@ -1119,7 +1120,7 @@ impl WorkspaceNavState {
                 selected: selected.contains(&s.id),
                 is_frozen: false,
                 is_uninitialized: !s.initialized,
-                is_warning_or_stale: graph_is_warning_or_stale(doc, s),
+                is_warning_or_stale: graph_is_warning_or_stale_indexed(&index, s),
                 metric_count: series_len,
                 navigator_index: idx,
             };
@@ -1145,7 +1146,7 @@ impl WorkspaceNavState {
                 selected: selected.contains(&s.id),
                 is_frozen: false,
                 is_uninitialized: false,
-                is_warning_or_stale: layout_is_warning_or_stale(doc, s),
+                is_warning_or_stale: layout_is_warning_or_stale_indexed(&index, s),
                 metric_count: items_len,
                 navigator_index: idx,
             };
@@ -1402,14 +1403,21 @@ fn result_is_warning_or_stale(rs: &ResultSheet) -> bool {
         || rs.checklist.iter().any(|c| matches!(c.status, ChecklistStatus::Warn | ChecklistStatus::Violated))
 }
 
+#[cfg(test)]
 fn graph_is_warning_or_stale(doc: &ProjectDocument, gs: &GraphSheet) -> bool {
+    graph_is_warning_or_stale_indexed(&doc.sheet_index(), gs)
+}
+
+fn graph_is_warning_or_stale_indexed(index: &curvebook_doc::SheetIndex<'_>, gs: &GraphSheet) -> bool {
     if !gs.initialized {
         return false;
     }
-    let missing_source = doc.data_sheet(&gs.spec.primary_source_sheet_id).is_none() && doc.result_sheet(&gs.spec.primary_source_sheet_id).is_none();
+    let missing_source = index.data_sheet(&gs.spec.primary_source_sheet_id).is_none() && index.result_sheet(&gs.spec.primary_source_sheet_id).is_none();
     let stale_overlay = gs.spec.series.iter().any(|s| {
         s.regression_overlay.as_ref().is_some_and(|ro| {
-            doc.result_sheet(&ro.result_sheet_id).is_none_or(|r| matches!(r.status, ResultStatus::Dirty | ResultStatus::Failed { .. }))
+            index
+                .result_sheet(&ro.result_sheet_id)
+                .is_none_or(|r| matches!(r.status, ResultStatus::Dirty | ResultStatus::Failed { .. } | ResultStatus::ImportedStale))
         })
     });
     missing_source
@@ -1419,18 +1427,31 @@ fn graph_is_warning_or_stale(doc: &ProjectDocument, gs: &GraphSheet) -> bool {
             && !matches!(gs.spec.kind, GraphKind::Diagnostic(_) | GraphKind::MultipleVariables | GraphKind::Histogram))
 }
 
-fn layout_is_warning_or_stale(doc: &ProjectDocument, ls: &curvebook_doc::LayoutSheet) -> bool {
+fn layout_is_warning_or_stale_indexed(index: &curvebook_doc::SheetIndex<'_>, ls: &curvebook_doc::LayoutSheet) -> bool {
     ls.spec.items.iter().any(|item| match item {
         LayoutItem::LiveGraph { graph_sheet_id, .. } => {
-            doc.graph_sheet(graph_sheet_id).is_none_or(|gs| !gs.initialized || graph_is_warning_or_stale(doc, gs))
+            index.graph_sheet(graph_sheet_id).is_none_or(|gs| !gs.initialized || graph_is_warning_or_stale_indexed(index, gs))
         }
         LayoutItem::LiveTable { source_sheet_id, .. } => {
-            doc.data_sheet(source_sheet_id).is_none()
-                && doc.info_sheet(source_sheet_id).is_none()
-                && doc.result_sheet(source_sheet_id).is_none_or(result_is_warning_or_stale)
+            index.data_sheet(source_sheet_id).is_none()
+                && index.info_sheet(source_sheet_id).is_none()
+                && index.result_sheet(source_sheet_id).is_none_or(result_is_warning_or_stale)
         }
         LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
     })
+}
+
+fn collect_current_family_ids_with_index(doc: &ProjectDocument, index: &curvebook_doc::SheetIndex<'_>) -> BTreeSet<SheetId> {
+    let mut ids = BTreeSet::new();
+    let Some(active) = doc.active_sheet_id.as_ref() else {
+        return ids;
+    };
+    ids.insert(active.clone());
+    let upstream = index.all_upstream_dependencies();
+    let downstream = build_downstream_map(&upstream);
+    ids.extend(collect_transitive(active, &upstream));
+    ids.extend(collect_transitive(active, &downstream));
+    ids
 }
 
 const fn type_folder_rank(folder: SheetFolderKind) -> usize {
@@ -1468,23 +1489,7 @@ fn sort_portfolio_cards(cards: &mut [PortfolioCard], sort_order: GallerySortOrde
 }
 
 fn build_upstream_map(doc: &ProjectDocument) -> BTreeMap<SheetId, Vec<SheetId>> {
-    let mut map = BTreeMap::new();
-    for s in &doc.data_sheets {
-        map.insert(s.id.clone(), doc.upstream_dependencies(&s.id));
-    }
-    for s in &doc.info_sheets {
-        map.insert(s.id.clone(), Vec::new());
-    }
-    for s in &doc.result_sheets {
-        map.insert(s.id.clone(), doc.upstream_dependencies(&s.id));
-    }
-    for s in &doc.graph_sheets {
-        map.insert(s.id.clone(), doc.upstream_dependencies(&s.id));
-    }
-    for s in &doc.layout_sheets {
-        map.insert(s.id.clone(), doc.upstream_dependencies(&s.id));
-    }
-    map
+    doc.sheet_index().all_upstream_dependencies()
 }
 
 fn build_downstream_map(upstream_map: &BTreeMap<SheetId, Vec<SheetId>>) -> BTreeMap<SheetId, Vec<SheetId>> {

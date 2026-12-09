@@ -94,7 +94,7 @@ pub fn accesskit_accessible_name(node: &AccessKitNode) -> Option<&str> {
 /// deterministic SFNT sans + symbol fallback via [`super::fonts::build_egui_font_definitions`].
 #[must_use]
 pub fn build_driver_font_definitions() -> FontDefinitions {
-    super::fonts::build_egui_font_definitions().definitions
+    super::fonts::default_egui_font_definitions_cached()
 }
 
 /// Render an `egui::Label` with optional truncation (`…`), hover tooltip for full un-truncated
