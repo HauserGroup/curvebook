@@ -1,0 +1,329 @@
+//! `ResultSheet` builder for factorial specs: two-way, three-way, repeated-measures two-way,
+//! mixed-model REML on incomplete repeated-measures data, and multifactor *N*-way ANOVA.
+//!
+//! References:
+//! - Maxwell, S. E., & Delaney, H. D. (2004). *Designing Experiments and Analyzing Data: A Model
+//!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum.
+//! - Searle, S. R. (1987). *Linear Models for Unbalanced Data*. Wiley.
+
+mod grouped;
+mod mv;
+mod reml;
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, MultiplicityMethod,
+    ObservationAccountingKind, RepeatedMeasuresDesign, ResultCell, ResultSheet, ResultTab, ResultTabKind, SumOfSquaresType, TableArchetype,
+};
+
+use crate::anova::factorial::finalize_term_p_values;
+use crate::anova::posthoc::{FactorialPostHocContext, run_factorial_multiplicity_with_options};
+use crate::anova::results::FactorialAnovaResult;
+use crate::common::{
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
+    enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
+    try_resolve_selected_indices,
+};
+use crate::error::StatsError;
+
+use grouped::{GroupedFactorialOutcome, append_spearman_heteroscedasticity, build_consolidated_data_tab, run_grouped_factorial};
+use mv::run_multifactor_mv;
+pub(in crate::anova) use reml::push_reml_df_scalars;
+
+/// Return `true` when any active subject has at least one missing/excluded repeated-measures cell.
+pub fn grouped_rm_has_incomplete_subjects(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], rm: RepeatedMeasuresDesign) -> bool {
+    grouped::grouped_rm_has_incomplete_subjects_impl(grouped, selected_cols, rm)
+}
+
+fn build_factorial_main_tab(
+    result: &FactorialAnovaResult,
+    fac_spec: &FactorialAnovaSpec,
+    is_reml_table: bool,
+    estimator_note: Option<String>,
+    p_fmt: curvebook_doc::PValueFormat,
+    alpha: f64,
+) -> ResultTab {
+    let tab_title = if fac_spec.three_way { "Three-way ANOVA" } else { "Factorial ANOVA" };
+    let mut main_tab = if is_reml_table {
+        let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(["Num df", "Den df", "F", "P value"]);
+        for t in &result.terms {
+            tab.push_row(
+                t.name.clone(),
+                [
+                    num_cell(t.df),
+                    opt_num_cell(t.den_df),
+                    opt_num_cell(t.f_statistic),
+                    t.p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, alpha)),
+                ],
+            );
+        }
+        tab.push_footnote(
+            "Mixed-effects REML fixed-effects table reports Wald F statistics with per-term Kenward-Roger or Satterthwaite denominator degrees of freedom so each P value equals F(Num df, Den df).",
+        );
+        tab
+    } else {
+        let mut headers = vec![String::from("SS"), String::from("df"), String::from("MS"), String::from("F"), String::from("P value")];
+        if fac_spec.compute_effect_sizes {
+            headers.extend([String::from("Partial eta squared"), String::from("Eta squared")]);
+        }
+        let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(headers);
+        for t in &result.terms {
+            let mut r = vec![
+                num_cell(t.ss),
+                num_cell(t.df),
+                num_cell(t.ms),
+                opt_num_cell(t.f_statistic),
+                t.p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, alpha)),
+            ];
+            if fac_spec.compute_effect_sizes {
+                r.push(opt_num_cell(t.partial_eta_squared));
+                r.push(opt_num_cell(t.eta_squared));
+            }
+            tab.push_row(t.name.clone(), r);
+        }
+        if result.error_strata.is_empty() {
+            let mut r_res =
+                vec![num_cell(result.ss_residual), num_cell(result.df_residual), num_cell(result.ms_residual), ResultCell::Empty, ResultCell::Empty];
+            if fac_spec.compute_effect_sizes {
+                r_res.extend([ResultCell::Empty, ResultCell::Empty]);
+            }
+            tab.push_row("Residual", r_res);
+        } else {
+            for stratum in &result.error_strata {
+                let mut r_s = vec![num_cell(stratum.ss), num_cell(stratum.df), num_cell(stratum.ms), ResultCell::Empty, ResultCell::Empty];
+                if fac_spec.compute_effect_sizes {
+                    r_s.extend([ResultCell::Empty, ResultCell::Empty]);
+                }
+                tab.push_row(stratum.name.clone(), r_s);
+            }
+        }
+        let mut r_tot = vec![num_cell(result.ss_total), num_cell(result.df_total), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
+        if fac_spec.compute_effect_sizes {
+            r_tot.extend([ResultCell::Empty, ResultCell::Empty]);
+        }
+        tab.push_row("Total", r_tot);
+        tab
+    };
+    if let Some(note) = estimator_note {
+        main_tab.push_footnote(note);
+    }
+    main_tab.build()
+}
+
+/// Execute a [`FactorialAnovaSpec`] (Two-way, Three-way `2x2xK`, Repeated-Measures Two-way,
+/// Mixed-Effects REML on missing RM data, or Multifactor `N`-way ANOVA).
+pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &FactorialAnovaSpec) -> Result<ResultSheet, StatsError> {
+    enforce_summary_mode_matrix(sheet, &AnalysisKind::FactorialAnova(fac_spec.clone()))?;
+    let mut out = init_result_sheet(spec)?;
+    let p_fmt = spec.p_value_format;
+    let confidence = spec.confidence_level;
+
+    let outcome = match &sheet.archetype {
+        TableArchetype::Grouped(grouped) => run_grouped_factorial(grouped, &mut out, &spec.selected_data_sets, fac_spec, p_fmt, confidence.alpha())?,
+        TableArchetype::MultipleVariables(mv) => {
+            if !spec.selected_data_sets.is_empty() {
+                let _ = try_resolve_selected_indices(&spec.selected_data_sets, mv.variables.len())?;
+            }
+            run_multifactor_mv(mv, &mut out, fac_spec, p_fmt, confidence.alpha())?
+        }
+        other => return Err(StatsError::IncompatibleTable { analysis: "factorial ANOVA", actual: other.kind() }),
+    };
+    let GroupedFactorialOutcome {
+        mut result,
+        observations: obs,
+        post_hoc,
+        aux_tabs,
+        estimator_note,
+        factor_source_indices,
+        source_factor_radices,
+        accounting,
+        ignored_non_numeric,
+    } = outcome;
+
+    if result.terms.iter().any(|t| t.df > 0.0 && t.p_value.is_none()) {
+        finalize_term_p_values(&mut result)?;
+    }
+
+    for term in &result.terms {
+        if let Some(f) = term.f_statistic {
+            push_scalar(&mut out, format!("{}: F", term.name), None, f);
+        }
+        if let Some(p) = term.p_value {
+            push_scalar(&mut out, format!("{}: P", term.name), None, p);
+        }
+    }
+    push_scalar(&mut out, "MS residual", None, result.ms_residual);
+
+    let is_reml_table = matches!(post_hoc, FactorialPostHocContext::Reml(_));
+    out.tabs.push(build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence.alpha()));
+    out.tabs.extend(aux_tabs);
+
+    if fac_spec.emit_consolidated_data_tab {
+        out.tabs.push(build_consolidated_data_tab(&obs));
+    }
+
+    if fac_spec.heteroscedasticity_test {
+        append_spearman_heteroscedasticity(&mut out, &obs, &post_hoc, p_fmt, confidence.alpha())?;
+    }
+
+    let find_source_pos = |factor: usize, raw_idx: usize| -> Option<usize> {
+        if let Some(Some(src_indices)) = factor_source_indices.get(factor) {
+            src_indices.iter().position(|&idx| idx == raw_idx)
+        } else {
+            (raw_idx < obs.factor_levels.get(factor).map_or(0, Vec::len)).then_some(raw_idx)
+        }
+    };
+
+    let mut effective_mult = fac_spec.multiplicity.clone();
+    let mut effective_control_factor = fac_spec.control_factor;
+    match crate::multiplicity::validate_multiplicity_family_spec(&effective_mult)? {
+        crate::multiplicity::MultiplicityFamilySelection::AllPairs => {}
+        crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(raw_ctrl) => {
+            if let Some(target_f) = fac_spec.control_factor {
+                if target_f >= obs.factor_levels.len() {
+                    return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
+                }
+                let pos =
+                    find_source_pos(target_f, raw_ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: raw_ctrl as f64 })?;
+                effective_mult = effective_mult.with_control_column(pos);
+            } else {
+                let (target_f, pos) = (0..obs.factor_levels.len())
+                    .find_map(|f| (obs.factor_levels[f].len() >= 2).then(|| find_source_pos(f, raw_ctrl).map(|pos| (f, pos))).flatten())
+                    .ok_or(StatsError::InvalidParameter { name: "control_column", value: raw_ctrl as f64 })?;
+                effective_mult = effective_mult.with_control_column(pos);
+                effective_control_factor = Some(target_f);
+            }
+        }
+        crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(raw_pairs) => {
+            if let Some(target_f) = fac_spec.control_factor {
+                if target_f >= obs.factor_levels.len() {
+                    return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
+                }
+                let remapped = crate::multiplicity::resolve_selected_pair_positions(raw_pairs, |idx| find_source_pos(target_f, idx))?;
+                effective_mult = effective_mult.with_selected_pairs(remapped);
+            } else {
+                let max_idx = raw_pairs.iter().map(|&(a, b)| a.max(b)).max().unwrap_or(0);
+                let (target_f, remapped) = (0..obs.factor_levels.len())
+                    .find_map(|f| {
+                        (obs.factor_levels[f].len() >= 2)
+                            .then(|| {
+                                crate::multiplicity::resolve_selected_pair_positions(raw_pairs, |idx| find_source_pos(f, idx)).ok().map(|r| (f, r))
+                            })
+                            .flatten()
+                    })
+                    .ok_or(StatsError::InvalidParameter { name: "selected_pairs", value: max_idx as f64 })?;
+                effective_mult = effective_mult.with_selected_pairs(remapped);
+                effective_control_factor = Some(target_f);
+            }
+        }
+    }
+
+    let effective_preselected_pairs: Vec<(usize, usize)> = if effective_mult.method != MultiplicityMethod::None
+        && fac_spec.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs
+        && !fac_spec.preselected_pairs.is_empty()
+    {
+        remap_preselected_cell_pairs(&fac_spec.preselected_pairs, &source_factor_radices, &obs.factor_levels, &factor_source_indices)?
+    } else {
+        fac_spec.preselected_pairs.clone()
+    };
+
+    run_factorial_multiplicity_with_options(
+        &mut out,
+        &obs,
+        &post_hoc,
+        &result,
+        &effective_mult,
+        effective_control_factor,
+        fac_spec.comparison_family_mode,
+        &effective_preselected_pairs,
+        fac_spec.swap_direction,
+        p_fmt,
+        confidence,
+    )?;
+
+    out.checklist.push(checklist_item(
+        "Cell balance & sums of squares",
+        if result.unbalanced { ChecklistStatus::Info } else { ChecklistStatus::Pass },
+        Some(if is_reml_table {
+            format!("Total N = {}", result.total_n)
+        } else {
+            format!("Total N = {}, df_resid = {:.1}", result.total_n, result.df_residual)
+        }),
+        if result.unbalanced {
+            match result.ss_type {
+                SumOfSquaresType::TypeIII => "Unbalanced cell sizes detected; Type III partial sums of squares (effect coding) used.",
+                SumOfSquaresType::TypeI => "Unbalanced design with Type I sequential sums of squares (order-dependent).",
+            }
+        } else {
+            "Balanced cell sizes; Type I and Type III sums of squares coincide."
+        },
+    ));
+
+    let anova_ctx = if fac_spec.three_way {
+        "Three-way ANOVA"
+    } else if matches!(sheet.archetype, TableArchetype::MultipleVariables(_)) {
+        "Multifactor ANOVA"
+    } else {
+        "Two-way ANOVA"
+    };
+    if accounting.kind == ObservationAccountingKind::ListwiseAnova && accounting.rows_omitted() > 0 {
+        append_listwise_filtered_checklist_and_footnote(&mut out, anova_ctx, accounting.rows_omitted(), accounting.analyzed);
+    }
+    append_ignored_text_checklist_and_footnote(&mut out, anova_ctx, &ignored_non_numeric);
+    out.observation_accounting = Some(accounting);
+
+    sanitize_result_sheet_floats(&mut out)?;
+    Ok(out)
+}
+
+fn remap_preselected_cell_pairs(
+    raw_pairs: &[(usize, usize)],
+    source_radices: &[usize],
+    compacted_levels: &[Vec<String>],
+    factor_source_indices: &[Option<Vec<usize>>],
+) -> Result<Vec<(usize, usize)>, StatsError> {
+    let n_factors = compacted_levels.len();
+    if source_radices.len() != n_factors {
+        return Ok(raw_pairs.to_vec());
+    }
+    let total_source: usize = source_radices
+        .iter()
+        .try_fold(1_usize, |acc, &r| acc.checked_mul(r))
+        .ok_or(StatsError::InvalidParameter { name: "preselected_pairs", value: f64::INFINITY })?;
+    let compacted_radices: Vec<usize> = compacted_levels.iter().map(Vec::len).collect();
+    let map_flat = |flat: usize| -> Result<usize, StatsError> {
+        if flat >= total_source {
+            return Err(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 });
+        }
+        let mut rem = flat;
+        let mut coords = vec![0_usize; n_factors];
+        for pos in (0..n_factors).rev() {
+            let r = source_radices[pos];
+            if r == 0 {
+                return Err(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 });
+            }
+            coords[pos] = rem % r;
+            rem /= r;
+        }
+        let mut mapped_flat = 0_usize;
+        for f in 0..n_factors {
+            let orig_coord = coords[f];
+            let new_coord = if let Some(Some(src_indices)) = factor_source_indices.get(f) {
+                src_indices
+                    .iter()
+                    .position(|&idx| idx == orig_coord)
+                    .ok_or(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 })?
+            } else if orig_coord < compacted_radices[f] {
+                orig_coord
+            } else {
+                return Err(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 });
+            };
+            mapped_flat = mapped_flat * compacted_radices[f] + new_coord;
+        }
+        Ok(mapped_flat)
+    };
+    let mut out = Vec::with_capacity(raw_pairs.len());
+    for &(a, b) in raw_pairs {
+        out.push((map_flat(a)?, map_flat(b)?));
+    }
+    Ok(out)
+}

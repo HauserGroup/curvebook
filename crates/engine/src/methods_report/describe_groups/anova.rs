@@ -1,337 +1,16 @@
-//! Group comparison, ANOVA, ANCOVA, nested, agreement, variance, and multiplicity narratives.
+//! One-way ANOVA, ANCOVA, factorial ANOVA, and nested analysis narratives.
 
 use curvebook_doc::{
-    AncovaSpec, BlandAltmanSpec, Cell, ChecklistStatus, DataSheet, EquivalenceBoundsUnit, FactorialAnovaSpec, FactorialComparisonFamilyMode,
-    LeveneCenter, LeveneTestSpec, LognormalRowTestMode, ManovaSpec, MixedModelDfMethod, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
-    NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, PValueStackMethod, PValueStackSpec, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
-    ResidualCovariance, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod,
-    SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AncovaSpec, Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, MixedModelDfMethod, MultiplicityMethod,
+    MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance,
+    ResultSheet, ResultStatus, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
 };
 
-use super::{
+use super::super::{
     ReportBlock, TextRun, code, column_title_at, format_exact_float, multiplicity_adjustment_clause, para, plain, push_code_list, push_labeled_code,
     push_selected_pairs_clause,
 };
-
-fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64)> {
-    match res.runtime_p_value_method()? {
-        RuntimePValueMethod::ExactPermutation { evaluations } => Some((true, *evaluations)),
-        RuntimePValueMethod::MonteCarloPermutation { evaluations, .. } => Some((false, *evaluations)),
-        _ => None,
-    }
-}
-
-fn two_group_tail_text(s: &TwoGroupSpec) -> String {
-    use curvebook_doc::analysis::AlternativeHypothesis;
-
-    let alt = s.effective_alternative();
-    let two_sided_rank = matches!(alt, AlternativeHypothesis::TwoSided);
-    match s.method {
-        TwoGroupMethod::KolmogorovSmirnov => {
-            if two_sided_rank {
-                String::from("two-tailed")
-            } else {
-                String::from("two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)")
-            }
-        }
-        TwoGroupMethod::BrunnerMunzel => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)"),
-        },
-        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) < 0)"),
-        },
-        TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B > 1, ln A - ln B > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B < 1, ln A - ln B < 0)"),
-        },
-        TwoGroupMethod::PairedT => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) > 0)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) < 0)"),
-        },
-        TwoGroupMethod::RatioPairedT => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => {
-                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) > 1, ln(A / B) > 0)")
-            }
-            AlternativeHypothesis::Less => {
-                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) < 1, ln(A / B) < 0)")
-            }
-        },
-        TwoGroupMethod::OneSampleT { hypothetical } => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: mean > {})", format_exact_float(hypothetical)),
-            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: mean < {})", format_exact_float(hypothetical)),
-        },
-        TwoGroupMethod::OneSampleRatioT { hypothetical } => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => {
-                format!("one-sided (pre-specified alternative: geometric mean > {})", format_exact_float(hypothetical))
-            }
-            AlternativeHypothesis::Less => {
-                format!("one-sided (pre-specified alternative: geometric mean < {})", format_exact_float(hypothetical))
-            }
-        },
-        TwoGroupMethod::MannWhitneyU | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: A > B)"),
-            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: A < B)"),
-        },
-        TwoGroupMethod::OneSampleWilcoxon { hypothetical } => match alt {
-            AlternativeHypothesis::TwoSided => String::from("two-sided"),
-            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: median > {})", format_exact_float(hypothetical)),
-            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: median < {})", format_exact_float(hypothetical)),
-        },
-    }
-}
-
-pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let tail_text = two_group_tail_text(s);
-    let levene_reported = source_ds.is_none_or(|ds| match &ds.archetype {
-        TableArchetype::Column(t) => !t.subcolumn_mode.is_pre_summarized(),
-        TableArchetype::Grouped(t) => !t.subcolumn_mode.is_pre_summarized(),
-        TableArchetype::Xy(t) => !t.y_subcolumn_mode.is_pre_summarized(),
-        _ => true,
-    }) && !res.checklist.iter().any(|c| c.assumption == "Pre-summarized input mode")
-        || res.checklist.iter().any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Levene")));
-    let method_desc = match s.method {
-        TwoGroupMethod::UnpairedT => {
-            if levene_reported {
-                String::from(
-                    "An unpaired Student's t-test assuming equal population variances was performed, accompanied by an F-test and Levene's median test for variance homogeneity.",
-                )
-            } else {
-                String::from(
-                    "An unpaired Student's t-test assuming equal population variances was performed on pre-summarized group moments, accompanied by an F-test for variance homogeneity.",
-                )
-            }
-        }
-        TwoGroupMethod::WelchT => String::from(
-            "Welch's unequal-variance t-test with Welch-Satterthwaite effective degrees of freedom was performed without assuming equal group variances.",
-        ),
-        TwoGroupMethod::PairedT => String::from(
-            "A paired Student's t-test was performed on within-subject paired differences, with pairing effectiveness evaluated via Pearson correlation r.",
-        ),
-        TwoGroupMethod::RatioPairedT => String::from(
-            "A ratio paired t-test was performed on natural-logarithm-transformed within-pair ratios, with results back-transformed to the geometric mean ratio and its confidence interval.",
-        ),
-        TwoGroupMethod::LognormalUnpairedT => String::from(
-            "An unpaired lognormal t-test was performed on natural-logarithm-transformed observations, yielding the geometric mean ratio and corresponding confidence interval.",
-        ),
-        TwoGroupMethod::MannWhitneyU => String::from(
-            "A nonparametric two-sample Mann-Whitney U rank-sum test was performed with Hodges-Lehmann median difference estimation and rank-biserial / Cliff's delta effect sizes.",
-        ),
-        TwoGroupMethod::BrunnerMunzel => {
-            if s.permutation_p {
-                let perm_clause = match brunner_munzel_permutation_info(res) {
-                    Some((true, eval_n)) => format!("exact enumeration over all {eval_n} group splits"),
-                    Some((false, eval_n)) => match s.permutation_seed {
-                        Some(seed) => format!("{eval_n} seeded Monte Carlo permutations, seed {seed}"),
-                        None => format!("{eval_n} seeded Monte Carlo permutations"),
-                    },
-                    None => {
-                        let n_perm = s.permutation_count.unwrap_or(curvebook_stats::two_group::BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS);
-                        match s.permutation_seed {
-                            Some(seed) => format!("up to {n_perm} permutations, seed {seed}"),
-                            None => format!("up to {n_perm} permutations"),
-                        }
-                    }
-                };
-                format!(
-                    "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; {perm_clause}) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
-                )
-            } else {
-                String::from(
-                    "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with Satterthwaite Student-t approximation and relative effect p_hat = P(A < B) + 0.5*P(A = B).",
-                )
-            }
-        }
-        TwoGroupMethod::WilcoxonSignedRank => String::from(
-            "A nonparametric Wilcoxon matched-pairs signed-rank test was performed on paired differences with Hodges-Lehmann pseudomedian estimation.",
-        ),
-        TwoGroupMethod::KolmogorovSmirnov => {
-            String::from("A two-sample Kolmogorov-Smirnov test was performed on empirical cumulative distributions (D statistic).")
-        }
-        TwoGroupMethod::OneSampleT { hypothetical } => format!(
-            "A one-sample Student's t-test compared the observed sample mean against the hypothetical reference value {}.",
-            format_exact_float(hypothetical)
-        ),
-        TwoGroupMethod::OneSampleWilcoxon { hypothetical } => format!(
-            "A one-sample Wilcoxon signed-rank test compared the observed sample median against the hypothetical reference median {}.",
-            format_exact_float(hypothetical)
-        ),
-        TwoGroupMethod::PairedSignTest => String::from(
-            "An exact two-sample paired sign test evaluated positive versus negative within-pair differences against a binomial null proportion of 0.5 and reported the median difference with an exact order-statistic confidence interval (excluding zero-difference ties from the binomial trial count).",
-        ),
-        TwoGroupMethod::OneSampleRatioT { hypothetical } => format!(
-            "A one-sample ratio t-test evaluated natural-logarithm-transformed ratios relative to hypothetical geometric mean {}, reporting the back-transformed geometric mean ratio and confidence interval.",
-            format_exact_float(hypothetical)
-        ),
-        TwoGroupMethod::LognormalWelchT => String::from(
-            "An unpaired Welch lognormal t-test was performed on natural-logarithm-transformed observations with Welch-Satterthwaite degrees of freedom, reporting the back-transformed geometric mean ratio and confidence interval.",
-        ),
-    };
-
-    let mut runs = vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))];
-    match s.method {
-        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT if s.compute_effect_sizes => {
-            runs.push(plain(" Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed."));
-        }
-        TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT if s.compute_effect_sizes => {
-            runs.push(plain(
-                " Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed on the natural-logarithm scale.",
-            ));
-        }
-        TwoGroupMethod::PairedT if s.compute_effect_sizes => {
-            runs.push(plain(" Standardized paired effect size indices (Cohen's d_z and Hedges' g_z) were computed."));
-        }
-        TwoGroupMethod::RatioPairedT if s.compute_effect_sizes => {
-            runs.push(plain(
-                " Standardized paired effect size indices (Cohen's d_z and Hedges' g_z) were computed on natural-logarithm-transformed paired ratios.",
-            ));
-        }
-        TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {
-            runs.push(plain(" Standardized effect size index (Hedges' g) was computed."));
-        }
-        _ => {}
-    }
-    let is_pre_summarized =
-        source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
-    let up_to_date = res.is_computed_up_to_date();
-    if let Some(eq) = s.equivalence
-        && curvebook_stats::two_group::two_group_method_supports_tost(s.method)
-        && (!up_to_date || res.tabs.iter().any(|t| t.id == "tost-equivalence"))
-    {
-        let lo = format_exact_float(eq.lower);
-        let hi = format_exact_float(eq.upper);
-        let bounds_desc = match eq.unit {
-            EquivalenceBoundsUnit::Raw => format!("raw equivalence bounds [{lo}, {hi}]"),
-            EquivalenceBoundsUnit::Standardized => {
-                let sd_basis = match s.method {
-                    TwoGroupMethod::PairedT => "the SD of paired differences",
-                    TwoGroupMethod::OneSampleT { .. } => "the sample SD",
-                    _ => "the pooled SD",
-                };
-                format!("standardized equivalence bounds [{lo}, {hi}] (Cohen's d standardized by {sd_basis} and evaluated via noncentral-t tails)")
-            }
-        };
-        runs.push(plain(format!(
-            " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
-        )));
-    }
-    if let Some(boot) = s.bootstrap_ci
-        && curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(s.method)
-        && !is_pre_summarized
-        && (!up_to_date || res.tabs.iter().any(|t| t.id == "bootstrap-ci"))
-    {
-        let method_name = match boot.method {
-            curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
-            curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
-        };
-        let scale_desc = if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
-            " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
-        } else {
-            ""
-        };
-        runs.push(plain(format!(
-            " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
-            boot.resamples, boot.seed
-        )));
-    }
-    if let Some(bf) = s.bayes_factor
-        && curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(s.method)
-        && (!up_to_date || res.scalars.iter().any(|sc| sc.key == "Log10BF10") || res.tabs.iter().any(|t| t.id == "bayes-factor-robustness"))
-    {
-        let rob_tab = res.tabs.iter().find(|t| t.id == "bayes-factor-robustness");
-        let unavailable_count = rob_tab
-            .map(|t| t.rows.iter().filter(|row| row.get(1).is_some_and(|cell| matches!(cell, ResultCell::Text(txt) if txt == "Unavailable"))).count())
-            .unwrap_or(0);
-        let curve_clause = match (rob_tab, unavailable_count) {
-            (None, _) if up_to_date => String::new(),
-            (_, 0) => String::from(", alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0"),
-            (_, n) => format!(
-                ", alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0 ({n} extreme sensitivity grid point(s) unavailable)"
-            ),
-        };
-        runs.push(plain(format!(
-            " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed with Cauchy prior scale r = {} on standardized effect size delta{curve_clause}.",
-            format_exact_float(bf.prior_scale_r)
-        )));
-    }
-    if let (Some(g), Some(r)) = (s.mv_group_column, s.mv_response_column) {
-        let g_lbl = column_title_at(source_ds, g);
-        let r_lbl = column_title_at(source_ds, r);
-        runs.push(plain(" Grouping variable "));
-        runs.push(code(g_lbl));
-        runs.push(plain(" and response variable "));
-        runs.push(code(r_lbl));
-        runs.push(plain(" were extracted from the multivariable table."));
-    }
-    vec![ReportBlock::Paragraph(runs)]
-}
-
-pub(super) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
-    let effective_paired = s.paired || s.lognormal_mode == LognormalRowTestMode::RatioPaired;
-    let family = match (s.lognormal_mode, effective_paired, s.nonparametric, s.assume_equal_sd) {
-        (LognormalRowTestMode::RatioPaired, _, _, _) => {
-            "ratio paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
-        }
-        (LognormalRowTestMode::Lognormal, true, _, _) => {
-            "lognormal paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
-        }
-        (LognormalRowTestMode::Lognormal, false, _, true) => {
-            "unpaired lognormal Student's t-tests assuming equal log-scale SD (reporting geometric mean ratios)"
-        }
-        (LognormalRowTestMode::Lognormal, false, _, false) => {
-            "unpaired lognormal Welch t-tests without assuming equal log-scale SD (reporting geometric mean ratios)"
-        }
-        (LognormalRowTestMode::None, true, true, _) => "Wilcoxon matched-pairs signed-rank tests",
-        (LognormalRowTestMode::None, false, true, _) => "Mann-Whitney U rank-sum tests",
-        (LognormalRowTestMode::None, true, false, _) => "paired Student's t-tests",
-        (LognormalRowTestMode::None, false, false, true) => "unpaired Student's t-tests assuming equal SD",
-        (LognormalRowTestMode::None, false, false, false) => "Welch's unpaired t-tests without assuming equal SD",
-    };
-    let mut runs = vec![plain(format!("Row-wise two-group comparisons were evaluated using {family}. "))];
-    runs.extend(describe_non_anova_multiplicity_runs(
-        &s.multiplicity,
-        "Multiple comparisons across rows used no post-hoc multiplicity correction (unadjusted raw P values).",
-        "Row-wise P values were left unadjusted (Fisher's unprotected LSD; no multiplicity correction applied across rows).",
-        matches!(res.status, ResultStatus::Failed { .. })
-            .then_some("The requested ANOVA-only post-hoc procedure is not valid for raw row-wise P-value adjustment."),
-    ));
-    vec![ReportBlock::Paragraph(runs)]
-}
-
-/// Shared multiplicity description for non-ANOVA analyses (row-wise t-tests, survival pairwise)
-/// that strip CI reporting and map ANOVA-only post-hoc methods onto Sidak/Bonferroni.
-pub(super) fn describe_non_anova_multiplicity_runs(
-    mult: &MultiplicitySpec,
-    none_msg: &str,
-    fisher_lsd_msg: &str,
-    failed_anova_msg: Option<&str>,
-) -> Vec<TextRun> {
-    let mult_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
-    match mult_spec.method {
-        MultiplicityMethod::None => vec![plain(none_msg)],
-        MultiplicityMethod::FisherLsd => vec![plain(fisher_lsd_msg)],
-        m if m.is_pairwise_adjustment() => describe_multiplicity_runs(&mult_spec, false),
-        _ => {
-            if let Some(msg) = failed_anova_msg {
-                vec![plain(msg)]
-            } else {
-                let eff_method =
-                    if mult_spec.method == MultiplicityMethod::TamhaneT2 { MultiplicityMethod::Sidak } else { MultiplicityMethod::Bonferroni };
-                let eff_spec = MultiplicitySpec { method: eff_method, ..mult_spec };
-                describe_multiplicity_runs(&eff_spec, false)
-            }
-        }
-    }
-}
+use super::correlation::{describe_dunn_multiplicity_runs, describe_multiplicity_runs, result_has_posthoc_ci};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RmEstimator {
@@ -373,7 +52,7 @@ fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEst
     }
 }
 
-pub(super) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let mut runs = match s.method {
         OneWayMethod::OrdinaryAnova => vec![plain(
             "Group means across three or more independent conditions were compared using ordinary one-way ANOVA assuming homogeneous variances (checked via Brown-Forsythe test).",
@@ -548,7 +227,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
     }
 }
 
-pub(super) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(in crate::methods_report) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let ss_label = match s.ss_type {
         SumOfSquaresType::TypeIII => "Type III (marginal) sums of squares",
         SumOfSquaresType::TypeI => "Type I (sequential, covariates entered prior to group) sums of squares",
@@ -687,7 +366,7 @@ fn append_ancova_control_clause(runs: &mut Vec<TextRun>, s: &AncovaSpec, res: &R
     }
 }
 
-pub(super) fn append_welch_posthoc_runs(
+pub(in crate::methods_report) fn append_welch_posthoc_runs(
     runs: &mut Vec<TextRun>,
     mult: &MultiplicitySpec,
     res: &ResultSheet,
@@ -816,7 +495,11 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
     RmEstimator::ClassicalBalancedOls
 }
 
-pub(super) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(in crate::methods_report) fn describe_factorial_anova(
+    s: &FactorialAnovaSpec,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+) -> Vec<ReportBlock> {
     let design_label = if !s.multifactor_columns.is_empty() {
         format!("multifactor {}-way general linear model (up to order-{} interactions)", s.multifactor_columns.len(), s.max_interaction_order)
     } else if s.three_way {
@@ -1017,7 +700,7 @@ fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnov
     }
 }
 
-pub(super) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(in crate::methods_report) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let test_name = if s.two_group_t_test { "nested hierarchical t-test" } else { "nested hierarchical one-way ANOVA" };
     let df_lbl = df_method_label(s.df_method);
     let mut runs = vec![plain(format!(
@@ -1052,239 +735,4 @@ pub(super) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_
         runs.extend(describe_multiplicity_runs(&s.multiplicity, result_has_posthoc_ci(res)));
     }
     vec![ReportBlock::Paragraph(runs)]
-}
-
-pub(super) fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
-    let (col_a, col_b) = match source_ds.map(|ds| &ds.archetype) {
-        Some(TableArchetype::Xy(xy)) if s.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => {
-            let a = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.clone() };
-            let b = xy
-                .data_sets
-                .first()
-                .map(|c| c.title.as_str())
-                .filter(|t| !t.trim().is_empty())
-                .map_or_else(|| String::from("Column 1"), str::to_owned);
-            (a, b)
-        }
-        _ => (column_title_at(source_ds, s.column_a), column_title_at(source_ds, s.column_b)),
-    };
-    let scale = if s.percent_difference { "percentage differences relative to the pair mean" } else { "raw paired differences (A - B)" };
-    let conf_pct = format_exact_float(conf_percent);
-    vec![ReportBlock::Paragraph(vec![
-        plain("Method agreement between "),
-        code(col_a),
-        plain(" and "),
-        code(col_b),
-        plain(format!(
-            " was evaluated via Bland-Altman analysis of {scale} against pair averages, reporting mean bias, standard deviation of differences, and {conf_pct}% limits of agreement with confidence intervals."
-        )),
-    ])]
-}
-
-pub(super) fn describe_pvalue_stack(s: &PValueStackSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let (threshold_sym, control, citation) = match s.method {
-        PValueStackMethod::Bonferroni => ("alpha", "family-wise error rate (FWER)", "Dunn 1961; review: Shaffer 1995"),
-        PValueStackMethod::HolmBonferroni => ("alpha", "family-wise error rate (FWER) step-down", "Holm 1979; review: Shaffer 1995"),
-        PValueStackMethod::Hochberg => (
-            "alpha",
-            "family-wise error rate (FWER) step-up (assuming independent or positively dependent tests; Sarkar & Chang 1997; Sarkar 1998)",
-            "Hochberg 1988; Wright 1992; review: Shaffer 1995",
-        ),
-        PValueStackMethod::Hommel => (
-            "alpha",
-            "family-wise error rate (FWER) closed-testing (assuming independent or positively dependent tests; Sarkar & Chang 1997; Sarkar 1998)",
-            "Hommel 1988; Wright 1992; review: Shaffer 1995",
-        ),
-        PValueStackMethod::Sidak => ("alpha", "family-wise error rate (FWER)", "Šídák 1967; review: Shaffer 1995"),
-        PValueStackMethod::HolmSidak => {
-            ("alpha", "family-wise error rate (FWER) step-down", "Holm 1979; Holland & Copenhaver 1987; review: Shaffer 1995")
-        }
-        PValueStackMethod::BenjaminiHochberg => ("Q", "false discovery rate (FDR)", "Benjamini & Hochberg 1995; review: Shaffer 1995"),
-        PValueStackMethod::TwoStageBky => {
-            ("Q", "two-stage adaptive false discovery rate (FDR)", "Benjamini, Krieger, & Yekutieli 2006; review: Shaffer 1995")
-        }
-        PValueStackMethod::BenjaminiYekutieli => {
-            ("Q", "false discovery rate (FDR) under arbitrary dependence", "Benjamini & Yekutieli 2001; review: Shaffer 1995")
-        }
-    };
-    let mut runs = vec![plain("Raw P values ")];
-    if let Some(col) = s.column {
-        runs.push(plain("on "));
-        runs.push(code(column_title_at(source_ds, col)));
-    } else {
-        runs.push(plain("across the selected P-value column(s)"));
-    }
-    runs.push(plain(format!(
-        " were evaluated for statistical discovery using the {} procedure ({citation}) to control the {control} at {threshold_sym} = {}. Adjusted P values (or FDR q-values) and boolean discovery indicators preserve the original input row order and rank mapping.",
-        s.method.label(),
-        format_exact_float(s.threshold)
-    )));
-    vec![ReportBlock::Paragraph(runs)]
-}
-
-pub(super) fn describe_levene_test(s: &LeveneTestSpec) -> Vec<ReportBlock> {
-    let text = match s.center {
-        LeveneCenter::Median => {
-            "Homogeneity of variances across the selected columns was assessed with the Brown-Forsythe test, a one-way ANOVA F test on absolute deviations from each group's median (Brown & Forsythe 1974), with DFn = k - 1 and DFd = N - k."
-        }
-        LeveneCenter::Mean => {
-            "Homogeneity of variances across the selected columns was assessed with Levene's test, a one-way ANOVA F test on absolute deviations from each group's mean (Levene 1960), with DFn = k - 1 and DFd = N - k."
-        }
-    };
-    vec![ReportBlock::Paragraph(vec![plain(text)])]
-}
-
-pub(super) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let mut runs = vec![plain(
-        "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests for each response.",
-    )];
-    if let Some(g_col) = s.group_column {
-        push_labeled_code(&mut runs, " Grouping variable: ", column_title_at(source_ds, g_col), ".");
-    }
-    if !s.response_columns.is_empty() {
-        runs.push(plain(" Response variables: "));
-        push_code_list(&mut runs, s.response_columns.iter().map(|&c| column_title_at(source_ds, c)));
-        runs.push(plain("."));
-    }
-    para(runs)
-}
-
-fn result_has_posthoc_ci(res: &ResultSheet) -> bool {
-    if !res.is_computed_up_to_date() {
-        return true;
-    }
-    let mc_tabs: Vec<&ResultTab> = res.tabs.iter().filter(|t| t.kind == ResultTabKind::MultipleComparisons).collect();
-    if mc_tabs.is_empty() {
-        return true;
-    }
-    mc_tabs.iter().any(|tab| tab.rows.iter().any(|row| row.iter().any(|cell| matches!(cell, ResultCell::ConfidenceInterval { .. }))))
-}
-
-pub(super) fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: bool) -> Vec<TextRun> {
-    let thresh = format_exact_float(mult.threshold);
-    let ci_note = if mult.report_confidence_intervals && ci_available {
-        match mult.method {
-            MultiplicityMethod::TukeyHsd
-            | MultiplicityMethod::Scheffe
-            | MultiplicityMethod::Dunnett { .. }
-            | MultiplicityMethod::Sidak
-            | MultiplicityMethod::Bonferroni
-            | MultiplicityMethod::DunnettT3
-            | MultiplicityMethod::GamesHowell
-            | MultiplicityMethod::TamhaneT2 => " with multiplicity-adjusted confidence intervals",
-            MultiplicityMethod::FisherLsd | MultiplicityMethod::None => " with unadjusted confidence intervals",
-            MultiplicityMethod::HolmBonferroni
-            | MultiplicityMethod::Hochberg
-            | MultiplicityMethod::Hommel
-            | MultiplicityMethod::HolmSidak
-            | MultiplicityMethod::NewmanKeuls
-            | MultiplicityMethod::Duncan
-            | MultiplicityMethod::BenjaminiHochbergFdr
-            | MultiplicityMethod::BenjaminiYekutieliFdr
-            | MultiplicityMethod::TwoStageBkyFdr
-            | MultiplicityMethod::DunnRankSum
-            | MultiplicityMethod::LinearTrend => "",
-        }
-    } else {
-        ""
-    };
-    let (kind_lbl, is_fdr) = match mult.method {
-        MultiplicityMethod::None => ("no post-hoc multiplicity correction (unadjusted pairwise comparisons)", false),
-        MultiplicityMethod::TukeyHsd => ("Tukey's honestly significant difference (HSD) test across all pairs", false),
-        MultiplicityMethod::Dunnett { .. } => ("Dunnett's many-to-one comparison against the designated control group", false),
-        MultiplicityMethod::Sidak => ("Sidak FWER correction", false),
-        MultiplicityMethod::Bonferroni => ("Bonferroni FWER correction", false),
-        MultiplicityMethod::HolmBonferroni => ("Holm-Bonferroni step-down FWER correction (Holm 1979; review: Shaffer 1995)", false),
-        MultiplicityMethod::Hochberg => (
-            "Hochberg step-up FWER correction (Hochberg 1988; Wright 1992; assumes independent or positively dependent tests per Sarkar & Chang 1997 and Sarkar 1998; review: Shaffer 1995)",
-            false,
-        ),
-        MultiplicityMethod::Hommel => (
-            "Hommel closed-testing FWER correction (Hommel 1988; Wright 1992; assumes independent or positively dependent tests per Sarkar & Chang 1997 and Sarkar 1998; review: Shaffer 1995)",
-            false,
-        ),
-        MultiplicityMethod::HolmSidak => ("Holm-Sidak step-down FWER correction", false),
-        MultiplicityMethod::DunnettT3 => ("Dunnett's T3 unequal-variance pairwise correction", false),
-        MultiplicityMethod::GamesHowell => ("Games-Howell unequal-variance pairwise correction", false),
-        MultiplicityMethod::TamhaneT2 => ("Tamhane's T2 unequal-variance pairwise correction", false),
-        MultiplicityMethod::DunnRankSum => ("Dunn's nonparametric rank-sum post-hoc procedure", false),
-        MultiplicityMethod::LinearTrend => ("a post-hoc test for linear trend across ordered group means", false),
-        MultiplicityMethod::BenjaminiHochbergFdr => {
-            ("Benjamini-Hochberg step-up false discovery rate (FDR) control (Benjamini & Hochberg 1995; review: Shaffer 1995)", true)
-        }
-        MultiplicityMethod::BenjaminiYekutieliFdr => {
-            ("Benjamini-Yekutieli arbitrary-dependence FDR control (Benjamini & Yekutieli 2001; review: Shaffer 1995)", true)
-        }
-        MultiplicityMethod::TwoStageBkyFdr => ("two-stage Benjamini-Krieger-Yekutieli adaptive FDR control", true),
-        MultiplicityMethod::NewmanKeuls => ("Newman-Keuls studentized range step-down test", false),
-        MultiplicityMethod::Duncan => (
-            "Duncan's multiple range test (Duncan 1955; protection levels alpha_p = 1 - (1 - alpha)^(p - 1); does not guarantee strong FWER control for k > 2)",
-            false,
-        ),
-        MultiplicityMethod::FisherLsd => ("Fisher's unprotected least significant difference (LSD)", false),
-        MultiplicityMethod::Scheffe => ("Scheff\u{00e9}'s simultaneous linear-contrast FWER procedure (Scheff\u{00e9} 1953)", false),
-    };
-    if matches!(mult.method, MultiplicityMethod::None) {
-        return vec![plain(format!("Multiple comparisons used {kind_lbl}{ci_note}."))];
-    }
-    multiplicity_adjustment_clause(format!("Multiple comparisons used {kind_lbl} at "), is_fdr, &thresh, format!("{ci_note}.")).to_vec()
-}
-
-fn dunn_adjustment_desc(method: MultiplicityMethod) -> (&'static str, bool) {
-    match method {
-        MultiplicityMethod::TamhaneT2 | MultiplicityMethod::Sidak => ("Sidak FWER adjustment", false),
-        MultiplicityMethod::HolmBonferroni => ("Holm-Bonferroni step-down FWER adjustment (Holm 1979; review: Shaffer 1995)", false),
-        MultiplicityMethod::Hochberg => (
-            "Hochberg step-up FWER adjustment (Hochberg 1988; Wright 1992; assumes independent or positively dependent tests; review: Shaffer 1995)",
-            false,
-        ),
-        MultiplicityMethod::Hommel => (
-            "Hommel closed-testing FWER adjustment (Hommel 1988; Wright 1992; assumes independent or positively dependent tests; review: Shaffer 1995)",
-            false,
-        ),
-        MultiplicityMethod::HolmSidak => ("Holm-Sidak step-down FWER adjustment", false),
-        MultiplicityMethod::BenjaminiHochbergFdr => ("Benjamini-Hochberg step-up FDR control", true),
-        MultiplicityMethod::BenjaminiYekutieliFdr => ("Benjamini-Yekutieli arbitrary-dependence FDR control", true),
-        MultiplicityMethod::TwoStageBkyFdr => ("two-stage Benjamini-Krieger-Yekutieli adaptive FDR control", true),
-        MultiplicityMethod::DunnRankSum
-        | MultiplicityMethod::LinearTrend
-        | MultiplicityMethod::TukeyHsd
-        | MultiplicityMethod::NewmanKeuls
-        | MultiplicityMethod::Duncan
-        | MultiplicityMethod::Scheffe
-        | MultiplicityMethod::GamesHowell
-        | MultiplicityMethod::DunnettT3
-        | MultiplicityMethod::Bonferroni
-        | MultiplicityMethod::Dunnett { .. } => ("Bonferroni FWER adjustment", false),
-        MultiplicityMethod::None | MultiplicityMethod::FisherLsd => ("no adjustment", false),
-    }
-}
-
-pub(super) fn describe_dunn_multiplicity_runs(mult: &MultiplicitySpec, source_ds: Option<&DataSheet>, rank_scope: &str) -> Vec<TextRun> {
-    let thresh = format_exact_float(mult.threshold);
-    let (mut runs, lead_prefix, scope_suffix) = if let Some(pairs) = mult.selected_pairs.as_deref() {
-        (Vec::new(), "", format!(" across {} selected pair(s)", pairs.len()))
-    } else if let Some(control_column) = mult.effective_control_column() {
-        (
-            vec![plain("Control column for post-hoc comparisons: "), code(column_title_at(source_ds, control_column))],
-            ". ",
-            String::from(" against the control group"),
-        )
-    } else {
-        (Vec::new(), "", String::new())
-    };
-    if matches!(mult.method, MultiplicityMethod::None | MultiplicityMethod::FisherLsd) {
-        runs.push(plain(format!(
-            "{lead_prefix}Multiple comparisons used unadjusted Dunn's nonparametric {rank_scope} pairwise z-tests{scope_suffix} (no multiplicity correction applied)."
-        )));
-    } else {
-        let (adj_desc, is_fdr) = dunn_adjustment_desc(mult.method);
-        runs.extend(multiplicity_adjustment_clause(
-            format!("{lead_prefix}Multiple comparisons used Dunn's nonparametric {rank_scope} pairwise z-tests{scope_suffix} with {adj_desc} at "),
-            is_fdr,
-            &thresh,
-            ".",
-        ));
-    }
-    runs
 }

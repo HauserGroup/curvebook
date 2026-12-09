@@ -61,7 +61,7 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "ResultSheet wrapper delegating numerical computation to oracle-verified categorical submodules via run_analysis",
     ),
     allow(
-        "crates/stats/src/multivariate/sheet.rs",
+        "crates/stats/src/multivariate/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified multivariate submodules via run_analysis",
     ),
     allow(
