@@ -794,7 +794,7 @@ fn eval_column_expr_with_limit(
     max_ops: usize,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
-    let mut budget = FormulaEvalBudget::new(max_ops, MAX_FORMULA_TEXT_BYTES);
+    let mut budget = FormulaEvalBudget::new(max_ops, MAX_MATERIALIZED_TEXT_BYTES);
     eval_column_expr_with_budget(expr, ctx, cancelled, &mut budget)
 }
 
@@ -3626,7 +3626,7 @@ fn eval_scalar_call(lower: &str, args: &[Expr], ctx: &dyn FormulaContext, rt: &m
             rt.check_cancelled()?;
             let remaining = rt.remaining_ops();
             if remaining == 0 {
-                return Err(TransformError::FormulaWorkLimitExceeded { ops: rt.ops_used.saturating_add(1), limit: rt.max_ops });
+                return Err(TransformError::FormulaWorkLimitExceeded { ops: rt.budget.ops_used().saturating_add(1), limit: rt.budget.max_row_ops });
             }
             let (val_res, work, exceeded) = special::with_math_work_budget(remaining, || eval_scalar_row(lower, &evaled, row));
             let charged = if exceeded { remaining.saturating_add(1) } else { work.max(1) };
@@ -4222,8 +4222,13 @@ mod tests {
                 "{formula} must exceed tight 200-op budget, got {tight:?}"
             );
 
-            // Measure exact special-function work across all 20 rows + 20 ops for loading X.
-            let mut exact_work = rows;
+            // Measure exact special-function work across all 20 rows + ops for evaluating arguments
+            // (each scalar argument broadcast and column load charges `rows` ops under FormulaEvalBudget).
+            let arg_count = match &expr {
+                super::Expr::Call { args, .. } => args.len(),
+                _ => 1,
+            };
+            let mut exact_work = arg_count * rows;
             let mut expected = Vec::with_capacity(rows);
             for &x in xs {
                 let (val, work, exceeded) = curvebook_math::special::with_math_work_budget(100_000, || reference_fn(x));
@@ -4290,7 +4295,8 @@ mod tests {
         }
 
         // Flip cancellation immediately after loading column X (well below FORMULA_CANCEL_CHECK_INTERVAL = 4096)
-        // with a tight max_ops = 10 that would otherwise trip FormulaWorkLimitExceeded on row 0's ibeta call.
+        // with a tight max_ops = 20 (3 args * 5 rows = 15 ops for arg evaluation, leaving 5 ops, which would
+        // otherwise trip FormulaWorkLimitExceeded on row 0's ibeta call).
         // Because iterative special functions check cancellation on every row before running the kernel,
         // row 0 must abort with TransformError::Cancelled rather than executing ibeta.
         let cancelled = AtomicBool::new(false);
@@ -4301,7 +4307,7 @@ mod tests {
             cancelled: &cancelled,
         };
         let expr = parse_formula("ibeta(500, 500, X)").unwrap();
-        let res = eval_column_expr_with_limit(&expr, &ctx, 10, Some(&cancelled));
+        let res = eval_column_expr_with_limit(&expr, &ctx, 20, Some(&cancelled));
         assert!(matches!(res, Err(TransformError::Cancelled)), "expected immediate row-level cancellation, got {res:?}");
 
         // Also verify mid-formula cancellation: first ibeta(500, 500, X) finishes all 4 rows,
