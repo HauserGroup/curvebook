@@ -58,15 +58,8 @@
         </nav>
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
-          <p class="eyebrow">Numerical accuracy · NIST StRD · Independent oracles</p>
           <h1 id="page-title">Statistical verification and benchmarks</h1>
           <p class="lead">Every statistical test, curve-fitting routine, and transform in <strong>CurveBook</strong> is implemented from peer-reviewed literature and checked automatically against certified reference benchmarks. Nothing is treated as a black box.</p>
-          <ul class="pill-row" aria-label="Verification pillars">
-            <li class="pill">NIST StRD benchmarks</li>
-            <li class="pill">Independent R oracles</li>
-            <li class="pill">Peer-reviewed citations</li>
-            <li class="pill">Open-source test suite</li>
-          </ul>
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
@@ -81,7 +74,6 @@
         <hr>
 
         <section id="nist-strd" aria-labelledby="nist-strd-title" tabindex="-1">
-          <p class="eyebrow">Certified reference datasets</p>
           <h2 id="nist-strd-title">NIST StRD benchmarks</h2>
           <p>CurveBook validates its univariate statistics, one-way ANOVA, linear regression, and nonlinear regression solvers against the <a href="https://www.itl.nist.gov/div898/strd/">NIST Statistical Reference Datasets (StRD)</a>. These datasets include ill-conditioned and stiff problems designed to expose floating-point cancellation and premature solver convergence.</p>
           <ul>
@@ -94,7 +86,6 @@
         <hr>
 
         <section id="oracles" aria-labelledby="oracles-title" tabindex="-1">
-          <p class="eyebrow">Cross-checking</p>
           <h2 id="oracles-title">Independent R and high-precision oracles</h2>
           <p>For biostatistical tests beyond NIST StRD, CurveBook compares outputs against independent reference runs in R and arbitrary-precision decimal arithmetic. Each routine also cites its primary peer-reviewed paper or textbook.</p>
           <ul>
@@ -107,7 +98,6 @@
         <hr>
 
         <section id="edge-cases" aria-labelledby="edge-cases-title" tabindex="-1">
-          <p class="eyebrow">Safety and robustness</p>
           <h2 id="edge-cases-title">Edge cases and clean-room guarantees</h2>
           <p>Real lab tables contain missing replicates, tied ranks, zero-variance groups, and extreme concentrations. CurveBook tests degenerate inputs with automated property testing so analyses return clear diagnostic messages instead of silent errors or crashes.</p>
           <ul>
@@ -120,7 +110,6 @@
         <hr>
 
         <section id="audit" aria-labelledby="audit-title" tabindex="-1">
-          <p class="eyebrow">Open science</p>
           <h2 id="audit-title">Inspect and rerun the checks yourself</h2>
           <p>Every statistical implementation, citation, and oracle test is open source under MIT OR Apache-2.0. Reviewers and regulated labs can inspect the source code and rerun the full numerical test suite locally from the <a href="https://github.com/HauserGroup/curvebook">GitHub repository</a>.</p>
           <div class="action-row">

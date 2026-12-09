@@ -60,16 +60,9 @@
         </nav>
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
-          <p class="eyebrow">Clean-room empirical reference · <code>.prism</code> · <code>.pzfx</code></p>
           <h1 id="page-title">Empirical specification of .prism and .pzfx files</h1>
-          <p class="lead">Neither <code>.prism</code> nor <code>.pzfx</code> files come with a published schema. This technical reference documents every structural fact that CurveBook relies on, including the parts that remain a proprietary blob hidden by the vendor. All observations come from public standards and from 3,719 public CC-BY-4.0 and CC0-1.0 files on Zenodo: 2,240 XML <code>.pzfx</code> files, 496 legacy binary <code>PCFF</code> files, and 983 <code>.prism</code> archives from versions v10 and v11.</p>
+          <p class="lead">Neither <code>.prism</code> nor <code>.pzfx</code> files come with a published schema. This clean-room technical reference documents every structural fact that CurveBook relies on, including the parts that remain a proprietary blob hidden by the vendor. All observations come from public standards and from 3,719 public CC-BY-4.0 and CC0-1.0 files on Zenodo: 2,240 XML <code>.pzfx</code> files, 496 legacy binary <code>PCFF</code> files, and 983 <code>.prism</code> archives from versions v10 and v11.</p>
           <p>To open or convert these files offline, start with the <a href="open-pzfx-files.html">scientist guide to <code>.pzfx</code> and <code>.prism</code> files</a>.</p>
-          <ul class="pill-row" aria-label="Corpus scope">
-            <li class="pill">3,719 Zenodo files</li>
-            <li class="pill">Clean-room</li>
-            <li class="pill">v10 and v11 <code>.prism</code></li>
-            <li class="pill">v5.00 XML <code>.pzfx</code></li>
-          </ul>
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
@@ -154,7 +147,6 @@
         <hr>
 
         <section id="archive-csv" aria-labelledby="archive-csv-title" tabindex="-1">
-          <p class="eyebrow">Data decoding traps</p>
           <h2 id="archive-csv-title">Headerless <code>data.csv</code>, error offsets, and exclusions</h2>
           <p>If you unzip a <code>.prism</code> file and load <code>data/tables/&lt;uid&gt;/data.csv</code> directly in R, Python, or a spreadsheet, you get silently corrupted tables unless you also apply the companion JSON metadata:</p>
           <div class="table-wrap">
@@ -202,7 +194,6 @@
         <hr>
 
         <section id="archive-analyses-blobs" aria-labelledby="archive-analyses-blobs-title" tabindex="-1">
-          <p class="eyebrow">Results, digests, and opaque binary data</p>
           <h2 id="archive-analyses-blobs-title">Analysis snapshots, <code>.dt</code> digests, and proprietary blobs</h2>
           <h3>Three-hop analysis result chain</h3>
           <p>A reader reaches stored analysis results by following three JSON indirection hops. This chain was verified in <code>784 / 784</code> cases across <code>7,021</code> analyses in <code>694</code> corpus files (<code>686</code> unique deduplicated archives with analyses). The corpus contains <code>32</code> distinct <code>analysisClass</code> values, including <code>TRNSFORM</code> and <code>shaproWilks</code>, which are spelled exactly as stored:</p>
@@ -346,7 +337,6 @@
         <hr>
 
         <section id="pzfx-tables" aria-labelledby="pzfx-tables-title" tabindex="-1">
-          <p class="eyebrow">Table grammar details</p>
           <h2 id="pzfx-tables-title"><code>.pzfx</code> table archetypes, summary modes, and rich text</h2>
           <div class="table-wrap">
             <table>
@@ -385,7 +375,6 @@
         <hr>
 
         <section id="evidence-and-alternative" aria-labelledby="evidence-and-alternative-title" tabindex="-1">
-          <p class="eyebrow">Provenance and open alternative</p>
           <h2 id="evidence-and-alternative-title">Full evidence ledger and open alternative</h2>
           <aside class="callout callout-note" aria-labelledby="open-science-title">
             <p class="callout-title" id="open-science-title">Why open formats matter for scientific progress</p>
