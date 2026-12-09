@@ -104,10 +104,11 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SetCommandPaletteQuery { query } => {
-            app.canvas_dialogs.command_palette.query.clone_from(&query);
-            {
-                app.egui_views.command_palette.query = query;
-            }
+            app.canvas_dialogs.command_palette.query = query;
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::SetCommandPaletteSelection { selected_index } => {
+            app.canvas_dialogs.command_palette.selected_index = selected_index;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SetHookPickerSearch { query } => {

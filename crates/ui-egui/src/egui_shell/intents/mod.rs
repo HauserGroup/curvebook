@@ -12,9 +12,9 @@ use crate::UiApp;
 use crate::dialogs_canvas::{
     ApplyStyleFromState, BubblePlotInspectorState, ChangeGraphTypeState, CreateGraphDialogState, DoseResponseXScale, DuplicateChoice,
     EqualizeScalingDialogState, ExportDocxState, ExportFigureState, ExportPptxState, FormatEmbeddedTableDialogState, FormatImageDialogState,
-    FormatSelectedPointsState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState, VariableRoleFilter,
+    FormatSelectedPointsState, InsertModelEquationDialogState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState,
+    RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState, VariableRoleFilter,
 };
-use crate::dialogs_r9::{InsertModelEquationDialogState, RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState};
 use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState};
 use crate::import_preview_state::{SpreadsheetImportPreviewState, SpreadsheetImportRequest};
 use crate::power_wizard::PowerWizardState;
@@ -292,6 +292,9 @@ pub enum UiIntent {
     UpdateInsertModelEquationState(Box<InsertModelEquationDialogState>),
     SetCommandPaletteQuery {
         query: String,
+    },
+    SetCommandPaletteSelection {
+        selected_index: usize,
     },
     TriggerEasterEgg(crate::search_engine::SearchEasterEgg),
     SetHookPickerSearch {

@@ -41,7 +41,7 @@ use state::{
     FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, begin_inline_rename, clear_inline_rename,
     collect_visible_nav_nodes, handle_navigator_keyboard, is_sheet_frozen, sync_navigator_selection,
 };
-use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree, section_flexoki_ink};
+use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
 /// Persistent `egui_shell` UI state for the Leading Dock (`Navigator` + `Family`).
 #[derive(Debug, Clone, PartialEq)]
@@ -466,14 +466,14 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
         }
         RailIconKind::Section(section) => {
             let id = sheet_section_icon(section);
-            let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
-            let palette = IconPalette::toolbar_duotone(tokens, section_toolbar_ink(section), fg, enabled, false);
+            let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+            let palette = IconPalette::toolbar_solid(tokens, section_toolbar_ink(section), enabled, false);
             paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
         }
         RailIconKind::FamilyTree => {
             let id = IconId::GitFork;
-            let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
-            let palette = IconPalette::toolbar_duotone(tokens, ToolbarIconInk::Purple, fg, enabled, false);
+            let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+            let palette = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Purple, enabled, false);
             paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
         }
     }
@@ -840,19 +840,10 @@ fn render_kind_filter_dropdown(
                         } else {
                             tokens.text_primary
                         };
-                        let icon_fg = if !enabled {
-                            tokens.text_disabled
-                        } else if is_selected {
-                            tokens.selected_accent_text()
-                        } else if let Some(sec) = chip_section(chip) {
-                            section_flexoki_ink(sec, tokens)
-                        } else {
-                            tokens.icon
-                        };
                         let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
-                        let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Duotone };
+                        let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
                         let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
-                        let icon_pal = IconPalette::toolbar_duotone(tokens, icon_ink, icon_fg, enabled, false);
+                        let icon_pal = IconPalette::toolbar_solid(tokens, icon_ink, enabled, false);
                         let icon_rect = Rect::from_min_size(
                             Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5),
                             Vec2::splat(ICON_TEXT_PT),

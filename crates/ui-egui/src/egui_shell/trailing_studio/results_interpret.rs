@@ -6,8 +6,7 @@ use egui::{Color32, Stroke};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::dialogs_canvas::AssumptionDiagnosticBanner;
-use crate::dialogs_r9::sanitize_diagnostics_only_text_for_shortcut;
+use crate::dialogs_canvas::{AssumptionDiagnosticBanner, sanitize_diagnostics_only_text_for_shortcut};
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};

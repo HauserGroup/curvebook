@@ -119,6 +119,12 @@ impl From<curvebook_doc::SummaryPointError> for CancellableStatsError {
     }
 }
 
+impl From<curvebook_doc::SummaryModeViolation> for CancellableStatsError {
+    fn from(value: curvebook_doc::SummaryModeViolation) -> Self {
+        Self::Stats(StatsError::from(value))
+    }
+}
+
 /// High-level families of statistical analyses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisFamily {

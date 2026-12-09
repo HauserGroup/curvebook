@@ -131,8 +131,10 @@ pub use result::{
     format_significant_digits, resolve_result_excluded_cell_count,
 };
 pub use result_builder::{
-    KvTabBuilder, TabBuilder, bool_cell, ci_cell, count_cell, finite_ci_cell, int_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
-    p_cell_opt_stars, text_cell,
+    KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
+    append_observation_accounting_checklist, bool_cell, checklist_item, checklist_item_with_remediation, ci_cell, count_cell,
+    enforce_summary_mode_matrix, finite_ci_cell, int_cell, is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell, p_cell_at_alpha,
+    p_cell_opt_stars, record_omitted_row_reason, text_cell, u64_count_cell,
 };
 pub use schema::{
     AdditionalProperties, DRAFT_2020_12_SCHEMA_URI, JsonSchema, PROJECT_DOCUMENT_SCHEMA_ID, SchemaLiteral, SchemaNode, SchemaObject, SchemaType,

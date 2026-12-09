@@ -514,7 +514,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                 head.commands.push(crate::scene::PathCmd::Close);
                 scene.primitives.push(ScenePrimitive::Path {
                     path: head,
-                    fill: Some(crate::scene::FillPaint { color: arrow_color }),
+                    fill: Some(crate::scene::FillPaint::solid(arrow_color)),
                     stroke: None,
                     clip: Some(r),
                 });

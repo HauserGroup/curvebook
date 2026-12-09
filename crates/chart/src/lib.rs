@@ -27,8 +27,8 @@ pub use fit_summary::{
     measure_fit_summary_card, render_fit_summary_card,
 };
 pub use scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue,
-    RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, preflight_check_scene,
+    ChartError, ChartScene, ChartWarning, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText,
+    PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, preflight_check_scene,
 };
 
 use serde::{Deserialize, Serialize};

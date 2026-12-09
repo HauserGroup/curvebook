@@ -3,10 +3,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub use curvebook_doc::enforce_summary_mode_matrix;
 use curvebook_doc::{
-    AnalysisKind, Cell, CellValue, DataSetColumn, DataSheet, HookSource, InfoSheet, ObservationAccounting, ObservationAccountingKind, ResultSheet,
-    ResultStatus, SheetId, SummaryModeRefusalReason, SummaryModeSupport, TableArchetype, TableKind, VariableColumn, VariableRole,
-    parse_column_title_numeric_hook, summary_mode_row_for_spec,
+    Cell, CellValue, DataSetColumn, DataSheet, HookSource, InfoSheet, ObservationAccounting, ObservationAccountingKind, ResultSheet, ResultStatus,
+    SheetId, SummaryModeRefusalReason, TableArchetype, TableKind, VariableColumn, VariableRole, is_ignored_non_numeric_cell,
+    parse_column_title_numeric_hook, record_omitted_row_reason,
 };
 
 use crate::error::FitError;
@@ -342,31 +343,8 @@ pub(crate) struct ExtractedFitData {
     pub(crate) ignored_non_numeric: Vec<(String, usize)>,
 }
 
-fn is_ignored_non_numeric_cell(cell: &Cell) -> bool {
-    if cell.excluded {
-        return false;
-    }
-    match &cell.value {
-        CellValue::Empty => false,
-        CellValue::Number(v) => !v.is_finite(),
-        CellValue::Text(s) => !s.trim().is_empty(),
-    }
-}
-
 fn cell_has_entry(cell: Option<&Cell>) -> bool {
     cell.is_some_and(|c| c.excluded || !c.is_empty())
-}
-
-fn record_omitted_row_reason(accounting: &mut ObservationAccounting, has_excluded: bool, has_non_numeric: bool, has_invalid: bool) {
-    if has_excluded {
-        accounting.omitted_excluded = accounting.omitted_excluded.saturating_add(1);
-    } else if has_non_numeric {
-        accounting.omitted_non_numeric = accounting.omitted_non_numeric.saturating_add(1);
-    } else if has_invalid {
-        accounting.omitted_invalid = accounting.omitted_invalid.saturating_add(1);
-    } else {
-        accounting.omitted_missing = accounting.omitted_missing.saturating_add(1);
-    }
 }
 
 /// Extract regression datasets from a [`DataSheet`] (`Xy`, `Grouped`, or `MultipleVariables`)
@@ -514,38 +492,6 @@ fn resolve_selected_indices(total: usize, selected: &[usize]) -> Result<Vec<usiz
         }
     }
     Ok(selected.to_vec())
-}
-
-/// Enforce the canonical `curvebook-doc` summary-mode support matrix ([`curvebook_doc::SUMMARY_MODE_MATRIX`])
-/// for linear and nonlinear regression analyses against `Xy` or `Grouped` tables.
-///
-/// Leaves incompatible table archetypes (`!kind.is_compatible_with(table_kind)`) to fail with
-/// [`FitError::IncompatibleTable`] downstream, and returns [`FitError::RequiresRawReplicates`] or
-/// [`FitError::UnsupportedSubcolumnMode`] for every refused summary cell.
-pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Result<(), FitError> {
-    let table_kind = sheet.archetype.kind();
-    if !kind.is_compatible_with(table_kind) {
-        return Ok(());
-    }
-    let Some(mode) = sheet.archetype.primary_subcolumn_mode() else {
-        return Ok(());
-    };
-    if !mode.is_pre_summarized() {
-        return Ok(());
-    }
-    let Some(row) = summary_mode_row_for_spec(kind, table_kind) else {
-        return Ok(());
-    };
-    let Some(verdict) = row.support_for(mode) else {
-        return Ok(());
-    };
-    match verdict {
-        SummaryModeSupport::Supported(_) => Ok(()),
-        SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates) => Err(FitError::RequiresRawReplicates),
-        SummaryModeSupport::Refused(reason) => {
-            Err(FitError::UnsupportedSubcolumnMode { analysis: row.label, table_kind, mode, reason: reason.message() })
-        }
-    }
 }
 
 fn extract_from_xy_with_accounting(

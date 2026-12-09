@@ -5,6 +5,7 @@
 mod analysis_catalog;
 mod analyze_dialog;
 mod command_palette;
+mod data_generation;
 mod edit_params;
 mod graph_layout_dialogs;
 mod graph_overlays;
@@ -25,7 +26,6 @@ use curvebook_tools::{CanvasToolState, GridCellCoord, PanZoomInertiaState, Physi
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub use crate::dialogs_r9::*;
 use crate::power_wizard::PowerWizardState;
 
 pub use analysis_catalog::{
@@ -37,12 +37,16 @@ pub use analyze_dialog::{
     format_duplicate_result_labels, variable_role_badge, variable_role_badge_fg, variable_role_color,
 };
 pub use command_palette::{CommandOrigin, CommandPaletteEntry, CommandPaletteState};
+pub use data_generation::{
+    RandomSampleRowsDialogState, RandomizationSchemeKind, RandomizeGroupsDialogState, SimDistKind, SimulateDistributionsDialogState,
+    SimulatedDistColumnDraft,
+};
 pub use edit_params::{EditAnalysisParametersState, TwoGroupSubmethodMemory};
 pub(crate) use edit_params::{clear_fit_parameter_inputs, sync_fit_parameter_inputs};
 pub use graph_layout_dialogs::{CreateGraphDialogState, EqualizeScalingDialogState, FormatEmbeddedTableDialogState, FormatImageDialogState};
 pub use graph_overlays::{
-    ApplyStyleFromState, BubblePlotInspectorState, PairwiseComparisonsState, build_auto_add_brackets_intent, graph_supports_pairwise_result,
-    resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
+    ApplyStyleFromState, BubblePlotInspectorState, InsertModelEquationDialogState, PairwiseComparisonsState, build_auto_add_brackets_intent,
+    graph_supports_pairwise_result, resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
 };
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
 pub use layout_export::{
@@ -55,6 +59,7 @@ pub use results_hooks::{
     AvailableHookOption, ChangeDataAnalyzedState, ChecklistSeverityFilter, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,
     RetargetCandidate, copy_result_table_to_clipboard,
 };
+pub(crate) use workspace_dialogs::sanitize_diagnostics_only_text_for_shortcut;
 pub use workspace_dialogs::{
     AssumptionDiagnosticBanner, ConvertArchetypeDialogState, ExcludeWithReasonDialogState, FormatSelectedPointsState, RemediationKind,
     SUMMARY_SUBCOLUMN_MODES, SplitWorkspaceState, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug, subcolumn_mode_wire_params,

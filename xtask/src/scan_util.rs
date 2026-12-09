@@ -8,6 +8,15 @@ use crate::rust_lex::{RustLexer, is_ident_byte};
 use crate::text_decode::{decode_utf8_or_utf16, unescape_html_attr};
 
 pub(crate) const ZIP_CONTAINER_EXTS: &[&str] = &["zip", "curvebook", "cbtemplate", "prism", "pzf", "xlsx"];
+pub(crate) const MAX_DIST_SCAN_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE_DEPTH: usize = 2;
+pub(crate) const MAX_INFLATE_BYTES: usize = 1_048_576;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DistScanStats {
+    pub files: usize,
+    pub archive_entries: usize,
+}
 
 pub(crate) fn words_has(list: &str, needle: &str) -> bool {
     !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
@@ -53,9 +62,12 @@ pub(crate) fn has_common_binary_magic(bytes: &[u8]) -> bool {
     MAGICS.iter().any(|sig| bytes.starts_with(sig))
 }
 
+pub(crate) fn strip_nul_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().copied().filter(|&b| b != 0).collect()
+}
+
 pub(crate) fn strip_nul_bytes_lossy(bytes: &[u8]) -> String {
-    let cleaned: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
-    String::from_utf8_lossy(&cleaned).into_owned()
+    String::from_utf8_lossy(&strip_nul_bytes(bytes)).into_owned()
 }
 
 pub(crate) fn decode_scannable_text(bytes: &[u8], strip_nul_on_fallback: bool, is_binary: impl FnOnce(&[u8]) -> bool) -> Option<String> {
@@ -66,6 +78,67 @@ pub(crate) fn decode_scannable_text(bytes: &[u8], strip_nul_on_fallback: bool, i
         return None;
     }
     Some(if strip_nul_on_fallback { strip_nul_bytes_lossy(bytes) } else { String::from_utf8_lossy(bytes).into_owned() })
+}
+
+pub(crate) fn decode_text_or_skip(path: &str, bytes: &[u8], skip_if_binary: bool) -> Result<Option<String>, String> {
+    match decode_utf8_or_utf16(bytes) {
+        Ok(Some(text)) => Ok(Some(text)),
+        Err(err) => Err(format!("cannot scan {path}: {err}")),
+        Ok(None) if skip_if_binary => Ok(None),
+        Ok(None) => Err(format!("cannot scan {path}: file is not valid UTF-8 or UTF-16")),
+    }
+}
+
+pub(crate) fn visit_lossy_text_with_nul_fallback(bytes: &[u8], mut on_text: impl FnMut(&str)) {
+    if let Ok(Some(decoded)) = decode_utf8_or_utf16(bytes) {
+        on_text(&decoded);
+        return;
+    }
+    on_text(&String::from_utf8_lossy(bytes));
+    if bytes.contains(&0) {
+        on_text(&strip_nul_bytes_lossy(bytes));
+    }
+}
+
+pub(crate) fn visit_ascii_graphic_runs(bytes: &[u8], min_len: usize, mut on_run: impl FnMut(&str)) {
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if !(bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+            idx += 1;
+            continue;
+        }
+        let start = idx;
+        while idx < bytes.len() && (bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+            idx += 1;
+        }
+        if idx - start >= min_len
+            && let Ok(run) = std::str::from_utf8(&bytes[start..idx])
+        {
+            on_run(run);
+        }
+    }
+}
+
+pub(crate) fn visit_ascii_runs_with_nul_fallback(bytes: &[u8], min_len: usize, mut on_run: impl FnMut(&str)) {
+    visit_ascii_graphic_runs(bytes, min_len, &mut on_run);
+    if bytes.contains(&0) {
+        visit_ascii_graphic_runs(&strip_nul_bytes(bytes), min_len, &mut on_run);
+    }
+}
+
+fn read_bounded_inflate<R: std::io::Read>(r: R) -> Result<Vec<u8>, ()> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    r.take((MAX_INFLATE_BYTES + 1) as u64).read_to_end(&mut out).map_err(|_| ())?;
+    (out.len() <= MAX_INFLATE_BYTES).then_some(out).ok_or(())
+}
+
+pub(crate) fn inflate_gzip_bounded(gz: &[u8]) -> Result<Vec<u8>, ()> {
+    read_bounded_inflate(flate2::read::GzDecoder::new(gz))
+}
+
+pub(crate) fn inflate_zlib_bounded(zlib: &[u8]) -> Result<Vec<u8>, ()> {
+    read_bounded_inflate(flate2::read::ZlibDecoder::new(zlib))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +336,26 @@ pub(crate) fn parse_md_tables(md: &str) -> Vec<MdTable<'_>> {
     tables
 }
 
+pub(crate) fn path_contains_dir(t: &str, dir: &str) -> bool {
+    t == dir || t.starts_with(&format!("{dir}/")) || t.contains(&format!("/{dir}/")) || t.ends_with(&format!("/{dir}"))
+}
+pub(crate) fn archive_leaf_name(display_path: &str) -> &str {
+    display_path.rsplit(['/', '\\', '!']).next().unwrap_or(display_path)
+}
+pub(crate) fn ensure_non_symlink_regular_file(path: &Path, label: &str) -> Result<std::fs::Metadata, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("stat `{label}`: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!("`{label}`: must be a regular non-symlink file"));
+    }
+    Ok(meta)
+}
+pub(crate) fn read_non_symlink_regular_bytes(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+    let meta = ensure_non_symlink_regular_file(path, label)?;
+    if meta.len() > u64::try_from(max_bytes).unwrap_or(u64::MAX) {
+        return Err(format!("`{label}`: size {} exceeds bounded scan limit {max_bytes} bytes", meta.len()));
+    }
+    curvebook_platform::fs::read_regular_file_bytes(path, max_bytes).map_err(|e| format!("read `{label}`: {e}"))
+}
 pub(crate) fn is_regular_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
@@ -292,6 +385,40 @@ pub(crate) fn has_ext_ci(path: &Path, exts: &[&str]) -> bool {
 pub(crate) fn looks_like_zip(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") || bytes.starts_with(b"PK\x07\x08") || crate::zip_read::has_zip_eocd(bytes)
 }
+pub(crate) fn is_zip_container(path: &str, bytes: &[u8], extra_exts: &[&str]) -> bool {
+    has_ext_ci(Path::new(path), ZIP_CONTAINER_EXTS) || (!extra_exts.is_empty() && has_ext_ci(Path::new(path), extra_exts)) || looks_like_zip(bytes)
+}
+
+pub(crate) enum ZipOpenError {
+    MaxDepth,
+    Invalid(String),
+}
+
+pub(crate) fn open_zip_at_depth(bytes: &[u8], depth: usize) -> Result<crate::zip_read::ZipArchive, ZipOpenError> {
+    if depth >= MAX_ARCHIVE_DEPTH {
+        return Err(ZipOpenError::MaxDepth);
+    }
+    crate::zip_read::ZipArchive::from_bytes_with_limits(bytes, crate::zip_read::ZipLimits::default()).map_err(ZipOpenError::Invalid)
+}
+
+pub(crate) fn visit_zip_comments(display_path: &str, zip: &crate::zip_read::ZipArchive, mut on_comment: impl FnMut(&str, &[u8])) {
+    if !zip.archive_comment().is_empty() {
+        on_comment(&format!("{display_path}#comment"), zip.archive_comment());
+    }
+    for (name, comment) in zip.entry_comments() {
+        on_comment(&format!("{display_path}!{name}#comment"), comment);
+    }
+}
+
+pub(crate) fn walk_tree_entries(dir: &Path, on_entry: &mut impl FnMut(&Path, &std::fs::Metadata) -> Result<bool, String>) -> Result<(), String> {
+    for path in read_dir_paths_sorted(dir)? {
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+        if on_entry(&path, &meta)? {
+            walk_tree_entries(&path, on_entry)?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn walk_file_paths(
     dir: &Path,
@@ -299,18 +426,18 @@ pub(crate) fn walk_file_paths(
     keep_file: &impl Fn(&Path) -> bool,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
-    for path in read_dir_paths_sorted(dir)? {
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    walk_tree_entries(dir, &mut |path, meta| {
         if meta.file_type().is_symlink() {
-            continue;
+            return Ok(false);
         }
-        if meta.is_dir() && !skip_dir(&path) {
-            walk_file_paths(&path, skip_dir, keep_file, out)?;
-        } else if meta.is_file() && keep_file(&path) {
-            out.push(path);
+        if meta.is_dir() {
+            return Ok(!skip_dir(path));
         }
-    }
-    Ok(())
+        if meta.is_file() && keep_file(path) {
+            out.push(path.to_path_buf());
+        }
+        Ok(false)
+    })
 }
 
 pub(crate) fn walk_rel_files(
@@ -332,21 +459,99 @@ pub(crate) fn collect_dist_files(root: &Path, dir: &Path, out: &mut Vec<String>)
     walk_rel_files(root, dir, &|_| false, &|_| true, out)
 }
 
+pub(crate) fn walk_dist_entries(dist_dir: &Path, mut on_entry: impl FnMut(&str, &Path) -> Result<(), String>) -> Result<usize, String> {
+    let rel_files = walk_dist_files(dist_dir)?;
+    let count = rel_files.len();
+    for rel in &rel_files {
+        on_entry(rel, &dist_dir.join(rel))?;
+    }
+    Ok(count)
+}
+
+pub(crate) fn run_repo_and_dist_gate<T: Display>(
+    root: &Path,
+    scan_repo: impl FnOnce(&Path, &[String]) -> Result<Vec<T>, String>,
+    scan_dist: impl FnOnce(&Path) -> Result<(DistScanStats, Vec<T>), String>,
+    ok_prefix: &str,
+    err_heading: &str,
+) -> Result<(), String> {
+    let files = crate::repo_files(root)?;
+    let mut hits = scan_repo(root, &files)?;
+    let dist_dir = root.join("dist");
+    let dist_stats = dist_dir.exists().then(|| scan_dist(&dist_dir)).transpose()?.map(|(stats, dist_hits)| {
+        hits.extend(dist_hits);
+        stats
+    });
+    report_gate_result(
+        || match dist_stats {
+            Some(s) => {
+                format!("{ok_prefix} across {} tracked files and {} dist/ files ({} archive entries)", files.len(), s.files, s.archive_entries)
+            }
+            None => format!("{ok_prefix} across {} tracked files", files.len()),
+        },
+        err_heading,
+        &hits,
+    )
+}
+
 #[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
 pub(crate) fn collect_files_no_symlinks(root: &Path, dir: &Path, symlink_msg: &str, out: &mut Vec<String>) -> Result<(), String> {
-    for path in read_dir_paths_sorted(dir)? {
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    walk_tree_entries(dir, &mut |path, meta| {
         if meta.file_type().is_symlink() {
             return Err(format!("{}: {symlink_msg}", path.display()));
         }
-        if meta.file_type().is_dir() {
-            collect_files_no_symlinks(root, &path, symlink_msg, out)?;
-        } else if meta.file_type().is_file() {
-            out.push(rel_slash(root, &path)?);
+        if meta.is_file() {
+            out.push(rel_slash(root, path)?);
         }
-    }
-    Ok(())
+        Ok(meta.is_dir())
+    })
 }
+
+static SCRATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    pub(crate) fn new(prefix: &str, label: &str) -> Result<Self, String> {
+        let seq = SCRATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("{prefix}-{label}-{}-{nanos}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).map_err(|e| format!("create scratch dir {}: {e}", path.display()))?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        make_tree_writable_best_effort(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn make_tree_writable_best_effort(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    perms.set_mode(perms.mode() | if meta.is_dir() { 0o700 } else { 0o600 });
+    let _ = std::fs::set_permissions(dir, perms);
+    if meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        entries.flatten().for_each(|e| make_tree_writable_best_effort(&e.path()));
+    }
+}
+
+#[cfg(not(unix))]
+fn make_tree_writable_best_effort(_dir: &Path) {}
 
 #[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
 pub(crate) fn normalize_newlines(s: &str) -> String {
@@ -734,23 +939,16 @@ fn flatten_toml_leaf(line: usize, prefix: &[String], val: TomlVal, out: &mut Vec
 pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    use super::ScratchDir;
 
     pub(crate) struct TestDir {
-        path: PathBuf,
+        inner: ScratchDir,
     }
 
     impl TestDir {
         pub(crate) fn new(label: &str) -> Self {
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-            let path = std::env::temp_dir().join(format!("cb-xtask-{label}-{}-{nanos}-{seq}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self { path }
+            Self { inner: ScratchDir::new("cb-xtask", label).unwrap() }
         }
         pub(crate) fn git_repo(label: &str) -> Self {
             let dir = Self::new(label);
@@ -760,16 +958,16 @@ pub(crate) mod test_support {
             dir
         }
         pub(crate) fn path(&self) -> &Path {
-            &self.path
+            self.inner.path()
         }
         pub(crate) fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
-            self.path.join(rel)
+            self.path().join(rel)
         }
         pub(crate) fn write(&self, rel: &str, content: &str) -> PathBuf {
             self.write_bytes(rel, content.as_bytes())
         }
         pub(crate) fn write_bytes(&self, rel: &str, bytes: &[u8]) -> PathBuf {
-            let full = self.path.join(rel);
+            let full = self.path().join(rel);
             if let Some(parent) = full.parent() {
                 std::fs::create_dir_all(parent).unwrap();
             }
@@ -777,7 +975,7 @@ pub(crate) mod test_support {
             full
         }
         pub(crate) fn run_git(&self, args: &[&str]) {
-            let out = Command::new("git").current_dir(&self.path).args(args).output().unwrap();
+            let out = Command::new("git").current_dir(self.path()).args(args).output().unwrap();
             assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
         }
         pub(crate) fn git_add_all(&self) {
@@ -787,13 +985,16 @@ pub(crate) mod test_support {
 
     impl AsRef<Path> for TestDir {
         fn as_ref(&self) -> &Path {
-            &self.path
+            self.path()
         }
     }
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
+
+    pub(crate) fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zw = crate::zip_read::TestZipWriter::new();
+        for &(name, body) in entries {
+            zw.add_file(name, body.to_vec()).unwrap();
         }
+        zw.finish().unwrap()
     }
 
     pub(crate) fn to_utf16_bytes(text: &str, little_endian: bool, include_bom: bool) -> Vec<u8> {

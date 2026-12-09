@@ -802,21 +802,24 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
 }
 
 fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
-    let rows = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
-    for row in rows {
-        let subtitle = format_command_subtitle(&row.menu_path, &row.summary);
-        let (score, match_spans) = score_command_item(query, &row.label, &row.command_id, &row.menu_path, &row.summary, &row.shortcut);
+    let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
+    for entry in entries {
+        let subtitle = format_command_subtitle(entry.menu_path, entry.summary);
+        let (score, match_spans) = score_command_item(query, entry.label, entry.id, entry.menu_path, entry.summary, &entry.shortcut);
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Command,
-            title: row.label.clone(),
+            title: entry.label.to_owned(),
             subtitle,
             category_badge: String::from("Command"),
-            shortcut: row.shortcut,
+            shortcut: entry.shortcut,
             match_spans,
-            enabled: row.enabled,
+            enabled: entry.enabled,
             score,
-            action: UnifiedSearchAction::RunCommand { command_id: row.command_id, is_ui_command: row.is_ui_command },
-            completion_text: row.label,
+            action: UnifiedSearchAction::RunCommand {
+                command_id: entry.id.to_owned(),
+                is_ui_command: matches!(entry.origin, crate::dialogs_canvas::CommandOrigin::Ui),
+            },
+            completion_text: entry.label.to_owned(),
         });
     }
 }
