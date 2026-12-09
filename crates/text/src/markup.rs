@@ -1985,351 +1985,50 @@ fn find_paragraph_break(rest: &str) -> (usize, usize) {
     (rest.len(), rest.len())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BidiClass {
-    L,
-    R,
-    Al,
-    En,
-    Es,
-    Et,
-    An,
-    Cs,
-    Nsm,
-    Ws,
-    S,
-    On,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct BidiChar {
-    ch: char,
-    byte_start: usize,
-    byte_end: usize,
-    orig_class: BidiClass,
-    resolved_class: BidiClass,
-    level: u8,
-}
-
-#[derive(Debug, Clone)]
-struct VisualCluster {
-    text: String,
-    direction: TextDirection,
-    level: u8,
-    start_byte: usize,
-    end_byte: usize,
-}
-
-const fn needs_bidi_resolution(ch: char) -> bool {
-    is_rtl_script_char(ch)
-        || matches!(
-            ch as u32,
-            0x061C | 0x0700..=0x074F | 0x0780..=0x085F | 0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069
-        )
-}
-
 fn shape_bidi_line(line: &str, base_offset: usize, base_dir: TextDirection, out: &mut Vec<BidiRun>) {
-    if base_dir == TextDirection::Ltr && !line.chars().any(needs_bidi_resolution) {
-        push_merged_run(
-            out,
-            BidiRun { text: line.to_owned(), direction: TextDirection::Ltr, start_byte: base_offset, end_byte: base_offset + line.len() },
-        );
-        return;
-    }
-
-    let para_level: u8 = match base_dir {
-        TextDirection::Ltr => 0,
-        TextDirection::Rtl => 1,
+    let para_level = match base_dir {
+        TextDirection::Ltr => unicode_bidi::Level::ltr(),
+        TextDirection::Rtl => unicode_bidi::Level::rtl(),
     };
-    let embed_dir = if para_level.is_multiple_of(2) { BidiClass::L } else { BidiClass::R };
-
-    let mut chars: Vec<BidiChar> = line
-        .char_indices()
-        .map(|(rel_idx, ch)| {
-            let cls = classify_bidi_char(ch);
-            BidiChar {
-                ch,
-                byte_start: base_offset + rel_idx,
-                byte_end: base_offset + rel_idx + ch.len_utf8(),
-                orig_class: cls,
-                resolved_class: cls,
-                level: para_level,
-            }
-        })
-        .collect();
-    if chars.is_empty() {
-        return;
-    }
-
-    resolve_weak_types(&mut chars, embed_dir);
-    resolve_brackets_and_neutrals(&mut chars, embed_dir);
-    resolve_implicit_levels(&mut chars, para_level);
-    reset_trailing_whitespace_levels(&mut chars, para_level);
-
-    let mut clusters = build_visual_clusters(&chars);
-    reorder_clusters_l2(&mut clusters);
-
-    for cluster in clusters {
-        push_merged_run(
-            out,
-            BidiRun { text: cluster.text, direction: cluster.direction, start_byte: cluster.start_byte, end_byte: cluster.end_byte },
-        );
-    }
-}
-
-fn resolve_weak_types(chars: &mut [BidiChar], sos: BidiClass) {
-    // W1: NSM takes previous character's type (or sos at start).
-    let mut prev = sos;
-    for item in chars.iter_mut() {
-        if item.resolved_class == BidiClass::Nsm {
-            item.resolved_class = prev;
-        }
-        prev = item.resolved_class;
-    }
-
-    // W2: EN preceded by AL becomes AN.
-    let mut last_strong = sos;
-    for item in chars.iter_mut() {
-        match item.resolved_class {
-            BidiClass::L | BidiClass::R | BidiClass::Al => last_strong = item.resolved_class,
-            BidiClass::En if last_strong == BidiClass::Al => item.resolved_class = BidiClass::An,
-            _ => {}
-        }
-    }
-
-    // W3: AL -> R.
-    for item in chars.iter_mut() {
-        if item.resolved_class == BidiClass::Al {
-            item.resolved_class = BidiClass::R;
-        }
-    }
-
-    // W4: Single ES between ENs -> EN; single CS between two ENs -> EN or two ANs -> AN.
-    for i in 1..chars.len().saturating_sub(1) {
-        let prev_cls = chars[i - 1].resolved_class;
-        let next_cls = chars[i + 1].resolved_class;
-        match chars[i].resolved_class {
-            BidiClass::Es if prev_cls == BidiClass::En && next_cls == BidiClass::En => {
-                chars[i].resolved_class = BidiClass::En;
-            }
-            BidiClass::Cs if prev_cls == BidiClass::En && next_cls == BidiClass::En => {
-                chars[i].resolved_class = BidiClass::En;
-            }
-            BidiClass::Cs if prev_cls == BidiClass::An && next_cls == BidiClass::An => {
-                chars[i].resolved_class = BidiClass::An;
-            }
-            _ => {}
-        }
-    }
-
-    // W5: Sequences of ET adjacent to EN -> EN.
-    let mut adjacent_en = false;
-    for item in chars.iter_mut() {
-        match item.resolved_class {
-            BidiClass::En => adjacent_en = true,
-            BidiClass::Et if adjacent_en => item.resolved_class = BidiClass::En,
-            _ => adjacent_en = false,
-        }
-    }
-    adjacent_en = false;
-    for item in chars.iter_mut().rev() {
-        match item.resolved_class {
-            BidiClass::En => adjacent_en = true,
-            BidiClass::Et if adjacent_en => item.resolved_class = BidiClass::En,
-            _ => adjacent_en = false,
-        }
-    }
-
-    // W6: Remaining ES/ET/CS -> ON.
-    for item in chars.iter_mut() {
-        if matches!(item.resolved_class, BidiClass::Es | BidiClass::Et | BidiClass::Cs) {
-            item.resolved_class = BidiClass::On;
-        }
-    }
-
-    // W7: EN preceded by strong L -> L.
-    last_strong = sos;
-    for item in chars.iter_mut() {
-        match item.resolved_class {
-            BidiClass::L | BidiClass::R => last_strong = item.resolved_class,
-            BidiClass::En if last_strong == BidiClass::L => item.resolved_class = BidiClass::L,
-            _ => {}
-        }
-    }
-}
-
-fn resolve_brackets_and_neutrals(chars: &mut [BidiChar], embed_dir: BidiClass) {
-    // N0: Paired bracket resolution (UAX #9 BD16).
-    let opp_dir = if embed_dir == BidiClass::L { BidiClass::R } else { BidiClass::L };
-    let pairs = find_bracket_pairs(chars);
-    for (open_idx, close_idx) in pairs {
-        let mut has_embed = false;
-        let mut has_opp = false;
-        for item in chars.iter().take(close_idx).skip(open_idx + 1) {
-            if item.resolved_class == embed_dir {
-                has_embed = true;
-                break;
-            }
-            if item.resolved_class == opp_dir {
-                has_opp = true;
-            }
-        }
-        let chosen = if has_embed {
-            Some(embed_dir)
-        } else if has_opp {
-            let preceding = chars[..open_idx]
-                .iter()
-                .rev()
-                .find_map(|c| matches!(c.resolved_class, BidiClass::L | BidiClass::R).then_some(c.resolved_class))
-                .unwrap_or(embed_dir);
-            Some(if preceding == opp_dir { opp_dir } else { embed_dir })
-        } else {
-            None
-        };
-        if let Some(dir) = chosen {
-            chars[open_idx].resolved_class = dir;
-            chars[close_idx].resolved_class = dir;
-            apply_bracket_nsm(chars, open_idx + 1, dir);
-            apply_bracket_nsm(chars, close_idx + 1, dir);
-        }
-    }
-
-    // N1 & N2: Neutrals flanked by matching effective strong types take that type, else embed_dir.
-    let n = chars.len();
-    let mut i = 0usize;
-    while i < n {
-        if !is_neutral_class(chars[i].resolved_class) {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < n && is_neutral_class(chars[i].resolved_class) {
-            i += 1;
-        }
-        let prev_dir = if start == 0 { embed_dir } else { neutral_effective_strong(chars[start - 1].resolved_class, embed_dir) };
-        let next_dir = if i >= n { embed_dir } else { neutral_effective_strong(chars[i].resolved_class, embed_dir) };
-        let fill = if prev_dir == next_dir { prev_dir } else { embed_dir };
-        for item in &mut chars[start..i] {
-            item.resolved_class = fill;
-        }
-    }
-}
-
-fn find_bracket_pairs(chars: &[BidiChar]) -> Vec<(usize, usize)> {
-    const MAX_STACK: usize = 63;
-    let mut stack: Vec<(usize, char)> = Vec::new();
-    let mut pairs = Vec::new();
-    for (idx, item) in chars.iter().enumerate() {
-        if item.resolved_class != BidiClass::On {
-            continue;
-        }
-        if let Some(closing) = paired_bracket_closing(item.ch) {
-            if stack.len() >= MAX_STACK {
-                break;
-            }
-            stack.push((idx, closing));
-        } else if is_paired_closing_bracket(item.ch)
-            && let Some(pos) = stack.iter().rposition(|&(_, expected)| expected == item.ch || canonical_bracket_eq(expected, item.ch))
-        {
-            let (open_idx, _) = stack[pos];
-            stack.truncate(pos);
-            pairs.push((open_idx, idx));
-        }
-    }
-    pairs.sort_unstable_by_key(|&(open_idx, _)| open_idx);
-    pairs
-}
-
-fn apply_bracket_nsm(chars: &mut [BidiChar], mut idx: usize, dir: BidiClass) {
-    while let Some(item) = chars.get_mut(idx) {
-        if item.orig_class != BidiClass::Nsm {
-            break;
-        }
-        item.resolved_class = dir;
-        idx += 1;
-    }
-}
-
-const fn is_neutral_class(cls: BidiClass) -> bool {
-    matches!(cls, BidiClass::On | BidiClass::Ws | BidiClass::S)
-}
-
-const fn neutral_effective_strong(cls: BidiClass, fallback: BidiClass) -> BidiClass {
-    match cls {
-        BidiClass::L => BidiClass::L,
-        BidiClass::R | BidiClass::En | BidiClass::An => BidiClass::R,
-        _ => fallback,
-    }
-}
-
-fn resolve_implicit_levels(chars: &mut [BidiChar], embed_level: u8) {
-    let even = embed_level.is_multiple_of(2);
-    for item in chars {
-        item.level = if even {
-            match item.resolved_class {
-                BidiClass::L => embed_level,
-                BidiClass::R => embed_level + 1,
-                BidiClass::An | BidiClass::En => embed_level + 2,
-                _ => embed_level,
-            }
-        } else {
-            match item.resolved_class {
-                BidiClass::R => embed_level,
-                BidiClass::L | BidiClass::An | BidiClass::En => embed_level + 1,
-                _ => embed_level,
-            }
-        };
-    }
-}
-
-fn reset_trailing_whitespace_levels(chars: &mut [BidiChar], para_level: u8) {
-    for item in chars.iter_mut().rev() {
-        if matches!(item.orig_class, BidiClass::Ws | BidiClass::S) {
-            item.level = para_level;
-        } else {
-            break;
-        }
-    }
-}
-
-fn build_visual_clusters(chars: &[BidiChar]) -> Vec<VisualCluster> {
-    let mut clusters: Vec<VisualCluster> = Vec::with_capacity(chars.len());
-    for item in chars {
-        let is_rtl = !item.level.is_multiple_of(2);
-        let ch = if is_rtl { mirror_bidi_char(item.ch) } else { item.ch };
-        let direction = if is_rtl { TextDirection::Rtl } else { TextDirection::Ltr };
-        if item.orig_class == BidiClass::Nsm
-            && let Some(prev) = clusters.last_mut()
-            && prev.level == item.level
-            && prev.end_byte == item.byte_start
-        {
-            prev.text.push(ch);
-            prev.end_byte = item.byte_end;
-            continue;
-        }
-        let mut text = String::with_capacity(ch.len_utf8());
-        text.push(ch);
-        clusters.push(VisualCluster { text, direction, level: item.level, start_byte: item.byte_start, end_byte: item.byte_end });
-    }
-    clusters
-}
-
-fn reorder_clusters_l2(clusters: &mut [VisualCluster]) {
-    let max_level = clusters.iter().map(|c| c.level).max().unwrap_or(0);
-    for lvl in (1..=max_level).rev() {
-        let mut i = 0usize;
-        while i < clusters.len() {
-            if clusters[i].level < lvl {
-                i += 1;
+    let bidi_info = unicode_bidi::BidiInfo::new(line, Some(para_level));
+    for para in &bidi_info.paragraphs {
+        let (levels, runs) = bidi_info.visual_runs(para, para.range.clone());
+        for run_range in runs {
+            let Some(slice) = line.get(run_range.clone()) else {
+                continue;
+            };
+            if slice.is_empty() {
                 continue;
             }
-            let start = i;
-            while i < clusters.len() && clusters[i].level >= lvl {
-                i += 1;
-            }
-            clusters[start..i].reverse();
+            let is_rtl = levels.get(run_range.start).is_some_and(unicode_bidi::Level::is_rtl);
+            let (text, direction) = if is_rtl {
+                (reverse_rtl_run_with_combining_and_mirroring(slice, &bidi_info.original_classes, run_range.start), TextDirection::Rtl)
+            } else {
+                (slice.to_owned(), TextDirection::Ltr)
+            };
+            push_merged_run(out, BidiRun { text, direction, start_byte: base_offset + run_range.start, end_byte: base_offset + run_range.end });
         }
     }
+}
+
+fn reverse_rtl_run_with_combining_and_mirroring(slice: &str, original_classes: &[unicode_bidi::BidiClass], run_start_byte: usize) -> String {
+    let mut clusters: Vec<String> = Vec::new();
+    for (rel_idx, ch) in slice.char_indices() {
+        let mirrored = mirror_bidi_char(ch);
+        let is_nsm = original_classes.get(run_start_byte + rel_idx) == Some(&unicode_bidi::BidiClass::NSM);
+        if is_nsm && let Some(prev) = clusters.last_mut() {
+            prev.push(mirrored);
+        } else {
+            let mut cluster = String::with_capacity(mirrored.len_utf8());
+            cluster.push(mirrored);
+            clusters.push(cluster);
+        }
+    }
+    let mut out = String::with_capacity(slice.len());
+    for cluster in clusters.into_iter().rev() {
+        out.push_str(&cluster);
+    }
+    out
 }
 
 fn push_merged_run(runs: &mut Vec<BidiRun>, next: BidiRun) {
@@ -2354,32 +2053,6 @@ fn push_merged_run(runs: &mut Vec<BidiRun>, next: BidiRun) {
         }
     }
     runs.push(next);
-}
-
-const fn paired_bracket_closing(ch: char) -> Option<char> {
-    match ch {
-        '(' => Some(')'),
-        '[' => Some(']'),
-        '{' => Some('}'),
-        '\u{27E8}' => Some('\u{27E9}'),
-        '\u{3008}' => Some('\u{3009}'),
-        '\u{300A}' => Some('\u{300B}'),
-        '\u{300C}' => Some('\u{300D}'),
-        '\u{300E}' => Some('\u{300F}'),
-        '\u{3010}' => Some('\u{3011}'),
-        '\u{FF08}' => Some('\u{FF09}'),
-        '\u{FF3B}' => Some('\u{FF3D}'),
-        '\u{FF5B}' => Some('\u{FF5D}'),
-        _ => None,
-    }
-}
-
-const fn is_paired_closing_bracket(ch: char) -> bool {
-    matches!(ch, ')' | ']' | '}' | '\u{27E9}' | '\u{3009}' | '\u{300B}' | '\u{300D}' | '\u{300F}' | '\u{3011}' | '\u{FF09}' | '\u{FF3D}' | '\u{FF5D}')
-}
-
-const fn canonical_bracket_eq(a: char, b: char) -> bool {
-    matches!((a, b), ('\u{27E9}', '\u{3009}') | ('\u{3009}', '\u{27E9}'))
 }
 
 const fn mirror_bidi_char(ch: char) -> char {
@@ -2426,109 +2099,6 @@ const fn mirror_bidi_char(ch: char) -> char {
         '\u{FF5D}' => '\u{FF5B}',
         _ => ch,
     }
-}
-
-const fn classify_bidi_char(ch: char) -> BidiClass {
-    let cp = ch as u32;
-    if matches!(cp, 0x0009 | 0x000B | 0x001F) {
-        return BidiClass::S;
-    }
-    if matches!(cp, 0x0020 | 0x000C | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x205F | 0x3000) {
-        return BidiClass::Ws;
-    }
-    if is_bidi_nsm(cp) {
-        return BidiClass::Nsm;
-    }
-    if matches!(
-        cp,
-        0x0030..=0x0039 | 0x00B2 | 0x00B3 | 0x00B9 | 0x06F0..=0x06F9 | 0x2070 | 0x2074..=0x2079 | 0x2080..=0x2089
-    ) {
-        return BidiClass::En;
-    }
-    if matches!(cp, 0x0600..=0x0605 | 0x0660..=0x0669 | 0x066B..=0x066C | 0x06DD | 0x070F | 0x08E2) {
-        return BidiClass::An;
-    }
-    if matches!(cp, 0x002B | 0x002D | 0x207A..=0x207B | 0x208A..=0x208B | 0x2212) {
-        return BidiClass::Es;
-    }
-    if matches!(cp, 0x0023..=0x0025 | 0x00A2..=0x00A5 | 0x00B0 | 0x00B1 | 0x066A | 0x2030..=0x2034 | 0x20A0..=0x20CF) {
-        return BidiClass::Et;
-    }
-    if matches!(cp, 0x002C | 0x002E | 0x002F | 0x003A | 0x00A0 | 0x060C | 0x202F | 0x2044) {
-        return BidiClass::Cs;
-    }
-    if matches!(cp, 0x0590..=0x05FF | 0x0700..=0x074F | 0x0780..=0x085F | 0x200F | 0xFB1D..=0xFB4F) {
-        return BidiClass::R;
-    }
-    if matches!(
-        cp,
-        0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF
-    ) {
-        return BidiClass::Al;
-    }
-    if is_bidi_other_neutral(cp) {
-        return BidiClass::On;
-    }
-    BidiClass::L
-}
-
-const fn is_bidi_nsm(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x0300..=0x036F
-            | 0x0483..=0x0489
-            | 0x0591..=0x05BD
-            | 0x05BF
-            | 0x05C1..=0x05C2
-            | 0x05C4..=0x05C5
-            | 0x05C7
-            | 0x0610..=0x061A
-            | 0x064B..=0x065F
-            | 0x0670
-            | 0x06D6..=0x06DC
-            | 0x06DF..=0x06E4
-            | 0x06E7..=0x06E8
-            | 0x06EA..=0x06ED
-            | 0x0711
-            | 0x0730..=0x074A
-            | 0x07A6..=0x07B0
-            | 0x07EB..=0x07F3
-            | 0x0816..=0x082D
-            | 0x0859..=0x085B
-            | 0x08D3..=0x08E1
-            | 0x08E3..=0x08FF
-            | 0x20D0..=0x20FF
-            | 0xFB1E
-            | 0xFE00..=0xFE0F
-            | 0xFE20..=0xFE2F
-    )
-}
-
-const fn is_bidi_other_neutral(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x0021..=0x0022
-            | 0x0026..=0x002A
-            | 0x003B..=0x0040
-            | 0x005B..=0x0060
-            | 0x007B..=0x007E
-            | 0x00A1
-            | 0x00A6..=0x00A9
-            | 0x00AB..=0x00AF
-            | 0x00B4
-            | 0x00B6..=0x00B8
-            | 0x00BB..=0x00BF
-            | 0x00D7
-            | 0x00F7
-            | 0x2010..=0x2027
-            | 0x2035..=0x205E
-            | 0x2190..=0x2BFF
-            | 0x3001..=0x3020
-            | 0xFF01..=0xFF0F
-            | 0xFF1A..=0xFF20
-            | 0xFF3B..=0xFF40
-            | 0xFF5B..=0xFF65
-    )
 }
 
 #[cfg(test)]

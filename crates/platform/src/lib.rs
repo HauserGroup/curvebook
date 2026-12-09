@@ -9,6 +9,7 @@ pub mod a11y;
 pub mod base64;
 #[cfg(feature = "confined-fs")]
 pub mod confined_fs;
+#[cfg(feature = "control-auth")]
 pub mod control_auth;
 pub mod fs;
 #[cfg(feature = "confined-fs")]
@@ -24,6 +25,7 @@ pub use a11y::{MacosTitlebarDoubleClickAction, REDUCED_MOTION_ENV, macos_titleba
 pub use base64::Base64Error;
 #[cfg(feature = "confined-fs")]
 pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
+#[cfg(feature = "control-auth")]
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, open_regular_file_readonly, paths_refer_to_same_file,
