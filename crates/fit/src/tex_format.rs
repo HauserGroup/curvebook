@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::dsl::{
-    BinaryOp, DatasetFilter, DslSection, Expr, MAX_DSL_SOURCE_BYTES, MAX_TOTAL_DATASET_INDICES, UnaryOp, is_valid_ident, join_continued_lines,
-    parse_dataset_prefix, parse_expr_collecting_locs, parse_section_header, split_top_level_assignment,
+    BinaryOp, DatasetFilter, DslSection, Expr, MAX_DSL_SOURCE_BYTES, MAX_TOTAL_DATASET_INDICES, UnaryOp, expr_references_y, is_valid_ident,
+    join_continued_lines, parse_dataset_prefix, parse_expr_collecting_locs, parse_section_header, split_top_level_assignment,
 };
 use crate::library::normalize_id;
 use crate::types::per_dataset_parameter_key;
@@ -742,28 +742,6 @@ fn inline_locals_iterative(root: &Expr, env: &HashMap<String, (Expr, usize)>, ma
         }
     }
     if results.len() == 1 { results.pop().map(|e| (e, count)) } else { None }
-}
-
-fn expr_references_y(root: &Expr) -> bool {
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        match node {
-            Expr::Ident(name) if name.eq_ignore_ascii_case("Y") => return true,
-            Expr::Num(_) | Expr::Ident(_) => {}
-            Expr::Unary { rhs, .. } => stack.push(rhs),
-            Expr::Binary { lhs, rhs, .. } => {
-                stack.push(rhs);
-                stack.push(lhs);
-            }
-            Expr::Call { args, .. } => stack.extend(args.iter()),
-            Expr::If { cond, then_br, else_br } => {
-                stack.push(else_br);
-                stack.push(then_br);
-                stack.push(cond);
-            }
-        }
-    }
-    false
 }
 
 fn has_leading_dsl_neg(mut expr: &Expr) -> bool {

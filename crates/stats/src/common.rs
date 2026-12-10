@@ -12,10 +12,12 @@
 //!   An introduction to some recently published algorithms. *Statistical Software Newsletter*,
 //!   12(1), 10-17.
 
+use std::collections::HashSet;
+
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    AnalysisSpec, Cell, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
+    AnalysisSpec, Cell, CellValue, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell, ResultScalarEntry,
+    ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
 };
 pub use curvebook_doc::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, bool_cell, checklist_item,
@@ -888,6 +890,69 @@ pub(crate) fn exact_two_group_rank_sum_p(
             }
         }
     }
+}
+
+/// Validate that every selected dataset index is within `0..total` and contains no duplicates.
+pub(crate) fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), StatsError> {
+    let mut seen = HashSet::with_capacity(selected.len());
+    for &idx in selected {
+        if idx >= total {
+            return Err(StatsError::MissingColumn { index: idx });
+        }
+        if !seen.insert(idx) {
+            return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: idx as f64 });
+        }
+    }
+    Ok(())
+}
+
+/// Extract a canonical categorical level token from a [`Cell`], returning `None` for excluded,
+/// empty, or non-finite cells and normalizing `-0.0` / near-integer numeric labels.
+pub(crate) fn mv_cell_token(cell: &Cell) -> Option<String> {
+    if cell.excluded {
+        return None;
+    }
+    match &cell.value {
+        CellValue::Text(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        CellValue::Number(v) if v.is_finite() => {
+            let vn = normalize_zero(*v);
+            let rounded = vn.round();
+            if (vn - rounded).abs() <= 1e-12 && rounded.abs() < 1e15 { Some(format!("{}", rounded as i64)) } else { Some(format!("{vn}")) }
+        }
+        CellValue::Empty | CellValue::Number(_) => None,
+    }
+}
+
+/// Advance sorted combination `idx` (strictly increasing indices in `0..n`) to the next
+/// lexicographic combination. Returns `false` when `idx` is already the final combination or
+/// `idx.len() > n`.
+pub(crate) fn next_combination(idx: &mut [usize], n: usize) -> bool {
+    let k = idx.len();
+    if k > n {
+        return false;
+    }
+    for i in (0..k).rev() {
+        let Some(&val) = idx.get(i) else {
+            return false;
+        };
+        if val < n - k + i {
+            let next_val = val + 1;
+            if let Some(slot) = idx.get_mut(i) {
+                *slot = next_val;
+            }
+            for j in (i + 1)..k {
+                let prev = idx.get(j - 1).copied().unwrap_or(0);
+                if let Some(slot) = idx.get_mut(j) {
+                    *slot = prev + 1;
+                }
+            }
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

@@ -177,19 +177,22 @@ pub fn normalize_indexed_switch_tab_params(params: &Value) -> Result<(Value, Opt
 }
 
 /// Look up the `idx`-th tab widget in `meta` across `edit.tab.`, `fit.tab.`, and `result.tab.`
-/// prefix groups (in precedence order).
+/// prefix groups (in precedence order), falling back to modal-dialog `tab.*`, `*.tab.*`, or
+/// `role == "tab"` widgets (`CB-388`) only when none of those primary strips are present.
 #[must_use]
 pub fn find_indexed_tab_widget_in_meta(meta: &FrameInspectMeta, idx: usize) -> Option<&FrameInspectNodeMeta> {
     for prefix in ["edit.tab.", "fit.tab.", "result.tab."] {
-        let mut matches: Vec<&FrameInspectNodeMeta> = meta.entries.iter().filter(|w| w.widget_id.starts_with(prefix)).collect();
+        let matches: Vec<&FrameInspectNodeMeta> = meta.entries.iter().filter(|w| w.widget_id.starts_with(prefix)).collect();
         if !matches.is_empty() {
-            if let Some(&entry) = matches.get(idx) {
-                return Some(entry);
-            }
-            matches.clear();
+            return matches.get(idx).copied();
         }
     }
-    None
+    meta.entries
+        .iter()
+        .filter(|w| {
+            w.z_layer == crate::inspect::ZLayer::ModalDialog && (w.widget_id.starts_with("tab.") || w.widget_id.contains(".tab.") || w.role == "tab")
+        })
+        .nth(idx)
 }
 
 /// Commit `intents` onto `app` once a frame pass has settled, keeping `views` synchronized with

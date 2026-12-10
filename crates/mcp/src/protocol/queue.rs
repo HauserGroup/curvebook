@@ -359,7 +359,27 @@ pub(super) fn serve_concurrent_inner<R: BufRead + Send + 'static, W: Write>(
     Ok((serve_result, queue, reader_thread))
 }
 
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let mut offset = 0usize;
+    while let Some(rel) = haystack.get(offset..).and_then(|slice| slice.iter().position(|&b| b == first)) {
+        let start = offset.saturating_add(rel).saturating_add(1);
+        if haystack.get(start..start.saturating_add(rest.len())) == Some(rest) {
+            return true;
+        }
+        offset = start;
+    }
+    false
+}
+
 fn intercept_cancellation_frame(bytes: &[u8], cancel_registry: &crate::tools::CancellationRegistry) -> bool {
+    // Fast byte pre-check (`CB-471`): avoid parsing every inbound JSON-RPC payload twice when it
+    // cannot possibly be a `notifications/cancelled` notification.
+    if !contains_subslice(bytes, b"notifications/cancelled") && !contains_subslice(bytes, b"notifications\\/cancelled") {
+        return false;
+    }
     let Ok(val) = serde_json::from_slice::<Value>(bytes) else {
         return false;
     };

@@ -62,8 +62,8 @@ use crate::CancellableStatsError;
 
 use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_asymptotic_p, wilcoxon_exact_p};
 use crate::common::{
-    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, binom_f64, exact_two_group_rank_sum_p, quantile_type6_sorted, quartiles_hinge,
-    rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
+    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, binom_f64, exact_two_group_rank_sum_p, next_combination, quantile_type6_sorted,
+    quartiles_hinge, rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -1106,21 +1106,6 @@ fn fill_complement(n: usize, idx_a: &[usize], idx_b: &mut Vec<usize>) {
             idx_b.push(i);
         }
     }
-}
-
-/// Advance sorted combination `comb` of length `k` over `0..n` in lexicographic order.
-fn next_combination(comb: &mut [usize], n: usize) -> bool {
-    let k = comb.len();
-    for i in (0..k).rev() {
-        if comb[i] < n - k + i {
-            comb[i] += 1;
-            for j in (i + 1)..k {
-                comb[j] = comb[j - 1] + 1;
-            }
-            return true;
-        }
-    }
-    false
 }
 
 /// Evaluate whether a permuted statistic `w_perm` is at least as extreme as `w_obs` under the

@@ -425,7 +425,7 @@ pub fn execute_analysis_transform_cancellable(
             }
             Ok(sheet)
         }
-        AnalysisKind::FitSplineLowess(spec) => crate::spline::execute_spline_lowess(source, analysis, spec),
+        AnalysisKind::FitSplineLowess(spec) => crate::spline::execute_spline_lowess_cancellable(source, analysis, spec, cancelled),
         AnalysisKind::AreaUnderCurve(spec) => crate::curve::execute_area_under_curve(source, analysis, spec),
         AnalysisKind::RowStatistics(spec) => execute_row_statistics(source, analysis, spec, ctx),
         AnalysisKind::FractionOfTotal(spec) => execute_fraction_of_total(source, analysis, spec, ctx),
@@ -434,6 +434,32 @@ pub fn execute_analysis_transform_cancellable(
             message: format!("analysis `{}` is not a supported transform analysis specification", analysis.effective_title()),
         }),
     }
+}
+
+pub(crate) fn resolve_selected_columns(total_cols: usize, ctx_selected: &[usize], analysis_selected: &[usize]) -> Result<Vec<usize>, TransformError> {
+    let chosen = if !ctx_selected.is_empty() { ctx_selected } else { analysis_selected };
+    if chosen.is_empty() {
+        return Ok((0..total_cols).collect());
+    }
+    let mut out = Vec::with_capacity(chosen.len().min(total_cols));
+    for &idx in chosen {
+        if idx >= total_cols {
+            return Err(TransformError::InvalidSpec { message: format!("selected dataset index {idx} exceeds column count {total_cols}") });
+        }
+        if !out.contains(&idx) {
+            out.push(idx);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn fallback_row_labels(row_titles: &[String], row_count: usize) -> Vec<String> {
+    (0..row_count)
+        .map(|r| {
+            let t = row_titles.get(r).map(String::as_str).unwrap_or("").trim();
+            if t.is_empty() { format!("Row {}", r + 1) } else { t.to_owned() }
+        })
+        .collect()
 }
 
 pub(crate) fn build_summary_tab(title: &str, entries: Vec<(&str, ResultCell)>, footnotes: Vec<String>) -> ResultTab {

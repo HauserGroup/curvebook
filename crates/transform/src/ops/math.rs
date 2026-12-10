@@ -486,9 +486,7 @@ pub(crate) fn execute_math_transform_with_options_alpha(
             &mut warnings,
         )?;
         remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-        for &(row, col) in &swapped {
-            crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
-        }
+        crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
     }
 
     if options.interchange_xy {
@@ -645,18 +643,14 @@ fn apply_pharmacology_preset(
             let swapped =
                 transform_archetype_y(&mut out.archetype, selected, &recip, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
             remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-            for &(row, col) in &swapped {
-                crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
-            }
+            crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
             Ok(false)
         }
         PharmacologyTransformPreset::HanesWoolf => {
             let op = CompiledOp::HanesWoolfY;
             let swapped = transform_archetype_y(&mut out.archetype, selected, &op, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
             remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-            for &(row, col) in &swapped {
-                crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
-            }
+            crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
             Ok(false)
         }
         PharmacologyTransformPreset::Hill { y_max } => {
@@ -698,9 +692,7 @@ fn apply_pharmacology_preset(
                 }
                 xy.y_subcolumn_mode = SubcolumnMode::UpperLowerLimits;
                 remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped_cells);
-                for &(row, col) in &swapped_cells {
-                    crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
-                }
+                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped_cells);
             } else {
                 let mut all_swapped = Vec::new();
                 for &(c, ym) in &col_y_max {
@@ -710,9 +702,7 @@ fn apply_pharmacology_preset(
                     all_swapped.extend(swapped);
                 }
                 remap_swapped_error_notes_batch(&mut out.exclusion_notes, &all_swapped);
-                for &(row, col) in &all_swapped {
-                    crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
-                }
+                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &all_swapped);
             }
             Ok(false)
         }
@@ -767,9 +757,7 @@ fn apply_pharmacology_preset(
             let div_x = CompiledOp::DivideByX;
             let swapped = transform_archetype_y(&mut out.archetype, &[c], &div_x, err_mode, ci_policy, ci_alpha, &x_before, info, count, warnings)?;
             remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-            for &(row, col) in &swapped {
-                crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &[row], col);
-            }
+            crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
             retain_single_xy_dataset(out, c);
             Ok(true)
         }
@@ -794,6 +782,7 @@ fn apply_interchange_xy(out: &mut DataSheet, selected: &[usize]) -> Result<(), T
     std::mem::swap(&mut xy.x_title, &mut target_ds.title);
     std::mem::swap(&mut xy.x_cells, &mut target_ds.cells);
     std::mem::swap(&mut xy.x_subcolumn_titles, &mut target_ds.subcolumn_titles);
+    std::mem::swap(&mut xy.x_display_decimals, &mut target_ds.display_decimals);
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: old_y_sub_mode };
     xy.y_subcolumn_mode = old_x_sub_mode;
     xy.data_sets = vec![target_ds];
@@ -1612,5 +1601,22 @@ mod tests {
         let lh = run(&lh_s, Op::MultiplyByConstant(10.0), Epm::ReplicateEndpoints).unwrap();
         assert_eq!(th::as_xy(&lh.data_sheet).data_sets[0].cells[0][1].value, CellValue::Empty);
         assert!(lh.warnings.iter().any(|w| w.contains("overflowed")), "{:?}", lh.warnings);
+    }
+
+    #[test]
+    fn interchange_xy_swaps_display_decimals() {
+        // CB-381: x_display_decimals must swap with target_ds.display_decimals.
+        let mut sheet = th::xy_sheet("swap-dec", SubcolumnMode::Single, &[1.0, 2.0], &[vec![th::nums(&[10.0]), th::nums(&[20.0])]]);
+        if let TableArchetype::Xy(xy) = &mut sheet.archetype {
+            xy.x_display_decimals = Some(4);
+            xy.data_sets[0].display_decimals = Some(1);
+        }
+        let opts = super::MathTransformOptions { interchange_xy: true, ..super::MathTransformOptions::default() };
+        let out =
+            super::execute_math_transform_with_options(&sheet, None, None, Epm::ReplicateEndpoints, &opts, &crate::ops::TransformContext::default())
+                .unwrap();
+        let xy = th::as_xy(&out.data_sheet);
+        assert_eq!(xy.x_display_decimals, Some(1));
+        assert_eq!(xy.data_sets[0].display_decimals, Some(4));
     }
 }

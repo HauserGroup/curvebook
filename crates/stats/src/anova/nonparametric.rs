@@ -32,7 +32,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::anova::results::{FriedmanResult, KruskalWallisResult};
 use crate::common::{
-    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, exact_two_group_rank_sum_p, gcd_usize, rank_with_ties, validate_finite_slice,
+    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, exact_two_group_rank_sum_p, gcd_usize, next_combination, rank_with_ties,
+    validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -312,30 +313,6 @@ impl MitmScratch {
             qb_hist: Vec::with_capacity(128),
         }
     }
-}
-
-/// Advance `idx` (strictly increasing indices in `0..n`) to the next lexicographic combination.
-fn next_combination(idx: &mut [usize], n: usize) -> bool {
-    let k = idx.len();
-    for i in (0..k).rev() {
-        let Some(&val) = idx.get(i) else {
-            return false;
-        };
-        if val < n - k + i {
-            let next_val = val + 1;
-            if let Some(slot) = idx.get_mut(i) {
-                *slot = next_val;
-            }
-            for j in (i + 1)..k {
-                let prev = idx.get(j - 1).copied().unwrap_or(0);
-                if let Some(slot) = idx.get_mut(j) {
-                    *slot = prev + 1;
-                }
-            }
-            return true;
-        }
-    }
-    false
 }
 
 /// Build sorted `(q_half, count)` histogram over all `C(m, n_sub)` splits of sorted `ws` into

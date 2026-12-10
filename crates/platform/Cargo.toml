@@ -12,13 +12,15 @@ description = "CurveBook platform abstractions: atomic file writes, bounded subp
 workspace = true
 
 [features]
-default = ["confined-fs"]
+default = ["confined-fs", "control-auth"]
 confined-fs = ["dep:cap-std"]
+control-auth = ["dep:subtle"]
 
 [dependencies]
 cap-std = { version = "4", optional = true }
 getrandom = { version = "0.4", default-features = false }
 serde_json = { workspace = true }
+subtle = { workspace = true, optional = true }
 
 [[test]]
 name = "platform_suite"

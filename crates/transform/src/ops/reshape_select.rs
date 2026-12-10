@@ -8,8 +8,8 @@ use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DerivedColumnFormula,
     DocError, ExtractRoleBindings, GroupedTable, InfoSheet, MAX_SHEET_CELLS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
     PlateCellOrigin, ReplicateStacking, ResultCell, SheetId, SubcolumnMode, SummarizedPoint, SummaryModeRefusalReason, SurvivalTable, TableArchetype,
-    TableKind, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, transpose_cell_grid, validate_cell_grid,
-    validate_data_sets, validate_rows, validate_sheet_cells, validate_title,
+    TableKind, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, transpose_cell_grid, truncate_utf8_to_bytes,
+    validate_cell_grid, validate_data_sets, validate_rows, validate_sheet_cells, validate_title,
 };
 use curvebook_math::sum;
 
@@ -21,6 +21,7 @@ use crate::mv_pivot::{
     preview_mv_pivot, resolve_mv_pivot_plan,
 };
 use crate::ops::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
+use crate::sheet_helpers::bounded_prefixed_title;
 
 /// Decimation strategy for [`execute_prune`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1539,44 +1540,12 @@ fn extract_column_labels(arch: &TableArchetype, col: usize) -> Vec<String> {
     (0..rows).map(|r| arch.data_cell(CellCoord::new(r, col, 0)).and_then(cell_label_text).unwrap_or_default()).collect()
 }
 
-fn cap_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = 0_usize;
-    for (idx, ch) in s.char_indices() {
-        let next = idx + ch.len_utf8();
-        if next > max_bytes {
-            break;
-        }
-        end = next;
-    }
-    s.get(..end).unwrap_or("")
-}
-
-fn bounded_prefixed_title(prefix: &str, body: &str, max_bytes: usize) -> String {
-    let p = prefix.trim();
-    if p.is_empty() {
-        return cap_utf8_bytes(body, max_bytes).to_owned();
-    }
-    let sep = ": ";
-    if p.len().saturating_add(sep.len()).saturating_add(body.len()) <= max_bytes {
-        return format!("{p}{sep}{body}");
-    }
-    let min_body_reserve = body.len().min(max_bytes / 2);
-    let max_p = max_bytes.saturating_sub(sep.len()).saturating_sub(min_body_reserve);
-    let p_cap = cap_utf8_bytes(p, max_p);
-    let rem_body = max_bytes.saturating_sub(p_cap.len()).saturating_sub(sep.len());
-    let body_cap = cap_utf8_bytes(body, rem_body);
-    if p_cap.is_empty() { cap_utf8_bytes(body, max_bytes).to_owned() } else { format!("{p_cap}{sep}{body_cap}") }
-}
-
 fn apply_custom_row_titles(arch: &mut TableArchetype, mut titles: Vec<String>) {
     let rows = arch.row_count();
     titles.resize_with(rows, String::new);
     for t in &mut titles {
         if t.len() > MAX_TITLE_BYTES {
-            *t = cap_utf8_bytes(t, MAX_TITLE_BYTES).to_owned();
+            *t = truncate_utf8_to_bytes(t, MAX_TITLE_BYTES).to_owned();
         }
     }
     let expanded = titles.iter().any(|s| !s.trim().is_empty());
@@ -1610,7 +1579,7 @@ fn prefix_column_titles(arch: &mut TableArchetype, prefix: &str) {
     let apply = |t: &mut String| {
         if t.starts_with(&already_prefixed) {
             if t.len() > MAX_TITLE_BYTES {
-                *t = cap_utf8_bytes(t, MAX_TITLE_BYTES).to_owned();
+                *t = truncate_utf8_to_bytes(t, MAX_TITLE_BYTES).to_owned();
             }
         } else {
             *t = bounded_prefixed_title(p, t, MAX_TITLE_BYTES);

@@ -65,7 +65,7 @@ An example `tools/call` request for `doc_inspect` and its response:
 ```
 
 ```json
-{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":10,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":10,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
+{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":11,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":11,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
 In `--control-port` live-attach mode, `doc_inspect` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `doc_inspect` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
@@ -76,7 +76,7 @@ The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact s
 
 - `open_file` opens or imports `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx files`, `.prism files`, `.xlsx`, `.csv`, and `.tsv`. By default it replaces the open project. Pass `append: true` to merge the incoming sheets into the open project instead; this is the same merge as **File › Merge Project…**.
 - `save_file` writes `.curvebook`, `.curvebook.d`, or `.cbtemplate`. It can also write a data-only `.pzfx` file (`format: "pzfx"`, which requires `path`), or a data-only `.prism` file (which requires `path`). Writing a `.pzfx` or `.prism` file does not change the project's own file path or its unsaved-changes state.
-- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
+- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `pptx`, `docx`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
 
 A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx files`, but it has not been tested in other applications.
 

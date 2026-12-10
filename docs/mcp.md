@@ -61,11 +61,11 @@ Expected: `ping` returns `{}` and the `stats.run` step (`"index":3`) reports `"s
 
 ## Protocol & Wire Framing
 
-Framing, handshake, and protocol revisions are documented in the [MCP server reference](reference/automation/mcp.md#transports-and-wire-framing). Implementation detail for contributors:
+Canonical wire framing, handshake revisions, method inventory, auth flags, timeouts, and tool/resource/prompt tables live in the published [MCP server reference](reference/automation/mcp.md). Contributor implementation notes:
 
 - **Transport (`crates/mcp/src/protocol.rs`):** Default headless `curvebook-cli mcp` opens no network sockets; loopback TCP (`127.0.0.1`) is used only when `--control-port` or `CURVEBOOK_CONTROL_PORT` is supplied.
-- **Limits:** `MAX_REQUEST_BYTES = 16 MiB` (`MAX_DRAIN_BYTES = 64 MiB`), `MAX_HEADER_LINE_BYTES = 8 KiB`, `MAX_HEADER_COUNT = 32`, and `MAX_BATCH_LEN = 256`.
-- **Handshake & methods:** `initialize` emits `SERVER_INSTRUCTIONS`, `serverInfo.icons` (offline embedded 64×64 PNG data URI), and capabilities (`tools.listChanged: true`, `resources.listChanged: true`, `completions: {}`, `logging: {}`). Supported methods: `initialize`, `shutdown`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get`, `completions/complete`, and `logging/setLevel`. Server-initiated notifications: `notifications/tools/list_changed`, `notifications/resources/list_changed`, `notifications/progress`, and `notifications/message`. In single-threaded stdio mode, `notifications/cancelled` applies to queued/batched requests (pre-cancelling matching request IDs processed later in a JSON-RPC batch) and exposes cooperative cancellation via the in-process `CancellationRegistry`.
+- **Rust constants:** `MAX_REQUEST_BYTES = 16 MiB` (`MAX_DRAIN_BYTES = 64 MiB`), `MAX_HEADER_LINE_BYTES = 8 KiB`, `MAX_HEADER_COUNT = 32`, and `MAX_BATCH_LEN = 256`.
+- **Cancellation:** In single-threaded stdio mode, `notifications/cancelled` pre-cancels matching request IDs queued later in a JSON-RPC batch and signals cooperative cancellation via the in-process `CancellationRegistry`.
 
 ### Module Overview (`crates/mcp/src/`)
 
@@ -108,32 +108,15 @@ curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-toke
 - **Headless vs. shared visible window (`--window`):**
   - `curvebook --control <port>` (default, `--window` omitted) runs headless for scripts and CI automation.
   - `curvebook --control <port> --window` (also compatible with `CURVEBOOK_CONTROL_PORT=<port>`) opens a visible `eframe`/`egui` desktop window sharing the same live `UiApp` / `Session` and crash-recovery WAL journal between interactive window input and remote MCP/control requests (`127.0.0.1:<port>` loopback-only via `validate_loopback_addr`; cannot be combined with `--headless-once`).
-- **Authentication:** Uses `--control-token-file <path>` (a private regular file, `0600` on Unix), `CURVEBOOK_CONTROL_TOKEN`, or the per-UID `control-<port>.token` file located under `$CURVEBOOK_CONFIG_DIR`, platform config directories (`$HOME/Library/Application Support/CurveBook` on macOS, `$XDG_CONFIG_HOME/curvebook` / `$HOME/.config/curvebook` on Linux/BSD, `%APPDATA%\CurveBook` on Windows), or (when `HOME` is unset on Unix) a validated `0700` non-symlink `$XDG_RUNTIME_DIR/curvebook` or `$TMPDIR/curvebook-uid-<uid>` directory. Passing raw `--control-token` in CLI `argv` is rejected; note that environment variables avoid cross-user `argv` exposure in process listings, but do not protect a secret from hostile processes running under the same user account.
-- **Timeouts:** Loopback TCP connect uses a fixed 2 s timeout; per-request read/write I/O defaults to 30 s for standard RPCs and 120 s for heavy operations (`doc.export`, `command.batch`, `engine.execute`, `project.open`, `project.save`, `project.instantiateTemplate`, `table.import*`, `render.preview`, `render.pdf`, `render.svg`, `ui.screenshot`). Set `CURVEBOOK_CONTROL_IO_TIMEOUT_MS` (`100..=600_000` ms) to override the read/write I/O timeout.
+- **Authentication & timeouts:** Token discovery, CLI flags, environment variables (`CURVEBOOK_CONTROL_TOKEN`, `CURVEBOOK_CONFIG_DIR`, `CURVEBOOK_CONTROL_IO_TIMEOUT_MS`), and per-RPC timeout tiers are specified once in [MCP server reference § Attachment modes](reference/automation/mcp.md#attachment-modes-and-filesystem-policy) and [`control-protocol.md`](control-protocol.md).
 - **Routing:** When attached, `doc_inspect`, `open_file`, `save_file`, `render_preview`, `export`, `command_list`, `command_run`, `command_batch`, `resources/list`, and `resources/read` operate against the attached `curvebook --control` session rather than a disconnected local `Session`. `--workdir` and `--control-port` (`CURVEBOOK_CONTROL_PORT`) are mutually exclusive and exit with code `2` if combined, because `--workdir` cannot confine file operations executed inside a live-attached desktop host.
 
 ## `gui` Toolset & `GuiSessionHost` (`R8.6`, `R7.3`)
 
 Verified in `crates/mcp/src/{gui_tools.rs, tools/, protocol.rs}` and `apps/curvebook-cli/src/main.rs` (see [`gui-workflows.md`](gui-workflows.md)):
 
-### 1. Hosts & Live Attachment
-
-- **`GuiSessionHost` (`crates/mcp/src/tools/gui_tools.rs`, re-exported from `crates/mcp/src/tools/mod.rs`):** Trait (`call_gui`, plus optional `hosted_session` / `hosted_session_mut` / `sync_after_session_mutation`) implemented outside `crates/mcp` so MCP can drive an embedded `UiApp` without depending on `curvebook-ui-egui`. `McpServerState` routes all `7` `gui` tools either to an attached `GuiSessionHost` (`with_gui_host` / `set_gui_host`) or over loopback TCP via `--control-port <port>` (`with_control_port`, `run_stdio_with_control_port`). Calling a `gui` tool with neither returns `ErrorCode::Conflict`.
-- **Live attachment:** Run `curvebook --control <N>` (or `curvebook --control <N> --window` for a visible shared desktop window) and connect with `curvebook-cli mcp --control-port <N>`, then call `enable_toolset` with `{ "group": "gui", "enabled": true }` to expose the `7` `gui` tools alongside the core tools.
-
-### 2. The 7-Tool `gui` Surface (`GUI_TOOL_NAMES`)
-
-Calling `enable_toolset` with `{ "group": "gui" }` (or attaching a `GuiSessionHost`) appends the `7` `gui` tools alongside the core tools above (and any enabled `CommandGroup` tools):
-
-| MCP Tool | Key Inputs | Key Annotations / Behavior |
-|---|---|---|
-| `ui_inspect` | `scope` (`"all"`, `"workspace"`, `"dialog"`, `"grid"`, `"navigator"`, `"canvas"`, `"menus"`, `"toolbar"`, `"tabs"`), `include_bounds`, `metrics` (`{logical_width, logical_height, scale_factor}`; accepts `width_px`/`height_px` aliases) | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`; inspects the active sheet (use `ui_switch_tab` to activate another sheet) and returns `UiTreeSnapshot` text + structured JSON. |
-| `ui_screenshot` | `target` (`"full_window"`, `"workspace"`, `"viewport"`, `"canvas"`, `"dialog"`, default `"workspace"`), `width_px` (`64..=4096`), `height_px` (`64..=4096`), `dpi` (`72..=600`), optional `path` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: true`; returns inline `image/png` block + metadata (`structuredContent` omits base64 duplication). Optional `path` is checked via `WorkdirGuard` when configured. |
-| `ui_pointer_gesture` | `action` (`"click"`, `"double_click"`, `"right_click"`, `"drag"`, `"hover"`, `"wheel"`), `widget_id`/`target_id`, `x`/`y`, `to_widget_id`/`to_x`/`to_y`, `modifiers`, `delta_y`, `hover_fraction_x`, `hover_n`, `metrics` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true` (worst-case GUI dispatch effects). |
-| `ui_type_text` | `text`, `widget_id`, `clear_existing`, `commit_enter` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true` (worst-case text/paste effects); supports multi-cell TSV. |
-| `ui_press_key` | `key`, `modifiers` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true` (worst-case GUI dispatch effects); dispatches keystrokes/shortcuts (`Enter`, `Escape`, `Tab`, `Cmd/Ctrl+T`, etc.). |
-| `ui_invoke_menu` | `path` (string or string array), `command_id`, optional `params` (`WorkdirGuard`-sanitized) | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true` (worst-case GUI dispatch effects); fails with `Conflict` when item is disabled. |
-| `ui_switch_tab` | `tab`/`tab_id` (string or non-negative integer index), `sheet_id`, `widget_id` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`; honors modal tab graying predicates; `sheet_id` alone selects a sheet. |
+- **`GuiSessionHost` (`crates/mcp/src/tools/gui_tools.rs`, re-exported from `crates/mcp/src/tools/mod.rs`):** Trait (`call_gui`, plus optional `hosted_session` / `hosted_session_mut` / `sync_after_session_mutation`) implemented outside `crates/mcp` so MCP can drive an embedded `UiApp` without depending on `curvebook-ui-egui`. `McpServerState` routes all `7` `gui` tools (`GUI_TOOL_NAMES`: `ui_inspect`, `ui_screenshot`, `ui_pointer_gesture`, `ui_type_text`, `ui_press_key`, `ui_invoke_menu`, `ui_switch_tab`) either to an attached `GuiSessionHost` (`with_gui_host` / `set_gui_host`) or over loopback TCP via `--control-port <port>` (`with_control_port`, `run_stdio_with_control_port`). Calling a `gui` tool with neither returns `ErrorCode::Conflict`.
+- **Canonical schemas & annotations:** Parameter schemas, annotations, and examples for the `7` `gui` tools are generated from `crates/mcp/src/tools/catalog.rs` into the published MCP Tools & Surface Registry (see [MCP server reference](reference/automation/mcp.md#core-tools-and-dynamic-toolsets)).
 
 ## UI Command Sync
 

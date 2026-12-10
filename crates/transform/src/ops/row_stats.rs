@@ -13,6 +13,8 @@
 //! - Motulsky, H. (2018). *Intuitive Biostatistics: A Nonmathematical Guide to Statistical Thinking*
 //!   (4th ed.). Oxford University Press.
 
+use std::collections::HashMap;
+
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
     AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, GroupedTable, MAX_TITLE_BYTES, MultipleVariablesTable,
@@ -22,7 +24,7 @@ use curvebook_doc::{
 use curvebook_math::{dist, quantile_type7_sorted, sum};
 
 use crate::error::TransformError;
-use crate::ops::{TransformContext, bounded_suffixed_str};
+use crate::ops::{TransformContext, bounded_suffixed_str, fallback_row_labels, resolve_selected_columns};
 
 /// Default upper percentile (`90%`, paired with symmetric `10%`) for [`RowSummaryKind::MedianPercentiles`].
 const DEFAULT_UPPER_PERCENTILE: f64 = 90.0;
@@ -55,8 +57,22 @@ struct RowMetrics {
     has_non_positive: bool,
 }
 
+#[derive(Default)]
+struct RowStatsScratch {
+    active: Vec<f64>,
+    sorted: Vec<f64>,
+    logs: Vec<f64>,
+    t_cache: HashMap<u64, Option<f64>>,
+}
+
+impl RowStatsScratch {
+    fn t_crit(&mut self, alpha: f64, df: f64) -> Option<f64> {
+        *self.t_cache.entry(df.to_bits()).or_insert_with(|| dist::student_t_two_sided_isf(alpha, df).ok().filter(|v| v.is_finite()))
+    }
+}
+
 impl RowMetrics {
-    fn from_raw_replicates(values: &[f64], alpha: f64, upper_p: f64) -> Self {
+    fn from_raw_replicates(values: &[f64], alpha: f64, upper_p: f64, scratch: &mut RowStatsScratch) -> Self {
         let n = values.len();
         if n == 0 {
             return Self::default();
@@ -74,7 +90,7 @@ impl RowMetrics {
             _ => None,
         };
         #[allow(clippy::cast_precision_loss)]
-        let t_crit = if n >= 2 { dist::student_t_two_sided_isf(alpha, (n - 1) as f64).ok().filter(|v| v.is_finite()) } else { None };
+        let t_crit = if n >= 2 { scratch.t_crit(alpha, (n - 1) as f64) } else { None };
         let mean_ci = match (mean, sem, t_crit) {
             (Some(m), Some(se), Some(t)) => {
                 let lo = m - t * se;
@@ -84,10 +100,11 @@ impl RowMetrics {
             _ => None,
         };
 
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let min = sorted.first().copied().filter(|v| v.is_finite());
-        let max = sorted.last().copied().filter(|v| v.is_finite());
+        scratch.sorted.clear();
+        scratch.sorted.extend_from_slice(values);
+        scratch.sorted.sort_by(f64::total_cmp);
+        let min = scratch.sorted.first().copied().filter(|v| v.is_finite());
+        let max = scratch.sorted.last().copied().filter(|v| v.is_finite());
         let range = match (min, max) {
             (Some(lo), Some(hi)) => {
                 let r = hi - lo;
@@ -95,9 +112,9 @@ impl RowMetrics {
             }
             _ => None,
         };
-        let q1 = quantile_type6_sorted(&sorted, 0.25);
-        let median = quantile_type6_sorted(&sorted, 0.50);
-        let q3 = quantile_type6_sorted(&sorted, 0.75);
+        let q1 = quantile_type6_sorted(&scratch.sorted, 0.25);
+        let median = quantile_type6_sorted(&scratch.sorted, 0.50);
+        let q3 = quantile_type6_sorted(&scratch.sorted, 0.75);
         let iqr = match (q1, q3) {
             (Some(a), Some(b)) => {
                 let d = b - a;
@@ -106,15 +123,16 @@ impl RowMetrics {
             _ => None,
         };
         let lower_p = 100.0 - upper_p;
-        let p_low = quantile_type7_sorted(&sorted, lower_p / 100.0).filter(|v| v.is_finite());
-        let p_high = quantile_type7_sorted(&sorted, upper_p / 100.0).filter(|v| v.is_finite());
+        let p_low = quantile_type7_sorted(&scratch.sorted, lower_p / 100.0).filter(|v| v.is_finite());
+        let p_high = quantile_type7_sorted(&scratch.sorted, upper_p / 100.0).filter(|v| v.is_finite());
 
         let has_non_positive = values.iter().any(|&v| v <= 0.0);
         let (geo_mean, geo_sd_factor, geo_ci) = if has_non_positive {
             (None, None, None)
         } else {
-            let logs: Vec<f64> = values.iter().map(|v| v.ln()).collect();
-            let log_moments = sum::SummaryMoments::from_slice(&logs).ok();
+            scratch.logs.clear();
+            scratch.logs.extend(values.iter().map(|v| v.ln()));
+            let log_moments = sum::SummaryMoments::from_slice(&scratch.logs).ok();
             let ml = log_moments.as_ref().map(|m| m.mean).filter(|v| v.is_finite());
             let sl = log_moments.as_ref().and_then(|m| m.sample_sd().ok()).filter(|v| v.is_finite());
             let seml = log_moments.as_ref().and_then(|m| m.sem().ok()).filter(|v| v.is_finite());
@@ -193,7 +211,7 @@ impl RowMetrics {
         m
     }
 
-    fn from_summarized_point(pt: SummarizedPoint, alpha: f64) -> Self {
+    fn from_summarized_point(pt: SummarizedPoint, alpha: f64, scratch: &mut RowStatsScratch) -> Self {
         if !pt.mean.is_finite() || !pt.n.is_finite() || pt.n <= 0.0 {
             return Self::default();
         }
@@ -211,7 +229,7 @@ impl RowMetrics {
             _ => None,
         };
         let mean_ci = match (mean, sem) {
-            (Some(m), Some(se)) if pt.n >= 2.0 => dist::student_t_two_sided_isf(alpha, pt.n - 1.0).ok().and_then(|t| {
+            (Some(m), Some(se)) if pt.n >= 2.0 => scratch.t_crit(alpha, pt.n - 1.0).and_then(|t| {
                 let lo = m - t * se;
                 let hi = m + t * se;
                 (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
@@ -282,23 +300,6 @@ fn validate_upper_percentile(upper: Option<f64>) -> Result<f64, TransformError> 
     Ok(p)
 }
 
-fn resolve_selected_columns(total_cols: usize, ctx_selected: &[usize], analysis_selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    let chosen = if !ctx_selected.is_empty() { ctx_selected } else { analysis_selected };
-    if chosen.is_empty() {
-        return Ok((0..total_cols).collect());
-    }
-    let mut out = Vec::with_capacity(chosen.len().min(total_cols));
-    for &idx in chosen {
-        if idx >= total_cols {
-            return Err(TransformError::InvalidSpec { message: format!("selected dataset index {idx} exceeds column count {total_cols}") });
-        }
-        if !out.contains(&idx) {
-            out.push(idx);
-        }
-    }
-    Ok(out)
-}
-
 fn extract_dataset_series(
     data_sets: &[DataSetColumn],
     mode: SubcolumnMode,
@@ -310,6 +311,7 @@ fn extract_dataset_series(
     let mut series = Vec::with_capacity(selected.len());
     let mut non_pos_rows = 0_usize;
     let is_pre_sum = mode.is_pre_summarized();
+    let mut scratch = RowStatsScratch::default();
 
     for &col in selected {
         let ds = &data_sets[col];
@@ -318,14 +320,18 @@ fn extract_dataset_series(
             let subcells = ds.cells.get(r).map(Vec::as_slice).unwrap_or(&[]);
             let metrics = if mode.supports_parametric_moments() {
                 match SummarizedPoint::reconstruct(mode, subcells)? {
-                    Some(pt) => RowMetrics::from_summarized_point(pt, alpha),
+                    Some(pt) => RowMetrics::from_summarized_point(pt, alpha, &mut scratch),
                     None => RowMetrics::default(),
                 }
             } else if is_pre_sum {
                 RowMetrics::from_pre_summarized_no_n(mode, subcells)
             } else {
-                let active: Vec<f64> = subcells.iter().filter_map(Cell::active_number).collect();
-                RowMetrics::from_raw_replicates(&active, alpha, upper_p)
+                scratch.active.clear();
+                scratch.active.extend(subcells.iter().filter_map(Cell::active_number));
+                let active = std::mem::take(&mut scratch.active);
+                let m = RowMetrics::from_raw_replicates(&active, alpha, upper_p, &mut scratch);
+                scratch.active = active;
+                m
             };
             if metrics.has_non_positive {
                 non_pos_rows += 1;
@@ -384,25 +390,28 @@ fn extract_column_row_stats(
     let mut rows = Vec::with_capacity(row_count);
     let mut non_pos = 0_usize;
     let is_pre_sum = col.subcolumn_mode.is_pre_summarized();
+    let mut scratch = RowStatsScratch { active: Vec::with_capacity(selected.len()), ..RowStatsScratch::default() };
 
     for r in 0..row_count {
-        let mut active = Vec::with_capacity(selected.len());
+        scratch.active.clear();
         for &c in selected {
             if let Some(subcells) = col.data_sets.get(c).and_then(|ds| ds.cells.get(r)) {
                 if is_pre_sum {
                     if let Some(v) = subcells.first().and_then(Cell::active_number) {
-                        active.push(v);
+                        scratch.active.push(v);
                     }
                 } else {
                     for cell in subcells {
                         if let Some(v) = cell.active_number() {
-                            active.push(v);
+                            scratch.active.push(v);
                         }
                     }
                 }
             }
         }
-        let m = RowMetrics::from_raw_replicates(&active, alpha, upper_p);
+        let active = std::mem::take(&mut scratch.active);
+        let m = RowMetrics::from_raw_replicates(&active, alpha, upper_p, &mut scratch);
+        scratch.active = active;
         if m.has_non_positive {
             non_pos += 1;
         }
@@ -421,14 +430,17 @@ fn extract_mv_row_stats(
     let row_count = mv.row_count();
     let mut rows = Vec::with_capacity(row_count);
     let mut non_pos = 0_usize;
+    let mut scratch = RowStatsScratch { active: Vec::with_capacity(selected.len()), ..RowStatsScratch::default() };
     for r in 0..row_count {
-        let mut active = Vec::with_capacity(selected.len());
+        scratch.active.clear();
         for &c in selected {
             if let Some(v) = mv.variables.get(c).and_then(|var| var.cells.get(r)).and_then(Cell::active_number) {
-                active.push(v);
+                scratch.active.push(v);
             }
         }
-        let m = RowMetrics::from_raw_replicates(&active, alpha, upper_p);
+        let active = std::mem::take(&mut scratch.active);
+        let m = RowMetrics::from_raw_replicates(&active, alpha, upper_p, &mut scratch);
+        scratch.active = active;
         if m.has_non_positive {
             non_pos += 1;
         }
@@ -436,15 +448,6 @@ fn extract_mv_row_stats(
     }
     let labels = fallback_row_labels(&mv.row_titles, row_count);
     (vec![SeriesRowStats { title: String::from("Row Summary"), rows }], labels, non_pos, false)
-}
-
-fn fallback_row_labels(row_titles: &[String], row_count: usize) -> Vec<String> {
-    (0..row_count)
-        .map(|r| {
-            let t = row_titles.get(r).map(String::as_str).unwrap_or("").trim();
-            if t.is_empty() { format!("Row {}", r + 1) } else { t.to_owned() }
-        })
-        .collect()
 }
 
 fn num_or_empty(val: Option<f64>) -> ResultCell {

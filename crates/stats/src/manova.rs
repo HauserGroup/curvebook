@@ -23,7 +23,7 @@
 //!   24(3/4), 471-494. `doi:10.1093/biomet/24.3-4.471`.
 
 use curvebook_math::SafeClamp;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, ChecklistStatus, DataSheet, ManovaSpec, ObservationAccounting, ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind,
@@ -333,14 +333,19 @@ pub fn one_way_manova(
     }
 
     let ordered_labels: Vec<String> = if let Some(order) = group_order {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(first_seen.len());
         let mut out = Vec::with_capacity(first_seen.len());
         for lbl in order {
-            if grouped.contains_key(lbl.as_str()) && !out.contains(lbl) {
+            if let Some((&key, _)) = grouped.get_key_value(lbl.as_str())
+                && seen.insert(key)
+            {
                 out.push(lbl.clone());
             }
         }
         for lbl in first_seen {
-            if !out.contains(&lbl) {
+            if let Some((&key, _)) = grouped.get_key_value(lbl.as_str())
+                && seen.insert(key)
+            {
                 out.push(lbl);
             }
         }

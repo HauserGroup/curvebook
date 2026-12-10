@@ -24,7 +24,7 @@
 //! - Marubini, E., & Valsecchi, M. G. (1995). *Analysing Survival Data from Clinical Trials and
 //!   Observational Studies*. Chichester: Wiley.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistStatus, CompetingRisksSpec, CurveSamplePoint, DataSheet, FittedCurveOverlay, ObservationAccounting,
@@ -495,12 +495,20 @@ fn build_gray_trajectory(
     GrayTrajectory { k, m, y_mat, d2_mat, f1_cur_mat, f2_prev_mat, d1_pool, f1_pool_prev, r_mat, r_pool, w, d_lam, score }
 }
 
+/// Maximum `k * m` trajectory element count allowed in [`gray_k_sample_test`].
+const MAX_GRAY_TRAJECTORY_ELEMS: usize = 4_000_000;
+/// Maximum `k^3 * m` covariance work budget allowed in [`gray_k_sample_test`].
+const MAX_GRAY_COVARIANCE_WORK: usize = 50_000_000;
+
 fn gray_martingale_covariance(t: &GrayTrajectory) -> Vec<Vec<f64>> {
     let (k, m) = (t.k, t.m);
     let mut cov = vec![vec![0.0_f64; k]; k];
+    let mut d_mat = vec![vec![0.0_f64; m]; k];
+    let mut running = vec![0.0_f64; k];
+    let mut a_vec = vec![0.0_f64; k];
+    let mut b_vec = vec![0.0_f64; k];
     for l in 0..k {
-        let mut d_mat = vec![vec![0.0_f64; m]; k];
-        let mut running = vec![0.0_f64; k];
+        running.fill(0.0);
         for j in (0..m).rev() {
             for i in 0..k {
                 d_mat[i][j] = running[i];
@@ -515,8 +523,6 @@ fn gray_martingale_covariance(t: &GrayTrajectory) -> Vec<Vec<f64>> {
             }
         }
 
-        let mut a_vec = vec![0.0_f64; k];
-        let mut b_vec = vec![0.0_f64; k];
         for j in 0..m {
             let y_lj = t.y_mat[l][j];
             if y_lj <= 0.0 {
@@ -541,8 +547,10 @@ fn gray_martingale_covariance(t: &GrayTrajectory) -> Vec<Vec<f64>> {
             let v2 = if y_lj > 1.0 && d2_lj > 0.0 { d2_lj * ((y_lj - d2_lj) / (y_lj - 1.0)).max(0.0) } else { d2_lj };
 
             for r_i in 0..k {
-                for c_i in 0..k {
-                    cov[r_i][c_i] += v1 * a_vec[r_i] * a_vec[c_i] + v2 * b_vec[r_i] * b_vec[c_i];
+                let v1_ar = v1 * a_vec[r_i];
+                let v2_br = v2 * b_vec[r_i];
+                for c_i in r_i..k {
+                    cov[r_i][c_i] += v1_ar * a_vec[c_i] + v2_br * b_vec[c_i];
                 }
             }
         }
@@ -550,9 +558,7 @@ fn gray_martingale_covariance(t: &GrayTrajectory) -> Vec<Vec<f64>> {
 
     for r_i in 0..k {
         for c_i in (r_i + 1)..k {
-            let avg = 0.5 * (cov[r_i][c_i] + cov[c_i][r_i]);
-            cov[r_i][c_i] = avg;
-            cov[c_i][r_i] = avg;
+            cov[c_i][r_i] = cov[r_i][c_i];
         }
     }
     cov
@@ -620,6 +626,16 @@ pub fn gray_k_sample_test(
             p_value: f64::NAN,
             group_scores: groups.iter().map(|(lbl, _)| (lbl.clone(), 0.0)).collect(),
         });
+    }
+
+    let k = sorted_groups.len();
+    let m = ev_times.len();
+    if k.checked_mul(m).is_none_or(|km| km > MAX_GRAY_TRAJECTORY_ELEMS) {
+        return Err(StatsError::InvalidParameter { name: "gray_trajectory_size", value: (k as f64) * (m as f64) });
+    }
+    let cov_work = k.checked_mul(k).and_then(|k2| k2.checked_mul(k)).and_then(|k3| k3.checked_mul(m));
+    if cov_work.is_none_or(|w| w > MAX_GRAY_COVARIANCE_WORK) {
+        return Err(StatsError::InvalidParameter { name: "gray_covariance_work", value: (k as f64).powi(3) * (m as f64) });
     }
 
     let traj = build_gray_trajectory(&sorted_groups, &ev_times, target_cause, rho);
@@ -925,15 +941,20 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
     }
     if let Some(gc) = group_col {
         let col_order: Vec<String> = mv.variables[gc].ordered_levels().into_iter().map(|s| s.level).collect();
+        let mut seen: HashSet<&str> = HashSet::with_capacity(order.len());
         let mut sorted_labels = Vec::with_capacity(order.len());
-        for lbl in col_order {
-            if map.contains_key(&lbl) && !sorted_labels.contains(&lbl) {
-                sorted_labels.push(lbl);
+        for lbl in &col_order {
+            if let Some((key, _)) = map.get_key_value(lbl.as_str())
+                && seen.insert(key.as_str())
+            {
+                sorted_labels.push(key.clone());
             }
         }
-        for lbl in order {
-            if !sorted_labels.contains(&lbl) {
-                sorted_labels.push(lbl);
+        for lbl in &order {
+            if let Some((key, _)) = map.get_key_value(lbl.as_str())
+                && seen.insert(key.as_str())
+            {
+                sorted_labels.push(key.clone());
             }
         }
         order = sorted_labels;
@@ -1181,4 +1202,23 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gray_k_sample_test_rejects_excessive_covariance_work() {
+        // k = 200, m = 7_000 -> k^3 * m = 5.6e10 > MAX_GRAY_COVARIANCE_WORK, rejected before allocating.
+        let mut groups = Vec::with_capacity(200);
+        for g in 0..200_usize {
+            let obs: Vec<CompetingRiskObservation> = (0..35_usize)
+                .map(|j| CompetingRiskObservation { time: ((g * 35 + j + 1) as f64), status: CompetingRiskStatus::PrimaryEvent })
+                .collect();
+            groups.push((format!("G{g}"), obs));
+        }
+        let err = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).expect_err("oversized k^3 * m must be rejected");
+        assert!(matches!(err, StatsError::InvalidParameter { name: "gray_covariance_work", .. }));
+    }
 }

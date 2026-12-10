@@ -17,8 +17,9 @@ pub mod shell;
 
 use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use extract::{Section, extract_az, extract_page};
 
@@ -72,8 +73,29 @@ pub fn is_indexed_page(rel: &str) -> bool {
     !rel.contains('/') && !matches!(name, "404.html" | "compare.html")
 }
 
+/// Maximum size of a single staged HTML file read by the loader (16 MiB).
+pub const MAX_HTML_BYTES: u64 = 16 * 1024 * 1024;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 fn read(path: &Path) -> Result<String, LoaderError> {
-    fs::read_to_string(path).map_err(|e| io_error(path, &e))
+    let meta = fs::symlink_metadata(path).map_err(|e| io_error(path, &e))?;
+    if meta.file_type().is_symlink() {
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: String::from("refusing to read symlink") });
+    }
+    if !meta.file_type().is_file() {
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: String::from("not a regular file") });
+    }
+    if meta.len() > MAX_HTML_BYTES {
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: format!("file exceeds {MAX_HTML_BYTES}-byte limit") });
+    }
+    let file = fs::File::open(path).map_err(|e| io_error(path, &e))?;
+    let mut buf = Vec::new();
+    file.take(MAX_HTML_BYTES + 1).read_to_end(&mut buf).map_err(|e| io_error(path, &e))?;
+    if (buf.len() as u64) > MAX_HTML_BYTES {
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: format!("file exceeds {MAX_HTML_BYTES}-byte limit") });
+    }
+    String::from_utf8(buf).map_err(|e| LoaderError::Io { path: path.display().to_string(), detail: e.to_string() })
 }
 
 fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, LoaderError> {
@@ -152,11 +174,31 @@ pub fn build(site: &Path) -> Result<Output, LoaderError> {
     Ok(Output { sections, shell, pages: pages.len(), az_entries })
 }
 
-/// Writes `bytes` to `path` through a synced sibling temp file and a rename.
+/// Writes `bytes` to `path` through a uniquely created, synced sibling temp file and a rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), LoaderError> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let mut file = fs::File::create(&tmp).map_err(|e| io_error(&tmp, &e))?;
+    let pid = std::process::id();
+    let mut last_err = None;
+    let mut created = None;
+    for _ in 0..64u32 {
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => {
+                created = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some((tmp, e));
+            }
+            Err(e) => return Err(io_error(&tmp, &e)),
+        }
+    }
+    let Some((tmp, mut file)) = created else {
+        let (tmp, e) =
+            last_err.unwrap_or_else(|| (path.to_path_buf(), std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temp file collision")));
+        return Err(io_error(&tmp, &e));
+    };
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp);

@@ -20,7 +20,7 @@ use curvebook_doc::{
     MAX_TITLE_BYTES, MultipleVariablesTable, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SplineLowessSpec,
     SubcolumnMode, SummarizedPoint, TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable,
 };
-use curvebook_math::{DenseMatrix, PivotedQr, SafeClamp, normalize_zero, qr_col_pivoted, sum};
+use curvebook_math::{DenseMatrix, PivotedQr, PivotedQrWorkspace, SafeClamp, normalize_zero, qr_col_pivoted, qr_col_pivoted_into, sum};
 
 use crate::error::TransformError;
 use crate::ops::{TransformContext, bounded_suffixed_str};
@@ -362,13 +362,13 @@ fn collect_sheet_auc_series(xy: &XyTable, data_set: usize) -> Result<ExtractedSh
 fn collect_parametric_auc_points(xy: &XyTable, data_set: usize, active_rows: &mut [bool]) -> Result<Vec<(f64, f64, Option<f64>)>, TransformError> {
     let mut rows: Vec<(f64, SummarizedPoint)> = Vec::new();
     for row in 0..xy.row_count() {
-        let Ok(Some(x_raw)) = xy.x_summary_at(row) else {
+        let Some(x_raw) = xy.x_summary_at(row)? else {
             continue;
         };
         if !x_raw.is_finite() {
             continue;
         }
-        if let Ok(Some(pt)) = xy.summarized_y_point(row, data_set)
+        if let Some(pt) = xy.summarized_y_point(row, data_set)?
             && pt.mean.is_finite()
             && pt.n.is_finite()
             && pt.n > 0.0
@@ -836,19 +836,7 @@ struct SeriesAucOutcome {
 }
 
 fn resolve_auc_columns(total_cols: usize, selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    if selected.is_empty() {
-        return Ok((0..total_cols).collect());
-    }
-    let mut out = Vec::with_capacity(selected.len().min(total_cols));
-    for &idx in selected {
-        if idx >= total_cols {
-            return Err(TransformError::InvalidSpec { message: format!("selected dataset index {idx} exceeds column count {total_cols}") });
-        }
-        if !out.contains(&idx) {
-            out.push(idx);
-        }
-    }
-    Ok(out)
+    crate::ops::resolve_selected_columns(total_cols, selected, &[])
 }
 
 fn count_non_numeric_x_rows(xy: &XyTable) -> usize {
@@ -1528,8 +1516,8 @@ fn savitzky_golay(xs: &[f64], ys: &[f64], width: usize, cancelled: Option<&Atomi
     let n = ys.len();
     if n < width {
         let deg = n.saturating_sub(1).min(SAVITZKY_GOLAY_DEGREE);
-        let mut b_buf = Vec::new();
-        let fit = fit_window_poly(xs, ys, 0..n, deg, &mut b_buf);
+        let mut scratch = WindowPolyScratch::with_capacity(n, deg + 1);
+        let fit = fit_window_poly(xs, ys, 0..n, deg, &mut scratch);
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             if i.is_multiple_of(CANCEL_POLL_STRIDE) {
@@ -1549,10 +1537,10 @@ fn savitzky_golay(xs: &[f64], ys: &[f64], width: usize, cancelled: Option<&Atomi
         _ => return Err(TransformError::InvalidSpec { message: format!("unsupported Savitzky-Golay width {width}") }),
     };
 
-    let mut b_buf = Vec::with_capacity(width);
-    let left_fit = fit_window_poly(xs, ys, 0..width, SAVITZKY_GOLAY_DEGREE, &mut b_buf);
+    let mut scratch = WindowPolyScratch::with_capacity(width, SAVITZKY_GOLAY_DEGREE + 1);
+    let left_fit = fit_window_poly(xs, ys, 0..width, SAVITZKY_GOLAY_DEGREE, &mut scratch);
     let right_range = (n - width)..n;
-    let right_fit = fit_window_poly(xs, ys, right_range.clone(), SAVITZKY_GOLAY_DEGREE, &mut b_buf);
+    let right_fit = fit_window_poly(xs, ys, right_range.clone(), SAVITZKY_GOLAY_DEGREE, &mut scratch);
 
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -1569,8 +1557,7 @@ fn savitzky_golay(xs: &[f64], ys: &[f64], width: usize, cancelled: Option<&Atomi
         } else {
             let start = i - half;
             let end = start + width;
-            let fit = fit_window_poly(xs, ys, start..end, SAVITZKY_GOLAY_DEGREE, &mut b_buf);
-            out.push(eval_window_fit(&fit, xs, ys, start..end, i, 0)?);
+            out.push(fit_and_eval_window_poly(xs, ys, start..end, SAVITZKY_GOLAY_DEGREE, i, 0, &mut scratch)?);
         }
     }
     Ok(out)
@@ -1600,8 +1587,8 @@ fn savitzky_golay_local_poly(
     let n = ys.len();
     if n < window {
         let deg = n.saturating_sub(1).min(order);
-        let mut b_buf = Vec::with_capacity(n);
-        let fit = fit_window_poly(xs, ys, 0..n, deg, &mut b_buf);
+        let mut scratch = WindowPolyScratch::with_capacity(n, deg + 1);
+        let fit = fit_window_poly(xs, ys, 0..n, deg, &mut scratch);
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             if i.is_multiple_of(CANCEL_POLL_STRIDE) {
@@ -1619,10 +1606,10 @@ fn savitzky_golay_local_poly(
     }
 
     let half = window / 2;
-    let mut b_buf = Vec::with_capacity(window);
-    let left_fit = fit_window_poly(xs, ys, 0..window, order, &mut b_buf);
+    let mut scratch = WindowPolyScratch::with_capacity(window, order + 1);
+    let left_fit = fit_window_poly(xs, ys, 0..window, order, &mut scratch);
     let right_range = (n - window)..n;
-    let right_fit = fit_window_poly(xs, ys, right_range.clone(), order, &mut b_buf);
+    let right_fit = fit_window_poly(xs, ys, right_range.clone(), order, &mut scratch);
 
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -1640,8 +1627,7 @@ fn savitzky_golay_local_poly(
             check_cancelled(cancelled)?;
             let start = i - half;
             let end = start + window;
-            let fit = fit_window_poly(xs, ys, start..end, order, &mut b_buf);
-            out.push(eval_window_fit(&fit, xs, ys, start..end, i, deriv)?);
+            out.push(fit_and_eval_window_poly(xs, ys, start..end, order, i, deriv, &mut scratch)?);
         }
     }
     Ok(out)
@@ -1795,54 +1781,124 @@ fn savitzky_golay_uniform_local_poly(
     Ok(Some(out))
 }
 
+struct WindowPolyScratch {
+    v_data: Vec<f64>,
+    qr: PivotedQrWorkspace,
+    b_buf: Vec<f64>,
+    coeffs: Vec<f64>,
+}
+
+impl WindowPolyScratch {
+    fn with_capacity(max_window: usize, max_cols: usize) -> Self {
+        Self {
+            v_data: Vec::with_capacity(max_window.saturating_mul(max_cols)),
+            qr: PivotedQrWorkspace::with_capacity(max_window, max_cols),
+            b_buf: Vec::with_capacity(max_window),
+            coeffs: Vec::with_capacity(max_cols),
+        }
+    }
+}
+
 enum WindowFit {
     ConstantX,
     Poly { coeffs: Vec<f64>, x_mid: f64, half_span: f64, y_scale: f64 },
     Failed,
 }
 
-fn fit_window_poly(xs: &[f64], ys: &[f64], range: std::ops::Range<usize>, degree: usize, b_buf: &mut Vec<f64>) -> WindowFit {
+enum WindowFitRef {
+    ConstantX,
+    Poly { x_mid: f64, half_span: f64, y_scale: f64 },
+    Failed,
+}
+
+fn fit_window_poly_into_scratch(
+    xs: &[f64],
+    ys: &[f64],
+    range: std::ops::Range<usize>,
+    degree: usize,
+    scratch: &mut WindowPolyScratch,
+) -> WindowFitRef {
     let m = range.len();
     if m == 0 {
-        return WindowFit::Failed;
+        return WindowFitRef::Failed;
     }
     let x_lo = xs[range.start];
     let x_hi = xs[range.end - 1];
     let x_mid = 0.5 * x_lo + 0.5 * x_hi;
     let half_span = 0.5 * x_hi - 0.5 * x_lo;
     if !x_mid.is_finite() || !half_span.is_finite() {
-        return WindowFit::Failed;
+        return WindowFitRef::Failed;
     }
     if half_span == 0.0 {
-        return WindowFit::ConstantX;
+        return WindowFitRef::ConstantX;
     }
     let p = degree.min(m - 1) + 1;
-    let mut v_data = Vec::with_capacity(m * p);
+    scratch.v_data.clear();
     for idx in range.clone() {
         let diff = xs[idx] - x_mid;
         let dt = if diff.is_finite() { diff / half_span } else { (0.5 * xs[idx] - 0.5 * x_mid) / (0.5 * half_span) };
         if !dt.is_finite() {
-            return WindowFit::Failed;
+            return WindowFitRef::Failed;
         }
         let mut pow = 1.0_f64;
         for _ in 0..p {
-            v_data.push(pow);
+            scratch.v_data.push(pow);
             pow *= dt;
         }
     }
-    let Ok(a) = DenseMatrix::from_row_major(m, p, v_data) else {
-        return WindowFit::Failed;
-    };
-    let Ok(pqr) = qr_col_pivoted(&a) else {
-        return WindowFit::Failed;
-    };
-    if pqr.rank() == 0 {
-        return WindowFit::Failed;
+    if qr_col_pivoted_into(m, p, &scratch.v_data, &mut scratch.qr).is_err() || scratch.qr.rank() == 0 {
+        return WindowFitRef::Failed;
     }
-    let Some((coeffs, y_scale)) = solve_qr_rescaled(&pqr, &ys[range], b_buf) else {
-        return WindowFit::Failed;
+    let Some(y_scale) = solve_qr_rescaled_into(&mut scratch.qr, &ys[range], &mut scratch.b_buf, &mut scratch.coeffs) else {
+        return WindowFitRef::Failed;
     };
-    WindowFit::Poly { coeffs, x_mid, half_span, y_scale }
+    WindowFitRef::Poly { x_mid, half_span, y_scale }
+}
+
+fn fit_window_poly(xs: &[f64], ys: &[f64], range: std::ops::Range<usize>, degree: usize, scratch: &mut WindowPolyScratch) -> WindowFit {
+    match fit_window_poly_into_scratch(xs, ys, range, degree, scratch) {
+        WindowFitRef::ConstantX => WindowFit::ConstantX,
+        WindowFitRef::Poly { x_mid, half_span, y_scale } => WindowFit::Poly { coeffs: scratch.coeffs.clone(), x_mid, half_span, y_scale },
+        WindowFitRef::Failed => WindowFit::Failed,
+    }
+}
+
+fn fit_and_eval_window_poly(
+    xs: &[f64],
+    ys: &[f64],
+    range: std::ops::Range<usize>,
+    degree: usize,
+    target_idx: usize,
+    deriv: usize,
+    scratch: &mut WindowPolyScratch,
+) -> Result<f64, TransformError> {
+    match fit_window_poly_into_scratch(xs, ys, range.clone(), degree, scratch) {
+        WindowFitRef::ConstantX => eval_window_fit(&WindowFit::ConstantX, xs, ys, range, target_idx, deriv),
+        WindowFitRef::Poly { x_mid, half_span, y_scale } => {
+            eval_poly_window_target(&scratch.coeffs, x_mid, half_span, y_scale, xs[target_idx], ys[target_idx], deriv)
+        }
+        WindowFitRef::Failed => eval_window_fit(&WindowFit::Failed, xs, ys, range, target_idx, deriv),
+    }
+}
+
+fn eval_poly_window_target(
+    coeffs: &[f64],
+    x_mid: f64,
+    half_span: f64,
+    y_scale: f64,
+    x_target: f64,
+    y_target: f64,
+    deriv: usize,
+) -> Result<f64, TransformError> {
+    let diff = x_target - x_mid;
+    let u = if diff.is_finite() { diff / half_span } else { (0.5 * x_target - 0.5 * x_mid) / (0.5 * half_span) };
+    if let Some(val) = u.is_finite().then(|| eval_poly_deriv(coeffs, u, deriv, half_span, y_scale)).flatten() {
+        Ok(val)
+    } else if deriv == 0 {
+        Ok(y_target)
+    } else {
+        Err(TransformError::InvalidInput { message: String::from("Savitzky-Golay derivative produced non-finite value") })
+    }
 }
 
 fn eval_window_fit(
@@ -1862,15 +1918,7 @@ fn eval_window_fit(
             }
         }
         WindowFit::Poly { coeffs, x_mid, half_span, y_scale } => {
-            let diff = xs[target_idx] - *x_mid;
-            let u = if diff.is_finite() { diff / *half_span } else { (0.5 * xs[target_idx] - 0.5 * *x_mid) / (0.5 * *half_span) };
-            if let Some(val) = u.is_finite().then(|| eval_poly_deriv(coeffs, u, deriv, *half_span, *y_scale)).flatten() {
-                Ok(val)
-            } else if deriv == 0 {
-                Ok(ys[target_idx])
-            } else {
-                Err(TransformError::InvalidInput { message: String::from("Savitzky-Golay derivative produced non-finite value") })
-            }
+            eval_poly_window_target(coeffs, *x_mid, *half_span, *y_scale, xs[target_idx], ys[target_idx], deriv)
         }
         WindowFit::Failed => {
             if deriv == 0 {
@@ -1936,6 +1984,22 @@ fn eval_poly_deriv(coeffs: &[f64], u: f64, deriv: usize, half_span: f64, y_scale
     }
 }
 
+fn solve_qr_rescaled_into(pqr: &mut PivotedQrWorkspace, ys: &[f64], scratch: &mut Vec<f64>, coeffs: &mut Vec<f64>) -> Option<f64> {
+    let max_abs = ys.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
+    if !max_abs.is_finite() {
+        return None;
+    }
+    let y_scale = if max_abs > 1e150 || (max_abs > 0.0 && max_abs < 1e-150) { max_abs } else { 1.0 };
+    if y_scale == 1.0 {
+        pqr.solve_basic_into(ys, coeffs).ok()?;
+    } else {
+        scratch.clear();
+        scratch.extend(ys.iter().map(|&v| v / y_scale));
+        pqr.solve_basic_into(scratch, coeffs).ok()?;
+    }
+    coeffs.iter().all(|c| c.is_finite()).then_some(y_scale)
+}
+
 fn solve_qr_rescaled(pqr: &PivotedQr, ys: &[f64], scratch: &mut Vec<f64>) -> Option<(Vec<f64>, f64)> {
     let max_abs = ys.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
     if !max_abs.is_finite() {
@@ -1992,21 +2056,98 @@ fn weighted_dot_rescaled(weights: &[f64], window: &[f64]) -> Option<f64> {
     res.is_finite().then_some(res)
 }
 
+/// Two-stack sliding-window aggregation (SWAG) queue over [`sum::NeumaierSum`].
+///
+/// Computes exact compensated window sums in amortized `O(1)` per slide (strictly `O(n)` total)
+/// without subtraction cancellation drift from outlier-spiked series.
+struct NeumaierSwag {
+    front: Vec<sum::NeumaierSum>,
+    back_vals: Vec<f64>,
+    back_agg: sum::NeumaierSum,
+}
+
+impl NeumaierSwag {
+    fn with_capacity(cap: usize) -> Self {
+        Self { front: Vec::with_capacity(cap), back_vals: Vec::with_capacity(cap), back_agg: sum::NeumaierSum::new() }
+    }
+
+    fn push(&mut self, value: f64) {
+        self.back_vals.push(value);
+        self.back_agg.add(value);
+    }
+
+    fn pop(&mut self, cancelled: Option<&AtomicBool>) -> Result<(), TransformError> {
+        if self.front.is_empty() {
+            let mut acc = sum::NeumaierSum::new();
+            let mut steps = 0_usize;
+            while let Some(v) = self.back_vals.pop() {
+                if steps.is_multiple_of(CANCEL_POLL_STRIDE) {
+                    check_cancelled(cancelled)?;
+                }
+                steps += 1;
+                acc.add(v);
+                self.front.push(acc);
+            }
+            self.back_agg = sum::NeumaierSum::new();
+        }
+        self.front.pop();
+        Ok(())
+    }
+
+    fn total(&self) -> f64 {
+        let mut combined = self.front.last().copied().unwrap_or_else(sum::NeumaierSum::new);
+        combined.merge(self.back_agg);
+        combined.total()
+    }
+}
+
 fn moving_average(ys: &[f64], window: usize, cancelled: Option<&AtomicBool>) -> Result<Vec<f64>, TransformError> {
     if window == 0 {
         return Err(TransformError::InvalidSpec { message: String::from("moving average window must be >= 1") });
     }
     let n = ys.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut max_abs = 0.0_f64;
+    for (i, &v) in ys.iter().enumerate() {
+        if i.is_multiple_of(CANCEL_POLL_STRIDE) {
+            check_cancelled(cancelled)?;
+        }
+        if !v.is_finite() {
+            return Err(curvebook_math::MathError::DomainError { name: "moving_average", value: v }.into());
+        }
+        max_abs = max_abs.max(v.abs());
+    }
+    let scale = if max_abs > 1e150 || (max_abs > 0.0 && max_abs < 1e-150) { max_abs } else { 1.0 };
     let half_left = (window - 1) / 2;
     let half_right = window / 2;
+    let mut swag = NeumaierSwag::with_capacity(window.min(n));
+    let mut cur_start = 0_usize;
+    let mut cur_end = 0_usize;
     let mut out = Vec::with_capacity(n);
+
     for i in 0..n {
         if i.is_multiple_of(CANCEL_POLL_STRIDE) {
             check_cancelled(cancelled)?;
         }
-        let start = i.saturating_sub(half_left);
-        let end = (i + half_right + 1).min(n);
-        out.push(sum::mean(&ys[start..end])?);
+        let target_start = i.saturating_sub(half_left);
+        let target_end = i.saturating_add(half_right).saturating_add(1).min(n);
+        while cur_end < target_end {
+            if cur_end.is_multiple_of(CANCEL_POLL_STRIDE) {
+                check_cancelled(cancelled)?;
+            }
+            let v = if scale == 1.0 { ys[cur_end] } else { ys[cur_end] / scale };
+            swag.push(v);
+            cur_end += 1;
+        }
+        while cur_start < target_start {
+            swag.pop(cancelled)?;
+            cur_start += 1;
+        }
+        let count = (target_end - target_start) as f64;
+        let avg = (swag.total() / count) * scale;
+        out.push(avg);
     }
     Ok(out)
 }
@@ -2029,7 +2170,7 @@ fn lowess(xs: &[f64], ys: &[f64], span: f64, robustness_iters: usize, cancelled:
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let q = ((span * (n as f64)).round() as usize).clamp_or_lo(2, n);
-    let (fitted, _) = fit_lowess_sorted_values(xs, ys, q, robustness_iters);
+    let (fitted, _) = fit_lowess_sorted_values(xs, ys, q, robustness_iters, cancelled)?;
     check_cancelled(cancelled)?;
     Ok(fitted)
 }
@@ -2416,7 +2557,25 @@ fn transform_dataset_curve(
     let transformed = match op {
         CurveSheetOp::Smooth(m) => smooth_xy_cancellable(&pairs, m, cancelled)?,
         CurveSheetOp::Differentiate(order) => differentiate_xy(&pairs, order)?,
-        CurveSheetOp::Integrate { baseline } => integrate_xy(&pairs, baseline)?,
+        CurveSheetOp::Integrate { baseline } => {
+            let collapsed = integrate_xy(&pairs, baseline)?;
+            let mut out = Vec::with_capacity(entries.len());
+            let mut k = 0_usize;
+            for (row, x, _) in entries {
+                let x_norm = normalize_zero(x);
+                while k + 1 < collapsed.len() && collapsed[k].0 < x_norm {
+                    k += 1;
+                }
+                let Some(&(tx, ty)) = collapsed.get(k) else {
+                    return Err(TransformError::InvalidInput { message: String::from("curve calculus integral produced empty output") });
+                };
+                if tx != x_norm {
+                    return Err(TransformError::InvalidInput { message: format!("curve calculus integral x mismatch: expected {x_norm}, got {tx}") });
+                }
+                out.push((row, tx, ty));
+            }
+            return Ok(out);
+        }
     };
     if transformed.len() != entries.len() {
         return Err(TransformError::InvalidInput {
@@ -2513,5 +2672,67 @@ mod tests {
         assert!(compute_auc(&tiny_peak, &AucOptions { min_area_fraction: 0.1, ..AucOptions::default() }).unwrap().peaks.is_empty());
         assert_eq!(compute_auc(&tiny_peak, &AucOptions::default()).unwrap().peaks.len(), 1);
         assert!((smooth_xy(&[(0.0, 1e308), (1.0, 1e308)], SmoothMethod::MovingAverage { window: 2 }).unwrap()[0].1 - 1e308).abs() <= 1e295);
+    }
+
+    #[test]
+    fn parametric_auc_propagates_malformed_summary_row_error() {
+        // CB-379: negative SD in MeanSdN must return SummaryPoint error rather than silently skipping.
+        let sheet = th::xy_sheet(
+            "auc-bad-sd",
+            curvebook_doc::SubcolumnMode::MeanSdN,
+            &[0.0, 1.0, 2.0],
+            &[vec![th::nums(&[1.0, 0.1, 3.0]), th::nums(&[2.0, -0.5, 3.0]), th::nums(&[3.0, 0.1, 3.0])]],
+        );
+        let res = super::compute_sheet_auc(&sheet, 0, &AucOptions::default());
+        assert!(matches!(res, Err(TransformError::SummaryPoint(_))), "expected SummaryPoint error, got {res:?}");
+    }
+
+    #[test]
+    fn cumulative_integral_supports_duplicate_x_and_signed_zero() {
+        // CB-380: duplicate X rows (including -0.0 and +0.0) retain 1:1 row alignment on Integrate.
+        let sheet = th::xy_sheet(
+            "int-dup-x",
+            curvebook_doc::SubcolumnMode::Single,
+            &[-0.0, 0.0, 1.0, 1.0, 2.0],
+            &[vec![th::nums(&[2.0]), th::nums(&[4.0]), th::nums(&[6.0]), th::nums(&[8.0]), th::nums(&[10.0])]],
+        );
+        let out = super::apply_curve_calculus_to_sheet(&sheet, super::CurveSheetOp::Integrate { baseline: 0.0 }).unwrap();
+        let xy = th::as_xy(&out);
+        assert_eq!(xy.row_count(), 5);
+        // Collapsed knots: (0.0, 3.0), (1.0, 7.0), (2.0, 10.0) -> cumulative areas: 0.0, 5.0, 13.5.
+        let ys: Vec<f64> = (0..5).map(|r| th::num(&xy.data_sets[0].cells[r][0])).collect();
+        for (got, exp) in ys.into_iter().zip([0.0, 0.0, 5.0, 5.0, 13.5]) {
+            th::assert_close(got, exp, 1e-12);
+        }
+    }
+
+    #[test]
+    fn moving_average_swag_matches_oracle_on_outliers_extreme_scale_and_cancellation() {
+        // CB-420: O(n) SWAG matches sum::mean oracle on outlier-spiked & 1e308 series and polls cancellation.
+        let mut pts = Vec::with_capacity(64);
+        for i in 0..64 {
+            let y = match i {
+                5 => 1e16,
+                20 => -1e16,
+                _ => (i as f64) * 0.25 + 1.0,
+            };
+            pts.push((i as f64, y));
+        }
+        let ys: Vec<f64> = pts.iter().map(|p| p.1).collect();
+        for w in [1_usize, 5, 16, 64, usize::MAX] {
+            let got = smooth_xy(&pts, SmoothMethod::MovingAverage { window: w }).unwrap();
+            let hl = (w - 1) / 2;
+            let hr = w / 2;
+            for (i, &(_, y_got)) in got.iter().enumerate() {
+                let s = i.saturating_sub(hl);
+                let e = i.saturating_add(hr).saturating_add(1).min(ys.len());
+                let exp = curvebook_math::sum::mean(&ys[s..e]).unwrap();
+                let tol = 1e-12 * exp.abs().max(1.0);
+                assert!((y_got - exp).abs() <= tol, "w={w} i={i}: got={y_got} exp={exp}");
+            }
+        }
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let err = super::smooth_xy_cancellable(&pts, SmoothMethod::MovingAverage { window: 15 }, Some(&cancelled));
+        assert!(matches!(err, Err(TransformError::Cancelled)));
     }
 }

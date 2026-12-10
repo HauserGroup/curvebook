@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use crate::grid_view::parse_localized_number_input;
+use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::LocalePreset;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -125,7 +125,10 @@ impl<'a, T> CheckItem<'a, T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum NumericBounds {
     AnyFinite,
+    NonNegative,
     StrictlyPositive,
+    OpenRange(f64, f64),
+    ClosedRange(f64, f64),
 }
 
 impl NumericBounds {
@@ -137,7 +140,31 @@ impl NumericBounds {
         }
         match self {
             Self::AnyFinite => true,
+            Self::NonNegative => value >= 0.0,
             Self::StrictlyPositive => value > 0.0,
+            Self::OpenRange(lo, hi) => value > lo && value < hi,
+            Self::ClosedRange(lo, hi) => value >= lo && value <= hi,
+        }
+    }
+
+    /// Validate a localized numeric draft string against `self` with a descriptive error message.
+    pub fn validate_draft(self, raw: &str, locale_preset: &LocalePreset, label: &str) -> Result<f64, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(format!("{label}: enter a finite number."));
+        }
+        let Some(parsed) = parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) else {
+            return Err(format!("{label}: invalid number `{trimmed}`."));
+        };
+        if self.contains_f64(parsed) {
+            return Ok(parsed);
+        }
+        match self {
+            Self::AnyFinite => Ok(parsed),
+            Self::NonNegative => Err(format!("{label}: value must be >= 0.")),
+            Self::StrictlyPositive => Err(format!("{label}: value must be > 0.")),
+            Self::OpenRange(lo, hi) => Err(format!("{label}: value must be strictly between {lo} and {hi}.")),
+            Self::ClosedRange(lo, hi) => Err(format!("{label}: value must be between {lo} and {hi}.")),
         }
     }
 }
@@ -714,8 +741,24 @@ impl<'a> FormCtx<'a> {
         locale_preset: &LocalePreset,
         numeric_field_errors: &mut BTreeMap<String, String>,
     ) -> Option<f64> {
-        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(spec.draft_id)).unwrap_or_else(|| format!("{current_value}"));
-        self.ui.label(spec.label);
+        self.f64_input_with_formatter(spec, current_value, locale_preset, numeric_field_errors, format_localized_draft_f64)
+    }
+
+    /// Variant of [`FormCtx::f64_input`] accepting a custom canonical formatter (for example,
+    /// scientific-notation preservation on JZS Cauchy prior scale `r`).
+    pub fn f64_input_with_formatter(
+        &mut self,
+        spec: NumericFieldSpec<'_>,
+        current_value: f64,
+        locale_preset: &LocalePreset,
+        numeric_field_errors: &mut BTreeMap<String, String>,
+        format_canonical: fn(f64, &LocalePreset) -> String,
+    ) -> Option<f64> {
+        let canonical = format_canonical(current_value, locale_preset);
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(spec.draft_id)).unwrap_or_else(|| canonical.clone());
+        if !spec.label.is_empty() {
+            self.ui.label(spec.label);
+        }
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
             ui.add_sized(Vec2::new(spec.width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(spec.draft_id))
         });
@@ -729,11 +772,187 @@ impl<'a> FormCtx<'a> {
             } else {
                 numeric_field_errors.insert(String::from(spec.error_key), spec.invalid_message.into_owned());
             }
-        } else if !resp.has_focus() && !numeric_field_errors.contains_key(spec.error_key) {
-            let canonical = format!("{current_value}");
-            if draft != canonical {
-                self.ui.ctx().data_mut(|d| d.insert_temp(spec.draft_id, canonical));
+        } else if !resp.has_focus() && !numeric_field_errors.contains_key(spec.error_key) && draft != canonical {
+            self.ui.ctx().data_mut(|d| d.insert_temp(spec.draft_id, canonical));
+        }
+        accepted
+    }
+
+    /// Render a labeled, localized `f64` text input whose validation uses [`NumericBounds::validate_draft`]
+    /// on change, focus, and idle sync (for multi-bound fields in `stats_modals`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn f64_input_validated(
+        &mut self,
+        widget_id: &str,
+        draft_id: Id,
+        label: &str,
+        width_pt: f32,
+        height_pt: f32,
+        current_value: f64,
+        bounds: NumericBounds,
+        locale_preset: &LocalePreset,
+        numeric_field_errors: &mut BTreeMap<String, String>,
+    ) -> Option<f64> {
+        let canonical = format_localized_draft_f64(current_value, locale_preset);
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
+        let mut updated = None;
+        let err_label = if label.is_empty() { widget_id } else { label };
+        if !label.is_empty() {
+            self.ui.label(label);
+        }
+        let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
+            ui.add_sized(Vec2::new(width_pt, height_pt), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+        });
+        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        if resp.changed() {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            match bounds.validate_draft(&draft, locale_preset, err_label) {
+                Ok(parsed) => {
+                    numeric_field_errors.remove(widget_id);
+                    updated = Some(parsed);
+                }
+                Err(err) => {
+                    numeric_field_errors.insert(widget_id.to_owned(), err);
+                }
             }
+        } else if resp.has_focus() || resp.lost_focus() {
+            match bounds.validate_draft(&draft, locale_preset, err_label) {
+                Ok(parsed) => {
+                    numeric_field_errors.remove(widget_id);
+                    if (parsed - current_value).abs() > 1e-12 {
+                        updated = Some(parsed);
+                    }
+                }
+                Err(err) => {
+                    numeric_field_errors.insert(widget_id.to_owned(), err);
+                }
+            }
+        } else if let Err(err) = bounds.validate_draft(&draft, locale_preset, err_label) {
+            numeric_field_errors.insert(widget_id.to_owned(), err);
+        } else {
+            numeric_field_errors.remove(widget_id);
+            if draft != canonical {
+                self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
+            }
+        }
+        updated
+    }
+
+    /// Render a labeled, localized `f64` draft textbox for paired cross-field validation (such as
+    /// TOST lower/upper bounds), managing temp-draft storage and canonical sync when `!has_error`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn f64_draft_textbox(
+        &mut self,
+        widget_id: &str,
+        draft_id: Id,
+        label: &str,
+        width_pt: f32,
+        current_value: f64,
+        locale_preset: &LocalePreset,
+        has_error: bool,
+    ) -> (String, bool) {
+        let canonical = format_localized_draft_f64(current_value, locale_preset);
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
+        if !label.is_empty() {
+            self.ui.label(label);
+        }
+        let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
+            ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+        });
+        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        if resp.changed() {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            return (draft, true);
+        }
+        if !resp.has_focus() && !has_error && draft != canonical {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical.clone()));
+            draft = canonical;
+        }
+        (draft, false)
+    }
+
+    /// Render an optional localized `f64` text input (`empty => Some(None)`, valid finite =>
+    /// `Some(Some(v))`, invalid non-empty => records error in `numeric_field_errors`) (`CB-395`, `CB-498`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn optional_f64_input(
+        &mut self,
+        widget_id: &str,
+        error_key: &str,
+        draft_id: Id,
+        label: &str,
+        hint: &str,
+        width_pt: f32,
+        current_value: Option<f64>,
+        locale_preset: &LocalePreset,
+        numeric_field_errors: &mut BTreeMap<String, String>,
+    ) -> Option<Option<f64>> {
+        let canonical = current_value.map_or_else(String::new, |v| format_localized_draft_f64(v, locale_preset));
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
+        let mut updated = None;
+        let err_label = if label.is_empty() { widget_id } else { label };
+        if !label.is_empty() {
+            self.ui.label(label);
+        }
+        let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
+            ui.add(ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(hint).desired_width(width_pt))
+        });
+        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        if resp.changed() {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            let trimmed = draft.trim();
+            if trimmed.is_empty() {
+                numeric_field_errors.remove(error_key);
+                updated = Some(None);
+            } else if let Some(parsed) = parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) {
+                numeric_field_errors.remove(error_key);
+                updated = Some(Some(parsed));
+            } else {
+                numeric_field_errors.insert(error_key.to_owned(), format!("{err_label}: invalid number `{trimmed}`."));
+            }
+        } else if !resp.has_focus() && !numeric_field_errors.contains_key(error_key) && draft != canonical {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
+        }
+        updated
+    }
+
+    /// Render an optional `u64` integer text input (`empty => Some(None)`, valid `u64` =>
+    /// `Some(Some(v))`, invalid => records `invalid_message` in `numeric_field_errors`) (`CB-498`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn optional_u64_input(
+        &mut self,
+        widget_id: &str,
+        error_key: &str,
+        draft_id: Id,
+        label: &str,
+        width_pt: f32,
+        current_value: Option<u64>,
+        invalid_message: &str,
+        numeric_field_errors: &mut BTreeMap<String, String>,
+    ) -> Option<Option<u64>> {
+        let canonical = current_value.map_or_else(String::new, |v| format!("{v}"));
+        let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
+        if !label.is_empty() {
+            self.ui.label(label);
+        }
+        let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
+            ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+        });
+        self.record_visible(&resp, widget_id, "textbox", label, None, Some(json!(draft)), true, None);
+        let mut accepted = None;
+        if resp.changed() {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            let trimmed = draft.trim();
+            if trimmed.is_empty() {
+                numeric_field_errors.remove(error_key);
+                accepted = Some(None);
+            } else if let Ok(parsed) = trimmed.parse::<u64>() {
+                numeric_field_errors.remove(error_key);
+                accepted = Some(Some(parsed));
+            } else {
+                numeric_field_errors.insert(String::from(error_key), String::from(invalid_message));
+            }
+        } else if !resp.has_focus() && !numeric_field_errors.contains_key(error_key) && draft != canonical {
+            self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
         }
         accepted
     }

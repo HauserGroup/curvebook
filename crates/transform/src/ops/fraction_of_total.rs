@@ -21,11 +21,10 @@ use curvebook_doc::{
     MAX_TITLE_BYTES, MultipleVariablesTable, PartsOfWholeTable, ProportionCiMethod, ReplicateStacking, ResultCell, ResultScalarEntry, ResultSheet,
     ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, XyTable,
 };
-use curvebook_math::SafeClamp;
-use curvebook_math::{dist, special, sum};
+use curvebook_math::{dist, sum};
 
 use crate::error::TransformError;
-use crate::ops::{TransformContext, bounded_suffixed_str};
+use crate::ops::{TransformContext, bounded_suffixed_str, fallback_row_labels, resolve_selected_columns};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Basis {
@@ -63,31 +62,20 @@ struct FractionCell {
 /// significance level `alpha = 1 - confidence` for integer counts `0 <= k <= n` (`n >= 1`).
 #[must_use]
 pub fn clopper_pearson_ci(k: f64, n: f64, alpha: f64) -> Option<(f64, f64)> {
-    if !is_valid_binomial_counts(k, n) || !alpha.is_finite() || !(0.0 < alpha && alpha < 1.0) {
+    if !is_valid_binomial_counts(k, n) {
         return None;
     }
-    let half_alpha = 0.5 * alpha;
-    let lo = if k == 0.0 { 0.0 } else { special::reg_beta_inv(k, n - k + 1.0, half_alpha).ok()? };
-    let hi = if k == n { 1.0 } else { special::reg_beta_c_inv(k + 1.0, n - k, half_alpha).ok()? };
-    if lo.is_finite() && hi.is_finite() { Some((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0))) } else { None }
+    dist::clopper_pearson_ci(k, n, alpha).ok()
 }
 
 /// Compute two-sided Wilson (1927) score binomial proportion confidence interval (without continuity
 /// correction) at significance level `alpha = 1 - confidence` for counts `0 <= k <= n` (`n >= 1`).
 #[must_use]
 pub fn wilson_score_ci(k: f64, n: f64, alpha: f64) -> Option<(f64, f64)> {
-    if !is_valid_binomial_counts(k, n) || !alpha.is_finite() || !(0.0 < alpha && alpha < 1.0) {
+    if !is_valid_binomial_counts(k, n) {
         return None;
     }
-    let z = dist::norm_two_sided_isf(alpha).ok()?;
-    let p = k / n;
-    let z2 = z * z;
-    let denom = 1.0 + z2 / n;
-    let center = (p + z2 / (2.0 * n)) / denom;
-    let half = (z / denom) * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).max(0.0).sqrt();
-    let lo = if k == 0.0 { 0.0 } else { (center - half).clamp_or_lo(0.0, 1.0) };
-    let hi = if k == n { 1.0 } else { (center + half).clamp_or_lo(0.0, 1.0) };
-    if lo.is_finite() && hi.is_finite() { Some((lo, hi)) } else { None }
+    dist::wilson_score_ci(k, n, alpha).ok()
 }
 
 fn is_exact_nonneg_integer(v: f64) -> bool {
@@ -185,23 +173,6 @@ pub fn execute_fraction_of_total(
     }
 
     Ok(sheet)
-}
-
-fn resolve_selected_columns(total_cols: usize, ctx_selected: &[usize], analysis_selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    let chosen = if !ctx_selected.is_empty() { ctx_selected } else { analysis_selected };
-    if chosen.is_empty() {
-        return Ok((0..total_cols).collect());
-    }
-    let mut out = Vec::with_capacity(chosen.len().min(total_cols));
-    for &idx in chosen {
-        if idx >= total_cols {
-            return Err(TransformError::InvalidSpec { message: format!("selected dataset index {idx} exceeds column count {total_cols}") });
-        }
-        if !out.contains(&idx) {
-            out.push(idx);
-        }
-    }
-    Ok(out)
 }
 
 type ExtractedMatrix = (Vec<String>, Vec<String>, Vec<Vec<Option<f64>>>, Vec<Vec<bool>>);
@@ -303,15 +274,6 @@ fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<E
             Err(TransformError::IncompatibleTable { operation: "Fraction of Total", kind: arch.kind() })
         }
     }
-}
-
-fn fallback_row_labels(row_titles: &[String], row_count: usize) -> Vec<String> {
-    (0..row_count)
-        .map(|r| {
-            let t = row_titles.get(r).map(String::as_str).unwrap_or("").trim();
-            if t.is_empty() { format!("Row {}", r + 1) } else { t.to_owned() }
-        })
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

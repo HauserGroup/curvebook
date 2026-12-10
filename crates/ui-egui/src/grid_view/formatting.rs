@@ -585,10 +585,22 @@ fn validate_cell_for_archetype(sheet: &DataSheet, coord: GridCellCoord, cell: &C
     None
 }
 
-pub(crate) fn cell_existing_text(cell: Option<&Cell>) -> String {
+/// Replace ASCII decimal points in a formatted numeric string with `preset.decimal_separator`.
+pub(crate) fn localize_decimal_str(text: String, preset: &LocalePreset) -> String {
+    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
+}
+
+/// Format a finite `f64` for an editable numeric draft textbox using `preset.decimal_separator`,
+/// normalizing `-0.0` to `"0"` so comma-decimal locales never see ASCII `.` drafts (`CB-394`).
+pub(crate) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> String {
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    localize_decimal_str(format!("{normalized}"), preset)
+}
+
+pub(crate) fn cell_existing_text(cell: Option<&Cell>, preset: &LocalePreset) -> String {
     cell.map(|c| match &c.value {
         CellValue::Empty => String::new(),
-        CellValue::Number(v) => v.to_string(),
+        CellValue::Number(v) => format_localized_draft_f64(*v, preset),
         CellValue::Text(s) => s.clone(),
     })
     .unwrap_or_default()

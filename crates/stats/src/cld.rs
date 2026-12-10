@@ -340,12 +340,24 @@ fn validate_and_sort_groups(groups: &[CldGroupInput], ordering: CldOrdering) -> 
     Ok(indexed)
 }
 
+/// Maximum number of groups accepted by [`compute_cld`] and [`compute_cld_from_matrix`] to bound
+/// the `O(n^2)` significance matrix and pairwise comparison storage.
+pub const MAX_CLD_GROUPS: usize = 2_048;
+
+fn validate_cld_group_count(n: usize) -> Result<(), StatsError> {
+    if n > MAX_CLD_GROUPS || n.checked_mul(n).is_none() {
+        return Err(StatsError::InvalidParameter { name: "cld_groups", value: n as f64 });
+    }
+    Ok(())
+}
+
 fn build_significance_matrix(
     sorted_groups: &[(usize, &CldGroupInput)],
     pairs: &[CldPairwiseInput],
     alpha_override: Option<f64>,
 ) -> Result<Vec<bool>, StatsError> {
     let n = sorted_groups.len();
+    validate_cld_group_count(n)?;
     let mut pos_by_group = BTreeMap::new();
     for (rank, &(_, g)) in sorted_groups.iter().enumerate() {
         pos_by_group.insert(g.index, rank);
@@ -411,6 +423,7 @@ fn build_significance_matrix(
 /// group IDs, contradictory pair entries, or incomplete pair graphs (such as control-only Dunnett).
 pub fn compute_cld(groups: &[CldGroupInput], pairs: &[CldPairwiseInput], options: CldOptions) -> Result<CldResult, StatsError> {
     validate_options(options)?;
+    validate_cld_group_count(groups.len())?;
     if groups.is_empty() {
         return if pairs.is_empty() { Ok(CldResult::empty()) } else { Err(StatsError::EmptyInput) };
     }
@@ -478,6 +491,7 @@ pub fn compute_cld(groups: &[CldGroupInput], pairs: &[CldPairwiseInput], options
 /// `true`, the matrix is asymmetric, or group validation fails.
 pub fn compute_cld_from_matrix(groups: &[CldGroupInput], significant_matrix: &[Vec<bool>], options: CldOptions) -> Result<CldResult, StatsError> {
     let n = groups.len();
+    validate_cld_group_count(n)?;
     if significant_matrix.len() != n {
         return Err(StatsError::DimensionMismatch { expected: n, actual: significant_matrix.len() });
     }
@@ -627,4 +641,20 @@ pub fn compute_cld_from_result_sheet(
 ) -> Result<CldResult, StatsError> {
     let allow_diff = !matches!(sheet.analysis.kind, AnalysisKind::Survival(_));
     compute_cld_from_records_inner(&sheet.pairwise_comparisons, group_means_override, allow_diff, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_cld_rejects_excessive_group_count() {
+        let groups: Vec<CldGroupInput> = (0..=MAX_CLD_GROUPS).map(|i| CldGroupInput { index: i, label: format!("G{i}"), mean: i as f64 }).collect();
+        let err = compute_cld(&groups, &[], CldOptions::default()).expect_err("groups.len() > MAX_CLD_GROUPS must be rejected");
+        assert!(matches!(err, StatsError::InvalidParameter { name: "cld_groups", .. }));
+
+        let err_m = compute_cld_from_matrix(&groups, &[], CldOptions::default())
+            .expect_err("compute_cld_from_matrix must reject groups.len() > MAX_CLD_GROUPS");
+        assert!(matches!(err_m, StatsError::InvalidParameter { name: "cld_groups", .. }));
+    }
 }

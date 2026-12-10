@@ -405,6 +405,7 @@ pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
 /// Returns a descriptive error string when the parent directory or file fails private-secret
 /// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
 /// contents are invalid UTF-8 / invalid control-token syntax.
+#[cfg(feature = "control-auth")]
 pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()

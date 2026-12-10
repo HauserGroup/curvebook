@@ -50,8 +50,8 @@ pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci}
 pub use error::MathError;
 pub use format::{format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits, trim_decimal_trailing_zeros};
 pub use linalg::{
-    Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
-    solve_linear_least_squares, svd, sym_eigen,
+    Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
+    qr_col_pivoted_into, solve_linear_least_squares, svd, sym_eigen,
 };
 pub use normality::{NormalityResult, anderson_darling, average_ranks, dagostino_pearson, shapiro_wilk};
 pub use pvalue::{ConfidenceLevel, PValueFormat};

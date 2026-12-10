@@ -37,9 +37,7 @@ pub const FORBIDDEN_RECOMMENDATION_PHRASES: &[&str] = &[
 // Assertion Helpers
 // ============================================================================
 
-pub fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    curvebook_testkit::assert_close(actual, expected, tol, label);
-}
+pub use curvebook_testkit::assert_close;
 
 pub fn assert_all_sheet_numbers_finite(res: &ResultSheet, label: &str) {
     for sc in &res.scalars {

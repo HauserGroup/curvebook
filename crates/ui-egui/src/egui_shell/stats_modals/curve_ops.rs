@@ -376,18 +376,32 @@ pub(super) fn render_area_under_curve_design(
     form.ui.add_space(6.0);
     form.section_title(tr(locale, "auc.section.bounds"));
     form.horizontal_wrapped(|row| {
-        if let Some(new_min) =
-            render_optional_numeric_input(row, ("edit_auc_x_min", sid), "edit.auc.x_min", tr(locale, "auc.x_min"), "auto", auc.x_min)
-        {
+        if let Some(new_min) = render_optional_numeric_input(
+            row,
+            state,
+            &app.locale_preset,
+            ("edit_auc_x_min", sid),
+            "edit.auc.x_min",
+            tr(locale, "auc.x_min"),
+            "auto",
+            auc.x_min,
+        ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::AreaUnderCurve(a) = kind {
                     a.x_min = new_min;
                 }
             });
         }
-        if let Some(new_max) =
-            render_optional_numeric_input(row, ("edit_auc_x_max", sid), "edit.auc.x_max", tr(locale, "auc.x_max"), "auto", auc.x_max)
-        {
+        if let Some(new_max) = render_optional_numeric_input(
+            row,
+            state,
+            &app.locale_preset,
+            ("edit_auc_x_max", sid),
+            "edit.auc.x_max",
+            tr(locale, "auc.x_max"),
+            "auto",
+            auc.x_max,
+        ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::AreaUnderCurve(a) = kind {
                     a.x_max = new_max;
@@ -395,6 +409,7 @@ pub(super) fn render_area_under_curve_design(
             });
         }
     });
+    render_numeric_field_errors(&mut form, state, &["edit.auc.x_min", "edit.auc.x_max"]);
 
     form.ui.add_space(6.0);
     form.section_title(tr(locale, "auc.section.se_peaks"));

@@ -1,0 +1,937 @@
+use std::borrow::Cow;
+use std::fmt::Write as FmtWrite;
+
+use curvebook_chart::{
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage,
+    StrokePaint,
+};
+use curvebook_math::SafeClamp;
+use curvebook_palette::Rgba8;
+use curvebook_text::glyph_paths::outline_visual_rich_text_rotated_with_fonts_and_ttf;
+use curvebook_text::metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines};
+use curvebook_text::{
+    GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, SystemFontSet, TrueTypeFont,
+    TrueTypeFontInfo, script_baseline_offset_pt,
+};
+
+use super::fonts::{PdfFontId, PreparedPdfSegment, PreparedSpan, effective_span_font_size, prepare_selectable_span, write_pdf_bytes_literal};
+use super::images::PdfImageRegistry;
+use super::{
+    PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, check_finite_rect, checked_pdf_scalar, norm_tiny, norm_zero,
+    rect_to_pdf_box,
+};
+
+pub(super) fn encode_page_stream<'a, 'b>(
+    scene: &'a ChartScene,
+    options: &'b PdfExportOptions,
+    embedded_info: Option<&'b TrueTypeFontInfo>,
+    embedded_ttf: Option<&'b TrueTypeFont<'b>>,
+    images: &'b mut PdfImageRegistry<'a>,
+    budgets: &'b mut PageEncodeBudgets<'b>,
+) -> Result<(String, PageResourcesUsed), PdfError> {
+    let estimated_buf = scene.primitives.len().saturating_mul(96).max(1024).min(budgets.raw_stream_limit).min(1024 * 1024);
+    let mut ctx = StreamCtx {
+        buf: String::with_capacity(estimated_buf),
+        used: PageResourcesUsed::default(),
+        page_h: scene.height_pt,
+        color_space: options.color_space,
+        outline_text: options.outline_text,
+        options,
+        embedded_info,
+        embedded_ttf,
+        images,
+        cumulative_raw_stream_bytes: *budgets.cumulative_raw_stream_bytes,
+        raw_stream_limit: budgets.raw_stream_limit,
+        cumulative_stream_bytes: budgets.cumulative_stream_bytes,
+        max_output_bytes: budgets.max_output_bytes,
+    };
+    let mut clip_depth = 0usize;
+
+    for prim in &scene.primitives {
+        match prim {
+            ScenePrimitive::Path { path, fill, stroke, clip } => {
+                ctx.emit_path(path, *fill, *stroke, *clip)?;
+            }
+            ScenePrimitive::Text(text) => {
+                ctx.emit_text(text)?;
+            }
+            ScenePrimitive::RasterImage(raster) => {
+                ctx.emit_raster_image(raster)?;
+            }
+            ScenePrimitive::PushClip { rect } => {
+                ctx.push_clip(*rect)?;
+                clip_depth += 1;
+            }
+            ScenePrimitive::PopClip => {
+                if clip_depth > 0 {
+                    ctx.buf.push_str("Q\n");
+                    clip_depth -= 1;
+                }
+            }
+        }
+        ctx.check_raw_stream_budget()?;
+    }
+
+    while clip_depth > 0 {
+        ctx.buf.push_str("Q\n");
+        clip_depth -= 1;
+    }
+    ctx.check_raw_stream_budget()?;
+
+    Ok((ctx.buf, ctx.used))
+}
+
+struct StreamCtx<'a, 'b> {
+    buf: String,
+    used: PageResourcesUsed,
+    page_h: f64,
+    color_space: PdfColorSpace,
+    outline_text: bool,
+    options: &'b PdfExportOptions,
+    embedded_info: Option<&'b TrueTypeFontInfo>,
+    embedded_ttf: Option<&'b TrueTypeFont<'b>>,
+    images: &'b mut PdfImageRegistry<'a>,
+    cumulative_raw_stream_bytes: usize,
+    raw_stream_limit: usize,
+    cumulative_stream_bytes: &'b mut usize,
+    max_output_bytes: usize,
+}
+
+impl<'a> StreamCtx<'a, '_> {
+    fn check_raw_stream_budget(&self) -> Result<(), PdfError> {
+        let projected = self.cumulative_raw_stream_bytes.saturating_add(self.buf.len());
+        if projected > self.raw_stream_limit {
+            return Err(PdfError::ResourceLimit {
+                message: format!("PDF uncompressed content stream size {projected} bytes exceeds maximum {} bytes", self.raw_stream_limit),
+            });
+        }
+        Ok(())
+    }
+
+    fn y_pdf(&self, y_scene: f64) -> Result<f64, PdfError> {
+        checked_pdf_scalar(self.page_h - y_scene, "y coordinate")
+    }
+
+    fn emit_raster_image(&mut self, raster: &'a SceneRasterImage) -> Result<(), PdfError> {
+        let b = raster.bounds_pt;
+        check_finite_rect(b, "raster image bounds")?;
+        if b.width <= 0.0 || b.height <= 0.0 || !raster.rotation_deg.is_finite() {
+            return Err(PdfError::InvalidScene { message: String::from("PDF raster image dimensions and rotation must be valid") });
+        }
+        let Some(vis_doc) = raster.crop.visible_rect(curvebook_doc::RectPt::from(b)) else {
+            return Ok(());
+        };
+        let vis = RectPt::from(vis_doc);
+        let im_idx = self.images.register(raster, self.options, self.cumulative_stream_bytes, self.max_output_bytes)?;
+        self.used.images.insert(im_idx);
+
+        self.buf.push_str("q\n");
+        if let Some(c) = raster.clip {
+            let [llx, lly, _, _] = validate_clip_rect(c, self.page_h, "raster image clip")?;
+            let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {:.3} {:.3} re W n", norm_zero(c.width), norm_zero(c.height));
+        }
+
+        if raster.rotation_deg.abs() > 1e-9 {
+            let cx = checked_pdf_scalar(b.x + 0.5 * b.width, "raster rotation center x")?;
+            let cy_scene = checked_pdf_scalar(b.y + 0.5 * b.height, "raster rotation center y")?;
+            let cy_pdf = self.y_pdf(cy_scene)?;
+            let (sin_t, cos_t) = raster.rotation_deg.to_radians().sin_cos();
+            let _ = writeln!(self.buf, "1 0 0 1 {cx:.3} {cy_pdf:.3} cm");
+            let _ = writeln!(self.buf, "{cos_t:.6} {:.6} {sin_t:.6} {cos_t:.6} 0 0 cm", norm_tiny(-sin_t));
+            let _ = writeln!(self.buf, "1 0 0 1 {:.3} {:.3} cm", norm_zero(-cx), norm_zero(-cy_pdf));
+        }
+
+        let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
+        if is_cropped {
+            let [vx, vy, _, _] = rect_to_pdf_box(vis, self.page_h, "raster image crop")?;
+            let vw = checked_pdf_scalar(vis.width, "raster image crop width")?;
+            let vh = checked_pdf_scalar(vis.height, "raster image crop height")?;
+            let _ = writeln!(self.buf, "{vx:.3} {vy:.3} {vw:.3} {vh:.3} re W n");
+        }
+
+        let [bx, by, _, _] = rect_to_pdf_box(b, self.page_h, "raster image bounds")?;
+        let bw = checked_pdf_scalar(b.width, "raster image width")?;
+        let bh = checked_pdf_scalar(b.height, "raster image height")?;
+        let _ = writeln!(self.buf, "{bw:.3} 0 0 {bh:.3} {bx:.3} {by:.3} cm");
+        let _ = writeln!(self.buf, "/Im{im_idx} Do");
+        self.buf.push_str("Q\n");
+        Ok(())
+    }
+
+    fn push_clip(&mut self, rect: RectPt) -> Result<(), PdfError> {
+        let [llx, lly, _, _] = validate_clip_rect(rect, self.page_h, "clip rect")?;
+        self.buf.push_str("q\n");
+        let w = norm_zero(rect.width);
+        let h = norm_zero(rect.height);
+        let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+        Ok(())
+    }
+
+    fn emit_path(&mut self, path: &Path2D, fill: Option<FillPaint>, stroke: Option<StrokePaint>, clip: Option<RectPt>) -> Result<(), PdfError> {
+        if path.is_empty() {
+            return Ok(());
+        }
+        if let Some(st) = stroke
+            && (!st.width_pt.is_finite() || st.width_pt < 0.0)
+        {
+            return Err(PdfError::InvalidScene { message: String::from("PDF stroke width must be finite and non-negative") });
+        }
+        let active_fill = fill.filter(|f| f.color.a > 0);
+        let active_stroke = stroke.filter(|s| s.color.a > 0 && s.width_pt > 0.0);
+        if active_fill.is_none() && active_stroke.is_none() {
+            validate_path_commands(path, self.page_h)?;
+            if let Some(r) = clip {
+                let _ = validate_clip_rect(r, self.page_h, "path clip rect")?;
+            }
+            return Ok(());
+        }
+
+        self.buf.push_str("q\n");
+        if let Some(r) = clip {
+            let [llx, lly, _, _] = validate_clip_rect(r, self.page_h, "path clip rect")?;
+            let w = norm_zero(r.width);
+            let h = norm_zero(r.height);
+            let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+        }
+
+        self.emit_path_alpha(active_fill, active_stroke);
+        if let Some(f) = active_fill {
+            write_fill_color(&mut self.buf, f.color, self.color_space);
+            self.buf.push('\n');
+        }
+        if let Some(st) = active_stroke {
+            self.emit_stroke_style(st)?;
+        }
+        self.emit_path_commands(path)?;
+
+        let even_odd = active_fill.is_some_and(|f| f.fill_rule == FillRule::EvenOdd);
+        match (active_fill.is_some(), active_stroke.is_some(), even_odd) {
+            (true, true, true) => self.buf.push_str("B*\n"),
+            (true, true, false) => self.buf.push_str("B\n"),
+            (true, false, true) => self.buf.push_str("f*\n"),
+            (true, false, false) => self.buf.push_str("f\n"),
+            (false, true, _) => self.buf.push_str("S\n"),
+            (false, false, _) => {}
+        }
+        self.buf.push_str("Q\n");
+        Ok(())
+    }
+
+    fn emit_path_alpha(&mut self, fill: Option<FillPaint>, stroke: Option<StrokePaint>) {
+        match (fill, stroke) {
+            (Some(f), Some(st)) => {
+                if f.color.a < 255 {
+                    self.used.gs_both.insert(f.color.a);
+                    let _ = writeln!(self.buf, "/GSa{:03} gs", f.color.a);
+                }
+                if st.color.a != f.color.a {
+                    self.used.gs_stroke.insert(st.color.a);
+                    let _ = writeln!(self.buf, "/GSs{:03} gs", st.color.a);
+                }
+            }
+            (Some(f), None) if f.color.a < 255 => {
+                self.used.gs_both.insert(f.color.a);
+                let _ = writeln!(self.buf, "/GSa{:03} gs", f.color.a);
+            }
+            (None, Some(st)) if st.color.a < 255 => {
+                self.used.gs_both.insert(st.color.a);
+                let _ = writeln!(self.buf, "/GSa{:03} gs", st.color.a);
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_stroke_style(&mut self, st: StrokePaint) -> Result<(), PdfError> {
+        let cap_code = match st.cap {
+            LineCap::Butt => 0,
+            LineCap::Round => 1,
+            LineCap::Square => 2,
+        };
+        let join_code = match st.join {
+            LineJoin::Miter => 0,
+            LineJoin::Round => 1,
+            LineJoin::Bevel => 2,
+        };
+        let stroke_w = checked_pdf_scalar(st.width_pt, "stroke width")?;
+        write_stroke_color(&mut self.buf, st.color, self.color_space);
+        let _ = writeln!(self.buf, " {stroke_w:.3} w {cap_code} J {join_code} j");
+        let mults = st.dash.dash_multipliers();
+        if !mults.is_empty() {
+            self.buf.push('[');
+            for (idx, &m) in mults.iter().enumerate() {
+                if idx > 0 {
+                    self.buf.push(' ');
+                }
+                let dash_len = checked_pdf_scalar((m * st.width_pt).max(0.1), "stroke dash length")?;
+                let _ = write!(self.buf, "{dash_len:.3}");
+            }
+            self.buf.push_str("] 0 d\n");
+        }
+        Ok(())
+    }
+
+    fn emit_path_commands(&mut self, path: &Path2D) -> Result<(), PdfError> {
+        let mut cur = PointPt::new(0.0, 0.0);
+        let mut start = cur;
+        for cmd in &path.commands {
+            match *cmd {
+                PathCmd::MoveTo(pt) => {
+                    check_finite_pt(pt, "MoveTo")?;
+                    let x = checked_pdf_scalar(pt.x, "MoveTo.x")?;
+                    let y = self.y_pdf(pt.y)?;
+                    let _ = writeln!(self.buf, "{x:.3} {y:.3} m");
+                    cur = pt;
+                    start = pt;
+                }
+                PathCmd::LineTo(pt) => {
+                    check_finite_pt(pt, "LineTo")?;
+                    let x = checked_pdf_scalar(pt.x, "LineTo.x")?;
+                    let y = self.y_pdf(pt.y)?;
+                    let _ = writeln!(self.buf, "{x:.3} {y:.3} l");
+                    cur = pt;
+                }
+                PathCmd::QuadTo { control, to } => {
+                    check_finite_pt(control, "QuadTo.control")?;
+                    check_finite_pt(to, "QuadTo.to")?;
+                    // Overflow-safe quadratic-to-cubic degree elevation:
+                    // C1 = 1/3 P0 + 2/3 P1, C2 = 1/3 P2 + 2/3 P1.
+                    let c1x = checked_pdf_scalar((1.0 / 3.0) * cur.x + (2.0 / 3.0) * control.x, "QuadTo.c1.x")?;
+                    let c1y = self.y_pdf((1.0 / 3.0) * cur.y + (2.0 / 3.0) * control.y)?;
+                    let c2x = checked_pdf_scalar((1.0 / 3.0) * to.x + (2.0 / 3.0) * control.x, "QuadTo.c2.x")?;
+                    let c2y = self.y_pdf((1.0 / 3.0) * to.y + (2.0 / 3.0) * control.y)?;
+                    let tx = checked_pdf_scalar(to.x, "QuadTo.to.x")?;
+                    let ty = self.y_pdf(to.y)?;
+                    let _ = writeln!(self.buf, "{c1x:.3} {c1y:.3} {c2x:.3} {c2y:.3} {tx:.3} {ty:.3} c");
+                    cur = to;
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    check_finite_pt(c1, "CubicTo.c1")?;
+                    check_finite_pt(c2, "CubicTo.c2")?;
+                    check_finite_pt(to, "CubicTo.to")?;
+                    let c1x = checked_pdf_scalar(c1.x, "CubicTo.c1.x")?;
+                    let c1y = self.y_pdf(c1.y)?;
+                    let c2x = checked_pdf_scalar(c2.x, "CubicTo.c2.x")?;
+                    let c2y = self.y_pdf(c2.y)?;
+                    let tx = checked_pdf_scalar(to.x, "CubicTo.to.x")?;
+                    let ty = self.y_pdf(to.y)?;
+                    let _ = writeln!(self.buf, "{c1x:.3} {c1y:.3} {c2x:.3} {c2y:.3} {tx:.3} {ty:.3} c");
+                    cur = to;
+                }
+                PathCmd::Close => {
+                    self.buf.push_str("h\n");
+                    cur = start;
+                }
+            }
+            self.check_raw_stream_budget()?;
+        }
+        Ok(())
+    }
+
+    fn emit_text(&mut self, text: &PositionedText) -> Result<(), PdfError> {
+        check_finite_pt(text.anchor_pt, "Text.anchor_pt")?;
+        if !text.font_size_pt.is_finite() || !text.rotation_deg.is_finite() {
+            return Err(PdfError::InvalidScene { message: String::from("text font size and rotation must be finite") });
+        }
+        if text.font_size_pt <= 0.0 || text.rich.is_empty() {
+            return Ok(());
+        }
+        let has_visible = text.rich.spans.iter().any(|s| !s.text.is_empty() && s.color.unwrap_or(text.color).a > 0);
+        if !has_visible {
+            return Ok(());
+        }
+        if self.outline_text { self.emit_outlined_text(text) } else { self.emit_selectable_text(text) }
+    }
+
+    fn emit_selectable_text(&mut self, text: &PositionedText) -> Result<(), PdfError> {
+        let lines = split_rich_text_lines(&text.rich);
+        let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
+        let rad = text.rotation_deg.to_radians();
+        let (raw_sin, raw_cos) = rad.sin_cos();
+        let mut state = SelectableTextState {
+            anchor_pt: text.anchor_pt,
+            base_color: text.color,
+            font_size_pt: text.font_size_pt,
+            cos_a: norm_tiny(raw_cos),
+            sin_a: norm_tiny(raw_sin),
+            active_alpha: if text.color.a > 0 { text.color.a } else { 255 },
+            active_color: text.color,
+            active_font: None,
+            active_rise: 0.0,
+            active_bold_stroke: false,
+            active_bold_width: 0.0,
+            active_stroke_color: None,
+            active_italic_slant: false,
+            pen_u: 0.0,
+            line_v: 0.0,
+            in_text_block: false,
+            pending_underlines: Vec::new(),
+        };
+
+        for (line_idx, line) in lines.iter().enumerate() {
+            let line_visible = line.spans.iter().any(|s| !s.text.is_empty() && s.color.unwrap_or(text.color).a > 0);
+            if !line_visible {
+                continue;
+            }
+            let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
+            let prepared_spans: Vec<PreparedSpan<'_>> = visual_line
+                .spans
+                .iter()
+                .map(|span| prepare_selectable_span(span, text.color, text.font_size_pt, self.embedded_info, self.embedded_ttf))
+                .collect();
+            let line_width: f64 = prepared_spans.iter().map(|p| p.width_pt).sum();
+            state.pen_u = text.anchor.horizontal_offset_pt(line_width);
+            state.line_v = (line_idx as f64) * line_step;
+            state.pending_underlines.clear();
+
+            for prepared in &prepared_spans {
+                self.emit_prepared_selectable_span(prepared, &mut state)?;
+            }
+
+            self.close_selectable_block(&mut state);
+            self.emit_pending_underlines(&mut state)?;
+        }
+        Ok(())
+    }
+
+    fn open_selectable_block(&mut self, state: &mut SelectableTextState, color: Rgba8, italic_slant: bool) -> Result<(), PdfError> {
+        if state.in_text_block {
+            return Ok(());
+        }
+        // Emit page-level graphics state alpha outside `BT ... ET` per PDF 1.4 operator rules.
+        self.buf.push_str("q\n");
+        state.active_alpha = if color.a > 0 { color.a } else { 255 };
+        if state.active_alpha < 255 {
+            self.used.gs_both.insert(state.active_alpha);
+            let _ = writeln!(self.buf, "/GSa{:03} gs", state.active_alpha);
+        }
+        write_fill_color(&mut self.buf, color, self.color_space);
+        self.buf.push('\n');
+        state.active_color = color;
+        state.active_font = None;
+        state.active_rise = 0.0;
+        state.active_bold_stroke = false;
+        state.active_bold_width = 0.0;
+        state.active_stroke_color = None;
+        state.active_italic_slant = italic_slant;
+        self.buf.push_str("BT\n");
+        self.emit_text_matrix(state.anchor_pt, state.pen_u, state.line_v, state.cos_a, state.sin_a, italic_slant)?;
+        state.in_text_block = true;
+        Ok(())
+    }
+
+    fn close_selectable_block(&mut self, state: &mut SelectableTextState) {
+        if !state.in_text_block {
+            return;
+        }
+        if state.active_bold_stroke {
+            self.buf.push_str("0 Tr\n");
+            state.active_bold_stroke = false;
+            state.active_bold_width = 0.0;
+            state.active_stroke_color = None;
+        }
+        if state.active_rise.abs() > 1e-4 {
+            self.buf.push_str("0.000 Ts\n");
+            state.active_rise = 0.0;
+        }
+        self.buf.push_str("ET\nQ\n");
+        state.in_text_block = false;
+        state.active_font = None;
+        state.active_italic_slant = false;
+    }
+
+    fn emit_prepared_selectable_span(&mut self, prepared: &PreparedSpan<'_>, state: &mut SelectableTextState) -> Result<(), PdfError> {
+        let span = prepared.span;
+        if span.text.is_empty() {
+            return Ok(());
+        }
+        let span_color = prepared.color;
+        if span_color.a == 0 {
+            self.close_selectable_block(state);
+            state.pen_u += prepared.width_pt;
+            return Ok(());
+        }
+
+        let span_size = effective_span_font_size(state.font_size_pt, span);
+        let span_rise = norm_zero(-script_baseline_offset_pt(span.script, state.font_size_pt));
+        let ttf_is_bold = self.embedded_info.is_some_and(|info| info.stem_v >= 118);
+        let ttf_is_italic = self.embedded_info.is_some_and(|info| (info.flags & 64) != 0 || info.italic_angle.abs() >= 0.05);
+        let want_bold_stroke = span.weight == SpanWeight::Bold && !ttf_is_bold;
+        let want_italic_slant = span.slope == SpanSlope::Italic && !ttf_is_italic;
+
+        for seg in &prepared.segments {
+            match seg {
+                PreparedPdfSegment::PdfText { font, bytes, width_pt } => {
+                    let is_ttf = *font == PdfFontId::EmbeddedTrueType;
+                    let style = SpanPdfStyle {
+                        color: span_color,
+                        size_pt: span_size,
+                        rise_pt: span_rise,
+                        bold_stroke: is_ttf && want_bold_stroke,
+                        italic_slant: is_ttf && want_italic_slant,
+                    };
+                    let seg_u_start = state.pen_u;
+                    self.emit_pdf_text_segment(*font, bytes, style, state)?;
+                    state.pen_u += *width_pt;
+                    if !state.pen_u.is_finite() {
+                        return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text pen position") });
+                    }
+                    if span.underline && *width_pt > 0.0 {
+                        let v0 = state.line_v - span_rise + span_size * 0.12;
+                        let v1 = state.line_v - span_rise + span_size * 0.18;
+                        state.push_underline(seg_u_start, state.pen_u, v0, v1, span_color);
+                    }
+                    self.check_raw_stream_budget()?;
+                }
+                PreparedPdfSegment::Outlined { glyphs, width_pt } => {
+                    self.emit_prepared_outlined_segment(glyphs, *width_pt, span_size, state)?;
+                    self.check_raw_stream_budget()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_pdf_text_segment(&mut self, font: PdfFontId, bytes: &[u8], style: SpanPdfStyle, state: &mut SelectableTextState) -> Result<(), PdfError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.used.fonts.insert(font);
+        if font == PdfFontId::EmbeddedTrueType {
+            self.used.ttf = true;
+        }
+        if state.in_text_block && style.color.a != state.active_alpha {
+            self.close_selectable_block(state);
+        }
+        if !state.in_text_block {
+            self.open_selectable_block(state, style.color, style.italic_slant)?;
+        } else {
+            if style.color != state.active_color {
+                write_fill_color(&mut self.buf, style.color, self.color_space);
+                self.buf.push('\n');
+                state.active_color = style.color;
+            }
+            if style.italic_slant != state.active_italic_slant {
+                self.emit_text_matrix(state.anchor_pt, state.pen_u, state.line_v, state.cos_a, state.sin_a, style.italic_slant)?;
+                state.active_italic_slant = style.italic_slant;
+            }
+        }
+        if style.bold_stroke {
+            let stroke_w = checked_pdf_scalar((style.size_pt * 0.032).max(0.15), "text bold stroke width")?;
+            if !state.active_bold_stroke {
+                self.buf.push_str("2 Tr\n");
+                state.active_bold_stroke = true;
+            }
+            if state.active_stroke_color != Some(style.color) {
+                write_stroke_color(&mut self.buf, style.color, self.color_space);
+                self.buf.push('\n');
+                state.active_stroke_color = Some(style.color);
+            }
+            if (stroke_w - state.active_bold_width).abs() > 1e-4 {
+                let _ = writeln!(self.buf, "{stroke_w:.3} w 1 J 1 j");
+                state.active_bold_width = stroke_w;
+            }
+        } else if state.active_bold_stroke {
+            self.buf.push_str("0 Tr\n");
+            state.active_bold_stroke = false;
+        }
+        if (style.rise_pt - state.active_rise).abs() > 1e-4 {
+            let rise = checked_pdf_scalar(style.rise_pt, "text rise")?;
+            let _ = writeln!(self.buf, "{rise:.3} Ts");
+            state.active_rise = style.rise_pt;
+        }
+        let size_pt = checked_pdf_scalar(style.size_pt, "text font size")?;
+        let size_key = (size_pt * 100.0).round();
+        let need_tf = state.active_font.is_none_or(|(pf, ps)| pf != font || (ps - size_key).abs() > 0.5);
+        if need_tf {
+            let _ = writeln!(self.buf, "/{} {size_pt:.2} Tf", font.tag());
+            state.active_font = Some((font, size_key));
+        }
+        write_pdf_bytes_literal(&mut self.buf, bytes);
+        self.buf.push_str(" Tj\n");
+        Ok(())
+    }
+
+    fn emit_prepared_outlined_segment(
+        &mut self,
+        glyphs: &[PositionedGlyphOutline],
+        width_pt: f64,
+        span_size: f64,
+        state: &mut SelectableTextState,
+    ) -> Result<(), PdfError> {
+        // Close any active `BT ... ET` and outer alpha `q ... Q` before emitting vector glyph outlines.
+        self.close_selectable_block(state);
+        let xform = TextOutlineTransform {
+            ax: state.anchor_pt.x,
+            ay: state.anchor_pt.y,
+            u_start: state.pen_u,
+            v_start: state.line_v,
+            cos_a: state.cos_a,
+            sin_a: state.sin_a,
+            page_h: self.page_h,
+        };
+        for glyph in glyphs {
+            self.emit_single_outlined_glyph(glyph, state.base_color, span_size, &xform)?;
+        }
+        state.pen_u += width_pt;
+        if !state.pen_u.is_finite() {
+            return Err(PdfError::InvalidScene { message: String::from("non-finite PDF outlined text pen position") });
+        }
+        Ok(())
+    }
+
+    fn emit_text_matrix(&mut self, anchor_pt: PointPt, pen_u: f64, line_v: f64, cos_a: f64, sin_a: f64, italic_slant: bool) -> Result<(), PdfError> {
+        let tx = checked_pdf_scalar(anchor_pt.x + pen_u * cos_a - line_v * sin_a, "text matrix tx")?;
+        let y_scene = anchor_pt.y + pen_u * sin_a + line_v * cos_a;
+        let ty = self.y_pdf(y_scene)?;
+        let slant = if italic_slant { 0.2125 } else { 0.0 };
+        let c = norm_tiny(sin_a + slant * cos_a);
+        let d = norm_tiny(cos_a - slant * sin_a);
+        if !cos_a.is_finite() || !sin_a.is_finite() || !c.is_finite() || !d.is_finite() {
+            return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text matrix component") });
+        }
+        let _ = writeln!(self.buf, "{cos_a:.6} {:.6} {c:.6} {d:.6} {tx:.3} {ty:.3} Tm", norm_tiny(-sin_a));
+        Ok(())
+    }
+
+    fn emit_outlined_text(&mut self, text: &PositionedText) -> Result<(), PdfError> {
+        let lines = split_rich_text_lines(&text.rich);
+        let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
+        let rad = text.rotation_deg.to_radians();
+        let (sin_a, cos_a) = rad.sin_cos();
+
+        for (line_idx, line) in lines.iter().enumerate() {
+            let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
+            let outlines = outline_visual_rich_text_rotated_with_fonts_and_ttf(
+                &visual_line,
+                0.0,
+                0.0,
+                text.font_size_pt,
+                0.0,
+                SystemFontSet::global(),
+                self.embedded_ttf,
+            );
+            if outlines.is_empty() {
+                continue;
+            }
+            let line_width: f64 = outlines.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
+            let u_start = text.anchor.horizontal_offset_pt(line_width);
+            let v_start = (line_idx as f64) * line_step;
+            let xform = TextOutlineTransform { ax: text.anchor_pt.x, ay: text.anchor_pt.y, u_start, v_start, cos_a, sin_a, page_h: self.page_h };
+
+            for glyph in &outlines {
+                self.emit_single_outlined_glyph(glyph, text.color, text.font_size_pt, &xform)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_single_outlined_glyph(
+        &mut self,
+        glyph: &PositionedGlyphOutline,
+        default_color: Rgba8,
+        font_size_pt: f64,
+        xform: &TextOutlineTransform,
+    ) -> Result<(), PdfError> {
+        if glyph.commands.is_empty() {
+            return Ok(());
+        }
+        let color = glyph.color.unwrap_or(default_color);
+        if color.a == 0 {
+            return Ok(());
+        }
+
+        let has_close = glyph.commands.iter().any(|c| matches!(c, GlyphOutlineCmd::Close));
+        self.buf.push_str("q\n");
+        if color.a < 255 {
+            self.used.gs_both.insert(color.a);
+            let _ = writeln!(self.buf, "/GSa{:03} gs", color.a);
+        }
+        if has_close {
+            write_fill_color(&mut self.buf, color, self.color_space);
+            self.buf.push('\n');
+        } else {
+            let stroke_w = checked_pdf_scalar((font_size_pt * 0.08).max(0.4), "outlined glyph stroke width")?;
+            write_stroke_color(&mut self.buf, color, self.color_space);
+            let _ = writeln!(self.buf, " {stroke_w:.3} w 1 J 1 j");
+        }
+
+        let mut cur_scene = PointPt::new(0.0, 0.0);
+        let mut start_scene = cur_scene;
+        for cmd in &glyph.commands {
+            match *cmd {
+                GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
+                    let p = xform.to_pdf(x_pt, y_pt)?;
+                    let _ = writeln!(self.buf, "{:.3} {:.3} m", norm_zero(p.x), norm_zero(p.y));
+                    cur_scene = PointPt::new(x_pt, y_pt);
+                    start_scene = cur_scene;
+                }
+                GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
+                    let p = xform.to_pdf(x_pt, y_pt)?;
+                    let _ = writeln!(self.buf, "{:.3} {:.3} l", norm_zero(p.x), norm_zero(p.y));
+                    cur_scene = PointPt::new(x_pt, y_pt);
+                }
+                GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
+                    let c1x = (1.0 / 3.0) * cur_scene.x + (2.0 / 3.0) * cx_pt;
+                    let c1y = (1.0 / 3.0) * cur_scene.y + (2.0 / 3.0) * cy_pt;
+                    let c2x = (1.0 / 3.0) * x_pt + (2.0 / 3.0) * cx_pt;
+                    let c2y = (1.0 / 3.0) * y_pt + (2.0 / 3.0) * cy_pt;
+                    let p1 = xform.to_pdf(c1x, c1y)?;
+                    let p2 = xform.to_pdf(c2x, c2y)?;
+                    let p3 = xform.to_pdf(x_pt, y_pt)?;
+                    let _ = writeln!(
+                        self.buf,
+                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+                        norm_zero(p1.x),
+                        norm_zero(p1.y),
+                        norm_zero(p2.x),
+                        norm_zero(p2.y),
+                        norm_zero(p3.x),
+                        norm_zero(p3.y),
+                    );
+                    cur_scene = PointPt::new(x_pt, y_pt);
+                }
+                GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
+                    let p1 = xform.to_pdf(c1x_pt, c1y_pt)?;
+                    let p2 = xform.to_pdf(c2x_pt, c2y_pt)?;
+                    let p3 = xform.to_pdf(x_pt, y_pt)?;
+                    let _ = writeln!(
+                        self.buf,
+                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
+                        norm_zero(p1.x),
+                        norm_zero(p1.y),
+                        norm_zero(p2.x),
+                        norm_zero(p2.y),
+                        norm_zero(p3.x),
+                        norm_zero(p3.y),
+                    );
+                    cur_scene = PointPt::new(x_pt, y_pt);
+                }
+                GlyphOutlineCmd::Close => {
+                    self.buf.push_str("h\n");
+                    cur_scene = start_scene;
+                }
+            }
+            self.check_raw_stream_budget()?;
+        }
+
+        self.buf.push_str(if has_close { "f\nQ\n" } else { "S\nQ\n" });
+        Ok(())
+    }
+
+    fn emit_pending_underlines(&mut self, state: &mut SelectableTextState) -> Result<(), PdfError> {
+        if state.pending_underlines.is_empty() {
+            return Ok(());
+        }
+        let xform = TextOutlineTransform {
+            ax: state.anchor_pt.x,
+            ay: state.anchor_pt.y,
+            u_start: 0.0,
+            v_start: 0.0,
+            cos_a: state.cos_a,
+            sin_a: state.sin_a,
+            page_h: self.page_h,
+        };
+        for ul in state.pending_underlines.drain(..) {
+            if ul.color.a == 0 {
+                continue;
+            }
+            let p0 = xform.to_pdf(ul.u0, ul.v0)?;
+            let p1 = xform.to_pdf(ul.u1, ul.v0)?;
+            let p2 = xform.to_pdf(ul.u1, ul.v1)?;
+            let p3 = xform.to_pdf(ul.u0, ul.v1)?;
+            self.buf.push_str("q\n");
+            if ul.color.a < 255 {
+                self.used.gs_both.insert(ul.color.a);
+                let _ = writeln!(self.buf, "/GSa{:03} gs", ul.color.a);
+            }
+            write_fill_color(&mut self.buf, ul.color, self.color_space);
+            self.buf.push('\n');
+            let _ = writeln!(self.buf, "{:.3} {:.3} m", p0.x, p0.y);
+            let _ = writeln!(self.buf, "{:.3} {:.3} l", p1.x, p1.y);
+            let _ = writeln!(self.buf, "{:.3} {:.3} l", p2.x, p2.y);
+            let _ = writeln!(self.buf, "{:.3} {:.3} l", p3.x, p3.y);
+            self.buf.push_str("h\nf\nQ\n");
+            self.check_raw_stream_budget()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PendingPdfUnderline {
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    color: Rgba8,
+}
+
+struct SelectableTextState {
+    anchor_pt: PointPt,
+    base_color: Rgba8,
+    font_size_pt: f64,
+    cos_a: f64,
+    sin_a: f64,
+    active_alpha: u8,
+    active_color: Rgba8,
+    active_font: Option<(PdfFontId, f64)>,
+    active_rise: f64,
+    active_bold_stroke: bool,
+    active_bold_width: f64,
+    active_stroke_color: Option<Rgba8>,
+    active_italic_slant: bool,
+    pen_u: f64,
+    line_v: f64,
+    in_text_block: bool,
+    pending_underlines: Vec<PendingPdfUnderline>,
+}
+
+impl SelectableTextState {
+    fn push_underline(&mut self, u0: f64, u1: f64, v0: f64, v1: f64, color: Rgba8) {
+        if let Some(last) = self.pending_underlines.last_mut()
+            && (last.u1 - u0).abs() <= 1e-6
+            && (last.v0 - v0).abs() <= 1e-6
+            && (last.v1 - v1).abs() <= 1e-6
+            && last.color == color
+        {
+            last.u1 = u1;
+            return;
+        }
+        self.pending_underlines.push(PendingPdfUnderline { u0, u1, v0, v1, color });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SpanPdfStyle {
+    color: Rgba8,
+    size_pt: f64,
+    rise_pt: f64,
+    bold_stroke: bool,
+    italic_slant: bool,
+}
+
+struct TextOutlineTransform {
+    ax: f64,
+    ay: f64,
+    u_start: f64,
+    v_start: f64,
+    cos_a: f64,
+    sin_a: f64,
+    page_h: f64,
+}
+
+impl TextOutlineTransform {
+    fn to_pdf(&self, local_x: f64, local_y: f64) -> Result<PointPt, PdfError> {
+        if !local_x.is_finite() || !local_y.is_finite() {
+            return Err(PdfError::InvalidScene { message: String::from("non-finite glyph outline coordinate") });
+        }
+        let u = self.u_start + local_x;
+        let v = self.v_start + local_y;
+        let x_scene = checked_pdf_scalar(self.ax + u * self.cos_a - v * self.sin_a, "outlined glyph x")?;
+        let y_scene = self.ay + u * self.sin_a + v * self.cos_a;
+        let y_pdf = checked_pdf_scalar(self.page_h - y_scene, "outlined glyph y")?;
+        Ok(PointPt::new(x_scene, y_pdf))
+    }
+}
+
+fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
+    match space {
+        PdfColorSpace::Srgb => {
+            let r = norm_zero(f64::from(color.r) / 255.0);
+            let g = norm_zero(f64::from(color.g) / 255.0);
+            let b = norm_zero(f64::from(color.b) / 255.0);
+            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} rg");
+        }
+        PdfColorSpace::Grayscale => {
+            let r = f64::from(color.r) / 255.0;
+            let g = f64::from(color.g) / 255.0;
+            let b = f64::from(color.b) / 255.0;
+            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
+            let _ = write!(dst, "{luma:.3} g");
+        }
+        PdfColorSpace::Cmyk => {
+            let cmyk = color.to_cmyk();
+            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} k", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
+        }
+    }
+}
+
+fn write_stroke_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
+    match space {
+        PdfColorSpace::Srgb => {
+            let r = norm_zero(f64::from(color.r) / 255.0);
+            let g = norm_zero(f64::from(color.g) / 255.0);
+            let b = norm_zero(f64::from(color.b) / 255.0);
+            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} RG");
+        }
+        PdfColorSpace::Grayscale => {
+            let r = f64::from(color.r) / 255.0;
+            let g = f64::from(color.g) / 255.0;
+            let b = f64::from(color.b) / 255.0;
+            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
+            let _ = write!(dst, "{luma:.3} G");
+        }
+        PdfColorSpace::Cmyk => {
+            let cmyk = color.to_cmyk();
+            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} K", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
+        }
+    }
+}
+
+fn validate_clip_rect(rect: RectPt, page_h: f64, label: &str) -> Result<[f64; 4], PdfError> {
+    check_finite_rect(rect, label)?;
+    if rect.width < 0.0 || rect.height < 0.0 {
+        return Err(PdfError::InvalidScene { message: format!("PDF {label} dimensions must be non-negative") });
+    }
+    rect_to_pdf_box(rect, page_h, label)
+}
+
+fn validate_path_commands(path: &Path2D, page_h: f64) -> Result<(), PdfError> {
+    let mut cur = PointPt::new(0.0, 0.0);
+    let mut start = cur;
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(pt) => {
+                check_finite_pt(pt, "MoveTo")?;
+                let _ = checked_pdf_scalar(page_h - pt.y, "MoveTo.y")?;
+                cur = pt;
+                start = pt;
+            }
+            PathCmd::LineTo(pt) => {
+                check_finite_pt(pt, "LineTo")?;
+                let _ = checked_pdf_scalar(page_h - pt.y, "LineTo.y")?;
+                cur = pt;
+            }
+            PathCmd::QuadTo { control, to } => {
+                check_finite_pt(control, "QuadTo.control")?;
+                check_finite_pt(to, "QuadTo.to")?;
+                let _ = checked_pdf_scalar((1.0 / 3.0) * cur.x + (2.0 / 3.0) * control.x, "QuadTo.c1.x")?;
+                let _ = checked_pdf_scalar(page_h - ((1.0 / 3.0) * cur.y + (2.0 / 3.0) * control.y), "QuadTo.c1.y")?;
+                let _ = checked_pdf_scalar((1.0 / 3.0) * to.x + (2.0 / 3.0) * control.x, "QuadTo.c2.x")?;
+                let _ = checked_pdf_scalar(page_h - ((1.0 / 3.0) * to.y + (2.0 / 3.0) * control.y), "QuadTo.c2.y")?;
+                let _ = checked_pdf_scalar(page_h - to.y, "QuadTo.to.y")?;
+                cur = to;
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                check_finite_pt(c1, "CubicTo.c1")?;
+                check_finite_pt(c2, "CubicTo.c2")?;
+                check_finite_pt(to, "CubicTo.to")?;
+                let _ = checked_pdf_scalar(page_h - c1.y, "CubicTo.c1.y")?;
+                let _ = checked_pdf_scalar(page_h - c2.y, "CubicTo.c2.y")?;
+                let _ = checked_pdf_scalar(page_h - to.y, "CubicTo.to.y")?;
+                cur = to;
+            }
+            PathCmd::Close => {
+                cur = start;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_finite_pt(pt: PointPt, label: &str) -> Result<(), PdfError> {
+    if !pt.x.is_finite() || !pt.y.is_finite() {
+        return Err(PdfError::InvalidScene { message: format!("non-finite coordinate in {label}") });
+    }
+    Ok(())
+}

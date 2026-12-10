@@ -1,0 +1,712 @@
+use curvebook_doc::{
+    AnalysisKind, AxisScale, AxisSegment, AxisSpec, BootstrapCiSpec, DataSheet, EstimationComparisonMode, EstimationEffectSize, GraphSheet,
+    ProjectDocument, ResultSheet, TwoGroupMethod,
+};
+use curvebook_math::{ConfidenceLevel, SafeClamp};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_stats::bootstrap::BootstrapDensityCurve;
+use curvebook_stats::two_group::{lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u};
+use curvebook_text::{LocaleNumberPolicy, RichText};
+
+use super::super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
+use super::super::{
+    find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
+};
+use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
+use super::shared::{
+    BootstrapQuery, EffectMode, ObsPoint, compute_beeswarm_x_offsets, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci,
+    resolve_bootstrap_distribution, unpaired_diff_ci,
+};
+use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
+use crate::markers::emit_marker;
+use crate::scales::{compute_segment_tick_values, format_tick_series_rich};
+use crate::scene::{
+    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint,
+    TextAnchor,
+};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, solid_stroke, text_metrics};
+use crate::xy::{SegmentedAxis, format_point_value, is_log_like};
+
+struct EstimationGroup {
+    label: String,
+    obs: Vec<ObsPoint>,
+    mean: f64,
+    ci_lo: f64,
+    ci_hi: f64,
+}
+
+struct EstimationData {
+    group_a: EstimationGroup,
+    group_b: EstimationGroup,
+    /// Effect estimate comparing Group A vs Group B (matching the linked result sheet).
+    diff: f64,
+    diff_ci: Option<(f64, f64)>,
+    diff_density: Option<BootstrapDensityCurve>,
+    confidence: ConfidenceLevel,
+    paired: bool,
+    draw_paired_lines: bool,
+    effect_mode: EffectMode,
+    /// Matched `(y_a, y_b)` pairs when `paired == true`.
+    paired_links: Vec<(f64, f64)>,
+}
+
+pub(super) fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    let Some(data) = extract_estimation_data(graph, doc, &mut scene.warnings) else {
+        return emit_empty_diagnostic(
+            scene,
+            "empty_estimation_plot",
+            "insufficient two-group observations (need at least 2 finite values per group) for estimation plot",
+        );
+    };
+
+    let mut frame_graph = graph.clone();
+    if frame_graph.spec.y_axis.segments.len() > 1 {
+        scene.warnings.push(ChartWarning::new(
+            "estimation_plot_segmented_y_unsupported",
+            "estimation plot requires a continuous single-segment Y axis; ignoring additional axis break segments",
+        ));
+        frame_graph.spec.y_axis.segments.truncate(1);
+    }
+    let requested_scale = frame_graph.spec.y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+    let can_use_log = data.effect_mode == EffectMode::GeometricMeanRatio
+        && is_log_like(requested_scale)
+        && data.group_a.mean > 0.0
+        && data.group_b.mean > 0.0
+        && data.diff > 0.0
+        && data.diff_ci.is_none_or(|(lo, _)| lo > 0.0)
+        && data.diff_density.as_ref().is_none_or(|d| d.support_min > 0.0)
+        && data.group_a.obs.iter().chain(data.group_b.obs.iter()).all(|o| o.value > 0.0);
+    if !matches!(requested_scale, AxisScale::Linear) && !can_use_log {
+        scene.warnings.push(ChartWarning::new(
+            "estimation_plot_nonlinear_y_unsupported",
+            format!("estimation plot floating effect axis is incompatible with {requested_scale:?} Y scale; rendered on Linear Y axis"),
+        ));
+        frame_graph.spec.y_axis.segments = vec![AxisSegment::default()];
+    }
+    let active_y_scale = frame_graph.spec.y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+    let use_log_y = is_log_like(active_y_scale);
+
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    let mut include_y = |v: f64| {
+        if v.is_finite() && (!use_log_y || v > 0.0) {
+            y_min = y_min.min(v);
+            y_max = y_max.max(v);
+        }
+    };
+    for o in data.group_a.obs.iter().chain(data.group_b.obs.iter()) {
+        include_y(o.value);
+    }
+    let eff_anchor = effect_anchor_value(&data, data.diff);
+    for v in [data.group_a.mean, data.group_a.ci_lo, data.group_a.ci_hi, data.group_b.mean, data.group_b.ci_lo, data.group_b.ci_hi, eff_anchor] {
+        include_y(v);
+    }
+    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci {
+        include_y(effect_anchor_value(&data, diff_ci_lo));
+        include_y(effect_anchor_value(&data, diff_ci_hi));
+    }
+    if let Some(ref dens) = data.diff_density {
+        include_y(effect_anchor_value(&data, dens.support_min));
+        include_y(effect_anchor_value(&data, dens.support_max));
+    }
+    if !y_min.is_finite() || !y_max.is_finite() {
+        y_min = if use_log_y { 0.1 } else { 0.0 };
+        y_max = 1.0;
+    }
+    let y_bounds = if use_log_y || data.effect_mode == EffectMode::GeometricMeanRatio {
+        let lo = (y_min / 1.15).max(1e-30);
+        let hi = (y_max * 1.15).max(lo * 1.25);
+        (lo, hi)
+    } else {
+        let raw_span = y_max - y_min;
+        let y_pad = if raw_span > 1e-12 { raw_span * 0.12 } else { y_min.abs().max(1.0) * 0.15 };
+        (y_min - y_pad, y_max + y_pad)
+    };
+
+    let right_budget_pt = crate::clamp_f64_safe(scene.width_pt * 0.36, 72.0, 165.0);
+    frame_graph.spec.y2_axis = None;
+    if frame_graph.spec.x_axis.title == "X" {
+        frame_graph.spec.x_axis.title.clear();
+    }
+    if frame_graph.spec.y_axis.title == "Y" {
+        frame_graph.spec.y_axis.title = String::from("Value");
+    }
+
+    let cat_x = vec![(0.0, data.group_a.label.clone()), (1.0, data.group_b.label.clone())];
+    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
+        scene,
+        &frame_graph,
+        doc,
+        &SegmentedFrameSpec {
+            x_bounds: (-0.55, 1.55),
+            y_bounds,
+            y2_bounds: None,
+            cat_x: Some(&cat_x),
+            cat_y: None,
+            margins: PlotMarginConfig { extra_right_pt: right_budget_pt, ..PlotMarginConfig::default() },
+        },
+    );
+
+    let left_r = scene.plot_rect_pt;
+    let Some((_, xa_pt)) = x_axis.map_value(0.0) else {
+        return Ok(());
+    };
+    let Some((_, xb_pt)) = x_axis.map_value(1.0) else {
+        return Ok(());
+    };
+    let slot_half_w = ((xb_pt - xa_pt).abs() * 0.28).clamp_or_lo(6.0, 22.0);
+    let col_a = graph.spec.palette.color_at(0);
+    let col_b = graph.spec.palette.color_at(1);
+
+    if data.draw_paired_lines && !data.paired_links.is_empty() {
+        let slope_stroke = solid_stroke(Rgba8::rgba(95, 105, 118, 165), 0.9, LineDashStyle::Solid);
+        for &(va, vb) in &data.paired_links {
+            if let (Some((_, ya)), Some((_, yb))) = (y_axis.map_value(va), y_axis.map_value(vb)) {
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(xa_pt, ya), PointPt::new(xb_pt, yb)),
+                    fill: None,
+                    stroke: Some(slope_stroke),
+                    clip: Some(left_r),
+                });
+            }
+        }
+    }
+
+    emit_group_observations(
+        scene,
+        graph,
+        &data.group_a,
+        &y_axis,
+        GroupStripStyle { cx: xa_pt, max_half_w: slot_half_w, clip: left_r, color: col_a, paired: data.draw_paired_lines },
+    );
+    emit_group_observations(
+        scene,
+        graph,
+        &data.group_b,
+        &y_axis,
+        GroupStripStyle { cx: xb_pt, max_half_w: slot_half_w, clip: left_r, color: col_b, paired: data.draw_paired_lines },
+    );
+
+    let bar_offset = if data.draw_paired_lines {
+        (slot_half_w * 0.72).clamp_or_lo(7.0, 14.0)
+    } else if slot_half_w >= 14.0 {
+        slot_half_w + 5.0
+    } else {
+        0.0
+    };
+    let mean_a_x = if data.draw_paired_lines { (xa_pt - bar_offset).max(left_r.x + 5.0) } else { xa_pt };
+    let mean_b_x = if data.draw_paired_lines { (xb_pt + bar_offset).min(left_r.right() - 5.0) } else { xb_pt };
+    emit_group_mean_ci(scene, &data.group_a, mean_a_x, &y_axis, left_r, col_a, data.draw_paired_lines);
+    emit_group_mean_ci(scene, &data.group_b, mean_b_x, &y_axis, left_r, col_b, data.draw_paired_lines);
+
+    let right_avail_x0 = left_r.right() + 10.0;
+    let right_avail_x1 = (scene.width_pt - 8.0).max(right_avail_x0 + 24.0);
+    let right_w = right_avail_x1 - right_avail_x0;
+    let effect_x = right_avail_x0 + (right_w * 0.22).clamp_or_lo(10.0, 26.0);
+    let right_spine_x = (effect_x + (right_w * 0.28).clamp_or_lo(14.0, 32.0)).min(right_avail_x1 - 22.0);
+
+    let align_stroke = solid_stroke(Rgba8::rgb(90, 98, 108), 0.9, LineDashStyle::Dashed);
+    let full_span_clip = RectPt::new(left_r.x, left_r.y, (right_spine_x - left_r.x).max(1.0) + 2.0, left_r.height);
+    if let Some((_, y_zero_pt)) = y_axis.map_value(data.group_a.mean) {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(mean_a_x, y_zero_pt), PointPt::new(right_spine_x, y_zero_pt)),
+            fill: None,
+            stroke: Some(align_stroke),
+            clip: Some(full_span_clip),
+        });
+    }
+    if let Some((_, y_diff_pt)) = y_axis.map_value(eff_anchor) {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(mean_b_x, y_diff_pt), PointPt::new(right_spine_x, y_diff_pt)),
+            fill: None,
+            stroke: Some(align_stroke),
+            clip: Some(full_span_clip),
+        });
+    }
+
+    render_floating_difference_axis(scene, graph, &data, &y_axis, FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 });
+
+    Ok(())
+}
+
+struct GroupStripStyle {
+    cx: f64,
+    max_half_w: f64,
+    clip: RectPt,
+    color: Rgba8,
+    paired: bool,
+}
+
+struct FloatingAxisLayout {
+    left_r: RectPt,
+    effect_x: f64,
+    right_spine_x: f64,
+    right_avail_x1: f64,
+}
+
+fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &EstimationGroup, y_axis: &SegmentedAxis, style: GroupStripStyle) {
+    let mut mapped: Vec<(usize, f64, &ObsPoint)> = Vec::with_capacity(group.obs.len());
+    for (idx, obs) in group.obs.iter().enumerate() {
+        if let Some((_, py)) = y_axis.map_value(obs.value) {
+            mapped.push((idx, py, obs));
+        }
+    }
+    let dot_r = 2.4_f64;
+    let offsets = if style.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.15, style.max_half_w) };
+    let base_marker = diag_circle_marker(style.color.with_alpha(205), dot_r * 2.0, 0.45);
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
+    for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {
+        let Some(marker) =
+            override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
+        else {
+            continue;
+        };
+        let center_pt = PointPt::new(style.cx + dx, py);
+        emit_marker(&mut scene.primitives, center_pt, &marker, Some(style.clip));
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt,
+            radius_pt: (marker.size_pt * 0.5).max(3.0),
+            source_cell: obs.source.clone(),
+            series_label: group.label.clone(),
+            value_summary: format!("{} = {}", group.label, format_point_value(obs.value)),
+        });
+    }
+}
+
+fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, y_axis: &SegmentedAxis, clip: RectPt, color: Rgba8, paired: bool) {
+    let ci_stroke = StrokePaint::solid(Rgba8::rgb(25, 28, 34), 1.5);
+    if let (Some((_, y_lo_pt)), Some((_, y_hi_pt))) = (y_axis.map_value(group.ci_lo), y_axis.map_value(group.ci_hi)) {
+        emit_vertical_whisker(scene, cx, y_lo_pt, y_hi_pt, 3.2, ci_stroke, clip);
+    }
+    if let Some((_, y_mean_pt)) = y_axis.map_value(group.mean) {
+        if paired {
+            let marker = MarkerStyle {
+                shape: MarkerShape::Circle,
+                fill_mode: MarkerFillMode::Filled,
+                size_pt: 5.2,
+                fill_color: color,
+                stroke_color: Rgba8::BLACK,
+                stroke_width_pt: 0.9,
+            };
+            emit_marker(&mut scene.primitives, PointPt::new(cx, y_mean_pt), &marker, Some(clip));
+        } else {
+            let half_bar = 10.0;
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(cx - half_bar, y_mean_pt), PointPt::new(cx + half_bar, y_mean_pt)),
+                fill: None,
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 2.0)),
+                clip: Some(clip),
+            });
+        }
+    }
+}
+
+fn effect_anchor_value(data: &EstimationData, v: f64) -> f64 {
+    match data.effect_mode {
+        EffectMode::GeometricMeanRatio => data.group_a.mean * v,
+        EffectMode::ArithmeticMeanDiff | EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => data.group_a.mean + v,
+    }
+}
+
+fn render_floating_difference_axis(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    data: &EstimationData,
+    y_axis: &SegmentedAxis,
+    layout: FloatingAxisLayout,
+) {
+    let FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 } = layout;
+    let y_scale = y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+    let is_ratio = data.effect_mode == EffectMode::GeometricMeanRatio;
+    let is_log = is_log_like(y_scale);
+    let (dom_lo, dom_hi) = y_axis
+        .segments
+        .first()
+        .map_or((data.group_a.mean - 1.0, data.group_a.mean + 1.0), |s| (s.domain_min.min(s.domain_max), s.domain_min.max(s.domain_max)));
+    let (max_diff_lo, max_diff_hi) = if is_ratio {
+        let lo = (dom_lo / data.group_a.mean).max(1e-12);
+        let hi = (dom_hi / data.group_a.mean).max(lo * 1.01);
+        (lo, hi)
+    } else {
+        (dom_lo - data.group_a.mean, dom_hi - data.group_a.mean)
+    };
+    let baseline = if is_ratio { 1.0_f64 } else { 0.0_f64 };
+
+    let mut d_lo = baseline.min(data.diff);
+    let mut d_hi = baseline.max(data.diff);
+    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci {
+        d_lo = d_lo.min(diff_ci_lo);
+        d_hi = d_hi.max(diff_ci_hi);
+    }
+    if let Some(ref dens) = data.diff_density {
+        d_lo = d_lo.min(dens.support_min);
+        d_hi = d_hi.max(dens.support_max);
+    }
+    if is_ratio {
+        d_lo = (d_lo / 1.12).max(max_diff_lo);
+        d_hi = (d_hi * 1.12).min(max_diff_hi);
+    } else {
+        let d_span = (d_hi - d_lo).abs();
+        let d_pad = if d_span > 1e-12 { d_span * 0.12 } else { (max_diff_hi - max_diff_lo).abs().max(1.0) * 0.12 };
+        d_lo = (d_lo - d_pad).max(max_diff_lo);
+        d_hi = (d_hi + d_pad).min(max_diff_hi);
+    }
+    if d_hi <= d_lo + 1e-12 {
+        d_lo = max_diff_lo;
+        d_hi = max_diff_hi;
+    }
+
+    let diff_scale = if is_ratio && is_log { y_scale } else { AxisScale::Linear };
+    let mut diff_axis_spec = AxisSpec::linear(if is_ratio { "Geometric mean ratio" } else { "Mean difference" });
+    diff_axis_spec.segments = vec![AxisSegment { scale: diff_scale, ..AxisSegment::default() }];
+    let (_, y_d_lo_pt) = y_axis.map_value(effect_anchor_value(data, d_lo)).unwrap_or((0, left_r.bottom()));
+    let (_, y_d_hi_pt) = y_axis.map_value(effect_anchor_value(data, d_hi)).unwrap_or((0, left_r.y));
+    let diff_axis = SegmentedAxis::build_exact(&diff_axis_spec, y_d_lo_pt, y_d_hi_pt, (d_lo, d_hi));
+
+    let d_span = (d_hi - d_lo).abs();
+    let mut tick_vals: Vec<f64> = Vec::new();
+    let mut dummy_w = Vec::new();
+    if let Some(seg) = diff_axis.segments.first() {
+        let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy_w);
+        tick_vals.extend(majors.into_iter().filter(|&v| v >= max_diff_lo - 1e-9 && v <= max_diff_hi + 1e-9));
+    }
+    if !tick_vals.iter().any(|&v| (v - baseline).abs() <= 1e-9 * d_span.max(1.0)) && (max_diff_lo..=max_diff_hi).contains(&baseline) {
+        tick_vals.push(baseline);
+    }
+    tick_vals.sort_by(f64::total_cmp);
+    tick_vals.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * d_span.max(1.0));
+
+    let spine_d_lo = tick_vals.first().copied().unwrap_or(d_lo).min(d_lo).max(max_diff_lo);
+    let spine_d_hi = tick_vals.last().copied().unwrap_or(d_hi).max(d_hi).min(max_diff_hi);
+    let (_, spine_bot_pt) = y_axis.map_value(effect_anchor_value(data, spine_d_lo)).unwrap_or((0, left_r.bottom()));
+    let (_, spine_top_pt) = y_axis.map_value(effect_anchor_value(data, spine_d_hi)).unwrap_or((0, left_r.y));
+
+    let axis_stroke = StrokePaint::solid(Rgba8::BLACK, graph.spec.y_axis.stroke_width_pt.max(0.9));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(right_spine_x, spine_top_pt), PointPt::new(right_spine_x, spine_bot_pt)),
+        fill: None,
+        stroke: Some(axis_stroke),
+        clip: None,
+    });
+
+    let policy = LocaleNumberPolicy::default();
+    let clean_vals: Vec<f64> = tick_vals.iter().map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { tv }).collect();
+    let rich_labels = format_tick_series_rich(&clean_vals, diff_scale, graph.spec.y_axis.tick_format, &policy);
+    let mut max_lbl_w = 0.0_f64;
+    for (clean_v, rich) in clean_vals.into_iter().zip(rich_labels) {
+        if let Some((_, y_pt)) = y_axis.map_value(effect_anchor_value(data, clean_v)) {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(right_spine_x, y_pt), PointPt::new(right_spine_x + 4.0, y_pt)),
+                fill: None,
+                stroke: Some(axis_stroke),
+                clip: None,
+            });
+            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), 8.5).width_pt);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich,
+                anchor_pt: PointPt::new(right_spine_x + 6.5, y_pt + 3.0),
+                anchor: TextAnchor::Start,
+                font_size_pt: 8.5,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
+            }));
+        }
+    }
+
+    let right_title = graph.spec.y2_axis.as_ref().map(|a| a.title.trim()).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| {
+        match (data.effect_mode, data.paired) {
+            (EffectMode::GeometricMeanRatio, true) => format!("Ratio of paired geometric means ({} / {})", data.group_b.label, data.group_a.label),
+            (EffectMode::GeometricMeanRatio, false) => format!("Ratio of geometric means ({} / {})", data.group_b.label, data.group_a.label),
+            (EffectMode::SampleMedianDiff, true) => {
+                format!("Paired median difference ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
+            (EffectMode::SampleMedianDiff, false) => {
+                format!("Median difference ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
+            (EffectMode::HodgesLehmannMedianDiff, true) => {
+                format!("Hodges\u{2013}Lehmann shift ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
+            (EffectMode::HodgesLehmannMedianDiff, false) => {
+                format!("Hodges\u{2013}Lehmann diff. ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
+            (EffectMode::ArithmeticMeanDiff, true) => format!("Paired mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
+            (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
+        }
+    });
+    let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min(right_avail_x1 - 4.0);
+    let title_y = 0.5 * (spine_top_pt + spine_bot_pt);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(&right_title),
+        anchor_pt: PointPt::new(title_x, title_y),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 8.5,
+        rotation_deg: 90.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // Shaded bootstrap half-violin behind the BCa CI whisker and point dot (`R26.7`).
+    let half_violin_w = (right_spine_x - effect_x - 3.0).clamp_or_lo(10.0, 26.0);
+    let eff_clip = RectPt::new(effect_x - 14.0, left_r.y - 6.0, 14.0 + half_violin_w + 4.0, left_r.height + 12.0);
+    if graph.spec.estimation.show_bootstrap_curve
+        && let Some(ref dens) = data.diff_density
+        && dens.points.len() >= 2
+    {
+        let mapped_profile: Vec<(f64, f64)> = dens.points.iter().map(|&(v, d)| (effect_anchor_value(data, v), d)).collect();
+        let violin_col = graph.spec.palette.color_at(0);
+        emit_half_violin_polygon(
+            scene,
+            &HalfViolinSpec {
+                profile: &mapped_profile,
+                base_coord_pt: effect_x,
+                signed_max_width_pt: half_violin_w,
+                val_axis: y_axis,
+                is_horizontal: false,
+                fill: FillPaint::solid(violin_col.with_alpha(95)),
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
+                clip: eff_clip,
+            },
+        );
+    }
+
+    if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci
+        && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
+            (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
+    {
+        emit_vertical_whisker(scene, effect_x, y_ci_lo, y_ci_hi, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip);
+    }
+    if let Some((_, y_eff_pt)) = y_axis.map_value(effect_anchor_value(data, data.diff)) {
+        let eff_marker = diag_circle_marker(Rgba8::BLACK, 6.8, 0.9);
+        emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
+    }
+
+    let ci_suffix = if data.diff_ci.is_some() { format!(", {:.0}% CI", data.confidence.percent().round()) } else { String::new() };
+    let (prefix, op) = match data.effect_mode {
+        EffectMode::GeometricMeanRatio => ("Ratio", "/"),
+        EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
+        EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
+    };
+    let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_b.label, data.group_a.label);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(delta_lbl),
+        anchor_pt: PointPt::new(effect_x, left_r.bottom() + 13.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 7.5,
+        rotation_deg: 0.0,
+        color: Rgba8::rgb(45, 50, 58),
+    }));
+}
+
+fn summarize_unpaired_estimation(
+    obs_a: &[ObsPoint],
+    obs_b: &[ObsPoint],
+    confidence: ConfidenceLevel,
+    effect_mode: EffectMode,
+    welch: bool,
+) -> Option<EstimationStatsTuple> {
+    if obs_a.len() < 2 || obs_b.len() < 2 {
+        return None;
+    }
+    let vals_a: Vec<f64> = obs_a.iter().map(|o| o.value).collect();
+    let vals_b: Vec<f64> = obs_b.iter().map(|o| o.value).collect();
+    match effect_mode {
+        EffectMode::GeometricMeanRatio => {
+            let (ma, loa, hia) = group_geom_mean_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
+            let res = if welch {
+                lognormal_welch_t_test(&vals_b, &vals_a, true, confidence).ok()?
+            } else {
+                lognormal_unpaired_t_test(&vals_b, &vals_a, true, confidence).ok()?
+            };
+            let ratio = res.geometric_mean_ratio?;
+            Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
+        }
+        EffectMode::SampleMedianDiff => {
+            let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
+            let d = mb - ma;
+            Some((ma, loa, hia, mb, lob, hib, d, None))
+        }
+        EffectMode::HodgesLehmannMedianDiff => {
+            let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
+            let res = mann_whitney_u(&vals_b, &vals_a, true, confidence).ok()?;
+            Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, res.hodges_lehmann_ci))
+        }
+        EffectMode::ArithmeticMeanDiff => {
+            let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
+            let (d, ci_opt) = unpaired_diff_ci(&vals_b, &vals_a, confidence, welch)?;
+            Some((ma, loa, hia, mb, lob, hib, d, ci_opt))
+        }
+    }
+}
+
+fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<EstimationData> {
+    let mut confidence = ConfidenceLevel::DEFAULT_95;
+    let mut linked_method: Option<TwoGroupMethod> = None;
+    let mut linked_boot_spec: Option<BootstrapCiSpec> = None;
+    let mut linked_res_opt: Option<&ResultSheet> = None;
+    let mut stat_paired: Option<bool> = None;
+    let mut welch = false;
+    let mut effect_mode = EffectMode::ArithmeticMeanDiff;
+    let mut preferred_cols: Option<(usize, usize)> = None;
+    let mut mv_group_col: Option<usize> = None;
+    let mut mv_resp_col: Option<usize> = None;
+    let mut source_ds: Option<&DataSheet> = None;
+
+    let want_paired_lines = effective_paired_lines(graph);
+    let comp_mode = graph.spec.estimation.comparison_mode;
+
+    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_)))
+        && let AnalysisKind::TwoGroupComparison(tg) = &res.analysis.kind
+    {
+        linked_res_opt = Some(res);
+        confidence = res.analysis.confidence_level;
+        linked_method = Some(tg.method);
+        linked_boot_spec = tg.bootstrap_ci;
+        let method_paired = matches!(
+            tg.method,
+            TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+        );
+        stat_paired = Some(method_paired);
+        if !method_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated) {
+            warnings.push(ChartWarning::new(
+                "paired_lines_ignored_for_unpaired_test",
+                format!("paired slope lines ignored because linked {:?} analysis is unpaired", tg.method),
+            ));
+        }
+        welch = matches!(tg.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
+        effect_mode = match tg.method {
+            TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT => EffectMode::GeometricMeanRatio,
+            TwoGroupMethod::PairedSignTest => EffectMode::SampleMedianDiff,
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::KolmogorovSmirnov => {
+                EffectMode::HodgesLehmannMedianDiff
+            }
+            _ => EffectMode::ArithmeticMeanDiff,
+        };
+        if matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov) {
+            warnings.push(ChartWarning::new(
+                "estimation_plot_ks_median_shift",
+                "Kolmogorov-Smirnov tests distributional equality; floating difference axis displays Hodges-Lehmann median shift",
+            ));
+        }
+        mv_group_col = tg.mv_group_column;
+        mv_resp_col = tg.mv_response_column;
+        if res.analysis.selected_data_sets.len() >= 2 {
+            preferred_cols = Some((res.analysis.selected_data_sets[0], res.analysis.selected_data_sets[1]));
+        }
+        source_ds = resolve_analysis_source_data_sheet(res, graph, doc);
+    } else if has_blocked_matching_result(graph, doc, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_))) {
+        return None;
+    }
+
+    if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::ArithmeticMeanDiff {
+        effect_mode = EffectMode::SampleMedianDiff;
+    }
+
+    let is_paired = stat_paired.unwrap_or(match comp_mode {
+        EstimationComparisonMode::PairedRepeated => true,
+        EstimationComparisonMode::Auto => want_paired_lines,
+        EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+    });
+    let draw_paired_lines = is_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated);
+
+    let ds = source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
+    let (label_a, mut obs_a, label_b, mut obs_b, mut paired_links) =
+        extract_two_groups_from_sheet(ds, graph, preferred_cols, mv_group_col, mv_resp_col, is_paired, warnings)?;
+
+    if effect_mode == EffectMode::GeometricMeanRatio {
+        retain_positive_lognormal_observations(&mut obs_a, &mut obs_b, &mut paired_links, is_paired, warnings);
+    }
+
+    let (center_a, ci_a_lo, ci_a_hi, center_b, ci_b_lo, ci_b_hi, mut diff, mut diff_ci) = if is_paired {
+        summarize_paired_estimation(&paired_links, confidence, effect_mode, linked_method)?
+    } else {
+        summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch)?
+    };
+
+    let use_bootstrap = linked_boot_spec.is_some()
+        || linked_res_opt.is_none()
+        || (graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::SampleMedianDiff);
+
+    let mut diff_density: Option<BootstrapDensityCurve> = None;
+    if use_bootstrap {
+        let boot_spec = linked_boot_spec.unwrap_or(graph.spec.estimation.bootstrap);
+        let is_lognormal = effect_mode == EffectMode::GeometricMeanRatio;
+        let (vals_a, vals_b): (Vec<f64>, Vec<f64>) = if is_paired {
+            (paired_links.iter().map(|&(a, _)| a).collect(), paired_links.iter().map(|&(_, b)| b).collect())
+        } else {
+            (obs_a.iter().map(|o| o.value).collect(), obs_b.iter().map(|o| o.value).collect())
+        };
+        let eff_kind = if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
+            || matches!(effect_mode, EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff)
+        {
+            EstimationEffectSize::MedianDifference
+        } else {
+            EstimationEffectSize::MeanDifference
+        };
+        let (ctrl_col, test_col) = match (obs_a.first(), obs_b.first()) {
+            (Some(oa), Some(ob)) if oa.source.col != ob.source.col => (Some(oa.source.col), Some(ob.source.col)),
+            _ => preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
+        };
+        let query = BootstrapQuery {
+            linked_res: linked_res_opt,
+            ctrl_col,
+            test_col,
+            a: &vals_b,
+            b: &vals_a,
+            paired: is_paired,
+            effect: eff_kind,
+            is_lognormal,
+            confidence,
+            spec: boot_spec,
+        };
+        match resolve_bootstrap_distribution(&query) {
+            Ok(dist) => {
+                // Only override parametric CI when bootstrap CI was explicitly requested on the linked
+                // analysis or the graph is unlinked / explicitly showing SampleMedianDiff.
+                if linked_boot_spec.is_some() || linked_res_opt.is_none() || effect_mode == EffectMode::SampleMedianDiff {
+                    diff = dist.ci.estimate;
+                    diff_ci = Some((dist.ci.lower, dist.ci.upper));
+                    if effect_mode == EffectMode::HodgesLehmannMedianDiff {
+                        effect_mode = EffectMode::SampleMedianDiff;
+                    }
+                }
+                diff_density = dist.density;
+            }
+            Err(reason) => {
+                warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", format!("bootstrap CI unavailable: {reason}")));
+            }
+        }
+    }
+
+    if diff_ci.is_none() {
+        if !warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate") {
+            let zero_var_groups = obs_a.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12)
+                && obs_b.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12);
+            if zero_var_groups {
+                warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", "zero-variance groups: confidence interval omitted"));
+            }
+        }
+        warnings.push(ChartWarning::new(
+            "estimation_plot_ci_unavailable",
+            format!(
+                "confidence interval could not be computed for the effect estimate at {:.0}% confidence; omitting CI whisker",
+                confidence.percent()
+            ),
+        ));
+    }
+
+    Some(EstimationData {
+        group_a: EstimationGroup { label: label_a, obs: obs_a, mean: center_a, ci_lo: ci_a_lo, ci_hi: ci_a_hi },
+        group_b: EstimationGroup { label: label_b, obs: obs_b, mean: center_b, ci_lo: ci_b_lo, ci_hi: ci_b_hi },
+        diff,
+        diff_ci,
+        diff_density,
+        confidence,
+        paired: is_paired,
+        draw_paired_lines,
+        effect_mode,
+        paired_links: if is_paired { paired_links } else { Vec::new() },
+    })
+}

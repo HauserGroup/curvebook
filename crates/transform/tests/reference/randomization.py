@@ -27,8 +27,15 @@ from __future__ import annotations
 import decimal
 from fractions import Fraction
 import math
+import pathlib
 import sys
 from dataclasses import dataclass
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
+
+ORACLE_PATH = REPO_ROOT / "crates" / "transform" / "tests" / "oracles" / "randomization.json"
 
 try:
     from mpmath import mp
@@ -434,10 +441,12 @@ def main() -> None:
     if dps < 80:
         raise ValueError("use at least 80 decimal digits")
 
+    cf = oracle_io.load_case_file(ORACLE_PATH)
     print(f"# Reference generation with dps={dps} ({'mpmath ' + getattr(mp, '__version__', '1.4.1') if mp is not None else 'stdlib Decimal+Fraction'})")
     print("\n## 1. Subject Randomization Exact Quotas (Declarative Integer Optimization)")
     cb_4 = list(solve_proportional_quota(15, [4, 3, 2, 1]))
     cb_3 = list(solve_proportional_quota(9, [3, 2, 2]))
+    oracle_io.set_expected_many(cf, "hamilton_quotas_complete_balanced", {"n15_w4321": cb_4, "n9_w322": cb_3})
     print(f"cb_tied_4arm (N=15, weights=[4,3,2,1], seed=104729): {cb_4}")
     print(f"cb_tied_3arm (N=9, weights=[3,2,2], seed=224737): {cb_3}")
     print("pb_fixed (N=29, weights=[1,2,3], block_sizes=[12], seed=350377): full_block=[2, 4, 6], last_block_len=5")
@@ -445,11 +454,35 @@ def main() -> None:
 
     print("\n## 2. Stratified Row Sampling Exact Quotas (strata sizes [20, 12, 5, 2], 39 active + 4 ineligible)")
     sizes = [20, 12, 5, 2]
-    print(f"strat_prop_15 (sample=15, seed=611953): {list(solve_stratified_proportional_constrained(15, sizes))}")
-    print(f"strat_prop_13 (sample=13, seed=746773): {list(solve_stratified_proportional_constrained(13, sizes))}")
-    print(f"strat_equal_19 (sample=19, seed=882377): {list(solve_stratified_equal_constrained(19, sizes))}")
+    prop_15 = list(solve_stratified_proportional_constrained(15, sizes))
+    prop_13 = list(solve_stratified_proportional_constrained(13, sizes))
+    equal_19 = list(solve_stratified_equal_constrained(19, sizes))
+    oracle_io.set_expected_many(
+        cf,
+        "stratified_sampling_quotas",
+        {"prop_15": prop_15, "prop_13": prop_13, "equal_19": equal_19},
+    )
+    print(f"strat_prop_15 (sample=15, seed=611953): {prop_15}")
+    print(f"strat_prop_13 (sample=13, seed=746773): {prop_13}")
+    print(f"strat_equal_19 (sample=19, seed=882377): {equal_19}")
 
     unif_checks, unif_alpha = run_multiseed_uniformity_budget(dps)
+    oracle_io.set_expected_many(
+        cf,
+        "uniformity_bounds_multi_seed",
+        {
+            "multiset_perm_count": 200.0,
+            "marginal_arm0": 2000.0,
+            "marginal_arm1": 4000.0,
+            "marginal_arm2": 6000.0,
+            "varblk_first6": 6000.0,
+            "unstrat_row_inclusion": 1800.0,
+            "strat_alpha_inclusion": 1800.0,
+            "strat_beta_inclusion": 2000.0,
+            "strat_gamma_inclusion": 2400.0,
+            "strat_tiny_inclusion": 3000.0,
+        },
+    )
 
     if mp is None:
         # Standalone stdlib Decimal/Fraction mode skips the high-trial mpmath distribution suite,
@@ -522,7 +555,9 @@ def main() -> None:
             f"  var={fmt64(var)} var_tol={fmt64(var_tol)} (asymp_alpha={float(alpha_var_asymp):.3e}, budgeted=1.000e-07)"
         )
 
+        case_updates = {"mean": float(mean), "var": float(var)}
         for k, cdf in zip(case.cutoffs, cdfs):
+            case_updates[f"cdf_{k}"] = float(cdf)
             cdf_se = mp.sqrt(cdf * (1 - cdf) / N_DRAWS)
             cdf_tol = Z_CDF * cdf_se
             lo_cnt = int(mp.ceil(N_DRAWS * (cdf - cdf_tol)))
@@ -535,6 +570,10 @@ def main() -> None:
                 f"  k={k:3d}: cdf={fmt64(cdf)} cdf_tol={fmt64(cdf_tol)} "
                 f"cnt_bounds=[{lo_cnt}, {hi_cnt}] exact_alpha={float(alpha_cdf):.3e} (chernoff<={float(chernoff_cdf):.3e})"
             )
+        oracle_io.set_expected_many(cf, case.name, case_updates)
+
+    oracle_io.record_versions(cf, packages=("mpmath",))
+    oracle_io.save_case_file(ORACLE_PATH, cf)
 
     total_checks = n_cdf_checks + n_mean_checks + n_var_checks + unif_checks
     fwer_upper = total_cdf_fp + total_mean_fp + total_var_budget + mp.mpf(str(unif_alpha))

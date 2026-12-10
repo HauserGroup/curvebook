@@ -98,7 +98,8 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
     }
 
     ui.add_space(6.0);
-    let preview_res = evaluate_extract_preview_and_validation(ds, cx.app.document(), draft_spec.as_ref(), state, target_kind);
+    let preview_res =
+        evaluate_extract_preview_and_validation_cached(ds, cx.app.document(), cx.app.mutation_seq(), draft_spec.as_ref(), state, target_kind);
     match &preview_res {
         Ok(Some(preview)) => {
             state.validation_error = None;
@@ -671,6 +672,54 @@ fn resolve_ref_to_idx(vars: &[MvVarOption], col_ref: Option<&ExtractColumnRef>) 
             folded.next().is_none().then_some(var.index)
         }
     }
+}
+
+fn extract_preview_cache_key(
+    ds: Option<&DataSheet>,
+    doc: &ProjectDocument,
+    mutation_seq: u64,
+    draft_spec: Option<&AnalysisSpec>,
+    state: &TransformModalsEguiState,
+    target_kind: TableKind,
+) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    mutation_seq.hash(&mut h);
+    ds.map(|s| s.id.as_str()).hash(&mut h);
+    let info_id = ds.and_then(|sheet| {
+        draft_spec.and_then(|spec| curvebook_engine::dag::resolve_origin_info_sheet_id(doc, sheet, spec)).or(sheet.info_sheet_id.as_ref())
+    });
+    info_id.map(curvebook_doc::SheetId::as_str).hash(&mut h);
+    (target_kind as u8).hash(&mut h);
+    state.filter_formula_draft.trim().hash(&mut h);
+    state.derived_cols.hash(&mut h);
+    state.extract_roles.hash(&mut h);
+    state.extract_grouped_subcol_mode.hash(&mut h);
+    state.extract_complete_rows_only.hash(&mut h);
+    state.extract_row_title_column.hash(&mut h);
+    state.extract_include_prefixes.hash(&mut h);
+    h.finish()
+}
+
+fn evaluate_extract_preview_and_validation_cached(
+    ds: Option<&DataSheet>,
+    doc: &ProjectDocument,
+    mutation_seq: u64,
+    draft_spec: Option<&AnalysisSpec>,
+    state: &mut TransformModalsEguiState,
+    target_kind: TableKind,
+) -> Result<Option<MvPivotShapePreview>, String> {
+    let key = extract_preview_cache_key(ds, doc, mutation_seq, draft_spec, state, target_kind);
+    if let Some((cached_key, cached_res)) = state.extract_preview_cache.as_ref()
+        && *cached_key == key
+    {
+        return cached_res.clone();
+    }
+    let res = evaluate_extract_preview_and_validation(ds, doc, draft_spec, state, target_kind);
+    state.extract_preview_cache = Some((key, res.clone()));
+    res
 }
 
 pub(super) fn evaluate_extract_preview_and_validation(

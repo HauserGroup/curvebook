@@ -124,12 +124,12 @@ pub fn render_analyze_sheet_modal(
                 }
             });
         },
-        |ui, _state, avail_w, _avail_h, meta, intents| {
+        |ui, state, avail_w, _avail_h, meta, intents| {
             let narrow = avail_w < 540.0;
             if narrow {
                 render_analyze_entries_pane(ui, app, az, locale, tokens, meta, intents);
                 ui.add_space(tokens.metrics.space_md);
-                render_analyze_datasets_pane(ui, app, az, locale, tokens, meta, intents);
+                render_analyze_datasets_pane(ui, app, state, az, locale, tokens, meta, intents);
             } else {
                 let left_w = (avail_w * 0.52).max(240.0);
                 let right_w = (avail_w - left_w - tokens.metrics.space_lg).max(180.0);
@@ -141,7 +141,7 @@ pub fn render_analyze_sheet_modal(
                     ui.add_space(tokens.metrics.space_lg);
                     ui.allocate_ui_with_layout(Vec2::new(right_w, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(right_w);
-                        render_analyze_datasets_pane(ui, app, az, locale, tokens, meta, intents);
+                        render_analyze_datasets_pane(ui, app, state, az, locale, tokens, meta, intents);
                     });
                 });
             }
@@ -373,9 +373,11 @@ fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_analyze_datasets_pane(
     ui: &mut Ui,
     app: &UiApp,
+    state: &mut StatsModalsEguiState,
     az: &AnalyzeDialogState,
     locale: &str,
     tokens: &Tokens,
@@ -531,12 +533,13 @@ fn render_analyze_datasets_pane(
         }
     }
 
-    render_analyze_entry_specific_options(&mut form, app, az, locale, intents);
+    render_analyze_entry_specific_options(&mut form, app, state, az, locale, intents);
 }
 
 fn render_analyze_dose_response_scale_section(
     form: &mut FormCtx<'_>,
     app: &UiApp,
+    state: &mut StatsModalsEguiState,
     az: &AnalyzeDialogState,
     locale: &str,
     intents: &mut PendingUiIntents,
@@ -564,16 +567,29 @@ fn render_analyze_dose_response_scale_section(
     let model_line = format!("{}: {eq_name}", tr(locale, "analyze.dose_x_scale.model"));
     render_wrapped_note(form, "analyze.dose_x_scale.model_summary", &model_line);
 
-    render_analyze_log_x_scale_warning(form, app, az, intents);
+    render_analyze_log_x_scale_warning(form, app, state, az, intents);
 }
 
-fn render_analyze_log_x_scale_warning(form: &mut FormCtx<'_>, app: &UiApp, az: &AnalyzeDialogState, intents: &mut PendingUiIntents) {
+fn render_analyze_log_x_scale_warning(
+    form: &mut FormCtx<'_>,
+    app: &UiApp,
+    state: &mut StatsModalsEguiState,
+    az: &AnalyzeDialogState,
+    intents: &mut PendingUiIntents,
+) {
     let Some(src_id) = az.source_sheet_id.as_ref() else {
         return;
     };
-    let xs = crate::egui_shell::fit_modal::collect_sheet_active_x_values(app.document(), src_id, None, &az.mv_x_columns);
     let eq_id = if az.equation_id.trim().is_empty() { "log_agonist_vs_response_4pl" } else { az.equation_id.as_str() };
-    let Some(warn) = curvebook_fit::detect_dose_response_x_scale_mismatch(eq_id, &xs) else {
+    let Some(warn) = crate::egui_shell::fit_modal::cached_dose_response_x_scale_warning(
+        &mut state.dose_response_x_scale_cache,
+        app.document(),
+        app.mutation_seq(),
+        src_id,
+        eq_id,
+        None,
+        &az.mv_x_columns,
+    ) else {
         return;
     };
     let is_log_model = curvebook_fit::is_log_x_equation_id(eq_id);
@@ -706,9 +722,16 @@ fn render_analyze_corr_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, 
     }
 }
 
-fn render_analyze_entry_specific_options(form: &mut FormCtx<'_>, app: &UiApp, az: &AnalyzeDialogState, locale: &str, intents: &mut PendingUiIntents) {
+fn render_analyze_entry_specific_options(
+    form: &mut FormCtx<'_>,
+    app: &UiApp,
+    state: &mut StatsModalsEguiState,
+    az: &AnalyzeDialogState,
+    locale: &str,
+    intents: &mut PendingUiIntents,
+) {
     let en = ControlEnablement::enabled();
-    render_analyze_dose_response_scale_section(form, app, az, locale, intents);
+    render_analyze_dose_response_scale_section(form, app, state, az, locale, intents);
     if matches!(az.selected_entry_id.as_deref(), Some("stats.outliers" | "outliers")) {
         render_analyze_outlier_options(form, az, intents);
     }

@@ -1,0 +1,145 @@
+use super::{
+    APPLICABILITY_TABLE, RelationKind, ScalarCheck, ScalarExpectation, XfailEntry, XfailLedger, XfailOutcome, build_column_sheet,
+    check_failed_error_classification, check_methods_report_honesty, check_result_sheet_coherence, check_scalar_relation, lookup_applicability,
+    raw_replicates_to_mean_sd_n, stress_scale_y_factors, transform_insert_empty_interior_ar1_timepoint, transform_insert_empty_rows,
+    transform_permute_rows, transform_scale_y, transform_shift_y, transform_swap_groups, verify_applicability_table_exhaustiveness,
+};
+use curvebook_doc::{
+    AnalysisKind, AnalysisKindId, AnalysisSpec, ColumnDesignHint, ErrorCode, ResultCell, ResultProvenance, ResultScalarEntry, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, RuntimePValueMethod, SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+};
+
+#[test]
+fn applicability_table_is_exhaustive_across_all_kinds_and_core_enums() {
+    assert_eq!(verify_applicability_table_exhaustiveness(), Ok(()));
+    assert!(APPLICABILITY_TABLE.len() >= AnalysisKindId::COUNT);
+    let poly2 = lookup_applicability(AnalysisKindId::NonlinearRegression, "polynomial_2");
+    let poly3 = lookup_applicability(AnalysisKindId::NonlinearRegression, "polynomial_3");
+    assert!(poly2.is_some_and(|r| r.applicability_of(RelationKind::ShiftX).is_applicable()));
+    assert!(poly3.is_some_and(|r| r.applicability_of(RelationKind::ShiftX).is_applicable()));
+    let ar1 = lookup_applicability(AnalysisKindId::OneWayAnova, "repeated_measures_ar1");
+    assert!(ar1.is_some_and(|r| r.applicability_of(RelationKind::EmptyInteriorAr1Timepoint).is_applicable()));
+}
+
+#[test]
+fn stress_scale_y_factors_include_2_pow_900_and_1e_neg_200() {
+    let [hi, lo] = stress_scale_y_factors();
+    assert!(hi.is_finite() && hi > 1.0e270);
+    assert!(lo.is_finite() && lo > 0.0 && lo <= 1.0e-200);
+}
+
+#[test]
+fn strict_xfail_ledger_detects_unexpected_pass_and_unexpected_failure() {
+    static ENTRIES: &[XfailEntry] = &[XfailEntry { id: "CB-999", case_key: "known_bug", reason: "demo" }];
+    let ledger = XfailLedger::new(ENTRIES);
+    assert_eq!(ledger.evaluate("clean_case", Ok(())), XfailOutcome::Passed);
+    assert!(matches!(ledger.evaluate("known_bug", Err("still broken".to_owned())), XfailOutcome::ExpectedFailure { id: "CB-999", .. }));
+    assert_eq!(ledger.evaluate("known_bug", Ok(())), XfailOutcome::UnexpectedPass { id: "CB-999" });
+    assert!(matches!(ledger.evaluate("new_bug", Err("boom".to_owned())), XfailOutcome::UnexpectedFailure { .. }));
+}
+
+#[test]
+fn datasheet_transforms_preserve_structure_and_convert_mean_sd_n() {
+    let sheet = build_column_sheet("c1", "Col", ColumnDesignHint::PairedRepeatedMeasures, &[("T0", &[1.0, 2.0, 3.0]), ("T1", &[4.0, 5.0, 6.0])]);
+    let sheet = match sheet {
+        Ok(s) => s,
+        Err(e) => panic!("build_column_sheet failed: {e}"),
+    };
+    let shifted = transform_shift_y(&sheet, 10.0, &[]);
+    let scaled = transform_scale_y(&sheet, 2.0, &[]);
+    let permuted = transform_permute_rows(&sheet, 42);
+    let swapped = transform_swap_groups(&sheet, 0, 1);
+    let with_empty = transform_insert_empty_rows(&sheet, &[1]);
+    let with_ar1_gap = transform_insert_empty_interior_ar1_timepoint(&sheet, 1, "Gap");
+    let summary = raw_replicates_to_mean_sd_n(&sheet);
+
+    assert_eq!(shifted.archetype.row_count(), 3);
+    assert_eq!(scaled.archetype.row_count(), 3);
+    assert_eq!(permuted.archetype.row_count(), 3);
+    assert_eq!(swapped.archetype.column_count(), 2);
+    assert_eq!(with_empty.archetype.row_count(), 4);
+    assert!(with_ar1_gap.is_ok_and(|s| s.archetype.column_count() == 3));
+    assert!(summary.is_ok_and(|s| matches!(s.archetype, TableArchetype::Column(_))));
+}
+
+#[test]
+fn coherence_pass_catches_aic_mismatch_zero_exact_p_corr_diag_and_methods_dishonesty() {
+    let spec = AnalysisSpec::new(
+        SheetId::new("r1"),
+        SheetId::new("d1"),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..TwoGroupSpec::default() }),
+    )
+    .unwrap_or_else(|e| panic!("AnalysisSpec::new: {e}"));
+    let mut sheet = ResultSheet::new(spec).unwrap_or_else(|e| panic!("ResultSheet::new: {e}"));
+    sheet.status = ResultStatus::UpToDate;
+    sheet.p_value_method = Some(RuntimePValueMethod::ExactConditionalPermutation);
+    sheet.scalars.push(ResultScalarEntry { key: "PValue".to_owned(), data_set_index: None, value: 0.0, units: None });
+    sheet.scalars.push(ResultScalarEntry { key: "REML log-likelihood (full)".to_owned(), data_set_index: None, value: -10.0, units: None });
+    sheet.scalars.push(ResultScalarEntry { key: "REML AIC".to_owned(), data_set_index: None, value: 23.3, units: None });
+    sheet.tabs.push(ResultTab {
+        id: "corr-matrix-p".to_owned(),
+        title: "P".to_owned(),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec!["A".to_owned()],
+        row_labels: vec!["A".to_owned()],
+        rows: vec![vec![ResultCell::PValue { raw: 0.0, formatted: "<0.0001".to_owned(), stars: "****".to_owned() }]],
+        footnotes: Vec::new(),
+    });
+
+    let violations = check_result_sheet_coherence(&sheet);
+    let codes: Vec<&str> = violations.iter().map(|v| v.code).collect();
+    assert!(codes.contains(&"aic_bic_ll_mismatch"), "expected aic_bic_ll_mismatch in {codes:?}");
+    assert!(codes.contains(&"finite_sample_zero_p"), "expected finite_sample_zero_p in {codes:?}");
+    assert!(codes.contains(&"corr_diagonal_sanity"), "expected corr_diagonal_sanity in {codes:?}");
+
+    // Methods report honesty + error classification checks
+    sheet.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: "too few rows".to_owned() };
+    assert!(check_failed_error_classification(&sheet, ErrorCode::InsufficientData).is_ok());
+    assert!(check_failed_error_classification(&sheet, ErrorCode::BadInput).is_err());
+    let dishonest = check_methods_report_honesty(&sheet, "An unpaired t-test was performed.");
+    assert!(!dishonest.is_empty());
+    let honest = check_methods_report_honesty(&sheet, "The unpaired t-test failed due to insufficient data.");
+    assert!(honest.is_empty());
+
+    sheet.status = ResultStatus::Imported;
+    sheet.provenance =
+        ResultProvenance::Imported { source_format: "pzfx".to_owned(), original_kind_label: "t test".to_owned(), reason: "snapshot".to_owned() };
+    assert!(!check_methods_report_honesty(&sheet, "Analysis was performed in CurveBook.").is_empty());
+    assert!(check_methods_report_honesty(&sheet, "Imported snapshot preserved from .pzfx file.").is_empty());
+}
+
+#[test]
+fn scalar_relation_checker_validates_invariant_and_equivariant_relations() {
+    let make_sheet = |id: &str, val: f64| {
+        let spec = AnalysisSpec::new(SheetId::new(id), SheetId::new("d1"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))
+            .unwrap_or_else(|e| panic!("AnalysisSpec::new: {e}"));
+        let mut s = ResultSheet::new(spec).unwrap_or_else(|e| panic!("ResultSheet::new: {e}"));
+        s.status = ResultStatus::UpToDate;
+        s.scalars.push(ResultScalarEntry { key: "t".to_owned(), data_set_index: None, value: val, units: None });
+        s
+    };
+    let a = make_sheet("a", 2.5);
+    let b = make_sheet("b", 2.5);
+    let c = make_sheet("c", -2.5);
+    let d = make_sheet("d", 12.5);
+
+    assert!(check_scalar_relation(&a, &b, &ScalarCheck::invariant("t", None, 1e-12, 1e-12), "inv").is_ok());
+    assert!(
+        check_scalar_relation(
+            &a,
+            &c,
+            &ScalarCheck { key: "t", data_set_index: None, expectation: ScalarExpectation::Negated, abs_tol: 1e-12, rel_tol: 1e-12 },
+            "neg"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_scalar_relation(
+            &a,
+            &d,
+            &ScalarCheck { key: "t", data_set_index: None, expectation: ScalarExpectation::ShiftedBy(10.0), abs_tol: 1e-12, rel_tol: 1e-12 },
+            "shift"
+        )
+        .is_ok()
+    );
+}

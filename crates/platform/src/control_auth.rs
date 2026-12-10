@@ -6,6 +6,8 @@
 use std::fmt;
 use std::io;
 
+use subtle::ConstantTimeEq as _;
+
 /// Number of random bytes encoded into an auto-generated control authentication token (256 bits).
 pub const CONTROL_AUTH_TOKEN_BYTES: usize = 32;
 
@@ -13,9 +15,15 @@ pub const CONTROL_AUTH_TOKEN_BYTES: usize = 32;
 pub const MAX_CONTROL_TOKEN_BYTES: usize = 512;
 
 /// Per-instance bearer secret enforcing authentication on local control sockets and streams.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct ControlAuth {
     token: String,
+}
+
+impl PartialEq for ControlAuth {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.token.as_bytes().ct_eq(other.token.as_bytes()))
+    }
 }
 
 impl fmt::Debug for ControlAuth {
@@ -62,19 +70,8 @@ impl ControlAuth {
     /// Verify `candidate` against the secret token using constant-time byte comparison.
     #[must_use]
     pub fn verify(&self, candidate: &str) -> bool {
-        constant_time_eq(self.token.as_bytes(), candidate.as_bytes())
+        bool::from(self.token.as_bytes().ct_eq(candidate.as_bytes()))
     }
-}
-
-fn constant_time_eq(expected: &[u8], actual: &[u8]) -> bool {
-    let max_len = expected.len().max(actual.len());
-    let mut diff: u8 = u8::from(expected.len() != actual.len());
-    for idx in 0..max_len {
-        let a = expected.get(idx).copied().unwrap_or(0);
-        let b = actual.get(idx).copied().unwrap_or(0);
-        diff |= core::hint::black_box(a ^ b);
-    }
-    core::hint::black_box(diff) == 0
 }
 
 fn encode_lower_hex(bytes: &[u8]) -> String {

@@ -1,0 +1,340 @@
+//! Choice rows, segmented controls, and underline tab bars.
+
+use super::{
+    CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Tokens, TooltipMode, TooltipSpec,
+    Ui, Value, Vec2, WidgetInfo, ZLayer, elided_galley, json, nested_corner_radius, paint_rect_snapped, record_visible_viewport,
+    show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control,
+};
+
+/// Configuration for [`choice_row`] (checkbox or radio button with elided label).
+pub(in crate::egui_shell) struct ChoiceRowSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub checked: bool,
+    pub is_radio: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+    pub font_size: f32,
+    pub row_height: f32,
+    pub z_layer: ZLayer,
+    pub value: Value,
+    pub tooltip_mode: TooltipMode,
+}
+
+/// Render a token-styled checkbox or radio choice row with elided label, AccessKit metadata, and `FrameInspectMeta`.
+pub(in crate::egui_shell) fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>) -> bool {
+    choice_row_with_tooltip(ui, tokens, meta, spec, None)
+}
+
+/// Render a token-styled checkbox or radio choice row with an optional concise hover-help tooltip.
+pub(in crate::egui_shell) fn choice_row_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ChoiceRowSpec<'_>,
+    custom_tip: Option<&str>,
+) -> bool {
+    let avail_w = ui.available_width().max(48.0);
+    let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
+    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (avail_w - 24.0).max(16.0), false);
+    let row_w = (24.0 + galley.size().x).min(avail_w);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    let row_bot = row_top + spec.row_height;
+    if row_top > vis_clip.bottom() || row_bot < vis_clip.top() {
+        ui.allocate_space(Vec2::new(row_w, spec.row_height));
+        return false;
+    }
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, spec.row_height), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+    let bx = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.center().y - 6.5), Vec2::splat(13.0));
+    let border = if !spec.enabled {
+        tokens.divider
+    } else if spec.checked {
+        tokens.accent
+    } else if resp.hovered() {
+        tokens.text_primary
+    } else {
+        tokens.input_border
+    };
+
+    if spec.is_radio {
+        let c = bx.center();
+        ui.painter().circle(c, 6.0, if spec.checked && spec.enabled { tokens.accent_strong } else { tokens.input_bg }, Stroke::new(1.0, border));
+        if spec.checked {
+            ui.painter().circle_filled(c, 2.5, if spec.enabled { tokens.on_accent } else { tokens.text_disabled });
+        }
+    } else {
+        let radius = CornerRadius::same(tokens.metrics.radius_sm);
+        paint_rect_snapped(
+            ui.painter(),
+            bx,
+            radius,
+            if spec.checked && spec.enabled { tokens.accent_strong } else { tokens.input_bg },
+            Stroke::new(tokens.metrics.stroke_thin_pt, border),
+            StrokeKind::Inside,
+        );
+        if spec.checked {
+            let ck = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
+            let p0 = Pos2::new(bx.left() + 3.0, bx.center().y);
+            let p1 = Pos2::new(bx.center().x - 1.0, bx.bottom() - 3.5);
+            let p2 = Pos2::new(bx.right() - 3.0, bx.top() + 3.0);
+            ui.painter().line_segment([p0, p1], Stroke::new(1.6, ck));
+            ui.painter().line_segment([p1, p2], Stroke::new(1.6, ck));
+        }
+    }
+
+    let text_rect = Rect::from_min_max(Pos2::new(bx.right() + 5.0, rect.top()), rect.max);
+    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+        Pos2::new(bx.right() + 5.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+
+    let ak_role = if spec.is_radio { Role::RadioButton } else { Role::CheckBox };
+    let ak_name = spec.label.to_owned();
+    let enabled = spec.enabled;
+    let checked = spec.checked;
+    resp.widget_info(move || WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone()));
+
+    let resp = show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
+
+    record_visible_viewport(
+        ui,
+        meta,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id: spec.widget_id,
+            role: if spec.is_radio { "radio" } else { "checkbox" },
+            label: spec.label,
+            command_id: None,
+            value: Some(spec.value),
+            enabled: spec.enabled,
+            disabled_reason: spec.disabled_reason,
+            z_layer: spec.z_layer,
+            ellipsized,
+            full_label: ellipsized.then_some(spec.label),
+        },
+    );
+    spec.enabled && resp.clicked()
+}
+
+/// Configuration for [`segmented_control`] (`docs/design-language.md` §7).
+pub struct SegmentedOption<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+    pub value: Option<Value>,
+}
+
+/// Render an equal-width segmented control on a shared `surface_recessed` track with `FrameInspectMeta` recording.
+pub fn segmented_control(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    options: &[SegmentedOption<'_>],
+    selected: usize,
+    enabled: bool,
+    z_layer: ZLayer,
+) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    let m = tokens.metrics;
+    let count = options.len();
+    let total_w = ui.available_width().max(m.min_hit_target_pt * (count as f32) + m.space_xs);
+    let track_h = m.min_hit_target_pt + m.space_xs;
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + track_h <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(total_w, track_h));
+        return None;
+    }
+    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, track_h), Sense::hover());
+    let track_r = CornerRadius::same(m.radius_md);
+    let track_stroke =
+        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+    paint_rect_snapped(ui.painter(), track_rect, track_r, tokens.surface_recessed, track_stroke, StrokeKind::Inside);
+    let inner = track_rect.shrink(m.space_xxs);
+    let seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
+    let seg_r = nested_corner_radius(m.radius_md, m.space_xxs, tokens);
+    let mut clicked = None;
+    for (idx, opt) in options.iter().enumerate() {
+        let seg_rect = Rect::from_min_size(Pos2::new(inner.left() + seg_w * (idx as f32), inner.top()), Vec2::new(seg_w, inner.height()));
+        let mut resp =
+            ui.interact(seg_rect, ui.make_persistent_id(("egui_shell.seg", opt.widget_id)), if enabled { Sense::click() } else { Sense::hover() });
+        let is_sel = idx == selected;
+        if is_sel {
+            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.card_edge };
+            paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.surface_card, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+        } else if enabled && resp.hovered() {
+            paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.hover_bg, Stroke::NONE, StrokeKind::Inside);
+        }
+        let fg = if !enabled {
+            tokens.text_disabled
+        } else if is_sel {
+            tokens.text_strong
+        } else {
+            tokens.text_primary
+        };
+        let (galley, ellipsized) =
+            elided_galley(ui.painter(), opt.label, FontId::proportional(m.font_ui_body_pt), fg, (seg_w - m.space_md).max(8.0), false);
+        ui.painter().with_clip_rect(seg_rect.shrink(m.space_xxs)).galley(
+            Pos2::new(seg_rect.center().x - galley.size().x * 0.5, seg_rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        let a11y_label = opt.label.to_owned();
+        resp.widget_info(move || WidgetInfo::selected(Role::RadioButton, enabled, is_sel, a11y_label.clone()));
+        resp = show_resolved_tooltip(ui, tokens, resp, enabled, None, ellipsized, opt.label, opt.tooltip, TooltipMode::Standard);
+        record_visible_viewport(
+            ui,
+            meta,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: opt.widget_id,
+                role: "radio",
+                label: opt.label,
+                command_id: None,
+                value: opt.value.clone().or_else(|| Some(json!({ "selected": is_sel }))),
+                enabled,
+                disabled_reason: None,
+                z_layer,
+                ellipsized,
+                full_label: ellipsized.then_some(opt.label),
+            },
+        );
+        if enabled && !is_sel && resp.clicked() {
+            clicked = Some(idx);
+        }
+    }
+    clicked
+}
+
+/// Specification for one tab inside [`underline_tab_bar`].
+pub struct UnderlineTabSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+}
+
+/// Render borderless full-word underline panel tabs with a `2 pt` bottom accent indicator (`R20.2` / `R20.4`).
+pub fn underline_tab_bar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    tabs: &[UnderlineTabSpec<'_>],
+    current: usize,
+    z_layer: ZLayer,
+) -> Option<usize> {
+    if tabs.is_empty() {
+        return None;
+    }
+    let m = tokens.metrics;
+    let mut clicked = None;
+    let avail_w = ui.available_width().max(m.min_hit_target_pt);
+    let tab_h = m.min_toolbar_target_pt;
+    let gap = m.space_md;
+    let total_gaps = gap * (tabs.len().saturating_sub(1) as f32);
+    let measured: Vec<f32> = tabs
+        .iter()
+        .map(|tab| {
+            let g = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_primary);
+            (g.size().x + m.space_xs).max(m.min_hit_target_pt)
+        })
+        .collect();
+    let sum_w: f32 = measured.iter().sum::<f32>() + total_gaps;
+    let compact = sum_w > avail_w;
+    let font_pt = if compact { m.font_ui_small_pt } else { m.font_ui_body_pt };
+    let used_gap = if compact { m.space_xs } else { gap };
+
+    // Measure actual widths at `font_pt` and partition into rows strictly bounded by `avail_w`
+    // so long localized tab labels wrap cleanly without widening the parent dock (`R10.55`).
+    let tab_widths: Vec<f32> = tabs
+        .iter()
+        .map(|tab| {
+            let g = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(font_pt), tokens.text_primary);
+            (g.size().x + m.space_xs).max(m.min_hit_target_pt).min(avail_w)
+        })
+        .collect();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut cur_row: Vec<usize> = Vec::new();
+    let mut cur_w = 0.0_f32;
+    for (idx, &w) in tab_widths.iter().enumerate() {
+        let next_w = if cur_row.is_empty() { w } else { cur_w + used_gap + w };
+        if !cur_row.is_empty() && next_w > avail_w {
+            rows.push(std::mem::take(&mut cur_row));
+            cur_w = w;
+            cur_row.push(idx);
+        } else {
+            cur_w = next_w;
+            cur_row.push(idx);
+        }
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+
+    for row in rows {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = used_gap;
+            for idx in row {
+                let tab = &tabs[idx];
+                let sel = idx == current;
+                let w = tab_widths[idx];
+                let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), Sense::click());
+                let fg = if sel || resp.hovered() { tokens.text_strong } else { tokens.text_muted };
+                if !sel && resp.hovered() {
+                    paint_rect_snapped(
+                        ui.painter(),
+                        rect.shrink(m.space_xxs),
+                        CornerRadius::same(m.radius_sm),
+                        tokens.hover_bg,
+                        Stroke::NONE,
+                        StrokeKind::Inside,
+                    );
+                }
+                let text_budget = (w - m.space_xs).max(m.space_md);
+                let (galley, ellipsized) = elided_galley(ui.painter(), tab.label, FontId::proportional(font_pt), fg, text_budget, false);
+                ui.painter().with_clip_rect(rect).galley(
+                    Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5 - 1.0),
+                    galley,
+                    fg,
+                );
+                if sel {
+                    let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
+                    paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
+                }
+                let a11y_label = tab.label.to_owned();
+                resp.widget_info(move || WidgetInfo::selected(Role::Tab, true, sel, a11y_label.clone()));
+                if let Some(tip) = tab.tooltip {
+                    resp = show_tooltip_for_control(&resp, tokens, tab.label, ellipsized, TooltipSpec::new(tab.label).with_summary(tip));
+                } else if ellipsized {
+                    resp = show_tooltip_for_control(&resp, tokens, tab.label, true, TooltipSpec::new(tab.label));
+                }
+                record_visible_viewport(
+                    ui,
+                    meta,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: tab.widget_id,
+                        role: "tab",
+                        label: tab.label,
+                        command_id: None,
+                        value: Some(json!({ "selected": sel })),
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer,
+                        ellipsized,
+                        full_label: ellipsized.then_some(tab.label),
+                    },
+                );
+                if resp.clicked() {
+                    clicked = Some(idx);
+                }
+            }
+        });
+    }
+    clicked
+}

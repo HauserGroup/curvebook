@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, RustLexer, blank_comments_and_literals, blank_comments_and_literals_both, count_newlines, find_char_literal_span,
-    find_matching_delim, find_raw_string_span, is_cfg_test_only, is_ident_byte, skip_block_comment_end, skip_line_comment_end,
-    skip_quoted_string_end,
+    CfgTestSubmoduleCache, RustLexer, blank_comments_and_literals, blank_comments_and_literals_both, count_newlines, find_matching_delim,
+    is_cfg_test_only, is_ident_byte, parse_string_literal,
 };
 use crate::scan_util::{WordBoundary, contains_bounded_span, format_error_list, is_real_dir, is_regular_file, read_dir_paths_sorted, rel_slash};
 
@@ -61,7 +60,7 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "ResultSheet wrapper delegating numerical computation to oracle-verified categorical submodules via run_analysis",
     ),
     allow(
-        "crates/stats/src/multivariate/sheet.rs",
+        "crates/stats/src/multivariate/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified multivariate submodules via run_analysis",
     ),
     allow(
@@ -490,107 +489,40 @@ fn is_publication_year_at(bytes: &[u8], idx: usize) -> bool {
     })
 }
 
-fn skip_string_or_char(source: &str, bytes: &[u8], i: usize, line: &mut usize) -> Option<usize> {
-    if let Some((_, n, _)) = find_raw_string_span(bytes, i) {
-        *line += count_newlines(&bytes[i..n]);
-        Some(n)
-    } else if bytes[i] == b'"' {
-        let n = skip_quoted_string_end(bytes, i);
-        *line += count_newlines(&bytes[i..n]);
-        Some(n)
-    } else if bytes[i] == b'\'' {
-        Some(find_char_literal_span(source, i).map_or(i + 1, |(_, eq)| eq + 1))
-    } else {
-        None
-    }
-}
-
 fn lex_module(source: &str) -> Vec<Token> {
-    let (bytes, mut tokens, mut i, mut line) = (source.as_bytes(), Vec::new(), 0usize, 1usize);
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            (line, i) = (line + usize::from(b == b'\n'), i + 1);
-        } else if bytes.get(i..i + 2) == Some(b"//") {
-            let end = skip_line_comment_end(bytes, i);
-            let slice = source.get(i..end).unwrap_or("");
-            if let Some(inner) = slice.strip_prefix("//!") {
-                tokens.push(Token::InnerDoc(inner.trim().to_owned()));
-            } else if let Some(outer) = slice.strip_prefix("///").filter(|s| !s.starts_with('/')) {
-                tokens.push(Token::OuterDoc(outer.trim().to_owned()));
+    let (mut lex, mut tokens) = (RustLexer::new(source), Vec::new());
+    while !lex.is_eof() {
+        if lex.skip_whitespace() {
+            continue;
+        }
+        if let Some(doc) = lex.try_read_doc_or_skip_comment() {
+            if let Some((is_inner, body)) = doc {
+                tokens.push(if is_inner { Token::InnerDoc(body.to_owned()) } else { Token::OuterDoc(body.to_owned()) });
             }
-            i = end;
-        } else if bytes.get(i..i + 2) == Some(b"/*") {
-            let (is_inner, is_outer) =
-                (bytes.get(i + 2) == Some(&b'!'), bytes.get(i + 2) == Some(&b'*') && !matches!(bytes.get(i + 3), Some(b'*' | b'/')));
-            let end = skip_block_comment_end(bytes, i);
-            line += count_newlines(&bytes[i..end]);
-            if (is_inner || is_outer)
-                && let Some(body) = source.get(i + 3..end.saturating_sub(2))
-            {
-                tokens.push(if is_inner { Token::InnerDoc(body.trim().to_owned()) } else { Token::OuterDoc(body.trim().to_owned()) });
+        } else if let Some((is_inner, inside)) = lex.try_read_attribute() {
+            if let Some(doc_val) = inside.strip_prefix("doc").and_then(|r| r.trim_start().strip_prefix('=')).and_then(parse_string_literal) {
+                tokens.push(if is_inner { Token::InnerDoc(doc_val) } else { Token::OuterDoc(doc_val) });
+            } else if !is_inner {
+                let compact: String = inside.chars().filter(|c| !c.is_whitespace()).collect();
+                tokens.push(Token::OuterAttr { is_cfg_test: is_cfg_test_only(&compact) });
             }
-            i = end;
-        } else if b == b'#' && (bytes.get(i + 1) == Some(&b'[') || bytes.get(i + 1..i + 3) == Some(b"![")) {
-            i = lex_attribute(source, i, &mut line, &mut tokens);
-        } else if let Some(n) = skip_string_or_char(source, bytes, i, &mut line) {
-            if b != b'\'' {
+        } else if let Some(is_string) = lex.try_skip_string_or_char() {
+            if is_string {
                 tokens.push(Token::Other);
             }
-            i = n;
-        } else if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            while i < bytes.len() && is_ident_byte(bytes[i]) {
-                i += 1;
-            }
-            tokens.push(Token::Ident { text: source.get(start..i).unwrap_or("").to_owned(), line });
-        } else if matches!((b, bytes.get(i + 1).copied()), (b'-' | b'=', Some(b'>')) | (b'<' | b'>', Some(b'='))) {
+        } else if let Some((line, ident)) = lex.try_read_identifier() {
+            tokens.push(Token::Ident { text: ident.to_owned(), line });
+        } else if matches!(lex.peek_bytes(2), Some(b"->" | b"=>" | b"<=" | b">=")) {
             tokens.push(Token::Other);
-            i += 2;
-        } else {
-            if matches!(b, b'(' | b')' | b'[' | b']' | b'<' | b'>' | b'{' | b'}' | b';') {
-                tokens.push(Token::Punct(b));
-            }
-            i += source.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
+            lex.advance_one();
+            lex.advance_one();
+        } else if let Some(b) = lex.advance_char()
+            && matches!(b, b'(' | b')' | b'[' | b']' | b'<' | b'>' | b'{' | b'}' | b';')
+        {
+            tokens.push(Token::Punct(b));
         }
     }
     tokens
-}
-
-fn lex_attribute(source: &str, start: usize, line: &mut usize, tokens: &mut Vec<Token>) -> usize {
-    let bytes = source.as_bytes();
-    let is_inner = bytes.get(start + 1) == Some(&b'!');
-    let open = start + 1 + usize::from(is_inner);
-    let (mut depth, mut i) = (0usize, open);
-    while i < bytes.len() {
-        let b = bytes[i];
-        if bytes.get(i..i + 2) == Some(b"//") {
-            i = skip_line_comment_end(bytes, i);
-        } else if bytes.get(i..i + 2) == Some(b"/*") {
-            let n = skip_block_comment_end(bytes, i);
-            (*line, i) = (*line + count_newlines(&bytes[i..n]), n);
-        } else if let Some(n) = skip_string_or_char(source, bytes, i, line) {
-            i = n;
-        } else {
-            (*line, i) = (*line + usize::from(b == b'\n'), i + 1);
-            if b == b'[' {
-                depth += 1;
-            } else if b == b']' {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    break;
-                }
-            }
-        }
-    }
-    let inside = source.get(open + 1..i.saturating_sub(1)).unwrap_or_default().trim();
-    if let Some(doc_val) = inside.strip_prefix("doc").and_then(|r| r.trim_start().strip_prefix('=')).and_then(parse_rust_string_lit) {
-        tokens.push(if is_inner { Token::InnerDoc(doc_val) } else { Token::OuterDoc(doc_val) });
-    } else if !is_inner {
-        let compact: String = inside.chars().filter(|c| !c.is_whitespace()).collect();
-        tokens.push(Token::OuterAttr { is_cfg_test: is_cfg_test_only(&compact) });
-    }
-    i
 }
 
 struct FileOracleEvidence {
@@ -601,18 +533,12 @@ struct FileOracleEvidence {
 }
 
 fn collect_idents(blanked: &str) -> BTreeSet<String> {
-    let (bytes, mut out, mut i) = (blanked.as_bytes(), BTreeSet::new(), 0usize);
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            let s = i;
-            while i < bytes.len() && is_ident_byte(bytes[i]) {
-                i += 1;
-            }
-            if let Some(id) = blanked.get(s..i) {
-                out.insert(id.to_owned());
-            }
+    let (mut lex, mut out) = (RustLexer::new(blanked), BTreeSet::new());
+    while !lex.is_eof() {
+        if let Some((_, id)) = lex.try_read_identifier() {
+            out.insert(id.to_owned());
         } else {
-            i += 1;
+            lex.advance_one();
         }
     }
     out
@@ -1139,15 +1065,6 @@ fn is_trivial_expected_float(raw: &str) -> bool {
     clean.strip_prefix("0.").is_some_and(|rest| rest.strip_suffix('1').is_some_and(|zeros| zeros.bytes().all(|b| b == b'0')))
 }
 
-fn parse_rust_string_lit(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    if s.starts_with('"') && skip_quoted_string_end(s.as_bytes(), 0) == s.len() {
-        return s.strip_prefix('"').and_then(|t| t.strip_suffix('"')).map(str::to_owned);
-    }
-    let (cs, end_idx, h) = find_raw_string_span(s.as_bytes(), 0)?;
-    (end_idx == s.len()).then(|| s.get(cs..end_idx.saturating_sub(1 + h)).map(str::to_owned)).flatten()
-}
-
 fn check_oracle_case_files(root: &Path, violations: &mut Vec<CitationViolation>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let (mut oracle_kinds, mut referenced_generators) = (BTreeMap::new(), BTreeSet::new());
     for &crate_rel in ORACLE_CRATE_DIRS {
@@ -1250,7 +1167,7 @@ fn extract_include_str_paths(raw: &str) -> Vec<String> {
             continue;
         };
         let inner = no_comments.get(p + 1..close_pos).unwrap_or("").trim().trim_end_matches(',').trim();
-        if let Some(path) = parse_rust_string_lit(inner) {
+        if let Some(path) = parse_string_literal(inner) {
             out.push(path);
         }
         i = close_pos + 1;

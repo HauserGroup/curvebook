@@ -126,30 +126,38 @@ fn verify_live_attach_end_to_end(state: &mut McpServerState, workdir: &std::path
 fn r1_s12_09_live_attach_stream_dispatch_forwards_tools_and_resources() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Cursor;
 
-    let workdir = std::env::temp_dir().join(format!("cb_r1_s12_09_stream_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&workdir);
-    std::fs::create_dir_all(&workdir)?;
+    // Sentinel port: `.with_control_handler(...)` intercepts all requests in-process without opening a socket.
+    const IN_PROCESS_CONTROL_PORT_SENTINEL: u16 = 1;
+
+    let workdir_guard = curvebook_testkit::harness::TempDirGuard::new("cb_r1_s12_09_stream")?;
+    let workdir = workdir_guard.path();
     std::fs::write(workdir.join("live.csv"), "X,GroupA,GroupB\n1,10,20\n2,15,25\n")?;
 
     let token = String::from("r1-s12-09-stream-token");
     let auth = curvebook_platform::ControlAuth::from_token(&token)?;
     let mut app = UiApp::new();
-    let mut state = McpServerState::with_control_port(49299)?.with_control_token(&token)?.with_control_handler(move |method, params| {
-        let auth_line = serde_json::to_string(&json!({"id": 0, "method": "auth", "params": {"token": auth.as_str()}})).map_err(|e| e.to_string())?;
-        let req_line = serde_json::to_string(&json!({"id": "mcp-1", "method": method, "params": params})).map_err(|e| e.to_string())?;
-        let input = format!("{auth_line}\n{req_line}\n");
-        let mut reader = BufReader::new(Cursor::new(input.as_bytes()));
-        let mut out = Vec::new();
-        let _ = curvebook_ui_egui::serve_control_stream_with_quit(&mut app, &mut reader, &mut out, &auth).map_err(|e| e.to_string())?;
-        let text = String::from_utf8(out).map_err(|e| e.to_string())?;
-        let reply_line = text.lines().nth(1).ok_or_else(|| format!("missing control reply in `{text}`"))?;
-        let parsed: Value = serde_json::from_str(reply_line).map_err(|e| e.to_string())?;
-        if parsed["ok"] == json!(true) { Ok(parsed["result"].clone()) } else { Err(parsed["error"].as_str().unwrap_or("control error").to_owned()) }
-    });
-    assert!(state.set_workdir(Some(&workdir)).is_err(), "combining control_port and workdir must be rejected");
+    let mut state = McpServerState::with_control_port(IN_PROCESS_CONTROL_PORT_SENTINEL)?.with_control_token(&token)?.with_control_handler(
+        move |method, params| {
+            let auth_line =
+                serde_json::to_string(&json!({"id": 0, "method": "auth", "params": {"token": auth.as_str()}})).map_err(|e| e.to_string())?;
+            let req_line = serde_json::to_string(&json!({"id": "mcp-1", "method": method, "params": params})).map_err(|e| e.to_string())?;
+            let input = format!("{auth_line}\n{req_line}\n");
+            let mut reader = BufReader::new(Cursor::new(input.as_bytes()));
+            let mut out = Vec::new();
+            let _ = curvebook_ui_egui::serve_control_stream_with_quit(&mut app, &mut reader, &mut out, &auth).map_err(|e| e.to_string())?;
+            let text = String::from_utf8(out).map_err(|e| e.to_string())?;
+            let reply_line = text.lines().nth(1).ok_or_else(|| format!("missing control reply in `{text}`"))?;
+            let parsed: Value = serde_json::from_str(reply_line).map_err(|e| e.to_string())?;
+            if parsed["ok"] == json!(true) {
+                Ok(parsed["result"].clone())
+            } else {
+                Err(parsed["error"].as_str().unwrap_or("control error").to_owned())
+            }
+        },
+    );
+    assert!(state.set_workdir(Some(workdir)).is_err(), "combining control_port and workdir must be rejected");
 
-    verify_live_attach_end_to_end(&mut state, &workdir)?;
-    let _ = std::fs::remove_dir_all(&workdir);
+    verify_live_attach_end_to_end(&mut state, workdir)?;
     Ok(())
 }
 
@@ -191,13 +199,12 @@ fn r1_s12_09_live_attach_forwards_tools_and_resources() -> Result<(), Box<dyn st
         }
     });
 
-    let workdir = std::env::temp_dir().join(format!("cb_r1_s12_09_live_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&workdir);
-    std::fs::create_dir_all(&workdir)?;
+    let workdir_guard = curvebook_testkit::harness::TempDirGuard::new("cb_r1_s12_09_live")?;
+    let workdir = workdir_guard.path();
     std::fs::write(workdir.join("live.csv"), "X,GroupA,GroupB\n1,10,20\n2,15,25\n")?;
 
     let mut state = McpServerState::with_control_port(port)?.with_control_token(token)?;
-    assert!(state.set_workdir(Some(&workdir)).is_err(), "combining control_port and workdir must be rejected");
+    assert!(state.set_workdir(Some(workdir)).is_err(), "combining control_port and workdir must be rejected");
     let probe = curvebook_mcp::call_tool(&mut state, "command_run", json!({ "command_id": "ui.navigator.toggle", "params": {} }))
         .map_err(|e| format!("{e:?}"))?;
     if !loopback_required()
@@ -209,15 +216,13 @@ fn r1_s12_09_live_attach_forwards_tools_and_resources() -> Result<(), Box<dyn st
     {
         stop.store(true, Ordering::Relaxed);
         let _ = server_thread.join();
-        let _ = std::fs::remove_dir_all(&workdir);
         return Ok(());
     }
 
-    verify_live_attach_end_to_end(&mut state, &workdir)?;
+    verify_live_attach_end_to_end(&mut state, workdir)?;
     drop(state);
     stop.store(true, Ordering::Relaxed);
     let thread_res = server_thread.join().map_err(|_| "TCP server thread panicked")?;
     thread_res.map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;
-    let _ = std::fs::remove_dir_all(&workdir);
     Ok(())
 }

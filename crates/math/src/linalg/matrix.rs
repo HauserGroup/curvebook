@@ -61,6 +61,31 @@ impl DenseMatrix {
         Ok(Self { nrows, ncols, data })
     }
 
+    /// Overwrite `self` with an `nrows x ncols` row-major slice, reusing the existing backing
+    /// allocation when capacity suffices.
+    pub(crate) fn copy_from_row_major(&mut self, nrows: usize, ncols: usize, src: &[f64]) -> Result<(), MathError> {
+        let Some(expected) = nrows.checked_mul(ncols) else {
+            return Err(MathError::InvalidParameter { name: "matrix_elements", value: f64::INFINITY });
+        };
+        if expected > MAX_MATRIX_ELEMENTS {
+            return Err(MathError::InvalidParameter { name: "matrix_elements", value: expected as f64 });
+        }
+        if src.len() != expected {
+            return Err(MathError::DimensionMismatch { expected, actual: src.len() });
+        }
+        self.nrows = nrows;
+        self.ncols = ncols;
+        self.data.clear();
+        self.data.extend_from_slice(src);
+        Ok(())
+    }
+
+    /// Allocate an empty `0 x 0` matrix with pre-reserved element capacity for workspace reuse.
+    #[must_use]
+    pub(crate) fn empty_with_capacity(cap: usize) -> Self {
+        Self { nrows: 0, ncols: 0, data: Vec::with_capacity(cap.min(MAX_MATRIX_ELEMENTS)) }
+    }
+
     /// Construct an `nrows x ncols` matrix from column-major `cols` (`nrows * ncols` elements).
     ///
     /// # Errors

@@ -133,6 +133,7 @@ pub struct TransformModalsEguiState {
     pub rand_proportional_allocation: bool,
     pub exclude_session_synced: bool,
     pub pending_standalone_transform_params: Option<Value>,
+    pub(super) extract_preview_cache: Option<(u64, Result<Option<curvebook_transform::MvPivotShapePreview>, String>)>,
 }
 
 impl Default for TransformModalsEguiState {
@@ -195,6 +196,7 @@ impl Default for TransformModalsEguiState {
             rand_proportional_allocation: true,
             exclude_session_synced: false,
             pending_standalone_transform_params: None,
+            extract_preview_cache: None,
         }
     }
 }

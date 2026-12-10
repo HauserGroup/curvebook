@@ -959,8 +959,8 @@ fn fitted_curve_overlay_schema() -> SchemaNode {
     .with_title("FittedCurveOverlay")
 }
 
-fn graph_spec_schema() -> SchemaNode {
-    let axis = object_schema(
+fn axis_spec_schema() -> SchemaNode {
+    object_schema(
         vec![
             ("title", title_string_schema()),
             (
@@ -975,16 +975,20 @@ fn graph_spec_schema() -> SchemaNode {
         ],
         &["title", "segments", "stroke_width_pt"],
         true,
-    );
+    )
+    .with_title("AxisSpec")
+}
+
+fn graph_spec_schema() -> SchemaNode {
     object_schema(
         vec![
             ("primary_source_sheet_id", ref_schema(SheetId::schema_name())),
             ("canvas_size_pt", ref_schema("SizePt")),
             ("paper_fill", nullable_schema(ref_schema("Rgba8"))),
             ("title", title_string_schema()),
-            ("x_axis", axis.clone()),
-            ("y_axis", axis.clone()),
-            ("y2_axis", nullable_schema(axis)),
+            ("x_axis", ref_schema("AxisSpec")),
+            ("y_axis", ref_schema("AxisSpec")),
+            ("y2_axis", nullable_schema(ref_schema("AxisSpec"))),
             ("estimation", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
             ("volcano", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
         ],
@@ -1325,6 +1329,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("ResultScalarEntry", result_scalar_entry_schema())
     .with_def("PairwiseComparisonRecord", pairwise_comparison_record_schema())
     .with_def("FittedCurveOverlay", fitted_curve_overlay_schema())
+    .with_def("AxisSpec", axis_spec_schema())
     .with_def("GraphSpec", graph_spec_schema())
     .with_def("LayoutSpec", layout_spec_schema())
     .with_def("DataSheet", data_sheet_schema())

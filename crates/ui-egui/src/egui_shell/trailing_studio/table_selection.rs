@@ -141,6 +141,29 @@ pub(super) fn render_table_selection_studio(
         return;
     };
 
+    render_table_summary_and_excluded_pill(ui, app, ds, excluded_cache, tokens, meta);
+    render_table_display_decimals_section(ui, app, ds, state, &ctx_in, meta, intents);
+
+    if let Some(current_mode) = sheet_subcolumn_mode(ds) {
+        render_subcolumn_mode_section(ui, ds, current_mode, app.mutation_seq(), state, ctx_in, meta, intents);
+    } else {
+        state.pending_subcolumn_confirm = None;
+    }
+
+    render_table_selection_subset_section(ui, app, ds, state, &ctx_in, meta, intents);
+    render_table_linked_regions_and_format_section(ui, doc, ds, &ctx_in, meta, intents);
+}
+
+fn render_table_summary_and_excluded_pill(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ds: &DataSheet,
+    excluded_cache: &mut ExcludedCellCountCache,
+    tokens: &crate::egui_shell::Tokens,
+    meta: &mut FrameInspectMeta,
+) {
+    let locale = tokens.locale;
+    let doc = app.document();
     let arch_label = table_kind_label(locale, ds.kind());
     let meta_text = format!("{}  ·  {} × {}", arch_label, ds.archetype.row_count(), ds.archetype.column_count());
     egui::Frame::NONE
@@ -196,7 +219,19 @@ pub(super) fn render_table_selection_studio(
             None,
         );
     }
+}
 
+fn render_table_display_decimals_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ds: &DataSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     studio_section_header(ui, tokens, tr(locale, "inspector.table.display_decimals"), None, true);
     let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
     let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
@@ -244,13 +279,20 @@ pub(super) fn render_table_selection_studio(
             }
         }
     }
+}
 
-    if let Some(current_mode) = sheet_subcolumn_mode(ds) {
-        render_subcolumn_mode_section(ui, ds, current_mode, app.mutation_seq(), state, ctx_in, meta, intents);
-    } else {
-        state.pending_subcolumn_confirm = None;
-    }
-
+fn render_table_selection_subset_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ds: &DataSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let doc = app.document();
     studio_section_header(ui, tokens, tr(locale, "inspector.table.selection_subset"), None, true);
     let resolved_sel = crate::egui_shell::data_grid::resolve_grid_selection(app, ds);
     let selection_in_other_sheet = app.grid.selection_sheet_id().is_some_and(|sid| sid != &ds.id);
@@ -341,7 +383,18 @@ pub(super) fn render_table_selection_studio(
     {
         intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": gid.as_str() }));
     }
+}
 
+fn render_table_linked_regions_and_format_section(
+    ui: &mut egui::Ui,
+    doc: &ProjectDocument,
+    ds: &DataSheet,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     if !ds.linked_regions.is_empty() {
         ui.add_space(6.0);
         widgets::subheader_name(ui, tr(locale, "inspector.table.linked_regions"));

@@ -235,7 +235,7 @@ pub fn lilliefors_d_from_sorted(sorted_values: &[f64]) -> Result<f64, MathError>
     let nf = n as f64;
     let mut d_max = 0.0_f64;
     for (i, &x) in sorted_values.iter().enumerate() {
-        let f_z = norm_cdf((x - moments.mean) / sd);
+        let f_z = norm_cdf(crate::normality::standardize_safe(x, moments.mean, sd));
         let d_plus = ((i + 1) as f64) / nf - f_z;
         let d_minus = f_z - (i as f64) / nf;
         d_max = d_max.max(d_plus).max(d_minus);
@@ -340,5 +340,15 @@ mod tests {
             let p_hat = lilliefors_p_value(d_05, n).unwrap();
             assert!((p_hat - 0.05).abs() < 0.001, "D&W Table 1 alpha=0.05 at n={n}: got p={p_hat}");
         }
+    }
+
+    #[test]
+    fn lilliefors_d_is_scale_invariant_at_extreme_opposite_signs() {
+        // CB-377: asymmetric ±1e308 sample where `x - mean` overflows f64::MAX.
+        let unit = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 1.0];
+        let extreme: Vec<f64> = unit.iter().map(|&v| v * 1e308).collect();
+        let d_unit = lilliefors_d_from_sorted(&unit).unwrap();
+        let d_ext = lilliefors_d_from_sorted(&extreme).unwrap();
+        assert!((d_ext - d_unit).abs() <= 1e-12, "d_ext={d_ext} vs d_unit={d_unit}");
     }
 }

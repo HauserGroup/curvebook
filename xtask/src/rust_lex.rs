@@ -15,11 +15,11 @@ pub(crate) fn count_newlines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&b| b == b'\n').count()
 }
 #[must_use]
-pub(crate) fn skip_line_comment_end(bytes: &[u8], start: usize) -> usize {
+fn skip_line_comment_end(bytes: &[u8], start: usize) -> usize {
     bytes[start.saturating_add(2)..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |r| start + 2 + r)
 }
 #[must_use]
-pub(crate) fn skip_block_comment_end(bytes: &[u8], start: usize) -> usize {
+fn skip_block_comment_end(bytes: &[u8], start: usize) -> usize {
     let (mut depth, mut i) = (1usize, start.saturating_add(2));
     while i < bytes.len() && depth > 0 {
         match bytes.get(i..i + 2) {
@@ -75,7 +75,7 @@ fn raw_string_body_end(bytes: &[u8], prefix_end: usize, close_end: usize, hashes
 
 /// Parse a Rust character or byte-character literal (`'x'`, `b'x'`, `'\n'`, `'\u{1234}'`) at `start`.
 #[must_use]
-pub(crate) fn find_char_literal_span(src: &str, start: usize) -> Option<(usize, usize)> {
+fn find_char_literal_span(src: &str, start: usize) -> Option<(usize, usize)> {
     let bytes = src.as_bytes();
     let (q_pos, is_byte) = match *bytes.get(start)? {
         b'b' if bytes.get(start + 1) == Some(&b'\'') && !prev_is_ident(bytes, start) => (start + 1, true),
@@ -462,13 +462,110 @@ impl<'a> RustLexer<'a> {
     pub(crate) const fn is_eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
-    fn peek(&self) -> Option<u8> {
+    pub(crate) fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
+    }
+    pub(crate) fn peek_bytes(&self, len: usize) -> Option<&'a [u8]> {
+        self.bytes.get(self.pos..self.pos.checked_add(len)?)
+    }
+    pub(crate) fn skip_whitespace(&mut self) -> bool {
+        let start = self.pos;
+        while self.peek().is_some_and(|b| b.is_ascii_whitespace()) {
+            self.advance_one();
+        }
+        self.pos > start
     }
     pub(crate) fn advance_one(&mut self) -> Option<u8> {
         let b = *self.bytes.get(self.pos)?;
         (self.pos, self.line) = (self.pos + 1, self.line + usize::from(b == b'\n'));
         Some(b)
+    }
+    pub(crate) fn advance_char(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.pos)?;
+        let step = self.src.get(self.pos..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
+        (self.pos, self.line) = (self.pos + step, self.line + usize::from(b == b'\n'));
+        Some(b)
+    }
+
+    /// Consume a line or block comment. Returns `None` if not at a comment, `Some(None)` for a
+    /// non-doc comment, or `Some(Some((is_inner, trimmed_body)))` for a doc comment (`//!`, `///`,
+    /// `/*!`, `/**`).
+    pub(crate) fn try_read_doc_or_skip_comment(&mut self) -> Option<Option<(bool, &'a str)>> {
+        if self.peek_bytes(2) == Some(b"//") {
+            let end = skip_line_comment_end(self.bytes, self.pos);
+            let slice = self.src.get(self.pos..end).unwrap_or("");
+            let doc = if let Some(inner) = slice.strip_prefix("//!") {
+                Some((true, inner.trim()))
+            } else {
+                slice.strip_prefix("///").filter(|s| !s.starts_with('/')).map(|outer| (false, outer.trim()))
+            };
+            self.pos = end + usize::from(self.bytes.get(end) == Some(&b'\n'));
+            self.line += usize::from(self.pos > end);
+            return Some(doc);
+        }
+        if self.peek_bytes(2) == Some(b"/*") {
+            let is_inner = self.bytes.get(self.pos + 2) == Some(&b'!');
+            let is_outer = self.bytes.get(self.pos + 2) == Some(&b'*') && !matches!(self.bytes.get(self.pos + 3), Some(b'*' | b'/'));
+            let end = skip_block_comment_end(self.bytes, self.pos);
+            let doc = (is_inner || is_outer).then(|| self.src.get(self.pos + 3..end.saturating_sub(2)).map(|body| (is_inner, body.trim()))).flatten();
+            (self.line, self.pos) = (self.line + count_newlines(&self.bytes[self.pos..end]), end);
+            return Some(doc);
+        }
+        None
+    }
+
+    /// Skip a raw string, quoted string, or character literal. Returns `Some(true)` for a string
+    /// literal, `Some(false)` for a char literal, or `None` if not at a literal.
+    pub(crate) fn try_skip_string_or_char(&mut self) -> Option<bool> {
+        if let Some((_, end, _)) = find_raw_string_span(self.bytes, self.pos) {
+            self.line += count_newlines(&self.bytes[self.pos..end]);
+            self.pos = end;
+            return Some(true);
+        }
+        let is_prefixed_str =
+            matches!(self.peek(), Some(b'b' | b'c')) && self.bytes.get(self.pos + 1) == Some(&b'"') && !prev_is_ident(self.bytes, self.pos);
+        if self.peek() == Some(b'"') || is_prefixed_str {
+            let q = self.pos + usize::from(is_prefixed_str);
+            let end = skip_quoted_string_end(self.bytes, q);
+            self.line += count_newlines(&self.bytes[self.pos..end]);
+            self.pos = end;
+            return Some(true);
+        }
+        if self.try_skip_char_literal() {
+            return Some(false);
+        }
+        None
+    }
+
+    /// Consume a Rust attribute (`#[...]` or `#![...]`), returning `(is_inner, trimmed_body)`.
+    pub(crate) fn try_read_attribute(&mut self) -> Option<(bool, &'a str)> {
+        let is_inner = if self.peek_bytes(3) == Some(b"#![") {
+            true
+        } else if self.peek_bytes(2) == Some(b"#[") {
+            false
+        } else {
+            return None;
+        };
+        let open = self.pos + 1 + usize::from(is_inner);
+        self.pos = open;
+        let mut depth = 0usize;
+        while !self.is_eof() {
+            if self.try_read_comment().is_some() || self.try_skip_string_or_char().is_some() {
+                continue;
+            }
+            if let Some(b) = self.advance_one() {
+                if b == b'[' {
+                    depth += 1;
+                } else if b == b']' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        let inside = self.src.get(open + 1..self.pos.saturating_sub(1)).unwrap_or_default().trim();
+        Some((is_inner, inside))
     }
 
     pub(crate) fn try_read_comment(&mut self) -> Option<(usize, &'a str)> {
@@ -590,6 +687,13 @@ impl<'a> RustLexer<'a> {
         };
         push_char_with_line(text, byte_lines, ch, esc_line);
     }
+}
+
+pub(crate) fn parse_string_literal(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let mut lex = RustLexer::new(s);
+    let lit = lex.try_read_raw_string().or_else(|| lex.try_read_quoted_string())?;
+    lex.is_eof().then_some(lit.text)
 }
 
 pub(crate) fn push_char_with_line(text: &mut String, byte_lines: &mut Vec<usize>, ch: char, line: usize) {

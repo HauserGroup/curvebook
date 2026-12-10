@@ -950,7 +950,7 @@ impl DesktopHostRuntime {
         if let Some(existing_id) = self.find_open_window_for_path(&path)
             && existing_id != window_id
         {
-            self.focused_window = Some(existing_id);
+            let _ = self.focus_window(existing_id)?;
             return Ok(DesktopEventOutcome {
                 opened_window_id: Some(existing_id),
                 ..DesktopEventOutcome::window_action(true, existing_id, "file.focused_existing_window")
@@ -1208,6 +1208,7 @@ impl DesktopHostRuntime {
             NothingSelected,
         }
 
+        let flavors = self.clipboard_adapter.preferred_flavors();
         let target = {
             let win = self.window_mut(window_id)?;
             if win.app.inline_editor.active {
@@ -1226,7 +1227,7 @@ impl DesktopHostRuntime {
             {
                 CopyTarget::Bundle {
                     sheet_id: sheet_id.clone(),
-                    bundle: Box::new(ClipboardBundle::from_sheet(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI)?),
+                    bundle: Box::new(ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)?),
                 }
             } else {
                 CopyTarget::NothingSelected
@@ -1293,7 +1294,8 @@ impl DesktopHostRuntime {
         let Some(sheet_id) = sheet_id else {
             return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.copy_nothing_selected"));
         };
-        let bundle = ClipboardBundle::from_sheet(self.window(window_id)?.app.session(), &sheet_id, dpi)?;
+        let flavors = self.clipboard_adapter.preferred_flavors();
+        let bundle = ClipboardBundle::from_sheet_with_flavors(self.window(window_id)?.app.session(), &sheet_id, dpi, flavors)?;
         let write_res =
             if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
         let mut meta = serde_json::Map::new();

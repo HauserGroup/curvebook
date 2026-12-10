@@ -82,6 +82,45 @@ impl Drop for TempDirGuard {
 
 pub use crate::metrics::{assert_close, assert_rel_close};
 
+/// Fallible absolute-tolerance check returning a formatted error instead of panicking.
+///
+/// # Errors
+/// Returns `Err(String)` when `actual` is non-finite or `|actual - expected| > tol`.
+pub fn check_close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), String> {
+    if !actual.is_finite() || (actual - expected).abs() > tol {
+        return Err(format!("{label}: expected {expected} +/- {tol}, got {actual}"));
+    }
+    Ok(())
+}
+
+/// RAII workspace pair (`workdir` + sibling `outside` directory) inside a managed [`TempDirGuard`].
+#[derive(Debug)]
+pub struct WorkdirPairGuard {
+    _guard: TempDirGuard,
+    /// Root temporary directory containing both `workdir` and `outside`.
+    pub root: PathBuf,
+    /// Confined working directory (`root/workdir`).
+    pub workdir: PathBuf,
+    /// Sibling directory outside `workdir` (`root/outside`).
+    pub outside: PathBuf,
+}
+
+impl WorkdirPairGuard {
+    /// Create a fresh temporary root containing empty `workdir/` and `outside/` subdirectories.
+    ///
+    /// # Errors
+    /// Returns an I/O error if creating the root or either subdirectory fails.
+    pub fn new(label: &str) -> std::io::Result<Self> {
+        let guard = TempDirGuard::new(label)?;
+        let root = guard.path().to_path_buf();
+        let workdir = root.join("workdir");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&workdir)?;
+        std::fs::create_dir_all(&outside)?;
+        Ok(Self { _guard: guard, root, workdir, outside })
+    }
+}
+
 /// Locate an external CLI tool on `PATH` (with a macOS `/Library/TeX/texbin` fallback for TeX engines).
 #[must_use]
 pub fn find_tool_on_path(bin: &str) -> Option<PathBuf> {

@@ -292,9 +292,20 @@ fn render_export_body(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ExportBodyCtx { app, sheet_id, is_graph, is_layout, target_valid, body_w, tokens } = ctx;
+    render_export_scope_and_target_section(ui, &ctx, state, meta);
+    render_export_format_section(ui, &ctx, state, meta, intents);
+
+    let ef = &ctx.app.canvas_dialogs.export_figure;
+    let is_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Svg);
+    let is_opaque_format = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg);
+
+    render_export_dimensions_section(ui, &ctx, is_vector, state, meta, intents);
+    render_export_appearance_and_defaults_section(ui, &ctx, is_opaque_format, state, meta, intents);
+}
+
+fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, state: &mut AppModalsEguiState, meta: &mut FrameInspectMeta) {
+    let ExportBodyCtx { app, sheet_id, is_graph, is_layout, body_w, tokens, .. } = *ctx;
     let locale = normalize_locale(&app.locale);
-    let ef = &app.canvas_dialogs.export_figure;
     let selected_renderables = gallery_selected_renderable_ids(app);
     if !selected_renderables.is_empty() && (app.nav.gallery.open || state.export_selected_gallery_scope || selected_renderables.len() > 1) {
         ui.label(egui::RichText::new(tr(locale, "export.scope.label")).strong());
@@ -350,7 +361,17 @@ fn render_export_body(
     };
     ui.label(egui::RichText::new(target_kind_lbl).color(tokens.text_muted));
     ui.add_space(4.0);
+}
 
+fn render_export_format_section(
+    ui: &mut Ui,
+    ctx: &ExportBodyCtx<'_>,
+    state: &mut AppModalsEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ExportBodyCtx { app, is_layout, target_valid, body_w, tokens, .. } = *ctx;
+    let ef = &app.canvas_dialogs.export_figure;
     // Format selector (`PDF`, `SVG`, conditional `EMF`, `PNG`, `TIFF`).
     ui.label(egui::RichText::new("Format").strong());
     ui.horizontal_wrapped(|ui| {
@@ -403,10 +424,18 @@ fn render_export_body(
             state.export_emf_selected = true;
         }
     });
+}
 
-    let is_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Svg);
-    let is_opaque_format = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg);
-
+fn render_export_dimensions_section(
+    ui: &mut Ui,
+    ctx: &ExportBodyCtx<'_>,
+    is_vector: bool,
+    state: &mut AppModalsEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ExportBodyCtx { app, sheet_id, body_w, tokens, .. } = *ctx;
+    let ef = &app.canvas_dialogs.export_figure;
     ui.add_space(6.0);
     // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
     let dpi_cfg = ScrubUnitFieldConfig {
@@ -494,7 +523,7 @@ fn render_export_body(
     if let Some(reason) = dim_disabled_reason {
         lock_chk.clone().on_disabled_hover_text(reason);
     }
-    FormCtx::modal(ui, ctx.tokens, meta).record_response(
+    FormCtx::modal(ui, tokens, meta).record_response(
         &lock_chk,
         "export.lock_aspect_ratio",
         "checkbox",
@@ -555,7 +584,18 @@ fn render_export_body(
         next.set_height_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
+}
 
+fn render_export_appearance_and_defaults_section(
+    ui: &mut Ui,
+    ctx: &ExportBodyCtx<'_>,
+    is_opaque_format: bool,
+    state: &AppModalsEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let ExportBodyCtx { app, body_w, tokens, .. } = *ctx;
+    let ef = &app.canvas_dialogs.export_figure;
     ui.add_space(6.0);
     // Transparency (blocked for opaque PDF / EMF / JPG).
     let mut transparent = ef.transparent_bg && !is_opaque_format;
@@ -564,7 +604,7 @@ fn render_export_body(
     if let Some(reason) = trans_tip {
         trans_chk.clone().on_disabled_hover_text(reason);
     }
-    FormCtx::modal(ui, ctx.tokens, meta).record_response(
+    FormCtx::modal(ui, tokens, meta).record_response(
         &trans_chk,
         "export.transparent_bg",
         "checkbox",
@@ -637,7 +677,7 @@ fn render_export_body(
         ui.set_max_width(body_w);
         let mut open_folder = ef.open_folder_after_export;
         let open_chk = ui.checkbox(&mut open_folder, "Open folder after export");
-        FormCtx::modal(ui, ctx.tokens, meta).record_response(
+        FormCtx::modal(ui, tokens, meta).record_response(
             &open_chk,
             "export.open_folder_after_export",
             "checkbox",

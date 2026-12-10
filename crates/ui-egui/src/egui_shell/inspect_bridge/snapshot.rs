@@ -1,6 +1,6 @@
 //! `UiTreeSnapshot` (`ui.inspect`) construction from AccessKit and `FrameInspectMeta` (`R15.1`–`R15.5`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use curvebook_doc::TableArchetype;
 use egui::{Pos2, Rect, Vec2};
@@ -92,7 +92,7 @@ pub(super) fn entry_belongs_to_scope(entry: &FrameInspectNodeMeta, scope_tag: &s
     match scope_tag {
         "toolbar" => wid.starts_with("toolbar."),
         "menus" => wid.starts_with("menu."),
-        "tabs" => wid.starts_with("tab.") || wid.starts_with("result.tab."),
+        "tabs" => wid.starts_with("tab.") || wid.contains(".tab.") || entry.role == "tab",
         "canvas" => {
             wid.starts_with("canvas.")
                 || wid.starts_with("center.pane.")
@@ -527,8 +527,21 @@ pub fn inspect_live_egui_snapshot(app: &UiApp, metrics: ViewportMetrics, scope: 
     build_ui_tree_snapshot_from_egui_with_views(app, &views, &meta, last_ak.as_ref(), scope, include_bounds, metrics)
 }
 
-fn lookup_bounds_px(meta: &FrameInspectMeta, wid: &str, include_bounds: bool) -> Option<[f64; 4]> {
-    include_bounds.then(|| meta.find_by_widget_id(wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, meta.scale_factor))).flatten()
+fn build_meta_index(meta: &FrameInspectMeta) -> HashMap<&str, &FrameInspectNodeMeta> {
+    let mut index = HashMap::with_capacity(meta.entries.len());
+    for entry in &meta.entries {
+        index.entry(entry.widget_id.as_str()).or_insert(entry);
+    }
+    index
+}
+
+fn lookup_bounds_px_indexed(
+    meta_index: &HashMap<&str, &FrameInspectNodeMeta>,
+    scale_factor: f32,
+    wid: &str,
+    include_bounds: bool,
+) -> Option<[f64; 4]> {
+    include_bounds.then(|| meta_index.get(wid).and_then(|e| clipped_rect_to_bounds_px(e.clipped_rect, scale_factor))).flatten()
 }
 
 fn navigator_section_slug(section: curvebook_doc::SheetSection) -> &'static str {
@@ -541,17 +554,22 @@ fn navigator_section_slug(section: curvebook_doc::SheetSection) -> &'static str 
     }
 }
 
-fn build_menus_snapshot(app: &UiApp, meta: &FrameInspectMeta, include_bounds: bool) -> Vec<UiMenuSnapshot> {
+fn build_menus_snapshot(
+    app: &UiApp,
+    meta_index: &HashMap<&str, &FrameInspectNodeMeta>,
+    scale_factor: f32,
+    include_bounds: bool,
+) -> Vec<UiMenuSnapshot> {
     menu_bar_tooltips(app)
         .into_iter()
         .map(|sec| {
-            let bounds = lookup_bounds_px(meta, sec.menu_key, include_bounds);
+            let bounds = lookup_bounds_px_indexed(meta_index, scale_factor, sec.menu_key, include_bounds);
             let items = sec
                 .items
                 .into_iter()
                 .map(|item| {
                     let widget_id = format!("menu.{}", item.command_id);
-                    let item_bounds = lookup_bounds_px(meta, &widget_id, include_bounds);
+                    let item_bounds = lookup_bounds_px_indexed(meta_index, scale_factor, &widget_id, include_bounds);
                     UiWidgetNode {
                         widget_id,
                         role: String::from("menuitem"),
@@ -569,13 +587,18 @@ fn build_menus_snapshot(app: &UiApp, meta: &FrameInspectMeta, include_bounds: bo
         .collect()
 }
 
-fn build_navigator_snapshot(app: &UiApp, meta: &FrameInspectMeta, include_bounds: bool) -> Vec<UiNavigatorSheetNode> {
+fn build_navigator_snapshot(
+    app: &UiApp,
+    meta_index: &HashMap<&str, &FrameInspectNodeMeta>,
+    scale_factor: f32,
+    include_bounds: bool,
+) -> Vec<UiNavigatorSheetNode> {
     let mut out = Vec::new();
     for folder in &app.nav.folders {
         let sec_slug = navigator_section_slug(folder.section);
         for entry in &folder.entries {
             let wid = format!("nav.sheet.{}", entry.sheet_id.as_str());
-            let bounds = lookup_bounds_px(meta, &wid, include_bounds);
+            let bounds = lookup_bounds_px_indexed(meta_index, scale_factor, &wid, include_bounds);
             out.push(UiNavigatorSheetNode {
                 widget_id: wid,
                 sheet_id: entry.sheet_id.as_str().to_owned(),
@@ -604,6 +627,7 @@ fn build_canvas_snapshot(
         && let Some(gs) = doc.graph_sheet(active_id)
         && let Ok(scene) = app.session().render_sheet_scene(&gs.id)
     {
+        let mut seen_ids: HashSet<String> = nodes.iter().map(|n| n.widget_id.clone()).collect();
         let paper_and_scene =
             cv.last_active_paper_sheet_id.as_ref().filter(|id| *id == &gs.id).and_then(|_| cv.last_paper_rect_pt.zip(cv.last_scene_size_pt));
         for pt in scene.plotted_points.iter().take(500) {
@@ -612,7 +636,7 @@ fn build_canvas_snapshot(
             } else {
                 format!("canvas.point.{}.{}", pt.source_cell.col, pt.source_cell.row)
             };
-            if nodes.iter().any(|n| n.widget_id == wid) {
+            if !seen_ids.insert(wid.clone()) {
                 continue;
             }
             let bounds = if include_bounds
@@ -769,6 +793,7 @@ fn build_ui_tree_snapshot_inner(
             .collect()
     };
 
+    let meta_index = build_meta_index(meta);
     let toolbar = scope_wants(scope, "toolbar").then(|| collect_scope("toolbar"));
 
     let dialog = build_dialog_snapshot_from_meta(app, views, meta, &ak, include_bounds, host_close_dialog_open);
@@ -776,12 +801,13 @@ fn build_ui_tree_snapshot_inner(
 
     let tabs = if scope_wants(scope, "tabs") {
         let mut combined = collect_scope("tabs");
+        let mut seen_tabs: HashSet<String> = combined.iter().map(|n| n.widget_id.clone()).collect();
         if let Some(rs) = doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)) {
             let active_idx = if rs.tabs.is_empty() { 0 } else { app.canvas_dialogs.result_view.active_tab_index.min(rs.tabs.len() - 1) };
             for (idx, tab) in rs.tabs.iter().enumerate() {
                 let wid = format!("result.tab.{}", tab.id);
-                if !combined.iter().any(|n| n.widget_id == wid) {
-                    let bounds = lookup_bounds_px(meta, &wid, include_bounds);
+                if seen_tabs.insert(wid.clone()) {
+                    let bounds = lookup_bounds_px_indexed(&meta_index, meta.scale_factor, &wid, include_bounds);
                     combined.push(UiWidgetNode {
                         widget_id: wid,
                         role: String::from("tab"),
@@ -797,7 +823,7 @@ fn build_ui_tree_snapshot_inner(
         }
         if let Some(ref dlg) = dialog {
             for dt in &dlg.tabs {
-                if !combined.iter().any(|n| n.widget_id == dt.widget_id) {
+                if seen_tabs.insert(dt.widget_id.clone()) {
                     combined.push(dt.clone());
                 }
             }
@@ -809,11 +835,14 @@ fn build_ui_tree_snapshot_inner(
 
     let dialog_out = if scope_wants(scope, "dialog") { dialog } else { None };
 
-    let grid_cells = scope_wants(scope, "grid").then(|| build_egui_grid_cells_snapshot(app, meta, include_bounds, collect_scope("grid"))).flatten();
+    let grid_cells = scope_wants(scope, "grid")
+        .then(|| build_egui_grid_cells_snapshot(app, &meta_index, meta.scale_factor, include_bounds, collect_scope("grid")))
+        .flatten();
 
-    let menus: Option<Vec<UiMenuSnapshot>> = scope_wants(scope, "menus").then(|| build_menus_snapshot(app, meta, include_bounds));
+    let menus: Option<Vec<UiMenuSnapshot>> =
+        scope_wants(scope, "menus").then(|| build_menus_snapshot(app, &meta_index, meta.scale_factor, include_bounds));
     let navigator_sheets: Option<Vec<UiNavigatorSheetNode>> =
-        scope_wants(scope, "navigator").then(|| build_navigator_snapshot(app, meta, include_bounds));
+        scope_wants(scope, "navigator").then(|| build_navigator_snapshot(app, &meta_index, meta.scale_factor, include_bounds));
 
     let canvas_elements = if scope_wants(scope, "canvas") {
         build_canvas_snapshot(app, &views.canvas_view, meta, collect_scope("canvas"), include_bounds)
@@ -907,18 +936,21 @@ fn build_ui_tree_snapshot_inner(
 
 fn build_egui_grid_cells_snapshot(
     app: &UiApp,
-    meta: &FrameInspectMeta,
+    meta_index: &HashMap<&str, &FrameInspectNodeMeta>,
+    scale_factor: f32,
     include_bounds: bool,
     mut egui_grid: Vec<UiWidgetNode>,
 ) -> Option<Vec<UiWidgetNode>> {
     let ds = app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id))?;
+
+    let mut seen_ids: HashSet<String> = egui_grid.iter().map(|n| n.widget_id.clone()).collect();
 
     // Alias `grid.xcell.{r}.{s}` -> `grid.x.{r}.{s}` when absent so legacy callers resolve bounds.
     let mut x_aliases = Vec::new();
     for node in &egui_grid {
         if let Some(rest) = node.widget_id.strip_prefix("grid.xcell.") {
             let alias_id = format!("grid.x.{rest}");
-            if !egui_grid.iter().any(|n| n.widget_id == alias_id) {
+            if seen_ids.insert(alias_id.clone()) {
                 let mut alias = node.clone();
                 alias.widget_id = alias_id;
                 x_aliases.push(alias);
@@ -930,8 +962,8 @@ fn build_egui_grid_cells_snapshot(
     if let TableArchetype::MultipleVariables(mv) = &ds.archetype {
         for (col_idx, var) in mv.variables.iter().enumerate() {
             let wid = format!("formula_bar.open_col.{col_idx}");
-            if !egui_grid.iter().any(|n| n.widget_id == wid) {
-                let bounds = lookup_bounds_px(meta, &format!("mv_formula.role_badge.{col_idx}"), include_bounds);
+            if seen_ids.insert(wid.clone()) {
+                let bounds = lookup_bounds_px_indexed(meta_index, scale_factor, &format!("mv_formula.role_badge.{col_idx}"), include_bounds);
                 egui_grid.push(UiWidgetNode {
                     widget_id: wid,
                     role: String::from("button"),
@@ -964,10 +996,13 @@ fn build_egui_grid_cells_snapshot(
             ("formula_bar.cancel", "button", "Cancel Formula", None, base_enabled, base_reason),
         ];
         for (wid, role, label, val, enabled, disabled_reason) in fb_nodes {
-            if let Some(existing) = egui_grid.iter_mut().find(|n| n.widget_id == wid) {
-                existing.enabled = enabled;
-                existing.disabled_reason = disabled_reason;
+            if seen_ids.contains(wid) {
+                if let Some(existing) = egui_grid.iter_mut().find(|n| n.widget_id == wid) {
+                    existing.enabled = enabled;
+                    existing.disabled_reason = disabled_reason;
+                }
             } else {
+                seen_ids.insert(String::from(wid));
                 egui_grid.push(UiWidgetNode {
                     widget_id: String::from(wid),
                     role: String::from(role),
@@ -976,7 +1011,7 @@ fn build_egui_grid_cells_snapshot(
                     value: val,
                     enabled,
                     disabled_reason,
-                    bounds: lookup_bounds_px(meta, wid, include_bounds),
+                    bounds: lookup_bounds_px_indexed(meta_index, scale_factor, wid, include_bounds),
                 });
             }
         }

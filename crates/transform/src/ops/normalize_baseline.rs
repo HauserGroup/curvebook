@@ -960,7 +960,7 @@ fn apply_baseline_spread_cell(
     apply_baseline_transform(cell, b_opt, row, col_title, "spread", warnings, |s, b| baseline_spread_scale(b, operation).map(|sc| s * sc));
 }
 
-fn apply_baseline_op(v: f64, b: f64, op: BaselineOperation) -> Option<f64> {
+pub(crate) fn apply_baseline_op(v: f64, b: f64, op: BaselineOperation) -> Option<f64> {
     if !v.is_finite() || !b.is_finite() {
         return None;
     }

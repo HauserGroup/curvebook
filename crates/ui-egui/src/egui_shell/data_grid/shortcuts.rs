@@ -60,10 +60,18 @@ pub(super) fn push_x_range_clear_intents(ds: &DataSheet, r0: usize, r1: usize, s
         intents.push_engine("table.setXCells", json!({ "sheet_id": ds.id.as_str(), "row": r0, "subcol": s0, "value": serde_json::Value::Null }));
         return;
     }
-    let null_values = vec![serde_json::Value::Null; r1 - r0 + 1];
-    for subcol in s0..=s1 {
-        intents.push_engine("table.setXCells", json!({ "sheet_id": ds.id.as_str(), "start_row": r0, "subcol": subcol, "values": null_values }));
-    }
+    intents.push_engine(
+        "table.setXCells",
+        json!({
+            "sheet_id": ds.id.as_str(),
+            "clear_range": {
+                "row_start": r0,
+                "row_end": r1,
+                "subcol_start": s0,
+                "subcol_end": s1,
+            },
+        }),
+    );
 }
 
 pub(super) fn push_x_range_exclude_intent(ds: &DataSheet, r0: usize, r1: usize, s0: usize, s1: usize, intents: &mut PendingUiIntents) {
@@ -366,8 +374,7 @@ pub fn resolve_grid_selection(app: &UiApp, ds: &DataSheet) -> Option<ResolvedGri
         return None;
     }
     let sheet_coords = app.grid.selected_coords_for_sheet(&ds.id);
-    let has_discontig = sheet_coords.len() > 1 || (!sheet_coords.is_empty() && app.grid.tool.anchor == app.grid.tool.active);
-    if has_discontig {
+    if app.grid.has_discontiguous_selection_for_sheet(&ds.id) {
         let coords: Vec<GridCellCoord> = sheet_coords
             .iter()
             .copied()
@@ -380,36 +387,8 @@ pub fn resolve_grid_selection(app: &UiApp, ds: &DataSheet) -> Option<ResolvedGri
     (!ranges.is_empty()).then_some(ResolvedGridSelection::Ranges(ranges))
 }
 
-fn range_contains_coord(range: SheetCellRange, coord: CellCoord) -> bool {
-    let min_r = range.start.row.min(range.end.row);
-    let max_r = range.start.row.max(range.end.row);
-    let a_cs = (range.start.col, range.start.subcol);
-    let b_cs = (range.end.col, range.end.subcol);
-    let (min_cs, max_cs) = if a_cs <= b_cs { (a_cs, b_cs) } else { (b_cs, a_cs) };
-    let cs = (coord.col, coord.subcol);
-    coord.row >= min_r && coord.row <= max_r && cs >= min_cs && cs <= max_cs
-}
-
 fn range_overlaps_linked_region(range: SheetCellRange, reg: &curvebook_doc::LinkedDataRegion) -> bool {
-    if reg.is_empty_footprint() {
-        return false;
-    }
-    if let Some(coords) = &reg.owned_cells {
-        return coords.iter().any(|&c| range_contains_coord(range, c));
-    }
-    let rr = reg.target_range;
-    let r_start = range.start.row.min(range.end.row).max(rr.start.row.min(rr.end.row));
-    let r_end = range.start.row.max(range.end.row).min(rr.start.row.max(rr.end.row));
-    if r_start > r_end {
-        return false;
-    }
-    let r_a = (range.start.col, range.start.subcol);
-    let r_b = (range.end.col, range.end.subcol);
-    let (r_cs_min, r_cs_max) = if r_a <= r_b { (r_a, r_b) } else { (r_b, r_a) };
-    let rr_a = (rr.start.col, rr.start.subcol);
-    let rr_b = (rr.end.col, rr.end.subcol);
-    let (rr_cs_min, rr_cs_max) = if rr_a <= rr_b { (rr_a, rr_b) } else { (rr_b, rr_a) };
-    r_cs_min.max(rr_cs_min) <= r_cs_max.min(rr_cs_max)
+    crate::grid_view::range_overlaps_linked_region(range, reg)
 }
 
 fn coord_in_linked_region(coord: GridCellCoord, reg: &curvebook_doc::LinkedDataRegion) -> bool {

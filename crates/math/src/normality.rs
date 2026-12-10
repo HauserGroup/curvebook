@@ -203,6 +203,16 @@ pub fn shapiro_wilk(values: &[f64]) -> Result<NormalityResult, MathError> {
     Ok(NormalityResult { statistic: w, p_value })
 }
 
+/// Overflow-safe standardization `(x - mean) / sd`.
+///
+/// When `x - mean` overflows `f64::MAX` (e.g., extreme-magnitude opposite-sign samples around
+/// `±1e308`), falls back to `x / sd - mean / sd` so the standardized score stays finite.
+#[inline]
+pub(crate) fn standardize_safe(x: f64, mean: f64, sd: f64) -> f64 {
+    let diff = x - mean;
+    if diff.is_finite() { diff / sd } else { x / sd - mean / sd }
+}
+
 /// D'Agostino–Pearson omnibus `K^2` normality test (`n >= 8`).
 ///
 /// Computes `K^2 = Z(sqrt(b_1))^2 + Z(b_2)^2` referred to chi-square on 2 degrees of freedom
@@ -240,8 +250,7 @@ pub fn dagostino_pearson(values: &[f64]) -> Result<NormalityResult, MathError> {
     let mut s3 = NeumaierSum::new();
     let mut s4 = NeumaierSum::new();
     for &x in values {
-        let diff = x - moments.mean;
-        let z = if diff.is_finite() { diff / sd } else { x / sd - moments.mean / sd };
+        let z = standardize_safe(x, moments.mean, sd);
         let z2 = z * z;
         s3.add(z2 * z);
         s4.add(z2 * z2);
@@ -339,8 +348,8 @@ pub fn anderson_darling(values: &[f64]) -> Result<NormalityResult, MathError> {
     let nf = n as f64;
     let mut sum_acc = NeumaierSum::new();
     for (i, (&x_lo, &x_hi)) in sorted.iter().zip(sorted.iter().rev()).enumerate() {
-        let z_lo = (x_lo - moments.mean) / sd;
-        let z_hi = (x_hi - moments.mean) / sd;
+        let z_lo = standardize_safe(x_lo, moments.mean, sd);
+        let z_hi = standardize_safe(x_hi, moments.mean, sd);
         let p_lo = norm_cdf(z_lo).clamp_or_lo(1e-16, 1.0 - 1e-16);
         let q_hi = norm_sf(z_hi).clamp_or_lo(1e-16, 1.0 - 1e-16);
         sum_acc.add(((2 * i + 1) as f64) * (p_lo.ln() + q_hi.ln()));
@@ -542,5 +551,16 @@ mod tests {
         let res_span = shapiro_wilk(&huge_span).unwrap();
         assert_close(res_span.statistic, 1.0, 1e-12, 1e-12, "SW huge span W");
         assert_close(res_span.p_value, 1.0, 1e-12, 1e-12, "SW huge span p");
+    }
+
+    #[test]
+    fn anderson_darling_is_scale_invariant_at_extreme_opposite_signs() {
+        // CB-377: asymmetric ±1e308 sample where `x_hi - mean` overflows f64::MAX.
+        let unit = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 1.0];
+        let extreme: Vec<f64> = unit.iter().map(|&v| v * 1e308).collect();
+        let ref_res = anderson_darling(&unit).unwrap();
+        let ext_res = anderson_darling(&extreme).unwrap();
+        assert_close(ext_res.statistic, ref_res.statistic, 1e-10, 1e-10, "AD extreme span A*^2");
+        assert_close(ext_res.p_value, ref_res.p_value, 1e-10, 1e-10, "AD extreme span p");
     }
 }
