@@ -709,17 +709,26 @@ fn kill_process_group(pgid: u32) {
     }
 }
 
+/// Full path of a program in the Windows `System32` directory (`%SystemRoot%\System32\<exe>`).
+///
+/// Shipped code starts system programs by this path rather than by bare name, so a same-named
+/// executable next to the application or earlier in a search path is never picked up.
 #[cfg(windows)]
-fn kill_process_group(pgid: u32) {
-    if pgid <= 1 || pgid == std::process::id() {
-        return;
-    }
+pub(crate) fn windows_system32_program(exe: &str) -> String {
     let system_root = std::env::var("SystemRoot")
         .or_else(|_| std::env::var("WINDIR"))
         .ok()
         .filter(|v| is_safe_scalar_env_value(v, 260))
         .unwrap_or_else(|| String::from(r"C:\Windows"));
-    let taskkill_path = PathBuf::from(system_root.trim_end_matches(['\\', '/'])).join("System32").join("taskkill.exe");
+    format!(r"{}\System32\{exe}", system_root.trim_end_matches(['\\', '/']))
+}
+
+#[cfg(windows)]
+fn kill_process_group(pgid: u32) {
+    if pgid <= 1 || pgid == std::process::id() {
+        return;
+    }
+    let taskkill_path = windows_system32_program("taskkill.exe");
     let pid_str = pgid.to_string();
     let mut cmd = Command::new(taskkill_path);
     cmd.env_clear()
