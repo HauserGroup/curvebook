@@ -1,6 +1,6 @@
 # CurveBook Figure Design
 
-> **Scope.** This spec governs how **figures** look: everything drawn on figure paper by `curvebook-chart`, on screen and in every export (graph sheets, layout pages, SVG, PDF, PNG, TIFF, JPEG, EMF, and embedded figures in PPTX/DOCX). It does not govern the app chrome around the paper, which is [`design-language.md`](design-language.md). Figure colour rules `V10.1`–`V10.4` stay in [`design-language.md` §10](design-language.md#10-figures-and-data-colour) and apply here unchanged. What each graph family can draw, and how the scene compiler works, is in [`implementation/graphing-and-layouts.md`](implementation/graphing-and-layouts.md); this file says how those figures should look and why.
+> **Scope.** This spec governs how **figures** look: everything drawn on figure paper by `curvebook-chart`, on screen and in every export (graph sheets, layout pages, SVG, PDF, PNG, TIFF, JPEG, EMF, and embedded figures in PPTX/DOCX). It does not govern the app chrome around the paper, which is [`design-language.md`](design-language.md). Figure colour rules `V10.1`–`V10.4` stay in [`design-language.md` §10](design-language.md#10-figures-and-data-colour) and apply here unchanged. How continuous colour maps must behave on figure paper is `F4.10`–`F4.12` below. What each graph family can draw, and how the scene compiler works, is in [`implementation/graphing-and-layouts.md`](implementation/graphing-and-layouts.md); this file says how those figures should look and why.
 
 A CurveBook figure should be ready to submit at its printed size without restyling, look the same in every export, and look like it came from the same hand as every other figure in the project, whichever graph family drew it.
 
@@ -106,6 +106,14 @@ These rules follow the layered grammar of graphics (Wickham, 2010): defaults inh
 - **F4.7 Not by colour alone.** Series stay distinguishable in grayscale and under colour-vision deficiency: markers differ by shape (`F2.5`), and lines SHOULD differ by dash when more than one line series shares a graph in the Monochrome Print palette. *Check: palette CVD tests (`V10.1`); review.*
 - **F4.8 Connect only ordered or paired points.** Connecting lines join points only when the axis is ordered (numeric, time, or ordinal) or the observations are paired (`BeforeAfterLines` on repeated measures), because a line implies continuity or a trajectory (Wong, 2010b). Default column and grouped graphs MUST NOT connect summaries across unordered categories. *Check: `default_gdo_for_archetype` in `crates/doc/src/graph.rs` and `column_grouped/items.rs`; review.*
 - **F4.9 Break connecting lines at gaps.** A connecting line MUST break at a missing, excluded, or hidden value rather than bridging across it, so a gap is never read as an observation. Replicate trajectories already break at missing cells; summary-mean connecting lines and hidden rows MUST do the same (`FD17`), while saved graphs keep today's bridging under `F2.11` until updated. *Check: chart suite tests for replicate trajectories (existing) and planned summary-mean gap and hidden-row tests (`FD17`).*
+- **F4.10 Colour maps put weight where the data does.** Readers take whatever stands out as what matters, and a display that makes the wrong variable stand out leads them to wrong answers (Hegarty, Canham & Fabrikant, 2010; Wong, 2011). In a continuous colour map, visual weight comes mostly from lightness, so:
+  - **Sequential maps:** OKLab lightness MUST increase at every step from the low end to the high end.
+  - **Diverging maps:** stops at mirrored positions SHOULD match in OKLab lightness to within `0.05`, so neither direction looks stronger than the other. A built-in diverging map that does not MUST be labelled as unbalanced wherever it is offered.
+  - **Custom ramps** are the user's choice and are not checked.
+
+  *Check: test `viridis_cividis_and_plasma_increase_monotonically_in_perceptual_lightness` (`crates/palette`) checks Viridis, Cividis, Plasma, and Grayscale step by step; the other sequential maps are checked only at their ends, and the diverging check is planned (`FD18`).*
+- **F4.11 Light centres on white paper.** A diverging map for a figure on white paper SHOULD have a light centre, so values near the reference (zero, a fold change of 1) recede and both extremes stand out. A dark-centre map does the opposite: the reference value becomes the most visible colour and both extremes fade toward the paper. Dark-centre maps stay available for dark backgrounds, MUST be labelled as dark-centre wherever they are offered, and are never a default. *Check: review; picker labelling planned (`FD18`).*
+- **F4.12 Colour-mapped marks keep an outline.** Point and bubble marks filled from a continuous colour map MUST keep a dark outline, because the light end of every built-in sequential map has only about `1.1–1.4 : 1` contrast against white paper. *Check: review (today multivariate scatter and bubble marks draw a `0.75 pt` near-black outline).*
 
 ---
 
@@ -214,7 +222,7 @@ Before a new family or plot kind lands:
 | `preflight_check_scene` (graph export, layout export, export dialogs, bottom banner) | No text below `5 pt` and no stroke below `0.25 pt` at final size, after layout scaling; raster export scale *planned* (`FD12`) | F2.3, F2.4, F6.2 |
 | Saved-project scene equivalence (*planned*, `FD1`) | Graphs from every family and a layout page saved by the previous release compile to the same scene before migration, after migration, and after save and reopen | F2.11 |
 | Style-copy, linked-axis, visual-vocabulary, panel-order, gap-break, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD15`, `FD16`, `FD17`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F6.4, F6.5, F4.9, F5.1, F2.10 |
-| Palette tests (`crates/palette`) | Colour-vision-safe defaults and CVD simulation | F4.7, `V10.1` |
+| Palette tests (`crates/palette`) | Colour-vision-safe defaults, CVD simulation, and colour-map lightness; full sequential and diverging lightness checks *planned* (`FD18`) | F4.7, F4.10, `V10.1` |
 | Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F3.5, F4.2, F4.3, F4.6 |
 | `cargo xtask design-tokens` over `crates/chart` (*planned*, `FD1`) | No raw size, stroke, or gap literals in graph-family modules, under a tracked ceiling that only goes down | F1.3, F2.1, F2.6 |
 | Figure reference renders (*planned*, `FD4`) | One canonical figure per graph family at single-column width, regenerated by a command and compared during review. **Not a pass/fail gate.** | F1.1, F1.6, §8 |
@@ -233,6 +241,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] The individual data points are visible, or there is a stated reason they are not (F4.1).
 - [ ] The figure or its methods text says what the error bars are (F4.5).
 - [ ] Series can be told apart in grayscale (F4.7).
+- [ ] In a colour-mapped figure, the values that matter are the ones that stand out, and points stay visible at the light end of the map (F4.10–F4.12).
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
 - [ ] Areas and angles are proportional to the values they show (F5.1).
 - [ ] Repeated panels of one design share their axis ranges, the same group name keeps the same colour and marker across panels on the page, and panel letters follow reading order (F5.3, F6.4, F6.5).
@@ -264,6 +273,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 | `FD15` | F6.4 | `GraphSpec::default_for_data_sheet` assigns colour and marker by column index (`palette.color_at(idx)`, `default_marker_shape(idx)`), and layouts have no `label → (colour, marker)` compile-time mapping, so the same group name in different column positions gets different colours and markers on one layout page. Prerequisite for shared layout legends ([`R24.2`](ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta)). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD16` | F6.5 | `compile_layout_sheet` (`crates/chart/src/multivariate_layout/layout_sheet.rs`) assigns automatic panel letters in `layout.spec.items` stored order instead of reading order, so dragging a later panel to the top-left leaves the page mislettered (for example `c, a, b`). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD17` | F4.9 | Replicate trajectories (`render_replicate_trajectories`, `crates/chart/src/xy/series.rs`) break runs at missing cells, but summary-mean connecting lines (`collect_xy_runs_and_hidden_warnings`) walk `data.points` (which omits missing/excluded Y rows) and skip hidden rows without flushing the run, bridging straight across gaps. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
+| `FD18` | F4.10, F4.11 | Lightness tests check Batlow and Lipari only at their ends (both increase at every step when measured), and no test checks diverging maps. PuOr's ends differ by about `0.20` in OKLab lightness (purple `0.24`, orange `0.44`), so its purple side looks stronger, and nothing labels it as unbalanced. The inspector's colour-map picker labels Berlin plain "Berlin", dropping the dark-centre note that `ColormapId::label` carries. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 
 ---
 
@@ -284,6 +294,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Cleveland, W. S. (1994).** *The Elements of Graphing Data* (rev. ed.). Hobart Press.
 - **Cleveland, W. S. & McGill, R. (1984).** Graphical perception: Theory, experimentation, and application to the development of graphical methods. *Journal of the American Statistical Association* **79**(387), 531–554. <https://doi.org/10.1080/01621459.1984.10478080>
 - **Cumming, G., Fidler, F. & Vaux, D. L. (2007).** Error bars in experimental biology. *Journal of Cell Biology* **177**(1), 7–11. <https://doi.org/10.1083/jcb.200611141>
+- **Hegarty, M., Canham, M. S. & Fabrikant, S. I. (2010).** Thinking about the weather: How display salience and knowledge affect performance in a graphic inference task. *Journal of Experimental Psychology: Learning, Memory, and Cognition* **36**(1), 37–53. <https://doi.org/10.1037/a0017683>
 - **Inbar, O., Tractinsky, N. & Meyer, J. (2007).** Minimalism in information visualization: Attitudes towards maximizing the data-ink ratio. *Proceedings of the 14th European Conference on Cognitive Ergonomics (ECCE '07)*, 185–188. <https://doi.org/10.1145/1362550.1362587>
 - **ISO 80000-1:2022.** *Quantities and units — Part 1: General.* International Organization for Standardization.
 - **ISO 80000-2:2019.** *Quantities and units — Part 2: Mathematics.* International Organization for Standardization.
@@ -296,3 +307,4 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Wilkinson, L. (2005).** *The Grammar of Graphics* (2nd ed.). Springer.
 - **Wong, B. (2010a).** Points of view: Color coding. *Nature Methods* **7**(8), 573. <https://doi.org/10.1038/nmeth0810-573>
 - **Wong, B. (2010b).** Points of view: Gestalt principles (Part 1). *Nature Methods* **7**(11), 863. <https://doi.org/10.1038/nmeth1110-863>
+- **Wong, B. (2011).** Points of view: Salience to relevance. *Nature Methods* **8**(11), 889. <https://doi.org/10.1038/nmeth.1762>
