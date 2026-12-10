@@ -16,9 +16,11 @@ use serde_json::json;
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
+use super::ui_kit::choice_pill;
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 /// Filter tabs exposed in the `Manage Variables...` upper master list (`gui-layout-spec.md` §8.3).
@@ -235,7 +237,7 @@ pub fn render_manage_vars_modal(
         ui.set_max_height(max_h);
 
         ui.horizontal(|hdr| {
-            hdr.heading(RichText::new(title).color(tokens.text_primary));
+            hdr.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(hdr.ctx(), tokens)).color(tokens.text_strong));
             hdr.with_layout(Layout::right_to_left(Align::Center), |rhs| {
                 let close_lbl = tr(locale, "btn.close");
                 let (_, close_alloc) = rhs.allocate_exact_size(egui::Vec2::splat(tokens.metrics.min_hit_target_pt), egui::Sense::click());
@@ -587,18 +589,16 @@ fn render_detail_metadata_and_role_section(
     // Role + Auto checkbox (`table.setVariableRole`).
     ui.horizontal_wrapped(|row| {
         row.label("Role:");
-        let mut auto_checked = var.role_inferred && !is_calc;
-        let auto_resp = row.add_enabled(!ds.frozen && !is_calc, egui::Checkbox::new(&mut auto_checked, "Auto"));
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &auto_resp,
-            "mv_formula.vars.lock_toggle",
-            "checkbox",
-            "Auto Role",
-            Some(auto_checked.to_string()),
-            !ds.frozen && !is_calc,
-        );
-        if auto_resp.changed() {
-            let target_role = if auto_checked {
+        let auto_checked = var.role_inferred && !is_calc;
+        let auto_en = if ds.frozen {
+            ControlEnablement::disabled("Table is frozen.")
+        } else if is_calc {
+            ControlEnablement::disabled("Calculated variables always use the Calculated role.")
+        } else {
+            ControlEnablement::enabled()
+        };
+        if FormCtx::modal(row, tokens, meta).modal_checkbox("mv_formula.vars.lock_toggle", "Auto", auto_checked, &auto_en) {
+            let target_role = if !auto_checked {
                 "auto"
             } else {
                 match var.role {
@@ -676,14 +676,12 @@ fn render_detail_level_ordering_section(
             }
         }
         let rev_lbl = tr(tokens.locale, "mv.vars.reverse_order");
-        let mut rev = vd.level_order.reversed;
-        let rr = row.add_enabled(!ds.frozen, egui::Checkbox::new(&mut rev, rev_lbl));
-        FormCtx::modal(row, tokens, meta).record_modal(&rr, "mv_formula.vars.order.reversed", "checkbox", rev_lbl, Some(rev.to_string()), !ds.frozen);
-        if rr.changed() {
+        let rev_en = if ds.frozen { ControlEnablement::disabled("Table is frozen.") } else { ControlEnablement::enabled() };
+        if FormCtx::modal(row, tokens, meta).modal_checkbox("mv_formula.vars.order.reversed", rev_lbl, vd.level_order.reversed, &rev_en) {
             intents.push(UiIntent::ApplyManageVarOrder {
                 sheet_id: ds.id.clone(),
                 column: col,
-                order: LevelOrderSpec { order: vd.level_order.order.clone(), reversed: rev },
+                order: LevelOrderSpec { order: vd.level_order.order.clone(), reversed: !vd.level_order.reversed },
                 reference_level: None,
             });
         }
@@ -989,8 +987,4 @@ fn render_levels_inspector(
             reference_level: None,
         });
     }
-}
-
-fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    super::ui_kit::choice_pill(ui, tokens, label, selected, enabled)
 }

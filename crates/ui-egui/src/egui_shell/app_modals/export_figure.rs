@@ -4,18 +4,47 @@ use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
 use curvebook_render::TiffCompression;
 use egui::{Context, Key, Ui};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::ExportFigureFormat;
 use crate::i18n::{normalize_locale, tr};
+use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::ui_kit::{
+    ButtonSpec, ButtonWidth, ScrolledModalCfg, SegmentedOption, segmented_control, settings_card, show_scrolled_modal, toggle_button,
+};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
 use super::{AppModalFrameReport, AppModalsEguiState};
+
+fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
+    let (_, clicked) = toggle_button(
+        ui,
+        tokens,
+        Some(meta),
+        ButtonSpec {
+            widget_id: entry.widget_id,
+            role: "button",
+            a11y_selectable: true,
+            command_id: entry.command_id,
+            width: ButtonWidth::FitText { min_w: 36.0, max_w: f32::INFINITY, pad_x: 16.0 },
+            height: tokens.metrics.min_hit_target_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
+            radius: Some(tokens.metrics.radius_md),
+            selected: entry.selected,
+            enabled: entry.enabled,
+            disabled_reason: entry.disabled_reason,
+            value: Some(json!({ "selected": entry.selected })),
+            z_layer: ZLayer::ModalDialog,
+            ..ButtonSpec::new(entry.label)
+        },
+    );
+    clicked
+}
 
 #[derive(Clone, Copy)]
 struct ExportBodyCtx<'a> {
@@ -48,8 +77,8 @@ fn emit_export_figure_commits(
     let doc = app.document();
     let ef = &app.canvas_dialogs.export_figure;
     if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
-        if !state.export_emf_selected && matches!(ef.format, ExportFigureFormat::Pdf) && selected_renderables.len() >= 2 {
-            let (_, mut params) = export_figure_command_and_params(app, false, &selected_renderables[0], false);
+        if matches!(ef.format, ExportFigureFormat::Pdf) && selected_renderables.len() >= 2 {
+            let (_, mut params) = export_figure_command_and_params(app, false, &selected_renderables[0]);
             if let Some(obj) = params.as_object_mut() {
                 obj.remove("sheet_id");
                 let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
@@ -59,14 +88,15 @@ fn emit_export_figure_commits(
         } else {
             for sid in selected_renderables {
                 let sid_is_layout = doc.layout_sheet(sid).is_some();
-                let (cmd, params) = export_figure_command_and_params(app, sid_is_layout, sid, state.export_emf_selected);
+                let (cmd, params) = export_figure_command_and_params(app, sid_is_layout, sid);
                 intents.push_engine(cmd, params);
             }
         }
     } else {
-        let (cmd, params) = export_figure_command_and_params(app, is_layout, sheet_id, state.export_emf_selected);
+        let (cmd, params) = export_figure_command_and_params(app, is_layout, sheet_id);
         intents.push_engine(cmd, params);
     }
+    intents.push(UiIntent::SaveExportFigureDefault);
     intents.push(UiIntent::CloseAllModals);
 }
 
@@ -90,8 +120,6 @@ pub(super) fn render_export_modal(
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 620.0);
 
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-        state.export_emf_selected = false;
-        state.export_selected_gallery_scope = false;
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -126,7 +154,7 @@ pub(super) fn render_export_modal(
             let cancel_lbl = tr(locale, "btn.cancel");
             let export_lbl = tr(locale, "btn.export");
             let ef = &app.canvas_dialogs.export_figure;
-            let is_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Svg);
+            let is_vector = ef.format.is_vector();
             let raster_dims_valid = is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0);
             let can_export = target_valid && raster_dims_valid;
             let disabled_reason = if !target_valid {
@@ -161,8 +189,6 @@ pub(super) fn render_export_modal(
                     )
                     .clicked()
                     {
-                        state.export_emf_selected = false;
-                        state.export_selected_gallery_scope = false;
                         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                     }
                     if app_button(
@@ -175,8 +201,7 @@ pub(super) fn render_export_modal(
                     {
                         // Keep emitting host-routed `EngineCommand` + `CloseAllModals` so desktop
                         // `gui_window.rs` routes exports through the OS Save File dialog (and preserves
-                        // `audit_w1_sec18_01_export` / `audit_w1_sec19_s1` / `r15_6_phase1_pipeline`
-                        // contracts); `export_emf_selected` is cleared on actual modal close.
+                        // `audit_w1_sec18_01_export` / `audit_w1_sec19_s1` / `r15_6_phase1_pipeline` contracts).
                         emit_export_figure_commits(app, state, &sheet_id, is_layout, &selected_renderables, intents);
                     }
                 },
@@ -185,7 +210,7 @@ pub(super) fn render_export_modal(
     );
 
     let ef = &app.canvas_dialogs.export_figure;
-    let is_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Svg);
+    let is_vector = ef.format.is_vector();
     let can_export = target_valid && (is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0));
     if can_export && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
         emit_export_figure_commits(app, state, &sheet_id, is_layout, &selected_renderables, intents);
@@ -194,18 +219,13 @@ pub(super) fn render_export_modal(
     report_from_capture(capture)
 }
 
-pub(crate) fn export_figure_command_and_params(
-    app: &UiApp,
-    is_layout: bool,
-    sheet_id: &SheetId,
-    export_emf_selected: bool,
-) -> (&'static str, serde_json::Value) {
-    if export_emf_selected {
-        let cmd = if is_layout { "layout.exportEmf" } else { "graph.exportEmf" };
-        return (cmd, json!({ "sheet_id": sheet_id.as_str() }));
-    }
+pub(crate) fn export_figure_command_and_params(app: &UiApp, is_layout: bool, sheet_id: &SheetId) -> (&'static str, serde_json::Value) {
     let ef = &app.canvas_dialogs.export_figure;
     match ef.format {
+        ExportFigureFormat::Emf => {
+            let cmd = if is_layout { "layout.exportEmf" } else { "graph.exportEmf" };
+            (cmd, json!({ "sheet_id": sheet_id.as_str() }))
+        }
         ExportFigureFormat::Svg => {
             let cmd = if is_layout { "export.svg" } else { "graph.exportSvg" };
             let mut params = json!({ "sheet_id": sheet_id.as_str() });
@@ -296,8 +316,8 @@ fn render_export_body(
     render_export_format_section(ui, &ctx, state, meta, intents);
 
     let ef = &ctx.app.canvas_dialogs.export_figure;
-    let is_vector = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Svg);
-    let is_opaque_format = state.export_emf_selected || matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg);
+    let is_vector = ef.format.is_vector();
+    let is_opaque_format = matches!(ef.format, ExportFigureFormat::Emf | ExportFigureFormat::Pdf | ExportFigureFormat::Jpg);
 
     render_export_dimensions_section(ui, &ctx, is_vector, state, meta, intents);
     render_export_appearance_and_defaults_section(ui, &ctx, is_opaque_format, state, meta, intents);
@@ -311,8 +331,9 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
         ui.label(egui::RichText::new(tr(locale, "export.scope.label")).strong());
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(body_w);
-            if app_button(
+            if export_toggle_button(
                 ui,
+                tokens,
                 meta,
                 AppBtn {
                     widget_id: "export.scope.active",
@@ -322,15 +343,13 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
                     enabled: is_graph || is_layout,
                     disabled_reason: (!(is_graph || is_layout)).then_some("No active Graph or Layout sheet"),
                 },
-                tokens,
-            )
-            .clicked()
-            {
+            ) {
                 state.export_selected_gallery_scope = false;
             }
             let sel_lbl = format!("{} ({})", tr(locale, "export.scope.selected"), selected_renderables.len());
-            if app_button(
+            if export_toggle_button(
                 ui,
+                tokens,
                 meta,
                 AppBtn {
                     widget_id: "export.scope.selected",
@@ -340,14 +359,11 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
                     enabled: !selected_renderables.is_empty(),
                     disabled_reason: None,
                 },
-                tokens,
-            )
-            .clicked()
-            {
+            ) {
                 state.export_selected_gallery_scope = true;
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xs);
     }
 
     let target_kind_lbl = if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
@@ -360,7 +376,7 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
         format!("Target Sheet ({}) is not exportable as figure/layout", sheet_id.as_str())
     };
     ui.label(egui::RichText::new(target_kind_lbl).color(tokens.text_muted));
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_sm);
 }
 
 fn render_export_format_section(
@@ -370,58 +386,81 @@ fn render_export_format_section(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ExportBodyCtx { app, is_layout, target_valid, body_w, tokens, .. } = *ctx;
+    let ExportBodyCtx { app, target_valid, tokens, .. } = *ctx;
     let ef = &app.canvas_dialogs.export_figure;
-    // Format selector (`PDF`, `SVG`, conditional `EMF`, `PNG`, `TIFF`).
-    ui.label(egui::RichText::new("Format").strong());
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        for (wid, lbl, fmt) in [
-            ("export.fmt.pdf", "PDF (Vector)", ExportFigureFormat::Pdf),
-            ("export.fmt.svg", "SVG (Vector)", ExportFigureFormat::Svg),
-            ("export.fmt.png", "PNG (Raster)", ExportFigureFormat::Png),
-            ("export.fmt.jpg", "JPG (Raster)", ExportFigureFormat::Jpg),
-            ("export.fmt.tiff_deflate", "TIFF (Deflate)", ExportFigureFormat::Tiff(TiffCompression::Deflate)),
-            ("export.fmt.tiff_lzw", "TIFF (LZW)", ExportFigureFormat::Tiff(TiffCompression::Lzw)),
-            ("export.fmt.tiff_none", "TIFF (None)", ExportFigureFormat::Tiff(TiffCompression::None)),
-        ] {
-            let selected = !state.export_emf_selected && ef.format == fmt;
-            if app_button(
-                ui,
-                meta,
-                AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
-                tokens,
-            )
-            .clicked()
-            {
-                state.export_emf_selected = false;
-                let mut next = ef.clone();
-                next.format = fmt;
-                if matches!(fmt, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg) {
-                    next.transparent_bg = false;
+    let locale = normalize_locale(&app.locale);
+    let tiff_selected = matches!(ef.format, ExportFigureFormat::Tiff(_));
+    if let ExportFigureFormat::Tiff(compression) = ef.format {
+        state.export_tiff_compression = compression;
+    }
+    // Format selector (`PDF`, `SVG`, `PNG`, `JPG`, `TIFF`; conditional TIFF compression row below).
+    settings_card(ui, tokens, Some("Format"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (wid, lbl, fmt) in [
+                ("export.fmt.pdf", "PDF (Vector)", ExportFigureFormat::Pdf),
+                ("export.fmt.svg", "SVG (Vector)", ExportFigureFormat::Svg),
+                ("export.fmt.png", "PNG (Raster)", ExportFigureFormat::Png),
+                ("export.fmt.jpg", "JPG (Raster)", ExportFigureFormat::Jpg),
+            ] {
+                let selected = ef.format == fmt;
+                if export_toggle_button(
+                    ui,
+                    tokens,
+                    meta,
+                    AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
+                ) && !selected
+                {
+                    let mut next = ef.clone();
+                    next.format = fmt;
+                    if matches!(fmt, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg) {
+                        next.transparent_bg = false;
+                    }
+                    intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
+            }
+            if export_toggle_button(
+                ui,
+                tokens,
+                meta,
+                AppBtn {
+                    widget_id: "export.fmt.tiff",
+                    label: "TIFF (Raster)",
+                    command_id: None,
+                    selected: tiff_selected,
+                    enabled: target_valid,
+                    disabled_reason: None,
+                },
+            ) && !tiff_selected
+            {
+                let mut next = ef.clone();
+                next.format = ExportFigureFormat::Tiff(state.export_tiff_compression);
                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
             }
-        }
+        });
 
-        let emf_lbl = if is_layout { "EMF (Layout Vector)" } else { "EMF (Graph Vector)" };
-        let emf_disabled = if !target_valid { Some("EMF requires an active Graph or Layout sheet") } else { None };
-        if app_button(
-            ui,
-            meta,
-            AppBtn {
-                widget_id: "export.fmt.emf",
-                label: emf_lbl,
-                command_id: Some(if is_layout { "layout.exportEmf" } else { "graph.exportEmf" }),
-                selected: state.export_emf_selected,
-                enabled: target_valid,
-                disabled_reason: emf_disabled,
-            },
-            tokens,
-        )
-        .clicked()
-        {
-            state.export_emf_selected = true;
+        if tiff_selected {
+            ui.add_space(tokens.metrics.space_xs);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr(locale, "export.tiff.compression"));
+                for (wid, lbl, comp) in [
+                    ("export.fmt.tiff_deflate", "Deflate", TiffCompression::Deflate),
+                    ("export.fmt.tiff_lzw", "LZW", TiffCompression::Lzw),
+                    ("export.fmt.tiff_none", "None", TiffCompression::None),
+                ] {
+                    let fmt = ExportFigureFormat::Tiff(comp);
+                    let selected = ef.format == fmt;
+                    if export_toggle_button(
+                        ui,
+                        tokens,
+                        meta,
+                        AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
+                    ) {
+                        let mut next = ef.clone();
+                        next.format = fmt;
+                        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+                    }
+                }
+            });
         }
     });
 }
@@ -434,281 +473,313 @@ fn render_export_dimensions_section(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ExportBodyCtx { app, sheet_id, body_w, tokens, .. } = *ctx;
+    let ExportBodyCtx { app, sheet_id, tokens, .. } = *ctx;
     let ef = &app.canvas_dialogs.export_figure;
-    ui.add_space(6.0);
-    // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
-    let dpi_cfg = ScrubUnitFieldConfig {
-        step_per_pt: 2.0,
-        decimals: 0,
-        enabled: !is_vector,
-        disabled_reason: is_vector.then_some("Vector formats (PDF/SVG/EMF) are resolution-independent"),
-        allow_unit_switch: false,
-        ..ScrubUnitFieldConfig::new("export.dpi", "Resolution (DPI)", 72.0, 2400.0)
-    };
-    let dpi_out = render_scrub_unit_field(ui, f64::from(ef.dpi), &mut state.export_dpi_spinner, dpi_cfg, tokens, meta);
-    if let Some(dpi) = dpi_out.committed_value {
-        let mut next = ef.clone();
-        let old_dpi = f64::from(ef.dpi.max(72));
-        let new_dpi = dpi.clamp_or_lo(72.0, 2400.0).round() as u16;
-        if ef.unit != "px" && new_dpi != ef.dpi {
-            let scale = f64::from(new_dpi) / old_dpi;
-            next.width_px = (f64::from(ef.width_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
-            next.height_px = (f64::from(ef.height_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
+    ui.add_space(tokens.metrics.space_md);
+    settings_card(ui, tokens, Some("Dimensions & Resolution"), |ui| {
+        // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
+        let dpi_cfg = ScrubUnitFieldConfig {
+            step_per_pt: 2.0,
+            decimals: 0,
+            enabled: !is_vector,
+            disabled_reason: is_vector.then_some("Vector formats (PDF/SVG/EMF) are resolution-independent"),
+            allow_unit_switch: false,
+            ..ScrubUnitFieldConfig::new("export.dpi", "Resolution (DPI)", 72.0, 2400.0)
+        };
+        let dpi_out = render_scrub_unit_field(ui, f64::from(ef.dpi), &mut state.export_dpi_spinner, dpi_cfg, tokens, meta);
+        if let Some(dpi) = dpi_out.committed_value {
+            let mut next = ef.clone();
+            let old_dpi = f64::from(ef.dpi.max(72));
+            let new_dpi = dpi.clamp_or_lo(72.0, 2400.0).round() as u16;
+            if ef.unit != "px" && new_dpi != ef.dpi {
+                let scale = f64::from(new_dpi) / old_dpi;
+                next.width_px = (f64::from(ef.width_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
+                next.height_px = (f64::from(ef.height_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
+            }
+            next.dpi = new_dpi;
+            intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
-        next.dpi = new_dpi;
-        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-    }
 
-    let aspect_ratio = ef.target_aspect_ratio(app.document(), sheet_id);
-    ui.add_space(4.0);
-    // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
+        let aspect_ratio = ef.target_aspect_ratio(app.document(), sheet_id);
         let dim_disabled_reason = is_vector.then_some("Vector formats (PDF/SVG/EMF) use sheet geometry instead of pixel dimensions");
-        ui.label(tr(normalize_locale(&app.locale), "export.unit"));
-        for (slug, lbl) in [("px", "px"), ("mm", "mm"), ("in", "in")] {
-            if app_button(
-                ui,
-                meta,
-                AppBtn {
-                    widget_id: &format!("export.unit.{slug}"),
-                    label: lbl,
-                    command_id: None,
-                    selected: ef.unit == slug,
-                    enabled: !is_vector,
-                    disabled_reason: dim_disabled_reason,
-                },
-                tokens,
-            )
-            .clicked()
-            {
-                let mut next = ef.clone();
-                next.unit = String::from(match slug {
-                    "mm" => "mm",
-                    "in" => "in",
-                    _ => "px",
+        ui.add_space(tokens.metrics.space_xs);
+        // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(normalize_locale(&app.locale), "export.unit"));
+            let unit_seg_w = (tokens.metrics.min_hit_target_pt * 3.0 + 48.0).min(ui.available_width().max(80.0));
+            let unit_seg_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
+            let selected_unit_idx = match ef.unit.as_str() {
+                "mm" => 1,
+                "in" => 2,
+                _ => 0,
+            };
+            let unit_opts = [
+                SegmentedOption { widget_id: "export.unit.px", label: "px", tooltip: dim_disabled_reason, value: None },
+                SegmentedOption { widget_id: "export.unit.mm", label: "mm", tooltip: dim_disabled_reason, value: None },
+                SegmentedOption { widget_id: "export.unit.in", label: "in", tooltip: dim_disabled_reason, value: None },
+            ];
+            ui.allocate_ui(egui::Vec2::new(unit_seg_w, unit_seg_h), |seg_ui| {
+                if let Some(chosen) = segmented_control(seg_ui, tokens, meta, &unit_opts, selected_unit_idx, !is_vector, ZLayer::ModalDialog) {
+                    let mut next = ef.clone();
+                    next.unit = String::from(match chosen {
+                        1 => "mm",
+                        2 => "in",
+                        _ => "px",
+                    });
+                    intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+                }
+            });
+            ui.label(tr(normalize_locale(&app.locale), "export.journal_width"));
+            let preset_stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+            } else {
+                egui::Stroke::NONE
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            egui::Frame::NONE
+                .fill(tokens.surface_recessed)
+                .stroke(preset_stroke)
+                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::same(tokens.metrics.space_xxs as i8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
+                        for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
+                            if export_toggle_button(
+                                ui,
+                                tokens,
+                                meta,
+                                AppBtn {
+                                    widget_id: &format!("export.preset.{}mm", mm as u32),
+                                    label: &format!("{} mm", mm as u32),
+                                    command_id: None,
+                                    selected: false,
+                                    enabled: !is_vector,
+                                    disabled_reason: dim_disabled_reason,
+                                },
+                            ) {
+                                let mut next = ef.clone();
+                                let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
+                                next.set_width_preserving_aspect(w_px, aspect_ratio);
+                                intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+                            }
+                        }
+                    });
                 });
-                intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-            }
+        });
+
+        ui.add_space(tokens.metrics.space_xs);
+        let lock_enablement = match dim_disabled_reason {
+            Some(reason) => ControlEnablement::disabled(reason),
+            None => ControlEnablement::enabled(),
+        };
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox("export.lock_aspect_ratio", "Lock aspect ratio", ef.lock_aspect_ratio, &lock_enablement) {
+            let mut next = ef.clone();
+            next.lock_aspect_ratio = !next.lock_aspect_ratio;
+            intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
-        ui.label(tr(normalize_locale(&app.locale), "export.journal_width"));
-        for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
-            if app_button(
-                ui,
-                meta,
-                AppBtn {
-                    widget_id: &format!("export.preset.{}mm", mm as u32),
-                    label: &format!("{} mm", mm as u32),
-                    command_id: None,
-                    selected: false,
-                    enabled: !is_vector,
-                    disabled_reason: dim_disabled_reason,
-                },
-                tokens,
-            )
-            .clicked()
-            {
-                let mut next = ef.clone();
-                let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
-                next.set_width_preserving_aspect(w_px, aspect_ratio);
-                intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-            }
+
+        ui.add_space(tokens.metrics.space_xs);
+        let dpi_f = f64::from(ef.dpi.max(72));
+        let (w_display, h_display, dim_max) = match ef.unit.as_str() {
+            "mm" => ((f64::from(ef.width_px) / dpi_f) * 25.4, (f64::from(ef.height_px) / dpi_f) * 25.4, 1000.0),
+            "in" => (f64::from(ef.width_px) / dpi_f, f64::from(ef.height_px) / dpi_f, 40.0),
+            _ => (f64::from(ef.width_px), f64::from(ef.height_px), 9600.0),
+        };
+        let w_cfg = ScrubUnitFieldConfig {
+            step_per_pt: 2.0,
+            decimals: if ef.unit == "px" { 0 } else { 1 },
+            allow_unit_switch: false,
+            enabled: !is_vector,
+            disabled_reason: dim_disabled_reason,
+            ..ScrubUnitFieldConfig::new("export.width", "Width", 1.0, dim_max)
+        };
+        let w_out = render_scrub_unit_field(ui, w_display, &mut state.export_width_spinner, w_cfg, tokens, meta);
+        if !is_vector && let Some(val) = w_out.committed_value {
+            let mut next = ef.clone();
+            let px = match ef.unit.as_str() {
+                "mm" => (val / 25.4) * dpi_f,
+                "in" => val * dpi_f,
+                _ => val,
+            };
+            next.set_width_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
+            intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+        }
+
+        ui.add_space(tokens.metrics.space_xs);
+        let h_cfg = ScrubUnitFieldConfig {
+            step_per_pt: 2.0,
+            decimals: if ef.unit == "px" { 0 } else { 1 },
+            allow_unit_switch: false,
+            enabled: !is_vector,
+            disabled_reason: dim_disabled_reason,
+            ..ScrubUnitFieldConfig::new("export.height", "Height", 1.0, dim_max)
+        };
+        let h_out = render_scrub_unit_field(ui, h_display, &mut state.export_height_spinner, h_cfg, tokens, meta);
+        if !is_vector && let Some(val) = h_out.committed_value {
+            let mut next = ef.clone();
+            let px = match ef.unit.as_str() {
+                "mm" => (val / 25.4) * dpi_f,
+                "in" => val * dpi_f,
+                _ => val,
+            };
+            next.set_height_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
+            intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
     });
+}
 
-    let dim_disabled_reason = is_vector.then_some("Vector formats (PDF/SVG/EMF) use sheet geometry instead of pixel dimensions");
-    let mut lock_aspect = ef.lock_aspect_ratio;
-    let lock_chk = ui.add_enabled(!is_vector, egui::Checkbox::new(&mut lock_aspect, "Lock aspect ratio"));
-    if let Some(reason) = dim_disabled_reason {
-        lock_chk.clone().on_disabled_hover_text(reason);
-    }
-    FormCtx::modal(ui, tokens, meta).record_response(
-        &lock_chk,
-        "export.lock_aspect_ratio",
-        "checkbox",
-        "Lock aspect ratio",
-        None,
-        Some(Value::Bool(lock_aspect)),
-        !is_vector,
-        dim_disabled_reason,
-    );
-    if lock_chk.changed() && !is_vector {
-        let mut next = ef.clone();
-        next.lock_aspect_ratio = !next.lock_aspect_ratio;
-        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-    }
+fn export_supports_grayscale(format: ExportFigureFormat) -> bool {
+    matches!(format, ExportFigureFormat::Pdf | ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg)
+}
 
-    let dpi_f = f64::from(ef.dpi.max(72));
-    let (w_display, h_display, dim_max) = match ef.unit.as_str() {
-        "mm" => ((f64::from(ef.width_px) / dpi_f) * 25.4, (f64::from(ef.height_px) / dpi_f) * 25.4, 1000.0),
-        "in" => (f64::from(ef.width_px) / dpi_f, f64::from(ef.height_px) / dpi_f, 40.0),
-        _ => (f64::from(ef.width_px), f64::from(ef.height_px), 9600.0),
-    };
-    let w_cfg = ScrubUnitFieldConfig {
-        step_per_pt: 2.0,
-        decimals: if ef.unit == "px" { 0 } else { 1 },
-        allow_unit_switch: false,
-        enabled: !is_vector,
-        disabled_reason: dim_disabled_reason,
-        ..ScrubUnitFieldConfig::new("export.width", "Width", 1.0, dim_max)
-    };
-    let w_out = render_scrub_unit_field(ui, w_display, &mut state.export_width_spinner, w_cfg, tokens, meta);
-    if !is_vector && let Some(val) = w_out.committed_value {
-        let mut next = ef.clone();
-        let px = match ef.unit.as_str() {
-            "mm" => (val / 25.4) * dpi_f,
-            "in" => val * dpi_f,
-            _ => val,
-        };
-        next.set_width_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
-        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+/// Color-space slug the export actually uses for `ef.format` (mirrors the color-space row's selection).
+fn effective_export_color_space(ef: &crate::dialogs_canvas::ExportFigureState) -> &'static str {
+    if ef.format == ExportFigureFormat::Pdf && ef.color_space == "CMYK-Proof" {
+        "cmyk"
+    } else if export_supports_grayscale(ef.format) && ef.color_space.eq_ignore_ascii_case("grayscale") {
+        "gray"
+    } else {
+        "srgb"
     }
+}
 
-    let h_cfg = ScrubUnitFieldConfig {
-        step_per_pt: 2.0,
-        decimals: if ef.unit == "px" { 0 } else { 1 },
-        allow_unit_switch: false,
-        enabled: !is_vector,
-        disabled_reason: dim_disabled_reason,
-        ..ScrubUnitFieldConfig::new("export.height", "Height", 1.0, dim_max)
-    };
-    let h_out = render_scrub_unit_field(ui, h_display, &mut state.export_height_spinner, h_cfg, tokens, meta);
-    if !is_vector && let Some(val) = h_out.committed_value {
-        let mut next = ef.clone();
-        let px = match ef.unit.as_str() {
-            "mm" => (val / 25.4) * dpi_f,
-            "in" => val * dpi_f,
-            _ => val,
-        };
-        next.set_height_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
-        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+fn count_export_more_modifications(ef: &crate::dialogs_canvas::ExportFigureState) -> usize {
+    let mut count = 0;
+    if ef.format == ExportFigureFormat::Emf {
+        count += 1;
     }
+    // Count only a color space the current format honours; the row shows sRGB otherwise.
+    if effective_export_color_space(ef) != "srgb" {
+        count += 1;
+    }
+    if ef.open_folder_after_export {
+        count += 1;
+    }
+    count
 }
 
 fn render_export_appearance_and_defaults_section(
     ui: &mut Ui,
     ctx: &ExportBodyCtx<'_>,
     is_opaque_format: bool,
-    state: &AppModalsEguiState,
+    state: &mut AppModalsEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let ExportBodyCtx { app, body_w, tokens, .. } = *ctx;
+    let ExportBodyCtx { app, is_layout, target_valid, tokens, .. } = *ctx;
     let ef = &app.canvas_dialogs.export_figure;
-    ui.add_space(6.0);
-    // Transparency (blocked for opaque PDF / EMF / JPG).
-    let mut transparent = ef.transparent_bg && !is_opaque_format;
-    let trans_chk = ui.add_enabled(!is_opaque_format, egui::Checkbox::new(&mut transparent, "Transparent Canvas Background"));
-    let trans_tip = if is_opaque_format { Some("PDF, EMF, and JPG exports require opaque page backgrounds") } else { None };
-    if let Some(reason) = trans_tip {
-        trans_chk.clone().on_disabled_hover_text(reason);
-    }
-    FormCtx::modal(ui, tokens, meta).record_response(
-        &trans_chk,
-        "export.transparent_bg",
-        "checkbox",
-        "Transparent Canvas Background",
-        None,
-        Some(Value::Bool(transparent)),
-        !is_opaque_format,
-        trans_tip,
-    );
-    if trans_chk.changed() && !is_opaque_format {
-        let mut next = ef.clone();
-        next.transparent_bg = !next.transparent_bg;
-        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-    }
-
-    ui.add_space(4.0);
-    let is_pdf_export = !state.export_emf_selected && matches!(ef.format, ExportFigureFormat::Pdf);
-    let supports_grayscale = !state.export_emf_selected
-        && matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg);
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        ui.label(tr(normalize_locale(&app.locale), "w5.export.colorspace"));
-        for (slug, lbl, val) in
-            [("srgb", "sRGB", "sRGB"), ("p3", "Display-P3", "Display-P3"), ("gray", "Grayscale", "Grayscale"), ("cmyk", "CMYK-Proof", "CMYK-Proof")]
-        {
-            let cs_enabled = match slug {
-                "srgb" => true,
-                "gray" => supports_grayscale,
-                "cmyk" => is_pdf_export,
-                _ => false,
-            };
-            let cs_reason = match slug {
-                "cmyk" if !is_pdf_export => Some("CMYK color space is supported for PDF exports only"),
-                "gray" if !supports_grayscale => Some("Grayscale color space is supported for PDF, PNG, TIFF, and JPG exports"),
-                "p3" => Some("Display-P3 color space is not yet supported"),
-                _ => None,
-            };
-            let cs_selected = if is_pdf_export && ef.color_space == "CMYK-Proof" {
-                slug == "cmyk"
-            } else if supports_grayscale && ef.color_space.eq_ignore_ascii_case("grayscale") {
-                slug == "gray"
-            } else {
-                let _ = val;
-                slug == "srgb"
-            };
-            if app_button(
-                ui,
-                meta,
-                AppBtn {
-                    widget_id: &format!("export.cs.{slug}"),
-                    label: lbl,
-                    command_id: None,
-                    selected: cs_selected,
-                    enabled: cs_enabled,
-                    disabled_reason: cs_reason,
-                },
-                tokens,
-            )
-            .clicked()
-            {
-                let mut next = ef.clone();
-                next.color_space = String::from(val);
-                intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-            }
-        }
-    });
-
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        let mut open_folder = ef.open_folder_after_export;
-        let open_chk = ui.checkbox(&mut open_folder, "Open folder after export");
-        FormCtx::modal(ui, tokens, meta).record_response(
-            &open_chk,
-            "export.open_folder_after_export",
-            "checkbox",
-            "Open folder after export",
-            None,
-            Some(Value::Bool(open_folder)),
-            true,
-            None,
-        );
-        if open_chk.changed() {
+    let locale = normalize_locale(&app.locale);
+    ui.add_space(tokens.metrics.space_md);
+    settings_card(ui, tokens, Some("Appearance"), |ui| {
+        // Transparency (blocked for opaque PDF / EMF / JPG). Export settings are automatically sticky on commit.
+        let transparent = ef.transparent_bg && !is_opaque_format;
+        let trans_enablement = if is_opaque_format {
+            ControlEnablement::disabled("PDF, EMF, and JPG exports require opaque page backgrounds")
+        } else {
+            ControlEnablement::enabled()
+        };
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox("export.transparent_bg", "Transparent Canvas Background", transparent, &trans_enablement) {
             let mut next = ef.clone();
-            next.open_folder_after_export = open_folder;
+            next.transparent_bg = !next.transparent_bg;
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
-        let is_saved_default = app.saved_export_figure_default().is_some_and(|saved| saved == ef);
-        if app_button(
-            ui,
-            meta,
-            AppBtn {
-                widget_id: "export.save_as_default",
-                label: "Save as default",
-                command_id: None,
-                selected: is_saved_default,
-                enabled: true,
-                disabled_reason: None,
-            },
-            tokens,
-        )
-        .clicked()
-        {
-            intents.push(UiIntent::SaveExportFigureDefault);
+
+        ui.add_space(tokens.metrics.space_sm);
+        let more_modified = count_export_more_modifications(ef);
+        let emf_selected = ef.format == ExportFigureFormat::Emf;
+        let more_open = state.export_more_options_open.get_or_insert(emf_selected);
+        if FormCtx::modal(ui, tokens, meta).modal_disclosure(
+            "export.more_options_toggle",
+            tr(locale, "export.more_options"),
+            *more_open,
+            more_modified,
+        ) {
+            *more_open = !*more_open;
+        }
+
+        if *more_open {
+            ui.add_space(tokens.metrics.space_xs);
+            let emf_lbl = if is_layout { "EMF (Layout Vector)" } else { "EMF (Graph Vector)" };
+            let emf_disabled = if !target_valid { Some("EMF requires an active Graph or Layout sheet") } else { None };
+            ui.horizontal_wrapped(|ui| {
+                if export_toggle_button(
+                    ui,
+                    tokens,
+                    meta,
+                    AppBtn {
+                        widget_id: "export.fmt.emf",
+                        label: emf_lbl,
+                        command_id: Some(if is_layout { "layout.exportEmf" } else { "graph.exportEmf" }),
+                        selected: emf_selected,
+                        enabled: target_valid,
+                        disabled_reason: emf_disabled,
+                    },
+                ) && !emf_selected
+                {
+                    let mut next = ef.clone();
+                    next.format = ExportFigureFormat::Emf;
+                    intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+                }
+            });
+
+            ui.add_space(tokens.metrics.space_xs);
+            let is_pdf_export = ef.format == ExportFigureFormat::Pdf;
+            let supports_grayscale = export_supports_grayscale(ef.format);
+            let effective_cs = effective_export_color_space(ef);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr(locale, "w5.export.colorspace"));
+                for (slug, lbl, val) in [
+                    ("srgb", "sRGB", "sRGB"),
+                    ("p3", "Display-P3", "Display-P3"),
+                    ("gray", "Grayscale", "Grayscale"),
+                    ("cmyk", "CMYK-Proof", "CMYK-Proof"),
+                ] {
+                    let cs_enabled = match slug {
+                        "srgb" => true,
+                        "gray" => supports_grayscale,
+                        "cmyk" => is_pdf_export,
+                        _ => false,
+                    };
+                    let cs_reason = match slug {
+                        "cmyk" if !is_pdf_export => Some("CMYK color space is supported for PDF exports only"),
+                        "gray" if !supports_grayscale => Some("Grayscale color space is supported for PDF, PNG, TIFF, and JPG exports"),
+                        "p3" => Some("Display-P3 color space is not yet supported"),
+                        _ => None,
+                    };
+                    let cs_selected = slug == effective_cs;
+                    if export_toggle_button(
+                        ui,
+                        tokens,
+                        meta,
+                        AppBtn {
+                            widget_id: &format!("export.cs.{slug}"),
+                            label: lbl,
+                            command_id: None,
+                            selected: cs_selected,
+                            enabled: cs_enabled,
+                            disabled_reason: cs_reason,
+                        },
+                    ) {
+                        let mut next = ef.clone();
+                        next.color_space = String::from(val);
+                        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+                    }
+                }
+            });
+
+            ui.add_space(tokens.metrics.space_xs);
+            let open_folder_enablement = ControlEnablement::enabled();
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                "export.open_folder_after_export",
+                "Open folder after export",
+                ef.open_folder_after_export,
+                &open_folder_enablement,
+            ) {
+                let mut next = ef.clone();
+                next.open_folder_after_export = !next.open_folder_after_export;
+                intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+            }
         }
     });
 }

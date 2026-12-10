@@ -101,7 +101,11 @@ fn render_specimen_header_and_toolbar(ui: &mut Ui, tokens: &Tokens, meta: &mut F
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = m.space_sm;
-        ui.label(RichText::new("CurveBook Design Language & Hierarchy Specimen").size(m.font_ui_title_pt).strong().color(tokens.text_strong));
+        ui.label(
+            RichText::new("CurveBook Design Language & Hierarchy Specimen")
+                .font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens))
+                .color(tokens.text_strong),
+        );
         paint_pill_badge(ui, tokens, mode_name, tokens.accent_strong, tokens.on_accent);
         let contrast_ok = tokens.contrast_violations().is_empty();
         let wcag_tag = if contrast_ok { "WCAG 2.2 PASS" } else { "WCAG FAIL" };
@@ -380,7 +384,7 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
         let field_w = (ui.available_width() - label_col_w - m.space_md).clamp_or_lo(m.min_hit_target_pt * 6.0, m.min_hit_target_pt * 10.0);
         widgets::label_row(ui, "Model family", label_col_w, |ui| {
             let current_model = MODEL_CHOICES[state.selected_model.min(MODEL_CHOICES.len() - 1)];
-            let dd = widgets::dropdown("specimen_model_dd", current_model).width(field_w).show_ui(ui, |ui| {
+            let dd = widgets::dropdown("specimen_model_dd", current_model).width(field_w).emphasized_border(true).show_ui(ui, |ui| {
                 for (idx, choice) in MODEL_CHOICES.iter().enumerate() {
                     if ui.selectable_label(state.selected_model == idx, *choice).clicked() {
                         state.selected_model = idx;
@@ -456,21 +460,102 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_md;
-            if widgets::check(ui, "Assume Gaussian", state.assume_gaussian, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.assume_gaussian",
+                    label: "Assume Gaussian",
+                    checked: state.assume_gaussian,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.assume_gaussian),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.assume_gaussian = !state.assume_gaussian;
             }
-            if widgets::check(ui, "Flag ROUT outliers", state.flag_outliers, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.flag_outliers",
+                    label: "Flag ROUT outliers",
+                    checked: state.flag_outliers,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.flag_outliers),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.flag_outliers = !state.flag_outliers;
             }
-            let _ = widgets::check3(ui, "Partial replicate set", None, true);
+            let _ = ui_kit::ChoiceRowSpec {
+                widget_id: "inspector.specimen.partial_replicates",
+                label: "Partial replicate set",
+                checked: false,
+                is_radio: false,
+                enabled: true,
+                disabled_reason: None,
+                font_size: m.font_ui_body_pt,
+                row_height: m.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: serde_json::Value::Null,
+                tooltip_mode: TooltipMode::Standard,
+            }
+            .show_indeterminate(ui, tokens, meta);
         });
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_md;
-            if widgets::radio(ui, "Ordinary Least Squares", state.method_choice == 0, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.method_ols",
+                    label: "Ordinary Least Squares",
+                    checked: state.method_choice == 0,
+                    is_radio: true,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.method_choice == 0),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.method_choice = 0;
             }
-            if widgets::radio(ui, "Robust Huber Regression", state.method_choice == 1, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.method_huber",
+                    label: "Robust Huber Regression",
+                    checked: state.method_choice == 1,
+                    is_radio: true,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.method_choice == 1),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.method_choice = 1;
             }
         });
@@ -606,7 +691,9 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("5. Dialog Chrome: Parameters — Nonlinear Regression").size(m.font_ui_title_pt).strong().color(tokens.text_strong),
+                    RichText::new("5. Dialog Chrome: Parameters — Nonlinear Regression")
+                        .font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens))
+                        .color(tokens.text_strong),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let close_resp = ui_kit::icon_button(ui, crate::egui_shell::icons::IconId::X, "Close dialog", false, m.min_hit_target_pt);

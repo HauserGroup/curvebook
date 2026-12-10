@@ -1077,6 +1077,7 @@ fn issue_76_one_way_anova_selected_pairs_human_workflow() -> TestRes {
     run.select_sheet(&res_id)?;
 
     // Open Cmd+T -> Multiple Comparisons -> choose Sidak + enable selected-pairs -> toggle pairs (0,1) + (0,3).
+    // The new analysis uses no correction ("None"), which lives under More methods, so that list is already open.
     run.open_cmd_t()?;
     run.click("edit.tab.multiple_comparisons")?;
     run.click("edit.post_hoc.sidak")?;

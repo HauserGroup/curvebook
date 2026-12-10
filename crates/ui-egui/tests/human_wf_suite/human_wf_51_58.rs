@@ -101,6 +101,7 @@ fn wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50() -> Tes
     run.click("fit.cmp.alt.log_inhibitor_vs_response_3pl")?;
     run.click("fit.tab.output")?;
     run.click("fit.out.interp")?;
+    run.click("fit.output.advanced_toggle")?;
     run.replace_textbox("fit.diagnostics.r2.input", "0.999999")?;
     run.commit_modal_ok()?;
 
@@ -283,7 +284,8 @@ fn wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback() -> T
     run.select_sheet(&rs_id)?;
     run.open_cmd_t()?;
     run.click("fit.tab.output")?;
-    run.click("fit.out.unstable")?;
+    run.click("fit.output.advanced_toggle")?;
+    run.click("fit.ident.unstable")?;
     run.commit_modal_ok()?;
 
     {

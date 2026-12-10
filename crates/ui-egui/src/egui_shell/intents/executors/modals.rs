@@ -161,7 +161,6 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::SetEditParamsDraft { .. }
         | UiIntent::SetEditParamsActiveTab { .. }
         | UiIntent::SetEditParamsConfidence { .. }
-        | UiIntent::SaveEditParamsAsDefault
         | UiIntent::SelectRetargetSource { .. }
         | UiIntent::SelectHookConstant { .. }
         | UiIntent::UnlinkHookConstant
@@ -450,9 +449,6 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
                 spec.confidence_level = level;
             }
         }
-        UiIntent::SaveEditParamsAsDefault => {
-            dialog_actions::save_edit_params_as_default(app);
-        }
         UiIntent::SelectRetargetSource { target_data_sheet_id } => {
             app.canvas_dialogs.change_data.selected_target_id = Some(target_data_sheet_id);
         }
@@ -516,6 +512,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::OpenExportFigure { sheet_id, target_selected } => {
             let doc = app.session.document().clone();
             app.canvas_dialogs.open_export_figure_for_doc(&doc, &sheet_id);
+            app.egui_views.app_modals.reset_export_figure();
             app.egui_views.app_modals.export_selected_gallery_scope = target_selected;
         }
         UiIntent::OpenPrintForSheets { sheet_ids } => {

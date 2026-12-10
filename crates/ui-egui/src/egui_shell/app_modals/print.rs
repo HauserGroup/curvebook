@@ -3,10 +3,10 @@
 use curvebook_math::SafeClamp;
 use curvebook_pdf::PdfColorSpace;
 use egui::{Context, Key};
-use serde_json::Value;
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
@@ -136,9 +136,8 @@ pub(super) fn render_print_modal(
             ui.add_space(4.0);
             let mut crops = pd.job.crop_marks;
             let crop_lbl = tr(locale, "print.crop_marks");
-            let crop_chk = ui.checkbox(&mut crops, crop_lbl);
-            FormCtx::modal(ui, tokens, meta).record_checkbox(&crop_chk, "print.crop_marks", crop_lbl, crops);
-            if crop_chk.changed() {
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox("print.crop_marks", crop_lbl, crops, &ControlEnablement::enabled()) {
+                crops = !crops;
                 let mut next = pd.clone();
                 next.job.crop_marks = crops;
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
@@ -193,22 +192,11 @@ pub(super) fn render_print_modal(
             });
 
             ui.add_space(4.0);
-            let mut submit_os = pd.submit_to_os;
+            let submit_os = pd.submit_to_os;
             let direct_lbl = tr(locale, "print.direct_queue");
-            let os_chk = ui.checkbox(&mut submit_os, direct_lbl);
-            FormCtx::modal(ui, tokens, meta).record_response(
-                &os_chk,
-                "print.submit_to_os",
-                "checkbox",
-                direct_lbl,
-                None,
-                Some(Value::Bool(submit_os)),
-                true,
-                None,
-            );
-            if os_chk.changed() {
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox("print.submit_to_os", direct_lbl, submit_os, &ControlEnablement::enabled()) {
                 let mut next = pd.clone();
-                next.submit_to_os = submit_os;
+                next.submit_to_os = !submit_os;
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
             }
 

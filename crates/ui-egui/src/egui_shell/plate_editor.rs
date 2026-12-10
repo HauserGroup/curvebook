@@ -281,6 +281,7 @@ fn render_plate_values_subtab(
         row.label(tr(locale, "plate.source_sheet.label"));
         let cb_resp = widgets::dropdown("import_plate.source_sheet", &selected_label)
             .width(260.0)
+            .emphasized_border(true)
             .show_ui(row, |menu| {
                 for cand in &candidates {
                     let is_sel = ir.plate_source_sheet_id.as_deref() == Some(cand.id.as_str());
@@ -1014,6 +1015,7 @@ fn render_plate_grids_io_subtab(
         row.label(tr(locale, "plate.layout_sheet.label"));
         let l_cb = widgets::dropdown("import_plate.layout_sheet", &layout_sel_title)
             .width(150.0)
+            .emphasized_border(true)
             .show_ui(row, |menu| {
                 for ds in &doc.data_sheets {
                     let sel = state.plate_layout_sheet_draft.as_deref() == Some(ds.id.as_str());
@@ -1036,6 +1038,7 @@ fn render_plate_grids_io_subtab(
         row.label(tr(locale, "plate.x_sheet.label"));
         let x_cb = widgets::dropdown("import_plate.x_grid_sheet", &xgrid_sel_title)
             .width(140.0)
+            .emphasized_border(true)
             .show_ui(row, |menu| {
                 if menu.selectable_label(state.plate_x_grid_sheet_draft.is_none(), tr(locale, "plate.x_sheet.none")).clicked() {
                     state.plate_x_grid_sheet_draft = None;

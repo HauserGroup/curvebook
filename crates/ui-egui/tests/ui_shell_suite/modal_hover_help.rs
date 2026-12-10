@@ -79,6 +79,7 @@ fn multiple_comparisons_and_fit_ci_choices_show_localized_hover_help() -> Result
     let mut anova_drv = make_shell_driver(app_anova, ViewportMetrics::new(1280.0, 800.0, 1.0));
     anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
     assert_eq!(anova_drv.state().views.anova_modal.active_tab, AnovaModalTab::MultipleComparisons);
+    anova_drv.click_widget_id("edit.post_hoc.more_toggle")?;
 
     let rendered_mc_choices = [
         ("edit.post_hoc.tukey", MultiplicityMethod::TukeyHsd),

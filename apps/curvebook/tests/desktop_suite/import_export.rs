@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use curvebook::desktop_host::{
     DesktopCommandRoute, DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId, NativeFileDialogAdapter, NativeFileDialogKind,
@@ -20,7 +21,7 @@ use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{open_project_file, save_project_file, save_template_bytes};
 use curvebook_render::{RasterImage, png::encode_png};
 use curvebook_ui_egui::StubPlatformClipboardAdapter;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, CsvExportOptionsState};
+use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, CsvExportOptionsState, ExportFigureFormat, ExportFigureState};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use eframe::egui::Vec2;
 use serde_json::json;
@@ -660,10 +661,10 @@ fn export_figure_modal_all_formats_write_files_and_preserve_options() -> Result<
     let (rt, w1, adapter) = open_rich_export_window(None)?;
     let paths: Vec<(&str, PathBuf, &[&str])> = vec![
         ("graph.exportPng", dir.child("modal-graph.png"), &["export.fmt.png", "export.preset.174mm"]),
-        ("export.tiff", dir.child("modal-graph.tiff"), &["export.fmt.tiff_lzw"]),
+        ("export.tiff", dir.child("modal-graph.tiff"), &["export.fmt.tiff", "export.fmt.tiff_lzw"]),
         ("graph.exportSvg", dir.child("modal-graph.svg"), &["export.fmt.svg"]),
-        ("graph.exportPdf", dir.child("modal-graph.pdf"), &["export.fmt.pdf", "export.cs.cmyk"]),
-        ("graph.exportEmf", dir.child("modal-graph.emf"), &["export.fmt.emf"]),
+        ("graph.exportPdf", dir.child("modal-graph.pdf"), &["export.fmt.pdf", "export.more_options_toggle", "export.cs.cmyk"]),
+        ("graph.exportEmf", dir.child("modal-graph.emf"), &["export.more_options_toggle", "export.fmt.emf"]),
     ];
     for (cmd, p, _) in &paths {
         adapter.push_response(*cmd, Some(p.clone()));
@@ -758,7 +759,7 @@ fn in_window_menus_and_intents_route_to_native_dialogs_respecting_inline_payload
 
     let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, w1, None), Vec2::new(1280.0, 820.0));
     h.settle(4);
-    for fmt_wid in ["export.fmt.png", "export.fmt.tiff_deflate"] {
+    for fmt_wid in ["export.fmt.png", "export.fmt.tiff"] {
         h.open_menu_item("menu.file", Some("menu.file.export"), "menu.ui.export.figure.open")?;
         let _ = h.click_widget(fmt_wid)?;
         let _ = h.click_widget("modal.ok")?;
@@ -819,7 +820,14 @@ fn export_figure_stays_open_on_cancel_and_error_and_closes_on_ok() -> Result<(),
     let wd = dir.child("workdir");
     fs::create_dir_all(&wd)?;
     let (outside_emf, inside_emf) = (dir.child("outside.emf"), wd.join("inside.emf"));
-    let (rt, w1, adapter) = open_rich_export_window(Some(ExternalPathPolicy::workdir(&wd)?))?;
+    let (mut rt, w1, adapter) = open_rich_export_window(Some(ExternalPathPolicy::workdir(&wd)?))?;
+    let previous_default = ExportFigureState { format: ExportFigureFormat::Svg, ..ExportFigureState::default() };
+    rt.window_mut(w1)?.app_mut().set_saved_export_figure_default(Some(previous_default.clone()));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let writes_for_hook = Arc::clone(&writes);
+    rt.set_preferences_persist_hook(move |_| {
+        writes_for_hook.fetch_add(1, Ordering::Relaxed);
+    });
     for resp in [None, Some(outside_emf.clone()), Some(inside_emf.clone())] {
         adapter.push_response("graph.exportEmf", resp);
     }
@@ -828,31 +836,43 @@ fn export_figure_stays_open_on_cancel_and_error_and_closes_on_ok() -> Result<(),
     h.settle(4);
     h.ui_app_mut(w1)?.canvas_dialogs.open_export_figure(&"gs-1".into());
     h.settle(4);
+    let _ = h.click_widget("export.more_options_toggle")?;
     let _ = h.click_widget("export.fmt.emf")?;
+    let writes_before_export = writes.load(Ordering::Relaxed);
 
     // 1. Cancel keeps modal open & preserves EMF selection.
     let _ = h.click_widget("modal.ok")?;
     assert!(
         h.app.status_banner().is_none()
             && matches!(h.ui_app(w1)?.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. })
-            && h.ui_app(w1)?.egui_views.app_modals.export_emf_selected
+            && h.ui_app(w1)?.canvas_dialogs.export_figure.format == ExportFigureFormat::Emf
     );
+    assert_eq!(h.ui_app(w1)?.saved_export_figure_default(), Some(&previous_default));
+    assert_eq!(writes.load(Ordering::Relaxed), writes_before_export);
     // 2. Policy error surfaces banner, keeps modal open & preserves EMF selection.
     let _ = h.click_widget("modal.ok")?;
     assert!(
         h.app.status_banner().is_some()
             && !outside_emf.exists()
             && matches!(h.ui_app(w1)?.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. })
-            && h.ui_app(w1)?.egui_views.app_modals.export_emf_selected
+            && h.ui_app(w1)?.canvas_dialogs.export_figure.format == ExportFigureFormat::Emf
     );
-    // 3. Valid export writes file, closes modal, clears EMF selection.
+    assert_eq!(h.ui_app(w1)?.saved_export_figure_default(), Some(&previous_default));
+    assert_eq!(writes.load(Ordering::Relaxed), writes_before_export);
+
+    // 3. Valid export writes the file and remembers EMF.
     let _ = h.click_widget("modal.ok")?;
     assert!(
         h.app.status_banner().is_none()
             && inside_emf.exists()
             && h.ui_app(w1)?.canvas_dialogs.active_dialog == ActiveDialog::None
-            && !h.ui_app(w1)?.egui_views.app_modals.export_emf_selected
+            && h.ui_app(w1)?.saved_export_figure_default().is_some_and(|saved| saved.format == ExportFigureFormat::Emf)
     );
+    assert_eq!(writes.load(Ordering::Relaxed), writes_before_export + 1);
+    h.ui_app_mut(w1)?.canvas_dialogs.open_export_figure(&"gs-1".into());
+    h.settle(4);
+    assert_eq!(h.ui_app(w1)?.canvas_dialogs.export_figure.format, ExportFigureFormat::Emf);
+    let _ = h.click_widget("export.fmt.emf")?;
     Ok(())
 }
 

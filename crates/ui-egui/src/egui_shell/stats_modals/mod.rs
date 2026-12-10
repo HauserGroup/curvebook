@@ -313,18 +313,6 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
     applied
 }
 
-/// Return whether `spec` matches the method options of `saved` after preserving source-table bindings.
-pub(crate) fn saved_default_matches_spec(doc: &curvebook_doc::ProjectDocument, spec: &AnalysisSpec, saved: &AnalysisSpec) -> bool {
-    if saved_default_kind_key(&saved.kind) != saved_default_kind_key(&spec.kind) {
-        return false;
-    }
-    let applied = apply_saved_default_to_create_spec(doc, spec, saved);
-    applied.kind == spec.kind
-        && applied.confidence_level == spec.confidence_level
-        && applied.p_value_format == spec.p_value_format
-        && applied.show_significance_stars == spec.show_significance_stars
-}
-
 /// Persistent transient UI state for `stats_modals` dialogs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatsModalsEguiState {
@@ -333,7 +321,6 @@ pub struct StatsModalsEguiState {
     pub analyze_focus_requested: bool,
     pub mv_var_search: String,
     pub show_method_reference: bool,
-    pub method_saved_as_default: bool,
     pub saved_defaults: Vec<AnalysisSpec>,
     pub last_resolved_banner: String,
     pub open_session_sheet_id: Option<String>,

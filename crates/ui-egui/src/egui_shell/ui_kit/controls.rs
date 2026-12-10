@@ -433,7 +433,8 @@ pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: 
     if let Some(heading) = title
         && !heading.trim().is_empty()
     {
-        ui.label(egui::RichText::new(heading).size(m.font_ui_body_pt).strong().color(tokens.text_strong));
+        let font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
+        ui.label(egui::RichText::new(heading).font(font).color(tokens.text_strong));
         ui.add_space(m.space_xs);
     }
     #[allow(clippy::cast_possible_truncation)]

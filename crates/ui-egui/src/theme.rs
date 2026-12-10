@@ -19,32 +19,34 @@ pub const WCAG_AAA_TEXT_MIN_RATIO: f64 = 7.0;
 /// generated as deterministic OKLab/OKLCH steps (`docs/design-language.md` §2–§3).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ThemeSeeds {
-    /// Cool-slate neutral seed (`c <= 0.01`) keeping chrome neutral so colour belongs to the data.
+    /// Crisp warm-stone neutral seed (`chrome_c <= 0.004`) keeping chrome neutral next to `#FFFFFF` figure paper.
     pub neutral: Oklch,
-    /// Clear mid-blue UI accent (~0.06 ΔE_OK from Okabe-Ito blue, passing the >= 0.05 guard).
+    /// Flexoki Blue (`#205EA6`, `blue-600`) UI accent (~0.056 ΔE_OK from Okabe-Ito blue, passing the >= 0.05 guard).
     pub accent: Oklch,
-    /// Crimson seed for validation errors and broken external/internal data links.
+    /// Flexoki Red (`#AF3029`, `red-600`) seed for validation errors and broken external/internal data links.
     pub error: Oklch,
-    /// Deep amber seed for assumption and clipping warnings.
+    /// Flexoki Orange seed for assumption and clipping warnings.
     pub warning: Oklch,
-    /// Olive-ochre seed for out-of-date/stale downstream results.
+    /// Flexoki Yellow-ochre seed for out-of-date/stale downstream results.
     pub stale: Oklch,
-    /// Emerald hue (`deg`) for live-linked provenance borders and `FX=` formula badges.
+    /// Flexoki Cyan hue (`deg`) for live-linked provenance borders and `FX=` formula badges.
     pub provenance_green_hue_deg: f64,
-    /// Warm copper hue (`deg`) for categorical (`CAT`) variable-role badges.
+    /// Flexoki Orange hue (`deg`) for categorical (`CAT`) variable-role badges.
     pub role_cat_hue_deg: f64,
 }
 
 impl ThemeSeeds {
-    /// Canonical seed specification used across `Light`, `Dark`, and `HighContrast`.
+    /// Canonical perceptual seed specification used across `Light`, `Dark`, and `HighContrast`:
+    /// crisp neutral chrome (`c <= 0.004`) paired with Flexoki inky accent and semantic hues
+    /// (Steph Ango, Flexoki, MIT; `docs/design-language.md` §2).
     pub const CANONICAL: Self = Self {
-        neutral: Oklch { l: 0.50, c: 0.008, h_deg: 255.0, alpha: 1.0 },
-        accent: Oklch { l: 0.50, c: 0.170, h_deg: 258.0, alpha: 1.0 },
-        error: Oklch { l: 0.46, c: 0.175, h_deg: 26.0, alpha: 1.0 },
-        warning: Oklch { l: 0.45, c: 0.115, h_deg: 62.0, alpha: 1.0 },
-        stale: Oklch { l: 0.45, c: 0.100, h_deg: 88.0, alpha: 1.0 },
-        provenance_green_hue_deg: 152.0,
-        role_cat_hue_deg: 46.0,
+        neutral: Oklch { l: 0.50, c: 0.002, h_deg: 97.0, alpha: 1.0 },
+        accent: Oklch { l: 0.4818, c: 0.1315, h_deg: 254.8, alpha: 1.0 },
+        error: Oklch { l: 0.5042, c: 0.1648, h_deg: 27.8, alpha: 1.0 },
+        warning: Oklch { l: 0.50, c: 0.140, h_deg: 45.0, alpha: 1.0 },
+        stale: Oklch { l: 0.51, c: 0.115, h_deg: 86.0, alpha: 1.0 },
+        provenance_green_hue_deg: 187.0,
+        role_cat_hue_deg: 45.0,
     };
 }
 
@@ -166,21 +168,21 @@ impl DerivedUiPalette {
                 // Borderless dialog-footer secondary buttons use `surface_recessed` (V3.6).
                 let button_bg = surface_recessed;
                 let accent = Oklch::new(seeds.accent.l, ac, ah).to_rgba8_gamut_mapped();
-                let accent_strong = Oklch::new(seeds.accent.l - 0.03, ac * 1.05, ah).to_rgba8_gamut_mapped();
-                let accent_hover = Oklch::new(seeds.accent.l - 0.08, ac * 1.05, ah).to_rgba8_gamut_mapped();
+                let accent_strong = Oklch::new(seeds.accent.l - 0.055, ac * 0.90, ah).to_rgba8_gamut_mapped();
+                let accent_hover = Oklch::new(seeds.accent.l - 0.105, ac * 0.85, ah).to_rgba8_gamut_mapped();
                 // Neutral hover (`>= 1.30:1` vs backdrop, `>= 1.25:1` vs button_bg, `ΔL >= 0.03`, `c <= 0.004`).
                 let hover_bg = Oklch::new(0.842, chrome_c, nh).to_rgba8_gamut_mapped();
-                let active_bg = Oklch::new(0.905, ac * 0.27, ah).to_rgba8_gamut_mapped();
+                let active_bg = Oklch::new(0.915, ac * 0.25, ah).to_rgba8_gamut_mapped();
                 let selection_unemphasized_bg = surface_recessed;
                 let border = n[8];
-                let error = Oklch::new(0.45, seeds.error.c, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning = Oklch::new(0.44, seeds.warning.c * 1.12, seeds.warning.h_deg).to_rgba8_gamut_mapped();
-                let stale = Oklch::new(0.45, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
-                let link_green = Oklch::new(0.46, 0.125, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let error = Oklch::new(seeds.error.l, seeds.error.c, seeds.error.h_deg).to_rgba8_gamut_mapped();
+                let warning = Oklch::new(seeds.warning.l, seeds.warning.c, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let stale = Oklch::new(seeds.stale.l, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
+                let link_green = Oklch::new(0.483, 0.075, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.945, 0.024, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning_bg = Oklch::new(0.915, 0.056, seeds.warning.h_deg).to_rgba8_gamut_mapped();
-                let stale_bg = Oklch::new(0.945, 0.024, seeds.stale.h_deg).to_rgba8_gamut_mapped();
-                let provenance_bg = Oklch::new(0.945, 0.026, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let warning_bg = Oklch::new(0.935, 0.036, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let stale_bg = Oklch::new(0.945, 0.026, seeds.stale.h_deg).to_rgba8_gamut_mapped();
+                let provenance_bg = Oklch::new(0.945, 0.022, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let role_cat_bg = Oklch::new(0.945, 0.026, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
@@ -254,26 +256,28 @@ impl DerivedUiPalette {
                 let app_bar = surface_backdrop;
                 let surface_card = n[2];
                 let surface_bg = surface_card;
-                // Faint lighter rim for Dark Mode cards and floats (V3.3).
+                // Faint lighter rim for Dark Mode cards and floats (V3.2, V3.3).
                 let card_edge = lerp_oklab(n[3], n[4], 0.55);
                 let header_bg = n[3];
                 let border = n[8];
-                let accent = Oklch::new(0.76, ac * 0.92, ah).to_rgba8_gamut_mapped();
-                let accent_strong = Oklch::new(0.45, ac * 1.05, ah).to_rgba8_gamut_mapped();
-                let accent_hover = Oklch::new(0.40, ac * 1.05, ah).to_rgba8_gamut_mapped();
-                let hover_tint = Oklch::new(0.44, ac * 0.55, ah).to_rgba8_gamut_mapped();
-                let active_tint = Oklch::new(0.41, ac * 0.65, ah).to_rgba8_gamut_mapped();
+                // Flexoki blue-400 hue lifted slightly in L to clear >= 4.5:1 on surface_card and header_bg.
+                let accent = Oklch::new(0.75, ac * 0.85, ah - 7.0).to_rgba8_gamut_mapped();
+                // Flexoki blue-600 (#205EA6) behind on_accent = #FFFFFF.
+                let accent_strong = Oklch::new(seeds.accent.l, ac, ah).to_rgba8_gamut_mapped();
+                let accent_hover = Oklch::new(seeds.accent.l - 0.055, ac * 0.90, ah).to_rgba8_gamut_mapped();
+                let hover_tint = Oklch::new(0.44, ac * 0.45, ah).to_rgba8_gamut_mapped();
+                let active_tint = Oklch::new(0.41, ac * 0.55, ah).to_rgba8_gamut_mapped();
                 let hover_bg = lerp_oklab(n[5], hover_tint, 0.35);
                 let active_bg = lerp_oklab(n[4], active_tint, 0.45);
                 let selection_unemphasized_bg = n[4];
                 let error = Oklch::new(0.74, seeds.error.c * 0.85, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning = Oklch::new(0.78, seeds.warning.c * 1.05, seeds.warning.h_deg).to_rgba8_gamut_mapped();
-                let stale = Oklch::new(0.79, seeds.stale.c * 1.05, seeds.stale.h_deg).to_rgba8_gamut_mapped();
-                let link_green = Oklch::new(0.79, 0.135, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let warning = Oklch::new(0.76, seeds.warning.c * 1.05, seeds.warning.h_deg + 4.0).to_rgba8_gamut_mapped();
+                let stale = Oklch::new(0.78, seeds.stale.c * 1.15, seeds.stale.h_deg).to_rgba8_gamut_mapped();
+                let link_green = Oklch::new(0.76, 0.100, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.26, 0.036, seeds.error.h_deg).to_rgba8_gamut_mapped();
                 let warning_bg = Oklch::new(0.26, 0.032, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale_bg = Oklch::new(0.26, 0.028, seeds.stale.h_deg).to_rgba8_gamut_mapped();
-                let provenance_bg = Oklch::new(0.26, 0.034, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let provenance_bg = Oklch::new(0.26, 0.030, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let role_cat_bg = Oklch::new(0.26, 0.032, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
@@ -318,7 +322,7 @@ impl DerivedUiPalette {
                     provenance_bg,
                     role_cat_bg,
                     role_num: n[16],
-                    role_cat: Oklch::new(0.77, 0.135, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
+                    role_cat: Oklch::new(0.77, 0.135, seeds.role_cat_hue_deg + 4.0).to_rgba8_gamut_mapped(),
                     role_lbl: n[12],
                     role_fx: link_green,
                     link_blue: accent,
@@ -343,18 +347,19 @@ impl DerivedUiPalette {
                 let surface_recessed = n[1];
                 let surface_bg = lerp_oklab(n[1], n[2], 0.35);
                 let border = n[14];
-                let accent = Oklch::new(0.85, ac * 0.85, ah).to_rgba8_gamut_mapped();
-                let accent_strong = Oklch::new(0.41, ac, ah).to_rgba8_gamut_mapped();
-                let accent_hover = Oklch::new(0.35, ac, ah).to_rgba8_gamut_mapped();
+                // Flexoki 300 accent/status hues lifted for WCAG AAA (>= 7:1) on pure black/near-black.
+                let accent = Oklch::new(0.84, ac * 0.72, ah - 15.0).to_rgba8_gamut_mapped();
+                let accent_strong = Oklch::new(0.42, ac, ah).to_rgba8_gamut_mapped();
+                let accent_hover = Oklch::new(0.36, ac, ah).to_rgba8_gamut_mapped();
                 let hover_tint = Oklch::new(0.38, ac * 0.65, ah).to_rgba8_gamut_mapped();
                 let active_tint = Oklch::new(0.42, ac * 0.75, ah).to_rgba8_gamut_mapped();
                 let hover_bg = lerp_oklab(n[5], hover_tint, 0.40);
                 let active_bg = lerp_oklab(n[6], active_tint, 0.50);
                 let selection_unemphasized_bg = n[4];
-                let error = Oklch::new(0.83, seeds.error.c * 0.75, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning = Oklch::new(0.86, seeds.warning.c, seeds.warning.h_deg).to_rgba8_gamut_mapped();
-                let stale = Oklch::new(0.87, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
-                let link_green = Oklch::new(0.86, 0.130, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let error = Oklch::new(0.82, seeds.error.c * 0.80, seeds.error.h_deg + 2.0).to_rgba8_gamut_mapped();
+                let warning = Oklch::new(0.84, seeds.warning.c * 0.95, seeds.warning.h_deg + 8.0).to_rgba8_gamut_mapped();
+                let stale = Oklch::new(0.86, seeds.stale.c * 1.15, seeds.stale.h_deg + 3.0).to_rgba8_gamut_mapped();
+                let link_green = Oklch::new(0.84, 0.100, seeds.provenance_green_hue_deg - 6.0).to_rgba8_gamut_mapped();
                 // HighContrast badges are outline-based on `surface_bg` for maximum legibility (V2.10).
                 let error_bg = surface_bg;
                 let warning_bg = surface_bg;
@@ -404,7 +409,7 @@ impl DerivedUiPalette {
                     provenance_bg,
                     role_cat_bg,
                     role_num: Rgba8::WHITE,
-                    role_cat: Oklch::new(0.85, 0.125, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
+                    role_cat: Oklch::new(0.84, 0.130, seeds.role_cat_hue_deg + 8.0).to_rgba8_gamut_mapped(),
                     role_lbl: n[14],
                     role_fx: link_green,
                     link_blue: accent,
