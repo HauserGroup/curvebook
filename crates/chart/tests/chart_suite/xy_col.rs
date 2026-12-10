@@ -820,6 +820,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds.clone()).unwrap();
     let mut graph = GraphSheet::new_uninitialized_for_data("g-dose", &ds).unwrap();
+    graph.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
 
     let scene = compile_graph(&graph, &doc).unwrap();
@@ -847,6 +848,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     let ds_col = col_sheet("ds-col-leg", "Groups", &[("Vehicle Control", &[5.0, 6.0, 7.0]), ("Inhibitor 100 nM", &[15.0, 16.0, 17.0])]).unwrap();
     doc.add_data_sheet(ds_col.clone()).unwrap();
     let mut g_col = GraphSheet::new_uninitialized_for_data("g-col-leg", &ds_col).unwrap();
+    g_col.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
     assert_legend_outside_plot(&compile_graph(&g_col, &doc).unwrap(), 0.0, "column");
 }
@@ -931,6 +933,7 @@ fn partial_unconverged_xy_graph_omits_bad_curve_tags_legend_summary_and_equation
     assert!(res.fitted_curves[0].converged && !res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-partial"), &ds)?;
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     for s in &mut gs.spec.series {
         s.show_raw_data = true;
         s.gdo = GraphicalDataObject::ScatterAndLine {

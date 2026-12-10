@@ -230,7 +230,16 @@ pub(super) fn compile_gardner_altman(
         });
     }
 
-    render_floating_difference_axis(scene, graph, &data, &y_axis, FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 }, typography);
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    render_floating_difference_axis(
+        scene,
+        graph,
+        &style,
+        &data,
+        &y_axis,
+        FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 },
+        typography,
+    );
 
     Ok(())
 }
@@ -317,6 +326,7 @@ fn effect_anchor_value(data: &EstimationData, v: f64) -> f64 {
 fn render_floating_difference_axis(
     scene: &mut ChartScene,
     graph: &GraphSheet,
+    style: &crate::ResolvedFigureStyle,
     data: &EstimationData,
     y_axis: &SegmentedAxis,
     layout: FloatingAxisLayout,
@@ -408,12 +418,12 @@ fn render_floating_difference_axis(
                 stroke: Some(axis_stroke),
                 clip: None,
             });
-            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), 8.5, typography).width_pt);
+            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), style.tick_pt, typography).width_pt);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,
                 anchor_pt: PointPt::new(right_spine_x + 6.5, y_pt + 3.0),
                 anchor: TextAnchor::Start,
-                font_size_pt: 8.5,
+                font_size_pt: style.tick_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::BLACK,
             }));
@@ -446,7 +456,7 @@ fn render_floating_difference_axis(
         rich: RichText::plain(&right_title),
         anchor_pt: PointPt::new(title_x, title_y),
         anchor: TextAnchor::Middle,
-        font_size_pt: 8.5,
+        font_size_pt: style.tick_pt,
         rotation_deg: 90.0,
         color: Rgba8::BLACK,
     }));
@@ -497,7 +507,7 @@ fn render_floating_difference_axis(
         rich: RichText::plain(delta_lbl),
         anchor_pt: PointPt::new(effect_x, left_r.bottom() + 13.0),
         anchor: TextAnchor::Middle,
-        font_size_pt: 7.5,
+        font_size_pt: style.dense_pt,
         rotation_deg: 0.0,
         color: Rgba8::rgb(45, 50, 58),
     }));

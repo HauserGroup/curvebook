@@ -151,7 +151,7 @@ pub(crate) fn compile_layout_scene_with_typography(
             LayoutPaintOrder::Panel(p_idx) => {
                 let panel = &panels[p_idx];
                 let sub = panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref());
-                emit_placed_panel(&mut scene, panel, sub, &mut layout_image_pixels)?;
+                emit_placed_panel(&mut scene, doc, panel, sub, &mut layout_image_pixels)?;
             }
             LayoutPaintOrder::Other(LayoutItem::LiveTable { source_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style, .. }) => {
                 render_styled_embedded_table_with_typography(
@@ -278,7 +278,13 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
     }
 }
 
-fn emit_placed_panel(scene: &mut ChartScene, panel: &PlacedPanel, sub_scene: Option<&ChartScene>, image_pixels: &mut u64) -> Result<(), ChartError> {
+fn emit_placed_panel(
+    scene: &mut ChartScene,
+    doc: &ProjectDocument,
+    panel: &PlacedPanel,
+    sub_scene: Option<&ChartScene>,
+    image_pixels: &mut u64,
+) -> Result<(), ChartError> {
     let badge_prims = usize::from(panel.badge.is_some());
     let content_prims = sub_scene.map_or(1, |sub| usize::from(sub.background.is_some()).saturating_add(sub.primitives.len()));
     let added_prims = 2_usize.saturating_add(content_prims).saturating_add(badge_prims);
@@ -346,11 +352,12 @@ fn emit_placed_panel(scene: &mut ChartScene, panel: &PlacedPanel, sub_scene: Opt
     scene.primitives.push(ScenePrimitive::PopClip);
 
     if let Some(label) = &panel.badge {
+        let layout_style = crate::resolve_layout_figure_style(doc);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(&format!("<b>{label}</b>")),
             anchor_pt: PointPt::new(bounds.x + 4.0, bounds.y + 12.0),
             anchor: TextAnchor::Start,
-            font_size_pt: 11.5,
+            font_size_pt: layout_style.badge_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));

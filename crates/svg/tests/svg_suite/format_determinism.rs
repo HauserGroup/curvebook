@@ -5,9 +5,9 @@
 use curvebook_chart::equation_box::{render_tex_equation_box, resolve_model_equation_hit_bounds};
 use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor, compile_graph, compile_layout};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, DataSheet, EquationDisplayMode, FittedCurveOverlay, GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet,
-    LayoutSpec, LinearRegressionSpec, NonlinearFitSpec, ProjectDocument, RectPt as DocRectPt, ResultScalarEntry, ResultSheet, ResultStatus, SheetId,
-    SubcolumnMode, TableArchetype, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, DataSheet, EquationDisplayMode, FigureStyle, FittedCurveOverlay, GraphAnnotation, GraphSheet, LayoutItem,
+    LayoutSheet, LayoutSpec, LinearRegressionSpec, NonlinearFitSpec, ProjectDocument, RectPt as DocRectPt, ResultScalarEntry, ResultSheet,
+    ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_palette::Rgba8;
 use curvebook_svg::{SvgExportOptions, render_svg, validate_svg_structure};
@@ -341,6 +341,9 @@ fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
 
     let mut graph = GraphSheet::new_uninitialized_for_data("g-dose-svg", &ds)?;
     graph.initialized = true;
+    // Pin pre-R24.4 LegacyV1 profile + 360×260 canvas to verify legacy SVG byte-stability.
+    graph.spec.figure_style = FigureStyle::legacy_v1();
+    graph.spec.canvas_size_pt = SizePt::default();
     graph.spec.title = String::from("Dose-Response 4PL");
     graph.spec.x_axis.title = String::from("log[Agonist] (M)");
     graph.spec.y_axis.title = String::from("Normalized Response");

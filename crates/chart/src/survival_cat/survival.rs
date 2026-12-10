@@ -131,7 +131,8 @@ pub(super) fn compile_survival(
     }
 
     if show_nar {
-        draw_number_at_risk_table(scene, r, &cohorts, &x_axis);
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style);
     }
     draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
     Ok(())
@@ -999,13 +1000,13 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
     current
 }
 
-fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCurveData], x_axis: &SegmentedAxis) {
+fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCurveData], x_axis: &SegmentedAxis, style: &crate::ResolvedFigureStyle) {
     let top_y = r.bottom() + 40.0;
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: parse_markup("<b>Number at risk</b>"),
         anchor_pt: PointPt::new(r.x - 6.0, top_y),
         anchor: TextAnchor::End,
-        font_size_pt: 8.0,
+        font_size_pt: style.survival_nar_pt,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
@@ -1030,7 +1031,7 @@ fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCur
             rich: RichText::plain(cohort.label.clone()),
             anchor_pt: PointPt::new(r.x - 6.0, row_y),
             anchor: TextAnchor::End,
-            font_size_pt: 8.0,
+            font_size_pt: style.survival_nar_pt,
             rotation_deg: 0.0,
             color: cohort.color,
         }));
@@ -1046,7 +1047,7 @@ fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCur
                 rich: RichText::plain(format!("{n_risk}")),
                 anchor_pt: PointPt::new(x_pt, row_y),
                 anchor: TextAnchor::Middle,
-                font_size_pt: 8.0,
+                font_size_pt: style.survival_nar_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(25, 25, 25),
             }));

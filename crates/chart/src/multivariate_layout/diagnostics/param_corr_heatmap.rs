@@ -173,10 +173,12 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         },
     );
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     draw_heatmap_border_and_colorbar(
         scene,
         grid,
         &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "r", y_inset_pt: 8.0, height_inset_pt: 12.0 },
+        &style,
     );
     Ok(())
 }

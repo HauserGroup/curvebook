@@ -2778,6 +2778,7 @@ fn partial_failed_multi_curve_fit_shows_diagnostic_banner_and_graph_notice() -> 
         &[
             ("analysis.run", json!({ "sheet_id": "res_3", "source_sheet_id": "xy-3", "kind": "one_phase_decay", "profile_likelihood_ci": false })),
             ("graph.create", json!({ "sheet_id": "g_3", "data_sheet_id": "xy-3" })),
+            ("graph.setSpec", json!({ "sheet_id": "g_3", "spec": { "canvas_size_pt": { "width": 360.0, "height": 260.0 } } })),
             ("graph.setRegressionOverlay", json!({ "sheet_id": "g_3", "result_sheet_id": "res_3", "all_series": true })),
             ("sheet.select", json!({ "sheet_id": "res_3" })),
         ],

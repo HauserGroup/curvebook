@@ -228,11 +228,12 @@ fn emit_volcano_legend_or_counts(
         ];
         draw_legend_entries(scene, &frame_graph.spec, &entries, doc, typography);
     } else if show_hit_counts {
+        let style = crate::resolve_figure_style(doc, &frame_graph.spec);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(format!("{up_lbl} · {down_lbl} · {ns_lbl}")),
             anchor_pt: PointPt::new(r.right() - 4.0, r.y + 10.0),
             anchor: TextAnchor::End,
-            font_size_pt: 7.5,
+            font_size_pt: style.dense_pt,
             rotation_deg: 0.0,
             color: Rgba8::rgb(45, 52, 64),
         }));
@@ -426,7 +427,8 @@ pub(in crate::multivariate_layout) fn compile_volcano(
         }
     }
 
-    emit_volcano_labels(scene, graph, &pts, &classes, &mapped_xy, r, typography);
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    emit_volcano_labels(scene, graph, &style, VolcanoLabelData { pts: &pts, classes: &classes, mapped_xy: &mapped_xy }, r, typography);
     emit_volcano_legend_or_counts(scene, &frame_graph, doc, (up_lbl, down_lbl, ns_lbl), (up_col, down_col, ns_col), volc.show_hit_counts, typography);
 
     Ok(())
@@ -510,15 +512,21 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
     }))
 }
 
+struct VolcanoLabelData<'a> {
+    pts: &'a [VolcanoPoint],
+    classes: &'a [VolcanoClass],
+    mapped_xy: &'a [Option<(f64, f64)>],
+}
+
 fn emit_volcano_labels(
     scene: &mut ChartScene,
     graph: &GraphSheet,
-    pts: &[VolcanoPoint],
-    classes: &[VolcanoClass],
-    mapped_xy: &[Option<(f64, f64)>],
+    style: &crate::ResolvedFigureStyle,
+    data: VolcanoLabelData<'_>,
     plot_rect: RectPt,
     typography: &curvebook_text::ExportTypography,
 ) {
+    let VolcanoLabelData { pts, classes, mapped_xy } = data;
     let volc = &graph.spec.volcano;
     if volc.label_mode == VolcanoLabelMode::None {
         return;
@@ -613,7 +621,7 @@ fn emit_volcano_labels(
         }
     }
 
-    let font_size_pt = 7.0_f64;
+    let font_size_pt = style.pca_obs_label_pt;
     let mut repel_inputs: Vec<RepelLabelInput> = Vec::with_capacity(chosen_indices.len());
     let mut labels: Vec<String> = Vec::with_capacity(chosen_indices.len());
     for &(idx, prio) in &chosen_indices {
@@ -634,7 +642,7 @@ fn emit_volcano_labels(
     }
 
     let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, LabelRepelConfig::default());
-    let leader_stroke = solid_stroke(Rgba8::rgba(95, 104, 118, 175), 0.65, LineDashStyle::Solid);
+    let leader_stroke = solid_stroke(Rgba8::rgba(95, 104, 118, 175), style.leader_pt, LineDashStyle::Solid);
     for ((inp, pl), lbl) in repel_inputs.iter().zip(placements.iter()).zip(labels) {
         if let Some(end_pt) = pl.leader_end_pt {
             scene.primitives.push(ScenePrimitive::Path {
@@ -1037,6 +1045,7 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
         },
     );
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let ref_specs = [
         (bias, solid_stroke(Rgba8::rgb(0, 114, 178), 1.4, LineDashStyle::Solid), format!("Bias: {bias:.2}")),
         (loa_hi, solid_stroke(Rgba8::rgb(213, 94, 0), 1.2, LineDashStyle::Dashed), loa_hi_label),
@@ -1048,7 +1057,7 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
                 rich: RichText::plain(label),
                 anchor_pt: PointPt::new(r.right() - 4.0, (yp - 3.5).max(r.y + 8.0)),
                 anchor: TextAnchor::End,
-                font_size_pt: 7.5,
+                font_size_pt: style.dense_pt,
                 rotation_deg: 0.0,
                 color: stroke.color,
             }));

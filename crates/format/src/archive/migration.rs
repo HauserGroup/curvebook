@@ -20,6 +20,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 8, apply: migrate_v8_to_v9 },
     VersionStep { from_version: 9, apply: migrate_v9_to_v10 },
     VersionStep { from_version: 10, apply: migrate_v10_to_v11 },
+    VersionStep { from_version: 11, apply: migrate_v11_to_v12 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -72,6 +73,18 @@ result_sheet_migration_step!(
     migrate_v5_to_v6 => 6,
     migrate_v6_to_v7 => 7,
 );
+
+fn migrate_v11_to_v12(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    migrate_result_sheet_step(value, 12);
+    if let Some(graph_sheets) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) {
+        for gs in graph_sheets {
+            if let Some(spec) = gs.get_mut("spec").and_then(serde_json::Value::as_object_mut) {
+                spec.entry(String::from("figure_style")).or_insert_with(|| serde_json::json!({ "profile": "LegacyV1" }));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn migrate_v10_to_v11(value: &mut serde_json::Value) -> Result<(), FormatError> {
     migrate_result_sheet_step(value, 11);

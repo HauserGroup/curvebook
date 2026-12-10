@@ -991,6 +991,7 @@ fn graph_spec_schema() -> SchemaNode {
             ("y2_axis", nullable_schema(ref_schema("AxisSpec"))),
             ("estimation", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
             ("volcano", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
+            ("figure_style", ref_schema("FigureStyle")),
         ],
         &[
             "kind",
@@ -1233,6 +1234,62 @@ fn layout_sheet_schema() -> SchemaNode {
     .with_title("LayoutSheet")
 }
 
+fn figure_style_schema() -> SchemaNode {
+    let opt_pos = || number_schema().with_minimum_f64(f64::MIN_POSITIVE);
+    object_schema(
+        vec![
+            ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
+            (
+                "type_roles",
+                object_schema(
+                    vec![
+                        ("title_pt", opt_pos()),
+                        ("axis_title_pt", opt_pos()),
+                        ("tick_pt", opt_pos()),
+                        ("legend_pt", opt_pos()),
+                        ("annotation_pt", opt_pos()),
+                        ("dense_pt", opt_pos()),
+                        ("badge_pt", opt_pos()),
+                    ],
+                    &[],
+                    false,
+                ),
+            ),
+            (
+                "stroke_roles",
+                object_schema(
+                    vec![
+                        ("axis_pt", opt_pos()),
+                        ("tick_length_pt", opt_pos()),
+                        ("error_bar_pt", opt_pos()),
+                        ("error_cap_width_pt", opt_pos()),
+                        ("data_line_pt", opt_pos()),
+                        ("fit_curve_pt", opt_pos()),
+                        ("reference_pt", opt_pos()),
+                        ("grid_pt", opt_pos()),
+                        ("arrow_pt", opt_pos()),
+                        ("leader_pt", opt_pos()),
+                    ],
+                    &[],
+                    false,
+                ),
+            ),
+            ("marker_role", object_schema(vec![("diameter_pt", opt_pos()), ("outline_pt", opt_pos())], &[], false)),
+            (
+                "spacing",
+                object_schema(
+                    vec![("xs_pt", opt_pos()), ("sm_pt", opt_pos()), ("md_pt", opt_pos()), ("lg_pt", opt_pos()), ("xl_pt", opt_pos())],
+                    &[],
+                    false,
+                ),
+            ),
+        ],
+        &[],
+        false,
+    )
+    .with_title("FigureStyle")
+}
+
 fn project_image_asset_schema() -> SchemaNode {
     let pixel_size_schema = SchemaNode { min_items: Some(2), max_items: Some(2), ..array_schema(integer_schema().with_minimum_i64(1)) };
     object_schema(
@@ -1283,6 +1340,7 @@ pub fn project_document_schema() -> SchemaNode {
                     false,
                 )),
             ),
+            ("figure_style", nullable_schema(ref_schema("FigureStyle"))),
         ],
         &[
             "schema_version",
@@ -1330,6 +1388,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("PairwiseComparisonRecord", pairwise_comparison_record_schema())
     .with_def("FittedCurveOverlay", fitted_curve_overlay_schema())
     .with_def("AxisSpec", axis_spec_schema())
+    .with_def("FigureStyle", figure_style_schema())
     .with_def("GraphSpec", graph_spec_schema())
     .with_def("LayoutSpec", layout_spec_schema())
     .with_def("DataSheet", data_sheet_schema())

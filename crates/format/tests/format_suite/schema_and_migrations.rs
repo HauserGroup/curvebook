@@ -1643,3 +1643,301 @@ fn r1_s01_07_color_ramp_serde_json_validation_and_normalization() {
         ]
     );
 }
+
+#[test]
+fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v13() -> TestResult {
+    use curvebook_chart::compile_graph;
+    use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+
+    // 1. Build a representative v11 project with per-element values and compile before migration.
+    let mut doc = base_image_project();
+    let gs = &mut doc.graph_sheets[0];
+    gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+    gs.spec.figure_style = FigureStyle::legacy_v1();
+    if let Some(series) = gs.spec.series.first_mut()
+        && let Some(eb) = series.y_error_bars.as_mut()
+    {
+        eb.stroke_width_pt = 1.75;
+        eb.cap_width_pt = 5.5;
+    }
+    let pre_scene = compile_graph(&doc.graph_sheets[0], &doc)?;
+
+    // 2. Synthesize a schema-v11 document JSON without `figure_style` on ProjectDocument or GraphSpec.
+    let mut v11_val = serde_json::to_value(&doc)?;
+    v11_val["schema_version"] = json!(11);
+    v11_val.as_object_mut().unwrap().remove("figure_style");
+    for g in v11_val["graph_sheets"].as_array_mut().unwrap() {
+        g["spec"].as_object_mut().unwrap().remove("figure_style");
+    }
+
+    // 3. Migrate via archive open (11 -> 12).
+    let v11_zip = build_archive_zip_from_value(&v11_val, 11);
+    let migrated = open_project_bytes(&v11_zip)?;
+    assert_eq!(migrated.schema_version, 12);
+    assert!(migrated.figure_style.is_none());
+    assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+    assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
+    let eb_after = migrated.graph_sheets[0].spec.series[0].y_error_bars.as_ref().unwrap();
+    assert_eq!(eb_after.stroke_width_pt, 1.75);
+    assert_eq!(eb_after.cap_width_pt, 5.5);
+
+    let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
+    assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");
+
+    // 4. Save as v12 and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
+    let saved_v12 = save_project_bytes(&migrated)?;
+    let reopened = open_project_bytes(&saved_v12)?;
+    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+    let after_reopen_scene = compile_graph(&reopened.graph_sheets[0], &reopened)?;
+    assert_eq!(pre_scene, after_reopen_scene, "v12 save + reopen must produce identical ChartScene");
+
+    let mut with_proj_style = reopened;
+    with_proj_style.figure_style = Some(FigureStyle {
+        profile: FigureStyleProfile::UnifiedV1,
+        type_roles: FigureTypeRoles { title_pt: Some(13.0), ..FigureTypeRoles::default() },
+        ..FigureStyle::unified_v1()
+    });
+    let saved_with_style = save_project_bytes(&with_proj_style)?;
+    let reopened_with_style = open_project_bytes(&saved_with_style)?;
+    assert_eq!(reopened_with_style.figure_style, with_proj_style.figure_style);
+
+    // 5. Forward-safety refusal: schema_version 13 (> 12) must be rejected cleanly.
+    let mut v13_val = serde_json::to_value(&migrated)?;
+    v13_val["schema_version"] = json!(13);
+    let v13_zip = build_archive_zip_from_value(&v13_val, 13);
+    let err = open_project_bytes(&v13_zip).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: 13, max_supported: 12 });
+
+    Ok(())
+}
+
+#[test]
+fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
+    use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph, compile_layout};
+    use curvebook_doc::{DiagnosticPlotKind, FigureStyleProfile, GraphKind, HistogramDisplayStyle, VariableRole};
+    use curvebook_palette::{ColormapId, PaletteId};
+
+    const TOL_PT: f64 = 1e-9;
+    let assert_near = |a: f64, b: f64, ctx: &str| {
+        assert!(a.is_finite() && b.is_finite() && (a - b).abs() <= TOL_PT, "{ctx}: {a} vs {b}");
+    };
+    let assert_scene_near = |label: &str, exp: &ChartScene, act: &ChartScene| {
+        assert_eq!(exp.sheet_id, act.sheet_id, "{label}: sheet_id");
+        assert_near(exp.width_pt, act.width_pt, &format!("{label}.width_pt"));
+        assert_near(exp.height_pt, act.height_pt, &format!("{label}.height_pt"));
+        assert_near(exp.plot_rect_pt.x, act.plot_rect_pt.x, &format!("{label}.plot.x"));
+        assert_near(exp.plot_rect_pt.y, act.plot_rect_pt.y, &format!("{label}.plot.y"));
+        assert_near(exp.plot_rect_pt.width, act.plot_rect_pt.width, &format!("{label}.plot.w"));
+        assert_near(exp.plot_rect_pt.height, act.plot_rect_pt.height, &format!("{label}.plot.h"));
+        assert_eq!(exp.primitives.len(), act.primitives.len(), "{label}: prim len");
+        for (i, (pa, pb)) in exp.primitives.iter().zip(&act.primitives).enumerate() {
+            match (pa, pb) {
+                (ScenePrimitive::Text(ta), ScenePrimitive::Text(tb)) => {
+                    assert_eq!(ta.rich, tb.rich, "{label}[{i}].rich");
+                    assert_near(ta.anchor_pt.x, tb.anchor_pt.x, &format!("{label}[{i}].x"));
+                    assert_near(ta.anchor_pt.y, tb.anchor_pt.y, &format!("{label}[{i}].y"));
+                    assert_near(ta.font_size_pt, tb.font_size_pt, &format!("{label}[{i}].fs"));
+                    assert_near(ta.rotation_deg, tb.rotation_deg, &format!("{label}[{i}].rot"));
+                }
+                (ScenePrimitive::Path { path: p1, fill: f1, stroke: s1, .. }, ScenePrimitive::Path { path: p2, fill: f2, stroke: s2, .. }) => {
+                    assert_eq!(f1, f2, "{label}[{i}].fill");
+                    assert_eq!(p1.commands.len(), p2.commands.len(), "{label}[{i}].cmds");
+                    for (c1, c2) in p1.commands.iter().zip(&p2.commands) {
+                        match (c1, c2) {
+                            (PathCmd::MoveTo(a), PathCmd::MoveTo(b)) | (PathCmd::LineTo(a), PathCmd::LineTo(b)) => {
+                                assert_near(a.x, b.x, &format!("{label}[{i}].pt.x"));
+                                assert_near(a.y, b.y, &format!("{label}[{i}].pt.y"));
+                            }
+                            (PathCmd::CubicTo { c1: a1, c2: a2, to: t1 }, PathCmd::CubicTo { c1: b1, c2: b2, to: t2 }) => {
+                                assert_near(a1.x, b1.x, &format!("{label}[{i}].c1.x"));
+                                assert_near(a1.y, b1.y, &format!("{label}[{i}].c1.y"));
+                                assert_near(a2.x, b2.x, &format!("{label}[{i}].c2.x"));
+                                assert_near(a2.y, b2.y, &format!("{label}[{i}].c2.y"));
+                                assert_near(t1.x, t2.x, &format!("{label}[{i}].to.x"));
+                                assert_near(t1.y, t2.y, &format!("{label}[{i}].to.y"));
+                            }
+                            (PathCmd::QuadTo { control: a1, to: t1 }, PathCmd::QuadTo { control: b1, to: t2 }) => {
+                                assert_near(a1.x, b1.x, &format!("{label}[{i}].q1.x"));
+                                assert_near(a1.y, b1.y, &format!("{label}[{i}].q1.y"));
+                                assert_near(t1.x, t2.x, &format!("{label}[{i}].qto.x"));
+                                assert_near(t1.y, t2.y, &format!("{label}[{i}].qto.y"));
+                            }
+                            (PathCmd::Close, PathCmd::Close) => {}
+                            _ => panic!("{label}[{i}]: mismatched PathCmd"),
+                        }
+                    }
+                    match (s1, s2) {
+                        (Some(sa), Some(sb)) => {
+                            assert_eq!(sa.color, sb.color);
+                            assert_near(sa.width_pt, sb.width_pt, &format!("{label}[{i}].sw"));
+                        }
+                        (None, None) => {}
+                        _ => panic!("{label}[{i}]: stroke presence mismatch"),
+                    }
+                }
+                (ScenePrimitive::PushClip { rect: r1 }, ScenePrimitive::PushClip { rect: r2 }) => {
+                    assert_near(r1.x, r2.x, &format!("{label}[{i}].clip.x"));
+                    assert_near(r1.y, r2.y, &format!("{label}[{i}].clip.y"));
+                    assert_near(r1.width, r2.width, &format!("{label}[{i}].clip.w"));
+                    assert_near(r1.height, r2.height, &format!("{label}[{i}].clip.h"));
+                }
+                (ScenePrimitive::PopClip, ScenePrimitive::PopClip) => {}
+                _ => panic!("{label}[{i}]: primitive variant mismatch"),
+            }
+        }
+    };
+
+    let mut doc = ProjectDocument::new("Multi-Family v11 -> v12 Equivalence")?;
+
+    // XY
+    let xy_ds = xy_sheet("d-xy", SubcolumnMode::Single, 2, 4);
+    let xy_gs = GraphSheet::new_uninitialized_for_data("g-xy", &xy_ds)?;
+    doc.add_data_sheet(xy_ds)?;
+    doc.add_graph_sheet(xy_gs)?;
+
+    // Column + Histogram + ROC + Estimation
+    let col_ds = col_sheet("d-col", 3, 4);
+    let col_gs = GraphSheet::new_uninitialized_for_data("g-col", &col_ds)?;
+    let mut hist_gs = GraphSheet::new_uninitialized_for_data("g-hist", &col_ds)?;
+    hist_gs.spec.kind = GraphKind::Histogram;
+    hist_gs.spec.histogram.display_style = HistogramDisplayStyle::Bars;
+    let mut roc_gs = GraphSheet::new_uninitialized_for_data("g-roc", &col_ds)?;
+    roc_gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve);
+    doc.add_data_sheet(col_ds)?;
+    doc.add_graph_sheet(col_gs.clone())?;
+    doc.add_graph_sheet(hist_gs)?;
+    doc.add_graph_sheet(roc_gs)?;
+
+    // Grouped
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2)?;
+    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.5)]];
+    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.1), Cell::number(7.5)]];
+    let grp_ds = DataSheet::new("d-grp", "Grouped", TableArchetype::Grouped(grp))?;
+    let grp_gs = GraphSheet::new_uninitialized_for_data("g-grp", &grp_ds)?;
+    doc.add_data_sheet(grp_ds)?;
+    doc.add_graph_sheet(grp_gs)?;
+
+    // Contingency
+    let mut cont = ContingencyTable::new(2, 2)?;
+    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]];
+    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]];
+    let cont_ds = DataSheet::new("d-cont", "Contingency", TableArchetype::Contingency(cont))?;
+    let cont_gs = GraphSheet::new_uninitialized_for_data("g-cont", &cont_ds)?;
+    doc.add_data_sheet(cont_ds)?;
+    doc.add_graph_sheet(cont_gs)?;
+
+    // PartsOfWhole
+    let mut pow = PartsOfWholeTable::new(1, 3)?;
+    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]];
+    let pow_ds = DataSheet::new("d-pow", "Parts", TableArchetype::PartsOfWhole(pow))?;
+    let pow_gs = GraphSheet::new_uninitialized_for_data("g-pow", &pow_ds)?;
+    doc.add_data_sheet(pow_ds)?;
+    doc.add_graph_sheet(pow_gs)?;
+
+    // Survival
+    let mut surv = SurvivalTable::new(2, 4)?;
+    for (r, (t, s0, s1)) in [(2.0, 1.0, 0.0), (4.0, 1.0, 1.0), (6.0, 0.0, 0.0), (8.0, 1.0, 1.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(s0);
+        surv.cohorts[1].cells[r][0] = Cell::number(s1);
+    }
+    let surv_ds = DataSheet::new("d-surv", "Survival", TableArchetype::Survival(surv))?;
+    let surv_gs = GraphSheet::new_uninitialized_for_data("g-surv", &surv_ds)?;
+    doc.add_data_sheet(surv_ds)?;
+    doc.add_graph_sheet(surv_gs)?;
+
+    // Multivariate bubble + categorical + Volcano diagnostic
+    let mut mv = MultipleVariablesTable::new(4, 4)?;
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    mv.variables[1].role = VariableRole::Continuous;
+    mv.variables[1].cells = vec![Cell::number(2.0), Cell::number(5.0), Cell::number(7.0), Cell::number(9.0)];
+    mv.variables[2].role = VariableRole::Continuous;
+    mv.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)];
+    mv.variables[3].role = VariableRole::Categorical;
+    mv.variables[3].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")];
+    let mv_ds = DataSheet::new("d-mv", "MV", TableArchetype::MultipleVariables(mv))?;
+    let mut mv_bubble = GraphSheet::new_uninitialized_for_data("g-mv-bubble", &mv_ds)?;
+    mv_bubble.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Continuous { column: 2, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
+        size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 8.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let mut mv_cat = GraphSheet::new_uninitialized_for_data("g-mv-cat", &mv_ds)?;
+    mv_cat.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: col_gs.spec.series[0].gdo.clone(), y_error_bars: Some(ErrorBarSpec::default()) },
+        x_column: 3,
+        y_column: 1,
+        color: ColorChannelMapping::Categorical { column: 3, palette: PaletteId::OkabeIto, level_order_override: None },
+        size: SizeChannelMapping::Constant { radius_pt: 2.5 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let mut volcano_gs = GraphSheet::new_uninitialized_for_data("g-volcano", &mv_ds)?;
+    volcano_gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    volcano_gs.spec.multivariate = None;
+    doc.add_data_sheet(mv_ds)?;
+    doc.add_graph_sheet(mv_bubble)?;
+    doc.add_graph_sheet(mv_cat)?;
+    doc.add_graph_sheet(volcano_gs)?;
+
+    // Multi-panel LayoutSheet
+    let mut layout_spec = LayoutSpec::default();
+    layout_spec.items.push(live_graph_item("p-a", "g-xy"));
+    layout_spec.items.push(live_graph_item("p-b", "g-col"));
+    doc.add_layout_sheet(LayoutSheet::new("l-1", "Figure 1", layout_spec)?)?;
+
+    // Stamp simulated v11 graphs with LegacyV1 + 360x260 pt before compiling baseline
+    for g in &mut doc.graph_sheets {
+        g.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+        g.spec.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+    }
+
+    // Compile all graphs + layout before migration
+    let pre_graphs: Vec<ChartScene> = doc.graph_sheets.iter().map(|g| compile_graph(g, &doc)).collect::<Result<_, _>>()?;
+    let pre_layout = compile_layout(&doc.layout_sheets[0], &doc)?;
+
+    // Synthesize schema-v11 archive (no `figure_style` fields)
+    let mut v11_val = serde_json::to_value(&doc)?;
+    v11_val["schema_version"] = json!(11);
+    v11_val.as_object_mut().unwrap().remove("figure_style");
+    for g in v11_val["graph_sheets"].as_array_mut().unwrap() {
+        g["spec"].as_object_mut().unwrap().remove("figure_style");
+    }
+    let v11_zip = build_archive_zip_from_value(&v11_val, 11);
+
+    // Migrate v11 -> v12
+    let migrated = open_project_bytes(&v11_zip)?;
+    assert_eq!(migrated.schema_version, 12);
+    for g in &migrated.graph_sheets {
+        assert_eq!(g.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+    }
+    let mig_graphs: Vec<ChartScene> = migrated.graph_sheets.iter().map(|g| compile_graph(g, &migrated)).collect::<Result<_, _>>()?;
+    let mig_layout = compile_layout(&migrated.layout_sheets[0], &migrated)?;
+
+    // Save v12 + reopen
+    let saved_v12 = save_project_bytes(&migrated)?;
+    let reopened = open_project_bytes(&saved_v12)?;
+    assert_eq!(reopened.schema_version, 12);
+    let reopen_graphs: Vec<ChartScene> = reopened.graph_sheets.iter().map(|g| compile_graph(g, &reopened)).collect::<Result<_, _>>()?;
+    let reopen_layout = compile_layout(&reopened.layout_sheets[0], &reopened)?;
+
+    for ((pre, mig), reo) in pre_graphs.iter().zip(&mig_graphs).zip(&reopen_graphs) {
+        assert_scene_near(&format!("migrated {}", pre.sheet_id), pre, mig);
+        assert_scene_near(&format!("reopened {}", pre.sheet_id), pre, reo);
+    }
+    assert_scene_near("migrated layout", &pre_layout, &mig_layout);
+    assert_scene_near("reopened layout", &pre_layout, &reopen_layout);
+    Ok(())
+}

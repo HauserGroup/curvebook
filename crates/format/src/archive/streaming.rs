@@ -1460,6 +1460,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                 let mut checkpoints: Option<Vec<NamedCheckpoint>> = None;
                 let mut image_assets: Option<Vec<ProjectImageAsset>> = None;
                 let mut legacy_unverified_links: Option<Vec<LegacyLinkRef>> = None;
+                let mut figure_style: Option<Option<curvebook_doc::FigureStyle>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -1515,6 +1516,9 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                                 "legacy_unverified_links",
                             ))?);
                         }
+                        "figure_style" => {
+                            figure_style = Some(map.next_value()?);
+                        }
                         _ => {
                             let _ = map.next_value_seed(BoundedTypedSeed::<serde::de::IgnoredAny>::new(
                                 self.0,
@@ -1538,7 +1542,11 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                     checkpoints: checkpoints.unwrap_or_default(),
                     image_assets: image_assets.unwrap_or_default(),
                     legacy_unverified_links: legacy_unverified_links.unwrap_or_default(),
+                    figure_style: figure_style.flatten(),
                 };
+                if let Some(style) = &doc.figure_style {
+                    style.validate().map_err(serde::de::Error::custom)?;
+                }
                 doc.schema_version = CURRENT_SCHEMA_VERSION;
                 if self.0.validation_mode == ValidationMode::Normalize {
                     validate_title_with_mode(&mut doc.title, "project title", self.0.validation_mode, &mut self.0.warnings)

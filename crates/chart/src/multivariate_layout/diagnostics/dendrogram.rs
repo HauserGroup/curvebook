@@ -316,13 +316,14 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
 
     // Optional cut-height dashed horizontal reference line.
     if let Some(ch) = cut_h {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         let accent = graph.spec.palette.color_at(1);
         if let Some(py_cut) = emit_horizontal_ref_line(scene, &y_axis, ch, solid_stroke(accent, 1.1, LineDashStyle::Dashed)) {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(format!("Cut h = {}", format_point_value(ch))),
                 anchor_pt: PointPt::new(r.right() - 4.0, (py_cut - 4.0).max(r.y + 10.0)),
                 anchor: TextAnchor::End,
-                font_size_pt: 8.0,
+                font_size_pt: style.threshold_label_pt,
                 rotation_deg: 0.0,
                 color: accent,
             }));

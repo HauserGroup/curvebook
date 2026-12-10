@@ -400,7 +400,15 @@ pub(crate) fn draw_legend_entries(
     );
 }
 
-pub(crate) fn draw_colorbar(scene: &mut ChartScene, ramp: &ColorRamp, min_v: f64, max_v: f64, title: &str, bar_rect: RectPt) {
+pub(crate) fn draw_colorbar(
+    scene: &mut ChartScene,
+    ramp: &ColorRamp,
+    min_v: f64,
+    max_v: f64,
+    title: &str,
+    bar_rect: RectPt,
+    style: &crate::ResolvedFigureStyle,
+) {
     let step_h = bar_rect.height / (COLORBAR_STEPS as f64);
     for i in 0..COLORBAR_STEPS {
         let t = 1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64);
@@ -416,7 +424,7 @@ pub(crate) fn draw_colorbar(scene: &mut ChartScene, ramp: &ColorRamp, min_v: f64
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::rect(bar_rect),
         fill: None,
-        stroke: Some(solid_stroke(Rgba8::BLACK, 0.75, LineDashStyle::Solid)),
+        stroke: Some(solid_stroke(Rgba8::BLACK, style.reference_pt, LineDashStyle::Solid)),
         clip: None,
     });
 
@@ -425,7 +433,7 @@ pub(crate) fn draw_colorbar(scene: &mut ChartScene, ramp: &ColorRamp, min_v: f64
             rich: if title.contains('<') { parse_markup(title) } else { RichText::plain(title) },
             anchor_pt: PointPt::new(bar_rect.x + bar_rect.width * 0.5, (bar_rect.y - 5.0).max(10.0)),
             anchor: TextAnchor::Middle,
-            font_size_pt: 8.0,
+            font_size_pt: style.colorbar_title_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -439,7 +447,7 @@ pub(crate) fn draw_colorbar(scene: &mut ChartScene, ramp: &ColorRamp, min_v: f64
             rich: RichText::plain(lbl),
             anchor_pt: PointPt::new(bar_rect.right() + 4.0, y),
             anchor: TextAnchor::Start,
-            font_size_pt: 7.5,
+            font_size_pt: style.colorbar_tick_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -454,7 +462,8 @@ pub(crate) fn draw_graph_annotations(
     typography: &ExportTypography,
 ) -> Result<(), ChartError> {
     let mut budget = crate::scales::AnnotationBudget::default();
-    crate::scales::render_annotations_with_budget(annotations, doc, primary_info_id, &mut budget, scene, typography)
+    let style = crate::resolve_layout_figure_style(doc);
+    crate::scales::render_annotations_with_budget(annotations, doc, primary_info_id, &style, &mut budget, scene, typography)
 }
 
 pub(crate) fn format_result_cell(cell: &ResultCell) -> String {

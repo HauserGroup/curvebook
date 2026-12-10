@@ -36,6 +36,7 @@ fn build_omics_xy_doc(n_rows: usize, include_p_zero: bool) -> (ProjectDocument, 
     }
     let ds = DataSheet::new(SheetId::new("xy-volc"), "Omics Screen", TableArchetype::Xy(xy)).unwrap();
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-volc"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
     gs.spec.volcano.p_threshold = Some(0.05);
     gs.spec.volcano.fc_lower = Some(-1.0);

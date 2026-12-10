@@ -335,8 +335,8 @@ pub(crate) fn compute_additional_ticks_for_segments(
     out
 }
 
-pub(crate) fn gridline_stroke(grid_color: Rgba8) -> StrokePaint {
-    StrokePaint { color: grid_color, width_pt: 0.5, dash: LineDashStyle::Dotted, cap: LineCap::Butt, join: LineJoin::Miter }
+pub(crate) fn gridline_stroke(grid_color: Rgba8, width_pt: f64) -> StrokePaint {
+    StrokePaint { color: grid_color, width_pt, dash: LineDashStyle::Dotted, cap: LineCap::Butt, join: LineJoin::Miter }
 }
 
 pub(crate) fn emit_additional_tick_gridline_segments(
@@ -344,9 +344,10 @@ pub(crate) fn emit_additional_tick_gridline_segments(
     is_horizontal: bool,
     perp_spans: &[(f64, f64)],
     grid_color: Rgba8,
+    grid_width_pt: f64,
     primitives: &mut Vec<ScenePrimitive>,
 ) {
-    let stroke = gridline_stroke(grid_color);
+    let stroke = gridline_stroke(grid_color, grid_width_pt);
     for tick in ticks {
         if !tick.draw_gridline {
             continue;
@@ -382,11 +383,12 @@ pub(crate) fn emit_additional_x_tick_primitives(
     tick_angle_deg: f64,
     tick_direction: TickDirection,
     tick_stroke: StrokePaint,
+    style: &crate::ResolvedFigureStyle,
     primitives: &mut Vec<ScenePrimitive>,
 ) {
     let rot = if tick_angle_deg.is_finite() { tick_angle_deg } else { 0.0 };
     let anchor = if rot.abs() > 10.0 { TextAnchor::End } else { TextAnchor::Middle };
-    let span = tick_span_offsets(tick_direction, 4.0, 1.0);
+    let span = tick_span_offsets(tick_direction, style.tick_length_pt, 1.0);
     for tick in ticks {
         if let Some((o0, o1)) = span {
             primitives.push(ScenePrimitive::Path {
@@ -401,7 +403,7 @@ pub(crate) fn emit_additional_x_tick_primitives(
                 rich: rich.clone(),
                 anchor_pt: PointPt::new(tick.coord_pt, spine_y + 13.0),
                 anchor,
-                font_size_pt: 8.5,
+                font_size_pt: style.tick_pt,
                 rotation_deg: rot,
                 color: Rgba8::BLACK,
             }));
@@ -416,6 +418,8 @@ pub(crate) struct AdditionalYTickLayout {
     pub tick_angle_deg: f64,
     pub label_offset_pt: f64,
     pub tick_direction: TickDirection,
+    pub tick_length_pt: f64,
+    pub tick_font_pt: f64,
 }
 
 pub(crate) fn emit_additional_y_tick_primitives(
@@ -427,7 +431,7 @@ pub(crate) fn emit_additional_y_tick_primitives(
     let dir = if layout.is_left { -1.0 } else { 1.0 };
     let anchor = if layout.is_left { TextAnchor::End } else { TextAnchor::Start };
     let rot = if layout.tick_angle_deg.is_finite() { layout.tick_angle_deg } else { 0.0 };
-    let span = tick_span_offsets(layout.tick_direction, 4.0, dir);
+    let span = tick_span_offsets(layout.tick_direction, layout.tick_length_pt, dir);
     for tick in ticks {
         if let Some((o0, o1)) = span {
             primitives.push(ScenePrimitive::Path {
@@ -442,7 +446,7 @@ pub(crate) fn emit_additional_y_tick_primitives(
                 rich: rich.clone(),
                 anchor_pt: PointPt::new(layout.spine_x + dir * layout.label_offset_pt, tick.coord_pt + 3.0),
                 anchor,
-                font_size_pt: 8.5,
+                font_size_pt: layout.tick_font_pt,
                 rotation_deg: rot,
                 color: Rgba8::BLACK,
             }));

@@ -152,7 +152,8 @@ fn find_fit_summary_card_rect(scene: &ChartScene) -> Option<RectPt> {
 #[test]
 fn prototype_evaluation_adjacent_vs_auto_inset_sparse_and_dense_plots() -> TestResult {
     // 1. Sparse 4PL dose-response curve (`360 x 260 pt`).
-    let (sparse_doc, sparse_graph) = build_sparse_dose_response_4pl()?;
+    let (sparse_doc, mut sparse_graph) = build_sparse_dose_response_4pl()?;
+    sparse_graph.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
     let adj_opts = CompileOptions { fit_summary: FitSummarySpec { enabled: true, ..FitSummarySpec::default() } };
     let sparse_scene = compile_graph_with_options(&sparse_graph, &sparse_doc, &adj_opts)?;
     let sparse_entries = extract_fit_summary_entries(&sparse_graph, &sparse_doc, 3);
@@ -179,7 +180,8 @@ fn prototype_evaluation_adjacent_vs_auto_inset_sparse_and_dense_plots() -> TestR
     assert!(sparse_eval.chosen.font_size_pt >= DEFAULT_FIGURE_TYPOGRAPHY.fit_summary_min_pt);
 
     // 2. Dense 4-quadrant scatter plot (`360 x 260 pt`).
-    let (dense_doc, dense_graph) = build_dense_four_quadrant_scatter()?;
+    let (dense_doc, mut dense_graph) = build_dense_four_quadrant_scatter()?;
+    dense_graph.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
     let dense_scene = compile_graph_with_options(&dense_graph, &dense_doc, &adj_opts)?;
     let dense_entries = extract_fit_summary_entries(&dense_graph, &dense_doc, 2);
     assert_eq!(dense_entries.len(), 2);

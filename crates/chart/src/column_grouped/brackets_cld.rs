@@ -694,6 +694,7 @@ pub(super) fn resolve_brackets(
             }
             continue;
         }
+        let resolved_style = crate::resolve_figure_style(doc, &graph.spec);
         out.push(ResolvedBracket {
             slot_a_idx: idx_a,
             slot_b_idx: idx_b,
@@ -701,8 +702,8 @@ pub(super) fn resolve_brackets(
             x_hi: slot_a.x_pt.max(slot_b.x_pt),
             style: spec.style,
             label,
-            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { 1.0 },
-            font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { 8.5 },
+            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { resolved_style.axis_pt },
+            font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { resolved_style.annotation_pt },
             step_pt: if spec.bracket_step_pt > 0.0 { spec.bracket_step_pt } else { 14.0 },
         });
     }

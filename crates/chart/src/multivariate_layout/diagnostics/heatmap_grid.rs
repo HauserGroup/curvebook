@@ -284,7 +284,12 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
     cell_h
 }
 
-pub(super) fn draw_heatmap_border_and_colorbar(scene: &mut ChartScene, grid: RectPt, cb: &HeatmapColorbarSpec<'_>) {
+pub(super) fn draw_heatmap_border_and_colorbar(
+    scene: &mut ChartScene,
+    grid: RectPt,
+    cb: &HeatmapColorbarSpec<'_>,
+    style: &crate::ResolvedFigureStyle,
+) {
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::rect(grid),
         fill: None,
@@ -298,6 +303,7 @@ pub(super) fn draw_heatmap_border_and_colorbar(scene: &mut ChartScene, grid: Rec
         cb.dom_hi,
         cb.title,
         RectPt::new(grid.right() + 10.0, grid.y + cb.y_inset_pt, 12.0, (grid.height - cb.height_inset_pt).max(24.0)),
+        style,
     );
 }
 
