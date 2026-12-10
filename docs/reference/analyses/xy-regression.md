@@ -110,8 +110,8 @@ This analysis fits the Passing & Bablok (1983) nonparametric errors-in-variables
 - **Diagnostic checks:** The analysis runs the Passing & Bablok Kolmogorov-type CUSUM test for linearity ($H$, the statistic, and the *P* value). The checklist notes whether the confidence interval of the slope excludes 1 (proportional bias) and whether the confidence interval of the intercept excludes 0 (systematic bias).
 - **Edge cases and limits:** At least $n \ge 3$ complete pairs are required. Exact duplicate points $(x_i, y_i) = (x_j, y_j)$ and slopes $S_{ij} = -1$ are dropped symmetrically. The analysis fails if no valid slopes remain or if only vertical ties remain. Pre-summarized XY subcolumns are rejected.
 - **References and verification:**
-  - References: Passing & Bablok (1983).
-  - Verified against: exact rank-order and CUSUM reference values from `Python 3.13` and `R 4.5.2` ([verification overview](../../evidence/overview.md)).
+  - References: Passing & Bablok (1983); Passing & Bablok (1984) (*J. Clin. Chem. Clin. Biochem.* 22(6):431–445); Dufey (2020) (*Int. J. Biostat.* 16(2):20190157).
+  - Verified against: `SciPy 1.18.1`, using a different route from CurveBook's. The slope is the root of Kendall's τ between $X + Y$ and $Y - mX$ (Dufey 2020, Table 1), and the CUSUM statistic and *P* value come from a two-sample Kolmogorov–Smirnov test (`scipy.stats.ks_2samp`, `kstwobign`). The data include the NIST Dataplot examples, tied *X*, a slope of exactly $-1$, and duplicate points. The slope confidence interval's false-positive rate when $\beta = 1$ is checked by simulation against Passing & Bablok (1984), Table 1. Rank-order regression values from `R 4.5.2` are also kept ([verification overview](../../evidence/overview.md)).
 
 ---
 
