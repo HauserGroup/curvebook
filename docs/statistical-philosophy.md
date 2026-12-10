@@ -258,6 +258,7 @@ These need a decision before the Statistical Philosophy becomes a reference.
 - **Krzywinski, M. & Altman, N. (2014a).** Comparing samples—part I. *Nature Methods* **11**(3), 215–216. <https://doi.org/10.1038/nmeth.2858>
 - **Krzywinski, M. & Altman, N. (2014b).** Comparing samples—part II. *Nature Methods* **11**(4), 355–356. <https://doi.org/10.1038/nmeth.2900>
 - **Krzywinski, M. & Altman, N. (2014c).** Nonparametric tests. *Nature Methods* **11**(5), 467–468. <https://doi.org/10.1038/nmeth.2937>
+- **Krzywinski, M. & Altman, N. (2014d).** Analysis of variance and blocking. *Nature Methods* **11**(7), 699–700. <https://doi.org/10.1038/nmeth.3005>
 - **Piepho, H.-P. (2018).** Letters in mean comparisons: what they do and don't mean. *Agronomy Journal* **110**(2), 431–434. <https://doi.org/10.2134/agronj2017.10.0580>
 - **Rochon, J., Gondan, M. & Kieser, M. (2012).** To test or not to test: Preliminary assessment of normality when comparing two independent samples. *BMC Medical Research Methodology* **12**, 81. <https://doi.org/10.1186/1471-2288-12-81>
 - **Rothman, K. J. (1990).** No adjustments are needed for multiple comparisons. *Epidemiology* **1**(1), 43–46. <https://pubmed.ncbi.nlm.nih.gov/2081237/>

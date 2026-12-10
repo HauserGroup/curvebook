@@ -39,6 +39,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Krzywinski & Altman 2014a | *Nature Methods* 11(3), "Comparing samples—part I" | 215–216 |
 | Krzywinski & Altman 2014b | *Nature Methods* 11(4), "Comparing samples—part II". To return to: p. 356 (inspecting unadjusted *P* values before correcting) for analyses with many tests. | 355–356 |
 | Krzywinski & Altman 2014c | *Nature Methods* 11(5), "Nonparametric tests", with its corrigendum | 467–468 |
+| Krzywinski & Altman 2014d | *Nature Methods* 11(7), "Analysis of variance and blocking". Read in full; the supplementary ANOVA tables and spreadsheet not read. The column it continues (11, 597–598, on designing comparative experiments) not read. To return to: p. 700, Fig. 2c (completely randomised, randomised complete block, and incomplete block designs) for the register of defaults, if CurveBook's guidance on choosing an analysis covers design. | 699–700 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP5.2, SP5.3, and SP5.5. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | Piepho 2018 | Journal version, *Agronomy Journal* 110(2), forum article. Read in full apart from the reference list. To return to: p. 434 (no pairwise comparisons for a quantitative factor such as a dose, which calls for a regression; in a factorial design with an interaction, compare one factor's levels within each level of the other) for the register of defaults; p. 434 (letter displays stop helping beyond about ten groups) for the figure spec. | 431–434 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
@@ -346,6 +347,19 @@ Corrected after print (23 May 2014) for a subscript typo only.
 | SP3.6, SP5 | p. 468 | A *t* test and a rank test can disagree because they ask different questions (mean and median); for asymmetric distributions these can differ widely. | stated |
 | Open question 1 | p. 468, Fig. 3 | There is no unqualified answer to which test to use: under skew, the rank test is much more powerful; under normality, the *t* test is slightly better; at *n* = 5 the rank test's lower false-positive rate comes from its coarse *P* values, not better performance. | stated; figure |
 | SP1.5 | — | No CurveBook code was found that flags a test which cannot reach significance at its sample size; the search was not exhaustive. | ours |
+
+## Krzywinski & Altman (2014d), "Analysis of variance and blocking"
+
+The column calls η² = SSB/(SSB + SSW) "the coefficient of variation (also called R²)" (p. 699); it is the coefficient of determination, so the wording is not a model for CurveBook's. Its remark that non-significant pairwise tests are expected after a non-significant ANOVA (p. 700) describes its example, not a rule CurveBook should enforce.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP2.3 | p. 700, Fig. 2 | Blocking assigns every treatment to each block (for example, aliquots of one culture), so differences between blocks shift all treatments equally and can be removed from the error; the paired *t* test is blocking on one subject. | stated |
+| SP2.3 | p. 700, Figs. 3–4 | Example: the same values gave *F* = 3.1, *P* = 0.08 analysed as completely randomised, and *F* = 5.5, *P* = 0.024 with the culture as a block; without blocking, about twice the sample size would be needed for the same power. | figure |
+| SP2.3 | p. 700 | Blocking does not always help: estimating the block effect costs degrees of freedom (here from 15 to 10), so blocks that explain little variation can lose power. | stated |
+| SP3.4 | p. 700, Fig. 2c | Technical repeats within a block are averaged, not counted as replicates. | stated (already cited to Cumming et al., 2007; not cited) |
+| SP3.6 | p. 699 | ANOVA has the *t* test's assumptions: independent, randomly selected samples from roughly normal distributions with equal variances not changed by the treatments. | stated (already covered; not cited) |
+| SP2.3 | — | CurveBook's repeated-measures one-way ANOVA partitions subjects × treatments as a randomised block, so a blocked design can be analysed as one; whether its guidance says so was not checked. | ours |
 
 ## Piepho (2018), letter displays
 
