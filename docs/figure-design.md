@@ -184,7 +184,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 
 ### 5.3 Labels and density
 
-- **F5.8 Label directly where it fits.** When a graph has two to four line or curve series, the series SHOULD be labelled at their line ends instead of through a legend, if the labels fit without colliding; otherwise the legend stays. *Check: planned (`FD7`).*
+- **F5.8 Label directly where it fits.** When a graph has two to four line or curve series, the series SHOULD be labelled at their line ends instead of through a legend: nudge colliding labels apart vertically before falling back to the legend if they still cannot fit without colliding or clipping, and keep placed direct labels movable on the canvas like other annotations. *Check: planned (`FD7`).*
 - **F5.9 Small data may be a table.** For a handful of numbers (roughly 20 or fewer), a table shows values more precisely than a graph (Tufte, 2001). CurveBook does not force this, but a layout MAY place a live results table next to or instead of a graph (`LayoutItem::LiveTable`). *Check: review.*
 - **F5.12 Arrowheads mean direction.** An arrowhead tells the reader that something moves, changes, or causes something; people describe diagrams with arrows in terms of what happens, and diagrams without them in terms of how they are built (Heiser & Tversky, 2006). Arrowheads are used only for direction, sequence, or vectors (PCA loadings, user arrows). Lines that tie a label to its point use the `leader` role: a plain line, or a small dot at the point end, never an arrowhead. *Check: review (volcano leaders meet this today).*
 
