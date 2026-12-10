@@ -159,7 +159,8 @@ Each position says what CurveBook believes, what that means in the program, what
 - No prior elicitation, posterior sampling, or Bayesian model fitting.
 - A Bayesian quantity is offered only if it uses a published default prior, has a closed-form or deterministic answer that can be checked against an independent implementation, and answers a question the *P* value cannot, such as whether the data favour "no difference" over "a difference".
 - Each such quantity is shown with its prior and labelled as a complement to the frequentist result.
-- Partial pooling, the multilevel answer to many comparisons and to nested data, is reached through REML mixed models, not Bayesian ones.
+- Mixed models with random effects for experimental units (animals, cultures, independent experiments) are how CurveBook handles nested data, through REML, not Bayesian fitting.
+- Shrinking treatment estimates toward each other in place of a multiplicity correction is out of scope: lab designs have few treatment groups, chosen on purpose, and the variance between them cannot be estimated from so few.
 
 **Why.** Priors are a choice CurveBook's users can't be expected to make or defend, and a default prior chosen silently by CurveBook would be the hidden opinion §1.1 of the Statistical Philosophy warns against. Sampled results also vary from run to run and can't be verified the way `D1` requires.
 
