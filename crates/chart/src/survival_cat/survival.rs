@@ -992,13 +992,7 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
     current
 }
 
-fn draw_number_at_risk_table(
-    scene: &mut ChartScene,
-    r: RectPt,
-    cohorts: &[KmCurveData],
-    x_axis: &SegmentedAxis,
-    style: &crate::ResolvedFigureStyle,
-) {
+fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCurveData], x_axis: &SegmentedAxis, style: &crate::ResolvedFigureStyle) {
     let top_y = r.bottom() + 40.0;
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: parse_markup("<b>Number at risk</b>"),

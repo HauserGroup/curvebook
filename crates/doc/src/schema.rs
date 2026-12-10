@@ -1274,20 +1274,11 @@ fn figure_style_schema() -> SchemaNode {
                     false,
                 ),
             ),
-            (
-                "marker_role",
-                object_schema(vec![("diameter_pt", opt_pos()), ("outline_pt", opt_pos())], &[], false),
-            ),
+            ("marker_role", object_schema(vec![("diameter_pt", opt_pos()), ("outline_pt", opt_pos())], &[], false)),
             (
                 "spacing",
                 object_schema(
-                    vec![
-                        ("xs_pt", opt_pos()),
-                        ("sm_pt", opt_pos()),
-                        ("md_pt", opt_pos()),
-                        ("lg_pt", opt_pos()),
-                        ("xl_pt", opt_pos()),
-                    ],
+                    vec![("xs_pt", opt_pos()), ("sm_pt", opt_pos()), ("md_pt", opt_pos()), ("lg_pt", opt_pos()), ("xl_pt", opt_pos())],
                     &[],
                     false,
                 ),

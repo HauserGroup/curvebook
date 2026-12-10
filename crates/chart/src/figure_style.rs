@@ -204,9 +204,7 @@ pub const fn legacy_figure_style_for_family(kind: GraphKind) -> ResolvedFigureSt
         GraphKind::Survival => ResolvedFigureStyle { data_line_pt: 1.8, ..LEGACY_V1_BASE },
         GraphKind::Histogram => ResolvedFigureStyle { data_line_pt: 0.9, fit_curve_pt: 1.8, step_outline_pt: 1.6, ..LEGACY_V1_BASE },
         GraphKind::MultipleVariables => LEGACY_V1_BASE,
-        GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => {
-            ResolvedFigureStyle { arrow_pt: 1.35, legend_pt: 7.5, ..LEGACY_V1_BASE }
-        }
+        GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => ResolvedFigureStyle { arrow_pt: 1.35, legend_pt: 7.5, ..LEGACY_V1_BASE },
         GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram | DiagnosticPlotKind::GapStatisticPlot) => LEGACY_V1_BASE,
         GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve) => LEGACY_V1_BASE,
         GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot) => LEGACY_V1_BASE,

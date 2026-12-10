@@ -867,13 +867,7 @@ struct ThresholdCtx<'a> {
     style: &'a crate::ResolvedFigureStyle,
 }
 
-fn emit_thresholds(
-    primitives: &mut Vec<ScenePrimitive>,
-    ctx: &ThresholdCtx<'_>,
-    axis: &SegmentedAxis,
-    thresholds: &[AxisThreshold],
-    is_x: bool,
-) {
+fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>, axis: &SegmentedAxis, thresholds: &[AxisThreshold], is_x: bool) {
     let r = ctx.plot_rect;
     for th in thresholds {
         let Some((seg_idx, pos)) = axis.map_value(th.value) else {

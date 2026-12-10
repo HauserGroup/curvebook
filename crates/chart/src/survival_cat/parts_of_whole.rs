@@ -142,7 +142,12 @@ fn render_pie_or_donut(
     }
 }
 
-fn render_stacked_fraction_bar(scene: &mut ChartScene, spec: &GraphSpec, style: &crate::ResolvedFigureStyle, slices: &[curvebook_doc::SliceFraction]) {
+fn render_stacked_fraction_bar(
+    scene: &mut ChartScene,
+    spec: &GraphSpec,
+    style: &crate::ResolvedFigureStyle,
+    slices: &[curvebook_doc::SliceFraction],
+) {
     let r = scene.plot_rect_pt;
     let bar_h = crate::clamp_f64_safe(r.height * 0.36, 24.0, 56.0);
     let bar_y = r.y + (r.height - bar_h) * 0.5;

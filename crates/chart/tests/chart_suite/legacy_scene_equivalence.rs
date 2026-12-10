@@ -8,16 +8,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use curvebook_chart::{
-    ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph, compile_layout,
-};
+use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph, compile_layout};
 use curvebook_doc::{
-    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet,
-    DiagnosticPlotKind, ErrorBarSpec, GraphAnnotation, GraphKind, GraphSheet, GroupedTable,
-    HistogramDisplayStyle, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable,
-    MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable, ProjectDocument,
-    RectPt as DocRectPt, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalTable,
-    TableArchetype, VariableRole, XyTable,
+    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarSpec, GraphAnnotation,
+    GraphKind, GraphSheet, GroupedTable, HistogramDisplayStyle, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable,
+    MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable, ProjectDocument, RectPt as DocRectPt, SheetId, SizeChannelMapping,
+    SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, PaletteId};
 
@@ -61,10 +57,7 @@ fn assert_path_near(expected: &Path2D, actual: &Path2D, ctx: &str) {
                 assert_point_near(*c1, *c2, &format!("{loc}.control"));
                 assert_point_near(*t1, *t2, &format!("{loc}.to"));
             }
-            (
-                PathCmd::CubicTo { c1: a1, c2: a2, to: t1 },
-                PathCmd::CubicTo { c1: b1, c2: b2, to: t2 },
-            ) => {
+            (PathCmd::CubicTo { c1: a1, c2: a2, to: t1 }, PathCmd::CubicTo { c1: b1, c2: b2, to: t2 }) => {
                 assert_point_near(*a1, *b1, &format!("{loc}.c1"));
                 assert_point_near(*a2, *b2, &format!("{loc}.c2"));
                 assert_point_near(*t1, *t2, &format!("{loc}.to"));
@@ -145,14 +138,10 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 4)?;
     xy.data_sets[0].title = String::from("Control");
     xy.data_sets[1].title = String::from("Treated");
-    for (r, (x, y0, y1)) in [
-        (0.0, [1.0, 1.4], [1.2, 1.6]),
-        (2.0, [2.1, 2.5], [3.5, 4.1]),
-        (5.0, [4.2, 4.8], [6.8, 7.4]),
-        (10.0, [7.9, 8.5], [11.2, 12.0]),
-    ]
-    .into_iter()
-    .enumerate()
+    for (r, (x, y0, y1)) in
+        [(0.0, [1.0, 1.4], [1.2, 1.6]), (2.0, [2.1, 2.5], [3.5, 4.1]), (5.0, [4.2, 4.8], [6.8, 7.4]), (10.0, [7.9, 8.5], [11.2, 12.0])]
+            .into_iter()
+            .enumerate()
     {
         xy.x_cells[r][0] = Cell::number(x);
         xy.data_sets[0].cells[r] = vec![Cell::number(y0[0]), Cell::number(y0[1])];
@@ -263,11 +252,7 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 3,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        },
+        color: ColorChannelMapping::Continuous { column: 3, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
         size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 9.0 },
         label_column: None,
         x_level_order_override: None,
@@ -276,10 +261,7 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
     });
     let mut mv_cat_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-mv-cat"), &mv_ds)?;
     mv_cat_gs.spec.multivariate = Some(MultivariateGraphEncoding {
-        plot_mode: MultivariatePlotMode::CategoricalSummary {
-            gdo: col_gs.spec.series[0].gdo.clone(),
-            y_error_bars: Some(ErrorBarSpec::default()),
-        },
+        plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: col_gs.spec.series[0].gdo.clone(), y_error_bars: Some(ErrorBarSpec::default()) },
         x_column: 4,
         y_column: 1,
         color: ColorChannelMapping::Categorical { column: 4, palette: PaletteId::OkabeIto, level_order_override: None },

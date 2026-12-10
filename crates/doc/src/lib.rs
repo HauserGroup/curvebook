@@ -118,9 +118,7 @@ pub use error::{
     truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
     validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
 };
-pub use figure_style::{
-    FigureMarkerRole, FigureSpacingScale, FigureStrokeRoles, FigureStyle, FigureStyleProfile, FigureTypeRoles,
-};
+pub use figure_style::{FigureMarkerRole, FigureSpacingScale, FigureStrokeRoles, FigureStyle, FigureStyleProfile, FigureTypeRoles};
 pub use graph::{
     AdditionalTick, AnnotationShapeKind, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle,
     BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, ConnectingLineStyle,

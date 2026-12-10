@@ -1,15 +1,12 @@
 //! Canonical single-column (`89 mm` / `252 × 180 pt`) reference-render harness (`FD4`, `F1.1`, `F6.2`)
 //! and `ResolvedFigureStyle` cascade tests (`F2.7`, `F2.11`).
 
-use curvebook_chart::{
-    UNIFIED_V1_STYLE, compile_graph, legacy_figure_style_for_family, preflight_check_scene, resolve_figure_style,
-};
+use curvebook_chart::{UNIFIED_V1_STYLE, compile_graph, legacy_figure_style_for_family, preflight_check_scene, resolve_figure_style};
 use curvebook_doc::{
-    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind,
-    ErrorBarSpec, FigureStrokeRoles, FigureStyle, FigureStyleProfile, FigureTypeRoles, GraphKind, GraphSheet,
-    GroupedTable, HistogramDisplayStyle, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
-    PartsOfWholeTable, ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalTable,
-    TableArchetype, VariableRole, XyTable,
+    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarSpec, FigureStrokeRoles,
+    FigureStyle, FigureStyleProfile, FigureTypeRoles, GraphKind, GraphSheet, GroupedTable, HistogramDisplayStyle, MultipleVariablesTable,
+    MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable, ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode,
+    SurvivalTable, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_palette::{ColorRamp, ColormapId, PaletteId};
 
@@ -26,7 +23,11 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 4)?;
     xy.data_sets[0].title = String::from("Ctrl");
     xy.data_sets[1].title = String::from("Drug");
-    for (r, (x, y0, y1)) in [(0.0, [1.0, 1.3], [1.2, 1.5]), (2.0, [2.1, 2.4], [3.6, 4.0]), (5.0, [4.0, 4.5], [6.8, 7.2]), (10.0, [7.8, 8.3], [11.0, 11.6])].into_iter().enumerate() {
+    for (r, (x, y0, y1)) in
+        [(0.0, [1.0, 1.3], [1.2, 1.5]), (2.0, [2.1, 2.4], [3.6, 4.0]), (5.0, [4.0, 4.5], [6.8, 7.2]), (10.0, [7.8, 8.3], [11.0, 11.6])]
+            .into_iter()
+            .enumerate()
+    {
         xy.x_cells[r][0] = Cell::number(x);
         xy.data_sets[0].cells[r] = vec![Cell::number(y0[0]), Cell::number(y0[1])];
         xy.data_sets[1].cells[r] = vec![Cell::number(y1[0]), Cell::number(y1[1])];
@@ -131,11 +132,7 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 3,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        },
+        color: ColorChannelMapping::Continuous { column: 3, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
         size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 8.0 },
         label_column: None,
         x_level_order_override: None,
@@ -144,10 +141,7 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
     });
     let mut mv_cat_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("ref-g-mv-cat"), &mv_ds)?;
     mv_cat_gs.spec.multivariate = Some(MultivariateGraphEncoding {
-        plot_mode: MultivariatePlotMode::CategoricalSummary {
-            gdo: col_gs.spec.series[0].gdo.clone(),
-            y_error_bars: Some(ErrorBarSpec::default()),
-        },
+        plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: col_gs.spec.series[0].gdo.clone(), y_error_bars: Some(ErrorBarSpec::default()) },
         x_column: 4,
         y_column: 1,
         color: ColorChannelMapping::Categorical { column: 4, palette: PaletteId::OkabeIto, level_order_override: None },
