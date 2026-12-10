@@ -285,6 +285,7 @@ These need a decision before the Statistical Philosophy becomes a reference. Eac
 - **Krzywinski, M. & Altman, N. (2014c).** Nonparametric tests. *Nature Methods* **11**(5), 467–468. <https://doi.org/10.1038/nmeth.2937>
 - **Krzywinski, M. & Altman, N. (2014d).** Analysis of variance and blocking. *Nature Methods* **11**(7), 699–700. <https://doi.org/10.1038/nmeth.3005>
 - **Lord, S. J., Velle, K. B., Mullins, R. D. & Fritz-Laylin, L. K. (2020).** SuperPlots: Communicating reproducibility and variability in cell biology. *Journal of Cell Biology* **219**(6), e202001064. <https://doi.org/10.1083/jcb.202001064>
+- **Percie du Sert, N., Hurst, V., Ahluwalia, A., Alam, S., Avey, M. T., Baker, M., et al. (2020).** The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research. *PLoS Biology* **18**(7), e3000410. <https://doi.org/10.1371/journal.pbio.3000410>
 - **Piepho, H.-P. (2018).** Letters in mean comparisons: what they do and don't mean. *Agronomy Journal* **110**(2), 431–434. <https://doi.org/10.2134/agronj2017.10.0580>
 - **Rochon, J., Gondan, M. & Kieser, M. (2012).** To test or not to test: Preliminary assessment of normality when comparing two independent samples. *BMC Medical Research Methodology* **12**, 81. <https://doi.org/10.1186/1471-2288-12-81>
 - **Rothman, K. J. (1990).** No adjustments are needed for multiple comparisons. *Epidemiology* **1**(1), 43–46. <https://pubmed.ncbi.nlm.nih.gov/2081237/>
