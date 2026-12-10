@@ -1,7 +1,7 @@
 //! D1 independent R 4.5.2 oracle tests for R18.1 (§1.4 Nonlinear Solver, Weighting & Method Extensions).
 //!
 //! Reference R script: `crates/fit/tests/reference/solver_weighting_rout.R` (R 4.5.2); Predicted-Y quasi-score
-//! oracles: `crates/fit/tests/reference/predicted_y_quasi_score.py` (`SciPy 1.18.1`).
+//! oracles: `crates/fit/tests/reference/predicted_y_quasi_score.py` (`SciPy 1.18.1`, `statsmodels 0.15.0`).
 //!
 //! References:
 //! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
@@ -167,6 +167,41 @@ fn d1_r18_1_predicted_y_returns_impossible_weights_when_y_hat_is_zero() {
     let ds = series_xy(0, "ZeroCrossing", &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
     let cfg = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     assert_eq!(fit_with(model.as_ref(), &[ds], &cfg).status, FitStatus::ImpossibleWeights);
+}
+
+/// For a straight line, Predicted-Y IRLS solves the score equation of a GLM with identity link and
+/// variance `mu^k`, so statsmodels' own GLM fitter (Gamma, Poisson, Tweedie 1.5; `scale="X2"`) is an
+/// independent implementation (McCullagh & Nelder 1989, ch. 9).
+#[test]
+fn predicted_y_irls_straight_line_matches_statsmodels_glm() {
+    let oracles =
+        CaseFile::from_json_str("crates/fit/tests/oracles/predicted_y_quasi_score.json", include_str!("../oracles/predicted_y_quasi_score.json"))
+            .expect("valid predicted_y_quasi_score.json");
+    let model = get_builtin_model("straight_line").unwrap();
+    for (case_id, scheme) in [
+        ("glm_straight_line_relative_square", WeightingScheme::RelativeSquare),
+        ("glm_straight_line_relative", WeightingScheme::Relative),
+        ("glm_straight_line_general_power_1_5", WeightingScheme::GeneralPowerY(1.5)),
+    ] {
+        let case = oracles.case(case_id).unwrap();
+        assert_eq!(case.setting_str(&oracles.file, "model").unwrap(), "straight_line");
+        let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+        let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+        let ds = series_xy(0, "GlmLine", &xs, &ys);
+        let cfg = SolverConfig { weighting: scheme, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
+        let fit = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg);
+        assert_converged(&fit, &format!("scheme={scheme:?}"));
+        oracles.assert_case(
+            case_id,
+            &[
+                ("YIntercept", ActualValue::from(param_val(&fit, "YIntercept"))),
+                ("Slope", ActualValue::from(param_val(&fit, "Slope"))),
+                ("weighted_ss", ActualValue::from(fit.weighted_ss)),
+                ("YIntercept.se", ActualValue::from(find_param(&fit, "YIntercept").se)),
+                ("Slope.se", ActualValue::from(find_param(&fit, "Slope").se)),
+            ],
+        );
+    }
 }
 
 #[test]

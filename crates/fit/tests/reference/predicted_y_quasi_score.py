@@ -3,6 +3,7 @@
 # dependencies = [
 #   "numpy==2.5.5",
 #   "scipy==1.18.1",
+#   "statsmodels==0.15.0",
 # ]
 # [tool.uv]
 # exclude-newer = "2026-12-04"
@@ -22,7 +23,13 @@ ch. 2). This generator solves U(beta) = 0 with MINPACK's Powell hybrid root find
 estimates (the fixed-point property) and supplies the covariance matrix scaled by the
 residual variance (Pearson chi-square / (n - p)).
 
-As a cross-check, the same route must reproduce the `nlme::gls(varPower(fixed = 1))` estimates
+For a straight line the same equation is the score equation of a generalized linear model with
+identity link and variance function mu^k, so the `glm_straight_line_*` cases come from statsmodels'
+own GLM fitter (Gamma for k = 2, Poisson for k = 1, Tweedie with var_power 1.5), with
+`scale="X2"` for the Pearson-scaled covariance. The generator does not write the equation out
+for those cases.
+
+As a cross-check, the root-finding route must reproduce the `nlme::gls(varPower(fixed = 1))` estimates
 recorded in `solver_weighting_rout.json` (`predicted_y_straight_line_mle_vs_irls`).
 
 Updates `crates/fit/tests/oracles/predicted_y_quasi_score.json` in place.
@@ -37,8 +44,13 @@ import pathlib
 import sys
 from collections.abc import Callable
 
+import warnings
+
 import numpy as np
+import statsmodels.api as sm
 from scipy import optimize
+from statsmodels.genmod import families
+from statsmodels.genmod.families import links
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
@@ -100,6 +112,24 @@ def check_against_gls() -> None:
     assert np.allclose(out["beta"], gls, rtol=0.0, atol=1e-6), f"quasi-score root {out['beta']} disagrees with nlme::gls {gls}"
 
 
+GLM_FAMILIES = {
+    2.0: lambda: families.Gamma(link=links.Identity()),
+    1.0: lambda: families.Poisson(link=links.Identity()),
+    1.5: lambda: families.Tweedie(var_power=1.5, link=links.Identity()),
+}
+
+
+def glm_straight_line_fit(x: np.ndarray, y: np.ndarray, power: float) -> dict[str, np.ndarray | float]:
+    design = sm.add_constant(x)
+    with warnings.catch_warnings():
+        # The identity link is outside the canonical domain of these families; the data keep mu > 0.
+        warnings.filterwarnings("ignore", message="The Identity link function does not respect the domain")
+        res = sm.GLM(y, design, family=GLM_FAMILIES[power]()).fit(scale="X2", tol=1e-14, maxiter=500)
+    assert res.converged, f"statsmodels GLM did not converge for power {power}"
+    assert np.all(res.fittedvalues > 0.0), "fitted values must stay positive"
+    return {"beta": np.asarray(res.params), "se": np.asarray(res.bse), "weighted_ss": float(res.pearson_chi2)}
+
+
 def main() -> None:
     check_against_gls()
     path = ORACLES_DIR / "predicted_y_quasi_score.json"
@@ -108,6 +138,23 @@ def main() -> None:
         x = np.array(case["inputs"]["x"], dtype=float)
         y = np.array(case["inputs"]["y"], dtype=float)
         power = float(case["settings"]["power"])
+        if case["settings"]["model"] == "straight_line":
+            out = glm_straight_line_fit(x, y, power)
+            root = quasi_score_fit(x, y, power, line, line_jac, out["beta"])
+            assert np.allclose(root["beta"], out["beta"], rtol=1e-9, atol=1e-12), f"GLM {out['beta']} vs quasi-score root {root['beta']}"
+            beta, se = out["beta"], out["se"]
+            oracle_io.set_expected_many(
+                cf,
+                case["id"],
+                {
+                    "YIntercept": float(beta[0]),
+                    "Slope": float(beta[1]),
+                    "weighted_ss": out["weighted_ss"],
+                    "YIntercept.se": float(se[0]),
+                    "Slope.se": float(se[1]),
+                },
+            )
+            continue
         start = optimize.curve_fit(lambda xx, a, c, k: one_phase_decay(xx, np.array([a, c, k])), x, y, p0=[110.0, 10.0, 0.3])[0]
         out = quasi_score_fit(x, y, power, one_phase_decay, one_phase_decay_jac, start)
         beta, se = out["beta"], out["se"]
@@ -125,7 +172,7 @@ def main() -> None:
             },
         )
     cf["versions"] = {}
-    oracle_io.record_versions(cf, packages=("numpy", "scipy"))
+    oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
     oracle_io.save_case_file(path, cf)
     print(f"Updated {path} ({len(cf['cases'])} cases)")
 
