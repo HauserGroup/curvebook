@@ -28,6 +28,8 @@ use std::time::Duration;
 use crate::PlatformError;
 #[cfg(any(unix, windows))]
 use crate::process::ProcessCommand;
+#[cfg(windows)]
+use crate::process::windows_system32_program;
 
 #[cfg(not(feature = "confined-fs"))]
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
@@ -881,7 +883,7 @@ fn current_windows_user_sid() -> Result<String, PlatformError> {
     static CACHED_SID: OnceLock<Result<String, String>> = OnceLock::new();
     CACHED_SID
         .get_or_init(|| {
-            let output = ProcessCommand::new("whoami")
+            let output = ProcessCommand::new(windows_system32_program("whoami.exe"))
                 .args(["/user", "/fo", "csv", "/nh"])
                 .wall_timeout(Duration::from_secs(10))
                 .idle_timeout(Duration::from_secs(10))
@@ -899,30 +901,26 @@ fn current_windows_user_sid() -> Result<String, PlatformError> {
         .map_err(|message| PlatformError::Io { context: String::from("resolve current Windows user SID"), message })
 }
 
+/// Read the owner, group, and DACL of `path` as an SDDL string through the Win32 security API
+/// (`GetNamedSecurityInfoW` + `ConvertSecurityDescriptorToStringSecurityDescriptorW`).
+///
+/// This runs in-process: shipped code never starts a script host (PowerShell `Get-Acl`) to inspect
+/// ACLs, because antivirus behaviour rules flag hidden script-host launches.
 #[cfg(windows)]
 fn query_windows_sddl(path: &Path, label: &str) -> Result<String, PlatformError> {
-    let path_str = path_to_utf8(path, label)?;
-    let output = ProcessCommand::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:CB_ACL_PATH).Sddl"])
-        .env("CB_ACL_PATH", path_str)
-        .wall_timeout(Duration::from_secs(15))
-        .idle_timeout(Duration::from_secs(15))
-        .max_output_bytes(64 * 1024)
-        .run()
-        .map_err(|err| PlatformError::Io { context: format!("inspect ACL for {label} `{}`", path.display()), message: err.to_string() })?;
-    if !output.success {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(PlatformError::Io {
-            context: format!("inspect ACL for {label} `{}`", path.display()),
-            message: format!("PowerShell Get-Acl failed (status {:?}): {}", output.status_code, stderr.trim()),
-        });
-    }
-    let sddl = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    use windows_permissions::constants::{SeObjectType, SecurityInformation};
+    use windows_permissions::wrappers::{ConvertSecurityDescriptorToStringSecurityDescriptor, GetNamedSecurityInfo};
+
+    let context = || format!("inspect ACL for {label} `{}`", path.display());
+    let info = SecurityInformation::Owner | SecurityInformation::Group | SecurityInformation::Dacl;
+    let descriptor = GetNamedSecurityInfo(path.as_os_str(), SeObjectType::SE_FILE_OBJECT, info).map_err(|err| io_err(&context(), &err))?;
+    let sddl = ConvertSecurityDescriptorToStringSecurityDescriptor(&descriptor, info).map_err(|err| io_err(&context(), &err))?;
+    let sddl = sddl
+        .into_string()
+        .map_err(|_| PlatformError::Io { context: context(), message: String::from("security descriptor SDDL is not valid Unicode") })?;
+    let sddl = sddl.trim().to_owned();
     if sddl.is_empty() {
-        return Err(PlatformError::Io {
-            context: format!("inspect ACL for {label} `{}`", path.display()),
-            message: String::from("PowerShell Get-Acl returned empty SDDL"),
-        });
+        return Err(PlatformError::Io { context: context(), message: String::from("security descriptor SDDL is empty") });
     }
     Ok(sddl)
 }
@@ -938,7 +936,7 @@ fn verify_windows_sddl(path: &Path, sid: &str, kind: WindowsPrivateObjectKind, l
 fn apply_windows_private_dir_acl(dir: &Path, sid: &str) -> Result<(), PlatformError> {
     let dir_str = path_to_utf8(dir, "control token directory")?;
     let grant_arg = format!("*{sid}:(OI)(CI)(F)");
-    let output = ProcessCommand::new("icacls")
+    let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
         .args([dir_str, "/inheritance:r", "/grant:r", &grant_arg])
         .wall_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(10))
@@ -962,7 +960,7 @@ fn apply_windows_private_dir_acl(dir: &Path, sid: &str) -> Result<(), PlatformEr
 fn apply_windows_private_file_acl(path: &Path, sid: &str) -> Result<(), PlatformError> {
     let path_str = path_to_utf8(path, "control token file")?;
     let grant_arg = format!("*{sid}:(F)");
-    let output = ProcessCommand::new("icacls")
+    let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
         .args([path_str, "/inheritance:r", "/grant:r", &grant_arg])
         .wall_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(10))
