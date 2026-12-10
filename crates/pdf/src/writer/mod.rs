@@ -14,14 +14,17 @@ use std::fmt::Write as FmtWrite;
 use std::io::Write as IoWrite;
 
 use curvebook_chart::{ChartScene, RectPt, ScenePrimitive};
-use curvebook_text::{is_invisible_ignorable_char, sanitize_metadata_text};
+use curvebook_text::{ExportFallbackEvent, ExportTypography, is_invisible_ignorable_char, sanitize_metadata_text};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde::{Deserialize, Serialize};
 
 pub use crate::{PdfColorSpace, PdfVersion};
 
-use self::fonts::{EmbeddedTrueTypeSource, PdfFontId, resolve_embedded_truetype, write_pdf_bytes_literal, write_truetype_font_objects};
+use self::fonts::{
+    EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, build_cid_to_gid_map, build_tounicode_cmap, is_truetype_sfnt,
+    resolve_embedded_pdf_fonts, write_pdf_bytes_literal, write_type0_truetype_font_objects,
+};
 #[cfg(test)]
 use self::images::fnv1a_64;
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
@@ -105,6 +108,20 @@ pub fn render_pdf(scene: &ChartScene, options: &PdfExportOptions) -> Result<Vec<
     render_pdf_page_refs(&[scene], options)
 }
 
+/// Render a single [`ChartScene`] to a standalone single-page PDF byte stream using an explicit
+/// [`ExportTypography`] and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`PdfError`] if scene dimensions or geometry are invalid, limits are exceeded, or stream compression fails.
+pub fn render_pdf_with_typography(
+    scene: &ChartScene,
+    options: &PdfExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<Vec<u8>, PdfError> {
+    render_pdf_page_refs_with_typography(&[scene], options, typography, fallbacks)
+}
+
 /// Render one or more [`ChartScene`] pages into a multi-page PDF byte stream.
 ///
 /// # Errors
@@ -114,6 +131,23 @@ pub fn render_pdf(scene: &ChartScene, options: &PdfExportOptions) -> Result<Vec<
 pub fn render_pdf_pages(pages: &[ChartScene], options: &PdfExportOptions) -> Result<Vec<u8>, PdfError> {
     let refs: Vec<&ChartScene> = pages.iter().collect();
     render_pdf_page_refs(&refs, options)
+}
+
+/// Render one or more [`ChartScene`] pages into a multi-page PDF byte stream using an explicit
+/// [`ExportTypography`] and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`PdfError::EmptyDocument`] when `pages` is empty, [`PdfError::ResourceLimit`] when page,
+/// primitive, or output byte budgets are exceeded, [`PdfError::InvalidScene`] when any page or option
+/// box has invalid geometry, or [`PdfError::CompressionFailed`] if zlib fails.
+pub fn render_pdf_pages_with_typography(
+    pages: &[ChartScene],
+    options: &PdfExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<Vec<u8>, PdfError> {
+    let refs: Vec<&ChartScene> = pages.iter().collect();
+    render_pdf_page_refs_with_typography(&refs, options, typography, fallbacks)
 }
 
 /// Render one or more referenced [`ChartScene`] pages into a multi-page PDF byte stream without
@@ -126,9 +160,49 @@ pub fn render_pdf_page_refs(pages: &[&ChartScene], options: &PdfExportOptions) -
     render_pdf_page_refs_with_limits(pages, options, MAX_PDF_RAW_STREAM_BYTES, MAX_PDF_OUTPUT_BYTES)
 }
 
+/// Render one or more referenced [`ChartScene`] pages into a multi-page PDF byte stream using an
+/// explicit [`ExportTypography`] and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`PdfError`] if `pages` is empty, exceeds [`MAX_PDF_PAGES`], [`MAX_PDF_TOTAL_PRIMITIVES`],
+/// or [`MAX_PDF_OUTPUT_BYTES`], contains invalid geometry, or fails stream compression.
+pub fn render_pdf_page_refs_with_typography(
+    pages: &[&ChartScene],
+    options: &PdfExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<Vec<u8>, PdfError> {
+    render_pdf_page_refs_with_limits_and_typography(pages, options, typography, fallbacks, MAX_PDF_RAW_STREAM_BYTES, MAX_PDF_OUTPUT_BYTES)
+}
+
 fn render_pdf_page_refs_with_limits(
     pages: &[&ChartScene],
     options: &PdfExportOptions,
+    max_raw_stream_bytes: usize,
+    max_output_bytes: usize,
+) -> Result<Vec<u8>, PdfError> {
+    if let Some(bytes) = options.embedded_truetype_font.as_deref() {
+        if bytes.len() > max_raw_stream_bytes {
+            return Err(PdfError::ResourceLimit {
+                message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_stream_bytes} bytes", bytes.len()),
+            });
+        }
+        if is_truetype_sfnt(bytes)
+            && let Ok(custom) = ExportTypography::with_custom_ttf(bytes)
+        {
+            return render_pdf_page_refs_with_limits_and_typography(pages, options, &custom, None, max_raw_stream_bytes, max_output_bytes);
+        }
+        let empty = ExportTypography::from_export_faces(&[]);
+        return render_pdf_page_refs_with_limits_and_typography(pages, options, &empty, None, max_raw_stream_bytes, max_output_bytes);
+    }
+    render_pdf_page_refs_with_limits_and_typography(pages, options, ExportTypography::global_default(), None, max_raw_stream_bytes, max_output_bytes)
+}
+
+fn render_pdf_page_refs_with_limits_and_typography(
+    pages: &[&ChartScene],
+    options: &PdfExportOptions,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
     max_raw_stream_bytes: usize,
     max_output_bytes: usize,
 ) -> Result<Vec<u8>, PdfError> {
@@ -167,13 +241,12 @@ fn render_pdf_page_refs_with_limits(
     validate_box_opt(options.trim_pt, "trim_pt")?;
     validate_box_opt(options.bleed_pt, "bleed_pt")?;
 
-    let embedded_ttf = resolve_embedded_truetype(options, max_raw_stream_bytes)?;
-    let embedded_info = embedded_ttf.as_ref().map(EmbeddedTrueTypeSource::info);
-    let parsed_ttf = embedded_ttf.as_ref().map(EmbeddedTrueTypeSource::parsed);
+    let embedded_fonts = resolve_embedded_pdf_fonts(typography, max_raw_stream_bytes)?;
     let raw_stream_limit = if options.compress_streams { max_raw_stream_bytes } else { max_output_bytes };
     let mut cumulative_raw_stream_bytes = 0_usize;
     let mut cumulative_stream_bytes = 0_usize;
-    let mut doc_ttf_compressed: Option<Cow<'_, [u8]>> = None;
+    let mut doc_ttf_compressed: Vec<Option<Cow<'_, [u8]>>> = vec![None; embedded_fonts.faces().len()];
+    let mut doc_face_usage: Vec<EmbeddedFaceUsage> = (0..embedded_fonts.faces().len()).map(|_| EmbeddedFaceUsage::default()).collect();
 
     let mut encoded_pages = Vec::with_capacity(pages.len());
     let mut all_gs_both = BTreeSet::new();
@@ -194,34 +267,48 @@ fn render_pdf_page_refs_with_limits(
             cumulative_stream_bytes: &mut cumulative_stream_bytes,
             max_output_bytes,
         };
-        let (raw_stream, used) = encode_page_stream(scene, options, embedded_info, parsed_ttf, &mut image_registry, &mut budgets)?;
+        let (raw_stream, used) = encode_page_stream(
+            scene,
+            options,
+            &embedded_fonts,
+            &mut doc_face_usage,
+            typography,
+            fallbacks.as_deref_mut(),
+            &mut image_registry,
+            &mut budgets,
+        )?;
         cumulative_raw_stream_bytes = cumulative_raw_stream_bytes
             .checked_add(raw_stream.len())
             .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF uncompressed stream byte count overflows limit {raw_stream_limit}") })?;
         if cumulative_raw_stream_bytes > raw_stream_limit {
             return Err(PdfError::ResourceLimit { message: format!("PDF uncompressed content size exceeds maximum {raw_stream_limit} bytes") });
         }
-        if !options.outline_text
-            && used.ttf
-            && doc_ttf_compressed.is_none()
-            && let Some(ttf) = embedded_ttf.as_ref()
-        {
-            let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
-            let compressed: Cow<'_, [u8]> = if let Some(precompressed) = ttf.precompressed() {
-                if precompressed.len() > remaining {
-                    return Err(PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") });
+        if !options.outline_text {
+            for &face_idx in &used.embedded_faces {
+                if let Some(slot) = doc_ttf_compressed.get_mut(face_idx)
+                    && slot.is_none()
+                    && let Some(face) = embedded_fonts.faces().get(face_idx)
+                {
+                    let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
+                    let compressed: Cow<'_, [u8]> = if let Some(precompressed) = face.precompressed() {
+                        if precompressed.len() > remaining {
+                            return Err(PdfError::ResourceLimit {
+                                message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}"),
+                            });
+                        }
+                        Cow::Borrowed(precompressed)
+                    } else {
+                        Cow::Owned(compress_slice_bounded(face.raw_bytes(), remaining, "embedded PDF font")?)
+                    };
+                    cumulative_stream_bytes = cumulative_stream_bytes.checked_add(compressed.len()).ok_or_else(|| PdfError::ResourceLimit {
+                        message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}"),
+                    })?;
+                    if cumulative_stream_bytes > max_output_bytes {
+                        return Err(PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") });
+                    }
+                    *slot = Some(compressed);
                 }
-                Cow::Borrowed(precompressed)
-            } else {
-                Cow::Owned(compress_slice_bounded(ttf.raw_bytes(), remaining, "embedded PDF font")?)
-            };
-            cumulative_stream_bytes = cumulative_stream_bytes
-                .checked_add(compressed.len())
-                .ok_or_else(|| PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") })?;
-            if cumulative_stream_bytes > max_output_bytes {
-                return Err(PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") });
             }
-            doc_ttf_compressed = Some(compressed);
         }
         all_gs_both.extend(used.gs_both.iter().copied());
         all_gs_stroke.extend(used.gs_stroke.iter().copied());
@@ -244,12 +331,39 @@ fn render_pdf_page_refs_with_limits(
         encoded_pages.push(EncodedPage { stream_bytes, used });
     }
 
-    let doc_embedded_ttf = match (embedded_ttf.as_ref(), doc_ttf_compressed.as_deref()) {
-        (Some(ttf), Some(compressed)) => Some((ttf, compressed)),
-        _ => None,
-    };
+    let mut doc_embedded_faces: Vec<DocEmbeddedFace<'_>> = Vec::new();
+    for ((face, comp), usage) in embedded_fonts.faces().iter().zip(doc_ttf_compressed.iter()).zip(doc_face_usage.iter()) {
+        let Some(font_bytes) = comp.as_deref() else {
+            continue;
+        };
+        let ctg_raw = build_cid_to_gid_map(usage);
+        let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
+        let cid_to_gid_bytes = compress_slice_bounded(&ctg_raw, remaining, "PDF CIDToGIDMap")?;
+        cumulative_stream_bytes = cumulative_stream_bytes
+            .checked_add(cid_to_gid_bytes.len())
+            .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF CIDToGIDMap exceeds output byte limit {max_output_bytes}") })?;
+        if cumulative_stream_bytes > max_output_bytes {
+            return Err(PdfError::ResourceLimit { message: format!("PDF CIDToGIDMap exceeds output byte limit {max_output_bytes}") });
+        }
+        let cmap_text = build_tounicode_cmap(usage);
+        let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
+        let tounicode_bytes = compress_slice_bounded(cmap_text.as_bytes(), remaining, "PDF ToUnicode CMap")?;
+        cumulative_stream_bytes = cumulative_stream_bytes
+            .checked_add(tounicode_bytes.len())
+            .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF ToUnicode CMap exceeds output byte limit {max_output_bytes}") })?;
+        if cumulative_stream_bytes > max_output_bytes {
+            return Err(PdfError::ResourceLimit { message: format!("PDF ToUnicode CMap exceeds output byte limit {max_output_bytes}") });
+        }
+        doc_embedded_faces.push(DocEmbeddedFace {
+            face,
+            usage,
+            compressed_font: font_bytes,
+            compressed_cid_to_gid: cid_to_gid_bytes,
+            compressed_tounicode: tounicode_bytes,
+        });
+    }
     let doc_resources =
-        PdfDocResources { all_gs_both: &all_gs_both, all_gs_stroke: &all_gs_stroke, embedded_ttf: doc_embedded_ttf, images: &image_registry };
+        PdfDocResources { all_gs_both: &all_gs_both, all_gs_stroke: &all_gs_stroke, embedded_faces: &doc_embedded_faces, images: &image_registry };
     assemble_pdf_document(pages, &encoded_pages, &doc_resources, options, max_output_bytes)
 }
 
@@ -271,7 +385,7 @@ struct PageResourcesUsed {
     gs_both: BTreeSet<u8>,
     gs_stroke: BTreeSet<u8>,
     images: BTreeSet<usize>,
-    ttf: bool,
+    embedded_faces: BTreeSet<usize>,
 }
 
 struct EncodedPage {
@@ -279,10 +393,18 @@ struct EncodedPage {
     used: PageResourcesUsed,
 }
 
+struct DocEmbeddedFace<'a> {
+    face: &'a EmbeddedTrueTypeFace<'a>,
+    usage: &'a EmbeddedFaceUsage,
+    compressed_font: &'a [u8],
+    compressed_cid_to_gid: Vec<u8>,
+    compressed_tounicode: Vec<u8>,
+}
+
 struct PdfDocResources<'a> {
     all_gs_both: &'a BTreeSet<u8>,
     all_gs_stroke: &'a BTreeSet<u8>,
-    embedded_ttf: Option<(&'a EmbeddedTrueTypeSource<'a>, &'a [u8])>,
+    embedded_faces: &'a [DocEmbeddedFace<'a>],
     images: &'a PdfImageRegistry<'a>,
 }
 
@@ -318,6 +440,17 @@ pub(super) fn compress_slice_bounded(raw: &[u8], max_compressed_bytes: usize, la
     Ok(finished)
 }
 
+fn std14_font_dict(font: PdfFontId) -> Option<&'static [u8]> {
+    match font {
+        PdfFontId::Helvetica => Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n"),
+        PdfFontId::HelveticaBold => Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n"),
+        PdfFontId::HelveticaOblique => Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>\n"),
+        PdfFontId::Symbol => Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>\n"),
+        PdfFontId::HelveticaBoldOblique => Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>\n"),
+        PdfFontId::EmbeddedRegular | PdfFontId::EmbeddedBold | PdfFontId::EmbeddedItalic | PdfFontId::EmbeddedBoldItalic => None,
+    }
+}
+
 fn assemble_pdf_document(
     pages: &[&ChartScene],
     encoded_pages: &[EncodedPage],
@@ -325,19 +458,61 @@ fn assemble_pdf_document(
     options: &PdfExportOptions,
     max_output_bytes: usize,
 ) -> Result<Vec<u8>, PdfError> {
-    // Fixed objects:
-    // 1: Catalog, 2: Pages, 3: /F1 Helvetica, 4: /F2 Helvetica-Bold,
-    // 5: /F3 Helvetica-Oblique, 6: /F4 Symbol, 7: /F5 Helvetica-BoldOblique, 8: Info
-    let fixed_objs = 8usize;
-    let mut next_id = fixed_objs + 1;
+    // Font-free Core-14 mode preserves the exact historical fixed object layout (1: Catalog,
+    // 2: Pages, 3..=7: Standard-14, 8: Info) bit-for-bit. When embedded Type0 TrueType faces are
+    // active, emit Info as object 3 and allocate Standard-14 font objects only if actually used
+    // (so builds with Liberation Sans emit zero Standard-14 /Helvetica or /Symbol objects).
+    let legacy_core14_layout = res.embedded_faces.is_empty();
+    let mut font_obj_ids: BTreeMap<PdfFontId, usize> = BTreeMap::new();
+    let mut std14_entries: Vec<(PdfFontId, usize)> = Vec::new();
+    let info_obj_id: usize;
+    let mut next_id: usize;
 
-    let ttf_ids = res.embedded_ttf.map(|(ttf, compressed)| {
-        let font_id = next_id;
-        let desc_id = next_id + 1;
-        let stream_id = next_id + 2;
-        next_id += 3;
-        (ttf, compressed, font_id, desc_id, stream_id)
-    });
+    if legacy_core14_layout {
+        for (font, id) in [
+            (PdfFontId::Helvetica, 3usize),
+            (PdfFontId::HelveticaBold, 4),
+            (PdfFontId::HelveticaOblique, 5),
+            (PdfFontId::Symbol, 6),
+            (PdfFontId::HelveticaBoldOblique, 7),
+        ] {
+            font_obj_ids.insert(font, id);
+            std14_entries.push((font, id));
+        }
+        info_obj_id = 8;
+        next_id = 9;
+    } else {
+        info_obj_id = 3;
+        next_id = 4;
+        let mut used_std14 = BTreeSet::new();
+        for page in encoded_pages {
+            for &font in &page.used.fonts {
+                if !font.is_embedded_truetype() {
+                    used_std14.insert(font);
+                }
+            }
+        }
+        for font in used_std14 {
+            font_obj_ids.insert(font, next_id);
+            std14_entries.push((font, next_id));
+            next_id += 1;
+        }
+    }
+
+    let mut embedded_font_entries = Vec::with_capacity(res.embedded_faces.len());
+    for entry in res.embedded_faces {
+        let ids = Type0FontObjIds {
+            type0_id: next_id,
+            cid_id: next_id + 1,
+            desc_id: next_id + 2,
+            stream_id: next_id + 3,
+            cid_to_gid_id: next_id + 4,
+            tounicode_id: next_id + 5,
+        };
+        next_id += 6;
+        font_obj_ids.insert(entry.face.canonical_font_id(), ids.type0_id);
+        embedded_font_entries.push((entry, ids));
+    }
 
     let mut gs_both_ids = BTreeMap::new();
     for &alpha in res.all_gs_both {
@@ -367,7 +542,9 @@ fn assemble_pdf_document(
     let total_objs = pages_base_id - 1 + pages.len() * 2;
     let mut offsets = vec![0usize; total_objs + 1];
 
-    let mut pdf = Vec::with_capacity(8192 + res.embedded_ttf.map_or(0, |(_, comp)| comp.len()));
+    let embedded_total_len: usize =
+        res.embedded_faces.iter().map(|e| e.compressed_font.len() + e.compressed_cid_to_gid.len() + e.compressed_tounicode.len()).sum();
+    let mut pdf = Vec::with_capacity(8192 + embedded_total_len);
     let header: &[u8] = match options.version {
         PdfVersion::Pdf14 => b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n",
         PdfVersion::Pdf17 => b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n",
@@ -384,17 +561,35 @@ fn assemble_pdf_document(
     let pages_dict = format!("<< /Type /Pages /Count {} /Kids [ {}] >>\n", pages.len(), page_refs);
     write_pdf_obj(&mut pdf, &mut offsets, 2, pages_dict.as_bytes());
 
-    write_pdf_obj(&mut pdf, &mut offsets, 3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\n");
-    write_pdf_obj(&mut pdf, &mut offsets, 4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\n");
-    write_pdf_obj(&mut pdf, &mut offsets, 5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>\n");
-    write_pdf_obj(&mut pdf, &mut offsets, 6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>\n");
-    write_pdf_obj(&mut pdf, &mut offsets, 7, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>\n");
+    if legacy_core14_layout {
+        for (font, obj_id) in std14_entries {
+            if let Some(dict) = std14_font_dict(font) {
+                write_pdf_obj(&mut pdf, &mut offsets, obj_id, dict);
+            }
+        }
+        let info_dict = build_info_dict(pages, options);
+        write_pdf_obj(&mut pdf, &mut offsets, info_obj_id, info_dict.as_bytes());
+    } else {
+        let info_dict = build_info_dict(pages, options);
+        write_pdf_obj(&mut pdf, &mut offsets, info_obj_id, info_dict.as_bytes());
+        for (font, obj_id) in std14_entries {
+            if let Some(dict) = std14_font_dict(font) {
+                write_pdf_obj(&mut pdf, &mut offsets, obj_id, dict);
+            }
+        }
+    }
 
-    let info_dict = build_info_dict(pages, options);
-    write_pdf_obj(&mut pdf, &mut offsets, 8, info_dict.as_bytes());
-
-    if let Some((ttf, compressed, font_id, desc_id, stream_id)) = ttf_ids {
-        write_truetype_font_objects(&mut pdf, &mut offsets, ttf, compressed, font_id, desc_id, stream_id);
+    for (entry, ids) in embedded_font_entries {
+        write_type0_truetype_font_objects(
+            &mut pdf,
+            &mut offsets,
+            entry.face,
+            entry.usage,
+            entry.compressed_font,
+            &entry.compressed_cid_to_gid,
+            &entry.compressed_tounicode,
+            ids,
+        );
     }
 
     for (&alpha, &obj_id) in &gs_ids.both {
@@ -413,7 +608,6 @@ fn assemble_pdf_document(
         write_pdf_image_objects(&mut pdf, &mut offsets, entry, im_id, smask_id, filter_tag);
     }
 
-    let ttf_font_id = ttf_ids.map(|(_, _, font_id, _, _)| font_id);
     for (idx, (&scene, encoded)) in pages.iter().zip(encoded_pages.iter()).enumerate() {
         let content_obj_id = pages_base_id + idx * 2;
         let page_obj_id = content_obj_id + 1;
@@ -421,11 +615,11 @@ fn assemble_pdf_document(
         let header = format!("<< /Length {}{} >>\nstream\n", encoded.stream_bytes.len(), filter_tag);
         write_pdf_stream_obj(&mut pdf, &mut offsets, content_obj_id, &header, &encoded.stream_bytes);
 
-        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, ttf_font_id, &gs_ids, &image_obj_ids)?;
+        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &font_obj_ids, &gs_ids, &image_obj_ids)?;
         write_pdf_obj(&mut pdf, &mut offsets, page_obj_id, page_dict.as_bytes());
     }
 
-    write_xref_and_trailer(&mut pdf, &offsets, total_objs);
+    write_xref_and_trailer(&mut pdf, &offsets, total_objs, info_obj_id);
     if pdf.len() > max_output_bytes {
         return Err(PdfError::ResourceLimit { message: format!("PDF output length {} bytes exceeds maximum {max_output_bytes} bytes", pdf.len()) });
     }
@@ -455,7 +649,7 @@ fn build_page_dict(
     options: &PdfExportOptions,
     encoded: &EncodedPage,
     content_obj_id: usize,
-    ttf_font_id: Option<usize>,
+    font_obj_ids: &BTreeMap<PdfFontId, usize>,
     gs_ids: &ExtGStateIds,
     image_obj_ids: &[(usize, Option<usize>)],
 ) -> Result<String, PdfError> {
@@ -473,15 +667,7 @@ fn build_page_dict(
     if !encoded.used.fonts.is_empty() {
         dict.push_str(" /Font <<");
         for &font in &encoded.used.fonts {
-            let obj_id = match font {
-                PdfFontId::Helvetica => Some(3),
-                PdfFontId::HelveticaBold => Some(4),
-                PdfFontId::HelveticaOblique => Some(5),
-                PdfFontId::Symbol => Some(6),
-                PdfFontId::HelveticaBoldOblique => Some(7),
-                PdfFontId::EmbeddedTrueType => ttf_font_id,
-            };
-            if let Some(id) = obj_id {
+            if let Some(&id) = font_obj_ids.get(&font) {
                 let _ = write!(dict, " /{} {id} 0 R", font.tag());
             }
         }
@@ -514,7 +700,7 @@ fn build_page_dict(
     Ok(dict)
 }
 
-fn write_xref_and_trailer(pdf: &mut Vec<u8>, offsets: &[usize], total_objs: usize) {
+fn write_xref_and_trailer(pdf: &mut Vec<u8>, offsets: &[usize], total_objs: usize, info_obj_id: usize) {
     let xref_offset = pdf.len();
     let _ = writeln!(pdf_writer(pdf), "xref");
     let _ = writeln!(pdf_writer(pdf), "0 {}", total_objs + 1);
@@ -523,7 +709,7 @@ fn write_xref_and_trailer(pdf: &mut Vec<u8>, offsets: &[usize], total_objs: usiz
         let _ = writeln!(pdf_writer(pdf), "{offset:010} 00000 n ");
     }
     let _ = writeln!(pdf_writer(pdf), "trailer");
-    let _ = writeln!(pdf_writer(pdf), "<< /Size {} /Root 1 0 R /Info 8 0 R >>", total_objs + 1);
+    let _ = writeln!(pdf_writer(pdf), "<< /Size {} /Root 1 0 R /Info {} 0 R >>", total_objs + 1, info_obj_id);
     let _ = writeln!(pdf_writer(pdf), "startxref");
     let _ = writeln!(pdf_writer(pdf), "{xref_offset}");
     pdf.extend_from_slice(b"%%EOF\n");

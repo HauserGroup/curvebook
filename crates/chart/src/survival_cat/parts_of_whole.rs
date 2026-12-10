@@ -16,7 +16,12 @@ use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, Poin
 // 3. Parts-of-Whole (Pie, Donut, StackedFractionBar)
 // ============================================================================
 
-pub(super) fn compile_parts_of_whole(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_parts_of_whole(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let (layout_mode, show_center_total) = resolve_parts_of_whole_style(&graph.spec.series);
     let slices = extract_parts_of_whole_slices(graph, doc, &mut scene.warnings);
     if slices.is_empty() {
@@ -39,12 +44,13 @@ pub(super) fn compile_parts_of_whole(graph: &GraphSheet, doc: &ProjectDocument, 
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let legend_box_width_pt =
-        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_entries.iter().map(|e| e.label.as_str()), doc, info_id);
+        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_entries.iter().map(|e| e.label.as_str()), doc, info_id, typography);
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,
         &[],
         PlotMarginConfig { has_legend: true, legend_box_width_pt, suppress_y_axis_labels: true, ..PlotMarginConfig::default() },
+        typography,
     );
 
     match layout_mode {
@@ -53,7 +59,7 @@ pub(super) fn compile_parts_of_whole(graph: &GraphSheet, doc: &ProjectDocument, 
         PartsOfWholeLayout::StackedFractionBar => render_stacked_fraction_bar(scene, &graph.spec, &slices),
     }
 
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc);
+    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
     Ok(())
 }
 

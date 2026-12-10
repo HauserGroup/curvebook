@@ -389,6 +389,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let Some(mut data) = extract_pca_biplot_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(
@@ -438,8 +439,15 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         _ => String::from("PC2"),
     };
     let frame_graph = apply_default_axis_titles(graph, default_pc1, default_pc2, true);
-    let (x_axis, y_axis) =
-        layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(
+        scene,
+        &frame_graph,
+        doc,
+        (x_min - x_pad, x_max + x_pad),
+        (y_min - y_pad, y_max + y_pad),
+        PlotMarginConfig::default(),
+        typography,
+    );
     let r = scene.plot_rect_pt;
 
     // 1. Subtle dashed origin crosshairs (PC1 = 0, PC2 = 0).

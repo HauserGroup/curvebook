@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use curvebook_chart::{ChartScene, ChartWarning, ScenePrimitive, compile_graph, compile_layout};
+use curvebook_chart::scene::preflight_check_scene_with_typography;
+use curvebook_chart::{ChartScene, ChartWarning, CompileOptions, ScenePrimitive, compile_graph_with_typography, compile_layout_with_typography};
 use curvebook_doc::{CiBound, DataSheet, ErrorCode, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId};
 use curvebook_format::{
     CsvOptions, DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, ImportWarning, OoxmlFigure, OoxmlFigureImage,
@@ -14,14 +15,15 @@ use curvebook_format::{
 };
 use curvebook_math::{format_exact_float, format_sig_figs_trimmed};
 use curvebook_pdf::{
-    MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf, render_pdf_page_refs, render_pdf_pages,
+    MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf_page_refs_with_typography,
+    render_pdf_pages_with_typography, render_pdf_with_typography,
 };
 use curvebook_render::{
     DEFAULT_JPEG_QUALITY, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderOptions, RenderTargetSpec, TiffCompression, convert_raster_to_grayscale,
-    encode_emf, encode_jpeg, encode_png, encode_tiff, render_scene_with_options,
+    encode_emf_with_typography, encode_jpeg, encode_png, encode_tiff, render_scene_with_options_and_typography,
 };
-use curvebook_svg::{SvgExportOptions, render_svg};
-use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
+use curvebook_svg::{SvgExportOptions, render_svg_with_typography};
+use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, TrueTypeFontInfo, parse_truetype_font_info};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -1132,18 +1134,88 @@ fn check_cancelled(cancelled: Option<&AtomicBool>, context: &str) -> Result<(), 
     Ok(())
 }
 
-/// Compile a specific graph or layout sheet into a [`ChartScene`].
+fn format_fallback_samples(chars: &[char]) -> String {
+    let mut out = String::new();
+    for (idx, ch) in chars.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        let code = u32::from(*ch);
+        if ch.is_control() {
+            out.push_str(&format!("U+{code:04X}"));
+        } else {
+            out.push_str(&format!("'{ch}' (U+{code:04X})"));
+        }
+    }
+    out
+}
+
+fn append_fallback_warnings(warnings: &mut Vec<ChartWarning>, fallbacks: &[ExportFallbackEvent]) {
+    for event in fallbacks {
+        let samples = format_fallback_samples(&event.sample_chars);
+        let sample_clause = if samples.is_empty() { String::new() } else { format!(" (e.g. {samples})") };
+        let (code, message) = match &event.source {
+            FontFallbackSource::MissingExportFont => (
+                "missing_export_font",
+                format!(
+                    "no bundled export font or custom --ttf-font was available; fell back to host/cleanroom metrics or outlines for {} character(s){sample_clause}",
+                    event.char_count
+                ),
+            ),
+            FontFallbackSource::RuntimeFontsDir { face_name } => (
+                "font_fallback_runtime_dir",
+                format!("export font did not cover {} character(s){sample_clause}; fell back to runtime font '{face_name}'", event.char_count),
+            ),
+            FontFallbackSource::HostSystemFont { face_name } => (
+                "font_fallback_host_system",
+                if face_name == "viewer-substituted" {
+                    format!(
+                        "embedded SVG font faces did not cover {} character(s){sample_clause}; viewers may substitute a system font (use outline_text for portable glyph shapes)",
+                        event.char_count
+                    )
+                } else {
+                    format!("export font did not cover {} character(s){sample_clause}; fell back to host system font '{face_name}'", event.char_count)
+                },
+            ),
+            FontFallbackSource::CleanroomStrokeOutline => (
+                "font_fallback_cleanroom_outline",
+                format!(
+                    "export font did not cover {} character(s){sample_clause}; fell back to built-in cleanroom stroke outlines",
+                    event.char_count
+                ),
+            ),
+        };
+        if !warnings.iter().any(|w| w.code == code && w.message == message) {
+            warnings.push(ChartWarning::new(code, message));
+        }
+    }
+}
+
+/// Compile a specific graph or layout sheet into a [`ChartScene`] using the global default [`ExportTypography`].
 ///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `id` is not a graph or layout sheet,
 /// or propagates chart compilation errors.
 pub fn compile_visual_scene_for_sheet(doc: &ProjectDocument, id: &SheetId) -> Result<ChartScene, EngineError> {
+    compile_visual_scene_for_sheet_with_typography(doc, id, ExportTypography::global_default())
+}
+
+/// Compile a specific graph or layout sheet into a [`ChartScene`] using an explicit [`ExportTypography`].
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `id` is not a graph or layout sheet,
+/// or propagates chart compilation errors.
+pub fn compile_visual_scene_for_sheet_with_typography(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    typography: &ExportTypography,
+) -> Result<ChartScene, EngineError> {
     if let Some(graph) = doc.graph_sheet(id) {
-        return Ok(compile_graph(graph, doc)?);
+        return Ok(compile_graph_with_typography(graph, doc, &CompileOptions::default(), typography)?);
     }
     if let Some(layout) = doc.layout_sheet(id) {
-        let mut scene = compile_layout(layout, doc)?;
-        for issue in curvebook_chart::preflight_check_scene(&scene) {
+        let mut scene = compile_layout_with_typography(layout, doc, typography)?;
+        for issue in preflight_check_scene_with_typography(&scene, typography) {
             if !scene.warnings.iter().any(|w| w.code == issue.code) {
                 scene.warnings.push(ChartWarning::new(issue.code, issue.message));
             }
@@ -1155,21 +1227,21 @@ pub fn compile_visual_scene_for_sheet(doc: &ProjectDocument, id: &SheetId) -> Re
         .with_details(json!({ "sheet_id": id.as_str() })))
 }
 
-fn resolve_visual_scene(doc: &ProjectDocument, target: &ExportTarget) -> Result<(SheetId, ChartScene), EngineError> {
+fn resolve_visual_scene(doc: &ProjectDocument, target: &ExportTarget, typography: &ExportTypography) -> Result<(SheetId, ChartScene), EngineError> {
     match target {
-        ExportTarget::Explicit(id) => Ok((id.clone(), compile_visual_scene_for_sheet(doc, id)?)),
-        ExportTarget::AutoOrExplicit(Some(id)) => Ok((id.clone(), compile_visual_scene_for_sheet(doc, id)?)),
+        ExportTarget::Explicit(id) => Ok((id.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?)),
+        ExportTarget::AutoOrExplicit(Some(id)) => Ok((id.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?)),
         ExportTarget::AutoOrExplicit(None) => {
             if let Some(active) = &doc.active_sheet_id
                 && (doc.graph_sheet(active).is_some() || doc.layout_sheet(active).is_some())
             {
-                return Ok((active.clone(), compile_visual_scene_for_sheet(doc, active)?));
+                return Ok((active.clone(), compile_visual_scene_for_sheet_with_typography(doc, active, typography)?));
             }
             if let Some(gs) = doc.graph_sheets.first() {
-                return Ok((gs.id.clone(), compile_graph(gs, doc)?));
+                return Ok((gs.id.clone(), compile_visual_scene_for_sheet_with_typography(doc, &gs.id, typography)?));
             }
             if let Some(ls) = doc.layout_sheets.first() {
-                return Ok((ls.id.clone(), compile_layout(ls, doc)?));
+                return Ok((ls.id.clone(), compile_visual_scene_for_sheet_with_typography(doc, &ls.id, typography)?));
             }
             Err(EngineError::with_code(ErrorCode::NotFound, "no GraphSheet or LayoutSheet exists in the current document")
                 .with_remediation("Create a graph or layout sheet before exporting a figure."))
@@ -1276,15 +1348,21 @@ pub fn resolve_strict_raster_target(
     Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: dpi_val })
 }
 
+struct PdfExportParams<'a> {
+    options: &'a PdfExportOptions,
+    all_graphs: bool,
+    sheet_ids: Option<&'a [SheetId]>,
+}
+
 fn export_pdf_artifact(
     doc: &ProjectDocument,
     target: &ExportTarget,
-    options: &PdfExportOptions,
-    all_graphs: bool,
-    sheet_ids: Option<&[SheetId]>,
+    params: &PdfExportParams<'_>,
+    typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
+    let PdfExportParams { options, all_graphs, sheet_ids } = *params;
     if let Some(ids) = sheet_ids {
         if ids.len() > MAX_PDF_PAGES {
             return Err(EngineError::with_code(ErrorCode::ResourceLimit, format!("PDF page count {} exceeds maximum {MAX_PDF_PAGES}", ids.len()))
@@ -1295,7 +1373,7 @@ fn export_pdf_artifact(
         for sid in ids {
             check_cancelled(cancelled, context)?;
             if !compiled_by_id.contains_key(sid) {
-                compiled_by_id.insert(sid.clone(), compile_visual_scene_for_sheet(doc, sid)?);
+                compiled_by_id.insert(sid.clone(), compile_visual_scene_for_sheet_with_typography(doc, sid, typography)?);
             }
         }
         let mut page_refs: Vec<&ChartScene> = Vec::with_capacity(ids.len());
@@ -1321,8 +1399,10 @@ fn export_pdf_artifact(
         }
         let w = page_refs.first().map(|s| s.width_pt);
         let h = page_refs.first().map(|s| s.height_pt);
-        let warnings = page_refs.iter().flat_map(|s| s.warnings.iter().cloned()).collect();
-        let bytes = render_pdf_page_refs(&page_refs, options)?;
+        let mut warnings: Vec<ChartWarning> = page_refs.iter().flat_map(|s| s.warnings.iter().cloned()).collect();
+        let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+        let bytes = render_pdf_page_refs_with_typography(&page_refs, options, typography, Some(&mut fallbacks))?;
+        append_fallback_warnings(&mut warnings, &fallbacks);
         return Ok(ExportedArtifact {
             target_id: String::from("multi-page"),
             bytes,
@@ -1350,7 +1430,7 @@ fn export_pdf_artifact(
         let all_ids = doc.graph_sheets.iter().map(|gs| &gs.id).chain(doc.layout_sheets.iter().map(|ls| &ls.id));
         for sid in all_ids {
             check_cancelled(cancelled, context)?;
-            let scene = compile_visual_scene_for_sheet(doc, sid)?;
+            let scene = compile_visual_scene_for_sheet_with_typography(doc, sid, typography)?;
             total_primitives = total_primitives.saturating_add(scene.primitives.len());
             if total_primitives > MAX_PDF_TOTAL_PRIMITIVES {
                 return Err(EngineError::with_code(
@@ -1372,8 +1452,10 @@ fn export_pdf_artifact(
         }
         let w = scenes.first().map(|s| s.width_pt);
         let h = scenes.first().map(|s| s.height_pt);
-        let warnings = scenes.iter().flat_map(|s| s.warnings.iter().cloned()).collect();
-        let bytes = render_pdf_pages(&scenes, &opts)?;
+        let mut warnings: Vec<ChartWarning> = scenes.iter().flat_map(|s| s.warnings.iter().cloned()).collect();
+        let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+        let bytes = render_pdf_pages_with_typography(&scenes, &opts, typography, Some(&mut fallbacks))?;
+        append_fallback_warnings(&mut warnings, &fallbacks);
         return Ok(ExportedArtifact {
             target_id: String::from("all"),
             bytes,
@@ -1385,16 +1467,19 @@ fn export_pdf_artifact(
         });
     }
 
-    let (id, scene) = resolve_visual_scene(doc, target)?;
+    let (id, scene) = resolve_visual_scene(doc, target, typography)?;
     check_cancelled(cancelled, context)?;
-    let bytes = render_pdf(&scene, options)?;
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let bytes = render_pdf_with_typography(&scene, options, typography, Some(&mut fallbacks))?;
+    let mut warnings = scene.warnings.clone();
+    append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),
         bytes,
         page_count: 1,
         width_pt: Some(scene.width_pt),
         height_pt: Some(scene.height_pt),
-        warnings: scene.warnings.clone(),
+        warnings,
         raster: None,
     })
 }
@@ -1555,10 +1640,11 @@ fn export_raster_artifact(
     doc: &ProjectDocument,
     target: &ExportTarget,
     params: RasterExportParams,
+    typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    let (id, scene) = resolve_visual_scene(doc, target)?;
+    let (id, scene) = resolve_visual_scene(doc, target, typography)?;
     check_cancelled(cancelled, context)?;
     let spec = match params.sizing {
         RasterSizingPolicy::StrictLimits => resolve_strict_raster_target(&scene, params.width_px, params.height_px, params.dpi)?,
@@ -1574,7 +1660,14 @@ fn export_raster_artifact(
             RenderTargetSpec::from_scene_capped(&scene, params.width_px, params.height_px, eff_dpi)
         }
     };
-    let mut raster = render_scene_with_options(&scene, spec, RenderOptions { transparent_bg: params.transparent_bg })?;
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let mut raster = render_scene_with_options_and_typography(
+        &scene,
+        spec,
+        RenderOptions { transparent_bg: params.transparent_bg },
+        typography,
+        Some(&mut fallbacks),
+    )?;
     if params.grayscale && !matches!(params.codec, RasterCodec::Jpg { .. }) {
         convert_raster_to_grayscale(&mut raster);
     }
@@ -1583,13 +1676,15 @@ fn export_raster_artifact(
         RasterCodec::Png => encode_png(&raster)?,
         RasterCodec::Jpg { quality } => encode_jpeg(&raster, quality, params.grayscale)?,
     };
+    let mut warnings = scene.warnings.clone();
+    append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),
         bytes,
         page_count: 1,
         width_pt: Some(scene.width_pt),
         height_pt: Some(scene.height_pt),
-        warnings: scene.warnings.clone(),
+        warnings,
         raster: Some(RasterMetadata { width_px: raster.width_px, height_px: raster.height_px, dpi: spec.dpi }),
     })
 }
@@ -1598,6 +1693,7 @@ fn export_emf_artifact(
     doc: &ProjectDocument,
     target: &ExportTarget,
     require_kind: Option<EmfSheetKind>,
+    typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
@@ -1611,7 +1707,7 @@ fn export_emf_artifact(
                     .with_remediation("Inspect available graph sheet IDs before retrying.")
                     .with_details(json!({ "sheet_id": id.as_str() }))
             })?;
-            (id.clone(), compile_graph(graph, doc)?)
+            (id.clone(), compile_graph_with_typography(graph, doc, &CompileOptions::default(), typography)?)
         }
         Some(EmfSheetKind::Layout) => {
             let (ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id))) = target else {
@@ -1622,12 +1718,19 @@ fn export_emf_artifact(
                     .with_remediation("Inspect available layout sheet IDs before retrying.")
                     .with_details(json!({ "sheet_id": id.as_str() }))
             })?;
-            (id.clone(), compile_layout(layout, doc)?)
+            let mut scene = compile_layout_with_typography(layout, doc, typography)?;
+            for issue in preflight_check_scene_with_typography(&scene, typography) {
+                if !scene.warnings.iter().any(|w| w.code == issue.code) {
+                    scene.warnings.push(ChartWarning::new(issue.code, issue.message));
+                }
+            }
+            (id.clone(), scene)
         }
-        None => resolve_visual_scene(doc, target)?,
+        None => resolve_visual_scene(doc, target, typography)?,
     };
     check_cancelled(cancelled, context)?;
-    let emf = encode_emf(&scene)?;
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let emf = encode_emf_with_typography(&scene, typography, Some(&mut fallbacks))?;
     let mut warnings = scene.warnings.clone();
     let has_translucent_fill =
         scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
@@ -1637,6 +1740,7 @@ fn export_emf_artifact(
             "EMF vector export flattens translucent fills against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
         ));
     }
+    append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),
         bytes: emf,
@@ -1656,12 +1760,17 @@ fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
         || doc.layout_sheet(id).is_some()
 }
 
-fn compile_ooxml_visual_sheet(doc: &ProjectDocument, id: &SheetId, pointer: &str) -> Result<(String, ChartScene), EngineError> {
+fn compile_ooxml_visual_sheet(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    pointer: &str,
+    typography: &ExportTypography,
+) -> Result<(String, ChartScene), EngineError> {
     if let Some(graph) = doc.graph_sheet(id) {
-        return Ok((graph.title.clone(), compile_visual_scene_for_sheet(doc, id)?));
+        return Ok((graph.title.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?));
     }
     if let Some(layout) = doc.layout_sheet(id) {
-        return Ok((layout.title.clone(), compile_visual_scene_for_sheet(doc, id)?));
+        return Ok((layout.title.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?));
     }
     if sheet_exists_in_document(doc, id) {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{id}` is not a graph or layout sheet"))
@@ -1679,19 +1788,22 @@ fn render_ooxml_figure(
     vector_format: OoxmlVectorFormat,
     outline_text: bool,
     dpi: u16,
+    typography: &ExportTypography,
 ) -> Result<(OoxmlFigure, Vec<ChartWarning>), EngineError> {
     let mut warnings = scene.warnings.clone();
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
     let image = match vector_format {
         OoxmlVectorFormat::PngWithSvg => {
             let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
-            let raster = render_scene_with_options(scene, spec, RenderOptions { transparent_bg: false })?;
+            let raster =
+                render_scene_with_options_and_typography(scene, spec, RenderOptions { transparent_bg: false }, typography, Some(&mut fallbacks))?;
             let png_bytes = encode_png(&raster)?;
             let svg_opts = SvgExportOptions { outline_text, ..SvgExportOptions::default() };
-            let svg_bytes = render_svg(scene, &svg_opts)?.into_bytes();
+            let svg_bytes = render_svg_with_typography(scene, &svg_opts, typography, Some(&mut fallbacks))?.into_bytes();
             OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes }
         }
         OoxmlVectorFormat::Emf => {
-            let emf_bytes = encode_emf(scene)?;
+            let emf_bytes = encode_emf_with_typography(scene, typography, Some(&mut fallbacks))?;
             let has_translucent_fill =
                 scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
             if has_translucent_fill {
@@ -1704,11 +1816,13 @@ fn render_ooxml_figure(
         }
         OoxmlVectorFormat::PngOnly => {
             let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
-            let raster = render_scene_with_options(scene, spec, RenderOptions { transparent_bg: false })?;
+            let raster =
+                render_scene_with_options_and_typography(scene, spec, RenderOptions { transparent_bg: false }, typography, Some(&mut fallbacks))?;
             let png_bytes = encode_png(&raster)?;
             OoxmlFigureImage::PngOnly { png_bytes }
         }
     };
+    append_fallback_warnings(&mut warnings, &fallbacks);
     Ok((OoxmlFigure { name, width_pt: scene.width_pt, height_pt: scene.height_pt, image }, warnings))
 }
 
@@ -1893,6 +2007,7 @@ fn compile_and_render_ooxml_figures(
     doc: &ProjectDocument,
     sheet_ids: &[SheetId],
     opts: &OoxmlFigureBatchOpts<'_>,
+    typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
 ) -> Result<RenderedOoxmlFigures, EngineError> {
     let mut compiled_by_id: BTreeMap<SheetId, (String, ChartScene)> = BTreeMap::new();
@@ -1900,7 +2015,7 @@ fn compile_and_render_ooxml_figures(
         check_cancelled(cancelled, opts.context)?;
         if !compiled_by_id.contains_key(sid) {
             let ptr = format!("{}/{idx}", opts.pointer_prefix);
-            compiled_by_id.insert(sid.clone(), compile_ooxml_visual_sheet(doc, sid, &ptr)?);
+            compiled_by_id.insert(sid.clone(), compile_ooxml_visual_sheet(doc, sid, &ptr, typography)?);
         }
     }
 
@@ -1937,7 +2052,7 @@ fn compile_and_render_ooxml_figures(
             first_dims = Some((scene.width_pt, scene.height_pt));
         }
         if !rendered_by_id.contains_key(sid) {
-            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi)?;
+            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi, typography)?;
             rendered_by_id.insert(sid.clone(), rendered);
         }
         let (figure, fig_warnings) = rendered_by_id
@@ -1958,6 +2073,16 @@ fn compile_and_render_ooxml_figures(
 pub fn export_pptx_artifact(
     doc: &ProjectDocument,
     req: &PptxExportRequest,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    export_pptx_artifact_with_typography(doc, req, ExportTypography::global_default(), cancelled, context)
+}
+
+fn export_pptx_artifact_with_typography(
+    doc: &ProjectDocument,
+    req: &PptxExportRequest,
+    typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
@@ -1990,6 +2115,7 @@ pub fn export_pptx_artifact(
             format_label: "PowerPoint",
             context,
         },
+        typography,
         cancelled,
     )?;
     let slides: Vec<PptxSlide> =
@@ -2021,6 +2147,16 @@ pub fn export_pptx_artifact(
 pub fn export_docx_artifact(
     doc: &ProjectDocument,
     req: &DocxExportRequest,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
+    export_docx_artifact_with_typography(doc, req, ExportTypography::global_default(), cancelled, context)
+}
+
+fn export_docx_artifact_with_typography(
+    doc: &ProjectDocument,
+    req: &DocxExportRequest,
+    typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
@@ -2095,6 +2231,7 @@ pub fn export_docx_artifact(
             format_label: "Word",
             context,
         },
+        typography,
         cancelled,
     )?;
 
@@ -2190,7 +2327,9 @@ pub fn export_docx_artifact(
 
 /// Export a figure or tabular artifact from `doc` in SVG, PDF, PNG, TIFF, EMF, CSV, JSON, PPTX, or DOCX format.
 ///
-/// Enforces PDF page and primitive budgets, strict or capped raster limits, cooperative cancellation,
+/// Resolves [`ExportTypography`] once before scene compilation (using [`ExportTypography::with_custom_ttf`]
+/// when `PdfExportOptions::embedded_truetype_font` is supplied, else [`ExportTypography::global_default`]),
+/// enforces PDF page and primitive budgets, strict or capped raster limits, cooperative cancellation,
 /// and the failed-result CSV export guard uniformly across engine commands, MCP, control I/O, and CLI.
 ///
 /// # Errors
@@ -2202,19 +2341,44 @@ pub fn export_document_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
+    if let ExportArtifactFormat::Pdf { options, .. } = &request.format
+        && let Some(bytes) = options.embedded_truetype_font.as_deref()
+    {
+        let custom = ExportTypography::with_custom_ttf(bytes)
+            .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid embedded TrueType font: {err}")))?;
+        return export_document_artifact_with_typography(doc, request, &custom, cancelled, context);
+    }
+    export_document_artifact_with_typography(doc, request, ExportTypography::global_default(), cancelled, context)
+}
+
+/// Export a figure or tabular artifact from `doc` using an explicit [`ExportTypography`] for both
+/// scene compilation (layout/tick measurement) and backend rendering/outlining.
+///
+/// # Errors
+/// Returns [`EngineError`] with structured [`ErrorCode`] for missing targets, invalid options,
+/// failed result sheets, resource-limit violations, cancellation, or rendering/encoding failures.
+pub fn export_document_artifact_with_typography(
+    doc: &ProjectDocument,
+    request: &ExportArtifactRequest,
+    typography: &ExportTypography,
+    cancelled: Option<&AtomicBool>,
+    context: &str,
+) -> Result<ExportedArtifact, EngineError> {
     check_cancelled(cancelled, context)?;
     match &request.format {
         ExportArtifactFormat::Svg { options } => {
-            let (id, scene) = resolve_visual_scene(doc, &request.target)?;
+            let (id, scene) = resolve_visual_scene(doc, &request.target, typography)?;
             check_cancelled(cancelled, context)?;
-            let svg = render_svg(&scene, options)?;
+            let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+            let svg = render_svg_with_typography(&scene, options, typography, Some(&mut fallbacks))?;
             let mut warnings = scene.warnings.clone();
-            if options.embed_fonts && !options.outline_text && !curvebook_svg::has_embeddable_bundled_fonts() {
+            if options.embed_fonts && !options.outline_text && !typography.has_primary_face() && !curvebook_svg::has_embeddable_bundled_fonts() {
                 warnings.push(ChartWarning::new(
                     "svg_embed_fonts_unavailable",
                     "embed_fonts was requested, but no embeddable TrueType fonts are available in this build; exported editable SVG relies on system font fallbacks (use outline_text for portable glyph shapes)",
                 ));
             }
+            append_fallback_warnings(&mut warnings, &fallbacks);
             Ok(ExportedArtifact {
                 target_id: id.as_str().to_owned(),
                 bytes: svg.into_bytes(),
@@ -2225,9 +2389,14 @@ pub fn export_document_artifact(
                 raster: None,
             })
         }
-        ExportArtifactFormat::Pdf { options, all_graphs, sheet_ids } => {
-            export_pdf_artifact(doc, &request.target, options, *all_graphs, sheet_ids.as_deref(), cancelled, context)
-        }
+        ExportArtifactFormat::Pdf { options, all_graphs, sheet_ids } => export_pdf_artifact(
+            doc,
+            &request.target,
+            &PdfExportParams { options, all_graphs: *all_graphs, sheet_ids: sheet_ids.as_deref() },
+            typography,
+            cancelled,
+            context,
+        ),
         ExportArtifactFormat::Png { width_px, height_px, dpi, sizing, transparent_bg, grayscale } => export_raster_artifact(
             doc,
             &request.target,
@@ -2240,6 +2409,7 @@ pub fn export_document_artifact(
                 transparent_bg: *transparent_bg,
                 grayscale: *grayscale,
             },
+            typography,
             cancelled,
             context,
         ),
@@ -2255,6 +2425,7 @@ pub fn export_document_artifact(
                 transparent_bg: *transparent_bg,
                 grayscale: *grayscale,
             },
+            typography,
             cancelled,
             context,
         ),
@@ -2270,16 +2441,17 @@ pub fn export_document_artifact(
                 transparent_bg: false,
                 grayscale: *grayscale,
             },
+            typography,
             cancelled,
             context,
         ),
-        ExportArtifactFormat::Emf { require_kind } => export_emf_artifact(doc, &request.target, *require_kind, cancelled, context),
+        ExportArtifactFormat::Emf { require_kind } => export_emf_artifact(doc, &request.target, *require_kind, typography, cancelled, context),
         ExportArtifactFormat::Csv { options, tab_id, tab_index, tidy } => {
             export_csv_artifact(doc, &request.target, options, tab_id.as_deref(), *tab_index, *tidy)
         }
         ExportArtifactFormat::Json { pretty } => export_json_artifact(doc, &request.target, *pretty),
-        ExportArtifactFormat::Pptx(pptx_req) => export_pptx_artifact(doc, pptx_req, cancelled, context),
-        ExportArtifactFormat::Docx(docx_req) => export_docx_artifact(doc, docx_req, cancelled, context),
+        ExportArtifactFormat::Pptx(pptx_req) => export_pptx_artifact_with_typography(doc, pptx_req, typography, cancelled, context),
+        ExportArtifactFormat::Docx(docx_req) => export_docx_artifact_with_typography(doc, docx_req, typography, cancelled, context),
     }
 }
 

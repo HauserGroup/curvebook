@@ -40,11 +40,14 @@ modules:
       env:
         CARGO_NET_OFFLINE: 'true'
     build-commands:
-      - cargo --offline build --release --locked --ignore-rust-version -p curvebook -p curvebook-cli
+      - bash packaging/fonts/stage-export-fonts.sh --archive liberation-fonts-ttf-2.1.5.tar.gz --stage-dir /run/build/curvebook/fonts-stage
+      - CURVEBOOK_FONTS_DIR=/run/build/curvebook/fonts-stage CURVEBOOK_FONTS_REQUIRED=1 cargo --offline build --release --locked --ignore-rust-version -p curvebook -p curvebook-cli
       - install -Dm755 target/release/curvebook /app/bin/curvebook
       - install -Dm755 target/release/curvebook-cli /app/bin/curvebook-cli
       - install -Dm644 LICENSE-MIT /app/share/licenses/org.curvebook.CurveBook/LICENSE-MIT
       - install -Dm644 LICENSE-APACHE /app/share/licenses/org.curvebook.CurveBook/LICENSE-APACHE
+      - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/licenses/org.curvebook.CurveBook/OFL-LiberationSans.txt
+      - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/doc/curvebook/OFL-LiberationSans.txt
       - install -Dm644 NOTICE /app/share/doc/curvebook/NOTICE
       - install -Dm644 ATTRIBUTION.md /app/share/doc/curvebook/ATTRIBUTION.md
       - install -Dm644 packaging/linux/org.curvebook.CurveBook.desktop /app/share/applications/org.curvebook.CurveBook.desktop
@@ -67,3 +70,7 @@ modules:
           - dist
           - target
       - cargo-sources.json
+      - type: file
+        url: https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz
+        sha256: 7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0
+        dest-filename: liberation-fonts-ttf-2.1.5.tar.gz

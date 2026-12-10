@@ -118,7 +118,8 @@ fn pdf_version_header_and_options_serde_defaults() {
     let pdf17 = render_pdf(&scene, &default_opts).expect("render pdf 1.7");
     let parsed17 = parse_pdf_strict(&pdf17, b"%PDF-1.7\n").expect("parse PDF 1.7");
     assert!(parsed17.trailer.contains("/Root 1 0 R"));
-    assert!(parsed17.trailer.contains("/Info 8 0 R"));
+    let expected_info = if curvebook_text::ExportTypography::global_default().has_primary_face() { "/Info 3 0 R" } else { "/Info 8 0 R" };
+    assert!(parsed17.trailer.contains(expected_info), "expected {expected_info} in trailer: {}", parsed17.trailer);
 
     let opts14 = PdfExportOptions { version: PdfVersion::Pdf14, ..PdfExportOptions::default() };
     let pdf14 = render_pdf(&scene, &opts14).expect("render pdf 1.4");
@@ -146,22 +147,15 @@ fn pdf17_embeds_truetype_font_descriptor_and_roundtrips_flate2_fontfile2() {
     let parsed = parse_pdf_strict(&pdf_a, b"%PDF-1.7\n").expect("parse PDF 1.7 with embedded TTF");
 
     let all_objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
-    let expected_font_head =
-        format!("/Type /Font /Subtype /TrueType /BaseFont /{} /FirstChar 32 /LastChar 255 /Widths [", expected_info.postscript_name);
-    assert!(all_objs.contains(&expected_font_head), "missing /Subtype /TrueType font dictionary: {expected_font_head}");
-    assert!(all_objs.contains("/Encoding /WinAnsiEncoding"), "missing /Encoding /WinAnsiEncoding");
-
-    let widths_line = parsed
-        .objects
-        .values()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .find(|s| s.contains("/Subtype /TrueType"))
-        .expect("truetype font dict");
-    let (_, after_widths) = widths_line.split_once("/Widths [").expect("widths start");
-    let (widths_inner, _) = after_widths.split_once(']').expect("widths end");
-    let parsed_widths: Vec<u16> = widths_inner.split_whitespace().map(|tok| tok.parse::<u16>().expect("width integer")).collect();
-    assert_eq!(parsed_widths.len(), 224, "/Widths must contain 224 entries for codes 32..=255");
-    assert_eq!(parsed_widths, expected_info.widths_1000);
+    let expected_type0 = format!("/Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H /DescendantFonts [", expected_info.postscript_name);
+    assert!(all_objs.contains(&expected_type0), "missing /Subtype /Type0 font dictionary: {expected_type0}");
+    let expected_cid = format!(
+        "/Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ",
+        expected_info.postscript_name
+    );
+    assert!(all_objs.contains(&expected_cid), "missing /Subtype /CIDFontType2 descendant dictionary: {expected_cid}");
+    assert!(all_objs.contains("/CIDToGIDMap ") && !all_objs.contains("/CIDToGIDMap /Identity"), "expected /CIDToGIDMap stream reference");
+    assert!(all_objs.contains("/ToUnicode "), "missing /ToUnicode reference");
 
     let expected_fd = format!(
         "/Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 ",
@@ -188,14 +182,13 @@ fn pdf17_embeds_truetype_font_descriptor_and_roundtrips_flate2_fontfile2() {
     let reparsed_info = parse_truetype_font_info(ff2_decoded).expect("round-trip SFNT parse");
     assert_eq!(reparsed_info, expected_info);
 
-    let page_stream = parsed
-        .streams
-        .iter()
-        .find(|(_, dict, _)| !dict.contains("/Length1 "))
-        .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 page stream"))
-        .expect("page content stream");
-    assert!(page_stream.contains("/F6 12.00 Tf"), "regular text must select embedded TrueType font /F6");
-    assert!(page_stream.contains("/F4 12.00 Tf"), "Greek/Symbol glyphs must remain selectable via /F4 Symbol");
+    let page_stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 page stream");
+    assert!(page_stream.contains("/F6 12.00 Tf"), "regular text must select embedded Type0 font /F6");
+    let decoded_text = parsed.decode_page_text(0);
+    assert!(
+        decoded_text.contains("Dose-Response: IC") && decoded_text.contains("= 2.4 ± 0.3 µM (α = 0.05)"),
+        "ToUnicode CMap must decode embedded Type0 text: {decoded_text}"
+    );
 
     // With compress_streams=false, page stream is raw while /FontFile2 stays FlateDecode compressed.
     let raw_opts = PdfExportOptions { compress_streams: false, ..opts };
@@ -287,34 +280,108 @@ fn rtl_arabic_and_hebrew_labels_shape_in_visual_order() {
     let sel_opts = PdfExportOptions { embedded_truetype_font: Some(build_minimal_truetype_font()), ..PdfExportOptions::default() };
     let sel_pdf = render_pdf(&scene, &sel_opts).expect("selectable RTL PDF");
     let sel_parsed = parse_pdf_strict(&sel_pdf, b"%PDF-1.7\n").expect("parse selectable RTL PDF");
-    let sel_stream = sel_parsed
-        .streams
-        .iter()
-        .find(|(_, dict, _)| !dict.contains("/Length1 "))
-        .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 page stream"))
-        .expect("page stream");
+    let sel_stream = String::from_utf8(sel_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 page stream");
+    let sel_decoded = sel_parsed.decode_page_text(0);
 
     // Selectable mode must NEVER silently replace non-WinAnsi glyphs with `?`.
-    assert!(!sel_stream.contains('?'), "non-WinAnsi characters must never produce `?` placeholders in PDF stream:\n{sel_stream}");
+    assert!(!sel_decoded.contains('?'), "non-WinAnsi characters must never produce `?` placeholders in PDF:\n{sel_decoded}");
+
+    // Decode each Type0 `<hex> Tj` run together with its exact byte span inside `sel_stream` so we
+    // verify both relative visual order AND intervening vector glyph outlines between runs.
+    let tu_maps = sel_parsed.tounicode_maps_by_font_obj();
+    let page_dict = sel_parsed
+        .objects
+        .values()
+        .find_map(|b| {
+            let t = String::from_utf8_lossy(b);
+            ((t.contains("/Type /Page\n") || t.contains("/Type /Page ")) && !t.contains("/Type /Pages")).then(|| t.into_owned())
+        })
+        .expect("page dict");
+    let mut tag_to_cmap = std::collections::BTreeMap::new();
+    if let Some((_, after_font)) = page_dict.split_once("/Font <<")
+        && let Some((font_block, _)) = after_font.split_once(">>")
+    {
+        let toks: Vec<&str> = font_block.split_whitespace().collect();
+        let mut i = 0;
+        while i + 3 < toks.len() {
+            if let Some(tag) = toks[i].strip_prefix('/')
+                && toks[i + 2] == "0"
+                && toks[i + 3] == "R"
+                && let Ok(obj_id) = toks[i + 1].parse::<usize>()
+            {
+                if let Some(cmap) = tu_maps.get(&obj_id) {
+                    tag_to_cmap.insert(tag.to_owned(), cmap);
+                }
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    let mut tj_runs: Vec<(usize, usize, String)> = Vec::new();
+    let mut active_tag = String::new();
+    let mut byte_off = 0usize;
+    for line in sel_stream.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let start = byte_off;
+        let end = byte_off + line.len();
+        byte_off = end;
+        if let Some(rest) = trimmed.strip_prefix('/')
+            && trimmed.ends_with(" Tf")
+            && let Some((tag, _)) = rest.split_once(' ')
+        {
+            active_tag = tag.to_owned();
+        } else if let Some(hex_body) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix("> Tj"))
+            && let Some(cmap) = tag_to_cmap.get(&active_tag)
+        {
+            let mut decoded_run = String::new();
+            for chunk in hex_body.as_bytes().chunks(4) {
+                if let Ok(h) = std::str::from_utf8(chunk)
+                    && let Ok(cid) = u16::from_str_radix(h, 16)
+                    && let Some(s) = cmap.get(&cid)
+                {
+                    decoded_run.push_str(s);
+                }
+            }
+            tj_runs.push((start, end, decoded_run));
+        }
+    }
+    let find_run = |needle: &str, after_byte: usize| -> (usize, usize) {
+        tj_runs
+            .iter()
+            .find(|&&(s, _, ref txt)| s >= after_byte && txt == needle)
+            .map(|&(s, e, _)| (s, e))
+            .unwrap_or_else(|| panic!("expected decoded Type0 Tj run {needle:?} after byte {after_byte}; runs={tj_runs:?}"))
+    };
 
     // In "שלום 2026" (RTL base), "2026" renders visually to the left of the outlined Hebrew glyphs.
-    let (_, after_2026) = sel_stream.split_once("(2026) Tj").expect("2026 literal");
-    let (hebrew_num_seg, after_12_5) = after_2026.split_once("(12.5) Tj").expect("12.5 literal");
-    assert!(hebrew_num_seg.contains(" m\n"), "Hebrew word after 2026 must emit vector glyph outlines");
+    let (pos_2026, end_2026) = find_run("2026", 0);
+    let (pos_12_5, end_12_5) = find_run("12.5", end_2026);
+    assert!(pos_2026 < pos_12_5, "2026 must precede 12.5 in stream order");
+    assert!(sel_stream.get(end_2026..pos_12_5).is_some_and(|s| s.contains(" m\n")), "Hebrew word after 2026 must emit vector glyph outlines");
 
     // Between "12.5" and "IC", we have outlined Arabic glyphs for "مرحبا", then the
     // "<b>שלום</b> <i>עולם</i>" line at y=140.0 (PDF y=120.000) containing outlined "עולם",
-    // selectable space `( ) Tj`, and outlined "שלום".
-    let (mid_seg, ic_seg) = after_12_5.split_once("(IC) Tj").expect("IC literal");
-    let (before_space, after_space) = mid_seg.split_once("120.000 Tm").expect("space Tm at PDF y=120");
-    assert!(before_space.contains(" m\n"), "outlined glyphs for Arabic and italic Hebrew word must precede `( ) Tj`");
-    assert!(after_space.contains("( ) Tj"), "separating space between visual RTL words");
-    assert!(after_space.contains(" m\n"), "bold Hebrew word must emit outlined glyphs after separating space");
+    // selectable separating space, and outlined "שלום".
+    let (pos_ic, end_ic) = find_run("IC", end_12_5);
+    assert!(pos_12_5 < pos_ic, "12.5 must precede IC in stream order");
+    let mid_seg = sel_stream.get(end_12_5..pos_ic).expect("mid_seg slice");
+    let tm_rel = mid_seg.find("120.000 Tm").expect("space Tm at PDF y=120");
+    let tm_abs = end_12_5 + tm_rel;
+    let before_space = sel_stream.get(end_12_5..tm_abs).expect("before_space slice");
+    assert!(before_space.contains(" m\n"), "outlined glyphs for Arabic and italic Hebrew word must precede separating space");
+    let (pos_space, end_space) = find_run(" ", tm_abs);
+    assert!(pos_space < pos_ic, "separating space between visual RTL words must precede IC");
+    assert!(
+        sel_stream.get(end_space..pos_ic).is_some_and(|s| s.contains(" m\n")),
+        "bold Hebrew word must emit outlined glyphs after separating space"
+    );
 
     // In "IC<sub>50</sub> = שלום", "IC", subscript "50", and " = " stay selectable while Hebrew outlines follow.
-    let (_, after_50) = ic_seg.split_once("(50) Tj").expect("50 literal");
-    let (_, after_eq) = after_50.split_once("( = ) Tj").expect("= literal");
-    assert!(after_eq.contains(" m\n"), "Hebrew word after `IC_50 = ` must emit outlined glyphs");
+    let (pos_50, end_50) = find_run("50", end_ic);
+    let (pos_eq, end_eq) = find_run(" = ", end_50);
+    assert!(pos_ic < pos_50 && pos_50 < pos_eq, "IC, 50, and ' = ' must appear in visual order");
+    assert!(sel_stream.get(end_eq..).is_some_and(|s| s.contains(" m\n")), "Hebrew word after `IC_50 = ` must emit outlined glyphs");
 
     // Outlined text mode: with `TextAnchor::Start` at x=20, visual RTL reordering places `"2026"` at x=20
     // (identical to rendering `"2026"` alone) followed to the right by the 4 Hebrew glyphs.
@@ -377,22 +444,18 @@ fn non_winansi_cjk_cyrillic_and_hebrew_never_substitute_question_marks() {
         let opts = PdfExportOptions { compress_streams: false, outline_text: false, embedded_truetype_font: embedded, ..PdfExportOptions::default() };
         let bytes = render_pdf(&scene, &opts).expect("render non-WinAnsi selectable PDF");
         let parsed = parse_pdf_strict(&bytes, b"%PDF-1.7\n").expect("strict PDF parse");
-        let stream = parsed
-            .streams
-            .iter()
-            .find(|(_, dict, _)| !dict.contains("/Length1 "))
-            .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 stream"))
-            .expect("page stream");
+        let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+        let decoded = parsed.decode_page_text(0);
 
         // Never emit `?` placeholder substitutions for non-WinAnsi/non-Symbol scripts.
-        for bad in ["(??) Tj", "(????) Tj", "(????????????) Tj", "(? ) Tj"] {
-            assert!(!stream.contains(bad), "unexpected placeholder {bad} in stream:\n{stream}");
+        for bad in ["??", "????", "????????????", "? "] {
+            assert!(!decoded.split('|').any(|seg| seg == bad), "unexpected placeholder {bad} in decoded PDF text:\n{decoded}");
         }
 
-        // Literal WinAnsi ASCII runs remain selectable (including literal `?` in `Why?`).
-        assert!(stream.contains("( \\(nM\\)) Tj"), "expected selectable ` (nM)` suffix:\n{stream}");
-        assert!(stream.contains("(Why? ) Tj"), "expected literal `?` preserved in `Why? `:\n{stream}");
-        assert!(stream.contains("(2) Tj"), "expected selectable superscript `2`:\n{stream}");
+        // Literal ASCII runs remain selectable (including literal `?` in `Why?`).
+        assert!(decoded.contains(" (nM)|"), "expected selectable ` (nM)` suffix:\n{decoded}");
+        assert!(decoded.contains("Why? |"), "expected literal `?` preserved in `Why? `:\n{decoded}");
+        assert!(decoded.contains("2|"), "expected selectable superscript `2`:\n{decoded}");
         assert!(stream.contains("/GSa128 gs"), "expected semi-transparent outlined alpha state:\n{stream}");
 
         // Outlined glyph contours must be emitted outside `BT ... ET` with balanced `q`/`Q`.
@@ -491,26 +554,16 @@ fn cld_compiled_graph_exports_deterministic_pdf17_with_selectable_and_outlined_l
         assert_eq!(pdf_1, pdf_2, "%PDF-1.7 CLD output must be byte-deterministic");
 
         let parsed = parse_pdf_strict(&pdf_1, b"%PDF-1.7\n").expect("strict %PDF-1.7 parse");
-        let stream = parsed
-            .streams
-            .iter()
-            .find(|(_, dict, _)| !dict.contains("/Length1 "))
-            .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 stream"))
-            .expect("page stream");
+        let decoded = parsed.decode_page_text(0);
 
-        assert!(stream.contains("(a) Tj\n"), "missing `(a) Tj` in %PDF-1.7 stream");
-        assert!(stream.contains("(ab) Tj\n"), "missing `(ab) Tj` in %PDF-1.7 stream");
-        assert!(stream.contains("(b) Tj\n"), "missing `(b) Tj` in %PDF-1.7 stream");
+        assert!(decoded.contains("a|"), "missing `a` in %PDF-1.7 decoded text: {decoded}");
+        assert!(decoded.contains("ab|"), "missing `ab` in %PDF-1.7 decoded text: {decoded}");
+        assert!(decoded.contains("b|"), "missing `b` in %PDF-1.7 decoded text: {decoded}");
 
         let pdf_ctl = render_pdf(&scene_ctl, &sel_opts).expect("control pdf");
         let parsed_ctl = parse_pdf_strict(&pdf_ctl, b"%PDF-1.7\n").expect("strict control %PDF-1.7 parse");
-        let stream_ctl = parsed_ctl
-            .streams
-            .iter()
-            .find(|(_, dict, _)| !dict.contains("/Length1 "))
-            .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 control stream"))
-            .expect("control page stream");
-        assert!(!stream_ctl.contains("(ab) Tj\n"), "control PDF must not emit CLD `(ab) Tj`");
+        let decoded_ctl = parsed_ctl.decode_page_text(0);
+        assert!(!decoded_ctl.contains("ab|"), "control PDF must not emit CLD `ab`: {decoded_ctl}");
     }
 
     let out_opts = PdfExportOptions { version: PdfVersion::Pdf17, outline_text: true, ..PdfExportOptions::default() };
@@ -591,13 +644,742 @@ fn pdf_selectable_invisible_midline_span_preserves_cursor_advance() {
     let opts = PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
     let bytes = render_pdf(&scene, &opts).expect("render pdf");
     let parsed = parse_pdf_strict(&bytes, b"%PDF-1.7\n").expect("strict pdf parse");
-    let stream = String::from_utf8(parsed.streams[0].2.clone()).expect("UTF-8 stream");
+    let page_streams = parsed.page_content_streams();
+    let stream = String::from_utf8(page_streams[0].2.clone()).expect("UTF-8 stream");
 
-    assert!(!stream.contains("HIDDEN_GAP"), "0-alpha span must not emit literal text:\n{stream}");
-    let (_, after_left) = stream.split_once("(Left) Tj").expect("Left literal");
-    let (between, _) = after_left.split_once("(Right) Tj").expect("Right literal");
+    let decoded = parsed.decode_page_text(0);
+    assert!(!decoded.contains("HIDDEN_GAP"), "0-alpha span must not emit literal text:\n{decoded}");
+    assert!(decoded.contains("Left|") && decoded.contains("Right|"), "Left and Right must remain selectable:\n{decoded}");
+    assert_eq!(stream.matches("BT\n").count(), 2, "invisible mid-line span must close BT and open a new BT:\n{stream}");
+    assert_eq!(stream.matches("ET\n").count(), 2, "invisible mid-line span must balance ET:\n{stream}");
+    assert_eq!(stream.matches(" Tm\n").count(), 2, "invisible mid-line span must emit a new Tm before subsequent text:\n{stream}");
+}
+
+fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], is_bold: bool, is_italic: bool) -> Vec<u8> {
+    let glyph_advances: Vec<u16> = entries.iter().map(|&(_, adv)| adv).collect();
+    let cmap_entries: Vec<(u16, u16)> = entries.iter().enumerate().map(|(idx, &(cp, _))| (cp, u16::try_from(idx + 1).expect("gid"))).collect();
+    build_synthetic_sfnt_ex(family, postscript, 1000, &glyph_advances, &cmap_entries, is_bold, is_italic)
+}
+
+fn build_synthetic_sfnt_ex(
+    family: &str,
+    postscript: &str,
+    units_per_em: u16,
+    glyph_advances: &[u16],
+    cmap_entries: &[(u16, u16)],
+    is_bold: bool,
+    is_italic: bool,
+) -> Vec<u8> {
+    fn push_u16(buf: &mut Vec<u8>, v: u16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_i16(buf: &mut Vec<u8>, v: i16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_u32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
+        if let Some(dst) = buf.get_mut(off..off + bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
+    }
+
+    let num_glyphs = u16::try_from(glyph_advances.len() + 1).expect("glyph count");
+    let mut head = vec![0u8; 54];
+    put(&mut head, 0, &0x0001_0000u32.to_be_bytes());
+    put(&mut head, 12, &0x5F0F_3CF5u32.to_be_bytes());
+    put(&mut head, 18, &units_per_em.to_be_bytes());
+    put(&mut head, 36, &0i16.to_be_bytes());
+    put(&mut head, 38, &(-200i16).to_be_bytes());
+    put(&mut head, 40, &900i16.to_be_bytes());
+    put(&mut head, 42, &800i16.to_be_bytes());
+    let mac_style: u16 = u16::from(is_bold) | (u16::from(is_italic) << 1);
+    put(&mut head, 44, &mac_style.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    put(&mut hhea, 0, &0x0001_0000u32.to_be_bytes());
+    put(&mut hhea, 4, &800i16.to_be_bytes());
+    put(&mut hhea, 6, &(-200i16).to_be_bytes());
+    put(&mut hhea, 8, &90i16.to_be_bytes());
+    put(&mut hhea, 34, &num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0u8; 32];
+    put(&mut maxp, 0, &0x0001_0000u32.to_be_bytes());
+    put(&mut maxp, 4, &num_glyphs.to_be_bytes());
+    put(&mut maxp, 6, &3u16.to_be_bytes());
+    put(&mut maxp, 8, &1u16.to_be_bytes());
+
+    let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
+    push_u16(&mut hmtx, units_per_em / 2);
+    push_i16(&mut hmtx, 0);
+    for &adv in glyph_advances {
+        push_u16(&mut hmtx, adv);
+        push_i16(&mut hmtx, 20);
+    }
+
+    let mut glyf = Vec::new();
+    let mut loca = Vec::with_capacity((usize::from(num_glyphs) + 1) * 2);
+    push_u16(&mut loca, 0);
+    for _ in glyph_advances {
+        push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("loca"));
+        for v in [1i16, 10, 0, 500, 700] {
+            push_i16(&mut glyf, v);
+        }
+        push_u16(&mut glyf, 2);
+        push_u16(&mut glyf, 0);
+        glyf.extend_from_slice(&[0x37, 0x37, 0x37]);
+        glyf.extend_from_slice(&[10, 20, 5]);
+        glyf.extend_from_slice(&[10, 0, 25]);
+        while !glyf.len().is_multiple_of(4) {
+            glyf.push(0);
+        }
+    }
+    push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("loca end"));
+
+    let seg_count = u16::try_from(cmap_entries.len() + 1).expect("seg count");
+    let seg_count_x2 = seg_count * 2;
+    let mut search_range = 2u16;
+    let mut entry_selector = 0u16;
+    while search_range * 2 <= seg_count_x2 {
+        search_range *= 2;
+        entry_selector += 1;
+    }
+    let range_shift = seg_count_x2 - search_range;
+    let mut sub4 = Vec::new();
+    push_u16(&mut sub4, 4);
+    push_u16(&mut sub4, 0);
+    push_u16(&mut sub4, 0);
+    push_u16(&mut sub4, seg_count_x2);
+    push_u16(&mut sub4, search_range);
+    push_u16(&mut sub4, entry_selector);
+    push_u16(&mut sub4, range_shift);
+    for &(cp, _) in cmap_entries {
+        push_u16(&mut sub4, cp);
+    }
+    push_u16(&mut sub4, 0xFFFF);
+    push_u16(&mut sub4, 0);
+    for &(cp, _) in cmap_entries {
+        push_u16(&mut sub4, cp);
+    }
+    push_u16(&mut sub4, 0xFFFF);
+    for &(cp, gid) in cmap_entries {
+        let delta = u16::try_from((i32::from(gid) - i32::from(cp)).rem_euclid(65_536)).expect("delta");
+        push_u16(&mut sub4, delta);
+    }
+    push_u16(&mut sub4, 1);
+    for _ in 0..seg_count {
+        push_u16(&mut sub4, 0);
+    }
+    let sub4_len = u16::try_from(sub4.len()).expect("sub4 len");
+    put(&mut sub4, 2, &sub4_len.to_be_bytes());
+    let mut cmap = Vec::new();
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 1);
+    push_u16(&mut cmap, 3);
+    push_u16(&mut cmap, 1);
+    push_u32(&mut cmap, 12);
+    cmap.extend_from_slice(&sub4);
+
+    let fam_u16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let ps_u16: Vec<u8> = postscript.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let mut name = Vec::new();
+    push_u16(&mut name, 0);
+    push_u16(&mut name, 2);
+    push_u16(&mut name, 30);
+    for (name_id, len, off) in [(1u16, fam_u16.len(), 0usize), (6u16, ps_u16.len(), fam_u16.len())] {
+        push_u16(&mut name, 3);
+        push_u16(&mut name, 1);
+        push_u16(&mut name, 0x0409);
+        push_u16(&mut name, name_id);
+        push_u16(&mut name, u16::try_from(len).expect("name len"));
+        push_u16(&mut name, u16::try_from(off).expect("name off"));
+    }
+    name.extend_from_slice(&fam_u16);
+    name.extend_from_slice(&ps_u16);
+
+    let mut post = vec![0u8; 32];
+    put(&mut post, 0, &0x0003_0000u32.to_be_bytes());
+    if is_italic {
+        // -12.0 degrees in Fixed 16.16 format
+        put(&mut post, 4, &((-12i32) << 16).to_be_bytes());
+    }
+
+    let mut os2 = vec![0u8; 96];
+    put(&mut os2, 0, &4u16.to_be_bytes());
+    let weight_class: u16 = if is_bold { 700 } else { 400 };
+    put(&mut os2, 4, &weight_class.to_be_bytes());
+    let fs_selection: u16 = match (is_bold, is_italic) {
+        (false, false) => 0x0040,
+        (true, false) => 0x0020,
+        (false, true) => 0x0001,
+        (true, true) => 0x0021,
+    };
+    put(&mut os2, 62, &fs_selection.to_be_bytes());
+    put(&mut os2, 68, &800i16.to_be_bytes());
+    put(&mut os2, 70, &(-200i16).to_be_bytes());
+    put(&mut os2, 88, &700i16.to_be_bytes());
+
+    let mut tables = vec![
+        (*b"OS/2", os2),
+        (*b"cmap", cmap),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+        (*b"name", name),
+        (*b"post", post),
+    ];
+    tables.sort_by_key(|(tag, _)| *tag);
+    let num_tables = u16::try_from(tables.len()).expect("table count");
+    let mut sr = 16u16;
+    let mut es = 0u16;
+    while sr * 2 <= num_tables * 16 {
+        sr *= 2;
+        es += 1;
+    }
+    let rs = num_tables * 16 - sr;
+    let mut out = Vec::new();
+    push_u32(&mut out, 0x0001_0000);
+    push_u16(&mut out, num_tables);
+    push_u16(&mut out, sr);
+    push_u16(&mut out, es);
+    push_u16(&mut out, rs);
+    let mut offset = 12 + usize::from(num_tables) * 16;
+    let mut offsets = Vec::with_capacity(tables.len());
+    for (_, data) in &tables {
+        offsets.push(offset);
+        offset += (data.len() + 3) & !3;
+    }
+    for ((tag, data), off) in tables.iter().zip(offsets.iter()) {
+        out.extend_from_slice(tag);
+        push_u32(&mut out, 0);
+        push_u32(&mut out, u32::try_from(*off).expect("table off"));
+        push_u32(&mut out, u32::try_from(data.len()).expect("table len"));
+    }
+    for (_, data) in tables {
+        out.extend_from_slice(&data);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn pdf_four_face_export_typography_embeds_only_used_styles_without_faux_stroke_or_slant() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
+
+    let ascii_a_z = &[(0x0020, 280), (0x0041, 600), (0x0042, 620), (0x0061, 520), (0x0062, 540)];
+    let reg = build_synthetic_sfnt("ExportSans", "ExportSans-Regular", ascii_a_z, false, false);
+    let bold = build_synthetic_sfnt("ExportSans", "ExportSans-Bold", &[(0x0020, 280), (0x0041, 720), (0x0042, 740)], true, false);
+    let ital = build_synthetic_sfnt("ExportSans", "ExportSans-Italic", &[(0x0020, 280), (0x0041, 610), (0x0042, 630)], false, true);
+    let bi = build_synthetic_sfnt("ExportSans", "ExportSans-BoldItalic", &[(0x0020, 280), (0x0041, 750), (0x0042, 770)], true, true);
+
+    let typo = ExportTypography::from_export_faces(&[
+        ("ExportSans-Regular.ttf", &reg),
+        ("ExportSans-Bold.ttf", &bold),
+        ("ExportSans-Italic.ttf", &ital),
+        ("ExportSans-BoldItalic.ttf", &bi),
+    ])
+    .without_fallbacks();
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+
+    // 1. Regular-only figure embeds exactly 1 FontFile2 (/F6), not 4.
+    let mut reg_scene = ChartScene::new("pdf-reg-only", "Regular Only", 300.0, 140.0, Some(Rgba8::WHITE));
+    reg_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let reg_pdf = render_pdf_with_typography(&reg_scene, &opts, &typo, None).expect("regular-only pdf");
+    let reg_parsed = parse_pdf_strict(&reg_pdf, b"%PDF-1.7\n").expect("parse regular-only pdf");
+    let reg_ff2_count = reg_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
+    assert_eq!(reg_ff2_count, 1, "Regular-only scene must embed exactly 1 /FontFile2, got {reg_ff2_count}");
+
+    // 2. Regular + Bold + Italic figure embeds exactly 3 /FontFile2 faces (/F6, /F7, /F8),
+    //    uses real Bold and Italic without faux stroke (`2 Tr`) or faux slant (`0.212500`).
+    let mut styled_scene = ChartScene::new("pdf-3-styles", "Three Styles", 320.0, 140.0, Some(Rgba8::WHITE));
+    styled_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("A <b>A</b> <i>B</i>"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let styled_pdf = render_pdf_with_typography(&styled_scene, &opts, &typo, None).expect("3-style pdf");
+    let styled_parsed = parse_pdf_strict(&styled_pdf, b"%PDF-1.7\n").expect("parse 3-style pdf");
+    let styled_ff2_count = styled_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
+    assert_eq!(styled_ff2_count, 3, "Regular+Bold+Italic scene must embed 3 /FontFile2 faces (not 4), got {styled_ff2_count}");
+    let styled_stream = String::from_utf8(styled_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    assert!(styled_stream.contains("/F6 12.00 Tf"), "Regular must select /F6:\n{styled_stream}");
+    assert!(styled_stream.contains("/F7 12.00 Tf"), "Bold must select /F7:\n{styled_stream}");
+    assert!(styled_stream.contains("/F8 12.00 Tf"), "Italic must select /F8:\n{styled_stream}");
+    assert!(!styled_stream.contains("/F9 "), "Unused BoldItalic /F9 must not be selected:\n{styled_stream}");
+    assert!(!styled_stream.contains("2 Tr\n"), "Real Bold face must not use faux bold stroke:\n{styled_stream}");
+    assert!(!styled_stream.contains("0.212500"), "Real Italic face must not use faux italic slant:\n{styled_stream}");
+
+    // 3. Single-face custom TTF falls back to faux stroke (`2 Tr`) and faux slant (`0.212500`) and embeds 1 face.
+    let custom_typo = ExportTypography::with_custom_ttf(&reg).expect("custom ttf").without_fallbacks();
+    let custom_pdf = render_pdf_with_typography(&styled_scene, &opts, &custom_typo, None).expect("custom ttf pdf");
+    let custom_parsed = parse_pdf_strict(&custom_pdf, b"%PDF-1.7\n").expect("parse custom ttf pdf");
+    let custom_ff2_count = custom_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
+    assert_eq!(custom_ff2_count, 1, "Single custom TTF must embed exactly 1 /FontFile2");
+    let custom_stream = String::from_utf8(custom_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    assert!(custom_stream.contains("2 Tr\n"), "Single-face custom TTF must apply faux bold stroke:\n{custom_stream}");
+    assert!(custom_stream.contains("0.212500"), "Single-face custom TTF must apply faux italic slant:\n{custom_stream}");
+
+    // 4. Empty ExportTypography preserves Core-14 without /FontFile2 or /Subtype /TrueType.
+    let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let core14_pdf = render_pdf_with_typography(&styled_scene, &opts, &empty_typo, None).expect("core14 pdf");
+    let core14_parsed = parse_pdf_strict(&core14_pdf, b"%PDF-1.7\n").expect("parse core14 pdf");
+    let core14_objs: String = core14_parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    assert!(!core14_objs.contains("/FontFile2"), "empty typography must not emit /FontFile2");
+    assert!(!core14_objs.contains("/Subtype /TrueType"), "empty typography must stay Core-14");
+
+    // 5. Outlined fallback character records ExportFallbackEvent.
+    let mut fb_scene = ChartScene::new("pdf-fb", "Fallback", 300.0, 120.0, Some(Rgba8::WHITE));
+    fb_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A中"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let _ = render_pdf_with_typography(&fb_scene, &opts, &typo, Some(&mut fallbacks)).expect("fallback pdf");
     assert!(
-        between.contains("ET\n") && between.contains("BT\n") && between.contains(" Tm\n"),
-        "invisible mid-line span must close BT and emit a new Tm before subsequent text:\n{stream}"
+        fallbacks.iter().any(|ev| ev.source == FontFallbackSource::CleanroomStrokeOutline && ev.sample_chars.contains(&'中')),
+        "expected CleanroomStrokeOutline fallback for uncovered non-WinAnsi '中', got: {fallbacks:?}"
+    );
+}
+
+#[test]
+fn pdf_synthetic_custom_width_font_compile_draw_parity() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+    // Custom widths: 'A' = 900/1000 em, 'B' = 300/1000 em -> "AB" at 10pt = 12.0pt.
+    let custom_bytes = build_synthetic_sfnt("WideNarrow", "WideNarrow-Regular", &[(0x0041, 900), (0x0042, 300)], false, false);
+    let typo = ExportTypography::with_custom_ttf(&custom_bytes).expect("valid custom sfnt").without_fallbacks();
+    let measured = measure_text_pt_with_typography(&RichText::plain("AB"), 10.0, &typo, None);
+    assert!((measured.width_pt - 12.0).abs() < 1e-9, "expected 12.0pt width, got {}", measured.width_pt);
+
+    let mut scene = ChartScene::new("pdf-parity", "Parity", 240.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(100.0, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(100.0, 80.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+    let pdf = render_pdf_with_typography(&scene, &opts, &typo, None).expect("render parity pdf");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse parity pdf");
+    let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+
+    // End anchor at x=100 with 12.0pt width places Tm tx at 88.000; Middle anchor places tx at 94.000.
+    assert!(stream.contains("88.000 60.000 Tm\n"), "End anchor Tm tx must equal 100 - 12 = 88.000:\n{stream}");
+    assert!(stream.contains("94.000 40.000 Tm\n"), "Middle anchor Tm tx must equal 100 - 6 = 94.000:\n{stream}");
+}
+
+#[test]
+fn pdf_missing_winansi_char_uses_runtime_fallback_parity_not_helvetica() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{EXPORT_FONTS, ExportFallbackEvent, ExportTypography, FontFallbackSource, SystemFontSet, measure_text_pt_with_typography};
+
+    // Custom --ttf-font covers 'A' (900/1000 em) and 'B' (300/1000 em), but lacks '€' (U+20AC).
+    let primary_bytes = build_synthetic_sfnt("PrimaryNoEuro", "PrimaryNoEuro-Regular", &[(0x0041, 900), (0x0042, 300)], false, false);
+    // Runtime fallback SFNT covers '€' (U+20AC) with a wide 1200/1000 em advance (Helvetica is 556/1000 em).
+    let fallback_bytes = build_synthetic_sfnt("EuroFallback", "EuroFallback-Regular", &[(0x20AC, 1200)], false, false);
+    let runtime_fb = SystemFontSet::from_sfnt_bytes(&[("EuroFallback.ttf", &fallback_bytes)]);
+    let typo = ExportTypography::with_custom_ttf(&primary_bytes)
+        .expect("valid custom primary sfnt")
+        .with_fallbacks(runtime_fb, SystemFontSet::cleanroom_only());
+
+    // Verify uses_bundled_export_faces() semantics (Finding #3).
+    assert!(!typo.uses_bundled_export_faces(), "custom TTF typography must not claim bundled export faces");
+    assert!(!ExportTypography::from_export_faces(&[]).uses_bundled_export_faces());
+    assert_eq!(ExportTypography::bundled_only().uses_bundled_export_faces(), !EXPORT_FONTS.is_empty());
+
+    // "A€B" at 10pt: 9.0 + 12.0 + 3.0 = 24.0pt (distinct from Helvetica's 5.56pt for '€').
+    let measured = measure_text_pt_with_typography(&RichText::plain("A€B"), 10.0, &typo, None);
+    assert!((measured.width_pt - 24.0).abs() < 1e-9, "expected 24.0pt measured width, got {}", measured.width_pt);
+
+    let mut scene = ChartScene::new("pdf-euro-fb", "Euro Fallback Parity", 240.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A€B"),
+        anchor_pt: PointPt::new(100.0, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let pdf = render_pdf_with_typography(&scene, &opts, &typo, Some(&mut fallbacks)).expect("render euro fallback pdf");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse euro fallback pdf");
+    let page_dict =
+        parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Type /Page ")).expect("page object");
+    let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+
+    // End anchor at x=100 with 24.0pt width places 'A' at x = 100 - 24 = 76.000,
+    // outlined '€' (12.0pt wide) at x = 85.000..97.000, and 'B' at x = 97.000.
+    assert!(stream.contains("76.000 60.000 Tm\n"), "'A' must start at 100 - 24 = 76.000:\n{stream}");
+    assert!(stream.contains("97.000 60.000 Tm\n"), "'B' must start at 76 + 9 + 12 = 97.000:\n{stream}");
+    assert!(!stream.contains("/F1 "), "must not fall back to unembedded Core-14 Helvetica (/F1) for '€':\n{stream}");
+    assert!(!page_dict.contains("/F1 "), "page /Resources must not reference unembedded Core-14 Helvetica (/F1):\n{page_dict}");
+    assert!(
+        fallbacks.iter().any(|ev| matches!(&ev.source, FontFallbackSource::RuntimeFontsDir { .. }) && ev.sample_chars.contains(&'€')),
+        "expected RuntimeFontsDir fallback event for '€', got: {fallbacks:?}"
+    );
+}
+
+#[test]
+fn r32_2_unicode_type0_cidfont_tounicode_multipage_and_four_styles() {
+    use curvebook_pdf::render_pdf_pages_with_typography;
+    use curvebook_text::ExportTypography;
+
+    const SAMPLE: &str = "α-synuclein β ≤ 5 µM ± 2 Ω Δ χ ∞ ≈ ≠ ≥ ° × ÷";
+    let mut entries: Vec<(u16, u16)> = (0x0020u16..=0x007Eu16).map(|cp| (cp, 520)).collect();
+    for ch in ['α', 'β', '≤', 'µ', '±', 'Ω', 'Δ', 'χ', '∞', '≈', '≠', '≥', '°', '×', '÷', 'é'] {
+        entries.push((u16::try_from(u32::from(ch)).expect("BMP"), 610));
+    }
+    entries.sort_by_key(|&(cp, _)| cp);
+    entries.dedup_by_key(|e| e.0);
+    let reg = build_synthetic_sfnt("UniSci", "UniSci-Regular", &entries, false, false);
+    let bold = build_synthetic_sfnt("UniSci", "UniSci-Bold", &entries, true, false);
+    let ital = build_synthetic_sfnt("UniSci", "UniSci-Italic", &entries, false, true);
+    let bi = build_synthetic_sfnt("UniSci", "UniSci-BoldItalic", &entries, true, true);
+
+    let typo = ExportTypography::from_export_faces(&[
+        ("UniSci-Regular.ttf", &reg),
+        ("UniSci-Bold.ttf", &bold),
+        ("UniSci-Italic.ttf", &ital),
+        ("UniSci-BoldItalic.ttf", &bi),
+    ])
+    .without_fallbacks();
+
+    let mut page1 = ChartScene::new("r32-2-p1", "Unicode Page 1", 440.0, 200.0, Some(Rgba8::WHITE));
+    page1.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(SAMPLE),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    // Combining mark `e\u{0301}` normalizes via NFC to precomposed `é` (Type0 selectable),
+    // while `q\u{0301}` has no NFC precomposed form and outlines cleanly without `?`.
+    page1.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("e\u{0301} q\u{0301}"),
+        anchor_pt: PointPt::new(20.0, 100.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let mut page2 = ChartScene::new("r32-2-p2", "Unicode Page 2", 440.0, 200.0, Some(Rgba8::WHITE));
+    page2.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("<b>Bold α</b> <i>Italic β</i> <b><i>BoldItalic Ω</i></b>"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: true, outline_text: false, ..PdfExportOptions::default() };
+    let pdf = render_pdf_pages_with_typography(&[page1, page2], &opts, &typo, None).expect("render multipage Type0 PDF");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("strict parse multipage Type0 PDF");
+
+    let all_objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    assert!(!all_objs.contains("/BaseFont /Helvetica"), "embedded Type0 PDF must emit zero Standard-14 /Helvetica:\n{all_objs}");
+    assert!(!all_objs.contains("/BaseFont /Symbol"), "embedded Type0 PDF must emit zero Standard-14 /Symbol:\n{all_objs}");
+    assert!(!all_objs.contains("/Subtype /TrueType"), "embedded fonts must be Type0/CIDFontType2, not simple /Subtype /TrueType");
+    assert_eq!(all_objs.matches("/Subtype /Type0").count(), 4, "all 4 used styles must emit /Subtype /Type0");
+    assert_eq!(all_objs.matches("/Subtype /CIDFontType2").count(), 4, "all 4 used styles must emit /Subtype /CIDFontType2");
+    assert_eq!(all_objs.matches("/Encoding /Identity-H").count(), 4);
+    assert_eq!(all_objs.matches("/CIDToGIDMap ").count(), 4);
+    assert!(!all_objs.contains("/CIDToGIDMap /Identity"), "Type0 faces must emit stream /CIDToGIDMap, not /Identity");
+    assert_eq!(parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count(), 4, "all 4 /FontFile2 streams present");
+
+    let p1_stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("p1 stream");
+    let p2_stream = String::from_utf8(parsed.page_content_streams()[1].2.clone()).expect("p2 stream");
+    assert!(!p2_stream.contains("2 Tr\n"), "4-face Type0 Bold must not use faux stroke");
+    assert!(!p2_stream.contains("0.212500"), "4-face Type0 Italic must not use faux slant");
+    assert!(p1_stream.contains(" m\n"), "non-NFC combining cluster q+U+0301 must emit vector outline");
+
+    let p1_text = parsed.decode_page_text(0);
+    let p2_text = parsed.decode_page_text(1);
+    assert!(p1_text.contains(SAMPLE), "ToUnicode CMap must round-trip full Greek + scientific symbols:\n{p1_text}");
+    assert!(p1_text.contains('é'), "NFC-normalized e+U+0301 -> é must round-trip via ToUnicode:\n{p1_text}");
+    assert!(
+        p2_text.contains("Bold α") && p2_text.contains("Italic β") && p2_text.contains("BoldItalic Ω"),
+        "all 4 styles must round-trip via ToUnicode:\n{p2_text}"
+    );
+}
+
+#[test]
+fn r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction() {
+    use curvebook_text::ExportTypography;
+
+    let typo = ExportTypography::global_default();
+    if !typo.has_primary_face() {
+        return;
+    }
+
+    const SAMPLE: &str = "α-synuclein β ≤ 5 µM (μ) ± 2 Ω Δ χ ∞ ≈ ≠ ≥ ° × ÷";
+    let mut scene = ChartScene::new("r32-2-liberation", "Liberation Sans Unicode PDF", 480.0, 180.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(SAMPLE),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("<b>Bold α</b> <i>Italic β</i> <b><i>BoldItalic Ω</i></b>"),
+        anchor_pt: PointPt::new(20.0, 100.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf(&scene, &PdfExportOptions::default()).expect("render staged Liberation Sans PDF");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("strict parse staged PDF");
+    let all_objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    assert!(!all_objs.contains("/BaseFont /Helvetica"), "staged Liberation Sans PDF must contain zero /Helvetica:\n{all_objs}");
+    assert!(!all_objs.contains("/BaseFont /Symbol"), "staged Liberation Sans PDF must contain zero /Symbol:\n{all_objs}");
+    assert!(all_objs.contains("/Subtype /Type0") && all_objs.contains("/Subtype /CIDFontType2") && all_objs.contains("/Encoding /Identity-H"));
+
+    let decoded = parsed.decode_page_text(0);
+    assert!(decoded.contains("α-synuclein β ≤ 5 \u{00B5}M (\u{03BC}) ± 2 Ω"), "ToUnicode CMap must decode staged PDF text:\n{decoded}");
+
+    // If poppler's `pdftotext` is installed, verify real external text extraction!
+    if let Ok(check) = std::process::Command::new("pdftotext").arg("-v").output()
+        && (check.status.success() || !check.stderr.is_empty())
+    {
+        let tmp = std::env::temp_dir().join(format!("cb-r32-2-pdftotext-{}.pdf", std::process::id()));
+        std::fs::write(&tmp, &pdf).expect("write temp pdf for pdftotext");
+        let out = std::process::Command::new("pdftotext").arg(&tmp).arg("-").output().expect("run pdftotext");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.status.success(), "pdftotext failed: {}", String::from_utf8_lossy(&out.stderr));
+        let extracted = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            extracted.contains("α-synuclein β ≤ 5 \u{00B5}M (\u{03BC}) ± 2 Ω"),
+            "pdftotext must extract exact Unicode string (preserving both U+00B5 and U+03BC) from staged Liberation Sans PDF; got:\n{extracted}"
+        );
+    }
+}
+
+#[test]
+fn r32_2_shared_glyph_preserves_distinct_micro_and_greek_mu_across_pages() {
+    use curvebook_pdf::render_pdf_pages_with_typography;
+    use curvebook_text::ExportTypography;
+
+    // Synthetic font where BOTH U+00B5 ('µ' MICRO SIGN) and U+03BC ('μ' GREEK SMALL LETTER MU)
+    // map to the exact same TrueType GID (GID 3).
+    let glyph_advances = [278u16, 600, 580, 722]; // GID 1=' ', GID 2='5', GID 3=shared µ/μ, GID 4='M'
+    let cmap_entries = [(0x0020u16, 1u16), (0x0035, 2), (0x004D, 4), (0x00B5, 3), (0x03BC, 3)];
+    let font_bytes = build_synthetic_sfnt_ex("SharedMu", "SharedMu-Regular", 1000, &glyph_advances, &cmap_entries, false, false);
+    let typo = ExportTypography::with_custom_ttf(&font_bytes).expect("shared mu ttf").without_fallbacks();
+
+    let mut page1 = ChartScene::new("shared-mu-p1", "Page 1", 320.0, 120.0, Some(Rgba8::WHITE));
+    page1.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("5 \u{00B5}M 5 \u{03BC}M"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut page2 = ChartScene::new("shared-mu-p2", "Page 2", 320.0, 120.0, Some(Rgba8::WHITE));
+    page2.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("5 \u{03BC}M 5 \u{00B5}M"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf_pages_with_typography(&[page1, page2], &PdfExportOptions::default(), &typo, None).expect("render shared-glyph PDF");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse shared-glyph PDF");
+
+    // Verify /CIDToGIDMap stream maps two distinct CIDs to the same GID (3).
+    let cid_dict = parsed
+        .objects
+        .values()
+        .find_map(|b| {
+            let s = String::from_utf8_lossy(b);
+            s.contains("/Subtype /CIDFontType2").then(|| s.into_owned())
+        })
+        .expect("CIDFontType2 dict");
+    let ctg_after = cid_dict.split_once("/CIDToGIDMap ").expect("CIDToGIDMap ref").1;
+    let ctg_id: usize = ctg_after.split_whitespace().next().expect("ctg id").parse().expect("ctg id int");
+    let (_, _, ctg_bytes) = parsed.streams.iter().find(|(id, _, _)| *id == ctg_id).expect("CIDToGIDMap stream");
+    assert_eq!(ctg_bytes.len() % 2, 0);
+    assert_eq!(&ctg_bytes[0..2], &[0x00, 0x00], "CID 0 must map to GID 0");
+    let gids_mapped_to_3: Vec<usize> =
+        ctg_bytes.as_chunks::<2>().0.iter().enumerate().skip(1).filter_map(|(cid, &pair)| (u16::from_be_bytes(pair) == 3).then_some(cid)).collect();
+    assert_eq!(gids_mapped_to_3.len(), 2, "expected 2 distinct CIDs pointing to shared GID 3, got: {gids_mapped_to_3:?}");
+
+    // Verify CMap decoding preserves BOTH distinct scalars across both pages.
+    let p1_text = parsed.decode_page_text(0);
+    let p2_text = parsed.decode_page_text(1);
+    assert!(p1_text.contains("5 \u{00B5}M 5 \u{03BC}M"), "page 1 must preserve both U+00B5 and U+03BC: {p1_text:?}");
+    assert!(p2_text.contains("5 \u{03BC}M 5 \u{00B5}M"), "page 2 must preserve both U+03BC and U+00B5: {p2_text:?}");
+
+    // Verify external `/usr/bin/pdftotext` (or PATH `pdftotext`) preserves BOTH distinct characters!
+    let pdftotext_bin = if std::path::Path::new("/usr/bin/pdftotext").is_file() { "/usr/bin/pdftotext" } else { "pdftotext" };
+    if let Ok(check) = std::process::Command::new(pdftotext_bin).arg("-v").output()
+        && (check.status.success() || !check.stderr.is_empty())
+    {
+        let tmp = std::env::temp_dir().join(format!("cb-r32-2-shared-mu-{}.pdf", std::process::id()));
+        std::fs::write(&tmp, &pdf).expect("write temp pdf for pdftotext");
+        let out = std::process::Command::new(pdftotext_bin).arg(&tmp).arg("-").output().expect("run pdftotext");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.status.success(), "pdftotext failed: {}", String::from_utf8_lossy(&out.stderr));
+        let extracted = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            extracted.contains("5 \u{00B5}M 5 \u{03BC}M") && extracted.contains("5 \u{03BC}M 5 \u{00B5}M"),
+            "pdftotext must preserve both U+00B5 and U+03BC across pages; got: {extracted:?}"
+        );
+    }
+}
+
+#[test]
+fn r32_2_fractional_w_advances_match_pdf_placement_without_drift() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::ExportTypography;
+
+    // 2048-UPEM SFNT font with 1025-unit advance for 'A' -> 1025 / 2048 * 1000 = 500.48828125.
+    // Over 256 characters at 12 pt, integer rounding to 500 would drift by ~1.5 pt!
+    let font_bytes = build_synthetic_sfnt_ex("FracAdv", "FracAdv-Regular", 2048, &[1025], &[(u16::from(b'A'), 1)], false, false);
+    let typo = ExportTypography::with_custom_ttf(&font_bytes).expect("frac adv ttf").without_fallbacks();
+
+    const RUN_LEN: usize = 256;
+    const FONT_SIZE_PT: f64 = 12.0;
+    const ANCHOR_X: f64 = 1800.0;
+    let run = "A".repeat(RUN_LEN);
+
+    let mut scene = ChartScene::new("frac-adv", "Fractional Advance", 2000.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(&run),
+        anchor_pt: PointPt::new(ANCHOR_X, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: FONT_SIZE_PT,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf_with_typography(&scene, &PdfExportOptions::default(), &typo, None).expect("render frac-adv PDF");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse frac-adv PDF");
+
+    // Extract the emitted /W width for CID 1 ('A').
+    let cid_dict = parsed
+        .objects
+        .values()
+        .find_map(|b| {
+            let s = String::from_utf8_lossy(b);
+            s.contains("/Subtype /CIDFontType2").then(|| s.into_owned())
+        })
+        .expect("CIDFontType2 dict");
+    // ISO 32000-1 Table 117 requires /DW to be an integer (no decimal point), while /W may be fractional.
+    let dw_val_str = cid_dict.split_once("/DW ").expect("/DW entry").1.split_once(" /W ").expect("end of /DW").0.trim();
+    assert!(!dw_val_str.contains('.'), "ISO 32000-1 Table 117 requires integer /DW without decimal point, got {dw_val_str:?} in:\n{cid_dict}");
+    let _dw_int: i64 = dw_val_str.parse().expect("/DW must parse as integer");
+
+    let w_section = cid_dict.split_once("/W [").expect("/W array").1.split_once("] >>").expect("end of /W").0;
+    // Format is "1 [500.488]"
+    let w_val_str = w_section.split_once('[').expect("w open").1.split_once(']').expect("w close").0.trim();
+    let emitted_w_1000: f64 = w_val_str.parse().expect("parse fractional /W value");
+    assert!(
+        (emitted_w_1000 - 500.488).abs() < 1e-6,
+        "expected fractional /W width ~500.488 for 1025/2048 advance, got {w_val_str:?} in /W [{w_section}]"
+    );
+
+    // Extract the emitted Tm x-coordinate for TextAnchor::End at ANCHOR_X.
+    let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    let tm_line = stream.lines().find(|l| l.ends_with(" Tm")).expect("Tm line");
+    let tm_tokens: Vec<&str> = tm_line.split_whitespace().collect();
+    let tm_x: f64 = tm_tokens[4].parse().expect("parse Tm x");
+    let pdf_cursor_width_pt = ANCHOR_X - tm_x;
+    let viewer_painted_width_pt = (emitted_w_1000 / 1000.0) * FONT_SIZE_PT * (RUN_LEN as f64);
+
+    assert!(
+        (viewer_painted_width_pt - pdf_cursor_width_pt).abs() < 0.01,
+        "PDF /W painted width ({viewer_painted_width_pt:.4} pt) drifted from cursor/anchor width ({pdf_cursor_width_pt:.4} pt)"
+    );
+}
+
+#[test]
+fn r32_2_missing_greek_uses_runtime_fallback_parity_not_symbol() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, SystemFontSet, measure_text_pt_with_typography};
+
+    // Custom --ttf-font covers 'A' (900/1000 em), but lacks Greek 'α' (U+03B1).
+    let primary_bytes = build_synthetic_sfnt("PrimaryNoGreek", "PrimaryNoGreek-Regular", &[(0x0041, 900)], false, false);
+    // Runtime fallback SFNT covers 'α' (U+03B1) with a wide 1100/1000 em advance (Standard-14 Symbol is 631/1000 em).
+    let fallback_bytes = build_synthetic_sfnt("GreekFallback", "GreekFallback-Regular", &[(0x03B1, 1100)], false, false);
+    let runtime_fb = SystemFontSet::from_sfnt_bytes(&[("GreekFallback.ttf", &fallback_bytes)]);
+    let typo =
+        ExportTypography::with_custom_ttf(&primary_bytes).expect("valid primary sfnt").with_fallbacks(runtime_fb, SystemFontSet::cleanroom_only());
+
+    // "Aα" at 10pt: 9.0 + 11.0 = 20.0pt (distinct from Symbol's 6.31pt for 'α').
+    let measured = measure_text_pt_with_typography(&RichText::plain("Aα"), 10.0, &typo, None);
+    assert!((measured.width_pt - 20.0).abs() < 1e-9, "expected 20.0pt measured width, got {}", measured.width_pt);
+
+    let mut scene = ChartScene::new("pdf-greek-fb", "Greek Fallback Parity", 240.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Aα"),
+        anchor_pt: PointPt::new(100.0, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let pdf = render_pdf_with_typography(&scene, &opts, &typo, Some(&mut fallbacks)).expect("render greek fallback pdf");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse greek fallback pdf");
+    let page_dict =
+        parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Type /Page ")).expect("page object");
+    let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+
+    // End anchor at x=100 with 20.0pt width places 'A' at x = 100 - 20 = 80.000,
+    // followed by outlined 'α' (11.0pt wide) without dropping to Standard-14 Symbol (/F4).
+    assert!(stream.contains("80.000 60.000 Tm\n"), "'A' must start at 100 - 20 = 80.000:\n{stream}");
+    assert!(stream.contains(" m\n"), "uncovered 'α' must emit vector outline paths:\n{stream}");
+    assert!(!stream.contains("/F4 "), "must not fall back to unembedded Standard-14 Symbol (/F4) for 'α':\n{stream}");
+    assert!(!page_dict.contains("/F4 "), "page /Resources must not reference unembedded Standard-14 Symbol (/F4):\n{page_dict}");
+    assert!(
+        fallbacks.iter().any(|ev| matches!(&ev.source, FontFallbackSource::RuntimeFontsDir { .. }) && ev.sample_chars.contains(&'α')),
+        "expected RuntimeFontsDir fallback event for 'α', got: {fallbacks:?}"
     );
 }

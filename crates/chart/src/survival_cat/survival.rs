@@ -65,7 +65,12 @@ struct KmResolvedStyle {
     legend_label: Option<String>,
 }
 
-pub(super) fn compile_survival(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_survival(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let cohorts = extract_km_cohorts(graph, doc, &mut scene.warnings);
     if cohorts.is_empty() {
         scene.warnings.push(ChartWarning::new("empty_survival_data", "no survival cohort observations or result curves available"));
@@ -84,10 +89,12 @@ pub(super) fn compile_survival(graph: &GraphSheet, doc: &ProjectDocument, scene:
 
     let show_nar = graph.spec.survival_number_at_risk && cohorts.iter().any(|c| c.n_total > 0 || !c.observations.is_empty());
     let extra_bottom = if show_nar { 20.0 + (cohorts.len() as f64) * 13.0 } else { 0.0 };
-    let max_cohort_lbl_w = if show_nar { cohorts.iter().map(|c| text_metrics(&c.label, 8.0).width_pt + 10.0).fold(0.0_f64, f64::max) } else { 0.0 };
+    let max_cohort_lbl_w =
+        if show_nar { cohorts.iter().map(|c| text_metrics(&c.label, 8.0, typography).width_pt + 10.0).fold(0.0_f64, f64::max) } else { 0.0 };
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
-    let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, cohorts.iter().map(|c| c.label.as_str()), doc, info_id);
+    let legend_box_width_pt =
+        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, cohorts.iter().map(|c| c.label.as_str()), doc, info_id, typography);
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
@@ -106,6 +113,7 @@ pub(super) fn compile_survival(graph: &GraphSheet, doc: &ProjectDocument, scene:
                 ..PlotMarginConfig::default()
             },
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -125,7 +133,7 @@ pub(super) fn compile_survival(graph: &GraphSheet, doc: &ProjectDocument, scene:
     if show_nar {
         draw_number_at_risk_table(scene, r, &cohorts, &x_axis);
     }
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc);
+    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
     Ok(())
 }
 

@@ -880,7 +880,10 @@ fn doc_export_supports_emf_tsv_pdf_version_ttf_font_and_direct_path() -> Result<
     let pdf_bytes = std::fs::read(&pdf_path)?;
     assert!(pdf_bytes.starts_with(b"%PDF-1.4\n"), "expected PDF 1.4 header");
     let pdf_latin1: String = pdf_bytes.iter().map(|&b| char::from(b)).collect();
-    assert!(pdf_latin1.contains("/Subtype /TrueType") && pdf_latin1.contains("/FontFile2"), "expected embedded TrueType font in PDF");
+    assert!(
+        pdf_latin1.contains("/Subtype /Type0") && pdf_latin1.contains("/Subtype /CIDFontType2") && pdf_latin1.contains("/FontFile2"),
+        "expected embedded Type0/CIDFontType2 TrueType font in PDF"
+    );
 
     // 4. Invalid ttf_font file is rejected cleanly.
     let bad_ttf = dir.join("not_a_font.ttf");

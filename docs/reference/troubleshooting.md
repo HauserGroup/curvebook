@@ -113,17 +113,17 @@ You see `dlopen(): error loading libfuse.so.2` or `AppImages require FUSE to run
 
 ## Fonts and rendering issues {#fonts-and-rendering}
 
-### CJK, right-to-left, or mathematical characters are missing {#missing-glyphs}
+### CJK, right-to-left, or specialized characters are missing {#missing-glyphs}
 
-**Cause:** CurveBook bundles no binary fonts and uses the TrueType and OpenType fonts installed on your system. Minimal Linux or FreeBSD systems often lack Noto Sans CJK or DejaVu Sans.
+**Cause:** Release builds include **Liberation Sans 2.1.5** (Regular, Bold, Italic, and Bold Italic) as the default figure export font, covering Latin, Greek, Cyrillic, punctuation, arrows, and standard scientific/mathematical symbols. Characters outside that repertoire—such as CJK, right-to-left scripts, or specialized symbols—and custom source builds compiled without staged fonts fall back in order to `CURVEBOOK_FONTS_DIR` at runtime, then to host operating-system fonts, and finally to built-in vector stroke outlines. Minimal Linux or FreeBSD systems often lack CJK or RTL fonts.
 
 **Fix:** Use one of these options:
 
-1. Install system fonts that cover the characters.
-2. Set `CURVEBOOK_FONTS_DIR` to a folder of `.ttf` or `.otf` files. Fonts in this folder load before system fonts.
-3. Pass `--ttf-font <path>` to `curvebook`.
+1. Install system TrueType or OpenType fonts that cover the missing characters (for example, Noto Sans CJK).
+2. Set `CURVEBOOK_FONTS_DIR` at runtime to a folder of `.ttf` or `.otf` files. CurveBook checks this folder before host operating-system fonts for any characters not covered by the export font.
+3. Pass `--ttf-font <path>` to `curvebook` or `curvebook-cli` to use a specific TrueType font for figure exports. `--ttf-font` applies to exports only; the interactive canvas preview continues to use the default export font.
 
-If no matching font is found, built-in fallback metrics keep canvas text and PDF export working.
+When an export falls back to a runtime or host font (or when the bundled export font is unavailable in a custom source build), CurveBook records that fallback in the export result. If no matching font is found, built-in stroke outlines keep text readable in vector and raster exports.
 
 ### Preflight warns about small text or thin lines {#preflight-warnings}
 
@@ -290,7 +290,7 @@ Every validation, format, policy, solver, and I/O failure reports a stable `snak
 - Draft translations: Until native-speaker scientific review is finished, unreviewed non-English Beta interface languages show a `[Draft]` label in **View › Set UI Locale** (English, Spanish, and Danish are human-reviewed). The 12 active Beta draft languages are German (`de`), French (`fr`), Italian (`it`), Dutch (`nl`), Polish (`pl`), Portuguese (`pt-BR`), Russian (`ru`), Turkish (`tr`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`).
 - Right-to-left interface languages: Full right-to-left mirroring of the desktop layout (for Arabic, Hebrew, Persian, and Urdu) is unscheduled and unlikely. CurveBook hides right-to-left languages in the language picker, and falls back to English if an existing preferences file requests one. Mathematical axes and formulas stay left-to-right.
 - A browser version of CurveBook is unscheduled.
-- No bundled binary fonts: CJK, RTL, and special scientific symbols depend on system TrueType and OpenType fonts, or on fonts you supply through `CURVEBOOK_FONTS_DIR` or `--ttf-font` ([Fonts](#fonts-and-rendering)).
+- Export font coverage: Release builds bundle **Liberation Sans 2.1.5** for figure exports (covering Latin, Greek, Cyrillic, arrows, and standard scientific symbols). CJK, RTL, and other scripts outside that repertoire depend on fonts you supply through `CURVEBOOK_FONTS_DIR` or `--ttf-font`, or on host operating-system fonts ([Fonts](#fonts-and-rendering)).
 - Legacy archives are rejected: CurveBook rejects early pre-CurveBook archive files with `unsupported_format`. It opens current `.curvebook` and `.curvebook.d/` projects, `.cbtemplate` templates, `.cbplate` plate maps, and `.csv`, `.tsv`, `.xlsx`, `.pzfx`, and `.prism` files.
 - Calculated Variables support numeric math, Boolean and three-valued logic, conditional aggregates, and window functions. Text manipulation and date arithmetic are outside the Beta scope.
 - Release notes: See [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) for the notes, checksums, and build attestations of each release.

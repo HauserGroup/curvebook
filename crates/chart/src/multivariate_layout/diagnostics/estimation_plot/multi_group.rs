@@ -258,13 +258,14 @@ fn compile_cumming_horizontal(
     scene: &mut ChartScene,
     data: &CummingData,
     bounds: ((f64, f64), (f64, f64), &str, &str),
+    typography: &curvebook_text::ExportTypography,
 ) {
     let (raw_bounds, eff_bounds, raw_y_title, contrast_title) = bounds;
     let mut frame_cfg = graph.clone();
     frame_cfg.spec.y2_axis = None;
     frame_cfg.spec.y_axis.title.clear();
     frame_cfg.spec.x_axis.title = raw_y_title.to_owned();
-    let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default());
+    let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
     let union_r = scene.plot_rect_pt;
     let gap_pt = 16.0_f64;
     let raw_w = ((union_r.width - gap_pt) * 0.57).max(40.0);
@@ -283,6 +284,7 @@ fn compile_cumming_horizontal(
         &left_graph,
         doc,
         &ChromeAxes { x: &raw_x_axis, y: &cat_y_axis, y2: None, cat_x: None, cat_y: Some(&data.cat_coords) },
+        typography,
     );
 
     let mut right_graph = frame_cfg;
@@ -299,6 +301,7 @@ fn compile_cumming_horizontal(
         &right_graph,
         doc,
         &ChromeAxes { x: &eff_x_axis, y: &eff_y_axis, y2: None, cat_x: None, cat_y: Some(&data.cat_coords) },
+        typography,
     );
 
     emit_cumming_paired_trajectories(scene, data, &raw_x_axis, &cat_y_axis, true, raw_rect);
@@ -324,7 +327,12 @@ fn compile_cumming_horizontal(
     scene.plot_rect_pt = union_r;
 }
 
-pub(super) fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_cumming_estimation(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some(data) = extract_cumming_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(
             scene,
@@ -340,7 +348,7 @@ pub(super) fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocume
     };
 
     if graph.spec.orientation == CartesianOrientation::Horizontal {
-        compile_cumming_horizontal(graph, doc, scene, &data, (raw_bounds, eff_bounds, &raw_y_title, &contrast_title));
+        compile_cumming_horizontal(graph, doc, scene, &data, (raw_bounds, eff_bounds, &raw_y_title, &contrast_title), typography);
         return Ok(());
     }
 
@@ -351,9 +359,13 @@ pub(super) fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocume
     preview_spec.x_axis.title.clear();
     let y_raw_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&raw_y_title), scene.height_pt - 40.0, 20.0, raw_bounds);
     let y_eff_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&contrast_title), scene.height_pt - 40.0, 20.0, eff_bounds);
-    let y_preview_ticks: Vec<(f64, String)> =
-        y_raw_preview.preview_tick_labels(&policy).into_iter().chain(y_eff_preview.preview_tick_labels(&policy)).map(|lbl| (0.0, lbl)).collect();
-    let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default());
+    let y_preview_ticks: Vec<(f64, String)> = y_raw_preview
+        .preview_tick_labels(&policy, typography)
+        .into_iter()
+        .chain(y_eff_preview.preview_tick_labels(&policy, typography))
+        .map(|lbl| (0.0, lbl))
+        .collect();
+    let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default(), typography);
     let union_r = scene.plot_rect_pt;
 
     let panel_gap = 16.0_f64;
@@ -377,6 +389,7 @@ pub(super) fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocume
         &top_graph,
         doc,
         &ChromeAxes { x: &top_x_axis, y: &top_y_axis, y2: None, cat_x: Some(&data.cat_coords), cat_y: None },
+        typography,
     );
 
     let mut bot_graph = graph.clone();
@@ -396,6 +409,7 @@ pub(super) fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocume
         &bot_graph,
         doc,
         &ChromeAxes { x: &bot_x_axis, y: &bot_y_axis, y2: None, cat_x: Some(&data.cat_coords), cat_y: None },
+        typography,
     );
 
     emit_cumming_paired_trajectories(scene, &data, &top_x_axis, &top_y_axis, false, raw_rect);

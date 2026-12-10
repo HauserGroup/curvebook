@@ -50,7 +50,12 @@ struct EstimationData {
     paired_links: Vec<(f64, f64)>,
 }
 
-pub(super) fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_gardner_altman(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some(data) = extract_estimation_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(
             scene,
@@ -145,6 +150,7 @@ pub(super) fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, 
             cat_y: None,
             margins: PlotMarginConfig { extra_right_pt: right_budget_pt, ..PlotMarginConfig::default() },
         },
+        typography,
     );
 
     let left_r = scene.plot_rect_pt;
@@ -224,7 +230,7 @@ pub(super) fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, 
         });
     }
 
-    render_floating_difference_axis(scene, graph, &data, &y_axis, FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 });
+    render_floating_difference_axis(scene, graph, &data, &y_axis, FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 }, typography);
 
     Ok(())
 }
@@ -314,6 +320,7 @@ fn render_floating_difference_axis(
     data: &EstimationData,
     y_axis: &SegmentedAxis,
     layout: FloatingAxisLayout,
+    typography: &curvebook_text::ExportTypography,
 ) {
     let FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 } = layout;
     let y_scale = y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
@@ -401,7 +408,7 @@ fn render_floating_difference_axis(
                 stroke: Some(axis_stroke),
                 clip: None,
             });
-            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), 8.5).width_pt);
+            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), 8.5, typography).width_pt);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,
                 anchor_pt: PointPt::new(right_spine_x + 6.5, y_pt + 3.0),

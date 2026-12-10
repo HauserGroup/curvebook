@@ -13,7 +13,10 @@ pub mod shaping;
 
 use std::fmt;
 
-pub use glyph_paths::{GlyphOutlineCmd, PositionedGlyphOutline, has_cleanroom_vector_outline, outline_rich_text, outline_rich_text_with_fonts};
+pub use glyph_paths::{
+    GlyphOutlineCmd, PositionedGlyphOutline, has_cleanroom_vector_outline, outline_rich_text, outline_rich_text_rotated_with_typography,
+    outline_rich_text_with_fonts, outline_rich_text_with_typography, outline_visual_rich_text_rotated_with_typography,
+};
 pub use markup::{
     BidiRun, EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TexDelimiter, TextBoxAlign, TextBoxStylePatch, TextDirection,
     apply_text_box_style_patch, contains_rtl_script, expand_template_hooks, extract_braced, extract_braced_opt_ws, is_rtl_locale,
@@ -22,15 +25,19 @@ pub use markup::{
     unwrap_outer_math_delimiters,
 };
 pub use metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font,
-    effective_span_scale, has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt, parse_truetype_font_info, script_baseline_offset_pt,
-    sfnt_variation_axes, sfnt_vertical_metrics_em, strip_invisible_chars, system_cjk_font_candidates,
+    RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo,
+    USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS, build_minimal_truetype_font, char_advance_pt_with_typography, effective_span_scale, has_bundled_or_ttf_font,
+    is_invisible_ignorable_char, measure_text_pt, measure_text_pt_with_typography, parse_truetype_font_info, script_baseline_offset_pt,
+    sfnt_variation_axes, sfnt_vertical_metrics_em, strip_invisible_chars, system_cjk_font_candidates, use_export_font_for_symbol_widths,
 };
 pub use number::{
     LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,
     format_axis_ticks_with_step, format_pvalue_label, format_pvalue_label_at_alpha, shared_tick_decimals,
 };
-pub use shaping::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, SystemFontSet, TextMeasurer, UiTextStyle};
+pub use shaping::{
+    ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, MAX_FALLBACK_SAMPLE_CHARS, MeasuredTextMetrics, ShapedGlyphRun,
+    ShapedTextLine, SystemFontSet, TextMeasurer, UiTextStyle, record_fallback_event,
+};
 
 /// Errors produced when inspecting or validating SFNT / TrueType font binaries.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

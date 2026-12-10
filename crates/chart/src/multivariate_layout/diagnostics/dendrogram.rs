@@ -195,6 +195,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let Some(extracted) = extract_dendrogram_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(scene, "empty_dendrogram", "no hierarchical clustering merge schedule available for dendrogram");
@@ -239,6 +240,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
             cat_y: None,
             margins: PlotMarginConfig::default(),
         },
+        typography,
     );
     let r = scene.plot_rect_pt;
 

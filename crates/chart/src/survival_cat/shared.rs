@@ -8,7 +8,10 @@ use curvebook_doc::{
 };
 use curvebook_math::AxisScale;
 use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
-use curvebook_text::{LocaleNumberPolicy, RichText, TextMetricsPt, format_axis_tick, measure_text_pt, metrics::split_rich_text_lines, parse_markup};
+use curvebook_text::{
+    ExportTypography, LocaleNumberPolicy, RichText, TextMetricsPt, format_axis_tick, measure_text_pt_with_typography, metrics::split_rich_text_lines,
+    parse_markup,
+};
 
 use crate::scales::{LegendEntry as ScaledLegendEntry, format_tick_markup, sanitize_linear_range};
 use crate::scene::{
@@ -142,12 +145,12 @@ pub(crate) fn format_tick_value(val: f64, scale: AxisScale, fmt: TickLabelFormat
     format_tick_markup(val, scale, fmt, &LocaleNumberPolicy::default())
 }
 
-pub(crate) fn text_metrics(text: &str, font_size_pt: f64) -> TextMetricsPt {
+pub(crate) fn text_metrics(text: &str, font_size_pt: f64, typography: &ExportTypography) -> TextMetricsPt {
     let rich = if text.contains('<') { parse_markup(text) } else { RichText::plain(text) };
-    measure_text_pt(&rich, font_size_pt)
+    measure_text_pt_with_typography(&rich, font_size_pt, typography, None)
 }
 
-pub(crate) fn y_tick_left_extent_pt(rich: &RichText, font_size_pt: f64, rotation_deg: f64) -> f64 {
+pub(crate) fn y_tick_left_extent_pt(rich: &RichText, font_size_pt: f64, rotation_deg: f64, typography: &ExportTypography) -> f64 {
     let lines = split_rich_text_lines(rich);
     let line_step = font_size_pt * 1.20;
     let rad = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
@@ -157,7 +160,7 @@ pub(crate) fn y_tick_left_extent_pt(rich: &RichText, font_size_pt: f64, rotation
         if line.plain_text().trim().is_empty() {
             continue;
         }
-        let m = measure_text_pt(line, font_size_pt);
+        let m = measure_text_pt_with_typography(line, font_size_pt, typography, None);
         let baseline_y = (line_idx as f64) * line_step;
         for lx in [-m.width_pt, 0.0] {
             for ly in [baseline_y - m.ascent_pt, baseline_y + m.descent_pt] {
@@ -169,7 +172,7 @@ pub(crate) fn y_tick_left_extent_pt(rich: &RichText, font_size_pt: f64, rotation
     (-min_dx).max(0.0)
 }
 
-pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64) -> (f64, f64) {
+pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64, typography: &ExportTypography) -> (f64, f64) {
     let lines = split_rich_text_lines(rich);
     let line_step = font_size_pt * 1.20;
     let mut min_ly = 0.0_f64;
@@ -178,7 +181,7 @@ pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64) 
         if line.plain_text().trim().is_empty() {
             continue;
         }
-        let m = measure_text_pt(line, font_size_pt);
+        let m = measure_text_pt_with_typography(line, font_size_pt, typography, None);
         let baseline_y = (line_idx as f64) * line_step;
         min_ly = min_ly.min(baseline_y - m.ascent_pt);
         max_ly = max_ly.max(baseline_y + m.descent_pt);
@@ -187,14 +190,20 @@ pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64) 
 }
 
 /// Adjust `scene.plot_rect_pt` dynamically from formatted Y tick label widths, Y axis title extent, and chrome budgets.
-pub(crate) fn update_plot_rect_for_labels(scene: &mut ChartScene, spec: &GraphSpec, y_ticks: &[(f64, String)], cfg: PlotMarginConfig) -> f64 {
+pub(crate) fn update_plot_rect_for_labels(
+    scene: &mut ChartScene,
+    spec: &GraphSpec,
+    y_ticks: &[(f64, String)],
+    cfg: PlotMarginConfig,
+    typography: &ExportTypography,
+) -> f64 {
     let measure_labels = !cfg.suppress_y_axis_labels && spec.y_axis.show_tick_labels;
     let max_y_w = if measure_labels {
         y_ticks
             .iter()
             .map(|(_, lbl)| {
                 let rich = if lbl.contains('<') { parse_markup(lbl) } else { RichText::plain(lbl) };
-                y_tick_left_extent_pt(&rich, 8.5, spec.y_axis.tick_angle_deg)
+                y_tick_left_extent_pt(&rich, 8.5, spec.y_axis.tick_angle_deg, typography)
             })
             .fold(0.0_f64, f64::max)
     } else {
@@ -204,7 +213,7 @@ pub(crate) fn update_plot_rect_for_labels(scene: &mut ChartScene, spec: &GraphSp
     let spine_offset = if matches!(spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
     let title_clearance = if !cfg.suppress_y_axis_labels && has_y_title {
         let title_rich = parse_markup(&spec.y_axis.title);
-        let (title_left_ext, title_right_ext) = y_title_horizontal_extents_pt(&title_rich, 10.0);
+        let (title_left_ext, title_right_ext) = y_title_horizontal_extents_pt(&title_rich, 10.0, typography);
         let title_x = (title_left_ext + 3.0).max(14.0);
         title_x + title_right_ext + 4.0
     } else {
@@ -243,6 +252,7 @@ pub(crate) fn layout_and_render_segmented_chrome(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     frame: &SegmentedFrameSpec<'_>,
+    typography: &ExportTypography,
 ) -> (SegmentedAxis, SegmentedAxis, Option<SegmentedAxis>) {
     let policy = LocaleNumberPolicy::default();
     let y_preview_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, scene.height_pt - 40.0, 20.0, frame.y_bounds);
@@ -251,9 +261,9 @@ pub(crate) fn layout_and_render_segmented_chrome(
     } else if let Some(cy) = frame.cat_y {
         cy.to_vec()
     } else {
-        y_preview_axis.preview_tick_labels(&policy).into_iter().enumerate().map(|(idx, lbl)| (idx as f64, lbl)).collect()
+        y_preview_axis.preview_tick_labels(&policy, typography).into_iter().enumerate().map(|(idx, lbl)| (idx as f64, lbl)).collect()
     };
-    let _ = update_plot_rect_for_labels(scene, &graph.spec, &y_preview_ticks, frame.margins);
+    let _ = update_plot_rect_for_labels(scene, &graph.spec, &y_preview_ticks, frame.margins, typography);
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), frame.x_bounds);
@@ -264,6 +274,7 @@ pub(crate) fn layout_and_render_segmented_chrome(
         graph,
         doc,
         &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: frame.cat_x, cat_y: frame.cat_y },
+        typography,
     );
     (x_axis, y_axis, y2_axis)
 }
@@ -331,7 +342,13 @@ fn append_arc_beziers(path: &mut Path2D, cx: f64, cy: f64, r: f64, a_start: f64,
     }
 }
 
-pub(crate) fn draw_legend_entries(scene: &mut ChartScene, spec: &GraphSpec, entries: &[LegendEntry], doc: &ProjectDocument) {
+pub(crate) fn draw_legend_entries(
+    scene: &mut ChartScene,
+    spec: &GraphSpec,
+    entries: &[LegendEntry],
+    doc: &ProjectDocument,
+    typography: &ExportTypography,
+) {
     if !spec.legend.visible || entries.is_empty() {
         return;
     }
@@ -379,6 +396,7 @@ pub(crate) fn draw_legend_entries(scene: &mut ChartScene, spec: &GraphSpec, entr
         info_id,
         crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: 0.0, ..Default::default() },
         scene,
+        typography,
     );
 }
 
@@ -433,9 +451,10 @@ pub(crate) fn draw_graph_annotations(
     annotations: &[GraphAnnotation],
     doc: &ProjectDocument,
     primary_info_id: Option<&SheetId>,
+    typography: &ExportTypography,
 ) -> Result<(), ChartError> {
     let mut budget = crate::scales::AnnotationBudget::default();
-    crate::scales::render_annotations_with_budget(annotations, doc, primary_info_id, &mut budget, scene)
+    crate::scales::render_annotations_with_budget(annotations, doc, primary_info_id, &mut budget, scene, typography)
 }
 
 pub(crate) fn format_result_cell(cell: &ResultCell) -> String {

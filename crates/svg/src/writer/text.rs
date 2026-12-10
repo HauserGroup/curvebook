@@ -3,8 +3,8 @@ use std::fmt::Write;
 use curvebook_chart::{PointPt, PositionedText, TextAnchor};
 use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{
-    GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale, outline_rich_text, script_baseline_offset_pt,
-    strip_invisible_chars,
+    FontFallbackSource, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale,
+    outline_rich_text_with_typography, record_fallback_event, script_baseline_offset_pt, strip_invisible_chars,
 };
 
 use super::format::{escape_xml, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar};
@@ -69,6 +69,30 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             let clean_text = strip_invisible_chars(&span.text);
             if clean_text.is_empty() {
                 continue;
+            }
+            if span.color.unwrap_or(text.color).a > 0 {
+                ctx.record_style(span.weight, span.slope);
+                if ctx.options.embed_fonts && !ctx.options.outline_text && ctx.typography.has_primary_face() {
+                    let embedded_face = if ctx.is_style_embeddable(span.weight, span.slope) {
+                        ctx.typography.primary_face_for_style(span.weight, span.slope)
+                    } else {
+                        None
+                    };
+                    if let Some(fallbacks) = ctx.fallbacks.as_deref_mut() {
+                        for ch in clean_text.chars() {
+                            if !ch.is_whitespace()
+                                && !ch.is_control()
+                                && embedded_face.as_ref().is_none_or(|face| face.glyph_id(ch).unwrap_or(0) == 0)
+                            {
+                                record_fallback_event(
+                                    fallbacks,
+                                    FontFallbackSource::HostSystemFont { face_name: String::from("viewer-substituted") },
+                                    ch,
+                                );
+                            }
+                        }
+                    }
+                }
             }
             let script_y_offset = script_baseline_offset_pt(span.script, text.font_size_pt);
             let target_y_offset = line_y + script_y_offset;
@@ -137,7 +161,7 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     let mut has_any_glyph = false;
     for (line_idx, line) in lines.iter().enumerate() {
         let y_line = (line_idx as f64) * line_step;
-        let glyphs = outline_rich_text(line, 0.0, y_line, text.font_size_pt);
+        let glyphs = outline_rich_text_with_typography(line, 0.0, y_line, text.font_size_pt, ctx.typography, ctx.fallbacks.as_deref_mut());
         let total_width: f64 = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
         let dx_anchor = text.anchor.horizontal_offset_pt(total_width);
         if glyphs.iter().any(|g| !g.commands.is_empty()) {

@@ -40,6 +40,7 @@ use curvebook_fit::tex_format::{
     format_linear_regression_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs, format_polynomial_equation_tex,
 };
 
+pub(crate) use render::render_model_equation_annotation_with_typography;
 pub use render::{render_model_equation_annotation, render_tex_equation_box, resolve_model_equation_hit_bounds};
 
 const DEFAULT_FONT_SIZE_PT: f64 = 10.0;

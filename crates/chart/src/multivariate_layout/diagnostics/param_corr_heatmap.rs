@@ -113,6 +113,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let Some(mat) = extract_param_corr_matrix(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(scene, "empty_correlation_heatmap", "no parameter correlation or covariance matrix available");
@@ -128,7 +129,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         resolve_heatmap_ramp(graph, (-1.0, 1.0), || (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -1.0, 1.0));
 
     let lbl_spec = graph.spec.heatmap_labels;
-    let label_metrics = measure_heatmap_labels(lbl_spec, &mat.row_labels, &mat.col_labels, n_rows, n_cols, 16.0, 18.0);
+    let label_metrics = measure_heatmap_labels(lbl_spec, &mat.row_labels, &mat.col_labels, n_rows, n_cols, 16.0, 18.0, typography);
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,
@@ -140,6 +141,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
             suppress_y_axis_labels: true,
             ..PlotMarginConfig::default()
         },
+        typography,
     );
 
     let grid = scene.plot_rect_pt;

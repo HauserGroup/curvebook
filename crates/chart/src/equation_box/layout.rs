@@ -5,7 +5,7 @@
 
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, measure_text_pt};
+use curvebook_text::{ExportTypography, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, measure_text_pt_with_typography};
 
 use super::parser::{DelimKind, FractionKind, MathNode};
 use super::{MAX_TEX_DEPTH, MIN_RULE_THICKNESS_PT};
@@ -148,15 +148,16 @@ impl TeXMathDimens {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct LayoutCtx {
+#[derive(Clone, Copy)]
+pub(super) struct LayoutCtx<'a> {
     pub(super) style: MathStyle,
     pub(super) base_font: f64,
     pub(super) color: Rgba8,
     pub(super) depth: usize,
+    pub(super) typography: &'a ExportTypography,
 }
 
-impl LayoutCtx {
+impl LayoutCtx<'_> {
     fn with_style(self, style: MathStyle) -> Self {
         Self { style, depth: self.depth.saturating_add(1), ..self }
     }
@@ -208,7 +209,7 @@ impl LayoutBox {
     }
 }
 
-pub(super) fn layout_nodes(nodes: &[MathNode], ctx: LayoutCtx) -> LayoutBox {
+pub(super) fn layout_nodes(nodes: &[MathNode], ctx: LayoutCtx<'_>) -> LayoutBox {
     if nodes.is_empty() || ctx.depth > MAX_TEX_DEPTH {
         return LayoutBox::empty();
     }
@@ -232,7 +233,7 @@ pub(super) fn layout_nodes(nodes: &[MathNode], ctx: LayoutCtx) -> LayoutBox {
     out
 }
 
-pub(super) fn layout_single_node(node: &MathNode, ctx: LayoutCtx) -> LayoutBox {
+pub(super) fn layout_single_node(node: &MathNode, ctx: LayoutCtx<'_>) -> LayoutBox {
     if ctx.depth > MAX_TEX_DEPTH {
         return LayoutBox::empty();
     }
@@ -251,7 +252,7 @@ pub(super) fn layout_single_node(node: &MathNode, ctx: LayoutCtx) -> LayoutBox {
     }
 }
 
-fn layout_text_leaf(text: &str, weight: SpanWeight, slope: SpanSlope, is_single_char: bool, ctx: LayoutCtx) -> LayoutBox {
+fn layout_text_leaf(text: &str, weight: SpanWeight, slope: SpanSlope, is_single_char: bool, ctx: LayoutCtx<'_>) -> LayoutBox {
     if text.is_empty() {
         return LayoutBox::empty();
     }
@@ -259,7 +260,7 @@ fn layout_text_leaf(text: &str, weight: SpanWeight, slope: SpanSlope, is_single_
     let span =
         RichSpan { text: text.to_owned(), script: SpanScript::Baseline, weight, slope, underline: false, color: None, font_family: None, scale: 1.0 };
     let rich = RichText { spans: vec![span.clone()] };
-    let m = measure_text_pt(&rich, d.em);
+    let m = measure_text_pt_with_typography(&rich, d.em, ctx.typography, None);
     let width = if m.width_pt.is_finite() { m.width_pt.max(0.0) } else { 0.0 };
     let height = if m.ascent_pt.is_finite() && m.ascent_pt > 0.0 { m.ascent_pt } else { 0.80 * d.em };
     let depth = if m.descent_pt.is_finite() && m.descent_pt >= 0.0 { m.descent_pt } else { 0.20 * d.em };
@@ -273,7 +274,7 @@ fn layout_text_leaf(text: &str, weight: SpanWeight, slope: SpanSlope, is_single_
     }
 }
 
-fn layout_space_node(width_em: f64, ctx: LayoutCtx) -> LayoutBox {
+fn layout_space_node(width_em: f64, ctx: LayoutCtx<'_>) -> LayoutBox {
     let d = ctx.dimens();
     let target_w = (width_em * d.em).max(0.0);
     if target_w <= 0.0 {
@@ -291,7 +292,7 @@ fn layout_space_node(width_em: f64, ctx: LayoutCtx) -> LayoutBox {
         font_family: None,
         scale: 1.0,
     };
-    let space_w = measure_text_pt(&RichText { spans: vec![space_span.clone()] }, d.em).width_pt;
+    let space_w = measure_text_pt_with_typography(&RichText { spans: vec![space_span.clone()] }, d.em, ctx.typography, None).width_pt;
     if space_w.is_finite() && (target_w - space_w).abs() <= 0.05 * d.em {
         LayoutBox {
             width: space_w,
@@ -307,7 +308,7 @@ fn layout_space_node(width_em: f64, ctx: LayoutCtx) -> LayoutBox {
 }
 
 /// Lay out a stacked fraction or binomial according to Knuth Appendix G Rules 15a–15e.
-fn layout_fraction(num_nodes: &[MathNode], den_nodes: &[MathNode], kind: FractionKind, ctx: LayoutCtx) -> LayoutBox {
+fn layout_fraction(num_nodes: &[MathNode], den_nodes: &[MathNode], kind: FractionKind, ctx: LayoutCtx<'_>) -> LayoutBox {
     let eff_style = match kind {
         FractionKind::Display => MathStyle::Display,
         FractionKind::Text => MathStyle::Text,
@@ -378,7 +379,7 @@ fn layout_fraction(num_nodes: &[MathNode], den_nodes: &[MathNode], kind: Fractio
 }
 
 /// Lay out a radical `\sqrt{...}` (or `\sqrt[n]{...}`) per Knuth Appendix G Rule 11 (p. 443).
-fn layout_radical(degree: Option<&[MathNode]>, radicand: &[MathNode], ctx: LayoutCtx) -> LayoutBox {
+fn layout_radical(degree: Option<&[MathNode]>, radicand: &[MathNode], ctx: LayoutCtx<'_>) -> LayoutBox {
     let d = ctx.dimens();
     let rad_raw = layout_nodes(radicand, ctx.with_style(ctx.style.cramp()));
     let rad_box = if rad_raw.width <= 0.0 && rad_raw.ops.is_empty() {
@@ -444,12 +445,12 @@ fn layout_radical(degree: Option<&[MathNode]>, radicand: &[MathNode], ctx: Layou
 }
 
 /// Lay out a delimited group `( ... )`, `[ ... ]`, `\left...\right` per Knuth Appendix G Rule 19 (p. 446).
-fn layout_delimited(left: DelimKind, inner: &[MathNode], right: DelimKind, explicit: bool, ctx: LayoutCtx) -> LayoutBox {
+fn layout_delimited(left: DelimKind, inner: &[MathNode], right: DelimKind, explicit: bool, ctx: LayoutCtx<'_>) -> LayoutBox {
     let inner_box = layout_nodes(inner, ctx.with_style(ctx.style));
     wrap_box_with_delimiters(inner_box, left, right, explicit, ctx)
 }
 
-fn wrap_box_with_delimiters(inner_box: LayoutBox, left: DelimKind, right: DelimKind, _explicit: bool, ctx: LayoutCtx) -> LayoutBox {
+fn wrap_box_with_delimiters(inner_box: LayoutBox, left: DelimKind, right: DelimKind, _explicit: bool, ctx: LayoutCtx<'_>) -> LayoutBox {
     let d = ctx.dimens();
     let y_axis = -d.axis;
     let delta_above = (inner_box.height - d.axis).max(0.0);
@@ -478,7 +479,7 @@ fn wrap_box_with_delimiters(inner_box: LayoutBox, left: DelimKind, right: DelimK
     out
 }
 
-fn delim_inline_pair_box(kind: DelimKind, is_open: bool, ctx: LayoutCtx) -> LayoutBox {
+fn delim_inline_pair_box(kind: DelimKind, is_open: bool, ctx: LayoutCtx<'_>) -> LayoutBox {
     let d = ctx.dimens();
     let s = match (kind, is_open) {
         (DelimKind::Paren, true) => "(",
@@ -596,7 +597,7 @@ fn unreachable_zero_box() -> (f64, Path2D, LineCap, LineJoin) {
 }
 
 /// Lay out superscript and/or subscript attached to `nucleus` per Knuth Appendix G Rules 18a–18f (p. 445).
-fn layout_scripted(nucleus: &MathNode, sup: Option<&[MathNode]>, sub: Option<&[MathNode]>, ctx: LayoutCtx) -> LayoutBox {
+fn layout_scripted(nucleus: &MathNode, sup: Option<&[MathNode]>, sub: Option<&[MathNode]>, ctx: LayoutCtx<'_>) -> LayoutBox {
     let nuc_ctx = if matches!(nucleus, MathNode::Scripted { .. }) { ctx.with_style(ctx.style) } else { ctx };
     let nuc_box = layout_single_node(nucleus, nuc_ctx);
     if sup.is_none() && sub.is_none() {
