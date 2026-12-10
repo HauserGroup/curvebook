@@ -13,7 +13,7 @@ use std::process::Command;
 use curvebook_chart::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use curvebook_palette::Rgba8;
 use curvebook_pdf::{PdfExportOptions, PdfVersion, render_pdf};
-use curvebook_testkit::TempDirGuard;
+use curvebook_testkit::{Requirement, TempDirGuard};
 use curvebook_text::glyph_paths::{GlyphOutlineCmd, outline_ttf_glyph};
 use curvebook_text::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextDirection, TrueTypeFont, parse_truetype_font_info, shape_bidi_runs};
 
@@ -54,17 +54,10 @@ fn find_existing_path(candidates: &[&str]) -> Option<PathBuf> {
     candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
-fn env_truthy(var: &str) -> bool {
-    std::env::var(var).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-}
-
-fn require_external_viewers() -> bool {
-    env_truthy("CI") || env_truthy("CURVEBOOK_REQUIRE_EXTERNAL_VIEWERS")
-}
-
-fn require_cjk_rtl_fonts() -> bool {
-    env_truthy("CURVEBOOK_REQUIRE_CJK_RTL_FONTS")
-}
+/// `pdftoppm`, `gs`, and DejaVu Sans: installed by the CI setup, so required on every CI run.
+const EXTERNAL_VIEWERS: Requirement = Requirement::also_in_ci("CURVEBOOK_REQUIRE_EXTERNAL_VIEWERS");
+/// Host CJK and Hebrew/Arabic TrueType faces: CI installs them and sets this variable.
+const CJK_RTL_FONTS: Requirement = Requirement::new("CURVEBOOK_REQUIRE_CJK_RTL_FONTS");
 
 fn discover_engines_or_skip(test_name: &str) -> Option<(PathBuf, PathBuf)> {
     let pdftoppm = find_binary("pdftoppm", &["/opt/homebrew/bin/pdftoppm", "/usr/local/bin/pdftoppm", "/usr/bin/pdftoppm"]);
@@ -72,11 +65,7 @@ fn discover_engines_or_skip(test_name: &str) -> Option<(PathBuf, PathBuf)> {
     match (pdftoppm, gs) {
         (Some(p), Some(g)) => Some((p, g)),
         (p, g) => {
-            assert!(
-                !require_external_viewers(),
-                "FAIL-CLOSED {test_name}: external viewer binary missing under CI/CURVEBOOK_REQUIRE_EXTERNAL_VIEWERS (pdftoppm={p:?}, gs={g:?})"
-            );
-            eprintln!("SKIP {test_name}: external viewer binary missing (pdftoppm={p:?}, gs={g:?})");
+            EXTERNAL_VIEWERS.skip(test_name, &format!("external viewer binary missing (pdftoppm={p:?}, gs={g:?})"));
             None
         }
     }
@@ -293,11 +282,7 @@ fn external_qa_scientific_chart_pdf17_alpha_fontfile2_and_crop_marks() {
     };
     let Some(arial_path) = find_existing_path(&["/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"])
     else {
-        assert!(
-            !require_external_viewers(),
-            "FAIL-CLOSED external_qa_scientific_chart: host TrueType font (Arial.ttf/DejaVuSans.ttf) absent under CI/CURVEBOOK_REQUIRE_EXTERNAL_VIEWERS"
-        );
-        eprintln!("SKIP external_qa_scientific_chart: host TrueType font absent");
+        EXTERNAL_VIEWERS.skip("external_qa_scientific_chart", "host TrueType font (Arial.ttf/DejaVuSans.ttf) absent");
         return;
     };
 
@@ -449,8 +434,7 @@ fn external_qa_cjk_labels_embedded_single_face_ttf() {
     let Some(cjk_path) =
         find_existing_path(&["/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"])
     else {
-        assert!(!require_cjk_rtl_fonts(), "FAIL-CLOSED external_qa_cjk: host single-face CJK .ttf absent under CURVEBOOK_REQUIRE_CJK_RTL_FONTS");
-        eprintln!("SKIP external_qa_cjk: host single-face CJK .ttf absent");
+        CJK_RTL_FONTS.skip("external_qa_cjk", "host single-face CJK .ttf absent");
         return;
     };
 
@@ -459,10 +443,12 @@ fn external_qa_cjk_labels_embedded_single_face_ttf() {
     assert!(!info.postscript_name.is_empty());
     let cjk_ttf = TrueTypeFont::parse(&cjk_bytes).expect("parse TrueTypeFont for CJK");
 
-    // Optionally also verify AppleGothic.ttf Korean face if present on host.
-    let ko_bytes = find_existing_path(&["/System/Library/Fonts/Supplemental/AppleGothic.ttf"]).and_then(|p| fs::read(p).ok());
+    // A separate single-face Korean font where the CJK face lacks Hangul (Droid Sans Fallback on
+    // Linux): AppleGothic on macOS, NanumGothic (`fonts-nanum`, installed by CI) on Linux.
+    let ko_bytes = find_existing_path(&["/System/Library/Fonts/Supplemental/AppleGothic.ttf", "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"])
+        .and_then(|p| fs::read(p).ok());
     let ko_ttf = ko_bytes.as_deref().and_then(|b| {
-        parse_truetype_font_info(b).expect("parse AppleGothic.ttf info");
+        parse_truetype_font_info(b).expect("parse Korean TrueTypeFontInfo");
         TrueTypeFont::parse(b)
     });
 
@@ -485,6 +471,10 @@ fn external_qa_cjk_labels_embedded_single_face_ttf() {
     let ko_font_ref = ko_ttf.as_ref().unwrap_or(&cjk_ttf);
     let (ko_mapped, ko_cmds) = push_ttf_glyph_outlines(&mut scene, ko_font_ref, "한국어 용량 반응", 72.0, 264.0, 26.0, Rgba8::rgba(20, 100, 50, 255));
 
+    if ko_ttf.is_none() && ko_mapped == 0 {
+        CJK_RTL_FONTS.skip("external_qa_cjk", "no host font with Hangul glyphs (AppleGothic.ttf or NanumGothic.ttf)");
+        return;
+    }
     assert!(ja_mapped >= 6 && ja_cmds > 50, "ja outlines missing: mapped={ja_mapped}, cmds={ja_cmds}");
     assert!(zh_mapped >= 5 && zh_cmds > 50, "zh-CN outlines missing: mapped={zh_mapped}, cmds={zh_cmds}");
     assert!(ko_mapped >= 6 && ko_cmds > 50, "ko outlines missing: mapped={ko_mapped}, cmds={ko_cmds}");
@@ -529,11 +519,7 @@ fn external_qa_rtl_arabic_and_hebrew_bidi_visual_order() {
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]) else {
-        assert!(
-            !require_cjk_rtl_fonts(),
-            "FAIL-CLOSED external_qa_rtl: host TrueType font with Hebrew/Arabic absent under CURVEBOOK_REQUIRE_CJK_RTL_FONTS"
-        );
-        eprintln!("SKIP external_qa_rtl: host TrueType font with Hebrew/Arabic absent");
+        CJK_RTL_FONTS.skip("external_qa_rtl", "host TrueType font with Hebrew/Arabic absent");
         return;
     };
 

@@ -32,7 +32,7 @@ inputs:
     description: Install libarchive-tools (bsdtar) required by release-scan archive tests.
     default: 'false'
   install-pdf-qa:
-    description: Install poppler-utils (pdftoppm), ghostscript (gs), and DejaVu Sans fonts required by PDF external viewer QA tests.
+    description: Install poppler-utils (pdftoppm), ghostscript (gs), DejaVu Sans, Droid Sans Fallback (CJK), and NanumGothic (Korean) fonts required by PDF external viewer QA tests.
     default: 'false'
   install-linker:
     description: Install clang and lld for faster Linux linking across shared-cache CI jobs.
@@ -75,7 +75,7 @@ runs:
           pkgs+=(libarchive-tools)
         fi
         if [ "$INSTALL_PDF_QA" = "true" ]; then
-          pkgs+=(poppler-utils ghostscript fonts-dejavu-core)
+          pkgs+=(poppler-utils ghostscript fonts-dejavu-core fonts-droid-fallback fonts-nanum)
         fi
         if [ "$INSTALL_LINKER" = "true" ]; then
           pkgs+=(clang lld)

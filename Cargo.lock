@@ -921,6 +921,7 @@ dependencies = [
  "curvebook-platform",
  "curvebook-render",
  "curvebook-svg",
+ "curvebook-testkit",
  "proptest",
  "schemars",
  "serde",

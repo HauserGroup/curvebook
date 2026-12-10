@@ -62,12 +62,8 @@ impl Drop for TempDir {
     }
 }
 
-pub fn env_truthy(var: &str) -> bool {
-    std::env::var(var).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-}
-
 pub fn loopback_required() -> bool {
-    env_truthy("CI") || env_truthy("CURVEBOOK_REQUIRE_LOOPBACK")
+    curvebook_testkit::Requirement::also_in_ci("CURVEBOOK_REQUIRE_LOOPBACK").is_required()
 }
 
 pub fn frame_cl(body: &Value) -> Result<Vec<u8>, String> {

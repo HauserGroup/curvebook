@@ -341,11 +341,15 @@ pub fn corpus_available(dir: &Path) -> bool {
     dir.is_dir() && PINNED_NIST_STRD_CORPUS.iter().all(|spec| dir.join(spec.manifest.relative_path).is_file())
 }
 
-/// Return `true` if `CURVEBOOK_REQUIRE_CORPUS` requests strict failure when the NIST StRD corpus
-/// is absent (`"1"`, `"true"`, or `"yes"`, case-insensitive).
+/// Return `true` if `CURVEBOOK_REQUIRE_CORPUS=1` requests strict failure when the NIST StRD corpus
+/// is absent (three-state rule in [`crate::skip`]: unset/empty/`0` skips, `1` requires).
+///
+/// # Panics
+/// Panics when `CURVEBOOK_REQUIRE_CORPUS` holds any other value.
 #[must_use]
+#[track_caller]
 pub fn require_corpus_env() -> bool {
-    std::env::var("CURVEBOOK_REQUIRE_CORPUS").ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    crate::skip::Requirement::new("CURVEBOOK_REQUIRE_CORPUS").is_required()
 }
 
 fn incomplete_corpus_error(dir: &Path, suite_label: &str) -> String {
@@ -383,9 +387,9 @@ fn resolve_nist_strd_dir_from(dir: &Path, fallback: Option<&Path>, require_corpu
             dir.display()
         ));
     }
-    eprintln!(
-        "[SKIP] {suite_label}: NIST StRD corpus not cached at {} (run `cargo xtask corpus --fetch` or set CURVEBOOK_REQUIRE_CORPUS=1)",
-        dir.display()
+    crate::skip::record_skip(
+        suite_label,
+        &format!("NIST StRD corpus not cached at {} (run `cargo xtask corpus --fetch` or set CURVEBOOK_REQUIRE_CORPUS=1)", dir.display()),
     );
     Ok(None)
 }
@@ -399,7 +403,7 @@ fn resolve_nist_strd_dir_from(dir: &Path, fallback: Option<&Path>, require_corpu
 /// - Panics (fails closed) if a resolved corpus directory exists on disk but is incomplete/corrupted,
 ///   or if `CURVEBOOK_REQUIRE_CORPUS` is enabled and the corpus is missing.
 /// - When the corpus has not been fetched locally and `CURVEBOOK_REQUIRE_CORPUS` is not set,
-///   prints an explicit `[SKIP]` diagnostic to `stderr` and returns `None`.
+///   records a `SKIP` line (`stderr` and `CURVEBOOK_SKIP_LOG`) and returns `None`.
 #[must_use]
 #[track_caller]
 #[allow(clippy::panic)]
