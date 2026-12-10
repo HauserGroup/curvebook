@@ -24,6 +24,7 @@ Active tracks grouped by horizon.
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Current focus |
 | **1.0 signing & desktop QA** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24`; Windows signing account for `R8.11` | **1.0 gate** |
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
+| **Independent oracle evidence (`D1`)** | [`R28.22`](#r2822-independent-oracles-for-predicted-y-weighting-powers-and-shared-robust-rsdr), [`R28.23`](#r2823-independent-evidence-for-cluster-validity-indices), [`R28.24`](#r2824-published-hougaard-skewness-for-multi-parameter-models), [`R28.25`](#r2825-calibration-check-for-the-passingbablok-intercept-interval) | Independent | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
@@ -178,6 +179,37 @@ Owner: open · Status: deferred · Was: flow-cytometry standards scope 2026-12-0
 - [ ] **Run file by file** on a background worker with progress and cancel; record source fingerprints, FCS versions, and the compensation used; warn when a source file has changed since import.
 - [ ] **Join wells to a `.cbplate` layout** through the `R17.8` well-ID matching, so concentration, treatment, and replicate arrive without parsing sample names.
 - [ ] **Desktop dialog:** pick the folder and gating file, preview the gate tree and per-sample event counts, choose statistics. Prove it with a headless test and a five-stage `WorkflowRun` desktop test.
+
+### R28.22 Independent oracles for Predicted-Y weighting powers and shared robust RSDR
+Owner: open · Status: todo · Priority: **P2** · Was: oracle gap review 2026-12-10 · Depends on: none · Gate: none (post-Beta)
+
+Predicted-Y IRLS weighting has one `tool` case (power 1, straight line, `nlme::gls` with `varPower(fixed = 1)`); powers 1.5 and 2 and the converged log-weight diagnostic are checked only against base-R mirrors in `crates/fit/tests/oracles/solver_weighting_rout.json`. Apportioned RSDR for shared robust fits is also mirror-only.
+
+- [ ] **Weighting powers (`tool`):** Add cases for powers 1.5 and 2 from `nlme::gls(..., weights = varPower(fixed = k))`, which ships with the pinned R 4.6.1, so no new packages are needed. Keep the existing `regression` cases unchanged.
+- [ ] **Shared robust RSDR:** Find a published or tool source for apportioned RSDR across shared fits. If none exists, record why in the case notes and add a relation test (for example, that apportioning reproduces the single-fit RSDR when only one data set is present).
+
+### R28.23 Independent evidence for cluster-validity indices
+Owner: open · Status: todo · Priority: **P3** · Was: oracle gap review 2026-12-10 · Depends on: none · Gate: none (post-Beta)
+
+The Dunn index, C-index, McClain–Rao index, and 2-D Calinski–Harabasz and Davies–Bouldin values on general data are checked only against a white-box mirror (`r23_4_anova_kmeans_power.kmeans_validity_and_hw`). Silhouette and 1-D Calinski–Harabasz already have `tool` cases, and two symmetric `exact` examples cover Calinski–Harabasz and Davies–Bouldin. No pinned Python or R package implements the other indices.
+
+- [ ] **Exact or published cases:** Add small hand-derivable examples whose index values follow in closed form from the published definitions (Dunn 1974; Hubert & Levin 1976; McClain & Rao 1975; Caliński & Harabasz 1974; Davies & Bouldin 1979), or published worked examples that print the raw points.
+- [ ] **Relation checks:** Add invariance tests (relabelling clusters, permuting points, and uniform scaling where the index is scale-free).
+
+### R28.24 Published Hougaard skewness for multi-parameter models
+Owner: open · Status: todo · Priority: **P3** · Was: oracle gap review 2026-12-10 · Depends on: none · Gate: none (post-Beta)
+
+Hougaard's per-parameter skewness `g1` is checked against a closed-form one-parameter derivation written into `crates/fit/tests/core_suite/d1_fit_uncertainty.rs`; multi-parameter models have no outside evidence.
+
+- [ ] **Published case:** Find a source that prints both the data and per-parameter Hougaard skewness for a multi-parameter model (candidates: Hougaard 1985; Ratkowsky 1983 and 1990) and add it as a `published` case. If no source prints the raw data, record that and add an `exact` case computed at high precision by a method different from CurveBook's.
+
+### R28.25 Calibration check for the Passing–Bablok intercept interval
+Owner: open · Status: todo · Priority: **P3** · Was: oracle gap review 2026-12-10 · Depends on: `R30.17` (PR #288) · Gate: none (post-Beta)
+
+`R30.17` checks the slope interval's false-positive rate against Passing & Bablok (1984), Table 1, but the 1983 intercept interval (the median of `y − b·x` at the slope interval's endpoints) has no calibration check. Dufey (2020), Table 2, reports coverage for the intercept interval Dufey derives, not the 1983 one, so it is not a valid target.
+
+- [ ] **Published target:** Look for a published coverage or false-positive rate for the 1983 intercept interval (Passing & Bablok 1984; Linnet 1993) and, if one exists, add a `published` case like the slope check.
+- [ ] **Coverage measurement:** Otherwise measure the interval's coverage by seeded simulation under the 1984 model and document it as a null-calibration (relation) check with a stated tolerance and reason, without claiming nominal 95% coverage unless the simulation shows it.
 
 ---
 
