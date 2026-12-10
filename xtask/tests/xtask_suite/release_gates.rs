@@ -460,10 +460,15 @@ fn r028_expect_beta_set_rejects_missing_extra_and_invalid_cli_flags() -> Result<
     let ver = "0.1.0-beta.1";
     let expected = [
         format!("curvebook-{ver}-macos-universal.dmg"),
+        format!("curvebook-{ver}-macos-universal.mcpb"),
         format!("curvebook-{ver}-windows-x64.msi"),
+        format!("curvebook-{ver}-windows-x64.mcpb"),
         format!("curvebook-{ver}-windows-arm64.msi"),
-        format!("curvebook-{ver}-linux-x86_64.AppImage"),
-        format!("curvebook-{ver}-linux-aarch64.AppImage"),
+        format!("curvebook-{ver}-windows-arm64.mcpb"),
+        format!("curvebook-{ver}-linux-x86_64.tar.gz"),
+        format!("curvebook-{ver}-linux-x86_64.mcpb"),
+        format!("curvebook-{ver}-linux-aarch64.tar.gz"),
+        format!("curvebook-{ver}-linux-aarch64.mcpb"),
         format!("curvebook-{ver}-freebsd-x86_64.tar.gz"),
         format!("curvebook-{ver}.cdx.json"),
         String::from("THIRD-PARTY-LICENSES.html"),
@@ -495,7 +500,8 @@ fn r028_expect_beta_set_rejects_missing_extra_and_invalid_cli_flags() -> Result<
         format!("curvebook-{ver}-windows-x64-portable.zip"),
         format!("curvebook-{ver}-linux-x86_64.deb"),
         format!("curvebook-{ver}-linux-x86_64.rpm"),
-        format!("curvebook-{ver}-linux-x86_64.tar.gz"),
+        format!("curvebook-{ver}-linux-x86_64.AppImage"),
+        format!("curvebook-{ver}-linux-x86_64-cli.tar.gz"),
         format!("curvebook-{ver}-linux-x86_64.AppImage.zsync"),
         format!("curvebook-{ver}-linux-x86_64.flatpak"),
     ] {
@@ -523,6 +529,7 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
         "packaging/linux/flatpak-bundle.sh",
         "packaging/linux/flatpak-oci.sh",
         "packaging/linux/flatpak/org.curvebook.CurveBook.bundle.yml",
+        "packaging/linux/apprun-test.sh",
     ] {
         assert!(!root.join(removed).exists(), "{removed} must be deleted under R0.28");
     }
@@ -530,7 +537,9 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
         "packaging/linux/org.curvebook.CurveBook.desktop",
         "packaging/linux/org.curvebook.CurveBook.metainfo.xml.in",
         "packaging/linux/org.curvebook.CurveBook.mime.xml",
-        "packaging/linux/apprun-test.sh",
+        "packaging/linux/install.sh",
+        "packaging/linux/uninstall.sh",
+        "packaging/linux/smoke-test.sh",
         "packaging/linux/flatpak/org.curvebook.CurveBook.yml",
         "packaging/linux/flatpak/generate-cargo-sources.py",
     ] {
@@ -553,8 +562,11 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
         !linux_pkg.contains("zsync")
             && !linux_pkg.contains("nfpm")
             && !linux_pkg.contains("--formats")
+            && !linux_pkg.contains("appimagetool")
             && linux_pkg.contains("BASENAME=\"curvebook-$VERSION-linux-$ARCH\"")
-            && linux_pkg.contains("copy_font_licences \"$CLI_STAGE/share/doc/curvebook\"")
+            && linux_pkg.contains("copy_font_licences \"$STAGE/share/doc/curvebook\"")
+            && linux_pkg.contains("install.sh")
+            && linux_pkg.contains("uninstall.sh")
     );
     let macos_pkg = read("packaging/macos/package.sh");
     assert!(
@@ -569,7 +581,16 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
 fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     let root = workspace_root().unwrap();
     let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-    for forbidden in ["i686-pc-windows-msvc", "nfpm", "flatpak", "zsync", "portable", "No APPLE_CERTIFICATE configured; using ad-hoc signing."] {
+    for forbidden in [
+        "i686-pc-windows-msvc",
+        "nfpm",
+        "flatpak",
+        "zsync",
+        "portable",
+        "AppImage",
+        "squashfs-tools",
+        "No APPLE_CERTIFICATE configured; using ad-hoc signing.",
+    ] {
         assert!(!release_yml.contains(forbidden), "release.yml still mentions `{forbidden}`");
     }
     for secret in [
@@ -594,7 +615,8 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "runner: ubuntu-24.04-arm",
         "fonts-inter-variable",
         "CURVEBOOK_FONTS_REQUIRED: \"1\"",
-        "--font-licenses-dir target/linux-package/root/usr/share/doc/curvebook",
+        "./packaging/linux/smoke-test.sh --skip-headless --check-help --check-glibc dist/release",
+        "--font-licenses-dir \"target/linux-package/curvebook-${CURVEBOOK_VERSION}-linux-${MATRIX_ARCH}/share/doc/curvebook\"",
         "arch: [x64, arm64]",
         "targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc",
         "APPLE_CERTIFICATE",
@@ -641,8 +663,8 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     ] {
         assert!(release_yml.contains(required), "release.yml missing `{required}`");
     }
-    let apprun_test = fs::read_to_string(root.join("packaging/linux/apprun-test.sh")).unwrap();
-    assert!(apprun_test.contains("CURVEBOOK_MAX_GLIBC"), "apprun-test.sh must enforce the Linux GLIBC ceiling");
+    let smoke_test = fs::read_to_string(root.join("packaging/linux/smoke-test.sh")).unwrap();
+    assert!(smoke_test.contains("CURVEBOOK_MAX_GLIBC"), "smoke-test.sh must enforce the Linux GLIBC ceiling");
     let mcpb_tpl: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join("packaging/mcpb/server.json.in")).unwrap()).unwrap();
     let mcpb_desc = mcpb_tpl.get("description").and_then(serde_json::Value::as_str).unwrap_or("");
     assert!(!mcpb_desc.is_empty() && mcpb_desc.len() <= 100, "MCP Registry description must be 1..=100 chars (got {})", mcpb_desc.len());
@@ -935,6 +957,144 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
         "expected fail-closed error when --font-licenses-dir has no OFL-*.txt: {}",
         String::from_utf8_lossy(&mcpb_fail.stderr)
     );
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_data() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace_root()?;
+    let fx = TempDirGuard::new("linux-tarball-install")?;
+    let archive_root = fx.path.join("curvebook-0.1.0-beta.4-linux-x86_64");
+    for rel in [
+        "bin",
+        "share/applications",
+        "share/metainfo",
+        "share/mime/packages",
+        "share/icons/hicolor/256x256/apps",
+        "share/icons/hicolor/scalable/apps",
+        "share/doc/curvebook",
+    ] {
+        fs::create_dir_all(archive_root.join(rel)).map_err(|e| e.to_string())?;
+    }
+
+    for bin in ["curvebook", "curvebook-cli"] {
+        let p = archive_root.join("bin").join(bin);
+        fs::write(&p, format!("#!/bin/sh\necho \"{bin} 0.1.0-beta.4\"\n")).map_err(|e| e.to_string())?;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    fs::copy(root.join("packaging/linux/install.sh"), archive_root.join("install.sh")).map_err(|e| e.to_string())?;
+    fs::copy(root.join("packaging/linux/uninstall.sh"), archive_root.join("uninstall.sh")).map_err(|e| e.to_string())?;
+    fs::copy(root.join("packaging/linux/org.curvebook.CurveBook.desktop"), archive_root.join("share/applications/org.curvebook.CurveBook.desktop"))
+        .map_err(|e| e.to_string())?;
+    fs::copy(root.join("packaging/linux/org.curvebook.CurveBook.mime.xml"), archive_root.join("share/mime/packages/org.curvebook.CurveBook.xml"))
+        .map_err(|e| e.to_string())?;
+    fs::write(archive_root.join("share/metainfo/org.curvebook.CurveBook.metainfo.xml"), b"<component/>\n").map_err(|e| e.to_string())?;
+    fs::write(archive_root.join("share/icons/hicolor/256x256/apps/org.curvebook.CurveBook.png"), b"\x89PNG\r\n\x1a\n").map_err(|e| e.to_string())?;
+    fs::write(archive_root.join("share/icons/hicolor/scalable/apps/org.curvebook.CurveBook.svg"), b"<svg/>\n").map_err(|e| e.to_string())?;
+    fs::write(archive_root.join("share/doc/curvebook/OFL-Inter.txt"), b"SIL Open Font License 1.1\n").map_err(|e| e.to_string())?;
+
+    // 1. Default HOME install with a space in HOME: Exec= must quote the path and TryExec= must point to the binary.
+    let home_space = fx.path.join("my lab home");
+    let config_dir = fx.path.join("my config");
+    fs::create_dir_all(config_dir.join("curvebook")).map_err(|e| e.to_string())?;
+    let user_prefs = config_dir.join("curvebook/preferences.json");
+    fs::write(&user_prefs, b"{\"theme\":\"dark\"}\n").map_err(|e| e.to_string())?;
+
+    let dry = Command::new("sh")
+        .arg(archive_root.join("install.sh"))
+        .arg("--dry-run")
+        .env("HOME", &home_space)
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .map_err(|e| format!("dry-run install.sh: {e}"))?;
+    assert!(dry.status.success(), "install.sh --dry-run failed: {}", String::from_utf8_lossy(&dry.stderr));
+    assert!(!home_space.join(".local/bin/curvebook").exists(), "--dry-run must not write files");
+
+    for run_idx in 0..2 {
+        let out = Command::new("sh")
+            .arg(archive_root.join("install.sh"))
+            .env("HOME", &home_space)
+            .env("XDG_CONFIG_HOME", &config_dir)
+            .env_remove("XDG_DATA_HOME")
+            .output()
+            .map_err(|e| format!("install.sh pass {run_idx}: {e}"))?;
+        assert!(
+            out.status.success(),
+            "install.sh pass {run_idx} failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let installed_gui = home_space.join(".local/bin/curvebook");
+    let installed_cli = home_space.join(".local/bin/curvebook-cli");
+    let installed_desktop = home_space.join(".local/share/applications/org.curvebook.CurveBook.desktop");
+    let installed_uninstall = home_space.join(".local/share/curvebook/uninstall.sh");
+    assert!(installed_gui.is_file() && installed_cli.is_file() && installed_desktop.is_file() && installed_uninstall.is_file());
+    assert!(home_space.join(".local/share/icons/hicolor/256x256/apps/org.curvebook.CurveBook.png").is_file());
+    assert!(home_space.join(".local/share/icons/hicolor/scalable/apps/org.curvebook.CurveBook.svg").is_file());
+    assert!(home_space.join(".local/share/doc/curvebook/OFL-Inter.txt").is_file());
+
+    let desktop_text = fs::read_to_string(&installed_desktop).map_err(|e| e.to_string())?;
+    let expected_exec = format!("Exec=\"{}\" %F", installed_gui.display());
+    let expected_new_win = format!("Exec=\"{}\" --new-instance", installed_gui.display());
+    let expected_try_exec = format!("TryExec={}", installed_gui.display());
+    assert!(desktop_text.contains(&expected_exec), "expected quoted Exec= `{expected_exec}` in:\n{desktop_text}");
+    assert!(desktop_text.contains(&expected_new_win), "expected quoted NewWindow Exec= `{expected_new_win}` in:\n{desktop_text}");
+    assert!(desktop_text.contains(&expected_try_exec), "expected TryExec= `{expected_try_exec}` in:\n{desktop_text}");
+    if let Ok(val) = Command::new("desktop-file-validate").arg(&installed_desktop).output() {
+        assert!(val.status.success(), "desktop-file-validate rejected installed desktop file:\n{}", String::from_utf8_lossy(&val.stdout));
+    }
+
+    // Uninstall removes all CurveBook-owned files and preserves user preferences.
+    let uninst = Command::new("sh")
+        .arg(&installed_uninstall)
+        .env("HOME", &home_space)
+        .env("XDG_CONFIG_HOME", &config_dir)
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .map_err(|e| format!("uninstall.sh: {e}"))?;
+    assert!(uninst.status.success(), "uninstall.sh failed:\n{}", String::from_utf8_lossy(&uninst.stderr));
+    for gone in [
+        installed_gui,
+        installed_cli,
+        installed_desktop,
+        installed_uninstall,
+        home_space.join(".local/share/icons/hicolor/256x256/apps/org.curvebook.CurveBook.png"),
+        home_space.join(".local/share/icons/hicolor/scalable/apps/org.curvebook.CurveBook.svg"),
+        home_space.join(".local/share/doc/curvebook"),
+        home_space.join(".local/share/mime/packages/org.curvebook.CurveBook.xml"),
+        home_space.join(".local/share/metainfo/org.curvebook.CurveBook.metainfo.xml"),
+    ] {
+        assert!(!gone.exists(), "uninstall.sh left behind {}", gone.display());
+    }
+    assert!(user_prefs.is_file(), "uninstall.sh must never delete user preferences");
+
+    // 2. Custom --prefix install/uninstall and fail-closed unknown flags.
+    let custom_prefix = fx.path.join("opt-curvebook");
+    let custom_in = Command::new("sh")
+        .arg(archive_root.join("install.sh"))
+        .args(["--prefix", custom_prefix.to_str().ok_or("utf8")?])
+        .env("HOME", &home_space)
+        .output()
+        .map_err(|e| format!("install.sh --prefix: {e}"))?;
+    assert!(custom_in.status.success(), "install.sh --prefix failed: {}", String::from_utf8_lossy(&custom_in.stderr));
+    assert!(custom_prefix.join("bin/curvebook").is_file() && custom_prefix.join("share/applications/org.curvebook.CurveBook.desktop").is_file());
+    let custom_out = Command::new("sh")
+        .arg(custom_prefix.join("share/curvebook/uninstall.sh"))
+        .args(["--prefix", custom_prefix.to_str().ok_or("utf8")?])
+        .env("HOME", &home_space)
+        .output()
+        .map_err(|e| format!("uninstall.sh --prefix: {e}"))?;
+    assert!(custom_out.status.success(), "uninstall.sh --prefix failed: {}", String::from_utf8_lossy(&custom_out.stderr));
+    assert!(!custom_prefix.join("bin/curvebook").exists());
+
+    let bad_flag = Command::new("sh").arg(archive_root.join("install.sh")).arg("--bogus").output().map_err(|e| format!("install.sh --bogus: {e}"))?;
+    assert!(!bad_flag.status.success(), "unknown flag must fail closed");
 
     Ok(())
 }

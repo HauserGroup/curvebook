@@ -14,8 +14,8 @@ Go to [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) fo
 |---|---|
 | **Mac** (macOS 11 or later) | `curvebook-<version>-macos-universal.dmg` |
 | **Windows 10 or 11** | [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) (signed by Microsoft) |
-| **Linux** (most PCs) | `curvebook-<version>-linux-x86_64.AppImage` |
-| **Linux on ARM** | `curvebook-<version>-linux-aarch64.AppImage` |
+| **Linux** (most PCs) | `curvebook-<version>-linux-x86_64.tar.gz` |
+| **Linux on ARM** | `curvebook-<version>-linux-aarch64.tar.gz` |
 
 `<version>` is the release number. On Windows, use the Microsoft Store: standalone `.msi` installers on GitHub Releases cannot be code-signed and may be blocked by Windows. You can ignore other release files such as **Source code**.
 
@@ -51,11 +51,11 @@ If Windows blocks the `.msi` installer completely, install from the [Microsoft S
 
 ### Linux {#install-linux}
 
-1. Right-click the downloaded `.AppImage` file and open **Properties**.
-2. Turn on **Allow executing file as program** (the wording differs between desktops).
-3. Double-click the file to open CurveBook.
+1. Unpack the downloaded `.tar.gz` archive (double-click in your file manager, or run `tar -xzf curvebook-<version>-linux-x86_64.tar.gz`).
+2. Open a terminal in the unpacked folder and run `./install.sh`.
+3. Open **CurveBook** from your application menu (no `sudo` or FUSE required).
 
-If CurveBook does not start, see [Linux AppImage problems](troubleshooting.md#linux-fuse).
+You can also run `./bin/curvebook` or `./bin/curvebook-cli` directly from the unpacked folder without installing. For custom install paths or command-line setup, see [Where curvebook-cli is installed](automation/cli.md#install-locations).
 
 ### FreeBSD {#install-freebsd}
 
@@ -86,13 +86,13 @@ If a check fails, do not install the file. Download it again, and [report the pr
 
 ### Updating {#updating}
 
-CurveBook never connects to the internet, so it does not update itself. To update, download the new version from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) and install it over the old one (or run `brew upgrade --cask hausergroup/tap/curvebook` if you installed with Homebrew). On Linux, replace the old AppImage. Your settings and projects are kept.
+CurveBook never connects to the internet, so it does not update itself. To update, download the new version from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) and install it over the old one (or run `brew upgrade --cask hausergroup/tap/curvebook` if you installed with Homebrew). On Linux, unpack the new archive and run `./install.sh` again. Your settings and projects are kept.
 
 ### Uninstalling {#uninstalling}
 
 - **Mac:** Drag **CurveBook** from **Applications** to the Trash (or run `brew uninstall --cask curvebook` if you installed with Homebrew; add `--zap` to remove saved settings too).
 - **Windows:** Open **Settings › Apps › Installed apps** and uninstall **CurveBook**.
-- **Linux:** Delete the AppImage file.
+- **Linux:** Run `~/.local/share/curvebook/uninstall.sh` (or delete the unpacked folder if you ran it without installing).
 
 Your project files stay where you saved them. To remove saved settings too, see [settings and storage paths](settings.md#storage-paths).
 

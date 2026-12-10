@@ -262,7 +262,7 @@ jobs:
           pkgs=(
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
             libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-            libgl1-mesa-dev desktop-file-utils appstream fuse3 squashfs-tools
+            libgl1-mesa-dev desktop-file-utils appstream
             fonts-inter-variable
           )
           for attempt in 1 2 3 4; do
@@ -294,13 +294,13 @@ jobs:
           cargo test --release --locked -p curvebook-cli --test pdf17_and_perf_gate perf_gate_passes_100k_mv_and_96_curve_budgets -- --exact
           cargo test --release --locked -p curvebook-ui-egui --lib -- one_million_row_
           cargo test --release --locked -p curvebook-ui-egui --test r10_perf_suite -- --test-threads=1 grid_perf_s1::spike_s1 perf_gates::r10_22_b1_cold_startup_under_3s_budget
-      - name: Build Linux AppImage
+      - name: Build Linux release tarball
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           CURVEBOOK_FONTS_REQUIRED: "1"
         run: |
           ./packaging/linux/package.sh
-          ./packaging/linux/apprun-test.sh
+          ./packaging/linux/smoke-test.sh --skip-headless --check-help --check-glibc dist/release
       - name: Package Linux MCP bundle (.mcpb)
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
@@ -309,8 +309,8 @@ jobs:
           python3 ./packaging/mcpb/package.py \
             --platform linux \
             --arch "$MATRIX_ARCH" \
-            --binary target/linux-package/root/usr/bin/curvebook-cli \
-            --font-licenses-dir target/linux-package/root/usr/share/doc/curvebook
+            --binary "target/linux-package/curvebook-${CURVEBOOK_VERSION}-linux-${MATRIX_ARCH}/bin/curvebook-cli" \
+            --font-licenses-dir "target/linux-package/curvebook-${CURVEBOOK_VERSION}-linux-${MATRIX_ARCH}/share/doc/curvebook"
       - name: Scan Linux release assets
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
@@ -1004,7 +1004,7 @@ jobs:
         with:
           name: release-linux-${{ matrix.arch }}
           path: dist/release
-      - name: Launch Linux AppImage in clean VM
+      - name: Install and launch Linux tarball in clean VM
         run: ./packaging/linux/smoke-test.sh dist/release
 
   smoke-macos:
@@ -1103,25 +1103,6 @@ jobs:
         with:
           ref: ${{ needs.git-sources.outputs.approved_sha }}
           persist-credentials: false
-      - name: Install SquashFS tools for release-scan
-        run: |
-          set -euo pipefail
-          apt_opts=(
-            -o Acquire::Retries=5
-            -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30
-            -o Dpkg::Use-Pty=0
-          )
-          for attempt in 1 2 3 4; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" squashfs-tools; then
-              break
-            fi
-            if [ "$attempt" -eq 4 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -1244,7 +1225,6 @@ jobs:
           subject-path: |
             dist/release/*.dmg
             dist/release/*.msi
-            dist/release/*.AppImage
             dist/release/*.tar.gz
             dist/release/*.mcpb
       # Fail closed: before anything is uploaded, check every file with the same command
@@ -1276,7 +1256,7 @@ jobs:
             echo "verified provenance: $file"
           done
           shopt -s nullglob
-          sbom_subjects=(*.dmg *.msi *.AppImage *.tar.gz *.mcpb)
+          sbom_subjects=(*.dmg *.msi *.tar.gz *.mcpb)
           test "${#sbom_subjects[@]}" -gt 0
           for file in "${sbom_subjects[@]}"; do
             verified=false
@@ -1374,4 +1354,4 @@ jobs:
             gh release create "$tag" dist/release/* "${release_flags[@]}" --target "$EXPECTED_SHA" --generate-notes
           fi
           url="$(gh release view "$tag" --json url --jq .url)"
-          printf '### Draft release\n\n[%s](%s)\n\nInstallers (macOS DMG, Windows MSI), Linux AppImage, FreeBSD CLI archive, CycloneDX SBOM, licence disclosures, and SHA256SUMS.txt are attached under **Assets**. This draft is not publicly published.\n' "$title" "$url" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Draft release\n\n[%s](%s)\n\nInstallers (macOS DMG, Windows MSI), Linux archives, FreeBSD CLI archive, CycloneDX SBOM, licence disclosures, and SHA256SUMS.txt are attached under **Assets**. This draft is not publicly published.\n' "$title" "$url" >> "$GITHUB_STEP_SUMMARY"

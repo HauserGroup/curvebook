@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Run CurveBook on Linux (x86_64 and ARM64): free, open-source biostatistics, nonlinear curve fitting, and scientific graphing in a portable offline AppImage that opens .pzfx and .prism files.">
+  <meta name="description" content="Run CurveBook on Linux (x86_64 and ARM64): free, open-source biostatistics, nonlinear curve fitting, and scientific graphing in a self-contained offline archive that opens .pzfx and .prism files.">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="Biostatistics and curve fitting on Linux — CurveBook">
-  <meta property="og:description" content="Run CurveBook on Linux (x86_64 and ARM64): free, open-source biostatistics, nonlinear curve fitting, and scientific graphing in a portable offline AppImage that opens .pzfx and .prism files.">
+  <meta property="og:description" content="Run CurveBook on Linux (x86_64 and ARM64): free, open-source biostatistics, nonlinear curve fitting, and scientific graphing in a self-contained offline archive that opens .pzfx and .prism files.">
   <meta property="og:url" content="https://curvebook.org/linux.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
   <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
@@ -91,13 +91,14 @@
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
           <h1 id="page-title">CurveBook on Linux</h1>
-          <p class="lead"><strong>CurveBook</strong> runs natively on Linux without Wine, a virtual machine, or a cloud account. One portable AppImage contains the desktop app, the <code>curvebook-cli</code> tool, and an MCP server for AI assistants. It opens <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, and CSV files offline and sends no telemetry.</p>
+          <p class="lead"><strong>CurveBook</strong> runs natively on Linux without Wine, a virtual machine, FUSE, or a cloud account. One self-contained <code>.tar.gz</code> archive contains the desktop app, the <code>curvebook-cli</code> tool, an MCP server, and a local installer script. It opens <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, and CSV files offline and sends no telemetry.</p>
           <ul class="pill-row" aria-label="Linux highlights">
-            <li class="pill">x86_64 and ARM64 AppImage</li>
+            <li class="pill">x86_64 and ARM64 tarball</li>
+            <li class="pill">No root or FUSE required</li>
             <li class="pill">Wayland and X11</li>
           </ul>
           <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases">Download Linux AppImage <span aria-hidden="true">↗</span></a>
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases">Download for Linux <span aria-hidden="true">↗</span></a>
             <a class="button secondary" href="manual/latest/get-started.html#install-linux">Install and checksums <span aria-hidden="true">→</span></a>
           </div>
           <nav class="toc" aria-label="On this page">
@@ -114,15 +115,17 @@
 
         <section id="install" aria-labelledby="install-title" tabindex="-1">
           <h2 id="install-title">Install and run on Linux</h2>
-          <p>Download the x86_64 or ARM64 AppImage from <a href="https://github.com/HauserGroup/curvebook/releases">GitHub Releases</a>. Then make it executable and start it:</p>
-          <pre><code>chmod +x curvebook-&lt;version&gt;-linux-x86_64.AppImage
-./curvebook-&lt;version&gt;-linux-x86_64.AppImage</code></pre>
+          <p>Download the x86_64 or ARM64 archive from <a href="https://github.com/HauserGroup/curvebook/releases">GitHub Releases</a>, unpack it, and run the local installer (no <code>sudo</code> needed):</p>
+          <pre><code>tar -xzf curvebook-&lt;version&gt;-linux-x86_64.tar.gz
+cd curvebook-&lt;version&gt;-linux-x86_64
+./install.sh</code></pre>
+          <p>This installs <strong>CurveBook</strong> into your application menu with icons and file associations, and places <code>curvebook</code> and <code>curvebook-cli</code> in <code>~/.local/bin</code>. To remove it later without touching your projects or settings, run <code>~/.local/share/curvebook/uninstall.sh</code>.</p>
 
-          <h3>Without FUSE v2 or for command-line use</h3>
-          <p>Some newer distributions lack FUSE v2 (<code>libfuse2</code>). On those systems, or to run <code>curvebook-cli</code> directly from scripts, extract the AppImage once:</p>
-          <pre><code>./curvebook-&lt;version&gt;-linux-x86_64.AppImage --appimage-extract
-./squashfs-root/usr/bin/curvebook-cli --version</code></pre>
-          <p>For FUSE problems, see <a href="manual/latest/troubleshooting.html#linux-fuse">Linux FUSE help</a>. To check your download, see <a href="manual/latest/get-started.html#verifying-downloads">verifying downloads</a>.</p>
+          <h3>Portable or headless command-line use</h3>
+          <p>You can also run the desktop app or CLI straight from the unpacked folder without installing:</p>
+          <pre><code>./bin/curvebook
+./bin/curvebook-cli --version</code></pre>
+          <p>To check your download, see <a href="manual/latest/get-started.html#verifying-downloads">verifying downloads</a>.</p>
         </section>
 
         <hr>
@@ -142,7 +145,7 @@
         <section id="packaging" aria-labelledby="packaging-title" tabindex="-1">
           <h2 id="packaging-title">Beta Linux packaging notes</h2>
           <ul>
-            <li><strong>AppImage only in Beta:</strong> Releases include portable x86_64 and ARM64 AppImages for Wayland and X11, with checksums and build attestations. Native .deb, .rpm, and Flatpak packages are not built during Beta.</li>
+            <li><strong>Self-contained tarballs in Beta:</strong> Releases include x86_64 and ARM64 <code>.tar.gz</code> archives for Wayland and X11 with a zero-root <code>install.sh</code> script, checksums, and build attestations. No FUSE v2 library is required.</li>
             <li><strong>Offline, with no telemetry:</strong> CurveBook makes no network calls, collects no analytics, and has no auto-updater. Read the <a href="privacy.html">Privacy Policy</a>.</li>
             <li><strong>Open source:</strong> CurveBook is dual-licensed under MIT OR Apache-2.0, and you can build it from source on <a href="https://github.com/HauserGroup/curvebook">GitHub</a>.</li>
           </ul>
