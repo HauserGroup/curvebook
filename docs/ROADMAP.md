@@ -189,12 +189,12 @@ Predicted-Y IRLS weighting has one `tool` case (power 1, straight line, `nlme::g
 - [ ] **Shared robust RSDR:** Find a published or tool source for apportioned RSDR across shared fits. If none exists, record why in the case notes and add a relation test (for example, that apportioning reproduces the single-fit RSDR when only one data set is present).
 
 ### R28.23 Independent evidence for cluster-validity indices
-Owner: open · Status: todo · Priority: **P3** · Was: oracle gap review 2026-12-10 · Depends on: none · Gate: none (post-Beta)
+Owner: jsture · Status: in review — claimed: jsture, branch `test/R28.23-cluster-validity-exact-oracles` · Priority: **P3** · Was: oracle gap review 2026-12-10 · Depends on: none · Gate: none (post-Beta)
 
 The Dunn index, C-index, McClain–Rao index, and 2-D Calinski–Harabasz and Davies–Bouldin values on general data are checked only against a white-box mirror (`r23_4_anova_kmeans_power.kmeans_validity_and_hw`). Silhouette and 1-D Calinski–Harabasz already have `tool` cases, and two symmetric `exact` examples cover Calinski–Harabasz and Davies–Bouldin. No pinned Python or R package implements the other indices.
 
-- [ ] **Exact or published cases:** Add small hand-derivable examples whose index values follow in closed form from the published definitions (Dunn 1974; Hubert & Levin 1976; McClain & Rao 1975; Caliński & Harabasz 1974; Davies & Bouldin 1979), or published worked examples that print the raw points.
-- [ ] **Relation checks:** Add invariance tests (relabelling clusters, permuting points, and uniform scaling where the index is scale-free).
+- [x] **Exact or published cases:** Add small hand-derivable examples whose index values follow in closed form from the published definitions (Dunn 1974; Hubert & Levin 1976; McClain & Rao 1975; Caliński & Harabasz 1974; Davies & Bouldin 1979), or published worked examples that print the raw points.
+- [x] **Relation checks:** Add invariance tests (relabelling clusters, permuting points, and uniform scaling where the index is scale-free).
 
 ### R28.24 Published Hougaard skewness for multi-parameter models
 Owner: open · Status: todo · Priority: **P3** · Was: oracle gap review 2026-12-10 · Depends on: none · Gate: none (post-Beta)

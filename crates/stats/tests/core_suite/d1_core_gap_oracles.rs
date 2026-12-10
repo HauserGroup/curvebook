@@ -29,6 +29,7 @@ use curvebook_stats::survival::{CoxBaselinePoint, two_cohort_hazard_ratio};
 use curvebook_stats::two_group::{JZS_DEFAULT_PRIOR_SCALE_R, jzs_robustness_curve_partial};
 use curvebook_stats::variance_homogeneity::levene_test_groups;
 
+use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 fn load_oracles() -> CaseFile {
@@ -277,6 +278,86 @@ fn clustering_validity_oracles_match_r_cluster_aov_and_exact_symmetry() {
             ("k3_db", k3_val.davies_bouldin.unwrap().into()),
         ],
     );
+}
+
+/// Fixture C of `crates/stats/tests/reference/clustering_validity.R` §4: k = 2 with unequal sizes
+/// (a 3-4-5 right triangle and a vertical pair).
+fn validity_fixture_k2_unequal_triangle() -> (Vec<Vec<f64>>, Vec<usize>) {
+    (vec![vec![0.0, 0.0], vec![3.0, 0.0], vec![0.0, 4.0], vec![7.0, 0.0], vec![7.0, 2.0]], vec![0, 0, 0, 1, 1])
+}
+
+/// Fixture D of `crates/stats/tests/reference/clustering_validity.R` §4: k = 3 with sizes 2, 3, 4 on
+/// an integer lattice, where one between-cluster distance ties the smallest within-cluster distance.
+fn validity_fixture_k3_unequal_lattice() -> (Vec<Vec<f64>>, Vec<usize>) {
+    (
+        vec![
+            vec![0.0, 0.0],
+            vec![1.0, 0.0],
+            vec![2.0, 0.0],
+            vec![2.0, 1.0],
+            vec![3.0, 0.0],
+            vec![0.0, 5.0],
+            vec![0.0, 6.0],
+            vec![1.0, 5.0],
+            vec![1.0, 6.0],
+        ],
+        vec![0, 0, 1, 1, 1, 2, 2, 2, 2],
+    )
+}
+
+/// Dunn, C-index, McClain-Rao, Calinski-Harabasz, and Davies-Bouldin for a labelled point set.
+fn distance_validity_indices(pts: &[Vec<f64>], labels: &[usize], k: usize) -> [f64; 5] {
+    let dist = pairwise_distance_matrix(pts, ClusterDistance::Euclidean).unwrap();
+    let v = compute_kmeans_validity_indices(pts, &dist, labels, k, &[]).unwrap();
+    [v.dunn.unwrap(), v.c_index.unwrap(), v.mcclain.unwrap(), v.calinski_harabasz.unwrap(), v.davies_bouldin.unwrap()]
+}
+
+/// Hand-derived closed forms from the published definitions (Dunn 1974; Hubert & Levin 1976;
+/// McClain & Rao 1975; Calinski & Harabasz 1974; Davies & Bouldin 1979 with q = 1, p = 2).
+#[test]
+fn compute_kmeans_validity_indices_matches_hand_derived_exact_fixtures() {
+    let oracles = CaseFile::from_json_str("clustering_validity.json", include_str!("../oracles/clustering_validity.json")).unwrap();
+    for (case_id, (pts, labels), k) in [
+        ("validity_indices_exact_k2_unequal_triangle", validity_fixture_k2_unequal_triangle(), 2),
+        ("validity_indices_exact_k3_unequal_lattice", validity_fixture_k3_unequal_lattice(), 3),
+    ] {
+        let [dunn, c_index, mcclain, ch, db] = distance_validity_indices(&pts, &labels, k);
+        oracles.assert_case(
+            case_id,
+            &[
+                ("dunn", dunn.into()),
+                ("c_index", c_index.into()),
+                ("mcclain", mcclain.into()),
+                ("calinski_harabasz", ch.into()),
+                ("davies_bouldin", db.into()),
+            ],
+        );
+    }
+}
+
+/// All five indices depend only on the partition and on ratios of Euclidean distances, so they must
+/// not change when clusters are relabelled, points are reordered, or the data are uniformly scaled
+/// or translated.
+#[test]
+fn compute_kmeans_validity_indices_invariant_to_relabelling_order_scale_and_translation() {
+    for ((pts, labels), k) in [(validity_fixture_k2_unequal_triangle(), 2), (validity_fixture_k3_unequal_lattice(), 3)] {
+        let base = distance_validity_indices(&pts, &labels, k);
+        let relabel: Vec<usize> = labels.iter().map(|&c| (c + 1) % k).collect();
+        let order: Vec<usize> = (0..pts.len()).rev().collect();
+        let (perm_pts, perm_labels): (Vec<Vec<f64>>, Vec<usize>) = order.iter().map(|&i| (pts[i].clone(), labels[i])).unzip();
+        let scaled: Vec<Vec<f64>> = pts.iter().map(|p| p.iter().map(|v| 3.7 * v).collect()).collect();
+        let shifted: Vec<Vec<f64>> = pts.iter().map(|p| vec![p[0] - 12.5, p[1] + 40.25]).collect();
+        for (what, got) in [
+            ("relabelled clusters", distance_validity_indices(&pts, &relabel, k)),
+            ("reversed point order", distance_validity_indices(&perm_pts, &perm_labels, k)),
+            ("scaled by 3.7", distance_validity_indices(&scaled, &labels, k)),
+            ("translated", distance_validity_indices(&shifted, &labels, k)),
+        ] {
+            for (name, (b, g)) in ["Dunn", "C-index", "McClain-Rao", "Calinski-Harabasz", "Davies-Bouldin"].iter().zip(base.iter().zip(got.iter())) {
+                assert_approx_eq(*g, *b, 1e-12, 1e-12, &format!("k={k} {name} under {what}"));
+            }
+        }
+    }
 }
 
 #[test]

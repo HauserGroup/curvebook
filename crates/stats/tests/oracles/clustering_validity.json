@@ -2,10 +2,10 @@
   "schema_version": 1,
   "generator": "crates/stats/tests/reference/clustering_validity.R",
   "versions": {
-    "cluster": "2.1.8.2",
-    "R": "4.6.1"
+    "R": "4.6.1",
+    "cluster": "2.1.8.2"
   },
-  "notes": "Independent D1 clustering validity oracles (bundled cluster::silhouette, stats::aov 1-D CH identity, and exact-symmetry geometric CH/DB fixtures).",
+  "notes": "Independent D1 clustering validity oracles (bundled cluster::silhouette, stats::aov 1-D CH identity, exact-symmetry geometric CH/DB fixtures, and hand-derived exact Dunn, C-index, McClain-Rao, CH, and DB fixtures).",
   "cases": [
     {
       "id": "silhouette_cluster_pkg_15x2",
@@ -77,6 +77,114 @@
         {
           "name": "k3_db",
           "expected": 0.23570226039551587,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "validity_indices_exact_k2_unequal_triangle",
+      "kind": "exact",
+      "source": "Hand-derived closed forms from the published definitions: Dunn (1974); Hubert & Levin (1976) C-index; McClain & Rao (1975); Calinski & Harabasz (1974); Davies & Bouldin (1979) with q = 1, p = 2. Fixture C in crates/stats/tests/reference/clustering_validity.R section 4.",
+      "inputs": {},
+      "notes": "A = {(0,0),(3,0),(0,4)}, B = {(7,0),(7,2)}. Within 3,4,5,2 (S_W = 14); between 7, sqrt(53), 4, 2 sqrt(5), sqrt(65), sqrt(53). C = 1/(2 sqrt(53) + sqrt(65) - 6); McClain-Rao = 21/(11 + 2 sqrt(53) + 2 sqrt(5) + sqrt(65)); Dunn = 4/5; CH = (130/3)/((56/3)/3) = 195/28; DB = (14 + 2 sqrt(13) + sqrt(73))/(15 sqrt(13)).",
+      "assertions": [
+        {
+          "name": "dunn",
+          "expected": 0.80000000000000004,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "c_index",
+          "expected": 0.060159503803457748,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "mcclain",
+          "expected": 0.55125903849898095,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "calinski_harabasz",
+          "expected": 6.9642857142857144,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "davies_bouldin",
+          "expected": 0.55017211004099775,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "validity_indices_exact_k3_unequal_lattice",
+      "kind": "exact",
+      "source": "Hand-derived closed forms from the published definitions: Dunn (1974); Hubert & Levin (1976) C-index; McClain & Rao (1975); Calinski & Harabasz (1974); Davies & Bouldin (1979) with q = 1, p = 2. Fixture D in crates/stats/tests/reference/clustering_validity.R section 4.",
+      "inputs": {},
+      "notes": "C0 = {(0,0),(1,0)}, C1 = {(2,0),(2,1),(3,0)}, C2 = {(0,5),(0,6),(1,5),(1,6)}. S_W = 7 + 3 sqrt(2) over 10 pairs; S_min = 8 + 2 sqrt(2); S_max = sqrt(45) + 2 sqrt(40) + 3 sqrt(37) + 12 + sqrt(34) + sqrt(29); Dunn = 1/sqrt(2); CH = 1247/23 (W = 23/6, B = 1247/18); DB = (2 R01 + R12)/3 with R01 = (9 + 2 sqrt(2) + 4 sqrt(5))/(15 sqrt(5)), R12 = (11 sqrt(2) + 4 sqrt(5))/(3 sqrt(1082)).",
+      "assertions": [
+        {
+          "name": "dunn",
+          "expected": 0.70710678118654757,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "c_index",
+          "expected": 0.0082853828572944169,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "mcclain",
+          "expected": 0.23913927031525861,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "calinski_harabasz",
+          "expected": 54.217391304347828,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "davies_bouldin",
+          "expected": 0.4956415754649508,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
