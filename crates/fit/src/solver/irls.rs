@@ -328,6 +328,41 @@ fn irls_theta_step(prev: &[f64], next: &[f64], j_mat: &DenseMatrix, y_scale: f64
     }
 }
 
+/// Outer reweighting tolerance for robust Cauchy fits under each convergence preset.
+fn cauchy_outer_tol(strictness: ConvergenceStrictness) -> f64 {
+    match strictness {
+        ConvergenceStrictness::Quick => 1e-4,
+        ConvergenceStrictness::Medium => 1e-6,
+        ConvergenceStrictness::Default => 1e-8,
+        ConvergenceStrictness::Strict => 1e-10,
+    }
+}
+
+/// Size of one reweighting step for robust fits: the root-mean-square change in fitted values,
+/// `||J * d_theta|| / sqrt(n)`, divided by the robust residual scale `scatter` (RSDR; Motulsky &
+/// Brown 2006). Measuring the step against the scatter rather than the size of Y makes the stopping
+/// rule unchanged when a constant is added to Y and scale-free when Y is multiplied by a constant
+/// (Holland & Welsch 1977). Parameters with a zero Jacobian column fall back to relative change.
+fn irls_step_vs_scatter(prev: &[f64], next: &[f64], j_mat: &DenseMatrix, n_obs: usize, scatter: f64) -> f64 {
+    let k = prev.len().min(next.len());
+    let mut d_fit_sq = NeumaierSum::new();
+    let mut fallback_max = 0.0_f64;
+    let theta_max = prev.iter().chain(next.iter()).map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let abs_floor = (1e-12 * theta_max).max(f64::MIN_POSITIVE);
+    for j in 0..k {
+        let delta = (next[j] - prev[j]).abs();
+        let cn = if j < j_mat.ncols() { j_mat.col_norm2(j) } else { 0.0 };
+        if cn.is_finite() && cn > 0.0 {
+            let ds = cn * delta;
+            d_fit_sq.add(ds * ds);
+        } else if delta > 0.0 {
+            fallback_max = fallback_max.max(delta / prev[j].abs().max(next[j].abs()).max(abs_floor));
+        }
+    }
+    let rms_change = d_fit_sq.total().sqrt() / (n_obs.max(1) as f64).sqrt();
+    (rms_change / scatter.max(f64::MIN_POSITIVE)).max(fallback_max)
+}
+
 /// Recompute Cauchy-weighted residuals and weighted SS under curve-predicted base weights so
 /// `RobustCauchy` weighted residuals stay consistent between `ObservedY` and `PredictedY` (`AUD-03-35`).
 pub(in crate::solver) fn finalize_cauchy_weighted_residuals(obs: &[ObsRecord], out: &mut LmRunOutput, k_free: usize) {
@@ -415,6 +450,7 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
     let mut total_iters = last_out.iterations;
     let mut outer_converged = false;
     let max_passes = config.max_iters.clamp_or_lo(1, 60);
+    let tol = cauchy_outer_tol(config.convergence_strictness);
     for _ in 0..max_passes {
         check_fit_abort(cancelled)?;
         let prev_theta = last_out.theta.clone();
@@ -427,12 +463,12 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
         }
         let next = run_trust_region_lm(model, layout, &work_obs, &prev_theta, config.max_iters, 10.0, cancelled)?;
         total_iters = total_iters.saturating_add(next.iterations);
-        let max_step = irls_theta_step(&prev_theta, &next.theta, &next.j_mat, w_y_scale);
+        let max_step = irls_step_vs_scatter(&prev_theta, &next.theta, &next.j_mat, obs.len(), rsdr);
         last_out = next;
         if last_out.status == FitStatus::Diverged {
             break;
         }
-        if max_step < 1e-8 && last_out.status == FitStatus::Converged {
+        if max_step < tol && last_out.status == FitStatus::Converged {
             outer_converged = true;
             break;
         }
@@ -532,6 +568,7 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
     let mut total_iters = last_out.iterations;
     let mut outer_converged = false;
     let max_passes = config.max_iters.clamp_or_lo(1, 25);
+    let outer_tol = cauchy_outer_tol(config.convergence_strictness);
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
     for _ in 0..max_passes {
@@ -562,12 +599,15 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
             return Ok(failed);
         }
         let next_w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
-        let max_step = irls_theta_step(&prev_theta, &next.theta, &next.j_mat, next_w_y_scale);
+        let abs_res: Vec<f64> = obs.iter().zip(next.y_hat.iter()).map(|(o, yh)| ((o.point.y - yh) * o.sqrt_weight).abs()).collect();
+        let scatter = compute_rsdr(&abs_res, k_free).max(1e-12 * next_w_y_scale);
+        let max_step = irls_step_vs_scatter(&prev_theta, &next.theta, &next.j_mat, obs.len(), scatter);
         last_out = next;
         if last_out.status == FitStatus::Diverged {
             break;
         }
-        if last_out.status == FitStatus::Converged && max_step < 1e-7 {
+        // The outer Predicted-Y pass wraps a full Cauchy reweighting loop, so it stops at 10x that loop's tolerance.
+        if last_out.status == FitStatus::Converged && max_step < 10.0 * outer_tol {
             outer_converged = true;
             break;
         }

@@ -79,7 +79,7 @@ fn d1_r18_1_predicted_y_irls_matches_r_oracle_and_handles_zero_y_obs() {
 /// counts `1 / m` towards each of its `m` datasets), so no outside implementation exists to compare against.
 /// These relation checks pin its defining properties: the effective parameter counts add up to the global
 /// count, a single dataset reproduces the unshared fit, and the RSDR is translation-invariant and
-/// scale-equivariant in Y (Motulsky & Brown 2006).
+/// scale-equivariant in Y (Motulsky & Brown 2006), which also guards the robust loop's stopping rule.
 #[test]
 fn shared_robust_apportioned_rsdr_relations() {
     let m_lin = get_builtin_model("straight_line").unwrap();
@@ -113,13 +113,15 @@ fn shared_robust_apportioned_rsdr_relations() {
     assert_eq!(k_eff(&shared_single), vec![2.0]);
     assert_approx_eq(rsdr(&shared_single)[0], rsdr(&unshared_single)[0], 1e-12, 1e-12, "one dataset: apportioning changes nothing");
 
-    // Shifts stay on the data's own scale: the robust outer loop stops when the parameters change by about
-    // 5e-9 of their size, so a shift of 1e3 moves the intercept to about 1005 and leaves an absolute
-    // error near 5e-6 that has nothing to do with apportioning.
-    for (shift, scale) in [(1.0, 1.0), (-7.5, 1.0), (0.0, 4.0), (0.0, 0.01)] {
+    // The robust reweighting loop stops when a pass moves the fitted values by less than a fixed fraction
+    // of the residual scatter, so adding a constant to Y, even one 10^4 times the scatter, must not
+    // change where it stops. Each pass's inner fit cannot resolve a change in fitted values much below
+    // sqrt(machine epsilon) times the residual norm (the drop in the sum of squares rounds away), so
+    // agreement is to about 1e-7 of the pooled scatter: absolute 1e-6 here, where the scatter is about 0.2.
+    for (shift, scale) in [(1.0, 1.0), (-7.5, 1.0), (1.0e3, 1.0), (1.0e4, 1.0), (0.0, 4.0), (0.0, 0.01)] {
         let moved = fit_with(m_lin.as_ref(), &make(shift, scale), &robust(vec![rule_shared("Slope"), rule_shared("YIntercept")]));
         for (got, want) in rsdr(&moved).iter().zip(rsdr(&both)) {
-            assert_approx_eq(*got, scale * want, 1e-9, 1e-7, &format!("RSDR under y -> {scale} y + {shift}"));
+            assert_approx_eq(*got, scale * want, scale * 1e-6, 0.0, &format!("RSDR under y -> {scale} y + {shift}"));
         }
     }
 }
