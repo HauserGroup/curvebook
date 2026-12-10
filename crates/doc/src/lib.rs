@@ -716,9 +716,10 @@ mod tests {
                 y_error_bars: Some(super::ErrorBarSpec::default()),
             };
         }
+        let inherited_primary = spec.palette.color_at(0);
         spec.series[0].gdo = GraphicalDataObject::FloatingBar {
             summary: None,
-            fill_color: Rgba8::rgba(1, 2, 3, 200),
+            fill_color: inherited_primary.with_alpha(200),
             border_color: Rgba8::BLACK,
             border_width_pt: 1.0,
         };
@@ -749,6 +750,20 @@ mod tests {
                 border_width_pt: 1.0,
             }
         );
+        // Custom non-palette series fill overrides must be preserved by `apply_style_from` (`F6.1`).
+        let custom_fill = Rgba8::rgba(1, 2, 3, 200);
+        spec.series[0].gdo =
+            GraphicalDataObject::FloatingBar { summary: None, fill_color: custom_fill, border_color: Rgba8::BLACK, border_width_pt: 1.0 };
+        donor.palette = PaletteId::OkabeIto;
+        let outcome = spec.apply_style_from(&donor);
+        assert!(outcome.preserved_override_count >= 1);
+        assert_eq!(
+            spec.series[0].gdo,
+            GraphicalDataObject::FloatingBar { summary: None, fill_color: custom_fill, border_color: Rgba8::BLACK, border_width_pt: 1.0 }
+        );
+        // Restore donor palette so multivariate CategoricalSummary assertion checks PaulTolVibrant.
+        donor.palette = PaletteId::PaulTolVibrant;
+        spec.apply_style_from(&donor);
         let Some(super::MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars }) = spec.multivariate.as_ref().map(|m| &m.plot_mode) else {
             panic!("expected CategoricalSummary");
         };
