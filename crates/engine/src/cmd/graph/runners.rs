@@ -23,7 +23,7 @@ use super::helpers::{
 use super::params::{
     ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphCreateParams, GraphFormatSelectedPointsParams, GraphInitializeParams,
     GraphInsertImageParams, GraphSetAdditionalTicksParams, GraphSetAxesParams, GraphSetKindParams, GraphSetSeriesParams, GraphSetSpecParams,
-    GraphUpdateImageParams, PreflightCheckParams,
+    GraphUpdateFigureStyleParams, GraphUpdateImageParams, PreflightCheckParams,
 };
 use crate::cmd::Ctx;
 use crate::cmd::analysis::{merge_json_struct, strip_keys};
@@ -1109,6 +1109,134 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
             "clone_palette": clone_palette,
             "clone_frame_and_axes": clone_frame_and_axes,
             "clone_error_bars_and_legend": clone_error_bars_and_legend,
+        }),
+        warnings: Vec::new(),
+    })
+}
+
+fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {
+    const EPS: f64 = 1e-6;
+    const LEGACY_CLD_FONT_PT: f64 = 9.5;
+    const LEGACY_EQUATION_FONT_PT: f64 = 10.0;
+    const LEGACY_EMBEDDED_TABLE_FONT_PT: f64 = 7.5;
+
+    let legacy = curvebook_chart::legacy_figure_style_for_family(spec.kind);
+    let unified = curvebook_chart::UNIFIED_V1_STYLE;
+    let mut preserved_overrides: usize = 0;
+
+    spec.figure_style.profile = curvebook_doc::FigureStyleProfile::UnifiedV1;
+
+    for cmp in &mut spec.comparisons {
+        if (cmp.font_size_pt - legacy.annotation_pt).abs() <= EPS {
+            cmp.font_size_pt = unified.annotation_pt;
+        } else {
+            preserved_overrides = preserved_overrides.saturating_add(1);
+        }
+        if (cmp.stroke_width_pt - legacy.axis_pt).abs() <= EPS {
+            cmp.stroke_width_pt = unified.axis_pt;
+        } else {
+            preserved_overrides = preserved_overrides.saturating_add(1);
+        }
+    }
+
+    if let Some(cld) = spec.compact_letter_display.as_mut() {
+        if (cld.font_size_pt - LEGACY_CLD_FONT_PT).abs() <= EPS {
+            cld.font_size_pt = unified.annotation_pt;
+        } else {
+            preserved_overrides = preserved_overrides.saturating_add(1);
+        }
+    }
+
+    for ann in &mut spec.annotations {
+        match ann {
+            GraphAnnotation::ModelEquation { font_size_pt, .. } => {
+                if (*font_size_pt - LEGACY_EQUATION_FONT_PT).abs() <= EPS {
+                    *font_size_pt = unified.annotation_pt;
+                } else {
+                    preserved_overrides = preserved_overrides.saturating_add(1);
+                }
+            }
+            GraphAnnotation::EmbeddedResultTable { style, .. } => {
+                if (style.font_size_pt - LEGACY_EMBEDDED_TABLE_FONT_PT).abs() <= EPS {
+                    style.font_size_pt = unified.dense_pt;
+                } else {
+                    preserved_overrides = preserved_overrides.saturating_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for series in &mut spec.series {
+        for eb in [series.y_error_bars.as_mut(), series.x_error_bars.as_mut()].into_iter().flatten() {
+            if (eb.stroke_width_pt - legacy.error_bar_pt).abs() <= EPS {
+                eb.stroke_width_pt = unified.error_bar_pt;
+            } else {
+                preserved_overrides = preserved_overrides.saturating_add(1);
+            }
+            if (eb.cap_width_pt - legacy.error_cap_width_pt).abs() <= EPS {
+                eb.cap_width_pt = unified.error_cap_width_pt;
+            } else {
+                preserved_overrides = preserved_overrides.saturating_add(1);
+            }
+        }
+    }
+
+    preserved_overrides
+}
+
+pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpdateFigureStyleParams) -> Result<CommandOutcome, EngineError> {
+    let all_graphs = params.all_graphs.unwrap_or(false);
+    let target_ids: Vec<curvebook_doc::SheetId> = if all_graphs {
+        ctx.session.document().graph_sheets.iter().map(|g| g.id.clone()).collect()
+    } else if let Some(sid) = params.sheet_id.as_deref() {
+        let id = parse_sheet_id(sid)?;
+        let _ = require_graph_sheet(ctx.session.document(), &id)?;
+        vec![id]
+    } else {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "graph.updateFigureStyle requires `sheet_id` or `all_graphs: true`"));
+    };
+
+    let mut validated_updates: Vec<(curvebook_doc::SheetId, GraphSpec, usize)> = Vec::new();
+    let mut skipped_ids: Vec<String> = Vec::new();
+    for tid in target_ids {
+        let current = &require_graph_sheet(ctx.session.document(), &tid)?.spec;
+        if current.figure_style.profile == curvebook_doc::FigureStyleProfile::UnifiedV1 {
+            skipped_ids.push(tid.as_str().to_owned());
+            continue;
+        }
+        let mut updated = current.clone();
+        let preserved = upgrade_legacy_graph_spec_to_unified(&mut updated);
+        validate_graph_spec_in_doc(ctx.session.document(), &tid, &updated)?;
+        validated_updates.push((tid, updated, preserved));
+    }
+
+    let mut updated_ids: Vec<String> = Vec::with_capacity(validated_updates.len());
+    let mut total_preserved: usize = 0;
+    for (tid, updated, preserved) in validated_updates {
+        let target = require_graph_sheet_mut(&mut ctx.session.doc, &tid)?;
+        target.spec = updated;
+        updated_ids.push(tid.as_str().to_owned());
+        total_preserved = total_preserved.saturating_add(preserved);
+    }
+
+    let mutated = !updated_ids.is_empty();
+    let msg = if updated_ids.is_empty() {
+        String::from("all targeted graph(s) already use the current UnifiedV1 figure style")
+    } else if let [only_id] = updated_ids.as_slice() {
+        format!("updated `{only_id}` to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))")
+    } else {
+        format!("updated {} graph(s) to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))", updated_ids.len())
+    };
+    Ok(CommandOutcome {
+        command_id: String::from("graph.updateFigureStyle"),
+        mutated,
+        message: msg,
+        payload: json!({
+            "updated_sheet_ids": updated_ids,
+            "skipped_sheet_ids": skipped_ids,
+            "preserved_override_count": total_preserved,
+            "all_graphs": all_graphs,
         }),
         warnings: Vec::new(),
     })

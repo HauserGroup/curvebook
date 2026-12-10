@@ -46,6 +46,7 @@ fn histogram_from_frequency_result_renders_bars_gaussian_curve_and_edge_ticks() 
     doc.add_result_sheet(res).unwrap();
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hist"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     gs.initialized = true;
     gs.spec.kind = GraphKind::Histogram;
     gs.spec.primary_source_sheet_id = SheetId::new("res-fd");
@@ -116,6 +117,7 @@ fn histogram_direct_from_raw_datasheet_and_dirty_result_guard() {
 
     // Direct raw DataSheet binding (e.g., Change Graph Type -> Histogram).
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-raw"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     gs.initialized = true;
     gs.spec.kind = GraphKind::Histogram;
     gs.spec.histogram.binning_rule = FrequencyBinningRule::AutoSturges;
@@ -162,6 +164,7 @@ fn histogram_preserves_dataset_index_with_empty_leading_column_and_matches_gauss
     doc.add_data_sheet(ds.clone()).unwrap();
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sparse"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     gs.initialized = true;
     gs.spec.kind = GraphKind::Histogram;
     gs.spec.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: 2.0 };
@@ -298,6 +301,7 @@ fn histogram_can_disable_gaussian_guards_inf_bin_width_and_maps_result_subset_se
     let color_beta = Rgba8::rgb(210, 40, 40);
     let color_gamma = Rgba8::rgb(30, 170, 70);
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-n41"), &analyzable).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     gs.initialized = true;
     gs.spec.kind = GraphKind::Histogram;
     gs.spec.primary_source_sheet_id = SheetId::new("res-n41");
@@ -387,6 +391,7 @@ fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
 
     // 1. Result-sourced histogram with cumulative turned OFF on the graph.
     let mut g_res = GraphSheet::new_uninitialized_for_data(SheetId::new("g-t1f2-res"), &analyzable).unwrap();
+    g_res.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     g_res.initialized = true;
     g_res.spec.kind = GraphKind::Histogram;
     g_res.spec.primary_source_sheet_id = SheetId::new("res-t1f2");
@@ -418,6 +423,7 @@ fn histogram_can_turn_off_cumulative_for_result_and_raw_sources() {
 
     // 2. Raw-sourced histogram with `output_mode = CumulativePercentages` and `cumulative = false`.
     let mut g_raw = GraphSheet::new_uninitialized_for_data(SheetId::new("g-t1f2-raw"), &analyzable).unwrap();
+    g_raw.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     g_raw.initialized = true;
     g_raw.spec.kind = GraphKind::Histogram;
     g_raw.spec.primary_source_sheet_id = SheetId::new("col-t1f2");

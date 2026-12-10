@@ -10,9 +10,9 @@ use std::path::PathBuf;
 
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph, compile_layout};
 use curvebook_doc::{
-    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarSpec, GraphAnnotation,
-    GraphKind, GraphSheet, GroupedTable, HistogramDisplayStyle, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable,
-    MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable, ProjectDocument, RectPt as DocRectPt, SheetId, SizeChannelMapping,
+    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarSpec, FigureStyle,
+    GraphAnnotation, GraphKind, GraphSheet, GroupedTable, HistogramDisplayStyle, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable,
+    MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable, ProjectDocument, RectPt as DocRectPt, SheetId, SizeChannelMapping, SizePt,
     SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, PaletteId};
@@ -127,6 +127,14 @@ fn assert_scene_near(name: &str, expected: &ChartScene, actual: &ChartScene) {
             (ScenePrimitive::PopClip, ScenePrimitive::PopClip) => {}
             _ => panic!("{loc}: primitive variant mismatch: {pa:?} vs {pb:?}"),
         }
+    }
+}
+
+fn stamp_v11_graph(gs: &mut GraphSheet) {
+    gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+    gs.spec.figure_style = FigureStyle::legacy_v1();
+    if gs.spec.title.is_empty() {
+        gs.spec.title = gs.title.clone();
     }
 }
 
@@ -296,23 +304,29 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
         diag_graphs.push((slug.to_owned(), g));
     }
 
-    // Compile all graphs
-    for (name, g) in [
-        ("xy", &xy_gs),
-        ("column", &col_gs),
-        ("grouped", &grp_gs),
-        ("contingency", &cont_gs),
-        ("parts_of_whole", &pow_gs),
-        ("survival", &surv_gs),
-        ("histogram", &hist_gs),
-        ("multivariate_bubble", &mv_bubble_gs),
-        ("multivariate_categorical", &mv_cat_gs),
-    ] {
+    // Compile all graphs (stamped as saved v11 LegacyV1 360x260 pt figures)
+    for gs in &mut doc.graph_sheets {
+        stamp_v11_graph(gs);
+    }
+    let graph_ids = [
+        ("xy", "graph-xy"),
+        ("column", "graph-col"),
+        ("grouped", "graph-grp"),
+        ("contingency", "graph-cont"),
+        ("parts_of_whole", "graph-pow"),
+        ("survival", "graph-surv"),
+        ("histogram", "graph-hist"),
+        ("multivariate_bubble", "graph-mv-bubble"),
+        ("multivariate_categorical", "graph-mv-cat"),
+    ];
+    for (name, gid) in graph_ids {
+        let g = doc.graph_sheet(&SheetId::new(gid)).expect("graph exists");
         let sc = compile_graph(g, &doc)?;
         assert_all_primitives_finite(&sc);
         scenes.insert(name.to_owned(), sc);
     }
-    for (slug, g) in &diag_graphs {
+    for (slug, _) in &diag_graphs {
+        let g = doc.graph_sheet(&SheetId::new(format!("graph-{slug}"))).expect("diag graph exists");
         let sc = compile_graph(g, &doc)?;
         assert_all_primitives_finite(&sc);
         scenes.insert(slug.clone(), sc);

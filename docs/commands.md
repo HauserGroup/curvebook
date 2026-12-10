@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 129
+Registered commands: 130
 
 ## Project & Files (`project`)
 
@@ -880,6 +880,14 @@ Registered commands: 129
 - **Summary:** Patch a graph's full GraphSpec, palette, frame, legend, title, survival options, or multivariate encoding.
 - **Beginner note:** Updates visual graph settings such as palette, frame style, legend, or multivariate channels.
 - **Parameters:** `estimation` (object|null), `estimation_paired_lines` (boolean|null), `forest_show_pooled_diamond` (boolean|null), `heatmap_labels` (object|null), `histogram` (object|null), `initialized` (boolean|null), `multivariate` (object|null), `orientation` (any), `paper_fill` (any), `sheet_id*` (string), `spec` (object|null), `survival_number_at_risk` (boolean|null), `title` (string|null), `volcano` (object|null)
+
+### `graph.updateFigureStyle` — Update to Current Figure Style
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Update to Current Figure Style`
+- **Summary:** Upgrade one or all LegacyV1 graph sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
+- **Beginner note:** Updates legacy figures to the current unified publication style without discarding your custom overrides.
+- **Parameters:** `all_graphs` (boolean|null), `sheet_id` (string|null)
 
 ### `graph.updateImage` — Format Embedded Graph Image
 

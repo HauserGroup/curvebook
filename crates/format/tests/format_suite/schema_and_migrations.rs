@@ -1651,9 +1651,11 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
 
     assert_eq!(CURRENT_SCHEMA_VERSION, 12);
 
-    // 1. Build a representative project with per-element values and compile before migration.
+    // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();
     let gs = &mut doc.graph_sheets[0];
+    gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+    gs.spec.figure_style = FigureStyle::legacy_v1();
     if let Some(series) = gs.spec.series.first_mut()
         && let Some(eb) = series.y_error_bars.as_mut()
     {
@@ -1895,6 +1897,12 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     layout_spec.items.push(live_graph_item("p-a", "g-xy"));
     layout_spec.items.push(live_graph_item("p-b", "g-col"));
     doc.add_layout_sheet(LayoutSheet::new("l-1", "Figure 1", layout_spec)?)?;
+
+    // Stamp simulated v11 graphs with LegacyV1 + 360x260 pt before compiling baseline
+    for g in &mut doc.graph_sheets {
+        g.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+        g.spec.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+    }
 
     // Compile all graphs + layout before migration
     let pre_graphs: Vec<ChartScene> = doc.graph_sheets.iter().map(|g| compile_graph(g, &doc)).collect::<Result<_, _>>()?;

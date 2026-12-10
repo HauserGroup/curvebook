@@ -1875,9 +1875,9 @@ impl GraphSpec {
             kind,
             primary_source_sheet_id: sheet.id.clone(),
             palette,
-            canvas_size_pt: SizePt::default(),
+            canvas_size_pt: SizePt::new(252.0, 180.0),
             paper_fill: Some(Rgba8::WHITE),
-            title: sheet.title.clone(),
+            title: String::new(),
             frame_preset: FramePreset::OpenL,
             x_axis,
             y_axis: AxisSpec::linear("Y"),
@@ -1901,7 +1901,7 @@ impl GraphSpec {
             estimation_paired_lines: false,
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
-            figure_style: crate::figure_style::FigureStyle::default(),
+            figure_style: crate::figure_style::FigureStyle::unified_v1(),
             custom_title: false,
         }
     }

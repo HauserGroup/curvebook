@@ -245,6 +245,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.graph.bubblePlot.open" => ("menu.change", "Change/Bubble Plot Channels"),
         "ui.graph.pairwise.open" => ("menu.insert", "Insert/Pairwise Comparisons"),
         "ui.applyStyleFrom.open" => ("menu.change", "Change/Apply Style From"),
+        "ui.graph.updateFigureStyle" => ("menu.change", "Change/Update to Current Figure Style"),
         "ui.layout.composer.open" => ("menu.arrange", "Arrange/Page Layout Composer"),
         "ui.changeGraphType.open" => ("menu.change", "Change/Change Graph Type"),
         "ui.canvas.applyPreset" => ("menu.change", "Change/Canvas Preset"),
@@ -335,7 +336,8 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
-        | "ui.applyStyleFrom.open" => !doc.graph_sheets.is_empty(),
+        | "ui.applyStyleFrom.open"
+        | "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty(),
         "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
         "ui.graph.compactLetterDisplay" => doc.graph_sheets.iter().any(|g| {
             matches!(g.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::MultipleVariables)
@@ -534,7 +536,8 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.pairwise.open"
         | "ui.graph.goToSourceData"
         | "ui.graph.compactLetterDisplay"
-        | "ui.applyStyleFrom.open" => i18n::tr(loc, "tooltip.disabled.need_graph"),
+        | "ui.applyStyleFrom.open"
+        | "ui.graph.updateFigureStyle" => i18n::tr(loc, "tooltip.disabled.need_graph"),
         "ui.layout.composer.open"
         | "ui.layout.equalizeScaling.open"
         | "ui.layout.bringToFront"

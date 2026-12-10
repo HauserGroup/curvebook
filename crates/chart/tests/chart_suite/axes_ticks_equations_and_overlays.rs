@@ -942,6 +942,7 @@ fn analyzable_data_chaining_across_mv_survival_contingency_pow_and_diagnostics()
         doc.add_result_sheet(wrap_tx(res_id, "mv-raw", ds.clone())).expect("add tx res");
         let mut g = GraphSheet::new_uninitialized_for_data(format!("g-{res_id}"), &ds).expect("g");
         g.spec.primary_source_sheet_id = SheetId::new(res_id);
+        g.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
         let sc = compile_graph(&g, &doc).expect("compile tx graph");
         assert!(sc.warnings.is_empty(), "{res_id} warnings={:?}", sc.warnings);
         assert!(scene_texts(&sc).iter().any(|t| t.contains(needle)), "{res_id} missing `{needle}`");

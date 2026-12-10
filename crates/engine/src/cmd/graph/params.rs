@@ -422,6 +422,18 @@ pub struct GraphApplyStyleFromParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GraphUpdateFigureStyleParams {
+    /// Target graph sheet ID (required unless `all_graphs` is `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub sheet_id: Option<String>,
+    /// When `true`, upgrades every `LegacyV1` graph sheet in the project to `UnifiedV1` in one undoable step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_graphs: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyCanvasPresetParams {
     /// Target graph or layout sheet ID.
     #[schemars(length(min = 1))]

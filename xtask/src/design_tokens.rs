@@ -10,8 +10,11 @@ use crate::scan_util::line_of;
 
 pub const MAX_RAW_COLORS: usize = 52;
 pub const MAX_RAW_SIZE_PAIRS: usize = 169;
+pub const MAX_CHART_STYLE_LITERALS: usize = 27;
 
 const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
+const CHART_SRC_PREFIX: &str = "crates/chart/src/";
+const CHART_EXEMPT_FILES: &str = "crates/chart/src/figure_style.rs crates/chart/src/fit_summary.rs crates/chart/src/scene.rs";
 const TOKENS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/tokens.rs";
 const UI_KIT_DIR_PREFIX: &str = "crates/ui-egui/src/egui_shell/ui_kit/";
 const EXEMPT_MARKER: &str = concat!("design-token-", "exempt:");
@@ -45,6 +48,8 @@ pub struct DesignTokenScanReport {
     pub unauthorized_blue_text: Vec<String>,
     pub invalid_blue_exemptions: Vec<String>,
     pub raw_singleline_text_edits: Vec<String>,
+    pub chart_style_literals: usize,
+    pub per_file_chart_literals: BTreeMap<String, usize>,
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -55,7 +60,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     };
     let mut sources = Vec::new();
     for rel in crate::repo_files(root)? {
-        if rel.starts_with(UI_SRC_PREFIX) && rel.ends_with(".rs") {
+        if (rel.starts_with(UI_SRC_PREFIX) || rel.starts_with(CHART_SRC_PREFIX)) && rel.ends_with(".rs") {
             sources.push((rel.clone(), fs::read_to_string(root.join(&rel)).map_err(|e| format!("read {rel}: {e}"))?));
         }
     }
@@ -63,11 +68,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     if verbose {
         report.per_file_colors.iter().for_each(|(f, n)| println!("  raw-color  {n:>4}  {f}"));
         report.per_file_sizes.iter().for_each(|(f, n)| println!("  raw-size   {n:>4}  {f}"));
+        report.per_file_chart_literals.iter().for_each(|(f, n)| println!("  chart-lit  {n:>4}  {f}"));
     }
     enforce_ceilings(&report, MAX_RAW_COLORS, MAX_RAW_SIZE_PAIRS)?;
     println!(
-        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0, raw_singleline_text_edits=0)",
-        report.raw_colors, report.raw_size_pairs
+        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, chart_style_literals={}/{MAX_CHART_STYLE_LITERALS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0, raw_singleline_text_edits=0)",
+        report.raw_colors, report.raw_size_pairs, report.chart_style_literals
     );
     Ok(())
 }
@@ -92,6 +98,16 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         let line_starts: Vec<usize> =
             std::iter::once(0).chain(prod_code.as_bytes().iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i + 1))).collect();
         let toks = tokenize_blanked_code(&prod_code);
+        if rel.starts_with(CHART_SRC_PREFIX) {
+            if !has_word(CHART_EXEMPT_FILES, rel) {
+                let n = count_chart_style_literals(&prod_code, &toks, &line_starts, &exempt_lines);
+                if n > 0 {
+                    report.chart_style_literals += n;
+                    report.per_file_chart_literals.insert(rel.clone(), n);
+                }
+            }
+            continue;
+        }
         let (file_colors, tokens_mod_colors) = count_color_calls(&prod_code, &raw_prod, &toks, &line_starts, &exempt_lines, rel == TOKENS_MOD_REL);
         let file_sizes = count_raw_size_calls(&prod_code, &toks, &line_starts, &exempt_lines);
         find_raw_font_sizes(rel, &prod_code, &toks, &line_starts, &exempt_lines, &mut report.raw_font_sizes);
@@ -162,7 +178,32 @@ pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_s
             report.raw_singleline_text_edits.join("\n  ")
         ));
     }
+    if report.chart_style_literals > MAX_CHART_STYLE_LITERALS {
+        errors.push(format!(
+            "raw chart font/stroke literal count {} exceeds ceiling {MAX_CHART_STYLE_LITERALS} (F2.1); read from `ResolvedFigureStyle` (or document with `// {EXEMPT_MARKER} <reason>`):\n{}",
+            report.chart_style_literals,
+            fmt_map(&report.per_file_chart_literals)
+        ));
+    }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
+}
+
+fn count_chart_style_literals(code: &str, toks: &[Tok<'_>], line_starts: &[usize], exempt: &BTreeSet<usize>) -> usize {
+    let bytes = code.as_bytes();
+    let mut count = 0;
+    for w in toks.windows(3) {
+        if matches!(w[0].kind, TokKind::Ident("font_size_pt" | "stroke_width_pt"))
+            && w[1].kind == TokKind::Other
+            && bytes.get(w[1].start) == Some(&b':')
+            && bytes.get(w[2].start).is_some_and(u8::is_ascii_digit)
+        {
+            let line = line_of(line_starts, w[0].start);
+            if !exempt.contains(&line) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 const EXEMPTION_SPECS: [(&str, &str); 3] =

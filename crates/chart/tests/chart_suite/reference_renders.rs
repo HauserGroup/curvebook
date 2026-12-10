@@ -202,22 +202,24 @@ fn figure_style_cascade_resolves_profile_project_and_graph_layers() -> TestResul
     let ds = DataSheet::new(SheetId::new("cascade-xy"), "XY", TableArchetype::Xy(xy))?;
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("cascade-g"), &ds)?;
 
-    // Default PR 1a profile is LegacyV1.
-    let legacy = resolve_figure_style(&doc, &gs.spec);
-    assert_eq!(legacy, legacy_figure_style_for_family(GraphKind::Xy));
-    assert_eq!(legacy.profile, FigureStyleProfile::LegacyV1);
-    assert_eq!(legacy.arrow_pt, 1.25);
-
-    // Switching profile to UnifiedV1 yields §2 canonical defaults.
-    gs.spec.figure_style = FigureStyle::unified_v1();
+    // Default PR 1b profile for newly created graphs is UnifiedV1 (252x180 pt).
     let unified = resolve_figure_style(&doc, &gs.spec);
     assert_eq!(unified, UNIFIED_V1_STYLE);
+    assert_eq!(unified.profile, FigureStyleProfile::UnifiedV1);
     assert_eq!(unified.arrow_pt, 1.0);
     assert_eq!(unified.leader_pt, 0.5);
     assert_eq!(unified.typography().title_pt, 12.0);
     assert_eq!(unified.typography().fit_summary_pt, 8.5);
 
+    // Switching profile to LegacyV1 yields frozen per-family legacy defaults.
+    gs.spec.figure_style = FigureStyle::legacy_v1();
+    let legacy = resolve_figure_style(&doc, &gs.spec);
+    assert_eq!(legacy, legacy_figure_style_for_family(GraphKind::Xy));
+    assert_eq!(legacy.profile, FigureStyleProfile::LegacyV1);
+    assert_eq!(legacy.arrow_pt, 1.25);
+
     // Project override applies beneath graph override (F2.7).
+    gs.spec.figure_style = FigureStyle::unified_v1();
     doc.figure_style = Some(FigureStyle {
         profile: FigureStyleProfile::UnifiedV1,
         type_roles: FigureTypeRoles { title_pt: Some(14.0), tick_pt: Some(9.0), ..FigureTypeRoles::default() },

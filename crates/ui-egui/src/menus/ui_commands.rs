@@ -165,6 +165,7 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.graph.linkConstant.open"
             | "ui.graph.pairwise.open"
             | "ui.applyStyleFrom.open"
+            | "ui.graph.updateFigureStyle"
             | "ui.layout.equalizeScaling.open"
             | "ui.embeddedTable.format.open"
             | "ui.image.format.open"
@@ -702,6 +703,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         beginner: "Copy visual styling from an existing graph onto the active graph sheet.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["graph.applyStyleFrom"]),
+    },
+    UiCommandSpec {
+        id: "ui.graph.updateFigureStyle",
+        label: "Update to Current Figure Style",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId\",\"all_graphs\":\"optional bool\"}",
+        summary: "Upgrade the active graph or all legacy graphs to the current UnifiedV1 publication figure style.",
+        beginner: "Updates legacy saved figures to the current unified publication style while preserving custom overrides.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::Engine(&["graph.updateFigureStyle"]),
     },
     UiCommandSpec {
         id: "ui.layout.composer.open",
