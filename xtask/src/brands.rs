@@ -86,7 +86,8 @@ struct TokenScratch {
 const OPTICAL_PRISM_MODIFIERS: &str = "optical refractive triangular glass crystal dispersive dispersion dichroic achromatic";
 const ATTRIBUTED_HEADING: &str = "## Attributed Source Code";
 const ALLOW_MARKER: &str = "brand-ok";
-const SELF_SCANNER_PATHS: &str = "xtask/src/brands.rs xtask/src/cleanroom.rs xtask/src/assets.rs xtask/src/bundle.rs xtask/src/layers.rs";
+const SELF_SCANNER_PATHS: &str =
+    "xtask/src/brands.rs xtask/src/cleanroom.rs xtask/src/assets.rs xtask/src/bundle.rs xtask/src/layers/mod.rs xtask/src/layers/deps.rs";
 const ROADMAP_R24_ANCHOR: &str = "r24-clean-room-prism--pzfx-project-import-with-authoritative-cell-budget";
 const PLAN_PRISM_SCOPE: &str = "plan/prism";
 const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "xtask/src/interop_corpus/mod.rs";

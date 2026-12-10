@@ -5,10 +5,18 @@ use std::path::{Path, PathBuf};
 
 use curvebook_platform::{read_regular_file_bytes, write_atomic};
 
-const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+pub(crate) const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_ICO_INPUT_PNG_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ICO_TOTAL_BYTES: u32 = 256 * 1024 * 1024;
 const MIN_PNG_IHDR_BYTES: usize = 29; // 8-byte signature + 4-byte length + 4-byte type + 13-byte IHDR data
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PngIhdr {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) bit_depth: u8,
+    pub(crate) color_type: u8,
+}
 
 struct Frame {
     width: u32,
@@ -53,13 +61,21 @@ pub fn pack_files(out: &Path, inputs: &[PathBuf]) -> Result<(), String> {
     write_atomic(out, &ico).map_err(|e| format!("write {}: {e}", out.display()))
 }
 
+pub(crate) fn parse_png_ihdr_data(data: &[u8]) -> Result<PngIhdr, String> {
+    if data.len() != 13 {
+        return Err(String::from("first PNG chunk must be 13-byte IHDR"));
+    }
+    let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+    Ok(PngIhdr { width, height, bit_depth: data[8], color_type: data[9] })
+}
+
 pub(crate) fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     if bytes.len() < MIN_PNG_IHDR_BYTES || bytes[..8] != PNG_SIG || bytes[8..12] != 13u32.to_be_bytes() || &bytes[12..16] != b"IHDR" {
         return Err(String::from("not a valid PNG with leading 13-byte IHDR chunk"));
     }
-    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    Ok((w, h))
+    let ihdr = parse_png_ihdr_data(&bytes[16..29])?;
+    Ok((ihdr.width, ihdr.height))
 }
 
 fn compute_ico_layout(frame_lens: &[usize], max_total_bytes: u32) -> Result<(u16, u32, u32), String> {

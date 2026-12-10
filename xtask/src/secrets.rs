@@ -142,7 +142,7 @@ fn scan_git_diff_line(raw: &str, st: &mut DiffScanState, hits: &mut Vec<SecretHi
         if let Some(added) = raw.strip_prefix('+')
             && st.remaining_new > 0
         {
-            scan_line(&format!("{}:{}", st.commit, st.current_file), st.added_line_no.max(1), added, hits);
+            scan_line(Location::GitDiff(&st.commit, &st.current_file), st.added_line_no.max(1), added, hits);
             (st.added_line_no, st.remaining_new) = (st.added_line_no.saturating_add(1), st.remaining_new - 1);
             st.in_hunk = st.remaining_old > 0 || st.remaining_new > 0;
             return;
@@ -178,7 +178,7 @@ fn scan_git_diff_line(raw: &str, st: &mut DiffScanState, hits: &mut Vec<SecretHi
     } else if let Some((oc, ns, nc)) = parse_hunk_ranges(raw) {
         (st.added_line_no, st.remaining_old, st.remaining_new, st.in_hunk) = (ns, oc, nc, oc > 0 || nc > 0);
     } else if let Some(added) = raw.strip_prefix('+') {
-        scan_line(&format!("{}:{}", st.commit, st.current_file), st.added_line_no.max(1), added, hits);
+        scan_line(Location::GitDiff(&st.commit, &st.current_file), st.added_line_no.max(1), added, hits);
         st.added_line_no = st.added_line_no.saturating_add(1);
     }
 }
@@ -227,22 +227,50 @@ fn parse_hunk_ranges(line: &str) -> Option<(usize, usize, usize)> {
     Some((oc, ns, nc))
 }
 
-pub fn scan_text(location: &str, text: &str, out: &mut Vec<SecretHit>) {
-    text.lines().enumerate().for_each(|(idx, line)| scan_line(location, idx + 1, line, out));
+#[derive(Copy, Clone)]
+enum Location<'a> {
+    Direct(&'a str),
+    GitDiff(&'a str, &'a str),
 }
 
-fn scan_line(location: &str, line_no: usize, line: &str, out: &mut Vec<SecretHit>) {
-    let mut push = |kind: &'static str| out.push(SecretHit { location: location.to_owned(), line: line_no, kind });
-    if contains_pem_private_key(line) {
+impl Location<'_> {
+    fn to_owned_string(self) -> String {
+        match self {
+            Self::Direct(s) => s.to_owned(),
+            Self::GitDiff(commit, file) => format!("{commit}:{file}"),
+        }
+    }
+}
+
+pub fn scan_text(location: &str, text: &str, out: &mut Vec<SecretHit>) {
+    text.lines().enumerate().for_each(|(idx, line)| scan_line(Location::Direct(location), idx + 1, line, out));
+}
+
+fn scan_line(location: Location<'_>, line_no: usize, line: &str, out: &mut Vec<SecretHit>) {
+    let (mut has_dash, mut has_underscore, mut has_upper_a, mut has_eq_or_colon, mut has_slash) = (false, false, false, false, false);
+    for &b in line.as_bytes() {
+        match b {
+            b'-' => has_dash = true,
+            b'_' => has_underscore = true,
+            b'A' => has_upper_a = true,
+            b'=' | b':' => has_eq_or_colon = true,
+            b'/' | b'\\' => has_slash = true,
+            _ => {}
+        }
+    }
+    let mut push = |kind: &'static str| out.push(SecretHit { location: location.to_owned_string(), line: line_no, kind });
+    if has_dash && contains_pem_private_key(line) {
         push("PEM private key header");
     }
-    if let Some(kind) = detect_api_token(line) {
+    if (has_dash || has_underscore || has_upper_a)
+        && let Some(kind) = detect_api_token(line)
+    {
         push(kind);
     }
-    if detect_inline_secret_assignment(line) {
+    if has_eq_or_colon && detect_inline_secret_assignment(line) {
         push("inline secret env assignment");
     }
-    if let Some(kind) = detect_home_path(line) {
+    if has_slash && let Some(kind) = detect_home_path(line) {
         push(kind);
     }
 }

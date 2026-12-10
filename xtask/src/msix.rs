@@ -105,15 +105,16 @@ fn stage(root: &Path, directory: &Path, binary_dir: &Path, options: &Options) ->
         validate_executable(&bytes, options.target()?.1).map_err(|e| format!("{}: {e}", path.display()))?;
         write(&directory.join(name), &bytes)?;
     }
-    let icon_bytes = std::fs::read(root.join("assets/app-icon/curvebook-1024.png")).map_err(|e| format!("read icon: {e}"))?;
+    let icon_path = root.join("assets/app-icon/curvebook-1024.png");
+    if !crate::scan_util::is_regular_file(&icon_path) {
+        return Err(format!("icon `{}` must be a regular non-symlink file", icon_path.display()));
+    }
+    let icon_bytes = curvebook_platform::read_regular_file_bytes(&icon_path, 64 * 1024 * 1024).map_err(|e| format!("read icon: {e}"))?;
     let (src_w, src_h, src_rgba) = decode_png_rgba8(&icon_bytes)?;
     for (name, size) in [("StoreLogo.png", 50), ("Square150x150Logo.png", 150), ("Square44x44Logo.png", 44)] {
         write(&assets.join(name), &encode_png_rgba8(size, size, &downscale_rgba_lanczos3(&src_rgba, src_w, src_h, size, size)?)?)?;
     }
-    for name in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ASSETS.md", "ATTRIBUTION.md"] {
-        copy(&root.join(name), &directory.join(name))?;
-    }
-    copy(&root.join("licenses/THIRD-PARTY-LICENSES.html"), &directory.join("THIRD-PARTY-LICENSES.html"))?;
+    crate::bundle::copy_required_legal_docs(root, directory)?;
     write(&directory.join("AppxManifest.xml"), manifest(options)?.as_bytes())
 }
 
@@ -140,7 +141,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         return Err(String::from("MSIX packaging requires Windows SDK tools; use the Windows Store package GitHub workflow"));
     }
     let tool = makeappx()?;
-    let version = crate::version::read_workspace_version(&std::fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?)?;
+    let version = crate::version::read_workspace_version_from_root(root)?;
     let output_dir = root.join("dist/msix");
     std::fs::create_dir_all(&output_dir).map_err(|e| format!("create output directory: {e}"))?;
     let scratch = output_dir.join(format!(".stage-{}-{}", options.arch, std::process::id()));
@@ -172,10 +173,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     result.and(std::fs::remove_dir_all(&scratch).map_err(|e| format!("remove MSIX staging: {e}")))
 }
 
+const MAX_ICON_DIM: u32 = 8192;
+
 fn decode_png_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| format!("decode icon header: {e}"))?;
+    let header = reader.info();
+    if header.width == 0 || header.height == 0 || header.width > MAX_ICON_DIM || header.height > MAX_ICON_DIM {
+        return Err(format!("icon dimensions {}x{} exceed cap {MAX_ICON_DIM}x{MAX_ICON_DIM}", header.width, header.height));
+    }
     let mut raw = vec![0u8; reader.output_buffer_size().ok_or_else(|| String::from("icon buffer size overflow"))?];
     let info = reader.next_frame(&mut raw).map_err(|e| format!("decode icon pixels: {e}"))?;
     let src = raw.get(..info.buffer_size()).ok_or_else(|| String::from("decoded pixel frame out of bounds"))?;
@@ -220,7 +227,9 @@ fn downscale_rgba_lanczos3(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
     }
     let (sx_r, sy_r) = (sw as f64 / dw as f64, sh as f64 / dh as f64);
     let (sup_x, sup_y, inv_sx, inv_sy) = (3.0 * sx_r.max(1.0), 3.0 * sy_r.max(1.0), sx_r.max(1.0).recip(), sy_r.max(1.0).recip());
-    let mut horiz = vec![0.0_f64; dw * sh * 4];
+    let horiz_len = dw.checked_mul(sh).and_then(|p| p.checked_mul(4)).ok_or_else(|| String::from("intermediate dimensions overflow"))?;
+    let out_len = dw.checked_mul(dh).and_then(|p| p.checked_mul(4)).ok_or_else(|| String::from("output dimensions overflow"))?;
+    let mut horiz = vec![0.0_f64; horiz_len];
     for y in 0..sh {
         for x in 0..dw {
             let center = (x as f64 + 0.5) * sx_r - 0.5;
@@ -245,7 +254,7 @@ fn downscale_rgba_lanczos3(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
             }
         }
     }
-    let mut out = vec![0u8; dw * dh * 4];
+    let mut out = vec![0u8; out_len];
     for y in 0..dh {
         let center = (y as f64 + 0.5) * sy_r - 0.5;
         let (lo, hi) = ((center - sup_y).floor().max(0.0) as usize, ((center + sup_y).ceil() as isize).min(sh as isize - 1).max(0) as usize);

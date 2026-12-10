@@ -1,11 +1,12 @@
 //! `cargo xtask design-tokens`: ratcheting gate on raw colour constructors and raw size pairs
 //! inside `crates/ui-egui/src/` (`docs/design-language.md` §11) plus `R20.16` popup sizing parity.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use crate::rust_lex::{RustLexer, blank_comments_and_literals, find_matching_delim, is_ident_byte, mask_cfg_test_items};
+use crate::rust_lex::{RustLexer, blank_comments_and_literals, find_fn_body_braces, find_matching_delim, is_ident_byte, mask_cfg_test_items};
+use crate::scan_util::line_of;
 
 pub const MAX_RAW_COLORS: usize = 52;
 pub const MAX_RAW_SIZE_PAIRS: usize = 169;
@@ -83,11 +84,11 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         mask_cfg_test_items(blanked.as_bytes(), &mut [&mut prod_bytes, &mut raw_bytes]);
         let prod_code = String::from_utf8(prod_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         let raw_prod = String::from_utf8(raw_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        let exempt_lines = collect_marked_exemption_lines(rel, &raw_prod, EXEMPT_MARKER, BARE_EXEMPT_MARKER, &mut report.invalid_exemptions);
-        let popup_exempt_lines =
-            collect_marked_exemption_lines(rel, &raw_prod, POPUP_EXEMPT_MARKER, BARE_POPUP_EXEMPT_MARKER, &mut report.invalid_popup_exemptions);
-        let blue_exempt_lines =
-            collect_marked_exemption_lines(rel, &raw_prod, BLUE_EXEMPT_MARKER, BARE_BLUE_EXEMPT_MARKER, &mut report.invalid_blue_exemptions);
+        let [exempt_lines, popup_exempt_lines, blue_exempt_lines] = collect_all_exemption_lines(
+            rel,
+            &raw_prod,
+            &mut [&mut report.invalid_exemptions, &mut report.invalid_popup_exemptions, &mut report.invalid_blue_exemptions],
+        );
         let line_starts: Vec<usize> =
             std::iter::once(0).chain(prod_code.as_bytes().iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i + 1))).collect();
         let toks = tokenize_blanked_code(&prod_code);
@@ -119,14 +120,14 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
 pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_sizes: usize) -> Result<(), String> {
     let fmt_map = |m: &BTreeMap<String, usize>| m.iter().map(|(f, n)| format!("  {n:>4}  {f}")).collect::<Vec<_>>().join("\n");
     let mut errors = Vec::new();
-    if !report.invalid_exemptions.is_empty() {
-        errors.push(format!("malformed design-token exemption comment(s):\n  {}", report.invalid_exemptions.join("\n  ")));
-    }
-    if !report.invalid_popup_exemptions.is_empty() {
-        errors.push(format!("malformed popup-size exemption comment(s):\n  {}", report.invalid_popup_exemptions.join("\n  ")));
-    }
-    if !report.invalid_blue_exemptions.is_empty() {
-        errors.push(format!("malformed blue-text exemption comment(s):\n  {}", report.invalid_blue_exemptions.join("\n  ")));
+    for (label, list) in [
+        ("malformed design-token exemption comment(s)", &report.invalid_exemptions),
+        ("malformed popup-size exemption comment(s)", &report.invalid_popup_exemptions),
+        ("malformed blue-text exemption comment(s)", &report.invalid_blue_exemptions),
+    ] {
+        if !list.is_empty() {
+            errors.push(format!("{label}:\n  {}", list.join("\n  ")));
+        }
     }
     if !report.unconstrained_area_popups.is_empty() {
         errors.push(format!(
@@ -164,24 +165,24 @@ pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_s
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
 }
 
-fn collect_marked_exemption_lines(
-    rel: &str,
-    raw_prod: &str,
-    marker: &str,
-    bare_marker: &str,
-    invalid_exemptions: &mut Vec<String>,
-) -> BTreeSet<usize> {
-    let (mut exempt, mut lex) = (BTreeSet::new(), RustLexer::new(raw_prod));
+const EXEMPTION_SPECS: [(&str, &str); 3] =
+    [(EXEMPT_MARKER, BARE_EXEMPT_MARKER), (POPUP_EXEMPT_MARKER, BARE_POPUP_EXEMPT_MARKER), (BLUE_EXEMPT_MARKER, BARE_BLUE_EXEMPT_MARKER)];
+
+fn collect_all_exemption_lines(rel: &str, raw_prod: &str, invalid: &mut [&mut Vec<String>; 3]) -> [BTreeSet<usize>; 3] {
+    let mut exempt = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+    let mut lex = RustLexer::new(raw_prod);
     while !lex.is_eof() {
         if let Some((line_no, text)) = lex.try_read_comment() {
-            if let Some((_, tail)) = text.split_once(marker) {
-                if tail.trim().is_empty() {
-                    invalid_exemptions.push(format!("{rel}:{line_no}: `{marker}` requires a non-empty reason"));
-                } else {
-                    exempt.insert(line_no);
+            for (idx, &(marker, bare_marker)) in EXEMPTION_SPECS.iter().enumerate() {
+                if let Some((_, tail)) = text.split_once(marker) {
+                    if tail.trim().is_empty() {
+                        invalid[idx].push(format!("{rel}:{line_no}: `{marker}` requires a non-empty reason"));
+                    } else {
+                        exempt[idx].insert(line_no);
+                    }
+                } else if text.contains(bare_marker) {
+                    invalid[idx].push(format!("{rel}:{line_no}: use `{marker} <reason>` with an explicit justification"));
                 }
-            } else if text.contains(bare_marker) {
-                invalid_exemptions.push(format!("{rel}:{line_no}: use `{marker} <reason>` with an explicit justification"));
             }
         } else if lex.try_read_raw_string().is_none() && !lex.try_skip_char_literal() && lex.try_read_quoted_string().is_none() {
             lex.advance_one();
@@ -190,12 +191,14 @@ fn collect_marked_exemption_lines(
     exempt
 }
 
-fn line_of_offset(line_starts: &[usize], offset: usize) -> usize {
-    line_starts.partition_point(|&o| o <= offset)
+fn slice_toks_in_range<'a, 'b>(toks: &'b [Tok<'a>], start: usize, end: usize) -> &'b [Tok<'a>] {
+    let lo = toks.partition_point(|t| t.start < start);
+    let hi = toks[lo..].partition_point(|t| t.end <= end) + lo;
+    &toks[lo..hi]
 }
 
 fn is_call_exempt(line_starts: &[usize], exempt_lines: &BTreeSet<usize>, start_off: usize, end_off: usize) -> bool {
-    exempt_lines.range(line_of_offset(line_starts, start_off)..=line_of_offset(line_starts, end_off)).next().is_some()
+    exempt_lines.range(line_of(line_starts, start_off)..=line_of(line_starts, end_off)).next().is_some()
 }
 
 fn find_bound_area_var<'a>(code: &str, toks: &[Tok<'a>], i: usize) -> Option<&'a str> {
@@ -279,7 +282,7 @@ fn find_area_show_span<'a>(code: &'a str, toks: &[Tok<'a>], start_idx: usize, bo
 
 fn check_area_show_body(
     rel: &str,
-    body: &str,
+    body_toks: &[Tok<'_>],
     start_line: usize,
     end_line: usize,
     popup_exempt_lines: &BTreeSet<usize>,
@@ -289,7 +292,6 @@ fn check_area_show_body(
     if popup_exempt_lines.range(exempt_start..=end_line).next().is_some() {
         return;
     }
-    let body_toks = tokenize_blanked_code(body);
     let (mut has_min_width, mut has_width_bound, mut has_menu_z_layer) = (false, false, false);
     for k in 0..body_toks.len() {
         if body_toks[k].kind == TokKind::Dot
@@ -344,9 +346,11 @@ fn find_unconstrained_area_popups(
             j += 1;
         }
         if let Some((body, close_off)) = find_area_show_span(code, toks, j, bound_var) {
-            let start_line = line_of_offset(line_starts, toks[i].start);
-            let end_line = line_of_offset(line_starts, close_off);
-            check_area_show_body(rel, body, start_line, end_line, popup_exempt_lines, violations);
+            let start_line = line_of(line_starts, toks[i].start);
+            let end_line = line_of(line_starts, close_off);
+            let body_start = body.as_ptr() as usize - code.as_ptr() as usize;
+            let body_toks = slice_toks_in_range(toks, body_start, body_start + body.len());
+            check_area_show_body(rel, body_toks, start_line, end_line, popup_exempt_lines, violations);
         }
         i += 4;
     }
@@ -511,7 +515,7 @@ fn find_raw_font_sizes(rel: &str, code: &str, toks: &[Tok<'_>], line_starts: &[u
                 && !is_call_exempt(line_starts, exempt_lines, toks[i].start, end)
                 && has_nonzero_literal(body, false)
             {
-                let line = line_of_offset(line_starts, toks[i].start);
+                let line = line_of(line_starts, toks[i].start);
                 violations.push(format!("{rel}:{line}: raw font size literal in `FontId::{ctor}(...)`"));
             }
             i += 4;
@@ -526,7 +530,7 @@ fn find_raw_font_sizes(rel: &str, code: &str, toks: &[Tok<'_>], line_starts: &[u
                 && comma_segments(body).len() == 1
                 && has_nonzero_literal(body, false)
             {
-                let line = line_of_offset(line_starts, toks[i].start);
+                let line = line_of(line_starts, toks[i].start);
                 violations.push(format!("{rel}:{line}: raw font size literal in `.size(...)`"));
             }
             i += 3;
@@ -545,7 +549,7 @@ fn find_raw_singleline_text_edits(rel: &str, toks: &[Tok<'_>], line_starts: &[us
             && matches!(toks.get(i + 2).map(|t| t.kind), Some(TokKind::Ident("singleline")))
             && matches!(toks.get(i + 3).map(|t| t.kind), Some(TokKind::LParen))
         {
-            let line = line_of_offset(line_starts, toks[i].start);
+            let line = line_of(line_starts, toks[i].start);
             violations.push(format!("{rel}:{line}: raw `TextEdit::singleline(...)` outside `ui_kit::singleline_text_edit`"));
             i += 4;
             continue;
@@ -605,47 +609,21 @@ fn parse_numeric_literal(part: &str) -> Option<f64> {
 }
 
 fn has_nonzero_literal(body: &str, is_struct: bool) -> bool {
-    let (mut depth, mut start) = (0usize, 0usize);
-    let check_seg = |seg: &str| {
+    comma_segments(body).into_iter().any(|seg| {
         let t = seg.trim();
         !(is_struct && (t.is_empty() || t.starts_with("..")))
             && parse_numeric_literal(if is_struct { t.split_once(':').map_or(t, |(_, r)| r) } else { t }).is_some_and(|v| v.abs() > 0.0)
-    };
-    for (idx, ch) in body.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                if body.get(start..idx).is_some_and(check_seg) {
-                    return true;
-                }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    body.get(start..).is_some_and(check_seg)
+    })
 }
 
 fn find_fn_span(code: &str, toks: &[Tok<'_>], fn_name: &str) -> Option<(usize, usize)> {
     for (i, t) in toks.iter().enumerate() {
-        if matches!(t.kind, TokKind::Ident("fn")) && matches!(toks.get(i + 1).map(|x| x.kind), Some(TokKind::Ident(name)) if name == fn_name) {
-            let mut j = i + 2;
-            let mut paren_depth = 0usize;
-            while j < toks.len() {
-                match toks[j].kind {
-                    TokKind::LParen => paren_depth += 1,
-                    TokKind::Other if code.as_bytes().get(toks[j].start) == Some(&b')') => paren_depth = paren_depth.saturating_sub(1),
-                    TokKind::LBrace if paren_depth == 0 => {
-                        if let Some((_, close_off)) = balanced_body(code, toks[j].start, b'{', b'}') {
-                            return Some((t.start, close_off));
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-                j += 1;
-            }
+        if matches!(t.kind, TokKind::Ident("fn"))
+            && let Some(name_tok) = toks.get(i + 1)
+            && name_tok.kind == TokKind::Ident(fn_name)
+            && let Some((_, close_off)) = find_fn_body_braces(code.as_bytes(), name_tok.end)
+        {
+            return Some((t.start, close_off));
         }
     }
     None
@@ -674,25 +652,81 @@ fn comma_segments(body: &str) -> Vec<&str> {
     out
 }
 
-fn expr_has_blue_text_token_or_var(expr: &str, blue_vars: &BTreeSet<&str>) -> bool {
+struct BlueVarTracker<'a> {
+    scopes: Vec<BTreeMap<&'a str, Option<bool>>>,
+    active: HashMap<&'a str, bool>,
+}
+
+impl<'a> BlueVarTracker<'a> {
+    fn new() -> Self {
+        Self { scopes: vec![BTreeMap::new()], active: HashMap::new() }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(BTreeMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        if self.scopes.len() > 1
+            && let Some(scope) = self.scopes.pop()
+        {
+            for (name, prev) in scope {
+                match prev {
+                    Some(v) => {
+                        self.active.insert(name, v);
+                    }
+                    None => {
+                        self.active.remove(name);
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_var(&mut self, name: &'a str, is_blue: bool) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.entry(name).or_insert_with(|| self.active.get(name).copied());
+            self.active.insert(name, is_blue);
+        }
+    }
+
+    fn is_blue(&self, name: &str) -> bool {
+        self.active.get(name).copied().unwrap_or(false)
+    }
+
+    fn has_any_blue(&self) -> bool {
+        self.active.values().any(|&v| v)
+    }
+}
+
+fn expr_has_blue_text_token_or_var(code: &str, all_toks: &[Tok<'_>], expr: &str, blue_vars: &BlueVarTracker<'_>) -> bool {
     if expr.trim_start().starts_with("non_blue_text_color(") {
         return false;
     }
-    let toks = tokenize_blanked_code(expr);
+    let start = expr.as_ptr() as usize - code.as_ptr() as usize;
+    let toks = slice_toks_in_range(all_toks, start, start + expr.len());
     if toks.windows(2).any(|w| w[0].kind == TokKind::Dot && matches!(w[1].kind, TokKind::Ident("accent" | "link_blue" | "text_link"))) {
         return true;
     }
-    !blue_vars.is_empty()
+    blue_vars.has_any_blue()
         && toks.iter().enumerate().any(|(idx, t)| {
-            matches!(t.kind, TokKind::Ident(id) if blue_vars.contains(id))
+            matches!(t.kind, TokKind::Ident(id) if blue_vars.is_blue(id))
                 && (idx == 0 || !matches!(toks[idx - 1].kind, TokKind::Dot | TokKind::ColonColon))
                 && !matches!(toks.get(idx + 1).map(|n| n.kind), Some(TokKind::ColonColon | TokKind::LParen))
         })
 }
 
-fn collect_rhs_tuple_slot_blues(rhs: &str, arity: usize, cur_vars: &BTreeSet<&str>, slot_blues: &mut [bool]) -> bool {
+fn collect_rhs_tuple_slot_blues(
+    code: &str,
+    all_toks: &[Tok<'_>],
+    rhs: &str,
+    arity: usize,
+    blue_vars: &BlueVarTracker<'_>,
+    slot_blues: &mut [bool],
+) -> bool {
     let mut found_tuple = false;
-    let rtoks = tokenize_blanked_code(rhs);
+    let rhs_start = rhs.as_ptr() as usize - code.as_ptr() as usize;
+    let rtoks = slice_toks_in_range(all_toks, rhs_start, rhs_start + rhs.len());
     for (idx, t) in rtoks.iter().enumerate() {
         if t.kind != TokKind::LParen {
             continue;
@@ -701,12 +735,12 @@ fn collect_rhs_tuple_slot_blues(rhs: &str, arity: usize, cur_vars: &BTreeSet<&st
         if is_call {
             continue;
         }
-        if let Some((body, _)) = balanced_body(rhs, t.start, b'(', b')') {
+        if let Some((body, _)) = balanced_body(code, t.start, b'(', b')') {
             let elems = comma_segments(body);
             if elems.len() == arity {
                 found_tuple = true;
                 for (slot, elem) in elems.iter().enumerate() {
-                    if expr_has_blue_text_token_or_var(elem, cur_vars) {
+                    if expr_has_blue_text_token_or_var(code, all_toks, elem, blue_vars) {
                         slot_blues[slot] = true;
                     }
                 }
@@ -716,7 +750,7 @@ fn collect_rhs_tuple_slot_blues(rhs: &str, arity: usize, cur_vars: &BTreeSet<&st
     found_tuple
 }
 
-fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, scopes: &mut [BTreeSet<&'a str>]) {
+fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, blue_vars: &mut BlueVarTracker<'a>) {
     let mut k = i + 1;
     let (mut bdepth, mut pdepth, mut eq_pos, mut semi_pos) = (0usize, 0usize, None, None);
     while k < toks.len() {
@@ -739,27 +773,21 @@ fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, scope
     }
     let (Some(eq), Some(semi)) = (eq_pos, semi_pos) else { return };
     let Some(rhs) = code.get(toks[eq].end..toks[semi].start) else { return };
-    let cur_vars: BTreeSet<&str> = scopes.iter().flat_map(|s| s.iter().copied()).collect();
     if toks.get(i + 1).map(|t| t.kind) == Some(TokKind::LParen)
         && let Some((lhs_body, _)) = balanced_body(code, toks[i + 1].start, b'(', b')')
     {
         let lhs_elems = comma_segments(lhs_body);
         if lhs_elems.len() >= 2 {
             let mut slot_blues = vec![false; lhs_elems.len()];
-            let matched = collect_rhs_tuple_slot_blues(rhs, lhs_elems.len(), &cur_vars, &mut slot_blues);
+            let matched = collect_rhs_tuple_slot_blues(code, toks, rhs, lhs_elems.len(), blue_vars, &mut slot_blues);
             if matched {
-                if let Some(scope) = scopes.last_mut() {
-                    for (elem, &is_blue) in lhs_elems.iter().zip(&slot_blues) {
-                        for tok in tokenize_blanked_code(elem) {
-                            if let TokKind::Ident(name) = tok.kind
-                                && !matches!(name, "mut" | "_")
-                            {
-                                if is_blue {
-                                    scope.insert(name);
-                                } else {
-                                    scope.remove(name);
-                                }
-                            }
+                for (elem, &is_blue) in lhs_elems.iter().zip(&slot_blues) {
+                    let elem_start = elem.as_ptr() as usize - code.as_ptr() as usize;
+                    for tok in slice_toks_in_range(toks, elem_start, elem_start + elem.len()) {
+                        if let TokKind::Ident(name) = tok.kind
+                            && !matches!(name, "mut" | "_")
+                        {
+                            blue_vars.set_var(name, is_blue);
                         }
                     }
                 }
@@ -767,53 +795,62 @@ fn update_blue_var_from_let<'a>(code: &'a str, toks: &[Tok<'a>], i: usize, scope
             }
         }
     }
-    let has_blue = expr_has_blue_text_token_or_var(rhs, &cur_vars);
-    let Some(scope) = scopes.last_mut() else { return };
+    let has_blue = expr_has_blue_text_token_or_var(code, toks, rhs, blue_vars);
     for lhs_tok in &toks[i + 1..eq] {
         if let TokKind::Ident(name) = lhs_tok.kind
             && !matches!(name, "mut" | "_")
         {
-            if has_blue {
-                scope.insert(name);
-            } else {
-                scope.remove(name);
-            }
+            blue_vars.set_var(name, has_blue);
         }
     }
 }
 
-fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str, cur_vars: &BTreeSet<&str>) -> Option<(usize, usize, String)> {
+fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str, blue_vars: &BlueVarTracker<'_>) -> Option<(usize, usize, String)> {
     let not_method = !(i > 0 && toks[i - 1].kind == TokKind::Dot);
-    if matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
+    if matches!(head, "TextFormat" | "CellTextStyle" | "LayoutJob")
+        && matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
         && let Some(Tok { kind: TokKind::Ident(member), .. }) = toks.get(i + 2).copied()
         && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 3).copied()
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
     {
-        let args = comma_segments(body);
         let bad_arg_idx = match (head, member) {
             ("TextFormat", "simple") | ("CellTextStyle", "plain") => Some(1),
             ("LayoutJob", "simple" | "simple_singleline") => Some(2),
             _ => None,
         };
-        if let Some(idx) = bad_arg_idx
-            && let Some(expr) = args.get(idx)
-            && expr_has_blue_text_token_or_var(expr, cur_vars)
-        {
-            return Some((
-                4,
-                close_off,
-                format!("blue text color passed to `{head}::{member}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"),
-            ));
+        if let Some(idx) = bad_arg_idx {
+            let args = comma_segments(body);
+            if let Some(expr) = args.get(idx)
+                && expr_has_blue_text_token_or_var(code, toks, expr, blue_vars)
+            {
+                return Some((
+                    4,
+                    close_off,
+                    format!(
+                        "blue text color passed to `{head}::{member}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"
+                    ),
+                ));
+            }
         }
         return Some((4, close_off, String::new()));
     }
 
     if not_method
+        && matches!(
+            head,
+            "multi_text_style"
+                | "elided_galley"
+                | "paint_ellipsized_cell_text"
+                | "paint_outline_badge"
+                | "layout_palette_line"
+                | "paint_pill_badge"
+                | "layout_highlighted_search_title"
+        )
         && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 1).copied()
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
     {
         let args = comma_segments(body);
-        let check_arg = |idx: usize| args.get(idx).is_some_and(|e| expr_has_blue_text_token_or_var(e, cur_vars));
+        let check_arg = |idx: usize| args.get(idx).is_some_and(|e| expr_has_blue_text_token_or_var(code, toks, e, blue_vars));
         let flagged = match head {
             "multi_text_style" => check_arg(2),
             "elided_galley" | "paint_ellipsized_cell_text" | "paint_outline_badge" | "layout_palette_line" => check_arg(3),
@@ -834,9 +871,9 @@ fn check_ident_blue_usage<'a>(code: &str, toks: &[Tok<'a>], i: usize, head: &str
         && let Some((body, close_off)) = balanced_body(code, open_pos, b'{', b'}')
     {
         let target_field = if head == "FooterChipSpec" { "accent_override" } else { "color" };
-        let flagged = comma_segments(body)
-            .into_iter()
-            .any(|seg| seg.split_once(':').is_some_and(|(lhs, rhs)| lhs.trim() == target_field && expr_has_blue_text_token_or_var(rhs, cur_vars)));
+        let flagged = comma_segments(body).into_iter().any(|seg| {
+            seg.split_once(':').is_some_and(|(lhs, rhs)| lhs.trim() == target_field && expr_has_blue_text_token_or_var(code, toks, rhs, blue_vars))
+        });
         let msg = if flagged {
             format!("blue text color in `{head} {{ {target_field}: ... }}` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)")
         } else {
@@ -859,21 +896,24 @@ fn find_unauthorized_blue_text(
     let in_link_button = |off: usize| link_button_span.is_some_and(|(s, e)| off >= s && off <= e);
     let mut push_if_flagged = |start_off: usize, end_off: usize, msg: &str| {
         if !in_link_button(start_off) && !is_call_exempt(line_starts, exempt_lines, start_off, end_off) {
-            violations.push(format!("{rel}:{}: {msg}", line_of_offset(line_starts, start_off)));
+            violations.push(format!("{rel}:{}: {msg}", line_of(line_starts, start_off)));
         }
     };
 
-    let mut scopes: Vec<BTreeSet<&str>> = vec![BTreeSet::new()];
+    let mut blue_vars = BlueVarTracker::new();
     let mut i = 0usize;
     while i < toks.len() {
         if toks[i].kind == TokKind::LBrace {
-            scopes.push(BTreeSet::new());
+            blue_vars.push_scope();
         } else if toks[i].kind == TokKind::Other && code.as_bytes().get(toks[i].start) == Some(&b'}') {
-            if scopes.len() > 1 {
-                scopes.pop();
-            }
+            blue_vars.pop_scope();
         } else if matches!(toks[i].kind, TokKind::Ident("let")) {
-            update_blue_var_from_let(code, toks, i, &mut scopes);
+            let is_cond_let = i > 0
+                && (matches!(toks[i - 1].kind, TokKind::Ident("if" | "while"))
+                    || (toks[i - 1].kind == TokKind::Other && code.as_bytes().get(toks[i - 1].start) == Some(&b'&')));
+            if !is_cond_let {
+                update_blue_var_from_let(code, toks, i, &mut blue_vars);
+            }
         } else if rel != TOKENS_MOD_REL
             && toks[i].kind == TokKind::Dot
             && let Some(Tok { kind: TokKind::Ident("text_link"), end, .. }) = toks.get(i + 1).copied()
@@ -884,37 +924,38 @@ fn find_unauthorized_blue_text(
         } else if toks[i].kind == TokKind::Dot
             && let Some(Tok { kind: TokKind::Ident(method), .. }) = toks.get(i + 1).copied()
             && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 2).copied()
-            && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
         {
-            let args = comma_segments(body);
             let bad_arg_idx = match method {
                 "color" | "text_color" | "colored_label" => Some(0),
                 "galley" | "layout_no_wrap" => Some(2),
-                "text" if args.len() >= 5 => Some(4),
+                "text" => Some(4),
                 _ => None,
             };
-            let cur_vars: BTreeSet<&str> = scopes.iter().flat_map(|s| s.iter().copied()).collect();
             if let Some(idx) = bad_arg_idx
-                && let Some(expr) = args.get(idx)
-                && expr_has_blue_text_token_or_var(expr, &cur_vars)
+                && let Some((body, close_off)) = balanced_body(code, open_pos, b'(', b')')
             {
-                push_if_flagged(
-                    toks[i].start,
-                    close_off,
-                    &format!("blue text color passed to `.{method}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"),
-                );
+                let args = comma_segments(body);
+                if (method != "text" || args.len() >= 5)
+                    && let Some(expr) = args.get(idx)
+                    && expr_has_blue_text_token_or_var(code, toks, expr, &blue_vars)
+                {
+                    push_if_flagged(
+                        toks[i].start,
+                        close_off,
+                        &format!("blue text color passed to `.{method}(...)` outside `ui_kit::link_button` (or `// {BLUE_EXEMPT_MARKER} <reason>`)"),
+                    );
+                }
             }
             i += 3;
             continue;
-        } else if let TokKind::Ident(head) = toks[i].kind {
-            let cur_vars: BTreeSet<&str> = scopes.iter().flat_map(|s| s.iter().copied()).collect();
-            if let Some((advance, close_off, msg)) = check_ident_blue_usage(code, toks, i, head, &cur_vars) {
-                if !msg.is_empty() {
-                    push_if_flagged(toks[i].start, close_off, &msg);
-                }
-                i += advance;
-                continue;
+        } else if let TokKind::Ident(head) = toks[i].kind
+            && let Some((advance, close_off, msg)) = check_ident_blue_usage(code, toks, i, head, &blue_vars)
+        {
+            if !msg.is_empty() {
+                push_if_flagged(toks[i].start, close_off, &msg);
             }
+            i += advance;
+            continue;
         }
         i += 1;
     }
@@ -1102,5 +1143,19 @@ mod tests {
         assert_eq!(report.raw_singleline_text_edits.len(), 2, "{report:?}");
         let err = enforce_ceilings(&report, 100, 100).unwrap_err();
         assert!(err.contains("raw `egui::TextEdit::singleline` outside `ui_kit::singleline_text_edit`"), "{err}");
+    }
+
+    #[test]
+    fn if_let_does_not_leak_blue_taint_across_blocks() {
+        // CB-507: `if let` / `while let` must not scan past the block body into subsequent statements.
+        let src = concat!(
+            "pub fn f(ui: &mut egui::Ui, opt: Option<Color32>, tokens: &Tokens) {\n",
+            "  if let Some(c) = opt { let _ = tokens.accent; }\n",
+            "  let c = tokens.text_primary;\n",
+            "  ui.colored_label(c, \"safe\");\n",
+            "}\n",
+        );
+        let report = scan_sources(&[(String::from("crates/ui-egui/src/egui_shell/if_let.rs"), src.to_owned())]);
+        assert!(report.unauthorized_blue_text.is_empty(), "{:?}", report.unauthorized_blue_text);
     }
 }

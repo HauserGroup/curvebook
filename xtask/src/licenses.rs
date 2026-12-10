@@ -81,15 +81,19 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
 
 fn run_cargo_about_html(root: &Path, out_path: &Path) -> Result<(), String> {
     let abs_out = if out_path.is_absolute() { out_path.to_path_buf() } else { root.join(out_path) };
+    if let Ok(meta) = fs::symlink_metadata(&abs_out)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!("refusing to overwrite non-regular or symlink target {}", abs_out.display()));
+    }
     if let Some(parent) = abs_out.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    let out_str = abs_out.to_str().ok_or_else(|| format!("non-UTF-8 license output path {}", abs_out.display()))?;
     let mut args = vec!["about", "generate", "--locked"];
     if std::env::var("CARGO_NET_OFFLINE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true")) {
         args.push("--offline");
     }
-    args.extend(["about.hbs", "-o", out_str]);
+    args.push("about.hbs");
     let res = crate::dev_tool_command("cargo")
         .current_dir(root)
         .args(&args)
@@ -100,6 +104,7 @@ fn run_cargo_about_html(root: &Path, out_path: &Path) -> Result<(), String> {
     if !res.success {
         return Err(format!("`cargo about generate` failed ({:?}):\n{}", res.status_code, String::from_utf8_lossy(&res.stderr).trim()));
     }
+    curvebook_platform::write_atomic(&abs_out, &res.stdout).map_err(|e| format!("write {}: {e}", abs_out.display()))?;
     println!("licenses: wrote {}", abs_out.display());
     Ok(())
 }
@@ -165,5 +170,15 @@ mod tests {
         assert!(parse_args(Path::new("."), &[String::from("--html"), String::from("--check")]).is_err());
         assert!(parse_args(Path::new("."), &[String::from("--check"), String::from("--html")]).is_err());
         assert!(parse_args(Path::new("."), &[String::from("--html"), String::from("out.html")]).unwrap().flatten().is_some());
+
+        #[cfg(unix)]
+        {
+            let dir = crate::scan_util::test_support::TestDir::new("licenses-symlink");
+            let real = dir.write("real.html", "old");
+            let link = dir.join("link.html");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let err = super::run_cargo_about_html(dir.path(), &link).unwrap_err();
+            assert!(err.contains("symlink"), "{err}");
+        }
     }
 }

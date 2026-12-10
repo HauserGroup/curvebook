@@ -2,7 +2,7 @@
 //! version` in the root `Cargo.toml`, synchronize `CITATION.cff`, and refresh `Cargo.lock`.
 
 use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
 
 const CITATION_CFF_REL: &str = "CITATION.cff";
 
@@ -50,8 +50,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
 /// Verify root `CITATION.cff` exists, declares required CFF 1.2.0 metadata, and keeps its
 /// `version` in lockstep with `[workspace.package] version` in `Cargo.toml` (`R14.7`).
 pub fn check_citation_cff(root: &Path) -> Result<(), String> {
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
-    let ws_ver = read_workspace_version(&cargo_toml)?;
+    let ws_ver = read_workspace_version_from_root(root)?;
     let cff_path = root.join(CITATION_CFF_REL);
     let cff_raw = std::fs::read_to_string(&cff_path).map_err(|e| format!("{CITATION_CFF_REL}: {e}"))?;
     let cff_ver = read_citation_cff_version(&cff_raw)?;
@@ -72,7 +71,7 @@ pub fn check_citation_cff(root: &Path) -> Result<(), String> {
     }
     let date = cff_raw
         .lines()
-        .find_map(|line| line.strip_prefix("date-released:").map(|v| v.trim().trim_matches(['"', '\''])))
+        .find_map(|line| line.strip_prefix("date-released:").map(|v| strip_yaml_inline_comment(v).trim().trim_matches(['"', '\''])))
         .ok_or_else(|| format!("{CITATION_CFF_REL}: missing top-level `date-released`"))?;
     if !is_iso_date_yyyy_mm_dd(date) {
         return Err(format!("{CITATION_CFF_REL}: invalid `date-released` `{date}` (expected YYYY-MM-DD)"));
@@ -101,10 +100,56 @@ fn is_iso_date_yyyy_mm_dd(s: &str) -> bool {
     (1..=max_day).contains(&day)
 }
 
+fn strip_yaml_inline_comment(raw: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut prev_ws = true;
+    for (idx, ch) in raw.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' if prev_ws => return raw.get(..idx).unwrap_or(raw),
+                _ => {}
+            }
+        }
+        prev_ws = ch.is_ascii_whitespace();
+    }
+    raw
+}
+
+fn line_ending(line: &str) -> &'static str {
+    if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn read_workspace_version_from_root(root: &Path) -> Result<String, String> {
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
+    read_workspace_version(&cargo_toml)
+}
+
 pub fn read_citation_cff_version(cff: &str) -> Result<String, String> {
     for line in cff.lines() {
         if let Some(rhs) = line.strip_prefix("version:") {
-            let unquoted = rhs.trim().trim_matches(['"', '\'']);
+            let unquoted = strip_yaml_inline_comment(rhs).trim().trim_matches(['"', '\'']);
             if !unquoted.is_empty() {
                 return Ok(unquoted.to_owned());
             }
@@ -118,13 +163,7 @@ pub fn replace_citation_cff_version(cff: &str, new_ver: &str) -> Result<String, 
     let mut replaced = false;
     for line in cff.split_inclusive('\n') {
         if !replaced && line.starts_with("version:") {
-            let newline = if line.ends_with("\r\n") {
-                "\r\n"
-            } else if line.ends_with('\n') {
-                "\n"
-            } else {
-                ""
-            };
+            let newline = line_ending(line);
             out.push_str(&format!("version: {new_ver}{newline}"));
             replaced = true;
             continue;
@@ -182,13 +221,7 @@ pub fn replace_workspace_version(cargo_toml: &str, new_ver: &str) -> Result<Stri
         if no_comment.starts_with('[') && no_comment.ends_with(']') {
             in_ws_pkg = no_comment == "[workspace.package]";
         } else if in_ws_pkg && !replaced && is_toml_version_rhs(no_comment).is_some() {
-            let newline = if line.ends_with("\r\n") {
-                "\r\n"
-            } else if line.ends_with('\n') {
-                "\n"
-            } else {
-                ""
-            };
+            let newline = line_ending(line);
             out.push_str(&format!("version = \"{new_ver}\"{newline}"));
             replaced = true;
             continue;
@@ -202,13 +235,15 @@ pub fn replace_workspace_version(cargo_toml: &str, new_ver: &str) -> Result<Stri
 }
 
 fn refresh_lockfile(root: &Path) -> Result<(), String> {
-    let status = Command::new("cargo")
+    let out = crate::dev_tool_command("cargo")
         .current_dir(root)
         .args(["update", "--workspace", "--offline"])
-        .status()
+        .wall_timeout(Duration::from_secs(300))
+        .idle_timeout(Duration::from_secs(120))
+        .run()
         .map_err(|e| format!("cargo update --workspace --offline: {e}"))?;
-    if !status.success() {
-        return Err(String::from("cargo update --workspace --offline exited non-zero"));
+    if !out.success {
+        return Err(format!("cargo update --workspace --offline failed ({:?}): {}", out.status_code, String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(())
 }
@@ -250,6 +285,13 @@ mod tests {
 
         let bumped = replace_citation_cff_version(cff, "0.3.0").unwrap();
         assert_eq!(read_citation_cff_version(&bumped).unwrap(), "0.3.0");
+        // CB-514: inline `#` comments on `version:` and `date-released:` must be stripped.
+        let commented = cff
+            .replace("version: 0.2.0-beta.1", "version: 0.2.0-beta.1 # release")
+            .replace("date-released: 2026-11-29", "date-released: 2026-11-29 # tag date");
+        assert_eq!(read_citation_cff_version(&commented).unwrap(), "0.2.0-beta.1");
+        dir.write("CITATION.cff", &commented);
+        check_citation_cff(dir.path()).unwrap();
         dir.write("CITATION.cff", &bumped);
         assert!(check_citation_cff(dir.path()).unwrap_err().contains("does not match"));
 

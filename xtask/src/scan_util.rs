@@ -967,7 +967,7 @@ pub(crate) fn parse_toml_entries(src: &str) -> Vec<TomlEntry> {
     out
 }
 
-fn line_of(line_starts: &[usize], offset: usize) -> usize {
+pub(crate) fn line_of(line_starts: &[usize], offset: usize) -> usize {
     line_starts.partition_point(|&start| start <= offset).max(1)
 }
 

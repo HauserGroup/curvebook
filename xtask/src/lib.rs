@@ -113,21 +113,24 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         }
         "ci" => ci::run(&root, rest),
         "test" => cmd_test(&root, rest),
-        "layers" => cmd_layers(&root),
+        "layers" => run_no_args("layers", rest, || cmd_layers(&root)),
         "secrets" => secrets::run_cli(&root, rest),
         "pending" => pending::run(&root, rest),
-        "status" => status::run(&root),
+        "status" => run_no_args("status", rest, || status::run(&root)),
         "licenses" => licenses::run(&root, rest),
         "telemetry" => telemetry::run(&root, rest),
         "workflows" => workflows::run(&root, rest),
         "screenshots" => screenshots::run(&root, rest),
-        "assets" => assets::run(&root),
-        "brands" => brands::run(&root),
-        "cleanroom" => cleanroom::run(&root),
+        "assets" => run_no_args("assets", rest, || assets::run(&root)),
+        "brands" => run_no_args("brands", rest, || brands::run(&root)),
+        "cleanroom" => run_no_args("cleanroom", rest, || cleanroom::run(&root)),
         "citations" => citations::run(&root, rest),
         "design-tokens" => design_tokens::run(&root, rest),
-        "i18n-report" => cmd_i18n_report(&root),
-        "ui-commands" => ui_commands::run(&root, parse_single_flag(rest, "--check", "usage: cargo xtask ui-commands [--check]")?),
+        "i18n-report" => run_no_args("i18n-report", rest, || cmd_i18n_report(&root)),
+        "ui-commands" => match parse_single_flag_with_help(rest, "--check", "usage: cargo xtask ui-commands [--check]")? {
+            Some(check) => ui_commands::run(&root, check),
+            None => Ok(()),
+        },
         "commands" => commands::run_cli(&root, rest),
         "schemas" => schemas::run_cli(&root, rest),
         "docs-site" => cmd_docs_site(&root, rest),
@@ -135,21 +138,39 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "corpus" => corpus::run(&root, rest),
         "interop-corpus" => cmd_interop_corpus(&root, rest),
         "coverage" => coverage::run(&root, rest),
-        "bundle" => bundle::run(&root),
+        "bundle" => run_no_args("bundle", rest, || bundle::run(&root)),
         "msix" => msix::run(&root, rest),
         "release-scan" => release_scan::run(&root, rest),
         "ico" => ico::run(rest),
         "version" => version::run(&root, rest),
-        "stats" => stats::run(&root, parse_single_flag(rest, "--exact", "usage: cargo xtask stats [--exact]")?),
-        "contributors" => contributors::run(&root),
+        "stats" => match parse_single_flag_with_help(rest, "--exact", "usage: cargo xtask stats [--exact]")? {
+            Some(exact) => stats::run(&root, exact),
+            None => Ok(()),
+        },
+        "contributors" => run_no_args("contributors", rest, || contributors::run(&root)),
         other => Err(format!("unknown xtask command `{other}`\n\n{HELP}")),
     }
 }
 
-fn parse_single_flag(args: &[String], flag: &str, usage: &str) -> Result<bool, String> {
+fn run_no_args(cmd: &str, args: &[String], action: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     match args {
-        [] => Ok(false),
-        [a] if a == flag => Ok(true),
+        [] => action(),
+        [a] if a == "-h" || a == "--help" => {
+            println!("usage: cargo xtask {cmd}");
+            Ok(())
+        }
+        _ => Err(format!("unknown argument(s) `{}`; usage: cargo xtask {cmd}", args.join(" "))),
+    }
+}
+
+pub(crate) fn parse_single_flag_with_help(args: &[String], flag: &str, usage: &str) -> Result<Option<bool>, String> {
+    match args {
+        [] => Ok(Some(false)),
+        [a] if a == flag => Ok(Some(true)),
+        [a] if a == "-h" || a == "--help" => {
+            println!("{usage}");
+            Ok(None)
+        }
         _ => Err(format!("unknown argument(s) `{}`; {usage}", args.join(" "))),
     }
 }
@@ -266,8 +287,14 @@ pub(crate) fn repo_files(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn git_ls_files_nul(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
-    let out = Command::new("git").current_dir(root).args(args).output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if !out.status.success() {
+    let out = dev_tool_command("git")
+        .current_dir(root)
+        .args(args.iter().copied())
+        .wall_timeout(Duration::from_secs(60))
+        .idle_timeout(Duration::from_secs(30))
+        .run()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if !out.success {
         return Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr)));
     }
     out.stdout
@@ -286,8 +313,14 @@ fn run_cargo_metadata(root: &Path, no_deps: bool) -> Result<serde_json::Value, S
     if no_deps {
         args.push("--no-deps");
     }
-    let out = Command::new("cargo").current_dir(root).args(&args).output().map_err(|e| format!("cargo metadata: {e}"))?;
-    if !out.status.success() {
+    let out = dev_tool_command("cargo")
+        .current_dir(root)
+        .args(&args)
+        .wall_timeout(Duration::from_secs(120))
+        .idle_timeout(Duration::from_secs(60))
+        .run()
+        .map_err(|e| format!("cargo metadata: {e}"))?;
+    if !out.success {
         return Err(format!("cargo metadata failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
     serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata json: {e}"))
@@ -304,9 +337,7 @@ fn cmd_layers(root: &Path) -> Result<(), String> {
     let graph = layers::from_metadata(&cargo_metadata_resolved(root)?)?;
     let mut violations = layers::check(&graph);
     violations.extend(layers::check_manifest_patches(root));
-    let mut hygiene = layers::check_source_hygiene(root);
-    hygiene.extend(layers::check_lint_policy(root));
-    hygiene.extend(layers::check_integration_test_binaries(root));
+    let hygiene = layers::check_all_hygiene(root);
     if violations.is_empty() && hygiene.is_empty() {
         println!("layers: all {} workspace packages satisfy L0..L7 dependency rules and source hygiene", graph.len());
         return Ok(());
@@ -342,11 +373,17 @@ fn cmd_i18n_report(root: &Path) -> Result<(), String> {
     const TEST_PATH: &str = "i18n::tests::untranslated_report";
     let args = ["test", "--locked", "-p", "curvebook-ui-egui", "--lib", TEST_PATH, "--", "--exact", "--nocapture"];
     println!("+ cargo {}", args.join(" "));
-    let out = Command::new("cargo").current_dir(root).args(args).output().map_err(|e| format!("cargo i18n-report: {e}"))?;
+    let out = dev_tool_command("cargo")
+        .current_dir(root)
+        .args(args)
+        .wall_timeout(Duration::from_secs(600))
+        .idle_timeout(Duration::from_secs(180))
+        .run()
+        .map_err(|e| format!("cargo i18n-report: {e}"))?;
     let _ = std::io::stdout().write_all(&out.stdout);
     let _ = std::io::stderr().write_all(&out.stderr);
-    if !out.status.success() {
-        return Err(format!("cargo i18n-report failed with {}", out.status));
+    if !out.success {
+        return Err(format!("cargo i18n-report failed ({:?})", out.status_code));
     }
     verify_exact_single_test_passed(&String::from_utf8_lossy(&out.stdout), TEST_PATH)
 }
@@ -510,11 +547,21 @@ mod tests {
             vec![PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/opt/dev/.cargo/bin")]
         );
         assert!(append_dir_to_path_if_missing(Some(updated.as_os_str()), Path::new("/opt/dev/.cargo/bin")).is_none());
-        assert_eq!((parse_single_flag(&[], "--check", "u"), parse_single_flag(&["--check".into()], "--check", "u")), (Ok(false), Ok(true)));
-        assert!(
-            parse_single_flag(&["--chck".into()], "--check", "u").is_err()
-                && parse_single_flag(&["--check".into(), "--check".into()], "--check", "u").is_err()
+        assert_eq!(
+            (
+                parse_single_flag_with_help(&[], "--check", "u"),
+                parse_single_flag_with_help(&["--check".into()], "--check", "u"),
+                parse_single_flag_with_help(&["--help".into()], "--check", "u"),
+            ),
+            (Ok(Some(false)), Ok(Some(true)), Ok(None))
         );
+        assert!(
+            parse_single_flag_with_help(&["--chck".into()], "--check", "u").is_err()
+                && parse_single_flag_with_help(&["--check".into(), "--check".into()], "--check", "u").is_err()
+        );
+        assert!(run_no_args("status", &[], || Ok(())).is_ok());
+        assert!(run_no_args("status", &["--help".into()], || Err(String::from("should not run"))).is_ok());
+        assert!(run_no_args("status", &["--bogus".into()], || Ok(())).is_err());
         let ex_dir = TestDir::new("prebuilt-examples");
         let bin_name = format!("gen_commands{}", std::env::consts::EXE_SUFFIX);
         let created = ex_dir.write(&bin_name, "bin");

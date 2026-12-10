@@ -1,0 +1,323 @@
+//! Workspace lint-policy (`string_slice` / `indexing_slicing`) and integration-test-binary checks.
+
+use std::path::Path;
+
+#[cfg(test)]
+use super::sort_dedup_hygiene;
+use super::{HygieneViolation, WorkspaceRsCache, push_hyg};
+use crate::rust_lex::{find_matching_delim, is_ident_byte, is_word_at, skip_ws};
+use crate::scan_util::{TomlEntry, has_ext_ci, is_real_dir, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths};
+
+const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
+    ("crates/math", "nist_strd"),
+    ("crates/stats", "nist_strd"),
+    ("crates/fit", "nist_strd"),
+    ("apps/curvebook", "control_loopback"),
+    ("apps/curvebook", "desktop_host_loop"),
+    ("crates/ui-egui", "macos_clipboard_live"),
+    ("crates/ui-egui", "install_fonts"),
+    ("xtask", "docs_site"),
+];
+
+const LEGACY_INDEXING_ALLOWLIST: &[&str] =
+    &["crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/text", "crates/ui-egui", "crates/testkit", "xtask"];
+const DOC_SCREENSHOTS_REL: &str = "crates/ui-egui/examples/doc_screenshots.rs";
+
+fn is_banned_test_stem(stem: &str) -> bool {
+    // Tibshirani, Walther & Hastie (2001) Gap statistic is a domain statistical method name, not a gap-fix module.
+    if stem == "gap_statistic" {
+        return false;
+    }
+    if matches!(stem, "audit" | "wave" | "rem" | "gap")
+        || stem.starts_with("audit_")
+        || stem.starts_with("wave_")
+        || stem.starts_with("rem_")
+        || stem.starts_with("gap_")
+    {
+        return true;
+    }
+    if let Some(after_r) = stem.strip_prefix('r')
+        && let Some((digits, _)) = after_r.split_once('_')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    if let Some(after_w) = stem.strip_prefix("wave")
+        && let Some((digits, _)) = after_w.split_once('_')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+fn check_banned_src_modules(root: &Path, pkg_rel: &str, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
+    let prefix = format!("{pkg_rel}/src/");
+    let src_rels: Vec<String> = cache.files.iter().filter(|rel| rel.starts_with(&prefix)).cloned().collect();
+    for rel in src_rels {
+        if let Some(stem) = Path::new(&rel).file_stem().and_then(|s| s.to_str())
+            && is_banned_test_stem(stem)
+        {
+            push_hyg(
+                violations,
+                rel.clone(),
+                1,
+                "banned-src-module",
+                "source file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
+            );
+        }
+        let Some(file) = cache.get_mut(root, &rel) else { continue };
+        let blanked = file.blanked();
+        let bytes = blanked.as_bytes();
+        let (mut i, mut line) = (0usize, 1usize);
+        while i < bytes.len() {
+            if bytes[i] == b'\n' {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            if is_word_at(bytes, i, b"mod")
+                && (i == 0 || (!matches!(bytes[i - 1], b'.' | b'#') && !(i >= 2 && &bytes[i - 2..i] == b"::")))
+                && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace)
+            {
+                let mut p = i + 3;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    line += usize::from(bytes[p] == b'\n');
+                    p += 1;
+                }
+                let id_start = p;
+                while p < bytes.len() && is_ident_byte(bytes[p]) {
+                    p += 1;
+                }
+                let mod_name = blanked.get(id_start..p).unwrap_or("");
+                let mod_line = line;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    line += usize::from(bytes[p] == b'\n');
+                    p += 1;
+                }
+                if !mod_name.is_empty() && matches!(bytes.get(p), Some(b';' | b'{')) && is_banned_test_stem(mod_name) {
+                    push_hyg(
+                        violations,
+                        rel.clone(),
+                        mod_line,
+                        "banned-src-module",
+                        "module uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
+                    );
+                }
+                i = p;
+                continue;
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
+    let mut cache = WorkspaceRsCache::collect(root);
+    let mut violations = Vec::new();
+    check_integration_test_binaries_cached(root, &mut cache, &mut violations);
+    sort_dedup_hygiene(&mut violations);
+    violations
+}
+
+pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
+    let mut pkg_dirs = Vec::new();
+    for group in ["crates", "apps"] {
+        let dir = root.join(group);
+        if is_real_dir(&dir)
+            && let Ok(entries) = read_dir_paths_sorted(&dir)
+        {
+            for n in entries.into_iter().filter(|p| is_real_dir(p)).filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned)) {
+                pkg_dirs.push(format!("{group}/{n}"));
+            }
+        }
+    }
+    if is_real_dir(&root.join("xtask")) {
+        pkg_dirs.push(String::from("xtask"));
+    }
+    for pkg_rel in pkg_dirs {
+        check_banned_src_modules(root, &pkg_rel, cache, violations);
+        let tests_dir = root.join(&pkg_rel).join("tests");
+        let Ok(entries) = (is_real_dir(&tests_dir)).then(|| read_dir_paths_sorted(&tests_dir)).transpose() else { continue };
+        let Some(entries) = entries else { continue };
+        let is_special = |name: &str| {
+            name.starts_with("r10_")
+                || name.starts_with("human_wf_")
+                || name.contains("perf")
+                || SPECIAL_INTEGRATION_BINARIES.contains(&(pkg_rel.as_str(), name))
+        };
+        let mut general_bins = Vec::new();
+        for entry in entries {
+            let (Ok(meta), Some(fname)) = (std::fs::symlink_metadata(&entry), entry.file_name().and_then(|n| n.to_str())) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file()
+                && let Some(stem) = fname.strip_suffix(".rs")
+                && !is_special(stem)
+            {
+                general_bins.push((true, format!("{pkg_rel}/tests/{fname}")));
+            } else if meta.is_dir() && entry.join("main.rs").is_file() && !is_special(fname) {
+                general_bins.push((false, format!("{pkg_rel}/tests/{fname}/main.rs")));
+            }
+        }
+        general_bins.sort();
+        for (_, extra) in general_bins.into_iter().skip(1) {
+            push_hyg(
+                violations,
+                extra,
+                1,
+                "test-binary-sprawl",
+                "extra general integration test binary (add as a submodule of this crate's single integration suite)",
+            );
+        }
+
+        let mut all_test_rs = Vec::new();
+        let _ = walk_file_paths(
+            &tests_dir,
+            &|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')),
+            &|p| has_ext_ci(p, &["rs"]),
+            &mut all_test_rs,
+        );
+        for path in all_test_rs {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            let Ok(rel) = rel_slash(root, &path) else { continue };
+            if is_banned_test_stem(stem) {
+                push_hyg(
+                    violations,
+                    rel,
+                    1,
+                    "banned-test-filename",
+                    "test file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name test modules after domain behaviour",
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn check_lint_policy(root: &Path) -> Vec<HygieneViolation> {
+    let mut cache = WorkspaceRsCache::collect(root);
+    let mut violations = cache.walk_violations.clone();
+    check_lint_policy_cached(root, &mut cache, &mut violations);
+    sort_dedup_hygiene(&mut violations);
+    violations
+}
+
+pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
+    let has_string_slice_deny = std::fs::read_to_string(root.join("Cargo.toml")).ok().is_some_and(|src| {
+        parse_toml_entries(&src).into_iter().any(|e| matches!(e, TomlEntry::Leaf { path, value, .. } if path == ["workspace", "lints", "clippy", "string_slice"] && value.as_str() == Some("deny")))
+    });
+    if !has_string_slice_deny {
+        push_hyg(violations, "Cargo.toml", 1, "lint-policy", "string_slice = \"deny\"");
+    }
+    for group in ["crates", "apps"] {
+        let group_dir = root.join(group);
+        let Ok(meta) = std::fs::symlink_metadata(&group_dir) else { continue };
+        if meta.file_type().is_symlink() {
+            push_hyg(violations, group, 1, "io-error", "symlinked directory");
+            continue;
+        }
+        for path in read_dir_paths_sorted(&group_dir).unwrap_or_default() {
+            let (Some(dir_str), Ok(emeta)) = (path.file_name().and_then(|n| n.to_str()), std::fs::symlink_metadata(&path)) else { continue };
+            let pkg_rel = format!("{group}/{dir_str}");
+            if emeta.file_type().is_symlink() {
+                push_hyg(violations, pkg_rel, 1, "io-error", "symlinked crate directory");
+            } else if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
+                for rf in ["src/lib.rs", "src/main.rs"] {
+                    let rel = format!("{pkg_rel}/{rf}");
+                    if std::fs::symlink_metadata(root.join(&rel)).is_ok() {
+                        require_indexing_slicing_deny(root, &rel, cache, violations);
+                    }
+                }
+            }
+        }
+    }
+    if std::fs::symlink_metadata(root.join(DOC_SCREENSHOTS_REL)).is_ok() || root.join("crates/ui-egui").is_dir() {
+        require_indexing_slicing_deny(root, DOC_SCREENSHOTS_REL, cache, violations);
+    }
+    let files = cache.files.clone();
+    for rel in files {
+        let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/")) && rel.contains("/src/") || rel.starts_with("xtask/src/");
+        if !in_any && rel != DOC_SCREENSHOTS_REL {
+            continue;
+        }
+        let Some(file) = cache.get_mut(root, &rel) else {
+            push_hyg(violations, rel, 1, "io-error", "unreadable source file");
+            continue;
+        };
+        if let Some(m) = find_lint_escape(file.blanked(), "clippy::string_slice") {
+            let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
+            push_hyg(violations, rel.clone(), line, "lint-policy", "allow(clippy::string_slice)");
+        }
+        let in_strict = in_any && !LEGACY_INDEXING_ALLOWLIST.iter().any(|p| rel == *p || rel.starts_with(&format!("{p}/")));
+        if (in_strict || rel == DOC_SCREENSHOTS_REL)
+            && let Some(m) = find_lint_escape(file.prod(), "clippy::indexing_slicing")
+        {
+            let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
+            push_hyg(violations, rel, line, "lint-policy", "allow(clippy::indexing_slicing)");
+        }
+    }
+}
+
+fn require_indexing_slicing_deny(root: &Path, rel: &str, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
+    let full = root.join(rel);
+    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+        return push_hyg(violations, rel, 1, "io-error", "symlinked source file");
+    }
+    let Some(file) = cache.get_mut(root, rel) else {
+        return push_hyg(violations, rel, 1, "lint-policy", "#![deny(clippy::indexing_slicing)]");
+    };
+    let prod = file.prod();
+    let (bytes, mut i) = (prod.as_bytes(), 0usize);
+    loop {
+        i = skip_ws(bytes, i);
+        if bytes.get(i..i + 3) != Some(b"#![") {
+            break;
+        }
+        let Some(close) = find_matching_delim(bytes, i + 2, b'[', b']') else { break };
+        let compact: String = prod.get(i + 3..close).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        if ["deny(", "forbid("].iter().any(|kw| {
+            compact.strip_prefix(kw).and_then(|r| r.strip_suffix(')')).is_some_and(|l| l.split(',').any(|x| x == "clippy::indexing_slicing"))
+        }) {
+            return;
+        }
+        i = close + 1;
+    }
+    push_hyg(violations, rel, 1, "lint-policy", "#![deny(clippy::indexing_slicing)]");
+}
+
+fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
+    if !src.contains("allow") && !src.contains("expect") {
+        return None;
+    }
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = compact.as_bytes();
+    for attr in ["allow(", "expect("] {
+        let mut s = 0usize;
+        while let Some(rel) = compact.get(s..).and_then(|r| r.find(attr)) {
+            let (pos, inner_start) = (s + rel, s + rel + attr.len());
+            if (pos == 0 || !is_ident_byte(bytes[pos - 1]))
+                && let Some(close) = compact.get(inner_start..).and_then(|r| r.find(')'))
+            {
+                for item in compact.get(inner_start..inner_start + close).unwrap_or("").split(',') {
+                    if item == lint {
+                        return Some(lint.rsplit("::").next().unwrap_or(lint));
+                    }
+                    if matches!(item, "clippy::restriction" | "clippy::all" | "warnings") {
+                        return Some(if item == "warnings" { "warnings" } else { "clippy::" });
+                    }
+                }
+                s = inner_start + close + 1;
+            } else {
+                s = inner_start;
+            }
+        }
+    }
+    None
+}

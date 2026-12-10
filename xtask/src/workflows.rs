@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
 
 use crate::scan_util::{collect_files_no_symlinks, has_ext_ci, read_dir_paths_sorted, rel_slash_lossy, walk_rel_files};
 
@@ -182,7 +182,12 @@ fn is_shell_or_hook_rel(rel: &str) -> bool {
 }
 
 fn has_tool(bin: &str) -> bool {
-    Command::new(bin).arg("--version").output().is_ok_and(|o| o.status.success())
+    crate::dev_tool_command(bin)
+        .arg("--version")
+        .wall_timeout(Duration::from_secs(15))
+        .idle_timeout(Duration::from_secs(10))
+        .run()
+        .is_ok_and(|o| o.success)
 }
 
 fn run_linter_if_installed(
@@ -201,14 +206,21 @@ fn run_linter_if_installed(
         if require_lint {
             return Err(format!("`{bin}` is not installed in PATH (required when {REQUIRE_WORKFLOW_LINT_ENV}=1)"));
         }
-        println!("workflows: `{bin}` not found in PATH; skipping lint across {} file(s) (enforced when CI=true)", files.len());
         return Ok(false);
     }
-    let out = Command::new(bin).current_dir(root).args(pre_args).args(files).output().map_err(|e| format!("{bin}: {e}"))?;
-    if !out.status.success() {
+    let out = crate::dev_tool_command(bin)
+        .current_dir(root)
+        .args(pre_args.iter().copied())
+        .arg("--")
+        .args(files.iter().map(String::as_str))
+        .wall_timeout(Duration::from_secs(120))
+        .idle_timeout(Duration::from_secs(60))
+        .run()
+        .map_err(|e| format!("{bin}: {e}"))?;
+    if !out.success {
         return Err(format!(
-            "`{label}` failed ({}):\n{}",
-            out.status,
+            "`{label}` failed ({:?}):\n{}",
+            out.status_code,
             format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim()
         ));
     }
