@@ -345,7 +345,7 @@ pub(crate) fn wilcoxon_exact_p(n: usize, w_plus: usize, max_sum: usize, alternat
 
 /// Exact distribution-free two-sided Wilcoxon signed-rank order-statistic index `k` (1-based)
 /// and achieved coverage fraction for an untied sample of size `n <= 30` (Hollander, Wolfe & Chicken 2014, Ch. 3.3).
-pub(crate) fn wilcoxon_exact_hl_ci_rank(n: usize, confidence: ConfidenceLevel) -> (usize, f64) {
+fn wilcoxon_exact_hl_ci_rank(n: usize, confidence: ConfidenceLevel) -> (usize, f64) {
     let m = n * (n + 1) / 2;
     let half_m = m / 2;
     let mut ways = vec![0_u64; half_m + 1];
@@ -443,13 +443,6 @@ pub(crate) fn hodges_lehmann_one_sample_with_coverage(values: &[f64], confidence
     let lo_idx = k.saturating_sub(1).min(m - 1);
     let hi_idx = (m - k).min(m - 1);
     Ok((hl, Some((walsh[lo_idx], walsh[hi_idx])), actual_conf_pct))
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn hodges_lehmann_one_sample(values: &[f64], confidence: ConfidenceLevel) -> Result<(f64, Option<(f64, f64)>), StatsError> {
-    let (hl, ci, _) = hodges_lehmann_one_sample_with_coverage(values, confidence)?;
-    Ok((hl, ci))
 }
 
 /// Kolmogorov–Smirnov one-sample test against a known theoretical `Normal(mean, sd^2)` at `alpha = 0.05`.

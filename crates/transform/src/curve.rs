@@ -2119,7 +2119,10 @@ fn moving_average(ys: &[f64], window: usize, cancelled: Option<&AtomicBool>) -> 
         }
         max_abs = max_abs.max(v.abs());
     }
-    let scale = if max_abs > 1e150 || (max_abs > 0.0 && max_abs < 1e-150) { max_abs } else { 1.0 };
+    // Only upscale globally when the entire series is subnormal/tiny (`|v| < 1e-150`);
+    // global downscaling for large spikes (`max_abs > 1e150`) would flush unrelated small
+    // windows to zero or subnormals. Overflowing windows fall back to `sum::mean` below.
+    let scale = if max_abs > 0.0 && max_abs < 1e-150 { max_abs } else { 1.0 };
     let half_left = (window - 1) / 2;
     let half_right = window / 2;
     let mut swag = NeumaierSwag::with_capacity(window.min(n));
@@ -2146,7 +2149,8 @@ fn moving_average(ys: &[f64], window: usize, cancelled: Option<&AtomicBool>) -> 
             cur_start += 1;
         }
         let count = (target_end - target_start) as f64;
-        let avg = (swag.total() / count) * scale;
+        let total = swag.total();
+        let avg = if total.is_finite() { (total / count) * scale } else { sum::mean(&ys[target_start..target_end])? };
         out.push(avg);
     }
     Ok(out)
@@ -2734,5 +2738,25 @@ mod tests {
         let cancelled = std::sync::atomic::AtomicBool::new(true);
         let err = super::smooth_xy_cancellable(&pts, SmoothMethod::MovingAverage { window: 15 }, Some(&cancelled));
         assert!(matches!(err, Err(TransformError::Cancelled)));
+    }
+
+    #[test]
+    fn moving_average_preserves_small_windows_alongside_extreme_spikes() {
+        // CB-610: a single extreme spike (> 1e150) must not flush or degrade unrelated small windows,
+        // while windows containing overflowing spikes (e.g. [1e308, 1e308]) remain finite and exact.
+        let pts = vec![(0.0, 1e308), (1.0, 1e308), (2.0, 1e-20), (3.0, 1e-20), (4.0, 1e-20), (5.0, 1e-200), (6.0, 1e-200), (7.0, 1e-200)];
+        let ys: Vec<f64> = pts.iter().map(|p| p.1).collect();
+        let got = smooth_xy(&pts, SmoothMethod::MovingAverage { window: 3 }).unwrap();
+        for (i, &(_, y_got)) in got.iter().enumerate() {
+            let s = i.saturating_sub(1);
+            let e = (i + 2).min(ys.len());
+            let exp = curvebook_math::sum::mean(&ys[s..e]).unwrap();
+            assert!(y_got.is_finite(), "i={i}: non-finite {y_got}");
+            let rel_err = if exp == 0.0 { y_got.abs() } else { (y_got - exp).abs() / exp.abs() };
+            assert!(rel_err <= 1e-12, "i={i}: got={y_got:e} exp={exp:e} rel_err={rel_err:e}");
+        }
+        // Specifically verify the unrelated tiny windows did not flush to 0.0.
+        assert!((got[3].1 - 1e-20).abs() <= 1e-32, "got[3]={:e}", got[3].1);
+        assert!((got[6].1 - 1e-200).abs() <= 1e-212, "got[6]={:e}", got[6].1);
     }
 }

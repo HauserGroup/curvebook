@@ -9,7 +9,7 @@ mod stroke;
 mod tests;
 mod text;
 
-pub(crate) use self::image::render_raster_image;
+pub(crate) use self::image::{render_raster_image, render_raster_image_with_bounds};
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
