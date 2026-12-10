@@ -1,5 +1,5 @@
 //! Local JSON-lines control channel and publication clipboard/print payload builders
-//! (`docs/control-protocol.md`, `docs/evidence/platforms.md`).
+//! (`docs/control-protocol.md`, `docs/architecture.md`).
 
 mod dispatch;
 mod export_clipboard;

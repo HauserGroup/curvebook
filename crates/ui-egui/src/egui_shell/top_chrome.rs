@@ -6,6 +6,7 @@ mod dropdowns;
 mod icons;
 mod menu_parity;
 mod right_group;
+mod tier2_buttons;
 mod tier2_groups;
 mod tier2_ribbon;
 

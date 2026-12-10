@@ -9,7 +9,7 @@ use curvebook_engine::services::{
 use serde_json::{Map, Value, json};
 
 use crate::cmd_convert::{LoadedProject, load_project_from_path};
-use crate::error::CliError;
+use crate::error::{CliError, print_json_pretty};
 
 struct InfoArgs {
     file: String,
@@ -32,12 +32,11 @@ pub fn run_info(args: &[String]) -> Result<(), CliError> {
                 "sheet_count": sheets.len(),
                 "sheets": sheets,
             });
-            let text = serde_json::to_string_pretty(&payload).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-            println!("{text}");
+            print_json_pretty(&payload)?;
         } else {
             println!("File: {} (xlsx, {} sheet(s))", sanitize_terminal_text(&parsed.file), sheets.len());
             for s in &sheets {
-                let state_note = s.state.as_deref().map_or(String::new(), |st| format!(" [{st}]"));
+                let state_note = s.state.as_deref().map_or(String::new(), |st| format!(" [{}]", sanitize_terminal_text(st)));
                 println!("  [{}] `{}`{}", s.index, sanitize_terminal_text(&s.name), state_note);
             }
         }
@@ -47,8 +46,7 @@ pub fn run_info(args: &[String]) -> Result<(), CliError> {
 
     if parsed.json {
         let report = build_info_json(&parsed.file, &loaded);
-        let text = serde_json::to_string_pretty(&report).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-        println!("{text}");
+        print_json_pretty(&report)?;
     } else {
         print_info_human(&parsed.file, &loaded);
     }

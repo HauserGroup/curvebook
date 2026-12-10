@@ -12,7 +12,10 @@ use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::recovery::{ActiveJournalLease, is_lease_reclaimable};
 use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport, scan_recovery_root};
 use curvebook_platform::FileIdentity;
-use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
+use curvebook_ui_egui::control_io::host_routing::{
+    HostCommandRoute as DesktopCommandRoute, open_host_dialog as open_desktop_dialog, resolve_host_command_route as resolve_desktop_command_route,
+    resolve_renderable_sheet_id,
+};
 use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
 use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, dispatch_ui_command, normalize_beta_gui_locale};
 use serde_json::{Value, json};
@@ -29,7 +32,6 @@ use super::recovery::{
     open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, paths_contain_equivalent, paths_equal, recovery_owner_for_window,
     session_has_document,
 };
-use super::routing::{DesktopCommandRoute, open_desktop_dialog, resolve_desktop_command_route};
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
 use super::session::{DesktopWindowSession, configure_app_overrides, resolve_path_identity};
 use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, capture_desktop_pref_fingerprint};

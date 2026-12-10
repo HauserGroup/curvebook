@@ -6,7 +6,6 @@
 
 mod file_ops;
 mod recovery;
-mod routing;
 mod runtime;
 mod runtime_events;
 mod session;
@@ -15,23 +14,26 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub use curvebook_ui_egui::control_io::host_routing::{
+    HostCommandRoute as DesktopCommandRoute, HostDialogOpener as DesktopDialogOpener, match_routed_host_shortcut as match_routed_desktop_shortcut,
+    resolve_host_command_route as resolve_desktop_command_route,
+};
 pub use curvebook_ui_egui::os_integration::{
     NativeFileDialogKind, NativeFileDialogRequest, PlatformClipboardAdapter as OsClipboardAdapter,
     PlatformFileDialogAdapter as NativeFileDialogAdapter, StubPlatformFileDialogAdapter as StubNativeFileDialogAdapter,
 };
-#[cfg(test)]
-pub(crate) use file_ops::plan_all_tables_export_paths;
 pub use file_ops::{
     DEFAULT_TEMPLATE_FILE_NAME, NATIVE_IMAGE_FILE_EXTENSIONS, NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, StartupImportWarnings,
     execute_native_import_at_path, execute_native_import_at_path_with_params, menu_action_triggers_native_file_dialog,
     native_import_replaces_project_file_path, open_document_from_files, open_document_from_files_with_warnings,
 };
+#[cfg(test)]
+pub(crate) use file_ops::{export_entry_is_occupied_in_dir, plan_all_tables_export_names_in_dir};
 pub use recovery::{
     CONCURRENT_OPEN_NOTICE_PREFIX, allocate_fresh_isolated_journal_dir, claim_isolated_journal_dir, current_epoch_ms, default_recovery_ttl_ms,
     dir_has_active_lease, dir_has_unrecovered_crash, find_stale_recovery_dirs, format_recovery_failure_warning, open_dir_with_policy_safe_recovery,
     open_fresh_journal_for_seeded_session,
 };
-pub use routing::{DesktopCommandRoute, DesktopDialogOpener, match_routed_desktop_shortcut, resolve_desktop_command_route};
 pub use runtime::DesktopHostRuntime;
 pub use session::DesktopWindowSession;
 pub use types::{

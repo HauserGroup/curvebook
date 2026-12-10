@@ -168,6 +168,13 @@ impl CliError {
     }
 }
 
+/// Serialize `value` as pretty-printed JSON and print it to stdout (`CB-581`).
+pub(crate) fn print_json_pretty<T: Serialize + ?Sized>(value: &T) -> Result<(), CliError> {
+    let text = serde_json::to_string_pretty(value).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
+    println!("{text}");
+    Ok(())
+}
+
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

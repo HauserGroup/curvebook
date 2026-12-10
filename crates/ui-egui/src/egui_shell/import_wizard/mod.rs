@@ -341,7 +341,7 @@ pub fn render_import_or_convert_modal(
                     modal_cx.state.active_step = ImportWizardStep::ALL[idx + 1];
                     modal_cx.wiz.to_mut().stage = modal_cx.state.active_step.sync_backend_stage();
                     modal_cx.wiz_dirty = true;
-                } else {
+                } else if modal_cx.state.unstack_error.is_none() && modal_cx.state.parse_error.is_none() {
                     wizard_stages::commit_wizard_import(&mut modal_cx);
                 }
             } else {

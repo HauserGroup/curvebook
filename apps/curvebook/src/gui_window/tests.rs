@@ -905,31 +905,49 @@ fn gpu_startup_sentinel_steps_down_ladder_disarms_and_resets_on_upgrade() -> Res
         super::GpuStartupLoadOutcome::Loaded(super::GpuStartupState { in_progress: true, active_rung: super::GpuFallbackRung::Dx12Hardware, .. })
     ));
 
-    // 2. Simulated hard crash before frame 2 -> next launch steps down to Dx12Warp with a warning notice.
+    // 1b. CB-631: A concurrent live launch while `s1` still holds the startup lock must NOT
+    // misclassify `in_progress = true` as a crash, must NOT step down to WARP, and must NOT
+    // overwrite `gpu-startup-state.json`.
+    let before_peer = std::fs::read(&state_path)?;
+    let s_peer = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s_peer.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    assert!(s_peer.compatibility_notice().is_none());
+    s_peer.arm();
+    assert!(!s_peer.is_armed());
+    s_peer.mark_frame_survived();
+    assert_eq!(std::fs::read(&state_path)?, before_peer);
+    drop(s_peer);
+
+    // 2. Simulated hard crash before frame 2 (process exit releases OS lock) -> next launch steps down to Dx12Warp.
+    drop(s1);
     let s2 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s2.active_rung(), super::GpuFallbackRung::Dx12Warp);
     assert!(s2.compatibility_notice().is_some_and(|n| n.contains("WARP")));
     s2.arm();
+    drop(s2);
 
     // 3. Another crash -> steps down to Gl, then Vulkan.
     let s3 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s3.active_rung(), super::GpuFallbackRung::Gl);
     s3.arm();
+    drop(s3);
 
     let s4 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s4.active_rung(), super::GpuFallbackRung::Vulkan);
     s4.arm();
-    // Surviving frame 2 disarms and persists last_good_rung = Some(Vulkan).
+    // Surviving frame 2 disarms, persists last_good_rung = Some(Vulkan), and releases the OS lock.
     s4.mark_frame_survived();
     assert!(!s4.is_armed());
 
     // 4. Subsequent launch on the same version reuses last_good_rung = Vulkan.
     let s5 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s5.active_rung(), super::GpuFallbackRung::Vulkan);
+    drop(s5);
 
     // 5. Version upgrade resets ladder back to Dx12Hardware.
     let s6 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.5", false);
     assert_eq!(s6.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    drop(s6);
 
     // 6. Explicit WGPU_BACKEND override bypasses sentinel without mutating the file on disk.
     let before_override = std::fs::read(&state_path)?;

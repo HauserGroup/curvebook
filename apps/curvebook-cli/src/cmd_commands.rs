@@ -89,8 +89,7 @@ pub fn run_commands(args: &[String]) -> Result<(), CliError> {
             "count": items.len(),
             "commands": items,
         });
-        let text = serde_json::to_string_pretty(&payload).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-        println!("{text}");
+        crate::error::print_json_pretty(&payload)?;
     } else {
         for spec in &specs {
             let effects = spec.effects.flag_names();
@@ -171,8 +170,7 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
         {
             obj.insert(String::from("warnings"), json!(warnings));
         }
-        let text = serde_json::to_string_pretty(&payload).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-        println!("{text}");
+        crate::error::print_json_pretty(&payload)?;
     } else if let Some(path) = saved_out {
         println!("{} (saved to {path})", outcome.message);
     } else {

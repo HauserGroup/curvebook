@@ -32,7 +32,7 @@ use super::{ControlCallError, engine_error_detail};
 
 const CROP_MARGIN_PT: f64 = 18.0;
 
-/// Physical-size print spool specification (`docs/evidence/platforms.md` `G10`).
+/// Physical-size print spool specification (`docs/implementation/graphing-and-layouts.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrintJobSpec {
     pub sheet_ids: Vec<SheetId>,
@@ -364,25 +364,12 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     let mut spec = ExportOptionsSpec::new(format);
     spec.sheet_id = opt_non_empty_str_param(params, &["sheet_id", "sheetId"])?.map(SheetId::new);
     if let Some(req_sec) = require_section {
-        let matches_section = |sec: SheetSection| -> Result<bool, ControlCallError> {
-            match req_sec.to_ascii_lowercase().as_str() {
-                "results" | "analyses" => Ok(sec == SheetSection::Analyses),
-                "graphs" | "layouts" | "visual" => Ok(matches!(sec, SheetSection::Graphs | SheetSection::Layouts)),
-                "data" => Ok(sec == SheetSection::Data),
-                "info" => Ok(sec == SheetSection::Info),
-                _ => Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("unsupported doc.export `require_section` '{req_sec}'; expected 'results', 'analyses', 'graphs', 'layouts', 'visual', 'data', or 'info'"),
-                )
-                .into()),
-            }
-        };
         // Validate the requested section name even if `sheet_id` was omitted.
-        let _ = matches_section(SheetSection::Data)?;
+        let _ = match_export_require_section(req_sec, SheetSection::Data)?;
         if let Some(ref target_id) = spec.sheet_id {
             let actual = app.document().sheet_section(target_id);
             let ok = match actual {
-                Some(sec) => matches_section(sec)?,
+                Some(sec) => match_export_require_section(req_sec, sec)?,
                 None => false,
             };
             if !ok {
@@ -444,6 +431,7 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         None
     };
 
+    let is_all_graphs = spec.all_graphs;
     let request = spec.into_artifact_request(app.document(), true)?;
     let is_delimited = matches!(format, DocumentExportFormat::Csv | DocumentExportFormat::Tsv);
     let artifact = export_document_artifact(app.document(), &request, None, "doc.export").map_err(|err| {
@@ -454,7 +442,21 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         }
     })?;
 
-    let section_label = app.document().sheet_section(&SheetId::new(&artifact.target_id)).map(|sec| match sec {
+    let resolved_section = if is_all_graphs { Some(SheetSection::Graphs) } else { app.document().sheet_section(&SheetId::new(&artifact.target_id)) };
+    // `CB-604`: Enforce `require_section` on the resolved target sheet even when `sheet_id` was omitted.
+    if let Some(req_sec) = require_section {
+        let ok = match resolved_section {
+            Some(sec) => match_export_require_section(req_sec, sec)?,
+            None => false,
+        };
+        if !ok {
+            return Err(
+                EngineError::with_code(ErrorCode::NotFound, format!("sheet '{}' not found in section '{req_sec}'", artifact.target_id)).into()
+            );
+        }
+    }
+
+    let section_label = resolved_section.map(|sec| match sec {
         SheetSection::Data => "data",
         SheetSection::Info => "info",
         SheetSection::Analyses => "results",
@@ -667,6 +669,22 @@ fn compute_uniform_pdf_boxes(trim_sizes: &[(f64, f64)], outer_margin: f64, bleed
     (Some(trim_box), Some(bleed_box))
 }
 
+fn match_export_require_section(req_sec: &str, sec: SheetSection) -> Result<bool, ControlCallError> {
+    match req_sec.to_ascii_lowercase().as_str() {
+        "results" | "analyses" => Ok(sec == SheetSection::Analyses),
+        "graphs" => Ok(sec == SheetSection::Graphs),
+        "layouts" => Ok(sec == SheetSection::Layouts),
+        "visual" => Ok(matches!(sec, SheetSection::Graphs | SheetSection::Layouts)),
+        "data" => Ok(sec == SheetSection::Data),
+        "info" => Ok(sec == SheetSection::Info),
+        _ => Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("unsupported doc.export `require_section` '{req_sec}'; expected 'results', 'analyses', 'graphs', 'layouts', 'visual', 'data', or 'info'"),
+        )
+        .into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::ErrorCode;
@@ -700,5 +718,23 @@ mod tests {
             Ok(v) => panic!("unknown require_section must return BadInput, got {v}"),
         };
         assert_eq!(err_bad.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
+
+        // CB-604: omitted sheet_id resolves active sheet (d1, Data), so require_section="results" must fail.
+        app.execute_command("sheet.select", json!({ "sheet_id": "d1" })).expect("select data");
+        let err_omitted = match handle_doc_export(&app, &json!({ "format": "json", "require_section": "results" })) {
+            Err(e) => e,
+            Ok(v) => panic!("omitted sheet_id resolving to data with require_section=results must return NotFound, got {v}"),
+        };
+        assert_eq!(err_omitted.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::NotFound)));
+
+        // CB-604: "graphs" and "layouts" must be matched distinctly (while "visual" accepts either).
+        app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" })).expect("create graph");
+        app.execute_command("layout.create", json!({ "sheet_id": "l1", "title": "L1" })).expect("create layout");
+        assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "require_section": "graphs" })).is_ok());
+        assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "layouts" })).is_ok());
+        assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "require_section": "visual" })).is_ok());
+        assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "visual" })).is_ok());
+        assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "graphs" })).is_err());
+        assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "require_section": "layouts" })).is_err());
     }
 }

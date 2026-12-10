@@ -354,17 +354,29 @@ pub(super) fn compute_fit_alerts(
         }
         alerts.push(msg);
     } else if let Some((method, curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })) = nl.effective_comparison()
-        && matches!(method, curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF | curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest)
-        && (nl.custom_dsl.is_some() || curvebook_fit::builtin_nesting_relation(&nl.equation_id, &alternative_equation_id).is_none())
     {
-        let msg = format!(
-            "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models (`{}` vs. `{alternative_equation_id}` are not nested). Switch to AICc or pick a nested equation.",
-            if nl.custom_dsl.is_some() { "custom_equation" } else { nl.equation_id.as_str() }
-        );
-        if blocking.is_none() {
-            blocking = Some(msg.clone());
+        if nl.custom_dsl.is_none() && alternative_equation_id == nl.equation_id {
+            let msg = format!(
+                "Comparison alert: alternative equation cannot be the same as the primary equation (`{alternative_equation_id}`). Select a different alternative equation on the Compare tab."
+            );
+            if blocking.is_none() {
+                blocking = Some(msg.clone());
+            }
+            alerts.push(msg);
+        } else if matches!(
+            method,
+            curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF | curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest
+        ) && (nl.custom_dsl.is_some() || curvebook_fit::builtin_nesting_relation(&nl.equation_id, &alternative_equation_id).is_none())
+        {
+            let msg = format!(
+                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models (`{}` vs. `{alternative_equation_id}` are not nested). Switch to AICc or pick a nested equation.",
+                if nl.custom_dsl.is_some() { "custom_equation" } else { nl.equation_id.as_str() }
+            );
+            if blocking.is_none() {
+                blocking = Some(msg.clone());
+            }
+            alerts.push(msg);
         }
-        alerts.push(msg);
     }
     (alerts, blocking)
 }
