@@ -9,7 +9,7 @@ The Statistical Philosophy sets out how CurveBook should handle statistics: whic
 
 How requirements are implemented belongs in the roadmap. How results are drawn belongs in the figure spec, and how the interface behaves belongs in [`interface-design.md`](interface-design.md).
 
-**Ideas beyond statistics.** A paper can suggest something worth adding to CurveBook even when it is not a statistical principle or requirement: a kind of figure, an interface behaviour, a new analysis, or a better workflow. Such an idea is not dropped because it falls outside these files. The triage reports it to the maintainer, who decides whether and where it goes (the roadmap, the figure spec, or `interface-design.md`).
+**Ideas beyond statistics.** A paper can suggest something worth adding to CurveBook even when it is not a statistical principle or requirement: a kind of figure, an interface behaviour, a new analysis, or a better workflow. Such an idea is not dropped because it falls outside these files. The triage reports it to the maintainer, who decides whether and where it goes (the roadmap, the figure spec, or `interface-design.md`). Until the maintainer places an idea, it is listed under [Ideas reported](statistical-philosophy-sources.md#ideas-reported) in the sources file, so it is not lost.
 
 **How this document is written.** The Statistical Philosophy is three files, and each kind of content lives in exactly one of them:
 
@@ -17,7 +17,7 @@ How requirements are implemented belongs in the roadmap. How results are drawn b
 |---|---|
 | This file | Vision, foundations, practices CurveBook should make harder, principles (statement and rationale), open questions, references |
 | [`statistical-philosophy-requirements.md`](statistical-philosophy-requirements.md) | Requirements (title, rule, strength, check) and the deviations from them |
-| [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) | For each source: the version read, and the passage, figure, or table each item rests on |
+| [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) | For each source: the version read, and the passage, figure, or table each item rests on; ideas reported but not yet placed |
 
 Other files refer to an item only by its ID (`SP1`, `SP1.1`, `SPD1`, `SPA1`) or open-question number, never by restating it. These rules keep the files short:
 - **Triage each paper.** Every triage begins with a summary of the paper in two or three sentences, whatever the verdict. A paper may then (0) add nothing new, which is always an acceptable verdict: it is then only listed as read in the sources file's table of versions read, so it is not read again. Otherwise, in order of preference, it (1) strengthens an existing requirement, open question, or practice in §2.5, adding only a citation there; (2) adds a requirement, if it brings a new, checkable rule that no existing requirement can be widened to cover, or adds a practice to §2.5 that no listed practice covers; (3) belongs elsewhere: drawing in the figure spec, interface behaviour in `interface-design.md`, a per-method default in the register of defaults; if that document does not exist yet, record no rows, and let the versions-read note name the pages to return to; or (4) becomes a foundation, only if it adds an argument the principles rest on.

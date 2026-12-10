@@ -424,19 +424,6 @@ The demonstration re-analyses a survey study in psychology, and uses *P* values 
 | Open question 1, SP4.2 | — | Showing the familiar test beside its alternative is an honest replacement for choosing a test from a normality check (Rochon et al., 2012). | ours |
 | Open question 4 | — | Laboratory data have a smaller but real multiverse: exclusions, normalisation, transforms, outlier rules, and (once curve fitting is unpinned) fit constraints. | ours (the paper's example is survey coding) |
 
-## Weissgerber, Milic, Winham & Garovic (2015)
-
-A perspective resting on a systematic review of 703 papers in physiology journals (methods in the unread supplement). It names commercial software, which CurveBook's documents do not.
-
-| Used in | Locator | Claim | Kind |
-|---|---|---|---|
-| Open question 8, SPA9 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
-| Open question 8, SPA9 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
-| Open question 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
-| Open question 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
-| SP2.3, SPA11 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
-| SP2.3 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
-
 ## Vaux (2012), "Know when your numbers are significant"
 
 A reviewer's comment for cell and molecular biologists, by a co-author of Cumming et al. (2007).
@@ -463,6 +450,31 @@ A reviewer's comment for cell and molecular biologists, by a co-author of Cummin
 | SP5.3 | §3.3.2, p. 6 | Discuss both ends of an interval, ignore whether it contains the null, and remember the interval is itself an estimate resting on assumptions. | stated |
 | §1.2 "Modest" | §3.3.2, p. 6; §3.4, p. 7 | One study is rarely enough or definitive. | stated |
 | §2.4 | §5, p. 9 | Tools added alongside the familiar ones are more likely to be adopted than outright replacements. | stated |
+
+## Weissgerber, Milic, Winham & Garovic (2015)
+
+A perspective resting on a systematic review of 703 papers in physiology journals (methods in the unread supplement). It names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 8, SPA9 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
+| Open question 8, SPA9 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
+| Open question 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
+| Open question 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
+| SP2.3, SPA11 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
+| SP2.3 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
+
+## Ideas reported
+
+Ideas a triage reported that are not statistical principles or requirements ("Ideas beyond statistics" in the Statistical Philosophy). Each stays here until the maintainer places it (the roadmap, the figure spec, or `interface-design.md`) or declines it; its status then records where it went.
+
+| Idea | Source | Possible home | Status |
+|---|---|---|---|
+| A sensitivity analysis (E-value) for the relative risk in contingency tables: how strongly an unmeasured confounder would have to be tied to both exposure and outcome to explain the association away | VanderWeele & Ding 2017, Table 1, p. 4 | Roadmap (new analysis) | Open |
+| A Bayesian estimate for a proportion: a beta prior updated by successes and failures, with a credible interval | López Puga et al. 2015b, pp. 377–378 | Roadmap, once virtue V5 is taken up | Open |
+| A probability plot for contingency tables: column widths for one variable, stacked proportions for the other | López Puga et al. 2015a, Fig. 1, p. 277 | Figure spec | Open |
+| Expected counting error for count data (live and dead cells, colonies, cells per field): the binomial or Poisson SD shown beside the observed spread | Vaux 2012, glossary, p. 181 | Roadmap (descriptive output) | Open |
+| Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9 | `interface-design.md` | Open |
 
 ---
 
