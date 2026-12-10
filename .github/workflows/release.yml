@@ -407,7 +407,8 @@ jobs:
           python3 ./packaging/mcpb/package.py \
             --platform macos \
             --arch universal \
-            --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli
+            --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli \
+            --font-licenses-dir target/macos-package/CurveBook.app/Contents/Resources
       - name: Scan macOS release assets
         if: needs.git-sources.outputs.allow_signing != 'true'
         run: cargo run --locked -p xtask -- release-scan --no-checksums --report dist/scan-report-macos-universal.json dist/release
@@ -558,7 +559,8 @@ jobs:
           python3 ./packaging/mcpb/package.py \
             --platform macos \
             --arch universal \
-            --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli
+            --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli \
+            --font-licenses-dir target/macos-package/CurveBook.app/Contents/Resources
       - name: Install Rust toolchain for release-scan
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -668,7 +670,8 @@ jobs:
           & $py ./packaging/mcpb/package.py `
             --platform windows `
             --arch $env:MATRIX_ARCH `
-            --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe"
+            --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe" `
+            --font-licenses-dir "target/windows-package/$env:MATRIX_ARCH/docs"
           if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
       - name: Scan Windows release assets
         if: needs.git-sources.outputs.allow_signing != 'true'
@@ -908,7 +911,8 @@ jobs:
           & $py ./packaging/mcpb/package.py `
             --platform windows `
             --arch $env:MATRIX_ARCH `
-            --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe"
+            --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe" `
+            --font-licenses-dir "target/windows-package/$env:MATRIX_ARCH/docs"
           if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
       - name: Install Rust toolchain for release-scan
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -956,7 +960,7 @@ jobs:
         with:
           usesh: true
           envs: 'CURVEBOOK_VERSION'
-          prepare: pkg install -y bash curl git pkgconf rustup-init
+          prepare: pkg install -y bash curl git pkgconf python3 rustup-init
           run: |
             set -eu
             rustup-init -y --profile minimal --default-toolchain 1.99.1 --no-modify-path

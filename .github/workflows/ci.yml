@@ -325,6 +325,47 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  bundled-export-fonts:
+    name: CI / bundled export fonts
+    needs: [classify]
+    if: needs.classify.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          reclaim-disk: 'true'
+          install-gui-libs: 'true'
+          install-nextest: 'true'
+      - name: Stage pinned Liberation Sans 2.1.5 export fonts
+        run: |
+          set -euo pipefail
+          ./packaging/fonts/stage-export-fonts.sh --stage-dir "$RUNNER_TEMP/curvebook-export-fonts"
+      - name: Build bundled-export-font test archive
+        env:
+          CURVEBOOK_FONTS_DIR: ${{ runner.temp }}/curvebook-export-fonts
+          CURVEBOOK_FONTS_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          cargo nextest archive --locked \
+            -p curvebook-text \
+            -p curvebook-render \
+            -p curvebook-svg \
+            -p curvebook-pdf \
+            -p curvebook-cli \
+            --lib --tests \
+            --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
+      - name: Run bundled-export-font tests without runtime CURVEBOOK_FONTS_DIR
+        run: |
+          set -euo pipefail
+          env -u CURVEBOOK_FONTS_DIR -u CURVEBOOK_FONTS_REQUIRED \
+            cargo nextest run --locked --profile ci --no-fail-fast \
+            --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
+
   release-performance:
     name: CI / release performance
     needs: [classify]
@@ -413,7 +454,7 @@ jobs:
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           usesh: true
-          prepare: pkg install -y bash curl git pkgconf rustup-init
+          prepare: pkg install -y bash curl git pkgconf python3 rustup-init
           run: |
             set -eu
             rustup-init -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
@@ -465,7 +506,7 @@ jobs:
   gate:
     # Keep the existing required-check name while requiring every stage to succeed.
     name: Workspace CI gate
-    needs: [classify, build, checks-independent, checks, release-performance, freebsd, windows-arm64, docs-policy, search]
+    needs: [classify, build, checks-independent, checks, bundled-export-fonts, release-performance, freebsd, windows-arm64, docs-policy, search]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -479,6 +520,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           CHECKS_INDEPENDENT_RESULT: ${{ needs.checks-independent.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
+          BUNDLED_EXPORT_FONTS_RESULT: ${{ needs.bundled-export-fonts.result }}
           RELEASE_PERF_RESULT: ${{ needs.release-performance.result }}
           NEEDS_RELEASE_PERF: ${{ needs.classify.outputs.needs_release_perf }}
           FREEBSD_RESULT: ${{ needs.freebsd.result }}
@@ -497,6 +539,7 @@ jobs:
             echo "| build | ${BUILD_RESULT} |"
             echo "| checks-independent (lint, doctests, features, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
             echo "| checks (tests, performance) | ${CHECKS_RESULT} |"
+            echo "| bundled-export-fonts | ${BUNDLED_EXPORT_FONTS_RESULT} |"
             echo "| release-performance | ${RELEASE_PERF_RESULT} |"
             echo "| docs-policy | ${DOCS_POLICY_RESULT} |"
             echo "| search | ${SEARCH_RESULT} |"
@@ -513,6 +556,7 @@ jobs:
             test "$BUILD_RESULT" = success
             test "$CHECKS_INDEPENDENT_RESULT" = success
             test "$CHECKS_RESULT" = success
+            test "$BUNDLED_EXPORT_FONTS_RESULT" = success
             if [ "$NEEDS_RELEASE_PERF" = true ]; then
               test "$RELEASE_PERF_RESULT" = success
             fi

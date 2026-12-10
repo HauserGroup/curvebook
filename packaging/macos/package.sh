@@ -46,13 +46,31 @@ esac
 
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
+stage_export_fonts() {
+  if [[ -n "${CURVEBOOK_FONTS_DIR:-}" ]]; then
+    [[ -f "$CURVEBOOK_FONTS_DIR/fonts/manifest.txt" ]] || {
+      echo "error: CURVEBOOK_FONTS_DIR ($CURVEBOOK_FONTS_DIR) missing fonts/manifest.txt" >&2
+      exit 1
+    }
+  else
+    local stage_dir="$CARGO_TARGET_DIR/export-fonts-stage"
+    env \
+      -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
+      -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
+      -u KEYCHAIN_PASSWORD -u MACOS_KEYCHAIN -u MACOS_SIGN_IDENTITY \
+      "$ROOT/packaging/fonts/stage-export-fonts.sh" --stage-dir "$stage_dir"
+    export CURVEBOOK_FONTS_DIR="$stage_dir"
+  fi
+  export CURVEBOOK_FONTS_REQUIRED=1
+}
+
 build_release_binaries() {
   local args=() t
   for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
+  stage_export_fonts
   # Scrub signing/notarization credentials before invoking Cargo so dependency build.rs/proc-macros never observe them (GAP-05-02).
   (
     cd "$ROOT" && env \
-      -u CURVEBOOK_FONTS_DIR -u CURVEBOOK_FONTS_REQUIRED \
       -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
       -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
       -u KEYCHAIN_PASSWORD -u MACOS_KEYCHAIN -u MACOS_SIGN_IDENTITY \
@@ -212,6 +230,8 @@ PYEOF
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 copy_docs "$APP/Contents/Resources"
+stage_export_fonts
+copy_font_licences "$APP/Contents/Resources"
 
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/curvebook-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/curvebook"
