@@ -410,7 +410,7 @@ The demonstration re-analyses a survey study in psychology, and uses *P* values 
 | §2.4 | §3.3.1, p. 5 | The editorial quotes Gelman and Hennig (2017) on the cost of pursuing only the appearance of objectivity. | stated |
 | SP5.3 | §3.3.2, p. 6 | Discuss both ends of an interval, ignore whether it contains the null, and remember the interval is itself an estimate resting on assumptions. | stated |
 | §1.2 "Modest" | §3.3.2, p. 6; §3.4, p. 7 | One study is rarely enough or definitive. | stated |
-| §2.4, open question 1 | §5, p. 9 | Tools added alongside the familiar ones are more likely to be adopted than outright replacements. | stated |
+| §2.4 | §5, p. 9 | Tools added alongside the familiar ones are more likely to be adopted than outright replacements. | stated |
 
 ---
 
