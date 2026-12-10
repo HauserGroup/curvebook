@@ -1,0 +1,68 @@
+[package]
+name = "curvebook-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+curvebook-doc = { path = "../crates/doc" }
+curvebook-fit = { path = "../crates/fit" }
+curvebook-format = { path = "../crates/format" }
+
+# Keep the fuzz crate isolated from the root workspace so nightly libfuzzer-sys
+# never interferes with pinned stable builds, cargo-deny, or xtask layer checks.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "open_archive"
+path = "fuzz_targets/open_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_pzfx"
+path = "fuzz_targets/import_pzfx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_foreign_archive"
+path = "fuzz_targets/import_foreign_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_xlsx"
+path = "fuzz_targets/import_xlsx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_csv"
+path = "fuzz_targets/import_csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_xml"
+path = "fuzz_targets/parse_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fit_dsl"
+path = "fuzz_targets/fit_dsl.rs"
+test = false
+doc = false
+bench = false
