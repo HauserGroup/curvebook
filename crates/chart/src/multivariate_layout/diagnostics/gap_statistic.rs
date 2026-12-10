@@ -130,11 +130,12 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         } else {
             ((x_opt_pt + 4.0).min(r.right() - 28.0), TextAnchor::Start)
         };
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(k_text),
             anchor_pt: PointPt::new(lbl_x, r.y + 11.0),
             anchor,
-            font_size_pt: 8.0,
+            font_size_pt: style.threshold_label_pt,
             rotation_deg: 0.0,
             color: accent,
         }));

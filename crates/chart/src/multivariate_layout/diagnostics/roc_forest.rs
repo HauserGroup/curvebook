@@ -80,11 +80,12 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc:
         });
     }
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: parse_markup(&format!("<b>AUC = {auc:.3}</b>")),
         anchor_pt: PointPt::new(r.right() - 8.0, r.bottom() - 12.0),
         anchor: TextAnchor::End,
-        font_size_pt: 9.0,
+        font_size_pt: style.roc_auc_pt,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
@@ -362,6 +363,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         emit_vertical_ref_line(scene, &x_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
     }
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let row_h = r.height / (entries.len() as f64);
     let primary_col = graph.spec.palette.color_at(0);
     let pooled_col = graph.spec.palette.color_at(1);
@@ -377,7 +379,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             rich: label_rich,
             anchor_pt: PointPt::new(r.x - 6.0, cy + 3.0),
             anchor: TextAnchor::End,
-            font_size_pt: 8.0,
+            font_size_pt: style.forest_label_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -386,7 +388,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             rich: RichText::plain(ci_text.clone()),
             anchor_pt: PointPt::new(r.right() + 6.0, cy + 3.0),
             anchor: TextAnchor::Start,
-            font_size_pt: 7.5,
+            font_size_pt: style.dense_pt,
             rotation_deg: 0.0,
             color: Rgba8::rgb(35, 35, 35),
         }));

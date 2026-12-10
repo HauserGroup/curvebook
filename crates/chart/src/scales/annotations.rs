@@ -617,7 +617,8 @@ fn rect_is_finite_nonneg(rect: RectPt) -> bool {
 pub fn render_annotations(annotations: &[GraphAnnotation], doc: &ProjectDocument, primary_id: Option<&SheetId>, scene: &mut ChartScene) {
     let info_id = resolve_paired_info_id(doc, primary_id);
     let mut budget = AnnotationBudget::default();
-    if let Err(err) = render_annotations_with_budget(annotations, doc, info_id, &mut budget, scene) {
+    let style = crate::resolve_layout_figure_style(doc);
+    if let Err(err) = render_annotations_with_budget(annotations, doc, info_id, &style, &mut budget, scene) {
         scene.warnings.push(ChartWarning::new("embedded_table_budget_exceeded", err.to_string()));
     }
 }
@@ -628,16 +629,17 @@ pub(crate) fn render_annotations_with_budget(
     annotations: &[GraphAnnotation],
     doc: &ProjectDocument,
     info_id: Option<&SheetId>,
+    style: &crate::ResolvedFigureStyle,
     budget: &mut AnnotationBudget,
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
     for ann in annotations {
         match ann {
             GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
-                render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, scene);
+                render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
             }
             GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color } => {
-                render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, scene);
+                render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, style, scene);
             }
             GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
                 render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
@@ -721,7 +723,15 @@ pub(crate) fn parse_multiline_markup(body: &str) -> Vec<RichText> {
     lines
 }
 
-fn render_textbox_annotation(rect: RectPt, markdown: &str, bordered: bool, doc: &ProjectDocument, info_id: Option<&SheetId>, scene: &mut ChartScene) {
+fn render_textbox_annotation(
+    rect: RectPt,
+    markdown: &str,
+    bordered: bool,
+    doc: &ProjectDocument,
+    info_id: Option<&SheetId>,
+    style: &crate::ResolvedFigureStyle,
+    scene: &mut ChartScene,
+) {
     if !rect_is_finite_nonneg(rect) {
         scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped TextBox annotation with non-finite bounds"));
         return;
@@ -731,13 +741,13 @@ fn render_textbox_annotation(rect: RectPt, markdown: &str, bordered: bool, doc: 
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(rect),
             fill: Some(FillPaint::solid(Rgba8::rgba(255, 255, 255, 240))),
-            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.8)),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, style.border_pt)),
             clip: None,
         });
     }
     let expanded = resolve_template_hooks_with_info(markdown, doc, info_id);
     let (align, explicit_size, body) = parse_text_box_directives(&expanded);
-    let font_size = explicit_size.unwrap_or(8.5_f64);
+    let font_size = explicit_size.unwrap_or(style.annotation_pt);
     let line_h = font_size * 1.3;
     let (anchor_x, anchor) = match align {
         TextBoxAlign::Left => (rect.x + 4.0, TextAnchor::Start),
@@ -772,6 +782,7 @@ fn render_line_or_arrow_annotation(
     arrowhead: bool,
     dash: LineDashStyle,
     color: Rgba8,
+    style: &crate::ResolvedFigureStyle,
     scene: &mut ChartScene,
 ) {
     if !start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite() {
@@ -780,7 +791,7 @@ fn render_line_or_arrow_annotation(
     }
     let p0 = PointPt::new(start_pt.0, start_pt.1);
     let p1 = PointPt::new(end_pt.0, end_pt.1);
-    let stroke = StrokePaint { color, width_pt: 1.25, dash, cap: LineCap::Round, join: LineJoin::Round };
+    let stroke = StrokePaint { color, width_pt: style.arrow_pt, dash, cap: LineCap::Round, join: LineJoin::Round };
     scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
 
     if arrowhead {

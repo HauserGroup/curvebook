@@ -1744,6 +1744,9 @@ pub struct GraphSpec {
     /// Configuration for [`DiagnosticPlotKind::Volcano`] (natural cutoffs, non-overlapping hit labels, colors, and omics-scale NS rendering).
     #[serde(default, skip_serializing_if = "is_default_volcano_spec")]
     pub volcano: VolcanoSpec,
+    /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
+    #[serde(default)]
+    pub figure_style: crate::figure_style::FigureStyle,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -1898,6 +1901,7 @@ impl GraphSpec {
             estimation_paired_lines: false,
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
+            figure_style: crate::figure_style::FigureStyle::default(),
             custom_title: false,
         }
     }
@@ -2409,6 +2413,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             estimation: EstimationPlotSpec,
             #[serde(default)]
             volcano: VolcanoSpec,
+            #[serde(default)]
+            figure_style: crate::figure_style::FigureStyle,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -2448,7 +2454,9 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             estimation_paired_lines: raw.estimation_paired_lines,
             estimation: raw.estimation,
             volcano: raw.volcano,
+            figure_style: raw.figure_style,
         };
+        spec.figure_style.validate().map_err(serde::de::Error::custom)?;
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)
     }

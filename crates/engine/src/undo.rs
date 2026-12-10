@@ -76,7 +76,7 @@ pub(crate) struct UndoSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum UndoPayload {
-    Snapshot(UndoSnapshot),
+    Snapshot(Box<UndoSnapshot>),
     CellDelta(SingleCellDelta),
 }
 
@@ -123,7 +123,7 @@ impl UndoEntry {
         let cell_slots = document_allocated_cell_slots(&doc);
         let checkpoint_bytes = document_checkpoint_bytes(&doc);
         Self(Arc::new(UndoEntryInner {
-            payload: UndoPayload::Snapshot(UndoSnapshot { doc, omit_checkpoints, omit_image_assets }),
+            payload: UndoPayload::Snapshot(Box::new(UndoSnapshot { doc, omit_checkpoints, omit_image_assets })),
             file_path,
             file_fingerprint,
             cell_slots,
@@ -169,7 +169,8 @@ impl UndoEntry {
             Err(shared) => (*shared).clone(),
         };
         match inner.payload {
-            UndoPayload::Snapshot(UndoSnapshot { doc: prev_doc, omit_checkpoints, omit_image_assets }) => {
+            UndoPayload::Snapshot(snap) => {
+                let UndoSnapshot { doc: prev_doc, omit_checkpoints, omit_image_assets } = *snap;
                 let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
                     (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
                     (None, None) => true,

@@ -447,6 +447,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     let x_ticks = build_aligned_x_ticks(graph, &data);
     render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, x_ticks.as_deref());
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let series_count = data.series.len();
     let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, series_count, graph.spec.histogram.multi_series_mode);
     let source_id: SheetId = graph.spec.primary_source_sheet_id.clone();
@@ -456,7 +457,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
             let dodged = series_count >= 2 && matches!(graph.spec.histogram.multi_series_mode, HistogramMultiSeriesMode::SideBySide);
             for (s_pos, s) in data.series.iter().enumerate() {
                 let fill = FillPaint::solid(s.color.with_alpha(alpha_u8));
-                let stroke = StrokePaint::solid(s.border_color, 0.9);
+                let stroke = StrokePaint::solid(s.border_color, style.data_line_pt);
                 for (b_idx, bin) in s.bins.iter().enumerate() {
                     let (_, x0_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
                     let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
@@ -517,7 +518,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                         value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
                     });
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, 1.8), r);
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, style.fit_curve_pt), r);
                 for &pt in &poly {
                     emit_marker(&mut scene.primitives, pt, &marker, Some(r));
                 }
@@ -548,7 +549,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                     let (_, x1, _) = x_axis.map_clamped_to_nearest(last.edge_high);
                     poly.push(PointPt::new(x1, y_zero_pt));
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), 1.6), r);
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), style.step_outline_pt), r);
             }
         }
     }

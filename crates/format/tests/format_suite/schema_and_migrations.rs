@@ -1643,3 +1643,71 @@ fn r1_s01_07_color_ramp_serde_json_validation_and_normalization() {
         ]
     );
 }
+
+#[test]
+fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v13() -> TestResult {
+    use curvebook_chart::compile_graph;
+    use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+
+    // 1. Build a representative project with per-element values and compile before migration.
+    let mut doc = base_image_project();
+    let gs = &mut doc.graph_sheets[0];
+    if let Some(series) = gs.spec.series.first_mut()
+        && let Some(eb) = series.y_error_bars.as_mut()
+    {
+        eb.stroke_width_pt = 1.75;
+        eb.cap_width_pt = 5.5;
+    }
+    let pre_scene = compile_graph(&doc.graph_sheets[0], &doc)?;
+
+    // 2. Synthesize a schema-v11 document JSON without `figure_style` on ProjectDocument or GraphSpec.
+    let mut v11_val = serde_json::to_value(&doc)?;
+    v11_val["schema_version"] = json!(11);
+    v11_val.as_object_mut().unwrap().remove("figure_style");
+    for g in v11_val["graph_sheets"].as_array_mut().unwrap() {
+        g["spec"].as_object_mut().unwrap().remove("figure_style");
+    }
+
+    // 3. Migrate via archive open (11 -> 12).
+    let v11_zip = build_archive_zip_from_value(&v11_val, 11);
+    let migrated = open_project_bytes(&v11_zip)?;
+    assert_eq!(migrated.schema_version, 12);
+    assert!(migrated.figure_style.is_none());
+    assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+    assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
+    let eb_after = migrated.graph_sheets[0].spec.series[0].y_error_bars.as_ref().unwrap();
+    assert_eq!(eb_after.stroke_width_pt, 1.75);
+    assert_eq!(eb_after.cap_width_pt, 5.5);
+
+    let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
+    assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");
+
+    // 4. Save as v12 and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
+    let saved_v12 = save_project_bytes(&migrated)?;
+    let reopened = open_project_bytes(&saved_v12)?;
+    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
+    let after_reopen_scene = compile_graph(&reopened.graph_sheets[0], &reopened)?;
+    assert_eq!(pre_scene, after_reopen_scene, "v12 save + reopen must produce identical ChartScene");
+
+    let mut with_proj_style = reopened;
+    with_proj_style.figure_style = Some(FigureStyle {
+        profile: FigureStyleProfile::UnifiedV1,
+        type_roles: FigureTypeRoles { title_pt: Some(13.0), ..FigureTypeRoles::default() },
+        ..FigureStyle::unified_v1()
+    });
+    let saved_with_style = save_project_bytes(&with_proj_style)?;
+    let reopened_with_style = open_project_bytes(&saved_with_style)?;
+    assert_eq!(reopened_with_style.figure_style, with_proj_style.figure_style);
+
+    // 5. Forward-safety refusal: schema_version 13 (> 12) must be rejected cleanly.
+    let mut v13_val = serde_json::to_value(&migrated)?;
+    v13_val["schema_version"] = json!(13);
+    let v13_zip = build_archive_zip_from_value(&v13_val, 13);
+    let err = open_project_bytes(&v13_zip).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: 13, max_supported: 12 });
+
+    Ok(())
+}

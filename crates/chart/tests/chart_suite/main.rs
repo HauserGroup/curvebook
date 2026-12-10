@@ -14,6 +14,7 @@ mod estimation_plot;
 mod histogram_chart;
 mod legacy_scene_equivalence;
 mod point_brushing_preflight;
+mod reference_renders;
 mod scales_axes;
 mod scene_fidelity;
 mod survival_diagnostics_and_multivariate;

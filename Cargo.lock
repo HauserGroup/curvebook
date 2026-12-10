@@ -812,6 +812,7 @@ dependencies = [
  "image",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -888,6 +889,7 @@ name = "curvebook-format"
 version = "0.1.0-beta.3"
 dependencies = [
  "crc32fast",
+ "curvebook-chart",
  "curvebook-doc",
  "curvebook-math",
  "curvebook-palette",

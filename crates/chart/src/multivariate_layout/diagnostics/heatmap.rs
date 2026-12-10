@@ -173,6 +173,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
         },
     );
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     if has_dendro {
         draw_left_dendrogram(scene, RectPt::new(r.x, r.y, dendro_w - 3.0, grid.height), &hm.merges, &row_order, cell_h);
         if let Some(cue) = &hm.clustering_cue {
@@ -181,7 +182,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
                 rich: RichText::plain(cue.clone()),
                 anchor_pt: PointPt::new(grid.x + grid.width * 0.5, cue_y),
                 anchor: TextAnchor::Middle,
-                font_size_pt: 7.0,
+                font_size_pt: style.heatmap_header_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(85, 92, 102),
             }));
@@ -192,6 +193,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
         scene,
         grid,
         &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "", y_inset_pt: 4.0, height_inset_pt: 8.0 },
+        &style,
     );
     Ok(())
 }

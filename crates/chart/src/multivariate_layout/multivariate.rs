@@ -263,11 +263,12 @@ fn compile_bubble_scatter(
             value_summary: format!("X={}, Y={}", format_point_value(pt.x), format_point_value(pt.y)),
         });
         if let Some(lbl) = &pt.label {
+            let style = crate::resolve_figure_style(doc, &graph.spec);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: curvebook_text::RichText::plain(lbl),
                 anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
                 anchor: TextAnchor::Start,
-                font_size_pt: 7.5,
+                font_size_pt: style.dense_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(30, 30, 30),
             }));
@@ -275,11 +276,12 @@ fn compile_bubble_scatter(
     }
 
     if let Some(ramp) = continuous_ramp {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         let title = match &enc.color {
             ColorChannelMapping::Continuous { column, .. } => mv.variables.get(*column).map_or("", |v| v.title.as_str()),
             _ => "",
         };
-        draw_colorbar(scene, &ramp, col_lo, col_hi, title, RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)));
+        draw_colorbar(scene, &ramp, col_lo, col_hi, title, RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)), &style);
     } else if has_cat_legend {
         let mut entries: Vec<LegendEntry> = cat_levels
             .iter()

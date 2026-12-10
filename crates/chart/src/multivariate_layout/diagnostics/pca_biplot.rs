@@ -462,12 +462,13 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let marker = diag_circle_marker(col, 5.2, 0.6);
         let center = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center, &marker, Some(r));
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         if show_obs_labels {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(sc.label.clone()),
                 anchor_pt: PointPt::new((px + 4.0).min(r.right() - 4.0), (py - 3.5).max(r.y + 8.0)),
                 anchor: TextAnchor::Start,
-                font_size_pt: 7.0,
+                font_size_pt: style.pca_obs_label_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(70, 76, 86),
             }));
@@ -482,8 +483,9 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
 
     // 3. Scaled variable loading vectors (arrows from origin + arrowheads + variable labels).
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let arrow_color = Rgba8::rgb(204, 51, 51);
-    let arrow_stroke = solid_stroke(arrow_color, 1.35, LineDashStyle::Solid);
+    let arrow_stroke = solid_stroke(arrow_color, style.arrow_pt, LineDashStyle::Solid);
     if let (Some((_, ox)), Some((_, oy))) = (x_axis.map_value(0.0), y_axis.map_value(0.0)) {
         let origin = PointPt::new(ox, oy);
         for load in &data.loadings {
@@ -532,7 +534,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                     rich: RichText::plain(load.label.clone()),
                     anchor_pt: PointPt::new(lbl_x, lbl_y),
                     anchor,
-                    font_size_pt: 8.2,
+                    font_size_pt: style.pca_loading_label_pt,
                     rotation_deg: 0.0,
                     color: arrow_color,
                 }));
@@ -558,7 +560,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                 rich: RichText::plain(gname),
                 anchor_pt: PointPt::new(lx - 10.0, ly),
                 anchor: TextAnchor::End,
-                font_size_pt: 7.5,
+                font_size_pt: style.legend_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(45, 50, 60),
             }));

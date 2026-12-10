@@ -56,6 +56,7 @@ pub mod cell;
 pub mod citation;
 pub mod delimited;
 pub mod error;
+pub mod figure_style;
 pub mod graph;
 pub mod ids;
 pub mod image;
@@ -116,6 +117,9 @@ pub use error::{
     MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode,
     truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
     validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
+};
+pub use figure_style::{
+    FigureMarkerRole, FigureSpacingScale, FigureStrokeRoles, FigureStyle, FigureStyleProfile, FigureTypeRoles,
 };
 pub use graph::{
     AdditionalTick, AnnotationShapeKind, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle,
