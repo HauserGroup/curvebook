@@ -385,4 +385,36 @@ mod tests {
         assert_eq!(out_dist.outlier_indices.len(), 30);
         assert!(!out_dist.is_outlier[69]);
     }
+
+    #[test]
+    fn rout_bh_stepup_threshold_and_fdr_boundary() {
+        // N = 20, k_free = 2 (df = 18): 18 core points with |r| = 1.0 => RSDR = 20/18.
+        // At |r| = 3.89, t = 3.501, two-sided p ≈ 0.00255:
+        // - With a single outlier at Q = 5%, rank 1 threshold = 0.05 * 1 / 20 = 0.0025 < p => not rejected.
+        // - With two tied outliers at Q = 5%, rank 2 threshold = 0.05 * 2 / 20 = 0.005 > p => both rejected.
+        let mut one = vec![1.0_f64; 20];
+        for (i, slot) in one.iter_mut().enumerate().take(18) {
+            if i % 2 == 1 {
+                *slot = -1.0;
+            }
+        }
+        one[19] = 3.89;
+        let out_one = rout_detect_outliers_core(&one, 2, 5.0, 0.0).unwrap();
+        assert!(out_one.outlier_indices.is_empty(), "rank-1 borderline p must not reject under BH");
+
+        let mut two = one;
+        two[18] = -3.89;
+        let out_two = rout_detect_outliers_core(&two, 2, 5.0, 0.0).unwrap();
+        assert_eq!(out_two.outlier_indices, vec![18, 19], "rank-2 BH threshold must accept both");
+
+        // fdr_q_percent == 100.0 is inclusive and valid.
+        assert!(rout_detect_outliers_core(&two, 2, 100.0, 0.0).is_ok());
+
+        // Subnormal positive rsdr_floor falls back to zero-RSDR tie handling.
+        let mut subnormal = vec![0.0_f64; 9];
+        subnormal.push(1.0);
+        let out_sub = rout_detect_outliers_core(&subnormal, 1, 1.0, f64::MIN_POSITIVE * 0.5).unwrap();
+        assert_eq!(out_sub.outlier_indices, vec![9]);
+        assert!(out_sub.t_stats[9].is_infinite());
+    }
 }
