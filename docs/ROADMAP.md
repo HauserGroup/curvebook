@@ -143,7 +143,7 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 6; deferred post-Beta) · Gate: deferred
 
 - [ ] Scope snapshot freezing on result and graph sheets.
-- [ ] Improve figure layout with shared legends, bulk resize, panel and legend positioning, ruler guides, and reverse legend order.
+- [ ] Improve figure layout with shared legends, bulk resize, panel and legend positioning, separate row/column grid gutters (`F6.3`), ruler guides, and reverse legend order.
 - [ ] Add paginated Data/Info/Results table printing, pure-black print mode, cell background highlighting, extended raster/vector export formats (CMYK TIFF, 8-bit indexed RGB / PackBits TIFF, Grayscale SVG, multi-page PDF batch bundling, export-time width scaling), and lab standardization (read-only locked teaching-lab prefs, shared lab templates and equation folders, and rich application defaults beyond `settings.md`).
 
 General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. Reconsider applying a pipeline to populated tables or introducing a `.cbmethod` format only if labs report a gap after using templates and pipeline cloning under `R10.37`.
