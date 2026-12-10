@@ -8,7 +8,7 @@ use curvebook_engine::services::{
     DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterMetadata,
     RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi,
     parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, pdf_color_space_str, pdf_version_str, resolve_preview_sheet_id,
-    resolve_tidy_flag, tiff_compression_str,
+    resolve_tidy_flag, serialized_json_len_bounded, tiff_compression_str,
 };
 use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_platform::base64::{decode_allowing_empty as decode_base64, encode as encode_base64};
@@ -502,12 +502,20 @@ pub(super) fn format_inline_export_result(
                 "sheet_id": target_id,
                 "bytes_len": bytes.len(),
             });
-            Ok(ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(meta) })
+            let res = ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(meta) };
+            if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_none() {
+                return Ok(inline_wire_limit_error(format));
+            }
+            Ok(res)
         }
         "json" => {
             let text = String::from_utf8(bytes.to_vec()).map_err(|err| ToolCallError::Execution(format!("UTF-8 export decode failed: {err}")))?;
             let structured = serde_json::from_str::<Value>(&text).ok();
-            Ok(ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: structured })
+            let res = ToolCallResult { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: structured };
+            if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_none() {
+                return Ok(inline_wire_limit_error(format));
+            }
+            Ok(res)
         }
         "png" | "jpg" => {
             let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
@@ -575,6 +583,16 @@ pub(super) fn format_inline_export_result(
     }
 }
 
+fn inline_wire_limit_error(format: &str) -> ToolCallResult {
+    errors::result_from_payload(
+        &StructuredErrorPayload::new(
+            ErrorCode::ResourceLimit,
+            format!("inline `{format}` export wire-serialized response exceeds maximum {MAX_TOOL_RESULT_WIRE_BYTES} byte budget"),
+        )
+        .with_remediation("Pass `output_path` to write the export to disk instead of returning inline bytes."),
+    )
+}
+
 fn invalid_params_from_engine(err: EngineError) -> ToolCallError {
     ToolCallError::InvalidParams(err.message().to_owned())
 }
@@ -637,4 +655,36 @@ fn parse_mcp_export_spec(
         None => None,
     };
     Ok((spec, ttf_font))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::format_inline_export_result;
+
+    #[test]
+    fn cb_609_inline_text_and_json_exports_enforce_wire_budget() {
+        // 5 MiB of control bytes (< 6 MiB raw budget) expands 6x (\u0001) on JSON wire serialization,
+        // exceeding MAX_TOOL_RESULT_WIRE_BYTES.
+        let control_payload = "\x01".repeat(5 * 1024 * 1024);
+        let csv_res = format_inline_export_result("csv", "sheet-1", control_payload.as_bytes(), None).expect("inline csv result");
+        assert!(csv_res.is_error);
+        assert_eq!(csv_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+        // 5.5 MiB JSON payload with quotes expands past MAX_TOOL_RESULT_WIRE_BYTES when emitted both
+        // as structured_content and JSON-escaped content[0].text.
+        let escaped_json = format!("{{\"s\":\"{}\"}}", "\\\"".repeat(2_800_000));
+        let json_res = format_inline_export_result("json", "sheet-1", escaped_json.as_bytes(), None).expect("inline json result");
+        assert!(json_res.is_error);
+        assert_eq!(json_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+        assert!(
+            json_res
+                .structured_content
+                .as_ref()
+                .and_then(|v| v.get("remediation"))
+                .and_then(Value::as_str)
+                .is_some_and(|r| r.contains("output_path"))
+        );
+    }
 }

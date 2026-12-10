@@ -12,7 +12,7 @@ release builds remain deterministic and require no Finder AppleScript automation
 | `background.svg` | Vector source for the `660 × 400 pt` installer backdrop: studio-paper gradient, subtle scientific plotting grid, CurveBook top spectrum bar, wordmark, and 4PL sigmoidal drag arrow. |
 | `background.tiff` | Dual-resolution HiDPI TIFF (`660 × 400 px` at `72 dpi` + `1320 × 800 px` at `144 dpi`, opaque RGB, Deflate, sRGB). Copied to `.background/background.tiff`. |
 | `DS_Store` | Clean synthetic Finder view metadata: `660 × 432 pt` window (no toolbar/sidebar/statusbar), `128 pt` icons, `CurveBook.app` at `(185, 206)`, `Applications` at `(475, 206)`, and the background alias. Copied to `.DS_Store`. |
-| `volume-icon.svg` | Vector source for the mounted DMG volume icon: brushed anodized-aluminum chassis, pure-white top deck, and the CurveBook seven-pane logo linked from `assets/app-icon/source/approved-seven-pane.png`. |
+| `volume-icon.svg` | Vector chassis source for the mounted DMG volume icon (brushed anodized-aluminum chassis and pure-white top deck); `generate.py` composites `assets/app-icon/source/approved-seven-pane.png` onto it at render time. |
 | `VolumeIcon.icns` | Multi-resolution macOS volume icon (`16–1024 px` including Retina). Copied to `.VolumeIcon.icns` with the HFS+ custom-icon flag enabled on the volume root. |
 | `generate.py` | Self-contained Python 3 stdlib generator for `background.tiff`, `VolumeIcon.icns`, and `DS_Store`. |
 

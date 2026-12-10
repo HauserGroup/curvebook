@@ -11,7 +11,6 @@ const MAX_SCREENSHOT_BYTES: usize = 512 * 1024;
 const MAX_ICON_BYTES: usize = 64 * 1024;
 const MAX_ASSETS_MD_BYTES: usize = 4 * 1024 * 1024;
 
-const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const EXPECTED_WIDTH: u32 = 1440;
 const EXPECTED_HEIGHT: u32 = 900;
 const MIN_WIDTH: u32 = 1280;
@@ -36,12 +35,12 @@ pub const TUTORIAL_SCREENSHOT_REL_PATHS: &[&str] = &[
 const EXTRA_DOC_IMAGES: &[(&str, (u32, u32), usize)] = &[("docs/images/curvebook.png", (128, 128), 64)];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PngSummary {
-    pub width: u32,
-    pub height: u32,
-    pub color_type: u8,
-    pub idat_bytes: usize,
-    pub chunk_count: usize,
+struct PngSummary {
+    width: u32,
+    height: u32,
+    color_type: u8,
+    idat_bytes: usize,
+    chunk_count: usize,
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -144,16 +143,11 @@ fn validate_png_bytes(label: &str, bytes: &[u8]) -> Result<PngSummary, String> {
     validate_png_bytes_with_bounds(label, bytes, Some((EXPECTED_WIDTH, EXPECTED_HEIGHT)), MIN_IDAT_BYTES)
 }
 
-pub fn validate_png_bytes_with_bounds(
-    label: &str,
-    bytes: &[u8],
-    expected_dims: Option<(u32, u32)>,
-    min_idat_bytes: usize,
-) -> Result<PngSummary, String> {
-    if !bytes.starts_with(PNG_SIGNATURE) {
+fn validate_png_bytes_with_bounds(label: &str, bytes: &[u8], expected_dims: Option<(u32, u32)>, min_idat_bytes: usize) -> Result<PngSummary, String> {
+    if !bytes.starts_with(&crate::ico::PNG_SIG) {
         return Err(format!("{label}: invalid PNG signature"));
     }
-    let (mut pos, mut ihdr, mut idat_bytes, mut chunk_count, mut saw_iend) = (PNG_SIGNATURE.len(), None, 0usize, 0usize, false);
+    let (mut pos, mut ihdr, mut idat_bytes, mut chunk_count, mut saw_iend) = (crate::ico::PNG_SIG.len(), None, 0usize, 0usize, false);
     while pos < bytes.len() {
         let hdr = bytes.get(pos..pos + 8).ok_or_else(|| format!("{label}: truncated PNG chunk header at offset {pos}"))?;
         let (length, kind) = (u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize, [hdr[4], hdr[5], hdr[6], hdr[7]]);
@@ -193,11 +187,11 @@ pub fn validate_png_bytes_with_bounds(
 }
 
 fn parse_ihdr_with_bounds(label: &str, kind: [u8; 4], data: &[u8], expected_dims: Option<(u32, u32)>) -> Result<(u32, u32, u8), String> {
-    if &kind != b"IHDR" || data.len() != 13 {
+    if &kind != b"IHDR" {
         return Err(format!("{label}: first PNG chunk must be 13-byte IHDR"));
     }
-    let (w, h, bd, ct) =
-        (u32::from_be_bytes([data[0], data[1], data[2], data[3]]), u32::from_be_bytes([data[4], data[5], data[6], data[7]]), data[8], data[9]);
+    let ihdr = crate::ico::parse_png_ihdr_data(data).map_err(|e| format!("{label}: {e}"))?;
+    let (w, h, bd, ct) = (ihdr.width, ihdr.height, ihdr.bit_depth, ihdr.color_type);
     if let Some((ew, eh)) = expected_dims {
         if (ew, eh) == (EXPECTED_WIDTH, EXPECTED_HEIGHT) && (w < MIN_WIDTH || h < MIN_HEIGHT) {
             return Err(format!("{label}: dimensions {w}x{h} below minimum {MIN_WIDTH}x{MIN_HEIGHT}"));
@@ -215,12 +209,12 @@ fn parse_ihdr_with_bounds(label: &str, kind: [u8; 4], data: &[u8], expected_dims
 }
 
 #[must_use]
-pub fn crc32_ieee(bytes: &[u8]) -> u32 {
+fn crc32_ieee(bytes: &[u8]) -> u32 {
     crc32fast::hash(bytes)
 }
 
 #[must_use]
-pub fn png_chunk_crc32(kind: [u8; 4], data: &[u8]) -> u32 {
+fn png_chunk_crc32(kind: [u8; 4], data: &[u8]) -> u32 {
     let mut h = crc32fast::Hasher::new();
     h.update(&kind);
     h.update(data);
@@ -246,7 +240,8 @@ mod tests {
         ihdr.extend_from_slice(&w.to_be_bytes());
         ihdr.extend_from_slice(&h.to_be_bytes());
         ihdr.extend_from_slice(&[8, ct, 0, 0, 0]);
-        [PNG_SIGNATURE.as_slice(), &make_chunk(*b"IHDR", &ihdr), &make_chunk(*b"IDAT", &vec![0x5Au8; idat_len]), &make_chunk(*b"IEND", &[])].concat()
+        [crate::ico::PNG_SIG.as_slice(), &make_chunk(*b"IHDR", &ihdr), &make_chunk(*b"IDAT", &vec![0x5Au8; idat_len]), &make_chunk(*b"IEND", &[])]
+            .concat()
     }
 
     #[test]

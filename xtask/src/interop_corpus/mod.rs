@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_platform::sha256::sha256_hex;
@@ -220,23 +219,27 @@ fn verify_untracked_gitignored_if_in_repo(workspace_root: &Path, target: &Path, 
         if rel_str.is_empty() {
             return Err(format!("refusing to use git repository root as {label} path"));
         }
-        let tracked = Command::new("git")
+        let tracked = crate::dev_tool_command("git")
             .current_dir(&repo_root)
             .args(["ls-files", "-z", "--", &rel_str])
-            .output()
+            .wall_timeout(std::time::Duration::from_secs(30))
+            .idle_timeout(std::time::Duration::from_secs(15))
+            .run()
             .map_err(|e| format!("git ls-files for {label}: {e}"))?;
-        if !tracked.status.success() {
+        if !tracked.success {
             return Err(format!("git ls-files failed while validating {label} path"));
         }
         if !tracked.stdout.is_empty() {
             return Err(format!("refusing to run: repo-internal {label} path contains tracked git files"));
         }
-        let ignored = Command::new("git")
+        let ignored = crate::dev_tool_command("git")
             .current_dir(&repo_root)
             .args(["check-ignore", "-q", "--", &rel_str])
-            .status()
+            .wall_timeout(std::time::Duration::from_secs(30))
+            .idle_timeout(std::time::Duration::from_secs(15))
+            .run()
             .map_err(|e| format!("git check-ignore for {label}: {e}"))?;
-        if !ignored.success() {
+        if !ignored.success {
             return Err(format!("refusing to run: repo-internal {label} path is not gitignored (`git check-ignore` failed)"));
         }
     }
@@ -244,8 +247,14 @@ fn verify_untracked_gitignored_if_in_repo(workspace_root: &Path, target: &Path, 
 }
 
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
-    let out = Command::new("git").current_dir(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
-    if !out.status.success() {
+    let out = crate::dev_tool_command("git")
+        .current_dir(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .wall_timeout(std::time::Duration::from_secs(15))
+        .idle_timeout(std::time::Duration::from_secs(10))
+        .run()
+        .ok()?;
+    if !out.success {
         return None;
     }
     let text = std::str::from_utf8(&out.stdout).ok()?.trim();
@@ -532,6 +541,7 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
             bump_key(&mut summary.counts_by_format, InteropFormat::BinaryPzf.label());
         };
 
+        let mut observed_archive_cache = None;
         let known_corrupt = match item.declared_format {
             InteropFormat::BinaryPzf => {
                 record_pcff(&mut summary, &mut pcff_sizes, InteropFormat::BinaryPzf);
@@ -564,7 +574,8 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
                 summary.archive_total += 1;
                 archive_sizes.push(bytes.len() as u64);
                 bump_key(&mut summary.counts_by_format, InteropFormat::ZipArchive.label());
-                let obs = observe_archive_bytes(&bytes, &file_id, &observed_at, source, record_id, licence);
+                let (obs, cache) = observe::observe_archive_bytes_with_cache(&bytes, &file_id, &observed_at, source, record_id, licence);
+                observed_archive_cache = cache;
                 let corrupt = is_known_corrupt_archive(&obs);
                 archive_entries.push(obs.entry_count as u64);
                 fold_archive_observation(&obs, &mut summary, &mut archive_profile_builder);
@@ -579,6 +590,7 @@ pub fn run_with_options(workspace_root: &Path, opts: &InteropCorpusOptions) -> R
             run_engine_pipeline_for_file(
                 item.declared_format,
                 &bytes,
+                observed_archive_cache.as_ref(),
                 record_id,
                 known_corrupt,
                 &mut summary.pipeline,
@@ -660,7 +672,7 @@ mod tests {
     use curvebook_platform::sha256::sha256_hex;
 
     use super::conformance::{check_verified_design_gates, format_error_subclass, is_documented_safety_cap_error};
-    use super::observe::{apply_zip64_extra_field, decode_cp1252_for_observation, parse_lazy_zip_cd, read_lazy_entry, split_csv_probe_fields};
+    use super::observe::{decode_cp1252_for_observation, parse_lazy_zip_cd, read_lazy_entry, split_csv_probe_fields};
     use super::{
         CandidateStructure, DeclaredCoverage, DialectProfileBuilder, FeatureOutcome, InteropCorpusOptions, StaticFeatureCoverage, check_conformance,
         discover_corpus_files, enforce_strict_gates, observe_archive_bytes, observe_pzfx_bytes, parse_args, parse_provenance_tsv, run_with_options,
@@ -1384,11 +1396,8 @@ mod tests {
                 .contains("duplicate path")
         );
 
-        // XDC-4: truncated ZIP64 extra field must fail rather than falling back to u32::MAX.
-        let (mut u, mut c, mut l) = (u64::from(u32::MAX), 10u64, 0u64);
-        assert_eq!(apply_zip64_extra_field(&[0x01, 0x00, 0x04, 0x00, 1, 2, 3, 4], &mut u, &mut c, &mut l).unwrap_err(), "zip64_extra_truncated");
-
-        // XDC-4: read_lazy_entry must reject decompressed length mismatch even within budget.
+        // XDC-4 & CB-545: read_lazy_entry must reject STORE/decompressed length mismatch before allocation.
+        assert!(parse_lazy_zip_cd(b"not a zip archive").is_err());
         let mut zw = TestZipWriter::new();
         zw.add_file("a.txt", b"hello".to_vec()).unwrap();
         let bytes = zw.finish().unwrap();

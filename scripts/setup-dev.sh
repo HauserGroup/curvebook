@@ -27,22 +27,38 @@ BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
-# Exact versions & SHA-256 digests mirrored from .github/actions/ci-setup/action.yml
-NEXTEST_VER="0.9.152"
-NEXTEST_URL="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VER}/cargo-nextest-${NEXTEST_VER}-x86_64-unknown-linux-gnu.tar.gz"
-NEXTEST_SHA="d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+CI_SETUP_ACTION="${SCRIPT_DIR}/../.github/actions/ci-setup/action.yml"
+if [ ! -f "$CI_SETUP_ACTION" ]; then
+  printf 'error: missing CI tool pin source %s\n' "$CI_SETUP_ACTION" >&2
+  exit 1
+fi
 
-ACTIONLINT_VER="1.7.12"
-ACTIONLINT_URL="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz"
-ACTIONLINT_SHA="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+extract_ci_pin() {
+  local tool="$1"
+  local url sha ver
+  url="$(grep -Eo "https://github\.com/[^']*${tool}[^']*\.tar\.gz" "$CI_SETUP_ACTION" | head -n1 || true)"
+  if [ -z "$url" ]; then
+    printf 'error: could not parse download URL for %s from %s\n' "$tool" "$CI_SETUP_ACTION" >&2
+    exit 1
+  fi
+  sha="$(awk -v u="$url" 'index($0, u) { getline; if (match($0, /[0-9a-f]{64}/)) { print substr($0, RSTART, RLENGTH); exit } }' "$CI_SETUP_ACTION")"
+  if [ -z "$sha" ]; then
+    printf 'error: could not parse SHA-256 for %s from %s\n' "$tool" "$CI_SETUP_ACTION" >&2
+    exit 1
+  fi
+  ver="$(printf '%s\n' "$url" | sed -E 's#.*/download/(cargo-nextest-|v)?([0-9]+\.[0-9]+\.[0-9]+)/.*#\2#')"
+  if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf 'error: could not parse version for %s from URL %s\n' "$tool" "$url" >&2
+    exit 1
+  fi
+  printf '%s\t%s\t%s\n' "$ver" "$url" "$sha"
+}
 
-DENY_VER="0.20.2"
-DENY_URL="https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VER}/cargo-deny-${DENY_VER}-x86_64-unknown-linux-musl.tar.gz"
-DENY_SHA="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
-
-ABOUT_VER="0.9.3"
-ABOUT_URL="https://github.com/EmbarkStudios/cargo-about/releases/download/${ABOUT_VER}/cargo-about-${ABOUT_VER}-x86_64-unknown-linux-musl.tar.gz"
-ABOUT_SHA="3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"
+IFS=$'\t' read -r NEXTEST_VER NEXTEST_URL NEXTEST_SHA < <(extract_ci_pin "cargo-nextest")
+IFS=$'\t' read -r ACTIONLINT_VER ACTIONLINT_URL ACTIONLINT_SHA < <(extract_ci_pin "actionlint")
+IFS=$'\t' read -r DENY_VER DENY_URL DENY_SHA < <(extract_ci_pin "cargo-deny")
+IFS=$'\t' read -r ABOUT_VER ABOUT_URL ABOUT_SHA < <(extract_ci_pin "cargo-about")
 
 MISSING=0
 TMP_DIR=""
@@ -59,7 +75,7 @@ has_exact_version() {
   case "$cmd" in
     cargo-nextest)
       command -v cargo-nextest >/dev/null 2>&1 \
-        && cargo-nextest --version 2>/dev/null | head -n1 | grep -Fq "cargo-nextest ${expected}"
+        && cargo-nextest --version 2>/dev/null | head -n1 | grep -Eq "^cargo-nextest ${expected//./\\.}( |$)"
       ;;
     actionlint)
       command -v actionlint >/dev/null 2>&1 \
@@ -152,7 +168,11 @@ for tool in shellcheck clang ld.lld mold sccache; do
   fi
 done
 
-if [ "$MODE" = "check" ] && [ "$MISSING" -gt 0 ]; then
-  printf '\n%d item(s) missing; run scripts/setup-dev.sh to install.\n' "$MISSING" >&2
+if [ "$MISSING" -gt 0 ]; then
+  if [ "$MODE" = "check" ]; then
+    printf '\n%d item(s) missing; run scripts/setup-dev.sh to install.\n' "$MISSING" >&2
+  else
+    printf '\n%d item(s) require manual installation on %s/%s.\n' "$MISSING" "$OS" "$ARCH" >&2
+  fi
   exit 1
 fi

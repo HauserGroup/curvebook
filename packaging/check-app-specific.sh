@@ -32,8 +32,8 @@ with open(f"packaging/linux/{APP_ID}.desktop", encoding="utf-8") as fh:
     desktop = fh.read()
 check_clean("desktop", desktop)
 assert f"Icon={APP_ID}" in desktop
-assert "Exec=curvebook %F" in desktop
-assert "StartupWMClass=curvebook" in desktop
+assert "Exec=curvebook -- %F" in desktop
+assert f"StartupWMClass={APP_ID}" in desktop
 
 with open(f"packaging/linux/{APP_ID}.metainfo.xml.in", encoding="utf-8") as fh:
     metainfo_raw = fh.read()

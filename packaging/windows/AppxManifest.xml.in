@@ -32,6 +32,15 @@
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="curvebook.interchange">
+            <uap:DisplayName>CurveBook Scientific Data File</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.prism</uap:FileType>
+              <uap:FileType>.pzfx</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
         <uap5:Extension Category="windows.appExecutionAlias" Executable="curvebook-cli.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias desktop4:Subsystem="console">
             <uap5:ExecutionAlias Alias="curvebook-cli.exe" />

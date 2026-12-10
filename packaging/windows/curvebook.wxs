@@ -25,6 +25,14 @@
     </Feature>
 
     <Property Id="INSTALLDESKTOPSHORTCUT" Value="1" Secure="yes" />
+    <Property Id="CURVEBOOK_U_DESKTOPSHORTCUT" Secure="yes">
+      <RegistrySearch Id="CURVEBOOK_U_DesktopShortcutSearch" Root="HKCU" Key="Software\CurveBook" Name="DesktopShortcut" Type="raw" />
+    </Property>
+    <Property Id="CURVEBOOK_M_DESKTOPSHORTCUT" Secure="yes">
+      <RegistrySearch Id="CURVEBOOK_M_DesktopShortcutSearch" Root="HKLM" Key="Software\CurveBook" Name="DesktopShortcut" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLDESKTOPSHORTCUT" Action="CurveBookClearOptedOutUserShortcut" Value="" After="FindRelatedProducts" Sequence="both" Condition="WIX_UPGRADE_DETECTED AND ALLUSERS &lt;&gt; 1 AND NOT CURVEBOOK_U_DESKTOPSHORTCUT" />
+    <SetProperty Id="INSTALLDESKTOPSHORTCUT" Action="CurveBookClearOptedOutMachineShortcut" Value="" After="FindRelatedProducts" Sequence="both" Condition="WIX_UPGRADE_DETECTED AND ALLUSERS = 1 AND NOT CURVEBOOK_M_DESKTOPSHORTCUT" />
 
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <UI>
@@ -80,21 +88,21 @@
 
         <ProgId Id="CurveBook.Project" Description="CurveBook Project" Icon="CurveBookExe" IconIndex="0">
           <Extension Id="curvebook" ContentType="application/vnd.curvebook.project">
-            <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="&quot;%1&quot;" />
+            <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="-- &quot;%1&quot;" />
           </Extension>
         </ProgId>
         <ProgId Id="CurveBook.Template" Description="CurveBook Project Template" Icon="CurveBookExe" IconIndex="0">
           <Extension Id="cbtemplate" ContentType="application/vnd.curvebook.template">
-            <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="&quot;%1&quot;" />
+            <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="-- &quot;%1&quot;" />
           </Extension>
         </ProgId>
         <!-- Register .pzfx/.prism strictly via OpenWithProgids so CurveBook coexists without stealing existing default handlers. -->
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx" Value="CurveBook .pzfx file" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
-        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\shell\open\command" Value="&quot;[#CurveBookExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\shell\open\command" Value="&quot;[#CurveBookExe]&quot; -- &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive" Value="CurveBook .prism file" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
-        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\shell\open\command" Value="&quot;[#CurveBookExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\shell\open\command" Value="&quot;[#CurveBookExe]&quot; -- &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.pzfx\OpenWithProgids" Name="CurveBook.Pzfx" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.prism\OpenWithProgids" Name="CurveBook.Archive" Value="" Type="string" />
       </Component>

@@ -9,6 +9,7 @@ use crate::dialogs_canvas::FormatImageDialogState;
 use crate::egui_shell::UiIntent;
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
+use crate::modal_predicates::ControlEnablement;
 
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
@@ -262,12 +263,9 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
     });
 
     ui.add_space(6.0);
-    let mut per_ds = draft.one_per_data_set;
     let per_lbl = tr(gctx.locale, "r13.create_graph.one_per_ds");
-    let per_chk = ui.checkbox(&mut per_ds, per_lbl);
-    gctx.form(ui).record_checkbox(&per_chk, "create_graph.one_per_data_set", per_lbl, per_ds);
-    if per_chk.changed() {
-        draft.one_per_data_set = per_ds;
+    if gctx.form(ui).modal_checkbox("create_graph.one_per_data_set", per_lbl, draft.one_per_data_set, &ControlEnablement::enabled()) {
+        draft.one_per_data_set = !draft.one_per_data_set;
         dirty = true;
     }
 
@@ -431,9 +429,10 @@ pub(super) fn render_format_embedded_table_body(ui: &mut Ui, gctx: &mut GraphMod
         ("embedded_table.bold_headers", "r13.table.bold_headers", &mut draft.style.bold_headers),
     ] {
         let lbl = tr(gctx.locale, lbl_key);
-        let chk = ui.checkbox(val_ref, lbl);
-        gctx.form(ui).record_checkbox(&chk, wid, lbl, *val_ref);
-        dirty |= chk.changed();
+        if gctx.form(ui).modal_checkbox(wid, lbl, *val_ref, &ControlEnablement::enabled()) {
+            *val_ref = !*val_ref;
+            dirty = true;
+        }
     }
 
     ui.add_space(6.0);
@@ -718,12 +717,9 @@ fn render_format_image_geometry(
             *dirty = true;
         }
 
-        let mut lock = draft.lock_aspect_ratio;
         let lock_lbl = tr(gctx.locale, "r13.image.lock_aspect");
-        let lock_chk = ui.checkbox(&mut lock, lock_lbl);
-        gctx.form(ui).record_checkbox(&lock_chk, "format_image.lock_aspect_ratio", lock_lbl, lock);
-        if lock_chk.changed() {
-            draft.lock_aspect_ratio = lock;
+        if gctx.form(ui).modal_checkbox("format_image.lock_aspect_ratio", lock_lbl, draft.lock_aspect_ratio, &ControlEnablement::enabled()) {
+            draft.lock_aspect_ratio = !draft.lock_aspect_ratio;
             *dirty = true;
         }
     });
@@ -862,12 +858,9 @@ fn render_format_image_crop(
 }
 
 fn render_format_image_border(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut FormatImageDialogState, dirty: &mut bool) {
-    let mut border_on = draft.border_enabled;
     let border_lbl = tr(gctx.locale, "r13.image.border");
-    let chk = ui.checkbox(&mut border_on, border_lbl);
-    gctx.form(ui).record_checkbox(&chk, "format_image.border.enabled", border_lbl, border_on);
-    if chk.changed() {
-        draft.border_enabled = border_on;
+    if gctx.form(ui).modal_checkbox("format_image.border.enabled", border_lbl, draft.border_enabled, &ControlEnablement::enabled()) {
+        draft.border_enabled = !draft.border_enabled;
         *dirty = true;
     }
 

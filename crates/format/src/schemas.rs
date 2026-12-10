@@ -1,8 +1,9 @@
 //! Draft 2020-12 JSON Schemas for all persisted CurveBook file formats (`B5`).
 
 use curvebook_doc::schema::{
-    DRAFT_2020_12_SCHEMA_URI, JsonSchema, SchemaNode, SchemaType, SchemaTypeSpec, array_schema, bool_schema, const_string_schema, enum_schema,
-    integer_schema, map_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
+    DRAFT_2020_12_SCHEMA_URI, JsonSchema, SchemaLiteral, SchemaNode, SchemaType, SchemaTypeSpec, array_schema, bool_schema, const_string_schema,
+    enum_schema, integer_schema, map_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema,
+    string_schema,
 };
 use curvebook_doc::{
     CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_PLATE_WELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, SheetId,
@@ -92,52 +93,24 @@ fn nullable_object_schema() -> SchemaNode {
     SchemaNode { schema_type: Some(SchemaTypeSpec::Multiple(vec![SchemaType::Object, SchemaType::Null])), ..SchemaNode::default() }
 }
 
-fn insert_non_null_string_any_of(def_node: &mut serde_json::Value, keys: &[&str], require_non_whitespace: bool) {
-    let Some(obj) = def_node.as_object_mut() else {
-        return;
-    };
-    let branches: Vec<serde_json::Value> = keys
-        .iter()
-        .map(|key| {
-            let prop_rule = if require_non_whitespace {
-                serde_json::json!({ "type": "string", "minLength": 1, "pattern": "\\S" })
-            } else {
-                serde_json::json!({ "type": "string", "minLength": 1 })
-            };
-            serde_json::json!({
-                "required": [key],
-                "properties": { (*key): prop_rule }
-            })
+fn nullable_enum_schema(values: &[&str]) -> SchemaNode {
+    let mut enum_values: Vec<SchemaLiteral> = values.iter().map(|&v| SchemaLiteral::String(v.to_owned())).collect();
+    enum_values.push(SchemaLiteral::Null);
+    SchemaNode { schema_type: Some(SchemaTypeSpec::Multiple(vec![SchemaType::String, SchemaType::Null])), enum_values, ..SchemaNode::default() }
+}
+
+fn non_null_string_any_of(keys: &[&str], require_non_whitespace: bool) -> Vec<SchemaNode> {
+    keys.iter()
+        .map(|&key| {
+            let mut prop = string_schema().with_min_length(1);
+            if require_non_whitespace {
+                prop = prop.with_pattern(r"\S");
+            }
+            let mut properties = std::collections::BTreeMap::new();
+            properties.insert(key.to_owned(), prop);
+            SchemaNode { properties, required: vec![key.to_owned()], ..SchemaNode::default() }
         })
-        .collect();
-    obj.insert(String::from("anyOf"), serde_json::Value::Array(branches));
-}
-
-fn set_nullable_enum_property(def_node: &mut serde_json::Value, prop: &str, values: &[&str]) {
-    let Some(prop_obj) = def_node
-        .as_object_mut()
-        .and_then(|o| o.get_mut("properties"))
-        .and_then(serde_json::Value::as_object_mut)
-        .and_then(|p| p.get_mut(prop))
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    prop_obj.insert(String::from("type"), serde_json::json!(["string", "null"]));
-    let mut enum_arr: Vec<serde_json::Value> = values.iter().map(|s| serde_json::Value::String((*s).to_owned())).collect();
-    enum_arr.push(serde_json::Value::Null);
-    prop_obj.insert(String::from("enum"), serde_json::Value::Array(enum_arr));
-}
-
-fn set_property_pattern(def_node: &mut serde_json::Value, props: &[&str], pattern: &str) {
-    let Some(prop_map) = def_node.as_object_mut().and_then(|o| o.get_mut("properties")).and_then(serde_json::Value::as_object_mut) else {
-        return;
-    };
-    for prop in props {
-        if let Some(prop_obj) = prop_map.get_mut(*prop).and_then(serde_json::Value::as_object_mut) {
-            prop_obj.insert(String::from("pattern"), serde_json::Value::String(pattern.to_owned()));
-        }
-    }
+        .collect()
 }
 
 fn mark_deprecated_aliases(def_node: &mut serde_json::Value, aliases: &[(&str, &[&str])]) {
@@ -244,7 +217,7 @@ const BATCH_EXPORT_FORMATS: &[&str] = &[
 
 fn batch_command_property_schema(key: &str) -> Option<SchemaNode> {
     match key {
-        "cmd" | "command" | "method" => Some(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)),
+        "cmd" | "command" | "method" => Some(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS).with_pattern(r"\S")),
         "id" => Some(SchemaNode::default()),
         "params" => Some(nullable_object_schema()),
         _ => None,
@@ -256,11 +229,11 @@ fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
         "out" | "path" | "sheet" | "sheet_id" | "sheetId" | "ttf_font" | "ttfFont" => {
             Some(nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS)))
         }
-        "format" => Some(enum_schema(BATCH_EXPORT_FORMATS)),
+        "format" => Some(nullable_enum_schema(BATCH_EXPORT_FORMATS)),
         "dpi" => Some(nullable_schema(integer_schema().with_minimum_i64(MIN_BATCH_RASTER_DPI).with_maximum_i64(MAX_BATCH_RASTER_DPI))),
         "pretty" | "experimental" => Some(nullable_schema(bool_schema())),
         "tab_index" | "tabIndex" => Some(nullable_schema(integer_schema().with_minimum_i64(0))),
-        "pdf_version" | "pdfVersion" => Some(string_schema()),
+        "pdf_version" | "pdfVersion" => Some(nullable_enum_schema(&["1.4", "1.7"])),
         _ => None,
     }
 }
@@ -282,15 +255,18 @@ pub fn batch_v1_schema() -> serde_json::Value {
         .iter()
         .map(|&key| (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))))
         .collect();
-    let batch_input = object_schema(input_props, &[], false).with_title("BatchInput");
+    let mut batch_input = object_schema(input_props, &[], false).with_title("BatchInput");
+    batch_input.any_of = non_null_string_any_of(&["csv", "tsv", "path", "file"], false);
 
     let command_props: Vec<(&str, SchemaNode)> =
         BATCH_MANIFEST_COMMAND_KEYS.iter().filter_map(|&key| batch_command_property_schema(key).map(|schema| (key, schema))).collect();
-    let batch_command = object_schema(command_props, &[], false).with_title("BatchCommand");
+    let mut batch_command = object_schema(command_props, &[], false).with_title("BatchCommand");
+    batch_command.any_of = non_null_string_any_of(&["cmd", "command", "method"], true);
 
     let export_props: Vec<(&str, SchemaNode)> =
         BATCH_MANIFEST_EXPORT_KEYS.iter().filter_map(|&key| batch_export_property_schema(key).map(|schema| (key, schema))).collect();
-    let batch_export = object_schema(export_props, &[], false).with_title("BatchExport");
+    let mut batch_export = object_schema(export_props, &[], false).with_title("BatchExport");
+    batch_export.any_of = non_null_string_any_of(&["out", "path"], false);
 
     let root_props: Vec<(&str, SchemaNode)> =
         BATCH_MANIFEST_ROOT_KEYS.iter().filter_map(|&key| batch_root_property_schema(key).map(|schema| (key, schema))).collect();
@@ -318,7 +294,6 @@ pub fn batch_v1_schema() -> serde_json::Value {
     }
     if let Some(defs) = value.get_mut("$defs").and_then(serde_json::Value::as_object_mut) {
         if let Some(input_def) = defs.get_mut("BatchInput") {
-            insert_non_null_string_any_of(input_def, &["csv", "tsv", "path", "file"], false);
             mark_deprecated_aliases(
                 input_def,
                 &[
@@ -330,15 +305,9 @@ pub fn batch_v1_schema() -> serde_json::Value {
             );
         }
         if let Some(cmd_def) = defs.get_mut("BatchCommand") {
-            set_property_pattern(cmd_def, &["cmd", "command", "method"], r"\S");
-            insert_non_null_string_any_of(cmd_def, &["cmd", "command", "method"], true);
             mark_deprecated_aliases(cmd_def, &[("cmd", &["command", "method"])]);
         }
         if let Some(exp_def) = defs.get_mut("BatchExport") {
-            insert_non_null_string_any_of(exp_def, &["out", "path"], false);
-            set_nullable_enum_property(exp_def, "format", BATCH_EXPORT_FORMATS);
-            set_nullable_enum_property(exp_def, "pdf_version", &["1.4", "1.7"]);
-            set_nullable_enum_property(exp_def, "pdfVersion", &["1.4", "1.7"]);
             mark_deprecated_aliases(
                 exp_def,
                 &[("sheet", &["sheet_id", "sheetId"]), ("tab_index", &["tabIndex"]), ("pdf_version", &["pdfVersion"]), ("ttf_font", &["ttfFont"])],
@@ -390,6 +359,7 @@ pub fn journal_record_schema() -> serde_json::Value {
             ("acquired_epoch_ms", integer_schema().with_minimum_i64(0)),
             ("ttl_ms", integer_schema().with_minimum_i64(0)),
             ("host_id", nullable_schema(string_schema().with_min_length(1))),
+            ("document_path", nullable_schema(string_schema().with_min_length(1))),
         ],
         &["owner_id", "acquired_epoch_ms", "ttl_ms"],
         false,
@@ -466,7 +436,10 @@ pub fn all_persisted_schemas() -> Vec<(&'static str, serde_json::Value)> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{BATCH_MANIFEST_COMMAND_KEYS, BATCH_MANIFEST_EXPORT_KEYS, BATCH_MANIFEST_INPUT_KEYS, BATCH_MANIFEST_ROOT_KEYS, batch_v1_schema};
+    use super::{
+        BATCH_MANIFEST_COMMAND_KEYS, BATCH_MANIFEST_EXPORT_KEYS, BATCH_MANIFEST_INPUT_KEYS, BATCH_MANIFEST_ROOT_KEYS, batch_v1_schema,
+        journal_record_schema,
+    };
 
     #[test]
     fn batch_manifest_key_inventories_match_schema_properties() {
@@ -481,5 +454,12 @@ mod tests {
             let actual: BTreeSet<&str> = defs[def_name]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
             assert_eq!(actual, expected.iter().copied().collect(), "mismatch in {def_name} properties");
         }
+    }
+
+    #[test]
+    fn journal_record_schema_includes_lock_lease_document_path() {
+        let schema = journal_record_schema();
+        let lease_props = schema["$defs"]["JournalLockLease"]["properties"].as_object().unwrap();
+        assert!(lease_props.contains_key("document_path"), "JournalLockLease schema must declare document_path");
     }
 }

@@ -223,13 +223,17 @@ pub(crate) fn build_live_overview_summary(
     if want("analyses") || (want("variables") && !compact_detail) {
         let mut analyses_list = Vec::with_capacity(raw_results.len());
         for entry in &raw_results {
-            let rid = entry.get("id").and_then(Value::as_str).unwrap_or("");
-            if let Some(parsed_rs) = fetch_exported_result_sheet(state, rid) {
-                let view = ResultSheetView::from_exported(&parsed_rs);
-                let deps = extract_upstream_dependencies(entry);
-                analyses_list.push(summarize_result_sheet_view(&view, &deps, detail, max_scalars));
-                exported_analyses.push(parsed_rs);
-                continue;
+            // `CB-640`: Compact overviews never need dense curve/tab payloads or scalar previews;
+            // use the live snapshot summary directly to avoid O(R) synchronous `doc.export` RPCs.
+            if !compact_detail {
+                let rid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+                if let Some(parsed_rs) = fetch_exported_result_sheet(state, rid) {
+                    let view = ResultSheetView::from_exported(&parsed_rs);
+                    let deps = extract_upstream_dependencies(entry);
+                    analyses_list.push(summarize_result_sheet_view(&view, &deps, detail, max_scalars));
+                    exported_analyses.push(parsed_rs);
+                    continue;
+                }
             }
             analyses_list.push(normalize_live_result_summary_fallback(entry, detail, max_scalars));
         }
@@ -740,10 +744,22 @@ fn normalize_live_result_summary_fallback(entry: &Value, detail: InspectDetail, 
     let mut m = Map::new();
     m.insert(String::from("section"), json!("analyses"));
     if let Some(obj) = entry.as_object() {
-        for key in ["id", "title", "source_sheet_id", "status", "has_analyzable_data"] {
+        for key in ["id", "title"] {
             if let Some(v) = obj.get(key) {
                 m.insert(String::from(key), v.clone());
             }
+        }
+        m.insert(String::from("source_sheet_id"), obj.get("source_sheet_id").cloned().unwrap_or(Value::Null));
+        let selected_ds = obj.get("selected_data_sets").cloned().unwrap_or_else(|| json!([]));
+        if full_detail || selected_ds.as_array().is_some_and(|a| !a.is_empty()) {
+            m.insert(String::from("selected_data_sets"), selected_ds);
+        }
+        if let Some(v) = obj.get("status") {
+            m.insert(String::from("status"), v.clone());
+        }
+        let has_analyzable = obj.get("has_analyzable_data").and_then(Value::as_bool).unwrap_or(false);
+        if full_detail || has_analyzable {
+            m.insert(String::from("has_analyzable_data"), json!(has_analyzable));
         }
         let tabs_count = obj.get("tabs_count").or_else(|| obj.get("tabs")).and_then(Value::as_u64).unwrap_or(0);
         m.insert(String::from("tabs_count"), json!(tabs_count));
@@ -764,12 +780,31 @@ fn normalize_live_result_summary_fallback(entry: &Value, detail: InspectDetail, 
             if !compact_detail {
                 m.insert(String::from("scalars"), json!([]));
                 m.insert(String::from("scalars_truncated"), json!(false));
+            } else if sc as usize > max_scalars {
+                m.insert(String::from("scalars_truncated"), json!(true));
             }
+        }
+        let pairwise_count = obj.get("pairwise_comparisons_count").and_then(Value::as_u64).unwrap_or(0);
+        if full_detail || pairwise_count > 0 {
+            m.insert(String::from("pairwise_comparisons_count"), json!(pairwise_count));
+        }
+        let curves_count = obj.get("fitted_curves_count").and_then(Value::as_u64).unwrap_or(0);
+        if full_detail || curves_count > 0 {
+            m.insert(String::from("fitted_curves_count"), json!(curves_count));
         }
         let chk_count = obj.get("checklist_count").or_else(|| obj.get("checklist")).and_then(Value::as_u64).unwrap_or(0);
         m.insert(String::from("checklist_count"), json!(chk_count));
-        if full_detail && let Some(deps) = obj.get("upstream_dependencies") {
-            m.insert(String::from("upstream_dependencies"), deps.clone());
+        if let Some(cd) = obj.get("cell_details")
+            && cd.as_object().is_some_and(|o| !o.is_empty())
+        {
+            m.insert(String::from("cell_details"), cd.clone());
+        }
+        let deps = obj.get("upstream_dependencies").cloned().unwrap_or_else(|| json!([]));
+        if full_detail || deps.as_array().is_some_and(|a| !a.is_empty()) {
+            m.insert(String::from("upstream_dependencies"), deps);
+        }
+        if let Some(inf) = obj.get("inference_availability") {
+            m.insert(String::from("inference_availability"), inf.clone());
         }
     }
     Value::Object(m)
@@ -866,5 +901,26 @@ mod tests {
         assert_eq!(raw["scalars"].as_array().map(Vec::len), Some(2));
         assert_eq!(raw["scalars_truncated"], json!(true));
         assert_eq!(raw["checklist"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn cb_640_compact_live_overview_skips_per_result_export_rpcs() {
+        let mut state = crate::tools::McpServerState::new();
+        let snap = json!({
+            "schema_version": 11,
+            "title": "Live Demo",
+            "data_sheets": [{ "id": "d1", "title": "Data 1", "kind": "Xy", "rows": 5, "cols": 2 }],
+            "result_sheets": [
+                { "id": "r1", "title": "Fit 1", "source_sheet_id": "d1", "status": "UpToDate", "tabs": 2, "scalars": 4, "checklist": 1 },
+                { "id": "r2", "title": "Fit 2", "source_sheet_id": "d1", "status": "UpToDate", "tabs": 1, "scalars": 3, "checklist": 0 }
+            ]
+        });
+        let out = super::build_live_overview_summary(&mut state, snap.clone(), &snap, InspectDetail::Compact, None, 25);
+        let analyses = out.get("analyses").and_then(serde_json::Value::as_array).expect("analyses array");
+        assert_eq!(analyses.len(), 2);
+        assert_eq!(analyses[0]["id"], json!("r1"));
+        assert_eq!(analyses[0]["scalars_count"], json!(4));
+        assert!(analyses[0].get("scalars").is_none());
+        assert_eq!(out["variables"]["result_scalars_count"], json!(7));
     }
 }

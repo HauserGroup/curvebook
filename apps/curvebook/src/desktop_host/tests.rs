@@ -171,17 +171,18 @@ mod desktop_host_tests {
     }
 
     #[test]
-    fn gap_07_05_plan_all_tables_export_paths_unicode_length_and_windows_reserved_names() {
-        let dir = std::path::PathBuf::from("nonexistent-plan-dir");
+    fn gap_07_05_plan_all_tables_export_paths_unicode_length_and_windows_reserved_names() -> Result<(), String> {
+        let dir = fresh_test_dir("export-plan-names")?;
+        let confined = curvebook_platform::ConfinedDir::open_ambient(&dir).map_err(|e| e.to_string())?;
 
         // 1. Unicode case-folding deduplicates `"Überblick"` and `"überblick"`.
-        let unicode_plan = super::plan_all_tables_export_paths(
-            &dir,
+        let unicode_plan = super::plan_all_tables_export_names_in_dir(
+            &confined,
             vec![(SheetId::new("u1"), String::from("Überblick")), (SheetId::new("u2"), String::from("überblick"))],
             "csv",
             false,
-        );
-        let u_names: Vec<String> = unicode_plan.iter().map(|(_, p)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        )?;
+        let u_names: Vec<String> = unicode_plan.iter().map(|(_, n)| n.clone()).collect();
         assert_eq!(u_names.len(), 2);
         assert_ne!(u_names[0].to_lowercase(), u_names[1].to_lowercase(), "Unicode case pairs must not collide: {u_names:?}");
         assert_eq!(u_names[0], "Überblick.csv");
@@ -190,8 +191,8 @@ mod desktop_host_tests {
         // 2. 4096-byte ASCII & multi-byte UTF-8 titles are capped safely below 255 bytes on UTF-8 boundaries.
         let long_ascii = "A".repeat(4096);
         let long_utf8 = "α".repeat(2048); // 4096 bytes
-        let long_plan = super::plan_all_tables_export_paths(
-            &dir,
+        let long_plan = super::plan_all_tables_export_names_in_dir(
+            &confined,
             vec![
                 (SheetId::new("l1"), long_ascii.clone()),
                 (SheetId::new("l2"), long_ascii),
@@ -200,10 +201,9 @@ mod desktop_host_tests {
             ],
             "csv",
             false,
-        );
+        )?;
         let mut seen_lower = std::collections::HashSet::new();
-        for (_, p) in &long_plan {
-            let fname = p.file_name().unwrap().to_str().expect("valid UTF-8 filename");
+        for (_, fname) in &long_plan {
             assert!(fname.len() <= super::MAX_EXPORT_TABLE_FILENAME_BYTES && fname.len() < 255, "filename too long ({} B): {fname}", fname.len());
             assert!(fname.ends_with(".csv"));
             assert!(seen_lower.insert(fname.to_lowercase()), "duplicate folded filename: {fname}");
@@ -211,19 +211,44 @@ mod desktop_host_tests {
 
         // 3. Windows reserved device names (bare or with extension, any case) are guarded.
         let reserved_inputs = ["CON", "con", "PRN", "AUX", "NUL", "nul.csv", "COM1", "com9.txt", "LPT1", "lpt9.backup"];
-        let reserved_plan = super::plan_all_tables_export_paths(
-            &dir,
+        let reserved_plan = super::plan_all_tables_export_names_in_dir(
+            &confined,
             reserved_inputs.iter().enumerate().map(|(i, t)| (SheetId::new(format!("r{i}")), (*t).to_owned())).collect(),
             "csv",
             false,
-        );
+        )?;
         let mut seen_reserved = std::collections::HashSet::new();
-        for (_, p) in &reserved_plan {
-            let fname = p.file_name().unwrap().to_str().expect("valid UTF-8");
+        for (_, fname) in &reserved_plan {
             assert!(!super::is_windows_reserved_device_name(fname), "planned filename must not be Windows reserved device name: {fname}");
             assert!(fname.starts_with("table_"), "expected table_ prefix on reserved name, got: {fname}");
             assert!(seen_reserved.insert(fname.to_lowercase()), "duplicate reserved filename: {fname}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cb_621_unsearchable_export_dir_returns_error_instead_of_infinite_loop() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = fresh_test_dir("cb-621-unsearchable")?;
+        let confined = curvebook_platform::ConfinedDir::open_ambient(&dir).map_err(|e| e.to_string())?;
+        // Remove execute/search bit so `fstatat` inside `confined` fails with EACCES (unless running as root).
+        let prev_mode = std::fs::metadata(&dir).map_err(|e| e.to_string())?.permissions().mode();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o444)).map_err(|e| e.to_string())?;
+
+        let probe = super::export_entry_is_occupied_in_dir(&confined, "table.csv");
+        let plan = super::plan_all_tables_export_names_in_dir(&confined, vec![(SheetId::new("t1"), String::from("Table"))], "csv", true);
+
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(prev_mode));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // If the test user cannot bypass DAC (normal non-root developer/CI), both calls must surface Err.
+        if probe.is_err() {
+            assert!(plan.is_err(), "plan_all_tables_export_names_in_dir must propagate EACCES instead of looping");
+        }
+        Ok(())
     }
 
     #[test]
@@ -366,16 +391,17 @@ mod desktop_host_tests {
         assert_eq!(super::export_name_collision_key(nfc), super::export_name_collision_key(nfd));
         assert_eq!(super::export_name_collision_key("CAF\u{c9}"), super::export_name_collision_key(nfd));
 
-        let plan = super::plan_all_tables_export_paths(
-            std::path::Path::new("nonexistent-plan-dir"),
+        let dir = fresh_test_dir("export-nfc-nfd")?;
+        let confined = curvebook_platform::ConfinedDir::open_ambient(&dir).map_err(|e| e.to_string())?;
+        let plan = super::plan_all_tables_export_names_in_dir(
+            &confined,
             vec![(SheetId::new("n1"), String::from(nfc)), (SheetId::new("n2"), String::from(nfd))],
             "csv",
             false,
-        );
-        let names: Vec<String> = plan.iter().map(|(_, p)| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        )?;
+        let names: Vec<String> = plan.iter().map(|(_, n)| n.clone()).collect();
         assert_eq!(names, vec![format!("{nfc}.csv"), format!("{nfd}-2.csv")]);
 
-        let dir = fresh_test_dir("export-nfc-nfd")?;
         let entries = vec![(dir.join(format!("{nfc}.csv")), b"1\n".to_vec()), (dir.join(format!("{nfd}.csv")), b"2\n".to_vec())];
         let err = super::write_staged_export_batch_with_hook(&dir, &entries, |_| Ok(())).expect_err("equivalent names must be refused");
         assert!(err.contains("same file name"), "{err}");

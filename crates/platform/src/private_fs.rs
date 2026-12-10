@@ -14,7 +14,7 @@ use std::fs::Metadata;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -450,10 +450,10 @@ pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, String> {
 /// Validate a Windows SDDL security descriptor string for a private directory or token file.
 ///
 /// Enforces:
-/// - Trusted owner (`O:`) in `{current_user_sid, BA, S-1-5-32-544, SY, S-1-5-18}` (case-insensitive).
+/// - Trusted owner (`O:`) in `{current_user_sid, BA, LA, S-1-5-32-544, SY, S-1-5-18}` (case-insensitive).
 /// - Explicit DACL (`D:`) section present and not `D:NO_ACCESS_CONTROL`.
 /// - Every Allow ACE (`A`, `OA`, `XA`, `ZA`) grants access only to trustees in
-///   `{current_user_sid, SY, S-1-5-18, BA, S-1-5-32-544, OW, S-1-3-4}` (plus `CO` / `S-1-3-0` on
+///   `{current_user_sid, SY, S-1-5-18, BA, LA, S-1-5-32-544, OW, S-1-3-4}` (plus `CO` / `S-1-3-0` on
 ///   [`WindowsPrivateObjectKind::Directory`] only when the `IO` inherit-only flag is present).
 /// - For [`WindowsPrivateObjectKind::TokenFileCreated`], additionally requires a protected DACL
 ///   (`P` flag), zero inherited (`ID`) Allow ACEs, and at least one Allow ACE.
@@ -661,10 +661,7 @@ pub(crate) fn ensure_unix_strict_private_dir(dir: &Path, uid: u32, label: &str) 
     builder.mode(0o700);
     match builder.create(dir) {
         Ok(()) => {
-            if let Err(err) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|perm_err| io_err(&format!("set private permissions on {label} `{}`", dir.display()), &perm_err))
-                .and_then(|()| verify_unix_dir(dir, uid, label, true, 0o077))
-            {
+            if let Err(err) = verify_unix_dir(dir, uid, label, true, 0o077) {
                 let _ = std::fs::remove_dir(dir);
                 return Err(err);
             }
@@ -673,6 +670,77 @@ pub(crate) fn ensure_unix_strict_private_dir(dir: &Path, uid: u32, label: &str) 
         Err(err) if err.kind() == ErrorKind::AlreadyExists => verify_unix_dir(dir, uid, label, true, 0o077),
         Err(err) => Err(io_err(&format!("create {label} `{}`", dir.display()), &err)),
     }
+}
+
+/// Pure table checker verifying whether `gid` is a single-user private group (UPG) belonging
+/// exclusively to `uid` based on `/etc/passwd` and `/etc/group` contents (`CB-632`).
+#[cfg(any(unix, test))]
+fn is_single_user_private_group_in_tables(uid: u32, gid: u32, passwd: &str, group: &str) -> bool {
+    let mut owner_name: Option<&str> = None;
+    let mut owner_primary_gid: Option<u32> = None;
+    for line in passwd.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let Some(name) = fields.next() else { continue };
+        let _passwd = fields.next();
+        let Some(entry_uid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Some(entry_gid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if entry_uid == uid {
+            if owner_name.is_some() {
+                // Ambiguous duplicate UID entry; fail closed.
+                return false;
+            }
+            owner_name = Some(name);
+            owner_primary_gid = Some(entry_gid);
+        } else if entry_gid == gid {
+            // Another user has this GID as their primary group.
+            return false;
+        }
+    }
+    let Some(username) = owner_name else {
+        return false;
+    };
+    if owner_primary_gid != Some(gid) {
+        return false;
+    }
+
+    let mut matched_group = false;
+    for line in group.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let _gname = fields.next();
+        let _gpasswd = fields.next();
+        let Some(entry_gid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if entry_gid != gid {
+            continue;
+        }
+        matched_group = true;
+        let members = fields.next().unwrap_or("");
+        for member in members.split(',').map(str::trim).filter(|m| !m.is_empty()) {
+            if member != username {
+                return false;
+            }
+        }
+    }
+    matched_group
+}
+
+#[cfg(unix)]
+fn is_unix_single_user_private_group(uid: u32, gid: u32) -> bool {
+    const MAX_SYSTEM_TABLE_BYTES: usize = 4 * 1024 * 1024;
+    let Ok(passwd) = crate::fs::read_regular_file_utf8(Path::new("/etc/passwd"), MAX_SYSTEM_TABLE_BYTES) else {
+        return false;
+    };
+    let Ok(group) = crate::fs::read_regular_file_utf8(Path::new("/etc/group"), MAX_SYSTEM_TABLE_BYTES) else {
+        return false;
+    };
+    is_single_user_private_group_in_tables(uid, gid, &passwd, &group)
 }
 
 #[cfg(unix)]
@@ -760,7 +828,11 @@ fn ensure_private_secret_dir_unix_with_hook(parent: &Path, before_create: &mut d
     if let Some(ancestor) = existing_ancestor.as_deref()
         && !is_unix_system_ancestor(ancestor)
     {
-        verify_unix_dir(ancestor, uid, "control token parent directory", true, 0o002)?;
+        let ancestor_meta = std::fs::symlink_metadata(ancestor)
+            .map_err(|err| io_err(&format!("inspect control token parent directory `{}`", ancestor.display()), &err))?;
+        let allow_group_write = (ancestor_meta.mode() & 0o1000) != 0 || is_unix_single_user_private_group(uid, ancestor_meta.gid());
+        let forbidden_bits = if allow_group_write { 0o002 } else { 0o022 };
+        verify_unix_dir(ancestor, uid, "control token parent directory", true, forbidden_bits)?;
     }
 
     let mut created_dirs: Vec<PathBuf> = Vec::new();
@@ -779,10 +851,10 @@ fn ensure_private_secret_dir_unix_with_hook(parent: &Path, before_create: &mut d
         match builder.create(&dir) {
             Ok(()) => {
                 created_dirs.push(dir.clone());
-                let res = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                    .map_err(|err| io_err(&format!("set private permissions on control token directory `{}`", dir.display()), &err))
-                    .and_then(|()| verify_unix_dir(&dir, uid, "control token directory", true, 0o077));
-                if let Err(err) = res {
+                // `DirBuilder::mode(0o700)` already creates the directory with no group/other
+                // bits; verify via `symlink_metadata` instead of calling symlink-following
+                // `std::fs::set_permissions` (`CB-632`).
+                if let Err(err) = verify_unix_dir(&dir, uid, "control token directory", true, 0o077) {
                     cleanup_created(&created_dirs);
                     return Err(err);
                 }
@@ -879,7 +951,7 @@ fn path_to_utf8<'a>(path: &'a Path, label: &str) -> Result<&'a str, PlatformErro
 }
 
 #[cfg(windows)]
-fn current_windows_user_sid() -> Result<String, PlatformError> {
+pub(crate) fn current_windows_user_sid() -> Result<String, PlatformError> {
     static CACHED_SID: OnceLock<Result<String, String>> = OnceLock::new();
     CACHED_SID
         .get_or_init(|| {
@@ -926,7 +998,7 @@ fn query_windows_sddl(path: &Path, label: &str) -> Result<String, PlatformError>
 }
 
 #[cfg(windows)]
-fn verify_windows_sddl(path: &Path, sid: &str, kind: WindowsPrivateObjectKind, label: &str) -> Result<(), PlatformError> {
+pub(crate) fn verify_windows_sddl(path: &Path, sid: &str, kind: WindowsPrivateObjectKind, label: &str) -> Result<(), PlatformError> {
     let sddl = query_windows_sddl(path, label)?;
     validate_windows_private_sddl(&sddl, sid, kind)
         .map_err(|reason| PlatformError::InvalidPath { reason: format!("refusing unsafe {label} `{}`: {reason}", path.display()) })
@@ -1386,6 +1458,7 @@ fn is_allow_ace_type(ace_type: &str) -> bool {
 fn is_allowed_sddl_owner(owner: &str, current_user_sid: &str) -> bool {
     owner.eq_ignore_ascii_case(current_user_sid)
         || owner.eq_ignore_ascii_case("BA")
+        || owner.eq_ignore_ascii_case("LA")
         || owner.eq_ignore_ascii_case("S-1-5-32-544")
         || owner.eq_ignore_ascii_case("SY")
         || owner.eq_ignore_ascii_case("S-1-5-18")
@@ -1396,6 +1469,7 @@ fn is_allowed_sddl_trustee(trustee: &str, current_user_sid: &str) -> bool {
         || trustee.eq_ignore_ascii_case("SY")
         || trustee.eq_ignore_ascii_case("S-1-5-18")
         || trustee.eq_ignore_ascii_case("BA")
+        || trustee.eq_ignore_ascii_case("LA")
         || trustee.eq_ignore_ascii_case("S-1-5-32-544")
         || trustee.eq_ignore_ascii_case("OW")
         || trustee.eq_ignore_ascii_case("S-1-3-4")
@@ -1440,6 +1514,15 @@ mod tests {
 
         let elevated = format!("O:BAG:S-1-5-21-1-2-3-513D:PAI(A;OICI;FA;;;{USER_SID})(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)(A;;FR;;;OW)");
         assert_eq!(validate_windows_private_sddl(&elevated, USER_SID, WindowsPrivateObjectKind::Directory), Ok(()));
+
+        // Built-in local Administrator (RID -500, e.g. GitHub Actions runneradmin) is abbreviated
+        // as `LA` by ConvertSecurityDescriptorToStringSecurityDescriptorW.
+        let local_admin_sid = "S-1-5-21-305700462-3032579219-2959144209-500";
+        let local_admin_dir = "O:LAG:S-1-5-21-305700462-3032579219-2959144209-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)";
+        assert_eq!(validate_windows_private_sddl(local_admin_dir, local_admin_sid, WindowsPrivateObjectKind::Directory), Ok(()));
+        let local_admin_token = "O:LAG:S-1-5-21-305700462-3032579219-2959144209-513D:P(A;;FA;;;LA)";
+        assert_eq!(validate_windows_private_sddl(local_admin_token, local_admin_sid, WindowsPrivateObjectKind::TokenFileCreated), Ok(()));
+        assert_eq!(validate_windows_private_sddl(local_admin_token, local_admin_sid, WindowsPrivateObjectKind::TokenFileRead), Ok(()));
     }
 
     #[test]
@@ -1510,10 +1593,33 @@ mod tests {
         assert_eq!(control_token_file_path(Path::new("/tmp/cb"), 8080), PathBuf::from("/tmp/cb/control-8080.token"));
     }
 
+    #[test]
+    fn single_user_private_group_table_checks() {
+        let passwd_upg = "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nbob:x:1001:1001:Bob:/home/bob:/bin/bash\n";
+        let group_upg = "root:x:0:\nalice:x:1000:\nbob:x:1001:\n";
+        assert!(is_single_user_private_group_in_tables(1000, 1000, passwd_upg, group_upg));
+
+        // Explicit self-membership in /etc/group is still single-user.
+        let group_self = "alice:x:1000:alice\n";
+        assert!(is_single_user_private_group_in_tables(1000, 1000, passwd_upg, group_self));
+
+        // Shared group with another member in /etc/group must be rejected.
+        let group_shared_member = "alice:x:1000:alice,bob\n";
+        assert!(!is_single_user_private_group_in_tables(1000, 1000, passwd_upg, group_shared_member));
+
+        // Shared primary group (e.g. `users` or `staff`) in /etc/passwd must be rejected.
+        let passwd_shared = "alice:x:1000:100:Alice:/home/alice:/bin/bash\nbob:x:1001:100:Bob:/home/bob:/bin/bash\n";
+        let group_users = "users:x:100:\n";
+        assert!(!is_single_user_private_group_in_tables(1000, 100, passwd_shared, group_users));
+
+        // Missing group entry fails closed.
+        assert!(!is_single_user_private_group_in_tables(1000, 1000, passwd_upg, "root:x:0:\n"));
+    }
+
     #[cfg(unix)]
     mod unix_tests {
         use super::*;
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         fn unique_test_dir(tag: &str) -> PathBuf {
             static SEQ: AtomicU64 = AtomicU64::new(1);

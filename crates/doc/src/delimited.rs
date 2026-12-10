@@ -10,8 +10,6 @@
 //! calling adapters in `curvebook-format` and `curvebook-transform`.
 
 use std::fmt;
-use std::iter::Peekable;
-use std::str::Chars;
 
 use crate::cell::{Cell, CellValue, parse_import_number};
 
@@ -93,70 +91,309 @@ enum ScanState {
     AfterQuote,
 }
 
-struct ScanCursor {
-    field: String,
+/// Borrowed field emitted by [`scan_delimited_borrowed`], reusing scratch storage across fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BorrowedDelimitedField<'a> {
+    /// Unescaped field text (borrowed directly from the input when no doubled quotes occur).
+    pub text: &'a str,
+    /// `true` when the field was wrapped in quotes.
+    pub quoted: bool,
+    /// Zero-based logical record index.
+    pub record_index: usize,
+    /// Zero-based field index within the current record.
+    pub field_index: usize,
+    /// 1-based physical line number where the field ended.
+    pub line: usize,
+    /// `true` for the final field of a record.
+    pub end_of_record: bool,
+}
+
+struct BorrowedScanCursor {
+    scratch: String,
+    use_scratch: bool,
+    slice_start: usize,
+    slice_end: usize,
     field_quoted: bool,
     record_index: usize,
     field_index: usize,
     line_no: usize,
 }
 
-impl ScanCursor {
+impl BorrowedScanCursor {
     fn new() -> Self {
-        Self { field: String::new(), field_quoted: false, record_index: 0, field_index: 0, line_no: 1 }
+        Self {
+            scratch: String::new(),
+            use_scratch: false,
+            slice_start: 0,
+            slice_end: 0,
+            field_quoted: false,
+            record_index: 0,
+            field_index: 0,
+            line_no: 1,
+        }
     }
 
-    fn emit<E, F>(&mut self, on_field: &mut F, end_of_record: bool) -> Result<(), DelimitedVisitorError<E>>
+    fn push_slice(&mut self, text: &str, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        if self.use_scratch {
+            if let Some(s) = text.get(start..end) {
+                self.scratch.push_str(s);
+            }
+        } else if self.slice_start == self.slice_end {
+            self.slice_start = start;
+            self.slice_end = end;
+        } else if self.slice_end == start {
+            self.slice_end = end;
+        } else {
+            self.promote_to_scratch(text);
+            if let Some(s) = text.get(start..end) {
+                self.scratch.push_str(s);
+            }
+        }
+    }
+
+    fn promote_to_scratch(&mut self, text: &str) {
+        if !self.use_scratch {
+            self.scratch.clear();
+            if self.slice_start < self.slice_end
+                && let Some(existing) = text.get(self.slice_start..self.slice_end)
+            {
+                self.scratch.push_str(existing);
+            }
+            self.use_scratch = true;
+        }
+    }
+
+    fn emit<E, F>(&mut self, text: &str, on_field: &mut F, end_of_record: bool) -> Result<(), DelimitedVisitorError<E>>
     where
-        F: FnMut(DelimitedField) -> Result<(), E>,
+        F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
     {
-        let emitted = DelimitedField {
-            text: std::mem::take(&mut self.field),
-            quoted: std::mem::replace(&mut self.field_quoted, false),
+        let field_text = if self.use_scratch {
+            self.scratch.as_str()
+        } else if self.slice_start < self.slice_end {
+            text.get(self.slice_start..self.slice_end).unwrap_or("")
+        } else {
+            ""
+        };
+        let emitted = BorrowedDelimitedField {
+            text: field_text,
+            quoted: self.field_quoted,
             record_index: self.record_index,
             field_index: self.field_index,
             line: self.line_no,
             end_of_record,
         };
-        on_field(emitted).map_err(DelimitedVisitorError::Callback)
+        let res = on_field(emitted).map_err(DelimitedVisitorError::Callback);
+        self.scratch.clear();
+        self.use_scratch = false;
+        self.slice_start = 0;
+        self.slice_end = 0;
+        self.field_quoted = false;
+        res
     }
 
-    fn finish_record<E, F>(&mut self, on_field: &mut F) -> Result<(), DelimitedVisitorError<E>>
+    fn finish_record<E, F>(&mut self, text: &str, on_field: &mut F) -> Result<(), DelimitedVisitorError<E>>
     where
-        F: FnMut(DelimitedField) -> Result<(), E>,
+        F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
     {
-        self.emit(on_field, true)?;
+        self.emit(text, on_field, true)?;
         self.record_index += 1;
         self.field_index = 0;
         self.line_no += 1;
         Ok(())
     }
 
-    fn finish_field<E, F>(&mut self, on_field: &mut F) -> Result<(), DelimitedVisitorError<E>>
+    fn finish_field<E, F>(&mut self, text: &str, on_field: &mut F) -> Result<(), DelimitedVisitorError<E>>
     where
-        F: FnMut(DelimitedField) -> Result<(), E>,
+        F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
     {
-        self.emit(on_field, false)?;
+        self.emit(text, on_field, false)?;
         self.field_index += 1;
         Ok(())
     }
 }
 
-fn step_quoted(ch: char, chars: &mut Peekable<Chars<'_>>, quote_char: Option<char>, cursor: &mut ScanCursor) -> ScanState {
-    if quote_char == Some(ch) {
-        if chars.peek().copied() == quote_char {
-            let _ = chars.next();
-            cursor.field.push(ch);
-            ScanState::Quoted
-        } else {
-            ScanState::AfterQuote
+fn scan_delimited_borrowed_ascii<E, F>(text: &str, delim_b: u8, quote_b: Option<u8>, on_field: &mut F) -> Result<(), DelimitedVisitorError<E>>
+where
+    F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
+{
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0usize;
+    let mut cursor = BorrowedScanCursor::new();
+    let mut state = ScanState::FieldStart;
+
+    while pos < len {
+        let Some(&b) = bytes.get(pos) else {
+            break;
+        };
+        match state {
+            ScanState::Quoted => {
+                if quote_b == Some(b) {
+                    if bytes.get(pos + 1).copied() == quote_b {
+                        cursor.promote_to_scratch(text);
+                        cursor.scratch.push(b as char);
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                        state = ScanState::AfterQuote;
+                    }
+                } else {
+                    let run_start = pos;
+                    while let Some(&cur) = bytes.get(pos) {
+                        if quote_b == Some(cur) {
+                            break;
+                        }
+                        if cur == b'\n' || (cur == b'\r' && bytes.get(pos + 1) != Some(&b'\n')) {
+                            cursor.line_no += 1;
+                        }
+                        pos += 1;
+                    }
+                    cursor.push_slice(text, run_start, pos);
+                }
+            }
+            ScanState::FieldStart if quote_b == Some(b) => {
+                cursor.field_quoted = true;
+                pos += 1;
+                state = ScanState::Quoted;
+            }
+            ScanState::FieldStart | ScanState::Unquoted | ScanState::AfterQuote if b == delim_b => {
+                cursor.finish_field(text, on_field)?;
+                pos += 1;
+                state = ScanState::FieldStart;
+            }
+            ScanState::FieldStart | ScanState::Unquoted | ScanState::AfterQuote if b == b'\r' || b == b'\n' => {
+                if b == b'\r' && bytes.get(pos + 1) == Some(&b'\n') {
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+                cursor.finish_record(text, on_field)?;
+                state = ScanState::FieldStart;
+            }
+            ScanState::FieldStart | ScanState::Unquoted => {
+                if quote_b == Some(b) {
+                    return Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnexpectedQuoteInUnquotedField { line: cursor.line_no }));
+                }
+                let run_start = pos;
+                while let Some(&cur) = bytes.get(pos) {
+                    if cur == delim_b || cur == b'\r' || cur == b'\n' || quote_b == Some(cur) {
+                        break;
+                    }
+                    pos += 1;
+                }
+                cursor.push_slice(text, run_start, pos);
+                state = ScanState::Unquoted;
+            }
+            ScanState::AfterQuote => {
+                let ch = text.get(pos..).and_then(|tail| tail.chars().next()).unwrap_or(b as char);
+                return Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnexpectedCharAfterClosingQuote { line: cursor.line_no, ch }));
+            }
         }
+    }
+
+    match state {
+        ScanState::Quoted => Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnclosedQuotedField { line: cursor.line_no })),
+        ScanState::FieldStart => {
+            if cursor.field_index > 0 || cursor.use_scratch || cursor.slice_start < cursor.slice_end {
+                cursor.emit(text, on_field, true)?;
+            }
+            Ok(())
+        }
+        ScanState::Unquoted | ScanState::AfterQuote => cursor.emit(text, on_field, true),
+    }
+}
+
+fn scan_delimited_borrowed_unicode<E, F>(text: &str, opts: DelimitedScanOptions, on_field: &mut F) -> Result<(), DelimitedVisitorError<E>>
+where
+    F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
+{
+    let mut cursor = BorrowedScanCursor::new();
+    let mut state = ScanState::FieldStart;
+    let mut chars = text.char_indices().peekable();
+
+    while let Some((idx, ch)) = chars.next() {
+        let next_idx = idx + ch.len_utf8();
+        match state {
+            ScanState::Quoted => {
+                if opts.quote_char == Some(ch) {
+                    if chars.peek().map(|&(_, c)| c) == opts.quote_char {
+                        let _ = chars.next();
+                        cursor.promote_to_scratch(text);
+                        cursor.scratch.push(ch);
+                    } else {
+                        state = ScanState::AfterQuote;
+                    }
+                } else {
+                    if ch == '\n' || (ch == '\r' && chars.peek().map(|&(_, c)| c) != Some('\n')) {
+                        cursor.line_no += 1;
+                    }
+                    cursor.push_slice(text, idx, next_idx);
+                }
+            }
+            ScanState::FieldStart if opts.quote_char == Some(ch) => {
+                cursor.field_quoted = true;
+                state = ScanState::Quoted;
+            }
+            ScanState::FieldStart | ScanState::Unquoted | ScanState::AfterQuote if ch == opts.delimiter => {
+                cursor.finish_field(text, on_field)?;
+                state = ScanState::FieldStart;
+            }
+            ScanState::FieldStart | ScanState::Unquoted | ScanState::AfterQuote if ch == '\r' || ch == '\n' => {
+                if ch == '\r' && chars.peek().map(|&(_, c)| c) == Some('\n') {
+                    let _ = chars.next();
+                }
+                cursor.finish_record(text, on_field)?;
+                state = ScanState::FieldStart;
+            }
+            ScanState::FieldStart => {
+                cursor.push_slice(text, idx, next_idx);
+                state = ScanState::Unquoted;
+            }
+            ScanState::Unquoted if opts.quote_char == Some(ch) => {
+                return Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnexpectedQuoteInUnquotedField { line: cursor.line_no }));
+            }
+            ScanState::Unquoted => {
+                cursor.push_slice(text, idx, next_idx);
+            }
+            ScanState::AfterQuote => {
+                return Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnexpectedCharAfterClosingQuote { line: cursor.line_no, ch }));
+            }
+        }
+    }
+
+    match state {
+        ScanState::Quoted => Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnclosedQuotedField { line: cursor.line_no })),
+        ScanState::FieldStart => {
+            if cursor.field_index > 0 || cursor.use_scratch || cursor.slice_start < cursor.slice_end {
+                cursor.emit(text, on_field, true)?;
+            }
+            Ok(())
+        }
+        ScanState::Unquoted | ScanState::AfterQuote => cursor.emit(text, on_field, true),
+    }
+}
+
+/// Scan `input` into borrowed delimited fields, reusing scratch capacity across fields and
+/// borrowing contiguous slices directly from `input` whenever no escaped quotes occur.
+///
+/// # Errors
+/// Returns [`DelimitedVisitorError::Syntax`] on malformed quoting or unclosed quoted fields, or
+/// [`DelimitedVisitorError::Callback`] as soon as `on_field` returns `Err`.
+pub fn scan_delimited_borrowed<E, F>(input: &str, opts: DelimitedScanOptions, mut on_field: F) -> Result<(), DelimitedVisitorError<E>>
+where
+    F: FnMut(BorrowedDelimitedField<'_>) -> Result<(), E>,
+{
+    let text = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    if text.is_empty() {
+        return Ok(());
+    }
+    if opts.delimiter.is_ascii() && opts.quote_char.is_none_or(|q| q.is_ascii()) {
+        scan_delimited_borrowed_ascii(text, opts.delimiter as u8, opts.quote_char.map(|q| q as u8), &mut on_field)
     } else {
-        if ch == '\n' || (ch == '\r' && chars.peek() != Some(&'\n')) {
-            cursor.line_no += 1;
-        }
-        cursor.field.push(ch);
-        ScanState::Quoted
+        scan_delimited_borrowed_unicode(text, opts, &mut on_field)
     }
 }
 
@@ -173,61 +410,16 @@ pub fn scan_delimited<E, F>(input: &str, opts: DelimitedScanOptions, mut on_fiel
 where
     F: FnMut(DelimitedField) -> Result<(), E>,
 {
-    let text = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    if text.is_empty() {
-        return Ok(());
-    }
-
-    let mut cursor = ScanCursor::new();
-    let mut state = ScanState::FieldStart;
-    let mut chars = text.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match state {
-            ScanState::Quoted => {
-                state = step_quoted(ch, &mut chars, opts.quote_char, &mut cursor);
-            }
-            ScanState::FieldStart if opts.quote_char == Some(ch) => {
-                cursor.field_quoted = true;
-                state = ScanState::Quoted;
-            }
-            ScanState::FieldStart | ScanState::Unquoted | ScanState::AfterQuote if ch == opts.delimiter => {
-                cursor.finish_field(&mut on_field)?;
-                state = ScanState::FieldStart;
-            }
-            ScanState::FieldStart | ScanState::Unquoted | ScanState::AfterQuote if ch == '\r' || ch == '\n' => {
-                if ch == '\r' && chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                }
-                cursor.finish_record(&mut on_field)?;
-                state = ScanState::FieldStart;
-            }
-            ScanState::FieldStart => {
-                cursor.field.push(ch);
-                state = ScanState::Unquoted;
-            }
-            ScanState::Unquoted if opts.quote_char == Some(ch) => {
-                return Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnexpectedQuoteInUnquotedField { line: cursor.line_no }));
-            }
-            ScanState::Unquoted => {
-                cursor.field.push(ch);
-            }
-            ScanState::AfterQuote => {
-                return Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnexpectedCharAfterClosingQuote { line: cursor.line_no, ch }));
-            }
-        }
-    }
-
-    match state {
-        ScanState::Quoted => Err(DelimitedVisitorError::Syntax(DelimitedScanError::UnclosedQuotedField { line: cursor.line_no })),
-        ScanState::FieldStart => {
-            if cursor.field_index > 0 || !cursor.field.is_empty() {
-                cursor.emit(&mut on_field, true)?;
-            }
-            Ok(())
-        }
-        ScanState::Unquoted | ScanState::AfterQuote => cursor.emit(&mut on_field, true),
-    }
+    scan_delimited_borrowed(input, opts, |f| {
+        on_field(DelimitedField {
+            text: f.text.to_owned(),
+            quoted: f.quoted,
+            record_index: f.record_index,
+            field_index: f.field_index,
+            line: f.line,
+            end_of_record: f.end_of_record,
+        })
+    })
 }
 
 /// Format a [`Cell`] as a single tab-separated pasted-grid token for linked-paste freezing and
@@ -269,11 +461,37 @@ pub fn is_delimited_missing_sentinel(token: &str, sentinels: &[String]) -> bool 
     })
 }
 
-fn split_quoted_excluded_envelope(text: &str) -> Option<(usize, &str)> {
-    let after_tag = text.strip_prefix(QUOTED_EXCLUDED_TAG)?;
+const QUOTED_TEXT_TAG: &str = "[text]";
+
+fn split_tagged_envelope<'a>(text: &'a str, tag: &str) -> Option<(usize, &'a str)> {
+    let after_tag = text.strip_prefix(tag)?;
     let backslashes = after_tag.bytes().take_while(|&b| b == b'\\').count();
     let rest = after_tag.get(backslashes..)?.strip_prefix(':')?;
     Some((backslashes, rest))
+}
+
+fn push_escaped_envelope(tag: &str, backslashes: usize, rest: &str) -> String {
+    let mut out = String::with_capacity(tag.len() + backslashes + 2 + rest.len());
+    out.push_str(tag);
+    for _ in 0..=backslashes {
+        out.push('\\');
+    }
+    out.push(':');
+    out.push_str(rest);
+    out
+}
+
+fn looks_like_asterisk_excluded_number(safe: &str) -> bool {
+    let trimmed = safe.trim();
+    let Some(core) = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*')) else {
+        return false;
+    };
+    let core = core.trim();
+    !core.is_empty()
+        && (parse_import_number(core, '.', Some(',')).is_some()
+            || parse_import_number(core, ',', Some('.')).is_some()
+            || parse_import_number(core, '.', None).is_some()
+            || parse_import_number(core, ',', None).is_some())
 }
 
 /// Encode excluded text inside a quoted CSV field without colliding with literal `"label*"` text.
@@ -282,28 +500,31 @@ pub fn encode_quoted_excluded_text(safe: &str) -> String {
     format!("{QUOTED_EXCLUDED_TAG}:{safe}")
 }
 
-/// Escape an active quoted text cell that already begins with `[excluded]\...:` so lossless
-/// round-trips preserve it as active text.
+/// Escape an active quoted text cell that begins with `[excluded]\...:` or `[text]\...:`, or
+/// resembles a `*`-affixed excluded number (`"123*"`, `"*123"`), so lossless CSV round-trips
+/// preserve it as active [`CellValue::Text`].
 #[must_use]
 pub fn escape_quoted_active_text(safe: &str) -> Option<String> {
-    let (backslashes, rest) = split_quoted_excluded_envelope(safe)?;
-    let mut out = String::with_capacity(safe.len().saturating_add(1));
-    out.push_str(QUOTED_EXCLUDED_TAG);
-    for _ in 0..=backslashes {
-        out.push('\\');
+    if let Some((backslashes, rest)) = split_tagged_envelope(safe, QUOTED_EXCLUDED_TAG) {
+        return Some(push_escaped_envelope(QUOTED_EXCLUDED_TAG, backslashes, rest));
     }
-    out.push(':');
-    out.push_str(rest);
-    Some(out)
+    if let Some((backslashes, rest)) = split_tagged_envelope(safe, QUOTED_TEXT_TAG) {
+        return Some(push_escaped_envelope(QUOTED_TEXT_TAG, backslashes, rest));
+    }
+    if looks_like_asterisk_excluded_number(safe) {
+        return Some(format!("{QUOTED_TEXT_TAG}:{safe}"));
+    }
+    None
 }
 
-/// Decode a `[excluded]:...` or `[excluded]\:...` envelope inside a quoted delimited field.
+/// Decode a `[excluded]:...`, `[excluded]\...:...`, `[text]:...`, or `[text]\...:...` envelope
+/// inside a quoted delimited field.
 #[must_use]
 pub fn decode_quoted_excluded_or_escaped_text(text: &str) -> Option<Cell> {
-    let (backslashes, rest) = split_quoted_excluded_envelope(text)?;
-    if backslashes == 0 {
-        Some(Cell::excluded_text(rest.to_owned()))
-    } else {
+    if let Some((backslashes, rest)) = split_tagged_envelope(text, QUOTED_EXCLUDED_TAG) {
+        if backslashes == 0 {
+            return Some(Cell::excluded_text(rest.to_owned()));
+        }
         let mut out = String::with_capacity(text.len().saturating_sub(1));
         out.push_str(QUOTED_EXCLUDED_TAG);
         for _ in 1..backslashes {
@@ -311,8 +532,22 @@ pub fn decode_quoted_excluded_or_escaped_text(text: &str) -> Option<Cell> {
         }
         out.push(':');
         out.push_str(rest);
-        Some(Cell::text(out))
+        return Some(Cell::text(out));
     }
+    if let Some((backslashes, rest)) = split_tagged_envelope(text, QUOTED_TEXT_TAG) {
+        if backslashes == 0 {
+            return Some(Cell::text(rest.to_owned()));
+        }
+        let mut out = String::with_capacity(text.len().saturating_sub(1));
+        out.push_str(QUOTED_TEXT_TAG);
+        for _ in 1..backslashes {
+            out.push('\\');
+        }
+        out.push(':');
+        out.push_str(rest);
+        return Some(Cell::text(out));
+    }
+    None
 }
 
 /// Parse an unquoted delimited cell token into a typed [`Cell`], honoring missing sentinels,
@@ -362,8 +597,11 @@ pub fn parse_delimited_token(
 /// Parse a scanned delimited field into a typed [`Cell`].
 ///
 /// Whole-field quoted finite numbers parse as [`CellValue::Number`] identically to unquoted
-/// numbers, while quoted missing sentinels (`""`, `"NA"`, `"."`, `"NULL"`, `"NaN"`), inline
-/// asterisk-suffixed strings (`"abc*"`), and non-numeric strings stay [`CellValue::Text`].
+/// numbers, and quoted `*`-affixed numbers (such as `"99.95*"` from `quote_all` CSV exports)
+/// parse as excluded numbers when `parse_asterisk_exclusions` is enabled (active literal text
+/// colliding with that form is escaped via [`escape_quoted_active_text`] as `"[text]:..."`).
+/// Quoted missing sentinels (`""`, `"NA"`, `"."`, `"NULL"`, `"NaN"`), inline asterisk-suffixed
+/// non-numeric strings (`"abc*"`), and other non-numeric strings stay [`CellValue::Text`].
 #[must_use]
 pub fn parse_delimited_field_cell(
     text: &str,
@@ -464,5 +702,44 @@ mod tests {
         assert_eq!(format_linked_paste_tsv_cell(&Cell { value: crate::cell::CellValue::Number(12.5), excluded: true }), "12.5*");
         assert_eq!(format_linked_paste_tsv_cell(&Cell::text("a\tb\nc\rd")), "a b c d");
         assert_eq!(format_linked_paste_tsv_cell(&Cell { value: crate::cell::CellValue::Text(String::from("ctrl\t1")), excluded: true }), "ctrl 1*");
+    }
+
+    #[test]
+    fn quoted_active_asterisk_text_round_trips_without_colliding_with_excluded_numbers() {
+        let escaped = super::escape_quoted_active_text("123*").expect("123* must escape");
+        assert_eq!(escaped, "[text]:123*");
+        let parsed = super::parse_delimited_field_cell(&escaped, true, '.', None, true, &[]);
+        assert_eq!(parsed, Cell::text("123*"));
+
+        let escaped_prefix = super::escape_quoted_active_text("*45.5").expect("*45.5 must escape");
+        assert_eq!(super::parse_delimited_field_cell(&escaped_prefix, true, '.', None, true, &[]), Cell::text("*45.5"));
+
+        // Literal `[text]:123*` also round-trips via backslash escaping.
+        let escaped_lit = super::escape_quoted_active_text("[text]:123*").expect("literal [text]: must escape");
+        assert_eq!(super::parse_delimited_field_cell(&escaped_lit, true, '.', None, true, &[]), Cell::text("[text]:123*"));
+
+        // Unescaped quoted excluded number from `quote_all=true` CSVs still parses as excluded number.
+        assert_eq!(super::parse_delimited_field_cell("99.95*", true, '.', None, true, &[]), Cell::excluded_number(99.95));
+    }
+
+    #[test]
+    fn scan_delimited_borrowed_matches_owned_scanner() {
+        let opts = DelimitedScanOptions { delimiter: ',', quote_char: Some('"') };
+        let input = "\u{FEFF}a,\"b\"\"c\",d\r\n\"e\nf\",,g";
+        let owned = collect_fields(input, opts).unwrap();
+        let mut borrowed = Vec::new();
+        super::scan_delimited_borrowed::<(), _>(input, opts, |f| {
+            borrowed.push(DelimitedField {
+                text: f.text.to_owned(),
+                quoted: f.quoted,
+                record_index: f.record_index,
+                field_index: f.field_index,
+                line: f.line,
+                end_of_record: f.end_of_record,
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(borrowed, owned);
     }
 }

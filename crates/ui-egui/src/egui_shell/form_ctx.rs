@@ -515,24 +515,6 @@ impl<'a> FormCtx<'a> {
         });
     }
 
-    /// Record a modal checkbox response via [`ui_kit::record_modal_checkbox`].
-    pub fn record_checkbox(&mut self, resp: &Response, widget_id: &str, label: &str, checked: bool) {
-        ui_kit::record_modal_checkbox(self.ui, resp, self.meta, widget_id, label, checked);
-    }
-
-    /// Record a modal checkbox response with explicit enablement via [`ui_kit::record_modal_checkbox_enabled`].
-    pub fn record_checkbox_enabled(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        label: &str,
-        checked: bool,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-    ) {
-        ui_kit::record_modal_checkbox_enabled(self.ui, resp, self.meta, widget_id, label, checked, enabled, disabled_reason);
-    }
-
     /// Record a modal text input response via [`ui_kit::record_modal_input`].
     pub fn record_input(&mut self, resp: &Response, widget_id: &str, label: &str, text: &str, enabled: bool) {
         ui_kit::record_modal_input(self.ui, resp, self.meta, widget_id, label, text, enabled);
@@ -564,6 +546,71 @@ impl<'a> FormCtx<'a> {
             self.tokens.text_strong,
             false,
         );
+    }
+
+    /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
+    /// disclosure inside modal dialogs, recording `FrameInspectMeta` with `expanded` and
+    /// `modified` state. Returns `true` when clicked.
+    pub fn modal_disclosure(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize) -> bool {
+        let m = self.tokens.metrics;
+        self.ui.add_space(m.space_xs);
+        let width = self.ui.available_width().max(48.0);
+        let height = m.min_hit_target_pt;
+        let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+        let display_label: Cow<'_, str> =
+            if !open && modified_count > 0 { Cow::Owned(format!("{label} ({modified_count} modified)")) } else { Cow::Borrowed(label) };
+        let mut ellipsized = false;
+        if self.ui.is_rect_visible(rect) {
+            ui_kit::paint_hline_snapped(self.ui.painter(), rect.left(), rect.right(), rect.top(), Stroke::new(m.stroke_thin_pt, self.tokens.divider));
+            let high_contrast = matches!(self.tokens.mode, crate::theme::UiThemeMode::HighContrast);
+            let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
+            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
+            ui_kit::paint_rect_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), fill, stroke, StrokeKind::Inside);
+            if resp.has_focus() {
+                ui_kit::paint_focus_ring_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), self.tokens);
+            }
+
+            let chev_cx = rect.left() + m.space_md;
+            let chev_cy = rect.center().y;
+            let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, self.tokens.text_muted);
+            if open {
+                let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
+                let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
+                let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            } else {
+                let p0 = Pos2::new(chev_cx - 2.0, chev_cy - 3.5);
+                let p1 = Pos2::new(chev_cx + 2.0, chev_cy);
+                let p2 = Pos2::new(chev_cx - 2.0, chev_cy + 3.5);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            }
+
+            let fg = self.tokens.text_strong;
+            let text_x = rect.left() + m.space_xl + m.space_xs;
+            let max_w = (rect.right() - text_x - m.space_sm).max(16.0);
+            let (galley, was_elided) =
+                ui_kit::elided_galley(self.ui.painter(), &display_label, FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+            ellipsized = was_elided;
+            self.ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+        }
+
+        let acc_lbl = display_label.to_string();
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, acc_lbl.clone()));
+        self.ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
+        self.record_modal_ellipsized(
+            &resp,
+            widget_id,
+            "button",
+            &display_label,
+            None,
+            Some(json!({ "expanded": open, "modified": modified_count })),
+            true,
+            None,
+            ellipsized,
+        );
+        resp.clicked()
     }
 
     /// Render a wrapped grid of self-recording modal radio options, returning the clicked item's value.
@@ -653,6 +700,8 @@ impl<'a> FormCtx<'a> {
     pub fn stepper_row(&mut self, spec: StepperRowSpec<'_>) -> i8 {
         let enabled = spec.enablement.enabled;
         let mut delta: i8 = 0;
+        let avail_w = self.ui.available_width();
+        let row_h = self.tokens.metrics.min_hit_target_pt;
         self.horizontal(|row| {
             row.ui.spacing_mut().item_spacing.x = 4.0;
             let text_col = if enabled { row.tokens.text_strong } else { row.tokens.text_disabled };
@@ -660,11 +709,16 @@ impl<'a> FormCtx<'a> {
             let natural_galley = row.ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
             let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
             let controls_w = val_w + 72.0;
-            let lbl_w = (row.ui.available_width() - controls_w).max(60.0);
+            let gap = row.tokens.metrics.space_md;
+            let lbl_w = if avail_w >= 260.0 {
+                (avail_w - controls_w - gap).clamp_or_lo(80.0, 280.0)
+            } else {
+                (row.ui.available_width() - controls_w).max(60.0)
+            };
             let z_layer = row.z_layer;
             let tokens = row.tokens;
             let meta = &mut *row.meta;
-            row.ui.allocate_ui(Vec2::new(lbl_w, 22.0), |sub_ui| {
+            row.ui.allocate_ui_with_layout(Vec2::new(lbl_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |sub_ui| {
                 let _ = ui_kit::clipped_label(
                     sub_ui,
                     meta,
@@ -688,16 +742,18 @@ impl<'a> FormCtx<'a> {
             if row.modal_seg_btn(&format!("{}.dec", spec.id_prefix), "-", false, &spec.enablement) {
                 delta = -1;
             }
-            let (val_rect, val_resp) = row.ui.allocate_exact_size(Vec2::new(val_w, 22.0), Sense::hover());
-            row.ui.painter().rect_filled(val_rect, CornerRadius::same(row.tokens.metrics.radius_sm), row.tokens.input_bg);
-            row.ui.painter().rect_stroke(
+            let (val_rect, val_resp) = row.ui.allocate_exact_size(Vec2::new(val_w, row_h), Sense::hover());
+            let val_border = if enabled { row.tokens.input_border } else { row.tokens.divider };
+            ui_kit::paint_rect_snapped(
+                row.ui.painter(),
                 val_rect,
-                CornerRadius::same(row.tokens.metrics.radius_sm),
-                Stroke::new(1.0, row.tokens.divider),
+                CornerRadius::same(row.tokens.metrics.radius_md),
+                row.tokens.input_bg,
+                Stroke::new(row.tokens.metrics.stroke_thin_pt, val_border),
                 StrokeKind::Inside,
             );
             let (galley, ellipsized) = ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - 6.0).max(16.0), true);
-            let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, val_rect.center().y - galley.size().y * 0.5);
+            let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, ui_kit::centered_singleline_text_y(val_rect, &galley));
             row.ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
             let val_name = format!("{}: {}", spec.label, spec.value_text);
             val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));
@@ -1082,7 +1138,7 @@ fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
             is_radio: spec.is_radio,
             enabled: spec.enablement.enabled,
             disabled_reason: spec.enablement.disabled_reason.as_deref(),
-            font_size: 12.0,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::ModalDialog,
             value: json!(spec.checked),
@@ -1105,16 +1161,18 @@ fn render_modal_seg_btn_inner(
     tooltip: Option<&str>,
 ) -> bool {
     let max_w = (ui.available_width() - 2.0).max(32.0);
-    let (_, clicked) = ui_kit::toggle_button(
+    let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
+    let (_, clicked) = ui_kit::button(
         ui,
         tokens,
         Some(meta),
+        role,
         ButtonSpec {
             widget_id,
             a11y_selectable: true,
             tooltip,
             width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
-            height: 22.0,
+            height: tokens.metrics.min_hit_target_pt,
             font_size: 11.5,
             radius: Some(tokens.metrics.radius_md),
             selected,

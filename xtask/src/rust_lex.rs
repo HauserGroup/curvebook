@@ -11,12 +11,18 @@ pub(crate) fn prev_is_ident(bytes: &[u8], i: usize) -> bool {
     i > 0 && is_ident_byte(bytes[i - 1])
 }
 #[must_use]
+pub(crate) fn is_word_at(bytes: &[u8], pos: usize, word: &[u8]) -> bool {
+    let end = pos.saturating_add(word.len());
+    bytes.get(pos..end) == Some(word) && !prev_is_ident(bytes, pos) && !bytes.get(end).is_some_and(|&b| is_ident_byte(b))
+}
+#[must_use]
 pub(crate) fn count_newlines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&b| b == b'\n').count()
 }
 #[must_use]
 fn skip_line_comment_end(bytes: &[u8], start: usize) -> usize {
-    bytes[start.saturating_add(2)..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |r| start + 2 + r)
+    let body = start.saturating_add(2);
+    bytes.get(body..).map_or(bytes.len(), |rest| rest.iter().position(|&b| b == b'\n').map_or(bytes.len(), |r| body + r))
 }
 #[must_use]
 fn skip_block_comment_end(bytes: &[u8], start: usize) -> usize {
@@ -171,6 +177,7 @@ pub(crate) fn strip_non_prod_rust_both(src: &str) -> StrippedRust {
     mask_cfg_test_items(&snap, &mut [&mut prod_b, &mut lits_b]);
     StrippedRust { prod_code: bytes_to_string_lossy(prod_b), no_comments_code: bytes_to_string_lossy(lits_b) }
 }
+#[cfg(test)]
 #[must_use]
 pub(crate) fn strip_non_prod_rust(src: &str) -> String {
     strip_cfg_test_items(&blank_comments_and_literals(src))
@@ -340,14 +347,29 @@ pub(crate) fn is_cfg_test_only(compact_attr: &str) -> bool {
     strip_cfg_call(compact_attr, "cfg").is_some_and(|pred| !eval_cfg_pred_in_prod(pred).0)
 }
 
+const MAX_CFG_PRED_DEPTH: usize = 64;
+
 fn eval_cfg_pred_in_prod(pred: &str) -> (bool, bool) {
+    eval_cfg_pred_in_prod_depth(pred, 0)
+}
+
+fn eval_cfg_pred_in_prod_depth(pred: &str, depth: usize) -> (bool, bool) {
+    if depth >= MAX_CFG_PRED_DEPTH {
+        return (true, true);
+    }
     if let Some(inner) = strip_cfg_call(pred, "not") {
-        let (t, f) = eval_cfg_pred_in_prod(inner);
+        let (t, f) = eval_cfg_pred_in_prod_depth(inner, depth + 1);
         (f, t)
     } else if let Some(inner) = strip_cfg_call(pred, "all") {
-        split_cfg_args(inner).into_iter().map(eval_cfg_pred_in_prod).fold((true, false), |(at, af), (t, f)| (at && t, af || f))
+        split_cfg_args(inner)
+            .into_iter()
+            .map(|a| eval_cfg_pred_in_prod_depth(a, depth + 1))
+            .fold((true, false), |(at, af), (t, f)| (at && t, af || f))
     } else if let Some(inner) = strip_cfg_call(pred, "any") {
-        split_cfg_args(inner).into_iter().map(eval_cfg_pred_in_prod).fold((false, true), |(at, af), (t, f)| (at || t, af && f))
+        split_cfg_args(inner)
+            .into_iter()
+            .map(|a| eval_cfg_pred_in_prod_depth(a, depth + 1))
+            .fold((false, true), |(at, af), (t, f)| (at || t, af && f))
     } else {
         (pred != "test", true)
     }
@@ -377,19 +399,41 @@ fn split_cfg_args(s: &str) -> Vec<&str> {
     args
 }
 
-fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
+#[must_use]
+pub(crate) fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
     while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
         pos += 1;
     }
     pos
 }
 
-fn starts_with_item_keyword(bytes: &[u8], mut pos: usize) -> bool {
+#[must_use]
+pub(crate) fn skip_pub_visibility(bytes: &[u8], pos: usize) -> Option<usize> {
+    if !is_word_at(bytes, pos, b"pub") {
+        return None;
+    }
+    let after = skip_ws(bytes, pos + 3);
+    if bytes.get(after) == Some(&b'(')
+        && let Some(c) = find_matching_delim(bytes, after, b'(', b')')
+    {
+        return Some(c + 1);
+    }
+    Some(pos + 3)
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum ItemDeclKind {
+    NonItem,
+    BraceOrSemi,
+    SemiTerminated,
+}
+
+fn classify_item_decl(bytes: &[u8], mut pos: usize) -> ItemDeclKind {
     loop {
         pos = skip_ws(bytes, pos);
         let start = pos;
         if !bytes.get(pos).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_') {
-            return false;
+            return ItemDeclKind::NonItem;
         }
         while bytes.get(pos).is_some_and(|b| is_ident_byte(*b)) {
             pos += 1;
@@ -404,22 +448,39 @@ fn starts_with_item_keyword(bytes: &[u8], mut pos: usize) -> bool {
                 }
             }
             b"default" | b"async" | b"unsafe" => {}
-            b"extern" | b"fn" | b"struct" | b"enum" | b"trait" | b"impl" | b"mod" | b"type" | b"static" | b"const" | b"use" => return true,
-            b"macro_rules" => return bytes.get(skip_ws(bytes, pos)) == Some(&b'!'),
-            _ => return false,
+            b"const" => {
+                let next = skip_ws(bytes, pos);
+                if is_word_at(bytes, next, b"fn") || is_word_at(bytes, next, b"unsafe") || is_word_at(bytes, next, b"extern") {
+                    continue;
+                }
+                return ItemDeclKind::SemiTerminated;
+            }
+            b"static" | b"use" | b"type" => return ItemDeclKind::SemiTerminated,
+            b"extern" | b"fn" | b"struct" | b"enum" | b"trait" | b"impl" | b"mod" => return ItemDeclKind::BraceOrSemi,
+            b"macro_rules" => {
+                return if bytes.get(skip_ws(bytes, pos)) == Some(&b'!') { ItemDeclKind::BraceOrSemi } else { ItemDeclKind::NonItem };
+            }
+            _ => return ItemDeclKind::NonItem,
         }
     }
 }
 
 fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
-    let (is_item_decl, mut brace, mut paren, mut bracket, mut saw_brace) = (starts_with_item_keyword(bytes, pos), 0usize, 0usize, 0usize, false);
+    let kind = classify_item_decl(bytes, pos);
+    let is_item_decl = kind != ItemDeclKind::NonItem;
+    let (mut brace, mut paren, mut bracket, mut angle, mut saw_brace) = (0usize, 0usize, 0usize, 0usize, false);
     while pos < bytes.len() {
-        let flat = brace == 0 && paren == 0 && bracket == 0;
+        let flat = brace == 0 && paren == 0 && bracket == 0 && angle == 0;
         match bytes[pos] {
-            b'{' => (saw_brace, brace) = (saw_brace | (paren == 0 && bracket == 0), brace + 1),
+            b'{' => {
+                if kind != ItemDeclKind::SemiTerminated && paren == 0 && bracket == 0 && angle == 0 {
+                    saw_brace = true;
+                }
+                brace += 1;
+            }
             b'}' if brace > 0 => {
                 brace -= 1;
-                if brace == 0 && paren == 0 && bracket == 0 && saw_brace {
+                if brace == 0 && paren == 0 && bracket == 0 && angle == 0 && saw_brace {
                     return pos + 1;
                 }
             }
@@ -427,6 +488,10 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
             b')' if paren > 0 => paren -= 1,
             b'[' => bracket += 1,
             b']' if bracket > 0 => bracket -= 1,
+            b'<' if brace == 0 && paren == 0 && bracket == 0 && !saw_brace => angle += 1,
+            b'>' if brace == 0 && paren == 0 && bracket == 0 && angle > 0 && bytes.get(pos.wrapping_sub(1)) != Some(&b'-') => {
+                angle -= 1;
+            }
             b'}' | b')' | b']' if flat && !saw_brace => return pos,
             b';' if flat && !saw_brace => return pos + 1,
             b',' if !is_item_decl && flat && !saw_brace => return pos + 1,
@@ -705,6 +770,31 @@ pub(crate) fn push_char_with_line(text: &mut String, byte_lines: &mut Vec<usize>
 mod tests {
     use super::*;
     use crate::scan_util::test_support::TestDir;
+
+    #[test]
+    fn cb506_and_cb544_cfg_test_item_bounds_and_depth_cap() {
+        // CB-506: const-generic `{ ... }` in `<...>` must not terminate `#[cfg(test)] fn` early,
+        // and `#[cfg(test)] const` / `use` items must mask through their trailing `;`.
+        let src = concat!(
+            "#[cfg(test)]\n",
+            "fn helper<const N: usize = { 1 + 1 }>() { let secret = 42; }\n",
+            "#[cfg(test)]\n",
+            "const FIX: S = S { a: 1 };\n",
+            "#[cfg(test)]\n",
+            "use foo::{bar, baz};\n",
+            "pub fn prod() -> usize { 1 }\n",
+        );
+        let stripped = strip_non_prod_rust(src);
+        assert!(!stripped.contains("secret"), "test body leaked: {stripped}");
+        assert!(!stripped.contains("FIX") && !stripped.contains(';'), "semi-terminated item leaked: {stripped}");
+        assert!(stripped.contains("pub fn prod()"), "prod fn lost: {stripped}");
+
+        // CB-544: deeply nested `#[cfg(not(not(...)))]` must not overflow stack, and `skip_line_comment_end` must not panic OOB.
+        let deep = format!("cfg({}test{})", "not(".repeat(200), ")".repeat(200));
+        assert!(!is_cfg_test_only(&deep));
+        assert_eq!(skip_line_comment_end(b"/", 0), 1);
+        assert_eq!(skip_line_comment_end(b"//", 10), 2);
+    }
 
     #[test]
     fn cfg_test_lexing_and_submodules() {

@@ -850,6 +850,20 @@ fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std
     if let Some(Value::Array(res_arr)) = obj.get_mut("result_sheets") {
         for (entry, rs) in res_arr.iter_mut().zip(doc.result_sheets.iter()) {
             if let Some(m) = entry.as_object_mut() {
+                m.insert(String::from("source_sheet_id"), json!(rs.analysis.source_sheet_id));
+                if !rs.analysis.selected_data_sets.is_empty() {
+                    m.insert(String::from("selected_data_sets"), json!(rs.analysis.selected_data_sets));
+                }
+                m.insert(String::from("has_analyzable_data"), json!(rs.analyzable_data.is_some()));
+                m.insert(String::from("pairwise_comparisons_count"), json!(rs.pairwise_comparisons.len()));
+                m.insert(String::from("fitted_curves_count"), json!(rs.fitted_curves.len()));
+                if !rs.cell_details.is_empty() {
+                    m.insert(String::from("cell_details"), json!(rs.cell_details));
+                }
+                if matches!(&rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(nl) if nl.method == curvebook_doc::FitMethod::RobustCauchy)
+                {
+                    m.insert(String::from("inference_availability"), Value::String(String::from("NotApplicableInRobustMode")));
+                }
                 m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&rs.id)));
             }
         }

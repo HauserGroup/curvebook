@@ -652,3 +652,30 @@ fn paths_refer_to_same_file_canonicalizes_parent_for_nonexistent_leaves() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn windows_write_lock_dir_is_isolated_per_sid() {
+    let base = Path::new("/tmp/test-temp");
+    let a = super::locks::windows_write_lock_dir_for_sid(base, "S-1-5-21-100-1001");
+    let b = super::locks::windows_write_lock_dir_for_sid(base, "S-1-5-21-100-1002");
+    assert_ne!(a, b);
+    assert_eq!(a, base.join("curvebook-sid-S-1-5-21-100-1001").join("write-locks"));
+}
+
+#[test]
+fn exported_pid_and_unix_flags_work() {
+    assert_eq!(super::is_pid_alive(std::process::id()), Some(true));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+        let dir = temp_dir("o-nofollow-check");
+        let real = dir.join("real.txt");
+        let link = dir.join("link.txt");
+        std::fs::write(&real, b"ok").unwrap();
+        symlink(&real, &link).unwrap();
+        let nofollow = super::unix_o_nofollow().expect("supported unix target must define O_NOFOLLOW");
+        let err = std::fs::OpenOptions::new().read(true).custom_flags(nofollow).open(&link).unwrap_err();
+        assert!(super::is_unix_eloop(&err), "expected ELOOP from O_NOFOLLOW, got {err:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

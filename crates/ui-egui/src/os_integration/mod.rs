@@ -1,5 +1,5 @@
 //! Native OS clipboard multi-flavor bundles (`PDF`, `SVG`, `HTML`, `PNG`, `EMF`) and host
-//! pasteboard / print-spooler integration (`docs/evidence/platforms.md` `G10`, `G11`, `G13`).
+//! pasteboard / print-spooler integration (`docs/architecture.md`).
 
 mod clipboard;
 mod launcher;

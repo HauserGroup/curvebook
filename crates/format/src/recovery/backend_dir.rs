@@ -96,58 +96,22 @@ fn current_wall_epoch_ms() -> u64 {
 }
 
 #[cfg(unix)]
-const fn unix_no_symlink_nonblock_flags() -> i32 {
-    unix_no_symlink_nonblock_flags_for(std::env::consts::OS, std::env::consts::ARCH)
-}
-
-/// Target-exact `O_NONBLOCK | O_NOFOLLOW` flags verified against platform `fcntl.h` / Linux UAPI.
-#[cfg(unix)]
-const fn unix_no_symlink_nonblock_flags_for(target_os: &str, target_arch: &str) -> i32 {
-    match target_os.as_bytes() {
-        b"macos" | b"ios" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly" => 0x0004 | 0x0100,
-        b"linux" | b"android" => match target_arch.as_bytes() {
-            b"x86" | b"x86_64" | b"riscv32" | b"riscv64" | b"s390x" | b"loongarch64" => 0x0800 | 0x0002_0000,
-            b"arm" | b"aarch64" | b"powerpc" | b"powerpc64" => 0x0800 | 0x8000,
-            b"mips" | b"mips64" => 0x0080 | 0x0002_0000,
-            b"sparc" | b"sparc64" => 0x4000 | 0x0002_0000,
-            _ => 0,
-        },
-        _ => 0,
+fn apply_no_symlink_nonblock(opts: &mut OpenOptions) {
+    let mut flags = 0_i32;
+    if let Some(nonblock) = curvebook_platform::fs::unix_o_nonblock() {
+        flags |= nonblock;
+    }
+    if let Some(nofollow) = curvebook_platform::fs::unix_o_nofollow() {
+        flags |= nofollow;
+    }
+    if flags != 0 {
+        opts.custom_flags(flags);
     }
 }
 
 #[cfg(unix)]
 fn is_unix_eloop(err: &std::io::Error) -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
-    {
-        err.raw_os_error() == Some(62)
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        err.raw_os_error() == Some(40)
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android"
-    )))]
-    {
-        let _ = err;
-        false
-    }
-}
-
-#[cfg(unix)]
-fn apply_no_symlink_nonblock(opts: &mut OpenOptions) {
-    let flags = unix_no_symlink_nonblock_flags();
-    if flags != 0 {
-        opts.custom_flags(flags);
-    }
+    curvebook_platform::fs::is_unix_eloop(err)
 }
 
 #[cfg(unix)]
@@ -833,15 +797,25 @@ impl JournalBackend for DirectoryJournalBackend {
                 "journal `{JOURNAL_FILE_NAME}` size ({pre_len} bytes) exceeds maximum replay limit ({max_bytes} bytes)"
             )));
         }
-        let file = match std::fs::File::open(&journal_path) {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        apply_no_symlink_nonblock(&mut opts);
+        let file = match opts.open(&journal_path) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Some(Box::new(std::io::empty()))),
+            #[cfg(unix)]
+            Err(err) if is_unix_eloop(&err) => {
+                return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
+            }
             Err(err) => return Err(FormatError::from(err)),
         };
         let fd_meta = file.metadata()?;
         if !fd_meta.file_type().is_file() {
             return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
         }
+        #[cfg(unix)]
+        verify_same_file_identity(&journal_path, &pre_meta, &fd_meta)?;
         let file_len = fd_meta.len();
         if file_len > max_bytes_u64 {
             return Err(FormatError::Io(format!(

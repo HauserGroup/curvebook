@@ -369,13 +369,13 @@ fn issue_80_project_at_import_limit_saves_and_reopens_and_over_limit_refused_up_
     //    MAX_ZIP_ENTRY_BYTES = 64 MiB and matching the largest corpus `.prism` compact size,
     //    yet within `.prism`'s 128 MiB lazy read budget and native 256 MiB archive cap)
     //    imports, saves as `.curvebook` and `.curvebook.d/`, overwrites on re-save, and reopens.
-    let constant_value = "v".repeat(3_900);
+    let constant_value = "v".repeat(39_000);
     let make_info_json = |id: &str, count: usize| -> Vec<u8> {
         let entries: Vec<String> = (0..count).map(|i| format!("{{\"name\":\"k{i:05}\",\"value\":\"{constant_value}\"}}")).collect();
         format!("{{\"id\":\"{id}\",\"title\":\"Info {id}\",\"constants\":[{}]}}", entries.join(",")).into_bytes()
     };
-    let info_a = make_info_json("info-a", 12_500); // ~49 MB JSON (< 64 MiB per .prism entry)
-    let info_b = make_info_json("info-b", 12_500); // ~49 MB JSON (< 64 MiB per .prism entry; total ~98 MB < 128 MiB read budget)
+    let info_a = make_info_json("info-a", 1_250); // ~49 MB JSON (< 64 MiB per .prism entry, within MAX_INFO_CONSTANTS)
+    let info_b = make_info_json("info-b", 1_250); // ~49 MB JSON (< 64 MiB per .prism entry; total ~98 MB < 128 MiB read budget)
     let at_limit_archive =
         build_zip_entries(&[("manifest.json", br#"{"title":"Near Limit Study"}"#), ("info/a.json", &info_a), ("info/b.json", &info_b)]);
     let imported = import_prism_bytes(&at_limit_archive).unwrap();

@@ -24,52 +24,7 @@ function Invoke-Native([string] $What, [scriptblock] $Block) {
   if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
 
-function Invoke-GuiExe {
-  param(
-    [Parameter(Mandatory = $true)] [string] $FilePath,
-    [Parameter(Mandatory = $true)] [string[]] $ArgumentList,
-    [Parameter(Mandatory = $true)] [string] $Label,
-    [string] $ExpectedStdoutPattern = ''
-  )
-  $id = [Guid]::NewGuid().ToString('N')
-  $outFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-gui-$id.stdout.log"
-  $errFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-gui-$id.stderr.log"
-  $proc = $null
-  try {
-    Write-Output "==> $Label"
-    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -Wait -PassThru -NoNewWindow `
-      -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-    $stdout = if (Test-Path -LiteralPath $outFile) { [string](Get-Content -LiteralPath $outFile -Raw) } else { '' }
-    $stderr = if (Test-Path -LiteralPath $errFile) { [string](Get-Content -LiteralPath $errFile -Raw) } else { '' }
-    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
-      Write-Output $stdout.TrimEnd()
-    }
-    if ($null -eq $proc -or $null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
-      if (-not [string]::IsNullOrWhiteSpace($stderr)) {
-        Write-Output "==> $Label stderr"
-        Write-Output $stderr.TrimEnd()
-      }
-      $code = if ($null -eq $proc -or $null -eq $proc.ExitCode) { 'unknown' } else { $proc.ExitCode }
-      throw "$Label failed with exit code $code"
-    }
-    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
-      Write-Output "==> $Label stderr"
-      Write-Output $stderr.TrimEnd()
-    }
-    if (-not [string]::IsNullOrEmpty($ExpectedStdoutPattern) -and $stdout -notmatch $ExpectedStdoutPattern) {
-      throw "$Label produced unexpected stdout: '$($stdout.Trim())'"
-    }
-  } finally {
-    if ($null -ne $proc) {
-      $proc.Dispose()
-    }
-    foreach ($f in @($outFile, $errFile)) {
-      if (Test-Path -LiteralPath $f) {
-        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-      }
-    }
-  }
-}
+. (Join-Path $PSScriptRoot 'invoke-gui-exe.ps1')
 
 $Version = $env:CURVEBOOK_VERSION
 if (-not $Version) {
@@ -224,12 +179,18 @@ try {
   $Dialog = Join-Path $Stage 'installer-dialog.bmp'
   New-InstallerArt (Join-Path $Root 'assets\app-icon\hicolor\256x256\apps\org.curvebook.CurveBook.png') $Banner $Dialog
 
+  $policy = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'install-policy.json') | ConvertFrom-Json
+  $wixSources = @($policy.sources | ForEach-Object { Join-Path $PSScriptRoot $_ })
+  $wixExtensions = @($policy.extensions | ForEach-Object { '-ext'; "WixToolset.$_.wixext" })
+  $wixLocs = @($policy.localization | ForEach-Object { '-loc'; Join-Path $PSScriptRoot $_ })
+  $wixIcon = Join-Path $Root $policy.icon
+
   $Msi = Join-Path $Dist "curvebook-$Version-windows-$Arch.msi"
   Invoke-Native 'wix build' {
-    wix build (Join-Path $PSScriptRoot 'curvebook.wxs') -arch $Arch `
-      -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
-      -culture en-US -loc (Join-Path $PSScriptRoot 'curvebook.en-us.wxl') `
-      -d "Version=$MsiVersion" -d "DisplayVersion=$Version" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\curvebook.ico')" `
+    wix build @wixSources -arch $Arch `
+      @wixExtensions `
+      -culture en-US @wixLocs `
+      -d "Version=$MsiVersion" -d "DisplayVersion=$Version" -d "BinDir=$Stage" -d "IconPath=$wixIcon" `
       -d "DocsDir=$Docs" -d "BannerBmp=$Banner" -d "DialogBmp=$Dialog" `
       -o $Msi
   }

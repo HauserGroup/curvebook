@@ -924,14 +924,15 @@ impl DesktopHostRuntime {
         batch.dir = dir.clone();
         let win = self.window_mut(window_id)?;
         let ext = if batch.delimiter == "\t" { "tsv" } else { "csv" };
-        let planned = plan_all_tables_export_names_in_dir(&confined_dir, sheets, ext, policy == Some(ExistingExportFilePolicy::KeepBoth));
+        let planned = plan_all_tables_export_names_in_dir(&confined_dir, sheets, ext, policy == Some(ExistingExportFilePolicy::KeepBoth))?;
 
         if policy.is_none() {
-            let existing_files: Vec<String> = planned
-                .iter()
-                .filter(|(_, file_name)| export_entry_is_occupied_in_dir(&confined_dir, file_name))
-                .map(|(_, name)| name.clone())
-                .collect();
+            let mut existing_files: Vec<String> = Vec::new();
+            for (_, file_name) in &planned {
+                if export_entry_is_occupied_in_dir(&confined_dir, file_name)? {
+                    existing_files.push(file_name.clone());
+                }
+            }
             if !existing_files.is_empty() {
                 win.app_mut().open_export_all_tables_conflict_dialog(dir.to_string_lossy().into_owned(), existing_files.clone());
                 win.pending_all_tables_export = Some(batch);

@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
     --build-only) BUILD_ONLY=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --require-signing) REQUIRE_SIGNING=1; shift ;;
-    -h | --help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -68,9 +68,40 @@ fi
 
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
 SHORT_VERSION="${VERSION%%-*}"
+SHORT_VERSION="${SHORT_VERSION%%+*}"
+BUILD_SHA="${CURVEBOOK_BUILD_SHA:-unknown}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+  echo "error: invalid VERSION '$VERSION'" >&2
+  exit 2
+fi
+if [[ ! "$SHORT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "error: invalid SHORT_VERSION '$SHORT_VERSION'" >&2
+  exit 2
+fi
+if [[ ! "$BUILD_SHA" =~ ^[0-9A-Za-z._-]+$ ]]; then
+  echo "error: invalid CURVEBOOK_BUILD_SHA '$BUILD_SHA'" >&2
+  exit 2
+fi
 WORK="$CARGO_TARGET_DIR/macos-package"
 APP="$WORK/CurveBook.app"
 DMG="$DIST/curvebook-$VERSION-macos-$ARCH.dmg"
+
+MOUNT_POINTS=()
+NOTARY_PROFILE=""
+cleanup() {
+  local mp
+  for mp in "${MOUNT_POINTS[@]+"${MOUNT_POINTS[@]}"}"; do
+    if [[ -d "$mp" ]]; then
+      hdiutil detach "$mp" -quiet 2>/dev/null || hdiutil detach "$mp" -force -quiet 2>/dev/null || true
+    fi
+  done
+  if [[ -n "$NOTARY_PROFILE" ]]; then
+    local kc=()
+    [[ -n "${MACOS_KEYCHAIN:-}" ]] && kc=("$MACOS_KEYCHAIN")
+    security delete-generic-password -l "$NOTARY_PROFILE" ${kc[@]+"${kc[@]}"} >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
 
 NOTARIZE=0
 if [[ "$IDENTITY" = "-" ]]; then
@@ -112,17 +143,35 @@ sign() {
   codesign --force --sign "$IDENTITY" ${kc[@]+"${kc[@]}"} "${ts[@]}" "$@"
 }
 
+ensure_notary_profile() {
+  if [[ -n "$NOTARY_PROFILE" ]]; then
+    return 0
+  fi
+  local profile="curvebook-notary-$$"
+  local kc=()
+  [[ -n "${MACOS_KEYCHAIN:-}" ]] && kc=(--keychain "$MACOS_KEYCHAIN")
+  # Store credentials in a temporary keychain profile so long-running notarytool
+  # submit/log invocations never expose APPLE_PASSWORD on their command line.
+  xcrun notarytool store-credentials "$profile" \
+    --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+    ${kc[@]+"${kc[@]}"} >/dev/null
+  NOTARY_PROFILE="$profile"
+}
+
 notarize() {
   local file="$1" out id status
+  local kc=()
+  [[ -n "${MACOS_KEYCHAIN:-}" ]] && kc=(--keychain "$MACOS_KEYCHAIN")
+  ensure_notary_profile
   echo "==> notarizing $(basename "$file")"
-  out="$(xcrun notarytool submit "$file" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
-    --team-id "$APPLE_TEAM_ID" --wait --timeout 1h --output-format json)" || true
+  out="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" \
+    ${kc[@]+"${kc[@]}"} --wait --timeout 1h --output-format json)" || true
   echo "$out"
   id="$(printf '%s' "$out" | plutil -extract id raw -o - - 2>/dev/null || true)"
   status="$(printf '%s' "$out" | plutil -extract status raw -o - - 2>/dev/null || true)"
   if [[ "$status" != "Accepted" ]]; then
     if [[ -n "$id" ]]; then
-      xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+      xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" ${kc[@]+"${kc[@]}"} || true
     fi
     echo "error: notarization of $(basename "$file") failed (status: ${status:-unknown})" >&2
     exit 1
@@ -145,9 +194,21 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORK/bin/curvebook" "$APP/Contents/MacOS/curvebook"
 cp "$WORK/bin/curvebook-cli" "$APP/Contents/MacOS/curvebook-cli"
 cp "$ROOT/assets/app-icon/curvebook.icns" "$APP/Contents/Resources/curvebook.icns"
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
-  -e "s/@BUILD_SHA@/${CURVEBOOK_BUILD_SHA:-unknown}/g" \
-  "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
+python3 - "$HERE/Info.plist.in" "$APP/Contents/Info.plist" "$VERSION" "$SHORT_VERSION" "$BUILD_SHA" <<'PYEOF'
+import plistlib
+import sys
+from pathlib import Path
+
+src, dst, version, short_version, build_sha = sys.argv[1:6]
+with Path(src).open("rb") as fh:
+    plist = plistlib.load(fh)
+plist["CFBundleShortVersionString"] = short_version
+plist["CFBundleVersion"] = short_version
+plist["CurveBookVersion"] = version
+plist["CurveBookBuildSHA"] = build_sha
+with Path(dst).open("wb") as fh:
+    plistlib.dump(plist, fh, fmt=plistlib.FMT_XML, sort_keys=False)
+PYEOF
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 copy_docs "$APP/Contents/Resources"
@@ -199,6 +260,7 @@ if [[ "$HAS_VOL_ICON" = 1 ]]; then
   # (never touching CurveBook.app), remove macOS attach noise, and convert to compressed UDZO.
   hdiutil_retry create create -srcfolder "$STAGE" -volname "CurveBook" -fs HFS+ -format UDRW -ov "$RW_DMG"
   hdiutil_retry attach attach -nobrowse -noautoopen -readwrite -mountpoint "$VOL_MNT" "$RW_DMG" >/dev/null
+  MOUNT_POINTS+=("$VOL_MNT")
   set_custom_icon_flag() {
     if command -v SetFile >/dev/null; then
       SetFile -a C "$1"
@@ -206,10 +268,7 @@ if [[ "$HAS_VOL_ICON" = 1 ]]; then
       xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$1"
     fi
   }
-  if ! set_custom_icon_flag "$VOL_MNT"; then
-    hdiutil detach "$VOL_MNT" -quiet 2>/dev/null || hdiutil detach "$VOL_MNT" -force -quiet 2>/dev/null || true
-    exit 1
-  fi
+  set_custom_icon_flag "$VOL_MNT"
   rm -rf "$VOL_MNT/.fseventsd" "$VOL_MNT/.Trashes" "$VOL_MNT/.Spotlight-V100" 2>/dev/null || true
   hdiutil_retry detach detach "$VOL_MNT" >/dev/null
   hdiutil_retry convert convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG"
@@ -223,10 +282,8 @@ DMG_CHECK="$WORK/dmg-check"
 rm -rf "$DMG_CHECK"
 mkdir -p "$DMG_CHECK"
 hdiutil_retry attach attach -nobrowse -noautoopen -readonly -mountpoint "$DMG_CHECK" "$DMG" >/dev/null
-if ! codesign --verify --strict --deep --verbose=2 "$DMG_CHECK/CurveBook.app"; then
-  hdiutil detach "$DMG_CHECK" -quiet 2>/dev/null || hdiutil detach "$DMG_CHECK" -force -quiet 2>/dev/null || true
-  exit 1
-fi
+MOUNT_POINTS+=("$DMG_CHECK")
+codesign --verify --strict --deep --verbose=2 "$DMG_CHECK/CurveBook.app"
 hdiutil_retry detach detach "$DMG_CHECK" >/dev/null
 if [[ "$NOTARIZE" = 1 ]]; then
   notarize "$DMG"

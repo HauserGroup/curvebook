@@ -232,8 +232,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
                     "figure_warnings": summary.warnings,
                 })
             };
-            let text = serde_json::to_string_pretty(&payload).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-            println!("{text}");
+            crate::error::print_json_pretty(&payload)?;
         } else {
             for warning in &loaded.warnings {
                 eprintln!("warning: {warning}");

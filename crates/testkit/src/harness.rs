@@ -85,9 +85,10 @@ pub use crate::metrics::{assert_close, assert_rel_close};
 /// Fallible absolute-tolerance check returning a formatted error instead of panicking.
 ///
 /// # Errors
-/// Returns `Err(String)` when `actual` is non-finite or `|actual - expected| > tol`.
+/// Returns `Err(String)` when `actual`, `expected`, or `tol` is non-finite, `tol < 0.0`,
+/// or `|actual - expected| > tol`.
 pub fn check_close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), String> {
-    if !actual.is_finite() || (actual - expected).abs() > tol {
+    if !crate::metrics::approx_eq(actual, expected, tol, 0.0) {
         return Err(format!("{label}: expected {expected} +/- {tol}, got {actual}"));
     }
     Ok(())
@@ -368,6 +369,16 @@ mod tests {
     #[should_panic(expected = "rel fail")]
     fn assert_rel_close_rejects_exceeding_rel_tol() {
         assert_rel_close(101.0, 100.0, 1e-3, "rel fail");
+    }
+
+    #[test]
+    fn check_close_rejects_non_finite_expected_or_invalid_tol() {
+        assert!(super::check_close(1.0, 1.0, 1e-6, "ok").is_ok());
+        assert!(super::check_close(1.0, f64::NAN, 1.0, "nan expected").is_err());
+        assert!(super::check_close(1.0, f64::INFINITY, 1.0, "inf expected").is_err());
+        assert!(super::check_close(1.0, 1.0, f64::NAN, "nan tol").is_err());
+        assert!(super::check_close(1.0, 1.0, f64::INFINITY, "inf tol").is_err());
+        assert!(super::check_close(1.0, 1.0, -1e-6, "neg tol").is_err());
     }
 
     #[test]

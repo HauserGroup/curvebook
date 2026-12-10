@@ -296,6 +296,36 @@ impl AnalysisKind {
                 TableKind::Column => matches!(s.method, ContingencyMethod::ExactBinomial),
                 _ => false,
             },
+            Self::Survival(s) => match s {
+                SurvivalAnalysisSpec::KaplanMeier { .. } => matches!(table_kind, TableKind::Survival | TableKind::MultipleVariables),
+                SurvivalAnalysisSpec::CoxProportionalHazards { .. } => matches!(table_kind, TableKind::MultipleVariables),
+            },
+            Self::Transform(tx) => match tx {
+                TransformAnalysisSpec::Math { interchange_xy, pharmacology_preset, .. } => {
+                    if *interchange_xy || pharmacology_preset.is_some() {
+                        matches!(table_kind, TableKind::Xy)
+                    } else {
+                        !matches!(table_kind, TableKind::Survival)
+                    }
+                }
+                TransformAnalysisSpec::Normalize { .. } | TransformAnalysisSpec::RemoveBaseline { .. } => !matches!(table_kind, TableKind::Survival),
+                TransformAnalysisSpec::PruneRows { average_window, .. } => {
+                    if *average_window {
+                        !matches!(table_kind, TableKind::Survival)
+                    } else {
+                        true
+                    }
+                }
+                TransformAnalysisSpec::Transpose { .. } => !matches!(table_kind, TableKind::Survival | TableKind::Nested),
+                TransformAnalysisSpec::SelectAndTransform { roles, .. } => {
+                    if roles.as_ref().is_some_and(|r| !r.is_empty()) {
+                        matches!(table_kind, TableKind::MultipleVariables)
+                    } else {
+                        true
+                    }
+                }
+                TransformAnalysisSpec::Simulate { .. } | TransformAnalysisSpec::RandomSample { .. } => true,
+            },
             other => other.descriptor().supports_table_kind(table_kind),
         }
     }

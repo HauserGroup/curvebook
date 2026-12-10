@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::layers;
-use crate::rust_lex::{blank_comments_and_literals_both, find_matching_delim, for_each_cfg_test_item, is_ident_byte, prev_is_ident};
+use crate::rust_lex::{
+    blank_comments_and_literals_both, find_matching_delim, for_each_cfg_test_item, is_ident_byte, is_word_at, prev_is_ident, skip_pub_visibility,
+    skip_ws,
+};
 use crate::scan_util::{has_ext_ci, rel_slash_lossy, walk_file_paths};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -84,33 +87,23 @@ fn count_non_empty_lines(s: &str) -> usize {
 /// `Some(Some((body_start, body_end)))` for an inline `mod name { ... }` or `Some(None)` for an
 /// external `mod name;` declaration. Returns `None` for non-`mod` items.
 fn cfg_test_mod_body(bytes: &[u8], item_start: usize, item_end: usize) -> Option<Option<(usize, usize)>> {
-    let skip_ws = |mut p: usize| {
-        while p < item_end && bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
-            p += 1;
-        }
-        p
-    };
-    let mut p = skip_ws(item_start);
-    if bytes.get(p..p + 3) == Some(b"pub") && bytes.get(p + 3).is_none_or(|b| !is_ident_byte(*b)) {
-        p = skip_ws(p + 3);
-        if bytes.get(p) == Some(&b'(')
-            && let Some(c) = find_matching_delim(bytes, p, b'(', b')')
-        {
-            p = skip_ws(c + 1);
-        }
+    let slice = bytes.get(..item_end)?;
+    let mut p = skip_ws(slice, item_start);
+    if let Some(after_pub) = skip_pub_visibility(slice, p) {
+        p = skip_ws(slice, after_pub);
     }
-    if bytes.get(p..p + 3) != Some(b"mod") || !bytes.get(p + 3).is_some_and(u8::is_ascii_whitespace) {
+    if !is_word_at(slice, p, b"mod") {
         return None;
     }
-    p = skip_ws(p + 3);
-    if bytes.get(p..p + 2) == Some(b"r#") {
+    p = skip_ws(slice, p + 3);
+    if slice.get(p..p + 2) == Some(b"r#") {
         p += 2;
     }
-    while p < item_end && bytes.get(p).is_some_and(|b| is_ident_byte(*b)) {
+    while p < item_end && slice.get(p).is_some_and(|b| is_ident_byte(*b)) {
         p += 1;
     }
-    p = skip_ws(p);
-    if bytes.get(p) == Some(&b'{') && item_end > p + 1 && bytes.get(item_end - 1) == Some(&b'}') {
+    p = skip_ws(slice, p);
+    if slice.get(p) == Some(&b'{') && item_end > p + 1 && slice.get(item_end - 1) == Some(&b'}') {
         Some(Some((p + 1, item_end - 1)))
     } else {
         Some(None)

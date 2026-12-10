@@ -91,6 +91,12 @@ test('all words first, then any word', () => {
   const loose = runSearch(index, 'welch dunnett')
   assert.equal(loose.allWords, false)
   assert.deepEqual(loose.hits.map((h) => h.url).sort(), [`${P}/analyses.html#anova`, `${P}/analyses.html#two-group`])
+  // Punctuation- and symbol-joined multi-term queries also fall back to OR matching.
+  for (const q of ['kaplan-missing', 'welch/xyz', 'anova+foo']) {
+    const fallback = runSearch(index, q)
+    assert.equal(fallback.allWords, false, q)
+    assert.ok(fallback.hits.length > 0, `expected OR fallback hit for ${q}`)
+  }
 })
 
 test('results are unique per URL, enriched with page snippets, and capped per page and overall', () => {

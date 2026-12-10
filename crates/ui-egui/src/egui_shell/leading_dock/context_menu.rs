@@ -431,7 +431,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let modal_resp = egui::Modal::new(Id::unique("nav_delete_confirm_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
         ui.set_min_width(modal_w);
         ui.set_max_width(modal_w);
-        ui.heading(&heading);
+        ui.label(egui::RichText::new(&heading).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         ui.add_space(tokens.metrics.space_sm);
         if is_multi {
             ui.add(egui::Label::new(format!("Are you sure you want to delete these {} sheets?", confirm.titles.len())).wrap());

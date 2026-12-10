@@ -12,13 +12,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE_PATH = HERE / "server.json.in"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+SEMVER_RE = re.compile(
+    r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+NAMESPACE_RE = re.compile(r"^[A-Za-z0-9.-]+/[A-Za-z0-9._-]+$")
 
 PLACEHOLDERS = {
     "@SHA256_MACOS_UNIVERSAL@": "curvebook-{version}-macos-universal.mcpb",
@@ -41,7 +47,10 @@ def parse_checksums(path: Path) -> dict[str, str]:
         digest, name = parts[0].lower(), parts[1].lstrip("*").strip()
         if not HEX64_RE.fullmatch(digest):
             raise SystemExit(f"error: invalid sha256 digest on line {lineno} in {path}: {digest!r}")
-        digests[Path(name).name] = digest
+        basename = Path(name).name
+        if basename in digests:
+            raise SystemExit(f"error: duplicate checksum entry for {basename!r} on line {lineno} in {path}")
+        digests[basename] = digest
     return digests
 
 
@@ -57,13 +66,16 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=Path("server.json"), help="Output path (default: server.json)")
     args = parser.parse_args()
 
-    version = args.version.strip().lstrip("v")
-    if not version:
-        raise SystemExit("error: --version must not be empty")
+    version = args.version.strip().removeprefix("v")
+    if not SEMVER_RE.fullmatch(version):
+        raise SystemExit(f"error: --version must be valid SemVer (got {args.version!r})")
+    namespace = args.namespace.strip()
+    if not NAMESPACE_RE.fullmatch(namespace):
+        raise SystemExit(f"error: --namespace must match MCP Registry grammar (got {args.namespace!r})")
 
     digests = parse_checksums(args.checksums)
     rendered = TEMPLATE_PATH.read_text(encoding="utf-8")
-    rendered = rendered.replace("@VERSION@", version).replace("@NAMESPACE@", args.namespace)
+    rendered = rendered.replace("@VERSION@", version).replace("@NAMESPACE@", namespace)
 
     missing: list[str] = []
     for placeholder, pattern in PLACEHOLDERS.items():
@@ -88,8 +100,28 @@ def main() -> int:
         if not HEX64_RE.fullmatch(sha):
             raise SystemExit(f"error: invalid fileSha256 for {pkg.get('identifier')}: {sha!r}")
 
-    args.output.write_text(json.dumps(parsed, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {args.output} for {args.namespace} v{version} ({len(parsed['packages'])} mcpb packages)")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(parsed, indent=2) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=args.output.parent,
+            prefix=f".{args.output.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, args.output)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+    print(f"wrote {args.output} for {namespace} v{version} ({len(parsed['packages'])} mcpb packages)")
     return 0
 
 

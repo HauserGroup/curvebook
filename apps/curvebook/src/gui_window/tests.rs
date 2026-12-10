@@ -738,9 +738,13 @@ fn m2_w5_gui_window_live_context_unified_focus_type_key_inspect_switch_tab() -> 
     );
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().set_human_path_only(false);
 
-    // 4. `FitModal` -> `ui.switch_tab("fit.tab.output")` -> `"0.95"` -> Enter -> Enter (`R20.20` defers creation until commit).
+    // 4. `FitModal` -> `ui.switch_tab("fit.tab.output")` -> expand Advanced -> `"0.95"` -> Enter -> Enter (`R20.20` defers creation until commit).
     let _pending_nl_id = h.open_edit_modal("ds-fit-w5", "fit.nonlinear")?;
     h.send_ok(json!({ "id": "ft1", "method": "ui.switch_tab", "params": { "tab_id": "fit.tab.output" } }), "fit.tab.output")?;
+    h.send_ok(
+        json!({ "id": "ft_adv", "method": "ui.pointer_gesture", "params": { "action": "click", "widget_id": "fit.output.advanced_toggle" } }),
+        "fit.output.advanced_toggle",
+    )?;
     h.verify_two_enter_textbox_commit("fit.diagnostics.r2.input", "0.95", false)?;
     let committed_r2 = h.app.runtime().window(h.win_id)?.app().document().result_sheets.last().and_then(|rs| match &rs.analysis.kind {
         curvebook_doc::AnalysisKind::NonlinearRegression(fit) => fit.flag_r_squared_below,
@@ -905,31 +909,49 @@ fn gpu_startup_sentinel_steps_down_ladder_disarms_and_resets_on_upgrade() -> Res
         super::GpuStartupLoadOutcome::Loaded(super::GpuStartupState { in_progress: true, active_rung: super::GpuFallbackRung::Dx12Hardware, .. })
     ));
 
-    // 2. Simulated hard crash before frame 2 -> next launch steps down to Dx12Warp with a warning notice.
+    // 1b. CB-631: A concurrent live launch while `s1` still holds the startup lock must NOT
+    // misclassify `in_progress = true` as a crash, must NOT step down to WARP, and must NOT
+    // overwrite `gpu-startup-state.json`.
+    let before_peer = std::fs::read(&state_path)?;
+    let s_peer = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
+    assert_eq!(s_peer.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    assert!(s_peer.compatibility_notice().is_none());
+    s_peer.arm();
+    assert!(!s_peer.is_armed());
+    s_peer.mark_frame_survived();
+    assert_eq!(std::fs::read(&state_path)?, before_peer);
+    drop(s_peer);
+
+    // 2. Simulated hard crash before frame 2 (process exit releases OS lock) -> next launch steps down to Dx12Warp.
+    drop(s1);
     let s2 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s2.active_rung(), super::GpuFallbackRung::Dx12Warp);
     assert!(s2.compatibility_notice().is_some_and(|n| n.contains("WARP")));
     s2.arm();
+    drop(s2);
 
     // 3. Another crash -> steps down to Gl, then Vulkan.
     let s3 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s3.active_rung(), super::GpuFallbackRung::Gl);
     s3.arm();
+    drop(s3);
 
     let s4 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s4.active_rung(), super::GpuFallbackRung::Vulkan);
     s4.arm();
-    // Surviving frame 2 disarms and persists last_good_rung = Some(Vulkan).
+    // Surviving frame 2 disarms, persists last_good_rung = Some(Vulkan), and releases the OS lock.
     s4.mark_frame_survived();
     assert!(!s4.is_armed());
 
     // 4. Subsequent launch on the same version reuses last_good_rung = Vulkan.
     let s5 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.4", false);
     assert_eq!(s5.active_rung(), super::GpuFallbackRung::Vulkan);
+    drop(s5);
 
     // 5. Version upgrade resets ladder back to Dx12Hardware.
     let s6 = super::GpuStartupSentinel::from_state_path(Some(state_path.clone()), "windows", "0.1.0-beta.5", false);
     assert_eq!(s6.active_rung(), super::GpuFallbackRung::Dx12Hardware);
+    drop(s6);
 
     // 6. Explicit WGPU_BACKEND override bypasses sentinel without mutating the file on disk.
     let before_override = std::fs::read(&state_path)?;

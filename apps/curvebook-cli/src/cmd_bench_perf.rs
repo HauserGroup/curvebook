@@ -442,8 +442,7 @@ fn elapsed_ms(start: Instant) -> f64 {
 
 fn emit_report(report: &Value, as_json: bool, print_human: impl FnOnce()) -> Result<(), CliError> {
     if as_json {
-        let text = serde_json::to_string_pretty(report).map_err(|err| CliError::Runtime(format!("JSON serialization failed: {err}")))?;
-        println!("{text}");
+        crate::error::print_json_pretty(report)?;
     } else {
         print_human();
     }

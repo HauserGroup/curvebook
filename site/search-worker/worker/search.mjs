@@ -2,7 +2,7 @@
 // so tests run it in Node without Cloudflare. Search words are used only to build the response;
 // nothing here stores or logs them.
 
-import { SEARCH_OPTIONS, WORD_RUN, foldTerm } from './options.mjs'
+import { INDEX_OPTIONS, SEARCH_OPTIONS, WORD_RUN, foldTerm } from './options.mjs'
 
 export const MAX_QUERY_CHARS = 200
 export const MAX_QUERY_TERMS = 8
@@ -215,7 +215,8 @@ export function runSearch (index, query) {
   if (strict.total > 0) {
     return { hits: strict.hits, total: strict.total, allWords: true }
   }
-  if (!/\s/.test(query.trim())) {
+  const terms = INDEX_OPTIONS.tokenize(query).filter((t) => INDEX_OPTIONS.processTerm(t) !== null)
+  if (terms.length < 2) {
     return { hits: [], total: 0, allWords: false }
   }
   const loose = diversify(index.search(query, { ...SEARCH_OPTIONS, combineWith: 'OR', fuzzy: false }), MAX_RESULTS)

@@ -43,8 +43,8 @@ use curvebook_ui_egui::control_io::host_routing::{
     contextual_command_params, has_non_null_path_param, is_command_read_only, is_read_only_control_method,
 };
 use curvebook_ui_egui::dialogs_canvas::{
-    ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, PairwiseComparisonsState,
-    PrintDialogState,
+    ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, ExportFigureFormat,
+    PairwiseComparisonsState, PrintDialogState,
 };
 use curvebook_ui_egui::dialogs_r9::InsertModelEquationDialogState;
 use curvebook_ui_egui::egui_shell::app_modals::{PreferencesCategory, UnsavedCloseAction};
@@ -348,6 +348,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
                 "{fmt_wid} bg"
             );
         }
+        driver.click_widget_id("export.more_options_toggle")?;
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
@@ -359,6 +360,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         app.canvas_dialogs.open_export_figure(&layout_id);
         app.sync_views();
         let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
+        driver.click_widget_id("export.more_options_toggle")?;
         assert_eq!(driver.frame_meta().find_by_widget_id("export.fmt.emf").ok_or("layout EMF")?.command_id.as_deref(), Some("layout.exportEmf"));
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
@@ -636,21 +638,24 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     let ls_id =
         SheetId::new(aexp.execute_command("layout.create", json!({ "sheet_id": "ls-rem", "title": "L" }))?.payload["sheet_id"].as_str().ok_or("id")?);
     aexp.canvas_dialogs.open_export_figure(&SheetId::new("gs-missing"));
-    aexp.egui_views.app_modals.export_emf_selected = true;
+    aexp.canvas_dialogs.export_figure.format = ExportFigureFormat::Emf;
     let mut fi = PendingUiIntents::new();
     fi.push(UiIntent::DialogButtonAction { action: "ok".into() });
     assert!(
         fi.commit_if_settled(&mut aexp, false).is_err()
             && matches!(aexp.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. })
-            && aexp.egui_views.app_modals.export_emf_selected
+            && aexp.canvas_dialogs.export_figure.format == ExportFigureFormat::Emf
+            && aexp.saved_export_figure_default().is_none()
     );
     let mut fi2 = PendingUiIntents::new();
     fi2.push_engine("graph.exportEmf", json!({ "sheet_id": "gs-missing" }));
+    fi2.push(UiIntent::SaveExportFigureDefault);
     fi2.push(UiIntent::CloseAllModals);
     assert!(
         fi2.commit_all_if_settled(&mut aexp, false).first_error().is_some()
             && matches!(aexp.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. })
-            && aexp.egui_views.app_modals.export_emf_selected
+            && aexp.canvas_dialogs.export_figure.format == ExportFigureFormat::Emf
+            && aexp.saved_export_figure_default().is_none()
     );
     aexp.canvas_dialogs.open_export_figure(&ls_id);
     let mut oki = PendingUiIntents::new();
@@ -658,7 +663,7 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     assert!(
         oki.commit_if_settled(&mut aexp, false).is_ok()
             && aexp.canvas_dialogs.active_dialog == ActiveDialog::None
-            && !aexp.egui_views.app_modals.export_emf_selected
+            && aexp.saved_export_figure_default().is_some_and(|saved| saved.format == ExportFigureFormat::Emf)
     );
     Ok(())
 }
@@ -1424,41 +1429,25 @@ fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes 
     anova.id = SheetId::new("unsaved-anova-06");
     open_create_analysis(&mut driver, anova);
     driver.click_widget_id("edit.tab.multiple_comparisons")?;
-    driver.click_widget_id("dialog.button.save_default")?;
-    assert!(driver.state().views.anova_modal.method_saved_as_default && driver.state().views.anova_modal.saved_default_spec.is_some());
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
     driver.click_widget_id("edit.tab.experimental_design")?;
     driver.click_widget_id("edit.assume_gaussian")?;
-    assert!(!driver.state().views.anova_modal.method_saved_as_default);
     driver.click_widget_id("edit.tab.diagnostics")?;
     assert!(has_widget(&driver, "edit.diag.qq_plot"));
     driver.click_widget_id("modal.cancel")?;
 
     open_edit_params_driver(&mut driver, &fit_id)?;
-    driver.click_widget_id("dialog.button.save_default")?;
-    assert!(driver.state().views.fit_modal.method_saved_as_default);
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
     driver.click_widget_id("fit.tab.weight")?;
     driver.click_widget_id("fit.wt.rel_sq")?;
-    assert!(!driver.state().views.fit_modal.method_saved_as_default);
     driver.click_widget_id("modal.cancel")?;
 
-    for (idx, save_and_diverge) in [(1, true), (2, false)] {
-        let mut tg =
-            AnalysisSpec::new("TTest", col_id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
-        tg.id = SheetId::new(format!("unsaved-tg-{idx}"));
-        open_create_analysis(&mut driver, tg);
-        if save_and_diverge {
-            driver.click_widget_id("edit.tg.welch_t")?;
-            driver.click_widget_id("dialog.button.save_default")?;
-            assert!(driver.state().views.stats_modals.method_saved_as_default);
-            driver.click_widget_id("edit.tg.unpaired_t")?;
-            assert!(!driver.state().views.stats_modals.method_saved_as_default);
-            driver.click_widget_id("modal.cancel")?;
-        } else {
-            assert!(
-                matches!(driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::TwoGroupComparison(t)) if t.method == TwoGroupMethod::WelchT)
-            );
-        }
-    }
+    let mut tg = AnalysisSpec::new("TTest", col_id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
+    tg.id = SheetId::new("unsaved-tg-1");
+    open_create_analysis(&mut driver, tg);
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
+    driver.click_widget_id("edit.tg.welch_t")?;
+    driver.click_widget_id("modal.cancel")?;
     Ok(())
 }
 
@@ -1504,6 +1493,7 @@ fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> 
 
     driver.click_widget_id("fit.eq.mode.builtin")?;
     driver.click_widget_id("fit.tab.output")?;
+    driver.click_widget_id("fit.output.advanced_toggle")?;
     set_textbox(&mut driver, "fit.diagnostics.r2.input", "1.75")?;
     assert!(has_widget(&driver, "fit.alert.0"));
     driver.click_widget_id("modal.ok")?;
@@ -1992,6 +1982,7 @@ fn fa_sec18_20_fit_output_pvalue_controls_and_dead_state_removed() -> TestRes {
     open_edit_params_driver(&mut driver, &fit_id)?;
 
     driver.click_widget_id("fit.tab.output")?;
+    driver.click_widget_id("fit.output.advanced_toggle")?;
     let scroll_pt = widget_center(&driver, "fit.out.conf_bands")?;
     for _ in 0..8 {
         if has_widget(&driver, "fit.out.pvalue.digits.inc") {
@@ -2366,6 +2357,7 @@ fn capture_export_ok(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> Result
 fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() -> TestRes {
     // 1. GraphSheet exports: PDF (sRGB & CMYK), SVG, PNG, TIFF (Deflate/LZW/None), EMF, transparent_bg.
     let mut driver = make_export_driver("gs-exp")?;
+    driver.click_widget_id("export.more_options_toggle")?;
     for (clicks, expected_cmd, expected_params, check_close) in [
         (&["export.fmt.pdf"][..], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "srgb" }), true),
         (&["export.cs.cmyk"], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "cmyk" }), false),
@@ -2391,6 +2383,7 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
         ("graph.exportPng", true, json!({ "sheet_id": "gs-exp", "width_px": w, "height_px": h, "dpi": dpi }))
     );
 
+    driver.click_widget_id("export.fmt.tiff")?;
     for (wid, comp) in [("export.fmt.tiff_deflate", "deflate"), ("export.fmt.tiff_lzw", "lzw"), ("export.fmt.tiff_none", "none")] {
         driver.click_widget_id(wid)?;
         let (cmd, params, _) = capture_export_ok(&driver)?;
@@ -2409,7 +2402,7 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
     for (wid, expected_cmd, expect_bg) in [
         ("export.fmt.png", "graph.exportPng", true),
         ("export.fmt.svg", "graph.exportSvg", true),
-        ("export.fmt.tiff_deflate", "export.tiff", true),
+        ("export.fmt.tiff", "export.tiff", true),
         ("export.fmt.emf", "graph.exportEmf", false),
         ("export.fmt.pdf", "graph.exportPdf", false),
     ] {
@@ -2420,14 +2413,17 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
 
     // 2. LayoutSheet exports route via `export.{pdf,svg,png,tiff}` and `layout.exportEmf`.
     let mut ldrv = make_export_driver("ls-exp")?;
-    for (wid, expected_cmd) in [
-        ("export.fmt.pdf", "export.pdf"),
-        ("export.fmt.svg", "export.svg"),
-        ("export.fmt.png", "export.png"),
-        ("export.fmt.tiff_lzw", "export.tiff"),
-        ("export.fmt.emf", "layout.exportEmf"),
+    ldrv.click_widget_id("export.more_options_toggle")?;
+    for (clicks, expected_cmd) in [
+        (&["export.fmt.pdf"][..], "export.pdf"),
+        (&["export.fmt.svg"], "export.svg"),
+        (&["export.fmt.png"], "export.png"),
+        (&["export.fmt.tiff", "export.fmt.tiff_lzw"], "export.tiff"),
+        (&["export.fmt.emf"], "layout.exportEmf"),
     ] {
-        ldrv.click_widget_id(wid)?;
+        for wid in clicks {
+            ldrv.click_widget_id(wid)?;
+        }
         let (cmd, params, _) = capture_export_ok(&ldrv)?;
         assert_eq!(
             (cmd.as_str(), is_desktop_host_routed_command(&cmd), params.get("sheet_id").and_then(Value::as_str)),
@@ -2440,6 +2436,7 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
 #[test]
 fn export_figure_modal_gates_unsupported_vector_dimensions_and_color_spaces() -> TestRes {
     let mut driver = make_export_driver("gs-exp")?;
+    driver.click_widget_id("export.more_options_toggle")?;
     let gating: [(&str, &[&str], &[&str]); 4] = [
         (
             "export.fmt.pdf",
@@ -2467,6 +2464,20 @@ fn export_figure_modal_gates_unsupported_vector_dimensions_and_color_spaces() ->
             assert!(!widget_enabled(&driver, wid)?, "`{wid}` disabled for {fmt_wid}");
         }
     }
+
+    // A stored color space the current format cannot use is shown as sRGB, so it is not counted as modified.
+    let mut cs_drv = make_export_driver("gs-exp")?;
+    cs_drv.click_widget_id("export.more_options_toggle")?;
+    cs_drv.click_widget_id("export.fmt.pdf")?;
+    cs_drv.click_widget_id("export.cs.cmyk")?;
+    cs_drv.click_widget_id("export.more_options_toggle")?;
+    let more_modified = |drv: &EguiHumanPathDriver<'static, ShellTestState>| -> Result<Value, String> {
+        let node = drv.frame_meta().find_by_widget_id("export.more_options_toggle").ok_or("missing export.more_options_toggle")?;
+        Ok(node.value.as_ref().and_then(|v| v.get("modified")).cloned().unwrap_or(Value::Null))
+    };
+    assert_eq!(more_modified(&cs_drv)?, json!(1), "CMYK on PDF counts as modified");
+    cs_drv.click_widget_id("export.fmt.png")?;
+    assert_eq!(more_modified(&cs_drv)?, json!(0), "CMYK is not applied to PNG, so nothing hidden is modified");
     driver.click_widget_id("modal.ok")?;
     assert_eq!((&driver.state().last_intent_error, &driver.state().app.canvas_dialogs.active_dialog), (&None, &ActiveDialog::None));
     Ok(())

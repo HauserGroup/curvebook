@@ -26,8 +26,9 @@ ARCH="$HOST_ARCH"
 BIN="$CARGO_TARGET_DIR/release"
 if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
   case "$CARGO_BUILD_TARGET" in
+    x86_64-unknown-freebsd) ARCH=x86_64 ;;
     aarch64-unknown-freebsd) ARCH=aarch64 ;;
-    *) ARCH=x86_64 ;;
+    *) echo "unsupported CARGO_BUILD_TARGET: $CARGO_BUILD_TARGET" >&2; exit 2 ;;
   esac
   BIN="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release"
 fi
@@ -50,6 +51,6 @@ copy_docs "$STAGE/share/doc/curvebook"
 tar -C "$WORK" -czf "$DIST/$BASENAME.tar.gz" "$BASENAME"
 echo "wrote $DIST/$BASENAME.tar.gz"
 
-if [[ "$ARCH" = "$HOST_ARCH" ]]; then "$STAGE/bin/curvebook-cli" --version; fi
+if [[ "$(uname -s)" = "FreeBSD" && "$ARCH" = "$HOST_ARCH" ]]; then "$STAGE/bin/curvebook-cli" --version; fi
 echo "==> done"
 ls -lh "$DIST"

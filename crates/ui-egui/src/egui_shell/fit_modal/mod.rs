@@ -22,7 +22,7 @@ use crate::i18n::{LocalePreset, normalize_locale, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::form_ctx::{FormCtx, SegmentItem};
+use super::form_ctx::FormCtx;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
 use super::stats_modals::{Wave4ModalShell, show_wave4_modal};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -178,8 +178,9 @@ pub struct FitModalEguiState {
     pub lower_bound_drafts: BTreeMap<String, String>,
     pub upper_bound_drafts: BTreeMap<String, String>,
     pub constant_drafts: BTreeMap<String, String>,
-    pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
+    pub output_advanced_open: bool,
+    pub weight_advanced_open: bool,
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
 }
 
@@ -197,6 +198,8 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.output_advanced_open = false;
+    state.weight_advanced_open = false;
     state.dose_response_x_scale_cache = None;
 }
 
@@ -307,15 +310,21 @@ pub fn render_fit_modal(
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },
         |ui, state, meta, intents| {
-            let mut form = FormCtx::modal(ui, tokens, meta);
-            form.ui.add_space(4.0);
-            if let Some(tab) = form.segmented_row(
-                tabs.iter()
-                    .map(|&tab| SegmentItem::new(format!("fit.tab.{}", tab.slug()), tab.localized_label(locale), tab, state.active_tab == tab)),
-            ) {
+            ui.add_space(tokens.metrics.space_xs);
+            let tab_ids: Vec<String> = tabs.iter().map(|tab| format!("fit.tab.{}", tab.slug())).collect();
+            let tab_specs: Vec<super::ui_kit::ModalUnderlineTabSpec<'_>> = tabs
+                .iter()
+                .zip(tab_ids.iter())
+                .map(|(&tab, wid)| super::ui_kit::ModalUnderlineTabSpec::new(wid.as_str(), tab.localized_label(locale)))
+                .collect();
+            let current_idx = tabs.iter().position(|&t| t == state.active_tab).unwrap_or(0);
+            if let Some(next_idx) = super::ui_kit::modal_underline_tab_bar(ui, tokens, meta, &tab_specs, current_idx, ZLayer::ModalDialog)
+                && let Some(&tab) = tabs.get(next_idx)
+            {
                 state.active_tab = tab;
                 intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.slug().into() });
             }
+            let form = FormCtx::modal(ui, tokens, meta);
             if let Some(warn) = &log_x_warning {
                 form.ui.add_space(4.0);
                 egui::Frame::NONE
@@ -398,36 +407,37 @@ pub fn render_fit_modal(
         |ui, state, avail_w, avail_h, meta, intents| {
             let tab_ctx = FitTabCtx { result_sheet_id, doc, spec, nl, param_names: &param_names, locale_preset };
             let scroll_w = (avail_w - 18.0).max(160.0);
+            let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
             egui::ScrollArea::vertical()
                 .id_salt(("wave4_body_scroll", "dialog.nonlinear_fit", result_sheet_id.as_str(), state.active_tab.slug()))
                 .max_height(avail_h)
                 .min_scrolled_height(avail_h)
                 .auto_shrink([false, false])
                 .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
+                    saved_scroll.restore(ui);
                     ui.set_width(scroll_w);
                     ui.set_max_width(scroll_w);
                     match state.active_tab {
                         FitModalTab::Data => render_fit_data_tab(ui, doc, spec, nl, tokens, meta, intents),
                         FitModalTab::Model => {
-                            render_fit_model_tab(ctx, ui, FitModelTabCtx { doc, spec, nl, param_names: &param_names }, state, tokens, meta, intents)
+                            render_fit_model_tab(ctx, ui, FitModelTabCtx { spec, nl, param_names: &param_names }, state, tokens, meta, intents)
                         }
                         FitModalTab::Compare => render_fit_compare_tab(ui, spec, nl, locale, tokens, meta, intents),
                         FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
-                        FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, tokens, meta, intents),
+                        FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, state, tokens, meta, intents),
                         FitModalTab::Output => render_fit_output_tab(ui, spec, nl, locale, state, tokens, meta, intents),
                     }
                 });
+            saved_scroll.restore(ui);
         },
-        |ui, footer_state, meta, intents| {
+        |ui, _footer_state, meta, intents| {
             let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
                 locale,
                 is_create_mode: is_create,
-                show_save_default: true,
-                saved_as_default: footer_state.method_saved_as_default,
                 show_method_reference: false,
                 method_reference_open: false,
                 ok_enablement: commit_en.clone(),
@@ -437,11 +447,6 @@ pub fn render_fit_modal(
                 super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
                 super::ui_kit::AnalysisParamFooterAction::Cancel => {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-                super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
-                    footer_state.saved_default_spec = Some(spec.clone());
-                    footer_state.method_saved_as_default = true;
-                    intents.push(UiIntent::SaveEditParamsAsDefault);
                 }
                 super::ui_kit::AnalysisParamFooterAction::Apply => {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });

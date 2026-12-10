@@ -195,6 +195,13 @@ impl ProjectDocument {
             return Err(DocError::TooManySheets { count: total_sheets, max: MAX_SHEETS_PER_PROJECT });
         }
         self.total_allocated_cells()?;
+        let mut total_result_tab_cells = 0usize;
+        for rs in &self.result_sheets {
+            for tab in &rs.tabs {
+                let tab_cells: usize = tab.rows.iter().try_fold(0usize, |acc, row| acc.checked_add(row.len())).unwrap_or(usize::MAX);
+                total_result_tab_cells = crate::error::validate_project_cells(total_result_tab_cells, tab_cells)?;
+            }
+        }
         self.total_cell_text_bytes()?;
         if self.image_assets.len() > MAX_PROJECT_IMAGE_ASSETS {
             return Err(DocError::TooManyImageAssets { count: self.image_assets.len(), max: MAX_PROJECT_IMAGE_ASSETS });

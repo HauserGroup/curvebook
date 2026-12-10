@@ -90,7 +90,8 @@ pub fn run(root: &Path) -> Result<(), String> {
 pub fn parse_cargo_repo_slug(cargo_toml: &str) -> Option<String> {
     parse_toml_entries(cargo_toml).into_iter().find_map(|entry| match entry {
         TomlEntry::Leaf { path, value, .. } if path == ["workspace", "package", "repository"] => {
-            let rest = value.as_str()?.trim_end_matches('/').trim_end_matches(".git").strip_prefix("https://github.com/")?;
+            let trimmed = value.as_str()?.trim_end_matches('/');
+            let rest = trimmed.strip_suffix(".git").unwrap_or(trimmed).strip_prefix("https://github.com/")?;
             (rest.split('/').count() == 2).then(|| rest.to_owned())
         }
         _ => None,
@@ -272,6 +273,12 @@ mod tests {
         assert_eq!(parsed.get("repo").and_then(serde_json::Value::as_str), Some("HauserGroup/curvebook"));
 
         assert_eq!(parse_cargo_repo_slug("[workspace.package] # header\nrepository_mirror = 'https://evil.example/a/b'\nrepository='https://github.com/HauserGroup/curvebook' # ok\n").as_deref(), Some("HauserGroup/curvebook"));
+        // CB-510: repo names ending in g/i/t/. without `.git` must not be truncated.
+        assert_eq!(parse_cargo_repo_slug("[workspace.package]\nrepository = \"https://github.com/org/curvefit\"\n").as_deref(), Some("org/curvefit"));
+        assert_eq!(
+            parse_cargo_repo_slug("[workspace.package]\nrepository = \"https://github.com/org/curvefit.git\"\n").as_deref(),
+            Some("org/curvefit")
+        );
         let map = parse_people_toml("[people.'ada-lovelace']\nreal_name='Ada # Byron'\ndisplay_name='Ada' # ok\n");
         assert_eq!((map["ada-lovelace"].real_name.as_deref(), map["ada-lovelace"].display_name.as_deref()), (Some("Ada # Byron"), Some("Ada")));
 

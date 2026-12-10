@@ -436,10 +436,13 @@ fn m2_iter4_render_modal_textbox_row_enter_commits_without_refocus_trap() -> Res
         Ok(())
     };
 
-    // 1. FitModal (`fit.nonlinear` -> `fit.tab.output` -> `fit.diagnostics.r2.input`)
+    // 1. FitModal (`fit.nonlinear` -> `fit.tab.output` -> `fit.output.advanced_toggle` -> `fit.diagnostics.r2.input`)
     let pending_nl_id = open_edit(&mut app, "ds-fit", "fit.nonlinear")?;
     assert!(app.document().result_sheet(&pending_nl_id).is_none(), "R20.20 defers creation until FitModal commit");
-    verify_textbox_enter_commit(&mut app, Some("fit.tab.output"), "fit.diagnostics.r2.input", "0.95")?;
+    dispatch_gui_action(&mut app, "ui.switch_tab", json!({ "tab_id": "fit.tab.output" })).map_err(|e| e.to_string())?;
+    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "fit.output.advanced_toggle" }))
+        .map_err(|e| e.to_string())?;
+    verify_textbox_enter_commit(&mut app, None, "fit.diagnostics.r2.input", "0.95")?;
     let nl_rs_id = app.document().result_sheets.last().map(|r| r.id.clone()).ok_or_else(|| String::from("missing committed fit sheet"))?;
     let committed_r2 = app.document().result_sheet(&nl_rs_id).and_then(|rs| match &rs.analysis.kind {
         curvebook_doc::AnalysisKind::NonlinearRegression(fit) => fit.flag_r_squared_below,

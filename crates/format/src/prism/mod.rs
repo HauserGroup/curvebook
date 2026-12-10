@@ -36,10 +36,7 @@ pub use analyses::{
     extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design, load_cached_transform_table,
     primary_input_data_sheet_uid, resolve_selected_data_sets, translate_analysis_parameters,
 };
-pub use export::{
-    ArchiveExportOptions, ArchiveExportReport, export_prism_bytes, export_prism_bytes_experimental, export_prism_bytes_with_options,
-    preflight_archive_export,
-};
+pub use export::{ArchiveExportReport, export_prism_bytes, preflight_archive_export};
 pub use graphs::REBUILT_GRAPH_WARNING_LABEL;
 pub use import::{MAX_PROJECT_CELLS, import_prism_bytes, import_prism_bytes_with_limits};
 pub use schema::{

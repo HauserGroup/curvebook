@@ -31,7 +31,7 @@ pub(in crate::egui_shell) struct Wave4ModalShell<'a> {
 }
 
 /// Render a centered, responsive Wave 4 `egui::Modal` shell with pinned header/footer,
-/// `AlwaysVisible` vertical scrollbar gutter (zero `Role::ScrollBar` overlap),
+/// `VisibleWhenNeeded` vertical scrollbar gutter (zero `Role::ScrollBar` overlap),
 /// `ZLayer::ModalBackdrop` capture, and `FrameInspectMeta` registration.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn show_wave4_modal<S, H, B, F>(
@@ -59,7 +59,7 @@ where
 
     let area = egui::Modal::default_area(Id::unique(("wave4_modal_area", cfg.widget_id))).constrain_to(screen);
     let frame = egui::Frame::window(&ctx.global_style())
-        .fill(tokens.surface_card)
+        .fill(tokens.panel_bg)
         .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::float_edge_color(tokens)))
         .shadow(tokens.elevation_modal.ambient)
         .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
@@ -73,31 +73,51 @@ where
 
             // Header strip
             ui.horizontal(|ui| {
+                ui.set_min_width(inner_w);
                 let close_side = tokens.metrics.min_hit_target_pt;
                 let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
-                ui.allocate_ui(Vec2::new(title_w, close_side), |ui| {
-                    render_clipped_text(
+                let _ = crate::egui_shell::ui_kit::clipped_label(
+                    ui,
+                    meta,
+                    crate::egui_shell::ui_kit::ClippedLabelSpec {
+                        widget_id: "modal.title",
+                        role: "label",
+                        text: cfg.title,
+                        max_w: title_w,
+                        fixed_width: false,
+                        min_h: close_side,
+                        font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
+                        color: tokens.text_strong,
+                        z_layer: ZLayer::ModalDialog,
+                        tooltip: None,
+                        record_meta: true,
+                        record_value: true,
+                        skip_offscreen: false,
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
+                    let close_lbl = tr(tokens.locale, "btn.cancel");
+                    let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+                    record_widget(
                         ui,
                         meta,
-                        ClippedTextSpec {
-                            widget_id: "modal.title",
-                            role: "label",
-                            text: cfg.title,
-                            font_size: tokens.metrics.font_ui_title_pt,
-                            color: tokens.text_strong,
-                            z_layer: ZLayer::ModalDialog,
-                            tooltip: None,
-                            record_meta: true,
-                        },
+                        &close_resp,
+                        "modal.close",
+                        "button",
+                        close_lbl,
+                        None,
+                        None,
+                        true,
+                        None,
+                        ZLayer::ModalDialog,
+                        false,
+                        None,
                     );
+                    if close_resp.clicked() {
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                    }
                 });
-                let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
-                let close_lbl = tr(tokens.locale, "btn.cancel");
-                let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-                record_widget(ui, meta, &close_resp, "modal.close", "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
-                if close_resp.clicked() {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
             });
 
             if let Some(banner_text) = cfg.subtitle_or_banner
@@ -105,9 +125,9 @@ where
             {
                 ui.add_space(4.0);
                 let banner_frame = egui::Frame::NONE
-                    .fill(tokens.active_bg)
-                    .stroke(Stroke::new(1.0, tokens.accent))
-                    .corner_radius(CornerRadius::same(4))
+                    .fill(tokens.surface_recessed)
+                    .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::card_edge_color(tokens)))
+                    .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
                     .inner_margin(egui::Margin::symmetric(8, 4));
                 let bw = (inner_w - 16.0).max(120.0);
                 banner_frame.show(ui, |ui| {
@@ -142,7 +162,7 @@ where
                     .min_scrolled_height(body_h)
                     .auto_shrink([false, false])
                     .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
-                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         ui.set_width(scroll_w);
                         ui.set_max_width(scroll_w);

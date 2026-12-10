@@ -126,7 +126,8 @@ pub fn read_regular_file_utf8(path: &Path, max_bytes: usize) -> Result<String, P
 /// Target-exact `O_NONBLOCK` flag for safe `OpenOptionsExt::custom_flags` without `unsafe` or
 /// extra crate dependencies.
 #[cfg(unix)]
-pub(crate) const fn unix_o_nonblock() -> Option<i32> {
+#[must_use]
+pub const fn unix_o_nonblock() -> Option<i32> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     {
         Some(0x0004)
@@ -190,9 +191,10 @@ pub(crate) const fn unix_o_nonblock() -> Option<i32> {
 }
 
 /// Target-exact `O_NOFOLLOW` flag for safe `OpenOptionsExt::custom_flags` without `unsafe` or
-/// extra crate dependencies (`CB-304`, `CB-305`).
+/// extra crate dependencies (`CB-304`, `CB-305`, `CB-606`).
 #[cfg(unix)]
-pub(crate) const fn unix_o_nofollow() -> Option<i32> {
+#[must_use]
+pub const fn unix_o_nofollow() -> Option<i32> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     {
         Some(0x0100)
@@ -202,7 +204,7 @@ pub(crate) const fn unix_o_nofollow() -> Option<i32> {
         any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")
     ))]
     {
-        Some(0x0001_0000)
+        Some(0x8000)
     }
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
@@ -255,7 +257,8 @@ pub(crate) const fn unix_o_nofollow() -> Option<i32> {
 }
 
 /// Return `true` if `err` is Unix `ELOOP` (for example from `O_NOFOLLOW` hitting a symlink).
-pub(crate) fn is_unix_eloop(err: &std::io::Error) -> bool {
+#[must_use]
+pub fn is_unix_eloop(err: &std::io::Error) -> bool {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     {
         err.raw_os_error() == Some(62)

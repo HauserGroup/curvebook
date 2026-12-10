@@ -1,5 +1,6 @@
 //! Normalize Series modal body and draft sync helpers.
 
+use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, NormalizeAnchor, TransformAnalysisSpec};
 use egui::{RichText, Ui};
 
@@ -96,10 +97,9 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             row,
             meta,
             "edit.transform.norm_percent",
-            "Scale Output to 0-100%",
             "Scale output to 0-100% (unchecked = 0-1 fraction)",
             &mut state.norm_percent,
-            true,
+            &ControlEnablement::enabled(),
         );
         if pct_resp.changed() && from_edit {
             push_normalize_edit_draft(app, state, None, None, intents);
@@ -108,10 +108,9 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             row,
             meta,
             "edit.transform.norm_per_dataset",
-            "Normalize Each Data Set",
             "Normalize each data set independently",
             &mut state.norm_per_dataset,
-            true,
+            &ControlEnablement::enabled(),
         );
         if ds_resp.changed() && from_edit {
             push_normalize_edit_draft(app, state, None, None, intents);
@@ -120,10 +119,9 @@ pub(super) fn render_normalize_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
             row,
             meta,
             "edit.transform.normalize.create_graph",
-            "Create New Graph",
             "Create new graph of normalized results",
             &mut state.create_new_graph,
-            true,
+            &ControlEnablement::enabled(),
         );
     });
 }

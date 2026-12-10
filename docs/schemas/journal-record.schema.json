@@ -8,6 +8,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "document_path": {
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "format_version": {
           "maximum": 1,
           "minimum": 1,

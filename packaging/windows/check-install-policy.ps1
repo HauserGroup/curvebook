@@ -107,6 +107,12 @@ try {
       }
     }
   }
+  Set-SessionProperty $session 'Installed' ''
+  $restoreConditions = @{}
+  foreach ($actionName in @('CurveBookRestoreMachineFolder', 'CurveBookRestoreUserFolder')) {
+    $row = @(Read-Rows $database ('SELECT `Condition` FROM `InstallExecuteSequence` WHERE `Action` = ''{0}''' -f $actionName) 1)[0]
+    $restoreConditions[$actionName] = $row[0]
+  }
   foreach ($scope in @('', '2', '1')) {
     foreach ($explicit in @('', 'F:\Chosen exact app')) {
       Set-SessionProperty $session 'ALLUSERS' $scope
@@ -114,8 +120,7 @@ try {
       Set-SessionProperty $session 'CURVEBOOK_USER_DIR' 'D:\Existing user app'
       Set-SessionProperty $session 'CURVEBOOK_MACHINE_DIR' 'E:\Existing machine app'
       $action = if ($scope -eq '1') { 'CurveBookRestoreMachineFolder' } else { 'CurveBookRestoreUserFolder' }
-      $restore = @(Read-Rows $database ('SELECT `Condition` FROM `InstallExecuteSequence` WHERE `Action` = ''{0}''' -f $action) 1)[0]
-      $selected = $session.EvaluateCondition($restore[0]) -eq 1
+      $selected = $session.EvaluateCondition($restoreConditions[$action]) -eq 1
       if ($selected -eq [bool]$explicit) { throw "$action must run only when no folder was supplied." }
       if ($selected -and $session.DoAction($action) -ne 1) { throw 'Remembered-folder property action failed.' }
       $expected = if ($explicit) { $explicit } elseif ($scope -eq '1') { 'E:\Existing machine app' } else { 'D:\Existing user app' }
@@ -145,6 +150,7 @@ try {
   }
   $machineRoot = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
   $machineFolder = (Join-Path $machineRoot $policy.name) + '\'
+  Set-SessionProperty $session 'Installed' ''
   foreach ($scope in @('1', '')) {
     Set-SessionProperty $session 'ALLUSERS' $scope
     Set-SessionProperty $session 'INSTALLFOLDER' ''
@@ -156,6 +162,26 @@ try {
     $folder = Get-SessionProperty $session 'INSTALLFOLDER'
     $wanted = if ($scope -eq '1') { $machineFolder } else { (Join-Path $env:LOCALAPPDATA "Programs\$($policy.name)") + '\' }
     if ($folder -ine $wanted) { throw "Wizard default folder for ALLUSERS='$scope' is '$folder', expected '$wanted'." }
+  }
+  if ($env:ProgramW6432 -and $env:ProgramFiles) {
+    $savedProgramW6432 = $env:ProgramW6432
+    try {
+      $env:ProgramW6432 = $null
+      Set-SessionProperty $session 'ALLUSERS' '1'
+      Set-SessionProperty $session 'INSTALLFOLDER' ''
+      Set-SessionProperty $session 'CURVEBOOK_MACHINE_DIR' ''
+      Set-SessionProperty $session 'CURVEBOOK_USER_DIR' ''
+      foreach ($row in @($defaults | Sort-Object { [int]$_[1] })) {
+        if ($session.EvaluateCondition($row[2]) -eq 1 -and $session.DoAction($row[0]) -ne 1) { throw "$($row[0]) fallback failed." }
+      }
+      $fallbackFolder = Get-SessionProperty $session 'INSTALLFOLDER'
+      $expectedFallback = (Join-Path $env:ProgramFiles $policy.name) + '\'
+      if ($fallbackFolder -ine $expectedFallback) {
+        throw "Wizard fallback machine folder is '$fallbackFolder', expected '$expectedFallback'."
+      }
+    } finally {
+      $env:ProgramW6432 = $savedProgramW6432
+    }
   }
   $registry = @(Read-Rows $database 'SELECT `Root`, `Key`, `Name`, `Value` FROM `Registry`' 4)
   if (@($registry | Where-Object { $_[0] -in '1', '2' }).Count) { throw 'Registration must follow the selected context, not force HKCU or HKLM.' }

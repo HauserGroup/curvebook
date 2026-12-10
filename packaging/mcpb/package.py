@@ -14,8 +14,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
+import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -25,6 +27,9 @@ HERE = Path(__file__).resolve().parent
 ICON_PATH = ROOT / "assets/app-icon/hicolor/512x512/apps/org.curvebook.CurveBook.png"
 TEMPLATE_PATH = HERE / "manifest.json.in"
 ZIP_EPOCH = (2026, 1, 1, 0, 0, 0)
+SEMVER_RE = re.compile(
+    r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
 
 PLATFORM_SPEC = {
     "macos": ("darwin", "curvebook-cli", {"universal"}),
@@ -107,11 +112,12 @@ def main() -> int:
         raise SystemExit(f"error: attributed icon not found: {ICON_PATH}")
 
     version = (args.version or os.environ.get("CURVEBOOK_VERSION", "")).strip() or workspace_version()
+    if not SEMVER_RE.fullmatch(version):
+        raise SystemExit(f"error: version must be valid SemVer (got {version!r})")
     manifest_bytes = render_manifest(version, manifest_platform, bin_name)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     out_path = args.output_dir / f"curvebook-{version}-{args.platform}-{args.arch}.mcpb"
-    tmp_path = out_path.with_suffix(".mcpb.tmp")
 
     entries: list[tuple[str, bytes, bool]] = [
         ("manifest.json", manifest_bytes, False),
@@ -140,22 +146,37 @@ def main() -> int:
 
     entries.sort(key=lambda item: item[0])
 
-    with zipfile.ZipFile(tmp_path, mode="w") as zf:
-        for arcname, data, executable in entries:
-            write_zip_bytes(zf, arcname, data, executable=executable)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=args.output_dir,
+            prefix=f".{out_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+        with zipfile.ZipFile(tmp_path, mode="w") as zf:
+            for arcname, data, executable in entries:
+                write_zip_bytes(zf, arcname, data, executable=executable)
 
-    # Sanity-check the archive we just wrote
-    with zipfile.ZipFile(tmp_path, mode="r") as zf:
-        bad = zf.testzip()
-        if bad is not None:
-            raise SystemExit(f"error: corrupt zip entry in {tmp_path}: {bad}")
-        bin_info = zf.getinfo(f"server/{bin_name}")
-        unix_mode = stat.S_IMODE(bin_info.external_attr >> 16)
-        if unix_mode & 0o111 == 0:
-            raise SystemExit(f"error: {bin_info.filename} lacks executable mode bits ({oct(unix_mode)})")
+        # Sanity-check the archive we just wrote
+        with zipfile.ZipFile(tmp_path, mode="r") as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                raise SystemExit(f"error: corrupt zip entry in {tmp_path}: {bad}")
+            bin_info = zf.getinfo(f"server/{bin_name}")
+            unix_mode = stat.S_IMODE(bin_info.external_attr >> 16)
+            if unix_mode & 0o111 == 0:
+                raise SystemExit(f"error: {bin_info.filename} lacks executable mode bits ({oct(unix_mode)})")
 
-    tmp_path.replace(out_path)
-    digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
+        os.replace(tmp_path, out_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+    with out_path.open("rb") as fh:
+        digest = hashlib.file_digest(fh, "sha256").hexdigest()
     size_mib = out_path.stat().st_size / (1024 * 1024)
     print(f"wrote {out_path} ({size_mib:.2f} MiB, sha256={digest})")
     return 0

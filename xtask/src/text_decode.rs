@@ -6,7 +6,7 @@ pub(crate) fn detect_bomless_utf16(bytes: &[u8]) -> Option<bool> {
         return None;
     }
     let (pairs, rem) = bytes.as_chunks::<2>();
-    if pairs.contains(&[0, 0]) {
+    if !rem.is_empty() || pairs.contains(&[0, 0]) {
         return None;
     }
     let (mut le_a, mut be_a, mut le_h, mut be_h) = (0usize, 0usize, 0usize, 0usize);
@@ -27,9 +27,6 @@ pub(crate) fn detect_bomless_utf16(bytes: &[u8]) -> Option<bool> {
     }
     if be_a >= 4 && be_a * 4 >= n && be_a > le_a.saturating_mul(2) {
         return Some(false);
-    }
-    if !rem.is_empty() {
-        return None;
     }
     let (le_sig, be_sig) = (le_a + le_h, be_a + be_h);
     let le_ok = is_clean_utf16(pairs, true) && le_sig >= 3 && le_a >= 2 && le_sig > be_sig.saturating_mul(2);
@@ -77,6 +74,24 @@ fn decode_utf32_strict(bytes: &[u8], le: bool) -> Option<String> {
                 .collect()
         })
         .flatten()
+}
+
+/// Decode UTF-8 BOM, UTF-16 BOM, or BOM-less UTF-16 bytes, returning `(encoding_label, decoded_text)`.
+#[cfg(feature = "interop-corpus")]
+pub(crate) fn decode_utf_with_label(bytes: &[u8]) -> Option<(&'static str, String)> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return std::str::from_utf8(rest).ok().map(|s| ("utf-8-bom", s.to_owned()));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return Some(("utf-16-le-bom", decode_utf16(rest, true)));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return Some(("utf-16-be-bom", decode_utf16(rest, false)));
+    }
+    if let Some(le) = detect_bomless_utf16(bytes) {
+        return Some((if le { "utf-16-le-nobom" } else { "utf-16-be-nobom" }, decode_utf16(bytes, le)));
+    }
+    None
 }
 
 /// Decode text bytes preferring UTF BOMs and BOM-less UTF-16 over UTF-8, returning `Ok(None)` for
@@ -207,6 +222,9 @@ mod tests {
         assert_eq!((detect_bomless_utf16(&le), detect_bomless_utf16(&be)), (Some(true), Some(false)));
         assert_eq!((decode_utf16(&le, true).as_str(), decode_utf16(&be, false).as_str()), ("CurveBook", "CurveBook"));
         assert_eq!((detect_bomless_utf16(b"A\0B\0C\0"), detect_bomless_utf16(b"CurveBook")), (None, None));
+        // CB-505: odd-length payloads must be rejected before the ASCII fast-path.
+        assert_eq!(detect_bomless_utf16(b"A\0B\0C\0D\0\xff"), None);
+        assert_eq!(decode_utf8_or_utf16(b"A\0B\0C\0D\0\xff").unwrap(), None);
         assert_eq!(decode_utf8_or_utf16(&le).unwrap().as_deref(), Some("CurveBook"));
         assert_eq!(decode_utf8_or_utf16(b"Curve\0Book").unwrap(), None);
         assert_eq!(decode_utf16(&[0x00, 0xD8, b'A', 0x00, 0x7F], true), "\u{FFFD}A\u{FFFD}");

@@ -10,9 +10,6 @@ ICON_DIR="$ROOT/assets/app-icon"
 SVG="$ICON_DIR/curvebook.svg"
 SMALL_SVG="$ICON_DIR/curvebook-small.svg"
 APP_ID="org.curvebook.CurveBook"
-mkdir -p "$ROOT/target"
-TMP="$(mktemp -d "$ROOT/target/app-icons.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
 
 render_svg() {
   local svg="$1" size="$2" out="$3" density
@@ -21,11 +18,13 @@ render_svg() {
     resvg -w "$size" -h "$size" "$svg" "$out" </dev/null
   elif command -v rsvg-convert >/dev/null; then
     rsvg-convert -w "$size" -h "$size" "$svg" -o "$out" </dev/null
+  elif command -v inkscape >/dev/null; then
+    inkscape --export-type=png --export-width="$size" --export-height="$size" --export-filename="$out" "$svg" </dev/null
   elif command -v magick >/dev/null; then
     density="$(awk -v size="$size" 'BEGIN { print size * 96 / 512 }')"
     magick -background none -density "$density" "MSVG:$svg" -resize "${size}x${size}" "PNG32:$out" </dev/null
   else
-    echo "error: need resvg, rsvg-convert, or magick to render $svg" >&2
+    echo "error: need resvg, rsvg-convert, inkscape, or magick to render $svg" >&2
     exit 1
   fi
 }

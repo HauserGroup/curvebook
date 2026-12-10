@@ -27,6 +27,9 @@ pub(super) const CURRENT_GPU_STARTUP_STATE_VERSION: u32 = 1;
 /// Filename stored alongside `startup.log` inside CurveBook's `<data_dir>`.
 pub(super) const GPU_STARTUP_STATE_FILE: &str = "gpu-startup-state.json";
 
+/// Advisory lockfile held while an instance is in its GPU startup window (`CB-631`).
+const GPU_STARTUP_LOCK_FILE: &str = "gpu-startup-state.lock";
+
 /// Upper bound on `gpu-startup-state.json` size read from disk (`16 KiB`).
 const MAX_GPU_STARTUP_STATE_BYTES: usize = 16 * 1024;
 
@@ -227,6 +230,32 @@ pub(super) fn plan_gpu_startup(loaded: GpuStartupLoadOutcome, target_os: &str, a
     }
 }
 
+/// Outcome of attempting to acquire the non-blocking GPU startup advisory lock (`CB-631`).
+enum StartupLockAttempt {
+    Acquired(std::fs::File),
+    HeldByPeer,
+    Unavailable(String),
+}
+
+fn try_acquire_startup_lock(state_path: &Path) -> StartupLockAttempt {
+    let lock_path = state_path.with_file_name(GPU_STARTUP_LOCK_FILE);
+    if let Some(parent) = lock_path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        return StartupLockAttempt::Unavailable(err.to_string());
+    }
+    let file = match std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path) {
+        Ok(f) => f,
+        Err(err) => return StartupLockAttempt::Unavailable(err.to_string()),
+    };
+    match file.try_lock() {
+        Ok(()) => StartupLockAttempt::Acquired(file),
+        Err(std::fs::TryLockError::WouldBlock) => StartupLockAttempt::HeldByPeer,
+        Err(std::fs::TryLockError::Error(err)) => StartupLockAttempt::Unavailable(err.to_string()),
+    }
+}
+
 /// Runtime guard that arms `gpu-startup-state.json` before `eframe::run_native` and disarms it
 /// once two frames have rendered (or on clean exit).
 pub(super) struct GpuStartupSentinel {
@@ -235,6 +264,8 @@ pub(super) struct GpuStartupSentinel {
     plan: GpuStartupPlan,
     armed: AtomicBool,
     disarmed: AtomicBool,
+    /// Advisory OS lock held from sentinel initialization until disarm or process exit (`CB-631`).
+    lock_file: curvebook_platform::sync::Mutex<Option<std::fs::File>>,
 }
 
 impl GpuStartupSentinel {
@@ -248,6 +279,26 @@ impl GpuStartupSentinel {
     /// Create a sentinel backed by an explicit state file path (or `None` to run in-memory only).
     #[must_use]
     pub(super) fn from_state_path(path: Option<PathBuf>, target_os: &str, app_version: &str, has_valid_env_override: bool) -> Self {
+        let mut held_lock: Option<std::fs::File> = None;
+        let mut peer_startup_active = false;
+        if let Some(p) = path.as_deref()
+            && !has_valid_env_override
+        {
+            match try_acquire_startup_lock(p) {
+                StartupLockAttempt::Acquired(file) => held_lock = Some(file),
+                StartupLockAttempt::HeldByPeer => {
+                    peer_startup_active = true;
+                    crate::startup_log::log_line(
+                        "wgpu.sentinel",
+                        "peer GPU startup lock is held; skipping crash step-down and state persistence for this launch",
+                    );
+                }
+                StartupLockAttempt::Unavailable(err) => {
+                    crate::startup_log::log_line("wgpu.sentinel", &format!("unable to acquire gpu-startup-state.lock: {err}"));
+                }
+            }
+        }
+
         let loaded = match path.as_deref() {
             Some(p) if !has_valid_env_override => {
                 let outcome = load_gpu_startup_state(p);
@@ -270,7 +321,25 @@ impl GpuStartupSentinel {
             _ => GpuStartupLoadOutcome::Missing,
         };
 
-        let plan = plan_gpu_startup(loaded, target_os, app_version, has_valid_env_override);
+        let plan = if peer_startup_active {
+            // Another live CurveBook instance is currently in its GPU startup window (`CB-631`).
+            // Do not misclassify its `in_progress = true` as a crash, and do not overwrite its state.
+            let sanitized = match loaded {
+                GpuStartupLoadOutcome::Loaded(mut state) => {
+                    state.in_progress = false;
+                    GpuStartupLoadOutcome::Loaded(state)
+                }
+                other => other,
+            };
+            let mut peer_plan = plan_gpu_startup(sanitized, target_os, app_version, false);
+            peer_plan.can_persist = false;
+            peer_plan
+        } else {
+            plan_gpu_startup(loaded, target_os, app_version, has_valid_env_override)
+        };
+        if !plan.can_persist {
+            held_lock = None;
+        }
         if plan.stepped_down {
             crate::startup_log::log_line(
                 "wgpu.sentinel",
@@ -283,7 +352,14 @@ impl GpuStartupSentinel {
             );
         }
 
-        Self { path, app_version: app_version.to_owned(), plan, armed: AtomicBool::new(false), disarmed: AtomicBool::new(false) }
+        Self {
+            path,
+            app_version: app_version.to_owned(),
+            plan,
+            armed: AtomicBool::new(false),
+            disarmed: AtomicBool::new(false),
+            lock_file: curvebook_platform::sync::Mutex::named("gpu_startup.lock_file", held_lock),
+        }
     }
 
     /// Active graphics rung chosen for this launch.
@@ -362,6 +438,9 @@ impl GpuStartupSentinel {
         match write_state_atomic(path, &state) {
             Ok(()) => crate::startup_log::log_line("wgpu.sentinel", &format!("{reason} (rung={:?})", self.plan.active_rung)),
             Err(err) => crate::startup_log::log_line("wgpu.sentinel", &format!("failed to disarm gpu-startup-state.json: {err}")),
+        }
+        if let Ok(mut guard) = self.lock_file.lock() {
+            *guard = None;
         }
     }
 }

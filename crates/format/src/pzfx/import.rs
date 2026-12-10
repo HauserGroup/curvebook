@@ -32,7 +32,8 @@ use curvebook_doc::{
 
 use super::export::PZFX_ROOT_ELEMENT;
 use super::richtext::{
-    attr_ci, extract_pzfx_color_tag, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup, pzfx_element_to_plain_text,
+    attr_ci, extract_pzfx_color_tag, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup,
+    pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
 };
 use crate::archive::{validate_archive_save_limits, validate_project_document_with_mode};
 use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -590,7 +591,7 @@ fn parse_info_element(
         }
         let name = clamp_title(&name_raw, "constant", warnings);
         let (val_plain, val_markup) = match c_el.first_child("Value") {
-            Some(el) => (pzfx_element_to_plain_text(el), pzfx_element_to_markup(el)),
+            Some(el) => pzfx_element_to_plain_and_markup(el),
             None => {
                 let attr_val = c_el.attr("Value").map(str::to_owned).unwrap_or_default();
                 (attr_val.clone(), attr_val)

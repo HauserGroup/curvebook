@@ -1719,9 +1719,8 @@ fn human_path_edit_multiplicity_method_dropdown() -> TestRes {
     driver.click_at(find_accesskit_center_by_label(&driver, "Bonferroni")?)?;
     assert_eq!(widget_label(&driver, "edit.multiplicity_method")?, "Bonferroni");
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Bonferroni"));
-    click_seq(&mut driver, &["edit.tab.multiple_comparisons", "edit.multiplicity_method"])?;
-    driver.click_at(find_accesskit_center_by_label(&driver, "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k")?)?;
-    assert_eq!(widget_label(&driver, "edit.multiplicity_method")?, "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k");
+    click_seq(&mut driver, &["edit.tab.multiple_comparisons", "edit.post_hoc.holm_sidak"])?;
+    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k"));
     click_seq(&mut driver, &["edit.tab.experimental_design", "edit.assume_gaussian", "edit.multiplicity_method"])?;
     driver.click_at(find_accesskit_center_by_label(&driver, "Tukey HSD")?)?;
     assert_ne!(widget_label(&driver, "edit.multiplicity_method")?, "Tukey");
@@ -2149,7 +2148,7 @@ fn a3_host_routed_parity_welcome_open_path_and_export_emf_intent() -> TestRes {
     st.intents.clear();
     (st.views.launcher_open, st.app.egui_views.launcher_open) = (false, false);
     st.app.canvas_dialogs.active_dialog = ActiveDialog::ExportFigure { sheet_id: SheetId::from("gs-1") };
-    st.views.app_modals.export_emf_selected = true;
+    st.app.canvas_dialogs.export_figure.format = curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Emf;
     driver.run_settled();
     driver.click_widget_id("modal.ok")?;
     let (emf_cmd, emf_params) = driver

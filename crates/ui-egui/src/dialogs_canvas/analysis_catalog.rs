@@ -429,7 +429,7 @@ pub const fn curated_entry_ids_for_table_kind(table_kind: TableKind) -> &'static
         TableKind::Column => &["stats.descriptive", "stats.two_group", "stats.one_way_anova"],
         TableKind::Grouped => &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive"],
         TableKind::Contingency => &["stats.contingency", "stats.cmh"],
-        TableKind::Survival => &["stats.survival_km", "stats.survival_cox", "stats.competing_risks"],
+        TableKind::Survival => &["stats.survival_km", "stats.competing_risks"],
         TableKind::Nested => &["stats.nested", "transform.normalize", "transform.math"],
         TableKind::MultipleVariables => &["stats.descriptive", "stats.glm", "stats.corr_matrix", "stats.pca"],
         TableKind::PartsOfWhole => &["stats.contingency", "transform.normalize", "transform.math"],

@@ -5,6 +5,7 @@ use curvebook_doc::SheetId;
 use egui::Ui;
 
 use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
 
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
@@ -76,17 +77,15 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(gctx.body_w);
             for (idx, (id, title)) in asf.target_candidates.iter().enumerate() {
-                let mut checked = asf.target_graph_ids.contains(id) || (asf.target_graph_ids.is_empty() && asf.target_graph_id.as_ref() == Some(id));
-                let chk = ui.checkbox(&mut checked, title);
-                gctx.form(ui).record_checkbox(&chk, &format!("apply_style.target.{idx}"), title, checked);
-                if chk.changed() {
+                let checked = asf.target_graph_ids.contains(id) || (asf.target_graph_ids.is_empty() && asf.target_graph_id.as_ref() == Some(id));
+                if gctx.form(ui).modal_checkbox(&format!("apply_style.target.{idx}"), title, checked, &ControlEnablement::enabled()) {
                     let mut next = asf.clone();
                     if next.target_graph_ids.is_empty()
                         && let Some(cur) = next.target_graph_id.clone()
                     {
                         next.target_graph_ids.push(cur);
                     }
-                    if checked {
+                    if !checked {
                         if !next.target_graph_ids.contains(id) {
                             next.target_graph_ids.push(id.clone());
                         }
@@ -106,10 +105,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         ("apply_style.clone_frame_and_axes", "Clone Frame & Axis Styling", asf.clone_frame_and_axes),
         ("apply_style.clone_error_bars_and_legend", "Clone Error Bars & Legend", asf.clone_error_bars_and_legend),
     ] {
-        let mut cur = val;
-        let chk = ui.checkbox(&mut cur, lbl);
-        gctx.form(ui).record_checkbox(&chk, wid, lbl, cur);
-        if chk.changed() {
+        if gctx.form(ui).modal_checkbox(wid, lbl, val, &ControlEnablement::enabled()) {
             gctx.intents.push(UiIntent::DialogWidgetClick { widget_id: (wid).into() });
         }
     }

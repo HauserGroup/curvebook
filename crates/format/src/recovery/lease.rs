@@ -44,21 +44,7 @@ pub fn is_dead_local_owner(owner_id: &str) -> bool {
     if pid == std::process::id() {
         return false;
     }
-    #[cfg(target_os = "linux")]
-    {
-        if Path::new("/proc/self").exists() {
-            return !Path::new(&format!("/proc/{pid}")).exists();
-        }
-    }
-    #[cfg(unix)]
-    {
-        is_unix_pid_absent(pid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
+    curvebook_platform::fs::is_pid_alive(pid) == Some(false)
 }
 
 fn parse_local_curvebook_pid(owner_id: &str) -> Option<u32> {
@@ -69,19 +55,6 @@ fn parse_local_curvebook_pid(owner_id: &str) -> Option<u32> {
         return None;
     }
     Some(pid)
-}
-
-#[cfg(unix)]
-fn is_unix_pid_absent(pid: u32) -> bool {
-    let pid_arg = pid.to_string();
-    let Ok(output) = curvebook_platform::ProcessCommand::new("/bin/kill").args(["-0", &pid_arg]).env("LC_ALL", "C").run() else {
-        return false;
-    };
-    if output.success {
-        return false;
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-    stderr.contains("no such process") || stderr.contains("esrch")
 }
 
 /// Exclusive writer lease stored in `curvebook.lock` or serialized web-storage state.

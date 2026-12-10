@@ -434,21 +434,59 @@ pub fn extract_template_hooks(text: &str) -> Vec<HookSource> {
     hooks
 }
 
-fn parse_single_hook_token(token: &str) -> Option<HookSource> {
-    let parts: Vec<&str> = token.split(':').map(str::trim).collect();
-    match parts.as_slice() {
-        ["info", name] if !name.is_empty() => Some(HookSource::InfoConstant { info_sheet_id: None, constant_name: (*name).to_owned() }),
-        ["info", sheet, name] if !sheet.is_empty() && !name.is_empty() => {
-            Some(HookSource::InfoConstant { info_sheet_id: Some(SheetId::new(*sheet)), constant_name: (*name).to_owned() })
+/// Zero-allocation parsed representation of a single `{{...}}` template hook token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParsedHookToken<'a> {
+    InfoUnscoped { name: &'a str },
+    InfoScoped { sheet: &'a str, name: &'a str },
+    ResultScalar { sheet: &'a str, data_set_index: Option<usize>, param: &'a str },
+}
+
+pub(crate) fn parse_hook_token_borrowed(token: &str) -> Option<ParsedHookToken<'_>> {
+    let mut parts = token.trim().split(':').map(str::trim);
+    let kind = parts.next()?;
+    match kind {
+        "info" => {
+            let p1 = parts.next()?;
+            let p2 = parts.next();
+            if parts.next().is_some() {
+                return None;
+            }
+            match p2 {
+                None if !p1.is_empty() => Some(ParsedHookToken::InfoUnscoped { name: p1 }),
+                Some(name) if !p1.is_empty() && !name.is_empty() => Some(ParsedHookToken::InfoScoped { sheet: p1, name }),
+                _ => None,
+            }
         }
-        ["result", sheet, param] if !sheet.is_empty() && !param.is_empty() => {
-            Some(HookSource::ResultScalar { result_sheet_id: SheetId::new(*sheet), parameter_key: (*param).to_owned(), data_set_index: None })
-        }
-        ["result", sheet, ds_str, param] if !sheet.is_empty() && !param.is_empty() => {
-            let ds = ds_str.parse::<usize>().ok()?;
-            Some(HookSource::ResultScalar { result_sheet_id: SheetId::new(*sheet), parameter_key: (*param).to_owned(), data_set_index: Some(ds) })
+        "result" => {
+            let sheet = parts.next()?;
+            let p2 = parts.next()?;
+            let p3 = parts.next();
+            if parts.next().is_some() || sheet.is_empty() {
+                return None;
+            }
+            match p3 {
+                None if !p2.is_empty() => Some(ParsedHookToken::ResultScalar { sheet, data_set_index: None, param: p2 }),
+                Some(param) if !param.is_empty() => {
+                    let ds = p2.parse::<usize>().ok()?;
+                    Some(ParsedHookToken::ResultScalar { sheet, data_set_index: Some(ds), param })
+                }
+                _ => None,
+            }
         }
         _ => None,
+    }
+}
+
+fn parse_single_hook_token(token: &str) -> Option<HookSource> {
+    match parse_hook_token_borrowed(token)? {
+        ParsedHookToken::InfoUnscoped { name } => Some(HookSource::InfoConstant { info_sheet_id: None, constant_name: name.to_owned() }),
+        ParsedHookToken::InfoScoped { sheet, name } => {
+            Some(HookSource::InfoConstant { info_sheet_id: Some(SheetId::new(sheet)), constant_name: name.to_owned() })
+        }
+        ParsedHookToken::ResultScalar { sheet, data_set_index, param } => {
+            Some(HookSource::ResultScalar { result_sheet_id: SheetId::new(sheet), parameter_key: param.to_owned(), data_set_index })
+        }
     }
 }
 

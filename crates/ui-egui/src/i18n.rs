@@ -592,12 +592,17 @@ impl LocalePreset {
     }
 }
 
+/// Replace ASCII decimal points in a formatted numeric string with `preset.decimal_separator`.
+#[must_use]
+pub(crate) fn localize_decimal_str(text: String, preset: &LocalePreset) -> String {
+    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
+}
+
 /// Format a finite floating-point draft value using `preset`'s decimal separator, normalizing `-0.0` to `0.0`.
 #[must_use]
 pub(crate) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> String {
     let normalized = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{normalized}");
-    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
+    localize_decimal_str(format!("{normalized}"), preset)
 }
 
 /// Resolve the active thousands grouping separator for delimited text parsing given `decimal_separator`.

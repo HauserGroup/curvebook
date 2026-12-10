@@ -5,6 +5,8 @@ use curvebook_math::SafeClamp;
 use curvebook_transform::formula::parser::parse_formula;
 use egui::{RichText, Ui};
 
+use crate::modal_predicates::ControlEnablement;
+
 use super::super::form_ctx::FormCtx;
 use super::super::{PendingUiIntents, UiIntent, widgets};
 use super::helpers::{
@@ -185,7 +187,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 }
             });
             let mut rebuild_synth = false;
-            for pred in &mut state.filter_rows {
+            for (idx, pred) in state.filter_rows.iter_mut().enumerate() {
                 ui.horizontal(|prow| {
                     let col_lbl = ds.map_or_else(|| format!("Col{}", pred.left_col + 1), |s| s.title_at(pred.left_col));
                     if choice_pill(prow, tokens, &col_lbl, false, true).clicked()
@@ -198,7 +200,14 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                             pred.op = op.to_owned();
                         }
                     }
-                    let _ = prow.checkbox(&mut pred.compare_variable, "vs Var");
+                    if FormCtx::modal(prow, tokens, meta).modal_checkbox(
+                        &format!("edit.transform.mv_filter.row.{idx}.vs_var"),
+                        "vs Var",
+                        pred.compare_variable,
+                        &ControlEnablement::enabled(),
+                    ) {
+                        pred.compare_variable = !pred.compare_variable;
+                    }
                     let _ = crate::egui_shell::ui_kit::input_border_scope(prow, tokens, |ui| {
                         ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0))
                     });

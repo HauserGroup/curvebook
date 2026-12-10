@@ -86,14 +86,18 @@ pub fn execute_analysis_cancellable(
     if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(FitError::Cancelled);
     }
-    match &spec.kind {
-        AnalysisKind::LinearRegression(lin) => execute_linear_analysis(spec, lin, sheet),
-        AnalysisKind::NonlinearRegression(nl) => execute_nonlinear_analysis_cancellable(spec, nl, sheet, hooks, cancelled),
-        other => Err(FitError::InvalidParameter {
-            name: "analysis.kind",
-            reason: format!("Unsupported analysis kind `{}` for curvebook-fit", other.derive_auto_title()),
-        }),
-    }
+    let mut result = match &spec.kind {
+        AnalysisKind::LinearRegression(lin) => execute_linear_analysis(spec, lin, sheet)?,
+        AnalysisKind::NonlinearRegression(nl) => execute_nonlinear_analysis_cancellable(spec, nl, sheet, hooks, cancelled)?,
+        other => {
+            return Err(FitError::InvalidParameter {
+                name: "analysis.kind",
+                reason: format!("Unsupported analysis kind `{}` for curvebook-fit", other.derive_auto_title()),
+            });
+        }
+    };
+    result.sort_cell_details();
+    Ok(result)
 }
 
 /// Execute linear regression (OLS, origin-forced, ANCOVA line comparison, or Model II Deming)

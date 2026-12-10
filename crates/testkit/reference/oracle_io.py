@@ -12,12 +12,14 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import math
+import os
 import pathlib
 import platform
 import re
+import tempfile
 from typing import Any
 
-_FLOAT_TOKEN_RE = re.compile(r'"__CB_FLOAT__:([^"]+)"')
+_FLOAT_TOKEN_RE = re.compile(r'"__CB_FLOAT__:(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)"')
 
 
 def _encode_value(val: Any) -> Any:
@@ -146,6 +148,24 @@ def dumps_case_file(case_file: dict[str, Any]) -> str:
 def save_case_file(path: str | pathlib.Path, case_file: dict[str, Any]) -> None:
     """Write `case_file` atomically to `path` with minimal diffs."""
     p = pathlib.Path(path)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(dumps_case_file(case_file), encoding="utf-8")
-    tmp.replace(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    rendered = dumps_case_file(case_file)
+    tmp_path: pathlib.Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=p.parent,
+            prefix=f".{p.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = pathlib.Path(fh.name)
+            fh.write(rendered)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, p)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)

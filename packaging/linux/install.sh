@@ -127,29 +127,39 @@ install -m 755 "$SCRIPT_DIR/bin/curvebook-cli" "$BIN_DIR/curvebook-cli"
 
 DESKTOP_TMP="$DATA_DIR/applications/$APP_ID.desktop.tmp.$$"
 trap 'rm -f "$DESKTOP_TMP"' EXIT
-awk -v exec_bin="$BIN_DIR/curvebook" '
-  function escape_tryexec(s,    out) {
-    out = s
-    gsub(/\\/, "\\\\", out)
+EXEC_BIN="$BIN_DIR/curvebook" awk '
+  function escape_tryexec(s,    i, c, out) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\"
+      else if (c == "\t") out = out "\\t"
+      else out = out c
+    }
     return out
   }
-  function escape_exec(s,    out) {
-    if (s !~ /[ \t"'\''\\><~|&;$*?#()%]/) {
+  function escape_exec(s,    i, c, out) {
+    if (s !~ /[ \t"'\''\\><~|&;$*?#()%`]/) {
       return s
     }
-    out = s
-    gsub(/\\/, "\\\\\\\\", out)
-    gsub(/"/, "\\\\\"", out)
-    gsub(/`/, "\\`", out)
-    gsub(/\$/, "\\$", out)
-    gsub(/%/, "%%", out)
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\\\\\"
+      else if (c == "\"") out = out "\\\\\""
+      else if (c == "`") out = out "\\\\`"
+      else if (c == "$") out = out "\\\\$"
+      else if (c == "%") out = out "%%"
+      else out = out c
+    }
     return "\"" out "\""
   }
   BEGIN {
+    exec_bin = ENVIRON["EXEC_BIN"]
     eb = escape_exec(exec_bin)
     tb = escape_tryexec(exec_bin)
   }
-  $0 == "Exec=curvebook %F" { print "Exec=" eb " %F"; next }
+  $0 == "Exec=curvebook -- %F" || $0 == "Exec=curvebook %F" { print "Exec=" eb " -- %F"; next }
   $0 == "TryExec=curvebook" { print "TryExec=" tb; next }
   $0 == "Exec=curvebook --new-instance" { print "Exec=" eb " --new-instance"; next }
   { print }

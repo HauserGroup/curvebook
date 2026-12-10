@@ -64,7 +64,6 @@ fn render_office_export_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let can_export = spec.can_export;
     let export_command_id = spec.export_command_id;
     let commit_params = spec.commit_params;
@@ -140,7 +139,7 @@ fn render_office_export_modal(
         },
     );
 
-    if can_export && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+    if can_export && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
         intents.push_engine(export_command_id, commit_params);
         intents.push(UiIntent::CloseAllModals);
     }

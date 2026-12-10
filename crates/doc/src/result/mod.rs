@@ -3,7 +3,13 @@
 //! records, fitted curve overlays, and plain-language `ChecklistItem` diagnostics
 //! (`docs/architecture.md`, `docs/implementation/statistics-implementation.md` §6, `docs/implementation/curve-fitting-implementation.md` §2).
 
-use std::fmt;
+mod accounting;
+mod error_code;
+mod scope;
+
+pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
+pub use error_code::{ErrorCategory, ErrorCode};
+pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
 use curvebook_palette::Rgba8;
 
@@ -12,205 +18,29 @@ use crate::error::{DocError, validate_title};
 use crate::ids::{FloatingNote, SheetId, SheetOrigin};
 use crate::links::DataSheet;
 
-/// High-level grouping for structured [`ErrorCode`] diagnostics across L1/L2 crates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorCategory {
-    /// Caller-supplied parameter, coordinate, or domain validation failure.
-    Input,
-    /// Document state conflict (missing sheet, duplicate ID, frozen sheet, or dependency cycle).
-    State,
-    /// Archive, schema version, or import file-format parsing failure.
-    Format,
-    /// Operating-system filesystem or stream I/O failure.
-    Io,
-    /// Security, sandbox, or resource-budget policy rejection.
-    Policy,
-    /// Statistical, regression, or numerical solver failure (non-convergence, singular design, or insufficient observations).
-    Compute,
-    /// Unexpected internal invariant failure or caught panic boundary diagnostic.
-    Internal,
-}
+/// Maximum number of [`ResultTab`] tables allowed on a single [`ResultSheet`].
+pub const MAX_RESULT_TABS: usize = 256;
 
-impl ErrorCategory {
-    /// Complete ordered list of all canonical [`ErrorCategory`] variants.
-    pub const ALL: [Self; 7] = [Self::Input, Self::State, Self::Format, Self::Io, Self::Policy, Self::Compute, Self::Internal];
+/// Maximum number of [`ResultScalarEntry`] items allowed on a single [`ResultSheet`].
+pub const MAX_RESULT_SCALARS: usize = 100_000;
 
-    /// Canonical `snake_case` identifier for this error category.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Input => "input",
-            Self::State => "state",
-            Self::Format => "format",
-            Self::Io => "io",
-            Self::Policy => "policy",
-            Self::Compute => "compute",
-            Self::Internal => "internal",
-        }
-    }
-}
+/// Maximum number of [`ResultCellDetail`] items allowed on a single [`ResultSheet`].
+pub const MAX_RESULT_CELL_DETAILS: usize = 500_000;
 
-impl fmt::Display for ErrorCategory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+/// Maximum number of [`PairwiseComparisonRecord`] items allowed on a single [`ResultSheet`].
+pub const MAX_RESULT_PAIRWISE_COMPARISONS: usize = 200_000;
 
-/// Stable machine-readable error code for structured diagnostics across document, engine, format, and UI layers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ErrorCode {
-    /// Invalid parameter value, malformed expression, out-of-bounds cell coordinate, or incompatible table archetype (`"bad_input"`).
-    BadInput,
-    /// Target sheet, column, checkpoint, or resource identifier does not exist (`"not_found"`).
-    NotFound,
-    /// Attempted to create a sheet or entity whose identifier is already in use (`"already_exists"`).
-    AlreadyExists,
-    /// Concurrent or mutually exclusive state conflict (`"conflict"`).
-    Conflict,
-    /// Edit attempted on a [`DataSheet`] locked with `frozen == true` (`"frozen_sheet"`).
-    FrozenSheet,
-    /// Directed cycle detected in formula, constant-hook, or linked-data dependencies (`"cycle_detected"`).
-    CycleDetected,
-    /// Unrecognized or unsupported external file container or variant (`"unsupported_format"`).
-    UnsupportedFormat,
-    /// Persisted schema version is newer than this release supports (refusing destructive downgrade/overwrite; `"unsupported_version"`).
-    UnsupportedVersion,
-    /// Malformed archive, checksum mismatch, or corrupt serialized payload (`"corrupt_data"`).
-    CorruptData,
-    /// Filesystem read, atomic write, or subprocess I/O error (`"io_error"`).
-    IoError,
-    /// Archive entry or caller path attempted directory traversal (`..` or absolute escape; `"path_escape"`).
-    PathEscape,
-    /// Dimension, cell count, archive entry count, decompression size, or timeout exceeded configured safety limits (`"resource_limit"`).
-    ResourceLimit,
-    /// Iterative numerical, statistical, or nonlinear regression solver failed to converge or encountered a singular system (`"solver_failed"`).
-    SolverFailed,
-    /// Too few active observations, events, or degrees of freedom for the requested statistical or regression model (`"insufficient_data"`).
-    InsufficientData,
-    /// Long-running computation or user workflow was explicitly cancelled (`"cancelled"`).
-    Cancelled,
-    /// Caught panic converted into a structured error at the `guard.rs` defence-in-depth boundary (`"internal_panic"`).
-    InternalPanic,
-    /// Fallback code for unclassified internal failures or unrecognized legacy error strings (`"internal_error"`).
-    InternalError,
-}
+/// Maximum number of [`FittedCurveOverlay`] entries allowed on a single [`ResultSheet`].
+pub const MAX_RESULT_FITTED_CURVES: usize = 1_024;
 
-impl ErrorCode {
-    /// Complete ordered list of all canonical [`ErrorCode`] variants.
-    pub const ALL: [Self; 17] = [
-        Self::BadInput,
-        Self::NotFound,
-        Self::AlreadyExists,
-        Self::Conflict,
-        Self::FrozenSheet,
-        Self::CycleDetected,
-        Self::UnsupportedFormat,
-        Self::UnsupportedVersion,
-        Self::CorruptData,
-        Self::IoError,
-        Self::PathEscape,
-        Self::ResourceLimit,
-        Self::SolverFailed,
-        Self::InsufficientData,
-        Self::Cancelled,
-        Self::InternalPanic,
-        Self::InternalError,
-    ];
+/// Maximum number of points allowed in a single [`FittedCurveOverlay`].
+pub const MAX_RESULT_CURVE_POINTS: usize = 200_000;
 
-    /// Canonical stable `snake_case` identifier for this error code.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::BadInput => "bad_input",
-            Self::NotFound => "not_found",
-            Self::AlreadyExists => "already_exists",
-            Self::Conflict => "conflict",
-            Self::FrozenSheet => "frozen_sheet",
-            Self::CycleDetected => "cycle_detected",
-            Self::UnsupportedFormat => "unsupported_format",
-            Self::UnsupportedVersion => "unsupported_version",
-            Self::CorruptData => "corrupt_data",
-            Self::IoError => "io_error",
-            Self::PathEscape => "path_escape",
-            Self::ResourceLimit => "resource_limit",
-            Self::SolverFailed => "solver_failed",
-            Self::InsufficientData => "insufficient_data",
-            Self::Cancelled => "cancelled",
-            Self::InternalPanic => "internal_panic",
-            Self::InternalError => "internal_error",
-        }
-    }
+/// Maximum number of [`crate::SourceCellId`] entries in `eliminated_outliers`.
+pub const MAX_RESULT_ELIMINATED_OUTLIERS: usize = 500_000;
 
-    /// Coarse [`ErrorCategory`] classification for this error code.
-    #[must_use]
-    pub const fn category(self) -> ErrorCategory {
-        match self {
-            Self::BadInput => ErrorCategory::Input,
-            Self::NotFound | Self::AlreadyExists | Self::Conflict | Self::FrozenSheet | Self::CycleDetected => ErrorCategory::State,
-            Self::UnsupportedFormat | Self::UnsupportedVersion | Self::CorruptData => ErrorCategory::Format,
-            Self::IoError => ErrorCategory::Io,
-            Self::PathEscape | Self::ResourceLimit => ErrorCategory::Policy,
-            Self::SolverFailed | Self::InsufficientData | Self::Cancelled => ErrorCategory::Compute,
-            Self::InternalPanic | Self::InternalError => ErrorCategory::Internal,
-        }
-    }
-
-    /// Parse a canonical `snake_case` code or known legacy alias, mapping unknown legacy strings to
-    /// [`Self::InternalError`] so historical snapshots remain readable.
-    #[must_use]
-    pub fn from_code_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "bad_input" | "invalid_input" | "validation_error" => Self::BadInput,
-            "not_found" | "missing_source" | "sheet_not_found" => Self::NotFound,
-            "already_exists" | "duplicate_id" => Self::AlreadyExists,
-            "conflict" => Self::Conflict,
-            "frozen_sheet" | "frozen" => Self::FrozenSheet,
-            "cycle_detected" | "cycle" => Self::CycleDetected,
-            "unsupported_format" => Self::UnsupportedFormat,
-            "unsupported_version" => Self::UnsupportedVersion,
-            "corrupt_data" | "corrupt" => Self::CorruptData,
-            "io_error" | "io" => Self::IoError,
-            "path_escape" => Self::PathEscape,
-            "resource_limit" => Self::ResourceLimit,
-            "solver_failed" | "analysis_error" => Self::SolverFailed,
-            "insufficient_data" => Self::InsufficientData,
-            "cancelled" | "canceled" => Self::Cancelled,
-            "internal_panic" | "panic" => Self::InternalPanic,
-            _ => Self::InternalError,
-        }
-    }
-}
-
-impl fmt::Display for ErrorCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl serde::Serialize for ErrorCode {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ErrorCode {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ErrorCodeVisitor;
-        impl serde::de::Visitor<'_> for ErrorCodeVisitor {
-            type Value = ErrorCode;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a snake_case error code string")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(ErrorCode::from_code_str(value))
-            }
-        }
-        deserializer.deserialize_str(ErrorCodeVisitor)
-    }
-}
+/// Maximum number of [`ChecklistItem`] entries allowed on a single [`ResultSheet`].
+pub const MAX_RESULT_CHECKLIST_ITEMS: usize = 4_096;
 
 /// Provenance distinguishing natively computed results from read-only snapshots imported from
 /// external file formats.
@@ -709,18 +539,12 @@ pub struct ResultSheet {
 }
 
 impl ResultSheet {
-    /// Construct an initially [`ResultStatus::Dirty`] empty `ResultSheet` wrapping `analysis`, rejecting empty or oversized IDs and invalid specs.
-    pub fn new(analysis: AnalysisSpec) -> Result<Self, DocError> {
-        analysis.id.validate_non_empty_bounded()?;
-        analysis.validate_structural()?;
-        if matches!(analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
-            return Err(DocError::InvalidIdentifier { reason: "ImportedSnapshot analysis requires ResultSheet::new_imported" });
-        }
-        Ok(Self {
+    fn with_status_and_provenance(analysis: AnalysisSpec, status: ResultStatus, provenance: ResultProvenance) -> Self {
+        Self {
             id: analysis.id.clone(),
             analysis,
-            status: ResultStatus::Dirty,
-            provenance: ResultProvenance::Computed,
+            status,
+            provenance,
             analyzable_data: None,
             tabs: Vec::new(),
             scalars: Vec::new(),
@@ -735,13 +559,36 @@ impl ResultSheet {
             floating_notes: Vec::new(),
             color_tag: None,
             origin: None,
-        })
+        }
+    }
+
+    /// Construct an initially [`ResultStatus::Dirty`] empty `ResultSheet` wrapping `analysis`, rejecting empty or oversized IDs and invalid specs.
+    pub fn new(analysis: AnalysisSpec) -> Result<Self, DocError> {
+        analysis.id.validate_non_empty_bounded()?;
+        analysis.validate_structural()?;
+        if matches!(analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
+            return Err(DocError::InvalidIdentifier { reason: "ImportedSnapshot analysis requires ResultSheet::new_imported" });
+        }
+        Ok(Self::with_status_and_provenance(analysis, ResultStatus::Dirty, ResultProvenance::Computed))
+    }
+
+    /// Sort `cell_details` by `(tab_id, row, col)` so [`Self::cell_detail`] resolves in `O(log D)`.
+    pub fn sort_cell_details(&mut self) {
+        self.cell_details.sort_by(|a, b| a.tab_id.cmp(&b.tab_id).then_with(|| a.row.cmp(&b.row)).then_with(|| a.col.cmp(&b.col)));
     }
 
     /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present.
     #[must_use]
     pub fn cell_detail(&self, tab_id: &str, row: usize, col: usize) -> Option<&ResultCellDetail> {
-        self.cell_details.iter().find(|d| d.tab_id == tab_id && d.row == row && d.col == col)
+        if self.cell_details.is_empty() {
+            return None;
+        }
+        if let Ok(idx) =
+            self.cell_details.binary_search_by(|d| d.tab_id.as_str().cmp(tab_id).then_with(|| d.row.cmp(&row)).then_with(|| d.col.cmp(&col)))
+        {
+            return self.cell_details.get(idx);
+        }
+        None
     }
 
     /// Construct an imported read-only [`ResultSheet`] with [`ResultStatus::Imported`] and [`ResultProvenance::Imported`].
@@ -751,30 +598,15 @@ impl ResultSheet {
         original_kind_label: impl Into<String>,
         reason: impl Into<String>,
     ) -> Result<Self, DocError> {
-        let sheet = Self {
-            id: analysis.id.clone(),
+        let sheet = Self::with_status_and_provenance(
             analysis,
-            status: ResultStatus::Imported,
-            provenance: ResultProvenance::Imported {
+            ResultStatus::Imported,
+            ResultProvenance::Imported {
                 source_format: source_format.into(),
                 original_kind_label: original_kind_label.into(),
                 reason: reason.into(),
             },
-            analyzable_data: None,
-            tabs: Vec::new(),
-            scalars: Vec::new(),
-            pairwise_comparisons: Vec::new(),
-            fitted_curves: Vec::new(),
-            eliminated_outliers: Vec::new(),
-            checklist: Vec::new(),
-            cell_details: Vec::new(),
-            observation_accounting: None,
-            p_value_method: None,
-            bootstrap_distributions: Vec::new(),
-            floating_notes: Vec::new(),
-            color_tag: None,
-            origin: None,
-        };
+        );
         sheet.validate()?;
         Ok(sheet)
     }
@@ -828,16 +660,48 @@ impl ResultSheet {
             ds.validate()?;
             ds.validate_finite_metadata()?;
         }
+        if self.scalars.len() > MAX_RESULT_SCALARS {
+            return Err(DocError::TooManyCells { count: self.scalars.len(), max: MAX_RESULT_SCALARS });
+        }
         for s in &self.scalars {
             if !s.value.is_finite() {
                 return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason: "result.scalars.value" });
             }
         }
+        if self.tabs.len() > MAX_RESULT_TABS {
+            return Err(DocError::TooManyCells { count: self.tabs.len(), max: MAX_RESULT_TABS });
+        }
+        let mut total_tab_cells = 0usize;
+        let mut total_tab_text_bytes = 0usize;
         for tab in &self.tabs {
+            validate_title(&tab.id)?;
+            validate_title(&tab.title)?;
+            total_tab_text_bytes = total_tab_text_bytes.saturating_add(tab.id.len()).saturating_add(tab.title.len());
+            for header in &tab.column_headers {
+                validate_title(header)?;
+                total_tab_text_bytes = total_tab_text_bytes.saturating_add(header.len());
+            }
+            for label in &tab.row_labels {
+                validate_title(label)?;
+                total_tab_text_bytes = total_tab_text_bytes.saturating_add(label.len());
+            }
+            for note in &tab.footnotes {
+                if note.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES {
+                    return Err(DocError::TitleTooLong { byte_len: note.len(), max: crate::ids::MAX_FLOATING_NOTE_BODY_BYTES });
+                }
+                total_tab_text_bytes = total_tab_text_bytes.saturating_add(note.len());
+            }
+            if total_tab_text_bytes > crate::error::MAX_PROJECT_CELL_TEXT_BYTES {
+                return Err(DocError::ProjectCellTextTooLarge {
+                    total_bytes: total_tab_text_bytes,
+                    max_bytes: crate::error::MAX_PROJECT_CELL_TEXT_BYTES,
+                });
+            }
             let tab_cells: usize = tab.rows.iter().try_fold(0usize, |acc, row| acc.checked_add(row.len())).unwrap_or(usize::MAX);
             if tab_cells > crate::error::MAX_RESULT_TAB_CELLS {
                 return Err(DocError::TooManyCells { count: tab_cells, max: crate::error::MAX_RESULT_TAB_CELLS });
             }
+            total_tab_cells = crate::error::validate_project_cells(total_tab_cells, tab_cells)?;
             for row in &tab.rows {
                 for cell in row {
                     match cell {
@@ -849,7 +713,7 @@ impl ResultSheet {
                                 reason: "result.tabs.rows.number",
                             });
                         }
-                        ResultCell::PValue { raw, .. } if !raw.is_finite() => {
+                        ResultCell::PValue { raw, .. } if !(0.0..=1.0).contains(raw) => {
                             return Err(DocError::InvalidCellValue {
                                 archetype: crate::TableKind::Column,
                                 row: 0,
@@ -884,6 +748,9 @@ impl ResultSheet {
                 }
             }
         }
+        if self.cell_details.len() > MAX_RESULT_CELL_DETAILS {
+            return Err(DocError::TooManyCells { count: self.cell_details.len(), max: MAX_RESULT_CELL_DETAILS });
+        }
         for detail in &self.cell_details {
             if detail.raw_value.is_some_and(|v| !v.is_finite()) {
                 return Err(DocError::InvalidCellValue {
@@ -894,8 +761,11 @@ impl ResultSheet {
                 });
             }
         }
+        if self.pairwise_comparisons.len() > MAX_RESULT_PAIRWISE_COMPARISONS {
+            return Err(DocError::TooManyCells { count: self.pairwise_comparisons.len(), max: MAX_RESULT_PAIRWISE_COMPARISONS });
+        }
         for pc in &self.pairwise_comparisons {
-            if !pc.raw_p_or_q.is_finite() || pc.estimate_diff.is_some_and(|v| !v.is_finite()) {
+            if !(0.0..=1.0).contains(&pc.raw_p_or_q) || pc.estimate_diff.is_some_and(|v| !v.is_finite()) {
                 return Err(DocError::InvalidCellValue {
                     archetype: crate::TableKind::Column,
                     row: 0,
@@ -904,7 +774,13 @@ impl ResultSheet {
                 });
             }
         }
+        if self.fitted_curves.len() > MAX_RESULT_FITTED_CURVES {
+            return Err(DocError::TooManyCells { count: self.fitted_curves.len(), max: MAX_RESULT_FITTED_CURVES });
+        }
         for curve in &self.fitted_curves {
+            if curve.points.len() > MAX_RESULT_CURVE_POINTS {
+                return Err(DocError::TooManyCells { count: curve.points.len(), max: MAX_RESULT_CURVE_POINTS });
+            }
             for pt in &curve.points {
                 if !pt.x.is_finite()
                     || !pt.y.is_finite()
@@ -925,8 +801,14 @@ impl ResultSheet {
         if self.id != self.analysis.id {
             return Err(DocError::InvalidIdentifier { reason: "ResultSheet id must equal analysis.id" });
         }
+        if self.eliminated_outliers.len() > MAX_RESULT_ELIMINATED_OUTLIERS {
+            return Err(DocError::TooManyCells { count: self.eliminated_outliers.len(), max: MAX_RESULT_ELIMINATED_OUTLIERS });
+        }
         for outlier in &self.eliminated_outliers {
             outlier.sheet_id.validate_non_empty_bounded()?;
+        }
+        if self.checklist.len() > MAX_RESULT_CHECKLIST_ITEMS {
+            return Err(DocError::TooManyCells { count: self.checklist.len(), max: MAX_RESULT_CHECKLIST_ITEMS });
         }
         if self.bootstrap_distributions.len() > MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS {
             return Err(DocError::TooManyCells { count: self.bootstrap_distributions.len(), max: MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS });
@@ -938,8 +820,12 @@ impl ResultSheet {
             if !dist.estimate.is_finite()
                 || !dist.lower.is_finite()
                 || !dist.upper.is_finite()
+                || dist.lower > dist.upper
                 || !dist.bootstrap_se.is_finite()
+                || dist.bootstrap_se < 0.0
                 || !dist.confidence_percent.is_finite()
+                || !(dist.confidence_percent > 0.0 && dist.confidence_percent < 100.0)
+                || dist.resamples == 0
                 || !dist.support_min.is_finite()
                 || !dist.support_max.is_finite()
                 || dist.support_min > dist.support_max
@@ -1029,326 +915,6 @@ impl ResultSheet {
     }
 }
 
-/// Return sorted, deduplicated zero-based column indices analyzed by `spec` on `ds`.
-#[must_use]
-pub fn analyzed_column_indices(ds: &crate::DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
-    let total = ds.archetype.column_count();
-    let mut cols: Vec<usize> = if !spec.selected_data_sets.is_empty() {
-        spec.selected_data_sets.iter().copied().filter(|&i| i < total).collect()
-    } else {
-        match &spec.kind {
-            crate::AnalysisKind::TwoGroupComparison(s) => {
-                if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_))
-                    && (s.mv_group_column.is_some() || s.mv_response_column.is_some())
-                {
-                    [s.mv_group_column, s.mv_response_column].into_iter().flatten().filter(|&i| i < total).collect()
-                } else if matches!(ds.archetype, crate::TableArchetype::Column(_) | crate::TableArchetype::Grouped(_)) && total >= 2 {
-                    vec![0, 1]
-                } else {
-                    (0..total).collect()
-                }
-            }
-            crate::AnalysisKind::Ancova(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
-                std::iter::once(s.response_column)
-                    .chain(std::iter::once(s.group_column))
-                    .chain(s.covariate_columns.iter().copied())
-                    .filter(|&i| i < total)
-                    .collect()
-            }
-            crate::AnalysisKind::GeneralizedLinearModel(s) => std::iter::once(s.response_column)
-                .chain(s.predictor_columns.iter().copied())
-                .chain(match s.weights {
-                    crate::GlmWeightSpec::Column(c) => Some(c),
-                    crate::GlmWeightSpec::None | crate::GlmWeightSpec::Scheme(_) => None,
-                })
-                .filter(|&i| i < total)
-                .collect(),
-            crate::AnalysisKind::PassingBablok(s) => {
-                if matches!(ds.archetype, crate::TableArchetype::Xy(_)) {
-                    (s.y_column < total).then_some(s.y_column).into_iter().collect()
-                } else {
-                    [s.x_column, s.y_column].into_iter().filter(|&i| i < total).collect()
-                }
-            }
-            crate::AnalysisKind::CompetingRisks(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
-                let explicit: Vec<usize> = [s.time_column, s.status_column, s.group_column].into_iter().flatten().filter(|&i| i < total).collect();
-                if explicit.is_empty() { (0..total).collect() } else { explicit }
-            }
-            crate::AnalysisKind::CochranMantelHaenszel(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
-                let explicit: Vec<usize> =
-                    [s.exposure_column, s.outcome_column, s.stratum_column, s.count_column].into_iter().flatten().filter(|&i| i < total).collect();
-                if explicit.is_empty() { (0..total).collect() } else { explicit }
-            }
-            crate::AnalysisKind::Manova(s) if matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) => {
-                if s.group_column.is_none() && s.response_columns.is_empty() {
-                    (0..total).collect()
-                } else {
-                    s.group_column.into_iter().chain(s.response_columns.iter().copied()).filter(|&i| i < total).collect()
-                }
-            }
-            crate::AnalysisKind::FactorialAnova(s)
-                if !s.multifactor_columns.is_empty() && matches!(ds.archetype, crate::TableArchetype::MultipleVariables(_)) =>
-            {
-                s.response_column.into_iter().chain(s.multifactor_columns.iter().copied()).filter(|&i| i < total).collect()
-            }
-            _ => (0..total).collect(),
-        }
-    };
-    cols.sort_unstable();
-    cols.dedup();
-    cols
-}
-
-/// Return `true` when `kind` consumes the independent *X* column on an [`crate::XyTable`].
-#[must_use]
-pub const fn analysis_uses_xy_x(kind: &crate::AnalysisKind) -> bool {
-    matches!(
-        kind,
-        crate::AnalysisKind::LinearRegression(_)
-            | crate::AnalysisKind::NonlinearRegression(_)
-            | crate::AnalysisKind::FitSplineLowess(_)
-            | crate::AnalysisKind::AreaUnderCurve(_)
-            | crate::AnalysisKind::CurveCalculus(_)
-            | crate::AnalysisKind::SimpleLogisticRegression(_)
-            | crate::AnalysisKind::PassingBablok(_)
-            | crate::AnalysisKind::GeneralizedLinearModel(_)
-            | crate::AnalysisKind::Ancova(_)
-    )
-}
-
-/// Count cells marked `excluded == true` in `ds` that fall within the columns analyzed by `spec`
-/// (including `XyTable::x_cells` when [`analysis_uses_xy_x`] is true and `SurvivalTable::times`).
-#[must_use]
-pub fn count_excluded_cells_scoped(ds: &crate::DataSheet, spec: &AnalysisSpec, analyzed_cols: &[usize]) -> usize {
-    let cols_excluded = |cols: &[crate::DataSetColumn]| -> usize {
-        analyzed_cols
-            .iter()
-            .filter_map(|&idx| cols.get(idx))
-            .flat_map(|c| c.cells.iter())
-            .flat_map(|row| row.iter())
-            .filter(|cell| cell.excluded)
-            .count()
-    };
-    match &ds.archetype {
-        crate::TableArchetype::Xy(t) => {
-            let x_ex = if analysis_uses_xy_x(&spec.kind) { t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count() } else { 0 };
-            x_ex + cols_excluded(&t.data_sets)
-        }
-        crate::TableArchetype::Column(t) => cols_excluded(&t.data_sets),
-        crate::TableArchetype::Grouped(t) => cols_excluded(&t.data_sets),
-        crate::TableArchetype::Contingency(t) => cols_excluded(&t.data_sets),
-        crate::TableArchetype::Survival(t) => {
-            let t_ex = t.times.iter().filter(|c| c.excluded).count();
-            t_ex + cols_excluded(&t.cohorts)
-        }
-        crate::TableArchetype::PartsOfWhole(t) => cols_excluded(&t.data_sets),
-        crate::TableArchetype::MultipleVariables(t) => {
-            analyzed_cols.iter().filter_map(|&idx| t.variables.get(idx)).flat_map(|v| v.cells.iter()).filter(|c| c.excluded).count()
-        }
-        crate::TableArchetype::Nested(t) => analyzed_cols
-            .iter()
-            .filter_map(|&idx| t.groups.get(idx))
-            .flat_map(|g| g.cells.iter())
-            .flat_map(|r| r.iter())
-            .filter(|c| c.excluded)
-            .count(),
-    }
-}
-
-/// Resolve the analysis-scoped excluded cell count for `res` against its primary `DataSheet` `ds`.
-///
-/// Uses `res.observation_accounting().excluded_cells` when `res.is_computed_up_to_date()`,
-/// otherwise falls back to [`count_excluded_cells_scoped`].
-#[must_use]
-pub fn resolve_result_excluded_cell_count(ds: &crate::DataSheet, res: &ResultSheet) -> usize {
-    if res.is_computed_up_to_date()
-        && let Some(acc) = res.observation_accounting()
-    {
-        return acc.excluded_cells;
-    }
-    let analyzed_cols = analyzed_column_indices(ds, &res.analysis);
-    count_excluded_cells_scoped(ds, &res.analysis, &analyzed_cols)
-}
-
-/// Analysis category controlling observation-accounting units and methods-report phrasing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObservationAccountingKind {
-    /// Complete-case pairing across two matched columns/series (paired *t*, ratio paired *t*, Wilcoxon, paired sign, Bland–Altman).
-    Paired,
-    /// Listwise/complete-case repeated-measures or multifactor ANOVA filtering.
-    ListwiseAnova,
-    /// Mixed-effects REML repeated-measures ANOVA retaining all active measurements without listwise subject deletion.
-    MixedEffectsAnova,
-    /// Regression filtering across linear, Deming, nonlinear, GLM, simple logistic, and Passing–Bablok models.
-    Regression,
-    /// Survival analysis subject, event, and censoring accounting (Kaplan–Meier, Cox PH).
-    Survival,
-    /// Unpaired / column-wise analyses (unpaired/Welch/Mann–Whitney/KS, one-way ordinary/Welch/Kruskal–Wallis ANOVA, descriptive, outlier, Levene, nested).
-    Unpaired,
-}
-
-/// Structured observation accounting recorded by a computed analysis so result views, checklists,
-/// and methods reports agree on the exact counts analyzed, omitted, and ignored.
-///
-/// Every omitted row or observation is classified under at most one mutually exclusive reason in
-/// canonical precedence order:
-/// 1. [`Self::omitted_excluded`] — contained a cell masked as excluded,
-/// 2. [`Self::omitted_non_numeric`] — contained a non-numeric or non-finite cell where a number was required,
-/// 3. [`Self::omitted_invalid`] — failed a domain validity rule (e.g. an excluded survival status code),
-/// 4. [`Self::omitted_missing`] — lacked a required value (blank partner, factor, predictor, time, or status),
-/// 5. [`Self::omitted_out_of_range`] — filtered out by an explicit X/Y range filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ObservationAccounting {
-    /// Analysis family determining units and phrasing.
-    pub kind: ObservationAccountingKind,
-    /// Primary count analyzed (complete pairs, complete blocks/rows, fitted observations,
-    /// survival subjects, or active numeric observations across unpaired groups).
-    pub analyzed: usize,
-    /// Number of survival events analyzed (`Some` for Kaplan–Meier and Cox PH; `None` otherwise).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub events: Option<usize>,
-    /// Number of censored survival subjects analyzed (`Some` for Kaplan–Meier and Cox PH; `None` otherwise).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub censored: Option<usize>,
-    /// Rows/observations omitted because a required cell was masked as excluded.
-    #[serde(default)]
-    pub omitted_excluded: usize,
-    /// Rows/observations omitted because a required numeric cell held non-numeric text or a non-finite value.
-    #[serde(default)]
-    pub omitted_non_numeric: usize,
-    /// Rows/observations omitted because a value violated an analysis domain rule (e.g. excluded survival status code).
-    #[serde(default)]
-    pub omitted_invalid: usize,
-    /// Rows/observations omitted because one or more required cells were empty/missing.
-    #[serde(default)]
-    pub omitted_missing: usize,
-    /// Observations excluded by an explicit range filter (such as regression X/Y range bounds).
-    #[serde(default)]
-    pub omitted_out_of_range: usize,
-    /// Total unexcluded non-numeric or non-finite cells ignored in examined numeric columns.
-    #[serde(default)]
-    pub ignored_non_numeric_cells: usize,
-    /// Total cells masked as excluded within the analyzed column/table scope.
-    #[serde(default)]
-    pub excluded_cells: usize,
-}
-
-impl ObservationAccounting {
-    /// Construct a zero-omission accounting record for `kind` with `analyzed` primary units.
-    #[must_use]
-    pub const fn new(kind: ObservationAccountingKind, analyzed: usize) -> Self {
-        Self {
-            kind,
-            analyzed,
-            events: None,
-            censored: None,
-            omitted_excluded: 0,
-            omitted_non_numeric: 0,
-            omitted_invalid: 0,
-            omitted_missing: 0,
-            omitted_out_of_range: 0,
-            ignored_non_numeric_cells: 0,
-            excluded_cells: 0,
-        }
-    }
-
-    /// Construct a survival accounting record with exact subject, event, and censoring counts.
-    #[must_use]
-    pub const fn survival(analyzed: usize, events: usize, censored: usize) -> Self {
-        Self { events: Some(events), censored: Some(censored), ..Self::new(ObservationAccountingKind::Survival, analyzed) }
-    }
-
-    /// Total rows/observations omitted for any reason.
-    #[must_use]
-    pub const fn rows_omitted(&self) -> usize {
-        self.omitted_excluded
-            .saturating_add(self.omitted_non_numeric)
-            .saturating_add(self.omitted_invalid)
-            .saturating_add(self.omitted_missing)
-            .saturating_add(self.omitted_out_of_range)
-    }
-
-    /// Convert [`PairedObservationAccounting`] into a full [`ObservationAccounting`] record.
-    #[must_use]
-    pub const fn from_paired(paired: PairedObservationAccounting, ignored_non_numeric_cells: usize, excluded_cells: usize) -> Self {
-        Self {
-            kind: ObservationAccountingKind::Paired,
-            analyzed: paired.pairs_analyzed,
-            events: None,
-            censored: None,
-            omitted_excluded: paired.omitted_excluded,
-            omitted_non_numeric: paired.omitted_non_numeric,
-            omitted_invalid: 0,
-            omitted_missing: paired.omitted_missing_partner,
-            omitted_out_of_range: 0,
-            ignored_non_numeric_cells,
-            excluded_cells,
-        }
-    }
-}
-
-/// Complete-case pairing counts for a paired analysis, stored as whole-table result scalars so the
-/// results view, constant hooks, and the methods report all read the counts the analysis itself used.
-///
-/// Every omitted row is counted under exactly one reason, checked in this order: an excluded cell,
-/// then a non-numeric cell, then an empty partner value. Rows where both cells are empty lie outside
-/// the data and are not counted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PairedObservationAccounting {
-    /// Complete pairs entered into the analysis.
-    pub pairs_analyzed: usize,
-    /// Rows omitted because one member of the pair was masked as excluded.
-    pub omitted_excluded: usize,
-    /// Rows omitted because one member of the pair held non-numeric text.
-    pub omitted_non_numeric: usize,
-    /// Rows omitted because one member of the pair was empty.
-    pub omitted_missing_partner: usize,
-}
-
-impl PairedObservationAccounting {
-    /// Scalar key for [`Self::pairs_analyzed`].
-    pub const KEY_PAIRS_ANALYZED: &'static str = "PairsAnalyzed";
-    /// Scalar key for [`Self::omitted_excluded`].
-    pub const KEY_OMITTED_EXCLUDED: &'static str = "PairsOmittedExcluded";
-    /// Scalar key for [`Self::omitted_non_numeric`].
-    pub const KEY_OMITTED_NON_NUMERIC: &'static str = "PairsOmittedNonNumeric";
-    /// Scalar key for [`Self::omitted_missing_partner`].
-    pub const KEY_OMITTED_MISSING_PARTNER: &'static str = "PairsOmittedMissingPartner";
-
-    /// Total rows omitted for any reason.
-    #[must_use]
-    pub fn rows_omitted(&self) -> usize {
-        self.omitted_excluded.saturating_add(self.omitted_non_numeric).saturating_add(self.omitted_missing_partner)
-    }
-
-    /// Append these counts to `sheet.scalars` as whole-table entries.
-    pub fn push_scalars(&self, sheet: &mut ResultSheet) {
-        for (key, count) in [
-            (Self::KEY_PAIRS_ANALYZED, self.pairs_analyzed),
-            (Self::KEY_OMITTED_EXCLUDED, self.omitted_excluded),
-            (Self::KEY_OMITTED_NON_NUMERIC, self.omitted_non_numeric),
-            (Self::KEY_OMITTED_MISSING_PARTNER, self.omitted_missing_partner),
-        ] {
-            sheet.scalars.push(ResultScalarEntry { key: String::from(key), data_set_index: None, value: count as f64, units: None });
-        }
-    }
-
-    fn from_result(sheet: &ResultSheet) -> Option<Self> {
-        let count = |key: &str| -> Option<usize> {
-            let v = sheet.lookup_scalar(key, None)?;
-            // Counts are written as exact non-negative integers; reject anything else rather than guess.
-            if v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f64 { usize::try_from(v as u64).ok() } else { None }
-        };
-        Some(Self {
-            pairs_analyzed: count(Self::KEY_PAIRS_ANALYZED)?,
-            omitted_excluded: count(Self::KEY_OMITTED_EXCLUDED)?,
-            omitted_non_numeric: count(Self::KEY_OMITTED_NON_NUMERIC)?,
-            omitted_missing_partner: count(Self::KEY_OMITTED_MISSING_PARTNER)?,
-        })
-    }
-}
-
 #[derive(serde::Deserialize)]
 pub(crate) struct RawResultSheet {
     id: SheetId,
@@ -1380,7 +946,7 @@ pub(crate) struct RawResultSheet {
 
 impl ResultSheet {
     pub(crate) fn from_raw(raw: RawResultSheet) -> Self {
-        Self {
+        let mut sheet = Self {
             id: raw.id,
             analysis: raw.analysis,
             status: raw.status,
@@ -1399,29 +965,13 @@ impl ResultSheet {
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,
-        }
-    }
-
-    /// Deserialize a [`ResultSheet`] using `mode` to either strictly reject or normalize recoverable anomalies.
-    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = <RawResultSheet as serde::Deserialize>::deserialize(deserializer)?;
-        let mut sheet = Self::from_raw(raw);
-        sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
-        Ok(sheet)
+        };
+        sheet.sort_cell_details();
+        sheet
     }
 }
 
-impl<'de> serde::Deserialize<'de> for ResultSheet {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
-    }
-}
+impl_validated_sheet_deserialize!(ResultSheet, RawResultSheet);
 
 /// Re-exported canonical significant-digits formatter from [`curvebook_math`].
 pub use curvebook_math::format_significant_digits;

@@ -213,6 +213,61 @@ pub(crate) fn nullable_schema(inner: Value) -> Value {
     json!({ "anyOf": [inner, { "type": "null" }] })
 }
 
+#[derive(Clone, Copy)]
+enum PointerSeg<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+#[derive(Clone, Copy)]
+enum PointerPath<'a> {
+    Root(&'a str),
+    Child { parent: &'a PointerPath<'a>, seg: PointerSeg<'a> },
+}
+
+impl<'a> PointerPath<'a> {
+    fn format_rfc6901(self) -> String {
+        let mut segs: Vec<PointerSeg<'a>> = Vec::new();
+        let mut cur = &self;
+        let root = loop {
+            match cur {
+                Self::Root(r) => break *r,
+                Self::Child { parent, seg } => {
+                    segs.push(*seg);
+                    cur = parent;
+                }
+            }
+        };
+        let mut out = String::from(root);
+        for seg in segs.into_iter().rev() {
+            out.push('/');
+            match seg {
+                PointerSeg::Key(k) => {
+                    if k.contains('~') || k.contains('/') {
+                        for ch in k.chars() {
+                            match ch {
+                                '~' => out.push_str("~0"),
+                                '/' => out.push_str("~1"),
+                                _ => out.push(ch),
+                            }
+                        }
+                    } else {
+                        out.push_str(k);
+                    }
+                }
+                PointerSeg::Index(idx) => {
+                    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{idx}"));
+                }
+            }
+        }
+        out
+    }
+
+    fn is_empty(self) -> bool {
+        matches!(self, Self::Root(""))
+    }
+}
+
 /// Validate `raw` against a Draft 2020-12 JSON Schema, reporting RFC-6901 JSON-pointer errors,
 /// and deserialize into `T` while rejecting undeclared fields on closed parameter structs.
 ///
@@ -220,14 +275,15 @@ pub(crate) fn nullable_schema(inner: Value) -> Value {
 /// Returns [`EngineError`] with [`ErrorCode::BadInput`] and `details: { "pointer": "..." }`
 /// if validation or deserialization fails.
 pub fn parse_params<T: DeserializeOwned>(schema: &Value, raw: Value) -> Result<T, EngineError> {
-    validate_value(schema, schema, &raw, "", 0)?;
-    let de = StrictValueDeserializer { value: &raw, pointer: String::new(), field_name: None, allow_ignored_fields: is_open_catchall_schema(schema) };
+    let root_ptr = PointerPath::Root("");
+    validate_value(schema, schema, &raw, root_ptr, 0)?;
+    let de = StrictValueDeserializer { value: &raw, pointer: root_ptr, field_name: None, allow_ignored_fields: is_open_catchall_schema(schema) };
     T::deserialize(de).map_err(StrictDeError::into_engine_error)
 }
 
 /// Strictly deserialize a JSON [`Value`] into `T`, rejecting unknown struct fields at any nesting depth.
 pub(super) fn deserialize_strict<T: DeserializeOwned>(value: &Value, pointer: &str) -> Result<T, EngineError> {
-    let de = StrictValueDeserializer { value, pointer: pointer.to_owned(), field_name: None, allow_ignored_fields: false };
+    let de = StrictValueDeserializer { value, pointer: PointerPath::Root(pointer), field_name: None, allow_ignored_fields: false };
     T::deserialize(de).map_err(StrictDeError::into_engine_error)
 }
 
@@ -248,21 +304,21 @@ struct StrictDeError {
 }
 
 impl StrictDeError {
-    fn from_serde(pointer: String, err: impl std::fmt::Display) -> Self {
-        Self { pointer, message: err.to_string(), is_unknown_field: false }
+    fn from_serde(pointer: PointerPath<'_>, err: impl std::fmt::Display) -> Self {
+        Self { pointer: pointer.format_rfc6901(), message: err.to_string(), is_unknown_field: false }
     }
 
-    fn unknown_field(pointer: String, field_name: Option<String>) -> Self {
+    fn unknown_field(pointer: PointerPath<'_>, field_name: Option<&str>) -> Self {
         let message = match field_name {
             Some(name) => format!("unknown field `{name}`"),
             None => String::from("unexpected extra parameter"),
         };
-        Self { pointer, message, is_unknown_field: true }
+        Self { pointer: pointer.format_rfc6901(), message, is_unknown_field: true }
     }
 
-    fn with_fallback_pointer(mut self, fallback: &str) -> Self {
+    fn with_fallback_pointer(mut self, fallback: PointerPath<'_>) -> Self {
         if self.pointer.is_empty() && !fallback.is_empty() {
-            self.pointer = fallback.to_owned();
+            self.pointer = fallback.format_rfc6901();
         }
         self
     }
@@ -304,21 +360,21 @@ macro_rules! forward_strict_scalar {
     };
 }
 
-struct StrictValueDeserializer<'de> {
+struct StrictValueDeserializer<'de, 'p> {
     value: &'de Value,
-    pointer: String,
-    field_name: Option<String>,
+    pointer: PointerPath<'p>,
+    field_name: Option<&'de str>,
     allow_ignored_fields: bool,
 }
 
-impl<'de> StrictValueDeserializer<'de> {
+impl<'de> StrictValueDeserializer<'de, '_> {
     fn visit_array<V>(self, arr: &'de [Value], visitor: V) -> Result<V::Value, StrictDeError>
     where
         V: serde::de::Visitor<'de>,
     {
         let ptr = self.pointer;
-        let seq = StrictSeqAccess { iter: arr.iter().enumerate(), base_pointer: ptr.clone(), allow_ignored_fields: self.allow_ignored_fields };
-        visitor.visit_seq(seq).map_err(|err| err.with_fallback_pointer(&ptr))
+        let seq = StrictSeqAccess { iter: arr.iter().enumerate(), base_pointer: ptr, allow_ignored_fields: self.allow_ignored_fields };
+        visitor.visit_seq(seq).map_err(|err| err.with_fallback_pointer(ptr))
     }
 
     fn visit_object<V>(self, map: &'de Map<String, Value>, visitor: V) -> Result<V::Value, StrictDeError>
@@ -326,12 +382,12 @@ impl<'de> StrictValueDeserializer<'de> {
         V: serde::de::Visitor<'de>,
     {
         let ptr = self.pointer;
-        let access = StrictMapAccess { iter: map.iter(), pending: None, base_pointer: ptr.clone(), allow_ignored_fields: self.allow_ignored_fields };
-        visitor.visit_map(access).map_err(|err| err.with_fallback_pointer(&ptr))
+        let access = StrictMapAccess { iter: map.iter(), pending: None, base_pointer: ptr, allow_ignored_fields: self.allow_ignored_fields };
+        visitor.visit_map(access).map_err(|err| err.with_fallback_pointer(ptr))
     }
 }
 
-impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de> {
+impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de, '_> {
     type Error = StrictDeError;
 
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -383,12 +439,11 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de> {
     where
         V: serde::de::Visitor<'de>,
     {
+        let ptr = self.pointer;
         if self.value.is_null() {
-            let ptr = self.pointer;
-            visitor.visit_none().map_err(|err: StrictDeError| err.with_fallback_pointer(&ptr))
+            visitor.visit_none().map_err(|err: StrictDeError| err.with_fallback_pointer(ptr))
         } else {
-            let ptr = self.pointer.clone();
-            visitor.visit_some(self).map_err(|err| err.with_fallback_pointer(&ptr))
+            visitor.visit_some(self).map_err(|err| err.with_fallback_pointer(ptr))
         }
     }
 
@@ -396,8 +451,8 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de> {
     where
         V: serde::de::Visitor<'de>,
     {
-        let ptr = self.pointer.clone();
-        visitor.visit_newtype_struct(self).map_err(|err| err.with_fallback_pointer(&ptr))
+        let ptr = self.pointer;
+        visitor.visit_newtype_struct(self).map_err(|err| err.with_fallback_pointer(ptr))
     }
 
     fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -470,17 +525,14 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de> {
     where
         V: serde::de::Visitor<'de>,
     {
+        let ptr = self.pointer;
         match self.value {
-            Value::String(variant) => {
-                let ptr = self.pointer;
-                visitor
-                    .visit_enum(serde::de::value::BorrowedStrDeserializer::<StrictDeError>::new(variant.as_str()))
-                    .map_err(|err| err.with_fallback_pointer(&ptr))
-            }
+            Value::String(variant) => visitor
+                .visit_enum(serde::de::value::BorrowedStrDeserializer::<StrictDeError>::new(variant.as_str()))
+                .map_err(|err| err.with_fallback_pointer(ptr)),
             Value::Object(map) if map.len() == 1 => {
                 if let Some((variant, payload)) = map.iter().next() {
-                    let variant_ptr = append_pointer(&self.pointer, variant);
-                    let ptr = self.pointer;
+                    let variant_ptr = PointerPath::Child { parent: &ptr, seg: PointerSeg::Key(variant.as_str()) };
                     return visitor
                         .visit_enum(StrictEnumAccess {
                             variant: variant.as_str(),
@@ -488,15 +540,11 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de> {
                             pointer: variant_ptr,
                             allow_ignored_fields: self.allow_ignored_fields,
                         })
-                        .map_err(|err| err.with_fallback_pointer(&ptr));
+                        .map_err(|err| err.with_fallback_pointer(ptr));
                 }
-                let ptr = self.pointer;
                 serde::Deserializer::deserialize_enum(self.value, name, variants, visitor).map_err(|err| StrictDeError::from_serde(ptr, err))
             }
-            _ => {
-                let ptr = self.pointer;
-                serde::Deserializer::deserialize_enum(self.value, name, variants, visitor).map_err(|err| StrictDeError::from_serde(ptr, err))
-            }
+            _ => serde::Deserializer::deserialize_enum(self.value, name, variants, visitor).map_err(|err| StrictDeError::from_serde(ptr, err)),
         }
     }
 
@@ -513,13 +561,13 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de> {
     }
 }
 
-struct StrictSeqAccess<I> {
+struct StrictSeqAccess<'p, I> {
     iter: I,
-    base_pointer: String,
+    base_pointer: PointerPath<'p>,
     allow_ignored_fields: bool,
 }
 
-impl<'de, I> serde::de::SeqAccess<'de> for StrictSeqAccess<I>
+impl<'de, I> serde::de::SeqAccess<'de> for StrictSeqAccess<'_, I>
 where
     I: Iterator<Item = (usize, &'de Value)>,
 {
@@ -532,21 +580,20 @@ where
         let Some((idx, item)) = self.iter.next() else {
             return Ok(None);
         };
-        let child_ptr = append_pointer(&self.base_pointer, &idx.to_string());
-        let de =
-            StrictValueDeserializer { value: item, pointer: child_ptr.clone(), field_name: None, allow_ignored_fields: self.allow_ignored_fields };
-        seed.deserialize(de).map(Some).map_err(|err| err.with_fallback_pointer(&child_ptr))
+        let child_ptr = PointerPath::Child { parent: &self.base_pointer, seg: PointerSeg::Index(idx) };
+        let de = StrictValueDeserializer { value: item, pointer: child_ptr, field_name: None, allow_ignored_fields: self.allow_ignored_fields };
+        seed.deserialize(de).map(Some).map_err(|err| err.with_fallback_pointer(child_ptr))
     }
 }
 
-struct StrictMapAccess<'de, I> {
+struct StrictMapAccess<'de, 'p, I> {
     iter: I,
     pending: Option<(&'de String, &'de Value)>,
-    base_pointer: String,
+    base_pointer: PointerPath<'p>,
     allow_ignored_fields: bool,
 }
 
-impl<'de, I> serde::de::MapAccess<'de> for StrictMapAccess<'de, I>
+impl<'de, I> serde::de::MapAccess<'de> for StrictMapAccess<'de, '_, I>
 where
     I: Iterator<Item = (&'de String, &'de Value)>,
 {
@@ -560,9 +607,9 @@ where
             return Ok(None);
         };
         self.pending = Some((key, val));
-        let key_ptr = append_pointer(&self.base_pointer, key);
-        let key_de = StrictMapKeyDeserializer { key: key.as_str(), pointer: &key_ptr };
-        seed.deserialize(key_de).map(Some).map_err(|err| err.with_fallback_pointer(&key_ptr))
+        let key_ptr = PointerPath::Child { parent: &self.base_pointer, seg: PointerSeg::Key(key.as_str()) };
+        let key_de = StrictMapKeyDeserializer { key: key.as_str(), pointer: key_ptr };
+        seed.deserialize(key_de).map(Some).map_err(|err| err.with_fallback_pointer(key_ptr))
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
@@ -570,23 +617,23 @@ where
         V: serde::de::DeserializeSeed<'de>,
     {
         let Some((key, val)) = self.pending.take() else {
-            return Err(StrictDeError::from_serde(self.base_pointer.clone(), "map value requested before key"));
+            return Err(StrictDeError::from_serde(self.base_pointer, "map value requested before key"));
         };
-        let child_ptr = append_pointer(&self.base_pointer, key);
+        let child_ptr = PointerPath::Child { parent: &self.base_pointer, seg: PointerSeg::Key(key.as_str()) };
         let de = StrictValueDeserializer {
             value: val,
-            pointer: child_ptr.clone(),
-            field_name: Some(key.clone()),
+            pointer: child_ptr,
+            field_name: Some(key.as_str()),
             allow_ignored_fields: self.allow_ignored_fields,
         };
-        seed.deserialize(de).map_err(|err| err.with_fallback_pointer(&child_ptr))
+        seed.deserialize(de).map_err(|err| err.with_fallback_pointer(child_ptr))
     }
 }
 
 #[derive(Clone, Copy)]
 struct StrictMapKeyDeserializer<'de, 'p> {
     key: &'de str,
-    pointer: &'p str,
+    pointer: PointerPath<'p>,
 }
 
 impl<'de> serde::Deserializer<'de> for StrictMapKeyDeserializer<'de, '_> {
@@ -629,20 +676,20 @@ impl<'de> serde::Deserializer<'de> for StrictMapKeyDeserializer<'de, '_> {
     }
 }
 
-struct StrictEnumAccess<'de> {
+struct StrictEnumAccess<'de, 'p> {
     variant: &'de str,
     payload: &'de Value,
-    pointer: String,
+    pointer: PointerPath<'p>,
     allow_ignored_fields: bool,
 }
 
-impl<'de> StrictEnumAccess<'de> {
-    fn into_deserializer(self) -> StrictValueDeserializer<'de> {
+impl<'de, 'p> StrictEnumAccess<'de, 'p> {
+    fn into_deserializer(self) -> StrictValueDeserializer<'de, 'p> {
         StrictValueDeserializer { value: self.payload, pointer: self.pointer, field_name: None, allow_ignored_fields: self.allow_ignored_fields }
     }
 }
 
-impl<'de> serde::de::EnumAccess<'de> for StrictEnumAccess<'de> {
+impl<'de> serde::de::EnumAccess<'de> for StrictEnumAccess<'de, '_> {
     type Error = StrictDeError;
     type Variant = Self;
 
@@ -651,12 +698,12 @@ impl<'de> serde::de::EnumAccess<'de> for StrictEnumAccess<'de> {
         V: serde::de::DeserializeSeed<'de>,
     {
         let variant_de = serde::de::value::BorrowedStrDeserializer::<StrictDeError>::new(self.variant);
-        let val = seed.deserialize(variant_de).map_err(|err| err.with_fallback_pointer(&self.pointer))?;
+        let val = seed.deserialize(variant_de).map_err(|err| err.with_fallback_pointer(self.pointer))?;
         Ok((val, self))
     }
 }
 
-impl<'de> serde::de::VariantAccess<'de> for StrictEnumAccess<'de> {
+impl<'de> serde::de::VariantAccess<'de> for StrictEnumAccess<'de, '_> {
     type Error = StrictDeError;
 
     fn unit_variant(self) -> Result<(), Self::Error> {
@@ -672,8 +719,8 @@ impl<'de> serde::de::VariantAccess<'de> for StrictEnumAccess<'de> {
     where
         T: serde::de::DeserializeSeed<'de>,
     {
-        let ptr = self.pointer.clone();
-        seed.deserialize(self.into_deserializer()).map_err(|err| err.with_fallback_pointer(&ptr))
+        let ptr = self.pointer;
+        seed.deserialize(self.into_deserializer()).map_err(|err| err.with_fallback_pointer(ptr))
     }
 
     fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
@@ -695,9 +742,9 @@ fn pointer_error(pointer: &str, message: impl Into<String>) -> EngineError {
     EngineError::with_code(ErrorCode::BadInput, message).with_details(json!({ "pointer": pointer }))
 }
 
-fn append_pointer(base: &str, token: &str) -> String {
-    let escaped = token.replace('~', "~0").replace('/', "~1");
-    format!("{base}/{escaped}")
+fn path_error(pointer: PointerPath<'_>, message: impl Into<String>) -> EngineError {
+    let formatted = pointer.format_rfc6901();
+    pointer_error(&formatted, message)
 }
 
 fn json_type_name(val: &Value) -> &'static str {
@@ -727,12 +774,12 @@ fn value_matches_type(val: &Value, expected: &str) -> bool {
     }
 }
 
-fn resolve_ref<'a>(root: &'a Value, ref_str: &str, pointer: &str) -> Result<&'a Value, EngineError> {
+fn resolve_ref<'a>(root: &'a Value, ref_str: &str, pointer: PointerPath<'_>) -> Result<&'a Value, EngineError> {
     if ref_str == "#" {
         return Ok(root);
     }
     let Some(frag) = ref_str.strip_prefix("#/") else {
-        return Err(pointer_error(pointer, format!("unsupported JSON schema $ref `{ref_str}`")));
+        return Err(path_error(pointer, format!("unsupported JSON schema $ref `{ref_str}`")));
     };
     let mut cur = root;
     for raw_seg in frag.split('/') {
@@ -742,24 +789,30 @@ fn resolve_ref<'a>(root: &'a Value, ref_str: &str, pointer: &str) -> Result<&'a 
             Value::Array(arr) => seg.parse::<usize>().ok().and_then(|idx| arr.get(idx)),
             _ => None,
         }
-        .ok_or_else(|| pointer_error(pointer, format!("unresolved JSON schema $ref `{ref_str}`")))?;
+        .ok_or_else(|| path_error(pointer, format!("unresolved JSON schema $ref `{ref_str}`")))?;
     }
     Ok(cur)
 }
 
-fn validate_value(root: &Value, schema: &Value, val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
+fn validate_value(root: &Value, schema: &Value, val: &Value, pointer: PointerPath<'_>, depth: usize) -> Result<(), EngineError> {
     if depth > MAX_SCHEMA_DEPTH {
-        return Err(pointer_error(pointer, "parameter validation exceeded schema depth limit"));
+        return Err(path_error(pointer, "parameter validation exceeded schema depth limit"));
     }
     match schema {
         Value::Bool(true) => Ok(()),
-        Value::Bool(false) => Err(pointer_error(pointer, "parameter rejected by schema")),
+        Value::Bool(false) => Err(path_error(pointer, "parameter rejected by schema")),
         Value::Object(schema_obj) => validate_schema_object(root, schema_obj, val, pointer, depth),
         _ => Ok(()),
     }
 }
 
-fn validate_schema_object(root: &Value, schema_obj: &Map<String, Value>, val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
+fn validate_schema_object(
+    root: &Value,
+    schema_obj: &Map<String, Value>,
+    val: &Value,
+    pointer: PointerPath<'_>,
+    depth: usize,
+) -> Result<(), EngineError> {
     if let Some(Value::String(ref_str)) = schema_obj.get("$ref") {
         let target = resolve_ref(root, ref_str, pointer)?;
         validate_value(root, target, val, pointer, depth.saturating_add(1))?;
@@ -782,7 +835,7 @@ fn validate_schema_object(root: &Value, schema_obj: &Map<String, Value>, val: &V
     validate_typed_keywords(root, schema_obj, val, pointer, depth)
 }
 
-fn validate_any_of(root: &Value, variants: &[Value], val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
+fn validate_any_of(root: &Value, variants: &[Value], val: &Value, pointer: PointerPath<'_>, depth: usize) -> Result<(), EngineError> {
     let mut deepest: Option<(usize, EngineError)> = None;
     for sub in variants {
         match validate_value(root, sub, val, pointer, depth.saturating_add(1)) {
@@ -795,10 +848,10 @@ fn validate_any_of(root: &Value, variants: &[Value], val: &Value, pointer: &str,
             }
         }
     }
-    Err(deepest.map_or_else(|| pointer_error(pointer, "value did not match anyOf schema variants"), |(_, err)| err))
+    Err(deepest.map_or_else(|| path_error(pointer, "value did not match anyOf schema variants"), |(_, err)| err))
 }
 
-fn validate_one_of(root: &Value, variants: &[Value], val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
+fn validate_one_of(root: &Value, variants: &[Value], val: &Value, pointer: PointerPath<'_>, depth: usize) -> Result<(), EngineError> {
     let mut match_count = 0usize;
     let mut deepest: Option<(usize, EngineError)> = None;
     for sub in variants {
@@ -818,26 +871,26 @@ fn validate_one_of(root: &Value, variants: &[Value], val: &Value, pointer: &str,
         return Ok(());
     }
     if match_count > 1 {
-        return Err(pointer_error(pointer, "value matched multiple oneOf schema variants"));
+        return Err(path_error(pointer, "value matched multiple oneOf schema variants"));
     }
-    Err(deepest.map_or_else(|| pointer_error(pointer, "value did not match any oneOf schema variant"), |(_, err)| err))
+    Err(deepest.map_or_else(|| path_error(pointer, "value did not match any oneOf schema variant"), |(_, err)| err))
 }
 
 fn pointer_depth(err: &EngineError) -> usize {
     err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str).map_or(0, str::len)
 }
 
-fn validate_type_constraint(expected: &Value, val: &Value, pointer: &str) -> Result<(), EngineError> {
+fn validate_type_constraint(expected: &Value, val: &Value, pointer: PointerPath<'_>) -> Result<(), EngineError> {
     match expected {
         Value::String(kind) => {
             if !value_matches_type(val, kind) {
-                return Err(pointer_error(pointer, format!("expected {kind}, got {}", json_type_name(val))));
+                return Err(path_error(pointer, format!("expected {kind}, got {}", json_type_name(val))));
             }
         }
         Value::Array(kinds) => {
             let names: Vec<&str> = kinds.iter().filter_map(Value::as_str).collect();
             if !names.is_empty() && !names.iter().any(|k| value_matches_type(val, k)) {
-                return Err(pointer_error(pointer, format!("expected one of [{}], got {}", names.join(", "), json_type_name(val))));
+                return Err(path_error(pointer, format!("expected one of [{}], got {}", names.join(", "), json_type_name(val))));
             }
         }
         _ => {}
@@ -845,21 +898,27 @@ fn validate_type_constraint(expected: &Value, val: &Value, pointer: &str) -> Res
     Ok(())
 }
 
-fn validate_enum_and_const(schema_obj: &Map<String, Value>, val: &Value, pointer: &str) -> Result<(), EngineError> {
+fn validate_enum_and_const(schema_obj: &Map<String, Value>, val: &Value, pointer: PointerPath<'_>) -> Result<(), EngineError> {
     if let Some(expected_const) = schema_obj.get("const")
         && val != expected_const
     {
-        return Err(pointer_error(pointer, format!("value must equal {expected_const}")));
+        return Err(path_error(pointer, format!("value must equal {expected_const}")));
     }
     if let Some(Value::Array(allowed)) = schema_obj.get("enum")
         && !allowed.iter().any(|item| item == val)
     {
-        return Err(pointer_error(pointer, format!("value {val} is not one of allowed enum values")));
+        return Err(path_error(pointer, format!("value {val} is not one of allowed enum values")));
     }
     Ok(())
 }
 
-fn validate_typed_keywords(root: &Value, schema_obj: &Map<String, Value>, val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
+fn validate_typed_keywords(
+    root: &Value,
+    schema_obj: &Map<String, Value>,
+    val: &Value,
+    pointer: PointerPath<'_>,
+    depth: usize,
+) -> Result<(), EngineError> {
     match val {
         Value::String(text) => validate_string_keywords(schema_obj, text, pointer),
         Value::Number(num) => validate_number_keywords(schema_obj, num, pointer),
@@ -869,71 +928,77 @@ fn validate_typed_keywords(root: &Value, schema_obj: &Map<String, Value>, val: &
     }
 }
 
-fn validate_string_keywords(schema_obj: &Map<String, Value>, text: &str, pointer: &str) -> Result<(), EngineError> {
+fn validate_string_keywords(schema_obj: &Map<String, Value>, text: &str, pointer: PointerPath<'_>) -> Result<(), EngineError> {
     let char_len = text.chars().count();
     if let Some(min_len) = schema_obj.get("minLength").and_then(Value::as_u64)
         && (char_len as u64) < min_len
     {
-        return Err(pointer_error(pointer, format!("string length {char_len} is shorter than minLength {min_len}")));
+        return Err(path_error(pointer, format!("string length {char_len} is shorter than minLength {min_len}")));
     }
     if let Some(max_len) = schema_obj.get("maxLength").and_then(Value::as_u64)
         && (char_len as u64) > max_len
     {
-        return Err(pointer_error(pointer, format!("string length {char_len} exceeds maxLength {max_len}")));
+        return Err(path_error(pointer, format!("string length {char_len} exceeds maxLength {max_len}")));
     }
     Ok(())
 }
 
-fn validate_number_keywords(schema_obj: &Map<String, Value>, num: &serde_json::Number, pointer: &str) -> Result<(), EngineError> {
+fn validate_number_keywords(schema_obj: &Map<String, Value>, num: &serde_json::Number, pointer: PointerPath<'_>) -> Result<(), EngineError> {
     let Some(v) = num.as_f64() else {
-        return Err(pointer_error(pointer, "non-finite numeric parameter"));
+        return Err(path_error(pointer, "non-finite numeric parameter"));
     };
     if let Some(min) = schema_obj.get("minimum").and_then(Value::as_f64)
         && v < min
     {
-        return Err(pointer_error(pointer, format!("value {v} is below minimum {min}")));
+        return Err(path_error(pointer, format!("value {v} is below minimum {min}")));
     }
     if let Some(ex_min) = schema_obj.get("exclusiveMinimum").and_then(Value::as_f64)
         && v <= ex_min
     {
-        return Err(pointer_error(pointer, format!("value {v} must be > {ex_min}")));
+        return Err(path_error(pointer, format!("value {v} must be > {ex_min}")));
     }
     if let Some(max) = schema_obj.get("maximum").and_then(Value::as_f64)
         && v > max
     {
-        return Err(pointer_error(pointer, format!("value {v} exceeds maximum {max}")));
+        return Err(path_error(pointer, format!("value {v} exceeds maximum {max}")));
     }
     if let Some(ex_max) = schema_obj.get("exclusiveMaximum").and_then(Value::as_f64)
         && v >= ex_max
     {
-        return Err(pointer_error(pointer, format!("value {v} must be < {ex_max}")));
+        return Err(path_error(pointer, format!("value {v} must be < {ex_max}")));
     }
     Ok(())
 }
 
-fn validate_array_keywords(root: &Value, schema_obj: &Map<String, Value>, arr: &[Value], pointer: &str, depth: usize) -> Result<(), EngineError> {
+fn validate_array_keywords(
+    root: &Value,
+    schema_obj: &Map<String, Value>,
+    arr: &[Value],
+    pointer: PointerPath<'_>,
+    depth: usize,
+) -> Result<(), EngineError> {
     if let Some(min_items) = schema_obj.get("minItems").and_then(Value::as_u64)
         && (arr.len() as u64) < min_items
     {
-        return Err(pointer_error(pointer, format!("array length {} is less than minItems {min_items}", arr.len())));
+        return Err(path_error(pointer, format!("array length {} is less than minItems {min_items}", arr.len())));
     }
     if let Some(max_items) = schema_obj.get("maxItems").and_then(Value::as_u64)
         && (arr.len() as u64) > max_items
     {
-        return Err(pointer_error(pointer, format!("array length {} exceeds maxItems {max_items}", arr.len())));
+        return Err(path_error(pointer, format!("array length {} exceeds maxItems {max_items}", arr.len())));
     }
     let prefix = schema_obj.get("prefixItems").and_then(Value::as_array);
     let items_schema = schema_obj.get("items");
     for (idx, item) in arr.iter().enumerate() {
-        let item_ptr = append_pointer(pointer, &idx.to_string());
+        let item_ptr = PointerPath::Child { parent: &pointer, seg: PointerSeg::Index(idx) };
         if let Some(prefix_arr) = prefix
             && let Some(prefix_schema) = prefix_arr.get(idx)
         {
-            validate_value(root, prefix_schema, item, &item_ptr, depth.saturating_add(1))?;
+            validate_value(root, prefix_schema, item, item_ptr, depth.saturating_add(1))?;
             continue;
         }
         if let Some(item_schema) = items_schema {
-            validate_value(root, item_schema, item, &item_ptr, depth.saturating_add(1))?;
+            validate_value(root, item_schema, item, item_ptr, depth.saturating_add(1))?;
         }
     }
     Ok(())
@@ -943,31 +1008,31 @@ fn validate_object_keywords(
     root: &Value,
     schema_obj: &Map<String, Value>,
     obj: &Map<String, Value>,
-    pointer: &str,
+    pointer: PointerPath<'_>,
     depth: usize,
 ) -> Result<(), EngineError> {
     if let Some(Value::Array(required)) = schema_obj.get("required") {
         for req_key in required.iter().filter_map(Value::as_str) {
             if !obj.contains_key(req_key) {
-                let req_ptr = append_pointer(pointer, req_key);
-                return Err(pointer_error(&req_ptr, format!("missing required field `{req_key}`")));
+                let req_ptr = PointerPath::Child { parent: &pointer, seg: PointerSeg::Key(req_key) };
+                return Err(path_error(req_ptr, format!("missing required field `{req_key}`")));
             }
         }
     }
     let props = schema_obj.get("properties").and_then(Value::as_object);
     let additional = schema_obj.get("additionalProperties");
     for (key, child_val) in obj {
-        let child_ptr = append_pointer(pointer, key);
+        let child_ptr = PointerPath::Child { parent: &pointer, seg: PointerSeg::Key(key.as_str()) };
         if let Some(prop_schema) = props.and_then(|p| p.get(key)) {
-            validate_value(root, prop_schema, child_val, &child_ptr, depth.saturating_add(1))?;
+            validate_value(root, prop_schema, child_val, child_ptr, depth.saturating_add(1))?;
         } else if let Some(extra_rule) = additional {
             match extra_rule {
                 Value::Bool(false) => {
-                    return Err(pointer_error(&child_ptr, format!("unknown field `{key}`")));
+                    return Err(path_error(child_ptr, format!("unknown field `{key}`")));
                 }
                 Value::Bool(true) => {}
                 extra_schema => {
-                    validate_value(root, extra_schema, child_val, &child_ptr, depth.saturating_add(1))?;
+                    validate_value(root, extra_schema, child_val, child_ptr, depth.saturating_add(1))?;
                 }
             }
         }
