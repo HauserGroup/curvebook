@@ -311,6 +311,7 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
     let no_cr_groups = [(String::from("1"), g_km1), (String::from("2"), g_km2), (String::from("3"), g_km3)];
     let gray_no_cr = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, 0.0).unwrap();
     let gray_no_cr_rho1 = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, 1.0).unwrap();
+    let gray_no_cr_rho_neg1 = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, -1.0).unwrap();
     oracles.assert_case(
         "gray_no_competing_matches_survdiff",
         &[
@@ -319,6 +320,8 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
             ("rho0_df", gray_no_cr.df.into()),
             ("rho1_chi2", gray_no_cr_rho1.chi_square.into()),
             ("rho1_p", gray_no_cr_rho1.p_value.into()),
+            ("rho_neg1_chi2", gray_no_cr_rho_neg1.chi_square.into()),
+            ("rho_neg1_p", gray_no_cr_rho_neg1.p_value.into()),
         ],
     );
 
@@ -376,11 +379,16 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
         rs_mv_cr.lookup_scalar("Gray test chi-square", None).unwrap(),
     );
 
-    // Degenerate edge cases: empty, negative time, NaN time, negative rho.
+    // Degenerate edge cases: empty, negative time, NaN time, non-finite rho. Negative rho is valid
+    // (Gray 1988, eq. 3.2: more weight on later differences).
     assert!(matches!(aalen_johansen_cif("empty", &[], ConfidenceLevel::DEFAULT_95, true), Err(StatsError::EmptyInput)));
     assert!(matches!(aalen_johansen_cif("neg", &[mk(-1.0, 1)], ConfidenceLevel::DEFAULT_95, true), Err(StatsError::InvalidParameter { .. })));
     assert!(matches!(aalen_johansen_cif("nan", &[mk(f64::NAN, 1)], ConfidenceLevel::DEFAULT_95, true), Err(StatsError::InvalidParameter { .. })));
-    assert!(matches!(gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, -0.5), Err(StatsError::InvalidParameter { .. })));
+    for bad_rho in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, bad_rho), Err(StatsError::InvalidParameter { .. })));
+    }
+    let late = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, -0.5).unwrap();
+    assert!(late.chi_square.is_finite() && (0.0..=1.0).contains(&late.p_value), "rho = -0.5 must give a finite test, got {late:?}");
 }
 
 // ============================================================================
@@ -1102,7 +1110,7 @@ fn regression_competing_risks_preserves_explicit_spec_and_discloses_fallback() {
 }
 
 /// Gray (1988, Section 4, Table 1): empirical size of the nominal 5% test under the paper's own
-/// null design, rerun with a fixed seed. Each simulated data set is tested at rho = 1 and rho = 0.
+/// null design, rerun with a fixed seed. Each simulated data set is tested at rho = 1, 0 and -1.
 #[test]
 fn gray_test_size_matches_gray_1988_table1_simulation_design() {
     let oracles =

@@ -171,12 +171,16 @@ s_km <- c(oracle_as_num_vec(inp6$g1_status), oracle_as_num_vec(inp6$g2_status), 
 g_km <- factor(c(rep("1", length(inp6$g1_time)), rep("2", length(inp6$g2_time)), rep("3", length(inp6$g3_time))))
 sd0 <- survival::survdiff(survival::Surv(t_km, s_km) ~ g_km, rho = 0)
 sd1 <- survival::survdiff(survival::Surv(t_km, s_km) ~ g_km, rho = 1)
+# rho = -1 weights later differences more (Gray 1988, eq. 3.2); survdiff's S(t-)^rho weight accepts it.
+sdm1 <- survival::survdiff(survival::Surv(t_km, s_km) ~ g_km, rho = -1)
 df_km <- length(sd0$n) - 1
 cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", unname(sd0$chisq), "rho0_chi2")
 cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", stats::pchisq(sd0$chisq, df_km, lower.tail = FALSE), "rho0_p")
 cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", as.numeric(df_km), "rho0_df")
 cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", unname(sd1$chisq), "rho1_chi2")
 cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", stats::pchisq(sd1$chisq, df_km, lower.tail = FALSE), "rho1_p")
+cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", unname(sdm1$chisq), "rho_neg1_chi2")
+cf <- oracle_set_expected(cf, "gray_no_competing_matches_survdiff", stats::pchisq(sdm1$chisq, df_km, lower.tail = FALSE), "rho_neg1_p")
 
 # ============================================================================
 # §4. Stratified 2x2xK CMH (`stats::mantelhaen.test`)
