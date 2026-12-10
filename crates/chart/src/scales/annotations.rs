@@ -326,7 +326,7 @@ pub(crate) fn auto_legend_reserve<'a>(
         max_text_w = max_text_w.max(measure_text_pt_with_typography(&rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
     }
     let full_w = legend_box_width_for_text(max_text_w);
-    let max_right = if has_y2 { canvas_w_pt * 0.48 } else { canvas_w_pt * 0.42 };
+    let max_right = if has_y2 { canvas_w_pt * 0.48 } else { canvas_w_pt * 0.45 };
     let y2_w = if has_y2 { 48.0 } else { 0.0 };
     let max_outside_box_w = max_right - y2_w - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
     let max_outside_h = (canvas_h_pt - 64.0).max(40.0);

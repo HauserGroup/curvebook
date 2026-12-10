@@ -294,7 +294,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     let left = measured_left.max(left_base.min(w * 0.28)).min(w * 0.48);
     let max_right = match (has_right_y2, right_gutter_w.is_some()) {
         (true, true) => w * 0.48,
-        (false, true) => w * 0.42,
+        (false, true) => w * 0.45,
         _ => w * 0.30,
     };
     let right = right_base.min(max_right);
