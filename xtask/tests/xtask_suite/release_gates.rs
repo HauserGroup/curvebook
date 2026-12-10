@@ -604,7 +604,11 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/verify-release-ref.sh",
         "./packaging/verify-draft-binding.sh",
         "macos-sign:",
+        "jsign-tool:",
         "windows-sign:",
+        "name: windows-jsign-jar",
+        "Verify pinned Jsign JAR SHA-256",
+        "bf6b57a77b2bb16920e53144cde8eb55c985c5ac45d4557994ea4d6f280b9a42",
         "smoke-linux:",
         "smoke-macos:",
         "smoke-windows:",
@@ -612,7 +616,6 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/macos/smoke-test.sh --require-notarized dist/release",
         "./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH",
         "./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH -RequireSigned",
-        "'-Dmaven.javadoc.skip=true'",
         "max-parallel: 1",
         "environment: release",
         "name: macos-unsigned-binaries",
@@ -654,6 +657,17 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "release.yml must re-run ./packaging/verify-draft-binding.sh between attestation and gh release upload"
     );
     assert!(release_yml.contains("--target \"$EXPECTED_SHA\""), "gh release create must bind new draft releases to --target \"$EXPECTED_SHA\"");
+
+    // CB-625: Maven must never execute inside the credentialed windows-sign job.
+    let win_sign_start = release_yml.find("\n  windows-sign:\n").expect("release.yml must define windows-sign");
+    let win_sign_tail = release_yml.get(win_sign_start..).expect("valid utf-8 boundary");
+    let freebsd_rel = win_sign_tail.find("\n  freebsd:\n").expect("release.yml must define freebsd after windows-sign");
+    let win_sign_block = win_sign_tail.get(..freebsd_rel).expect("valid utf-8 boundary");
+    assert!(!win_sign_block.contains("mvn"), "windows-sign must not run Maven inside environment: release (CB-625)");
+    assert!(
+        win_sign_block.contains("bf6b57a77b2bb16920e53144cde8eb55c985c5ac45d4557994ea4d6f280b9a42"),
+        "windows-sign must verify the pinned reproducible jsign.jar SHA-256 before signing (CB-625)"
+    );
 }
 
 #[cfg(unix)]

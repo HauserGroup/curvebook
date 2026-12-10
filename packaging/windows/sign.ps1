@@ -158,6 +158,14 @@ try {
       throw "JSIGN_JAR is not set or does not exist ('$jsignJar'); required for Certum Cloud signing"
     }
     $seed = Resolve-CertumTotpSeed $env:CERTUM_TOTP_SECRET
+    $certumEmail = $env:CERTUM_EMAIL.Trim()
+    $storePassValue = "$certumEmail|$seed"
+    if ($env:GITHUB_ACTIONS) {
+      # Mask derived forms too: GitHub only masks the raw secret (e.g. a full otpauth:// URI),
+      # not the extracted Base32 seed or combined email|seed string (CB-623).
+      Write-Output "::add-mask::$seed"
+      Write-Output "::add-mask::$storePassValue"
+    }
     $cacheDir = if (-not [string]::IsNullOrWhiteSpace($env:CURVEBOOK_JSIGN_CACHE_DIR)) {
       $env:CURVEBOOK_JSIGN_CACHE_DIR
     } else {
@@ -190,7 +198,7 @@ try {
     $prevStorePass = [Environment]::GetEnvironmentVariable('CURVEBOOK_JSIGN_STOREPASS')
     try {
       # Pass email|seed strictly through an environment variable so secrets never appear in argv.
-      [Environment]::SetEnvironmentVariable('CURVEBOOK_JSIGN_STOREPASS', "$($env:CERTUM_EMAIL.Trim())|$seed")
+      [Environment]::SetEnvironmentVariable('CURVEBOOK_JSIGN_STOREPASS', $storePassValue)
       $signed = $false
       for ($attempt = 1; $attempt -le 2; $attempt++) {
         $prevEap = $ErrorActionPreference
