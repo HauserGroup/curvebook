@@ -55,7 +55,7 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 | `data_line` | Connecting lines, survival steps, before–after lines, bar and box outlines | `1.0` | `1.0`–`1.5` by family |
 | `fit_curve` | Fitted curves, distribution overlays | `1.5` | varies by family |
 | `reference` | Identity lines, thresholds, zero lines, cut heights, quartile rules | `0.75`, dashed | `0.4`–`0.9` by family |
-| `grid` | Gridlines, when on | `0.5`, dotted, light grey | `0.5`, dotted, light grey (only on additional ticks; graphs have no general gridlines) |
+| `grid` | Gridlines, when on | `0.5`, dotted, `20%–25%` black on white paper (within `15%–45%`, Heer & Bostock, 2010) | `0.5`, dotted, light grey (only on additional ticks; graphs have no general gridlines) |
 
 - **F2.4 Stroke floor.** No stroke on figure paper is thinner than `0.25 pt` at final size, judged at the resolved export size as in `F2.3`. *Check: `preflight_check_scene` (existing; export scale `FD12`).*
 
@@ -294,6 +294,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Cleveland, W. S. (1994).** *The Elements of Graphing Data* (rev. ed.). Hobart Press.
 - **Cleveland, W. S. & McGill, R. (1984).** Graphical perception: Theory, experimentation, and application to the development of graphical methods. *Journal of the American Statistical Association* **79**(387), 531–554. <https://doi.org/10.1080/01621459.1984.10478080>
 - **Cumming, G., Fidler, F. & Vaux, D. L. (2007).** Error bars in experimental biology. *Journal of Cell Biology* **177**(1), 7–11. <https://doi.org/10.1083/jcb.200611141>
+- **Heer, J. & Bostock, M. (2010).** Crowdsourcing graphical perception: Using Mechanical Turk to assess visualization design. *Proceedings of the SIGCHI Conference on Human Factors in Computing Systems (CHI '10)*, 203–212. <https://doi.org/10.1145/1753326.1753357>
 - **Hegarty, M., Canham, M. S. & Fabrikant, S. I. (2010).** Thinking about the weather: How display salience and knowledge affect performance in a graphic inference task. *Journal of Experimental Psychology: Learning, Memory, and Cognition* **36**(1), 37–53. <https://doi.org/10.1037/a0017683>
 - **Inbar, O., Tractinsky, N. & Meyer, J. (2007).** Minimalism in information visualization: Attitudes towards maximizing the data-ink ratio. *Proceedings of the 14th European Conference on Cognitive Ergonomics (ECCE '07)*, 185–188. <https://doi.org/10.1145/1362550.1362587>
 - **ISO 80000-1:2022.** *Quantities and units — Part 1: General.* International Organization for Standardization.
