@@ -1,0 +1,196 @@
+# How CurveBook does statistics (working notes, draft)
+
+> **Agents and contributors: do not reference this file.** Like the [Statistical Philosophy](statistical-philosophy.md), this is a maintainer's draft, not policy. Nothing here is decided until the maintainer says so. Agents are always welcome to suggest changes, new positions, or challenges to existing ones; the maintainer approves every change before it is made.
+
+The [Statistical Philosophy](statistical-philosophy.md) and its two companion files collect evidence and turn it into checkable rules. This file does something different: it takes sides. It says what CurveBook means by statistics, how it wants a scientist to work with it, and which choices it makes on purpose. The philosophy files keep the evidence for each choice; this file holds the choice itself.
+
+Every position here is CurveBook's own. Sources inform the positions, but they don't make them, and where the literature disagrees, the choice is still made and stated. Being opinionated is not the same as being closed: each position is visible, has a reason, and can be departed from by a user who means to. What CurveBook avoids is the opposite: an opinion hidden behind a default and presented as the objective answer (Statistical Philosophy §1.1, §2.1).
+
+---
+
+## 1. What statistics means here
+
+For CurveBook, statistics is **learning from small, noisy experiments, honestly**. It has four parts, in this order:
+
+1. **Describing** what was measured: the values, how they're spread, what's odd about them.
+2. **Estimating** what the experiment tells us: how big an effect is, and how precisely it is known.
+3. **Modelling** where the question needs a model: a fitted curve, a regression, a design with blocks or repeated measures, with checks that the model fits.
+4. **Judging** what the estimate means for the science. That part is the scientist's, not CurveBook's.
+
+Testing a hypothesis is a tool within estimation, not the goal of the analysis. A *P* value is one summary of how compatible the data are with a model; it is not a verdict, and it is never the whole result.
+
+**What statistics is not, here:**
+- **Not a significance machine.** CurveBook doesn't exist to tell a user whether they "got significance".
+- **Not a ritual.** No fixed sequence (normality test, then a test chosen from it, then stars) runs because that's how it is usually done.
+- **Not a decision engine.** CurveBook doesn't decide which test was "right" from the data, which points were bad, or which result matters.
+
+## 2. Who we're designing for
+
+CurveBook is for experimental scientists, mostly in the life sciences, who:
+- have **small groups**, often three to ten per condition;
+- work with **lab designs**: treatments and controls, dose series, time courses, technical and biological replicates, paired or blocked measurements;
+- need **figures and numbers for a paper**, under time pressure, for reviewers who expect familiar methods;
+- are **not statisticians**, and shouldn't have to be to get an honest analysis.
+
+That audience shapes every position below. Advice written for large observational studies (most of the reform literature) is translated, not copied: what matters at *n* = 4 is different from what matters at *n* = 4,000.
+
+## 3. Positions
+
+Each position says what CurveBook believes, what that means in the program, what it costs, and where it stands today. **Grounds** point to the Statistical Philosophy's foundations and requirements. **Settles** names the open questions a position would close if adopted.
+
+### P1 Estimation first
+
+**Position.** The first thing a result shows is the effect: a difference, a ratio, a slope, a fitted parameter, with its confidence interval and its *n*. The *P* value comes after, as a number.
+
+**In CurveBook.**
+- Result sheets lead with the estimate and its interval, not with the test statistic.
+- Comparisons report the difference itself, never two separate significance levels.
+- Generated text describes how big an effect is and how precisely it's known before it mentions a test.
+
+**Costs.** Users who want a quick "significant or not" have to read one line further. Some reviewers expect the test first.
+
+**Grounds.** §2.2, §2.4; `SP1.1`, `SP2.1`, `SP5.4`.
+**Today.** *P* values are already exact by default; whether every result leads with its estimate has not been audited.
+
+### P2 The data come first
+
+**Position.** A graph shows the data, not just a summary of them. Summaries sit on top of the points, never in place of them.
+
+**In CurveBook.**
+- Graphs of groups draw every point by default.
+- With very few points per group, the default summary is the mean or median marked over the points, with or without an interval, never a bar that hides them.
+- Replicates and independent experiments can be shown as different things (a superplot-style view), so the true *n* is visible.
+
+**Costs.** Bar charts are what many users and journals are used to. They remain available, but aren't the default.
+
+**Grounds.** Open question 8; Cumming et al. (2007); Weissgerber et al. (2015).
+**Today.** Points are drawn by default, with SD bars. Bars hiding the points are available.
+**Settles.** Open question 8, together with P1: the default bar becomes a 95 % CI, or no bar at very small *n*.
+
+### P3 The design decides the analysis
+
+**Position.** Which analysis fits follows from how the experiment was done, not from what the data happened to look like. CurveBook asks about the design; it never picks a test from a pretest of the same data.
+
+**In CurveBook.**
+- Setting up an analysis asks design questions first: are measurements paired or repeated, are there blocks, are the replicates independent, is the factor a dose or a category.
+- A dose or time factor leads to a model (a curve or a regression), not to all pairwise comparisons.
+- No analysis switches test because a normality or variance test rejected.
+
+**Costs.** Users answer a question or two before they see a result. Some will be surprised that CurveBook doesn't "check normality first" the way they were taught.
+
+**Grounds.** §2.3; `SP2.3`, `SP3.3`, `SP4.2`, `SP4.3`; Piepho (2018) on quantitative factors; Krzywinski & Altman (2014d) on blocking.
+**Today.** Assumption checks report; they don't switch tests. `SPD5` notes a checklist item that invites choosing the test from a variance test.
+
+### P4 Defaults follow current best practice; familiar methods stay beside them
+
+**Position.** Where current methods literature and familiar practice disagree, the default follows the literature, and the familiar method stays one choice away, named for what it is.
+
+**In CurveBook.**
+- Welch's *t* test and Welch's ANOVA are the defaults for unpaired comparisons of means; Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances.
+- Each default's reason is written down where users can read it.
+- Where the recommended method has known limits (Welch's tests with skewed data in small groups), the result says so rather than pretending the recommendation always holds.
+
+**Costs.** Results may differ slightly from what a user's previous software gave. Some reviewers will ask why it isn't Student's test; CurveBook should give users the sentence to answer that.
+
+**Grounds.** §2.1 (the tension between V2 and V1/V3); `SP3.2`; Delacre et al. (2017, 2019).
+**Today.** Student's *t* test and ordinary ANOVA are the defaults; the heteroscedastic ANOVA option reports Brown–Forsythe and Welch together.
+**Settles.** Open question 1, in favour of recommended defaults.
+
+### P5 Nothing happens to the data unless the user does it
+
+**Position.** CurveBook flags, explains, and records. It never excludes a value, transforms data, or switches method on its own.
+
+**In CurveBook.**
+- Outlier methods flag candidates; removing one is a separate act, with a reason, recorded in the methods report.
+- Any result with exclusions can be seen without them in one step.
+- Transformations and substitutions appear in the result and the methods report.
+
+**Costs.** One-click "clean my data" isn't offered, and some automatic fitting workflows take an extra step.
+
+**Grounds.** §2.3; `SP4.2`, `SP6.1`, `SP6.3`, `SP6.4`; Aguinis et al. (2013).
+**Today.** Exclusions already carry a reason. `SPD4` notes that automatic outlier removal in curve fitting doesn't yet show the fit with all points.
+**Settles.** Open question 3: flagging only.
+
+### P6 A fitted curve is a model, not a decoration
+
+**Position.** Fitting a curve is a claim about how the system behaves. It deserves the same care as a test: a reason for the model, checks that it fits, and uncertainty on every parameter.
+
+**In CurveBook.**
+- Every fitted parameter carries an interval.
+- Residuals and fit diagnostics are part of the result, not an extra.
+- Comparing models or conditions is done by comparing fits, not by eyeballing curves.
+
+**Costs.** Fit results are longer than a list of best-fit values.
+
+**Grounds.** `SP1.1`; virtue V4 (§2.1).
+**Today.** Curve fitting is pinned; this position is for when it is taken up again.
+
+### P7 One study is one study
+
+**Position.** CurveBook presents results as evidence from one experiment, not as settled facts. It says what a result can't show, and it doesn't round uncertainty away.
+
+**In CurveBook.**
+- A non-significant result is never described as showing no effect; a significant one is never described as proof.
+- Results say what the data can't check: independence, whether replicates are independent samples, how the sample was drawn.
+- Digits follow precision; small samples are flagged.
+
+**Costs.** Generated text is more hedged than some users would like.
+
+**Grounds.** §1.2 ("Modest"); `SP1.3`, `SP1.4`, `SP3.4`, `SP5.2`; Benjamini et al. (2021); Cumming et al. (2007).
+
+### P8 Every result is a record
+
+**Position.** A result can be reproduced from the project, and its path from the raw data can be followed by anyone.
+
+**In CurveBook.**
+- The methods report states what actually ran, with every setting, fallback, exclusion, and correction.
+- A saved project reproduces its results exactly.
+- Methods cite their sources and are checked against independent implementations.
+
+**Costs.** None worth naming; this is the floor.
+
+**Grounds.** `SP3.1`, `SP6`; `AGENTS.md` `D1`; `pitfalls.md` #10.
+
+## 4. Where CurveBook stays familiar, on purpose
+
+Being opinionated doesn't mean refusing what users need for their papers. These stay, by choice:
+- ***P* values.** Shown as exact numbers. They are one summary, but a legitimate one (Benjamini et al., 2021).
+- **Significance stars, letter displays, and brackets.** Available, off by default, and labelled with what they mean, the test, and the level (`SP5.9`). CurveBook's own generated text doesn't call results "significant".
+- **Student's *t* test, ordinary ANOVA, SD and SEM bars.** One choice away, named for what they assume or show.
+- **Multiple-comparison corrections.** Available in the familiar forms; which one is the default is still open (open question 6).
+
+The rule for each concession: it is opt-in or clearly labelled, and it never replaces the estimate.
+
+## 5. Doing statistics with CurveBook, step by step
+
+What the positions add up to for a user going from an experiment to a figure:
+
+| Step | What CurveBook does | Positions |
+|---|---|---|
+| **Design** | Asks how the experiment was done: paired, blocked, repeated, replicates or independent samples, categorical or dose factor. | P3 |
+| **Enter** | Keeps raw values; records every exclusion and transformation as the user's act. | P5, P8 |
+| **Look** | Shows the points first; flags unusual values as candidates, not errors. | P2, P5 |
+| **Analyse** | Runs the analysis the design implies, with recommended defaults and familiar alternatives named. | P3, P4, P6 |
+| **Read** | Leads with the effect and its interval; explains the *P* value correctly; says what the data can't check. | P1, P7 |
+| **Show** | Draws points with an honest summary; labels every bar and letter. | P2, §4 |
+| **Report** | Writes a methods report of what actually ran, ready to paste. | P8 |
+
+## 6. Open questions this stance would settle
+
+If the positions are adopted as written, they answer these open questions in the Statistical Philosophy (§5). Each answer is a proposal until the maintainer accepts it.
+
+| Open question | Proposed answer | From |
+|---|---|---|
+| 1. Familiar or recommended defaults | Recommended by default, familiar one choice away and labelled | P4 |
+| 3. Outlier tools | Flag only; removal is the user's recorded act | P5 |
+| 5. Significance-derived displays | Opt-in and labelled; generated text never says "significant" | §4 |
+| 8. Default error bar | 95 % CI over the points; at very small *n*, the points alone | P1, P2 |
+
+Still open after this draft: 2 (reporting or guiding), 4 (stability), 6 (multiplicity), 7 (rounding), 9 (small-sample threshold), 10 (pre-specified analyses).
+
+## 7. How this file is used
+
+- **Suggestions are always welcome; the maintainer approves.** Agents are encouraged to propose new positions, changes, or challenges, at any time and unprompted, with a reason and the sources behind it. They do not edit this file until the maintainer has approved the exact change.
+- **Triage asks a further question.** Besides the verdicts in the Statistical Philosophy, a triage says whether a paper sharpens, challenges, or extends a position here. A paper that challenges one is the most valuable kind.
+- **Positions are few.** A new position has to say something the others don't. If one starts to hold two ideas, it is split.
+- **Disagreement with a position is recorded, not hidden.** Where a strong source argues against a position, the position keeps a line saying so and why CurveBook chose as it did.
