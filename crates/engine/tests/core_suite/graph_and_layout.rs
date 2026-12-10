@@ -2715,19 +2715,14 @@ fn cb_081_cb_122_emf_translucent_warning_and_layout_off_page_warnings() {
 }
 
 #[test]
-fn graph_update_figure_style_single_batch_undo_and_unified_defaults() {
-    use curvebook_doc::{CompactLetterDisplaySpec, EquationDisplayMode, FigureStyle, FigureStyleProfile, GraphAnnotation, SizePt};
+fn graph_create_uses_unified_v1_defaults_and_hides_auto_title() {
+    use curvebook_doc::{FigureStyleProfile, SizePt};
 
     let ds = xy_sheet("xy-fs", "Dose Response", "Dose", &[1.0, 2.0, 3.0], &[("Resp", &[2.0, 4.0, 6.0])]);
-    let mut doc = ProjectDocument::new("FigureStyle Upgrade").unwrap();
-    doc.add_data_sheet(ds.clone()).unwrap();
-    let res =
-        ResultSheet::new(AnalysisSpec::new("res-fit", "xy-fs", AnalysisKind::DescriptiveStats(curvebook_doc::DescriptiveSpec::default())).unwrap())
-            .unwrap();
-    doc.add_result_sheet(res).unwrap();
-
-    // 1. Newly created graph defaults to UnifiedV1, 252x180 pt, and hides automatic sheet-name title.
+    let mut doc = ProjectDocument::new("UnifiedV1 Defaults").unwrap();
+    doc.add_data_sheet(ds).unwrap();
     let mut session = Session::from_document(doc);
+
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-new", "data_sheet_id": "xy-fs", "kind": "xy" }));
     let g_new = gs(&session, "g-new");
     assert_eq!(g_new.spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
@@ -2740,7 +2735,6 @@ fn graph_update_figure_style_single_batch_undo_and_unified_defaults() {
         "automatic sheet-name title must be hidden on UnifiedV1 figure paper"
     );
 
-    // Explicit user title is shown on UnifiedV1 figure paper.
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-custom", "data_sheet_id": "xy-fs", "kind": "xy", "title": "Explicit Heading" }));
     let g_custom = gs(&session, "g-custom");
     assert!(g_custom.spec.custom_title);
@@ -2749,8 +2743,21 @@ fn graph_update_figure_style_single_batch_undo_and_unified_defaults() {
         custom_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "Explicit Heading")),
         "explicit user title must render on UnifiedV1 figure paper"
     );
+}
 
-    // 2. Construct two LegacyV1 graphs: one with inherited legacy defaults, one with explicit element overrides.
+#[test]
+fn graph_update_figure_style_single_batch_and_undo() {
+    use curvebook_doc::{CompactLetterDisplaySpec, EquationDisplayMode, FigureStyle, FigureStyleProfile, GraphAnnotation, SizePt};
+
+    let ds = xy_sheet("xy-fs", "Dose Response", "Dose", &[1.0, 2.0, 3.0], &[("Resp", &[2.0, 4.0, 6.0])]);
+    let mut doc = ProjectDocument::new("FigureStyle Upgrade").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let res =
+        ResultSheet::new(AnalysisSpec::new("res-fit", "xy-fs", AnalysisKind::DescriptiveStats(curvebook_doc::DescriptiveSpec::default())).unwrap())
+            .unwrap();
+    doc.add_result_sheet(res).unwrap();
+
+    let g_unified = GraphSheet::new_uninitialized_for_data("g-new", &ds).unwrap();
     let mut leg1 = GraphSheet::new_uninitialized_for_data("g-leg-1", &ds).unwrap();
     leg1.spec.figure_style = FigureStyle::legacy_v1();
     leg1.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
@@ -2777,12 +2784,11 @@ fn graph_update_figure_style_single_batch_undo_and_unified_defaults() {
     cld2.font_size_pt = 11.0; // explicit override -> preserved!
     leg2.spec.compact_letter_display = Some(cld2);
 
-    let mut doc2 = session.document().clone();
-    doc2.add_graph_sheet(leg1).unwrap();
-    doc2.add_graph_sheet(leg2).unwrap();
-    let mut session = Session::from_document(doc2);
+    doc.add_graph_sheet(g_unified).unwrap();
+    doc.add_graph_sheet(leg1).unwrap();
+    doc.add_graph_sheet(leg2).unwrap();
+    let mut session = Session::from_document(doc);
 
-    // Single-graph upgrade on g-leg-1
     let out1 = ok_cmd(&mut session, "graph.updateFigureStyle", json!({ "sheet_id": "g-leg-1" }));
     assert!(out1.mutated);
     assert_eq!(out1.payload["updated_sheet_ids"], json!(["g-leg-1"]));
@@ -2794,30 +2800,25 @@ fn graph_update_figure_style_single_batch_undo_and_unified_defaults() {
     assert_eq!(g1.spec.series[0].y_error_bars.as_ref().unwrap().stroke_width_pt, 1.75);
     assert_eq!(gs(&session, "g-leg-2").spec.figure_style.profile, FigureStyleProfile::LegacyV1);
 
-    // Undo restores g-leg-1 to LegacyV1 and legacy defaults
     ok_cmd(&mut session, "edit.undo", json!({}));
     assert_eq!(gs(&session, "g-leg-1").spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     assert_eq!(gs(&session, "g-leg-1").spec.compact_letter_display.as_ref().unwrap().font_size_pt, 9.5);
 
-    // Whole-project upgrade upgrades both g-leg-1 and g-leg-2 in ONE undoable step, skipping g-new/g-custom
     let out_all = ok_cmd(&mut session, "graph.updateFigureStyle", json!({ "all_graphs": true }));
     assert!(out_all.mutated);
     assert_eq!(out_all.payload["updated_sheet_ids"], json!(["g-leg-1", "g-leg-2"]));
-    assert_eq!(out_all.payload["skipped_sheet_ids"], json!(["g-new", "g-custom"]));
+    assert_eq!(out_all.payload["skipped_sheet_ids"], json!(["g-new"]));
     assert_eq!(out_all.payload["preserved_override_count"], json!(2));
     assert_eq!(gs(&session, "g-leg-2").spec.compact_letter_display.as_ref().unwrap().font_size_pt, 11.0);
 
-    // Single undo reverts both legacy graphs at once
     ok_cmd(&mut session, "edit.undo", json!({}));
     assert_eq!(gs(&session, "g-leg-1").spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     assert_eq!(gs(&session, "g-leg-2").spec.figure_style.profile, FigureStyleProfile::LegacyV1);
 
-    // Redo re-applies both
     ok_cmd(&mut session, "edit.redo", json!({}));
     assert_eq!(gs(&session, "g-leg-1").spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
     assert_eq!(gs(&session, "g-leg-2").spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
 
-    // Running again is a clean idempotent no-op
     let out_noop = ok_cmd(&mut session, "graph.updateFigureStyle", json!({ "all_graphs": true }));
     assert!(!out_noop.mutated);
 }
