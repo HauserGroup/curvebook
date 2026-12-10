@@ -1131,29 +1131,15 @@ pub(crate) fn compare_models_lrt_deviance(
 /// Least-squares forms (additive constants dropped): `AIC = N ln(SS / N) + 2K` (Akaike 1974;
 /// Burnham & Anderson 2002), `AICc = AIC + 2K(K + 1) / (N - K - 1)` (Hurvich & Tsai 1989), and
 /// `BIC = N ln(SS / N) + K ln N` (Schwarz 1978). Only valid when `ss` is a (weighted) Gaussian
-/// residual sum of squares.
+/// residual sum of squares with data-fixed weights (withheld under fixed-weight `PredictedY`
+/// IRLS per `R30.11`).
 ///
 /// # Errors
 /// Returns [`FitError::InvalidParameter`] if `ss` is negative or non-finite, or
 /// [`FitError::InsufficientData`] if `n_obs <= p_free + 2` (so $N - K - 1 \le 0$).
 pub fn compute_information_criteria(ss: f64, n_obs: usize, p_free: usize) -> Result<InformationCriteria, FitError> {
-    compute_information_criteria_with_log_weight_penalty(ss, 0.0, n_obs, p_free)
-}
-
-/// Compute Gaussian $\text{AIC}_c$ and $\text{BIC}$ including the exact heteroscedastic
-/// normalizing penalty $-\sum_i n_i \ln w_i$ (needed whenever weights depend on model predictions
-/// `w_i = 1 / |y_hat_i|^k` under `WeightingSource::PredictedY`; Carroll & Ruppert 1988; Burnham & Anderson 2002).
-pub(crate) fn compute_information_criteria_with_log_weight_penalty(
-    ss: f64,
-    neg_log_weight_sum: f64,
-    n_obs: usize,
-    p_free: usize,
-) -> Result<InformationCriteria, FitError> {
     if !ss.is_finite() || ss < 0.0 {
         return Err(FitError::InvalidParameter { name: "ss", reason: String::from("SS must be finite and non-negative") });
-    }
-    if !neg_log_weight_sum.is_finite() {
-        return Err(FitError::InvalidParameter { name: "weights", reason: String::from("log-weight penalty must be finite") });
     }
     let k = p_free + 1;
     if n_obs <= k + 1 {
@@ -1162,47 +1148,11 @@ pub(crate) fn compute_information_criteria_with_log_weight_penalty(
     let n_f = n_obs as f64;
     let k_f = k as f64;
     let mse_ratio = (ss / n_f).max(1e-300);
-    let neg2_ll_core = n_f * mse_ratio.ln() + neg_log_weight_sum;
+    let neg2_ll_core = n_f * mse_ratio.ln();
     let aic = neg2_ll_core + 2.0 * k_f;
     let aicc = aic + (2.0 * k_f * (k_f + 1.0)) / ((n_obs - k - 1) as f64);
     let bic = neg2_ll_core + k_f * n_f.ln();
     Ok(InformationCriteria { aicc, bic, n_obs, k_params_plus_sigma: k })
-}
-
-/// Compute Gaussian profile `-2 ln L` core `N ln(SS_w / N) - sum_i n_i ln(w_i)` up to the
-/// data-only constant `N (1 + ln(2 pi))` (Carroll & Ruppert 1988; Wilks 1938).
-pub(crate) fn gaussian_neg2_ll_core(ss: f64, neg_log_weight_sum: f64, n_obs: usize) -> Result<f64, FitError> {
-    if !ss.is_finite() || ss < 0.0 || n_obs == 0 {
-        return Err(FitError::InvalidParameter { name: "ss", reason: String::from("SS must be finite, non-negative, and n_obs > 0") });
-    }
-    if !neg_log_weight_sum.is_finite() {
-        return Err(FitError::InvalidParameter { name: "weights", reason: String::from("log-weight penalty must be finite") });
-    }
-    let n_f = n_obs as f64;
-    let mse_ratio = (ss / n_f).max(1e-300);
-    let val = n_f * mse_ratio.ln() + neg_log_weight_sum;
-    if val.is_finite() { Ok(val) } else { Err(FitError::InvalidParameter { name: "ss", reason: String::from("Gaussian log-likelihood overflowed") }) }
-}
-
-/// Likelihood ratio test from arbitrary `-2 ln L` values `neg2_ll_null - neg2_ll_alt ~ chi^2_{df_diff}`
-/// (Wilks 1938; Carroll & Ruppert 1988).
-pub(crate) fn compare_models_lrt_from_neg2ll(
-    neg2_ll_null: f64,
-    df_null: usize,
-    neg2_ll_alt: f64,
-    df_alt: usize,
-    alpha: f64,
-) -> Result<LikelihoodRatioResult, FitError> {
-    if df_alt == 0 || df_null <= df_alt {
-        return Err(FitError::InvalidParameter { name: "df", reason: format!("requires df_null ({df_null}) > df_alt ({df_alt}) > 0") });
-    }
-    if !neg2_ll_null.is_finite() || !neg2_ll_alt.is_finite() {
-        return Err(FitError::InvalidParameter { name: "likelihood", reason: String::from("log-likelihood values must be finite") });
-    }
-    let df_diff = df_null - df_alt;
-    let lr_statistic = (neg2_ll_null - neg2_ll_alt).max(0.0);
-    let p_value = chi2_sf(lr_statistic, df_diff as f64)?.clamp_or_lo(0.0, 1.0);
-    Ok(LikelihoodRatioResult { lr_statistic, df_diff, df_null, df_alt, p_value, preferred_complex_model: p_value < alpha })
 }
 
 /// Compare two models on identical observations via $\text{AIC}_c$, Akaike weights, and evidence ratio.

@@ -1,6 +1,7 @@
 //! State, layout cache, and visible-row models for the results viewer.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use curvebook_doc::{PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId};
 use egui::{Pos2, Rect};
@@ -132,6 +133,9 @@ pub struct ResultsViewEguiState {
     pub dragging_selection: bool,
     pub context_menu: Option<(SheetId, usize, Pos2)>,
     pub collapsed_sections: BTreeSet<String>,
+    /// Monotonic revision bumped whenever `collapsed_sections` is toggled through the table UI (`CB-327`).
+    #[doc(hidden)]
+    pub collapsed_sections_rev: u64,
     pub tab_strip_scroll_x: f32,
     pub tab_overflow_open: bool,
     pub active_find_matches: Option<ResultsFindHighlight>,
@@ -383,6 +387,60 @@ impl ResultVisibleRows {
     pub fn prev_data_row(&self, from_vis: usize) -> Option<(usize, usize)> {
         let end = from_vis.min(self.rows.len());
         self.rows[..end].iter().enumerate().rev().find(|(_, r)| !r.is_section).map(|(i, r)| (i, r.raw_row))
+    }
+}
+
+/// Compute a fast deterministic FNV-1a fingerprint of `collapsed_sections` (`CB-327`).
+/// Returns `0` in O(1) when empty so common uncollapsed result tabs pay zero loop work.
+pub(super) fn collapsed_sections_fingerprint(collapsed_sections: &BTreeSet<String>) -> u64 {
+    if collapsed_sections.is_empty() {
+        return 0;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for key in collapsed_sections {
+        for &b in key.as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Cached [`ResultVisibleRows`] stored in `egui::Context` temp data keyed by sheet, tab, mutation
+/// sequence, row count, and collapsed-section state (`CB-327`).
+#[derive(Debug, Clone)]
+pub(super) struct CachedResultVisibleRows {
+    pub(super) sheet_id: SheetId,
+    pub(super) tab_idx: usize,
+    pub(super) mutation_seq: u64,
+    pub(super) tab_id: String,
+    pub(super) row_count: usize,
+    pub(super) collapsed_sections_rev: u64,
+    pub(super) collapsed_count: usize,
+    pub(super) collapsed_hash: u64,
+    pub(super) visible_rows: Arc<ResultVisibleRows>,
+}
+
+impl CachedResultVisibleRows {
+    pub(super) fn matches(
+        &self,
+        sheet_id: &SheetId,
+        tab_idx: usize,
+        mutation_seq: u64,
+        tab: &ResultTab,
+        state: &ResultsViewEguiState,
+        collapsed_hash: u64,
+    ) -> bool {
+        self.sheet_id == *sheet_id
+            && self.tab_idx == tab_idx
+            && self.mutation_seq == mutation_seq
+            && self.tab_id == tab.id
+            && self.row_count == tab.rows.len()
+            && self.collapsed_sections_rev == state.collapsed_sections_rev
+            && self.collapsed_count == state.collapsed_sections.len()
+            && self.collapsed_hash == collapsed_hash
     }
 }
 

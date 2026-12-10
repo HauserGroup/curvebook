@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 
+use super::OoxmlFigureImage;
 use crate::error::FormatError;
 use crate::xml::is_valid_xml10_char;
 use crate::zip::{ZipLimits, ZipWriter};
@@ -137,6 +138,14 @@ pub(crate) struct OpcPackage {
     max_total_bytes: usize,
 }
 
+struct MediaTarget<'a> {
+    media_dir: &'a str,
+    rel_prefix: &'a str,
+    media_counter: &'a mut usize,
+    next_rel_num: &'a mut usize,
+    rels: &'a mut Vec<OpcRelationship>,
+}
+
 impl OpcPackage {
     pub(crate) fn new(max_parts: usize, max_total_bytes: usize) -> Result<Self, FormatError> {
         if max_parts == 0 || max_parts > MAX_OOXML_PARTS {
@@ -206,6 +215,48 @@ impl OpcPackage {
         self.add_root_rel(OpcRelationship::new("rId2", REL_CORE_PROPS, "docProps/core.xml"));
         self.add_root_rel(OpcRelationship::new("rId3", REL_EXTENDED_PROPS, "docProps/app.xml"));
         Ok(())
+    }
+
+    fn add_media_asset(&mut self, ext: &str, content_type: &str, bytes: &[u8], target: &mut MediaTarget<'_>) -> Result<String, FormatError> {
+        self.register_default_type(ext, content_type);
+        *target.media_counter = target.media_counter.saturating_add(1);
+        let file_name = format!("image{}.{ext}", *target.media_counter);
+        self.add_part(format!("{}/{file_name}", target.media_dir), None, bytes.to_vec())?;
+        let rid = format!("rId{}", *target.next_rel_num);
+        *target.next_rel_num = target.next_rel_num.saturating_add(1);
+        target.rels.push(OpcRelationship::new(&rid, REL_IMAGE, format!("{}/{file_name}", target.rel_prefix)));
+        Ok(rid)
+    }
+
+    /// Register embedded figure media bytes (`PNG+SVG`, `EMF`, or `PNG`) under `media_dir`
+    /// (for example `"word/media"` or `"ppt/media"`), append corresponding `REL_IMAGE`
+    /// relationships referencing `rel_prefix` (`"media"` or `"../media"`), and return
+    /// `(primary_rid, optional_svg_rid)`.
+    pub(crate) fn register_figure_media(
+        &mut self,
+        image: &OoxmlFigureImage,
+        media_dir: &str,
+        rel_prefix: &str,
+        media_counter: &mut usize,
+        next_rel_num: &mut usize,
+        rels: &mut Vec<OpcRelationship>,
+    ) -> Result<(String, Option<String>), FormatError> {
+        let mut target = MediaTarget { media_dir, rel_prefix, media_counter, next_rel_num, rels };
+        match image {
+            OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes } => {
+                let png_rid = self.add_media_asset("png", CT_PNG, png_bytes, &mut target)?;
+                let svg_rid = self.add_media_asset("svg", CT_SVG, svg_bytes, &mut target)?;
+                Ok((png_rid, Some(svg_rid)))
+            }
+            OoxmlFigureImage::Emf { emf_bytes } => {
+                let emf_rid = self.add_media_asset("emf", CT_EMF, emf_bytes, &mut target)?;
+                Ok((emf_rid, None))
+            }
+            OoxmlFigureImage::PngOnly { png_bytes } => {
+                let png_rid = self.add_media_asset("png", CT_PNG, png_bytes, &mut target)?;
+                Ok((png_rid, None))
+            }
+        }
     }
 
     /// Finalize `[Content_Types].xml` and `_rels/.rels` and pack all entries deterministically.

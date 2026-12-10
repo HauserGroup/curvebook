@@ -85,6 +85,6 @@ pub use identifiability::{
 pub(crate) use layout::try_alloc_square_f64_matrix;
 pub use layout::{MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS};
 pub use results::{
-    FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, ModelComparisonOutcome, ModelComparisonResult,
-    NonlinearFitResult, PoissonNonlinearGof, SolverConfig,
+    FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, LikelihoodCriteriaAvailability, ModelComparisonOutcome,
+    ModelComparisonResult, NonlinearFitResult, PoissonNonlinearGof, SolverConfig,
 };

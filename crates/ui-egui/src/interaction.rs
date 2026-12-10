@@ -1601,15 +1601,13 @@ fn sync_edit_params_text_field(app: &mut UiApp, fid: &str, text: &str) {
             };
             let is_pca = ep.draft.as_ref().is_some_and(|s| matches!(s.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })));
             if is_pca {
-                ep.pca_predictors.clone_from(&cols);
-                if ep.pcr_outcome_column.is_some_and(|y| ep.pca_predictors.contains(&y)) {
-                    ep.pcr_outcome_column = None;
-                }
+                ep.mv_corr.pca_predictors.clone_from(&cols);
+                ep.mv_corr.clear_overlapping_pcr_outcome(&[]);
             }
             if let Some(spec) = &mut ep.draft {
                 spec.selected_data_sets = cols;
                 if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &mut spec.kind {
-                    *pcr_outcome_column = ep.pcr_outcome_column;
+                    *pcr_outcome_column = ep.mv_corr.pcr_outcome_column;
                 }
             }
         }

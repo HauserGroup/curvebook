@@ -25,7 +25,7 @@ pub const LANDING_PAGES: &[&str] = &[
     "privacy.html",
 ];
 pub const COMMITTED_SITE_FILES: &[&str] = &["404.html", "site.css"];
-pub const GENERATED_SITE_FILES: &[&str] = &["sitemap.xml", "llms.txt", "llms-full.txt"];
+pub const GENERATED_SITE_FILES: &[&str] = &["sitemap.xml", "llms.txt", "llms-full.txt", "agents.md", "skill.md", ".well-known/mcp/server-card.json"];
 pub const MANUAL_ROOT_SUBDIR: &str = "_root";
 pub const SITE_DIRS: &[&str] = &["images"];
 const SNAPSHOT_EXCLUDED_FILES: &[&str] = &["manifest.json"];
@@ -191,7 +191,7 @@ fn publish_entries(root: &Path, manual_dir: Option<&Path>) -> Result<Vec<StagedE
     if manual_page_count == 0 {
         return Err(format!("manual directory `{}` contains no snapshot pages (`latest/` or `v<major>.<minor>/`)", manual_root.display()));
     }
-    if let Some(md) = entries.keys().find(|rel| rel.ends_with(".md")) {
+    if let Some(md) = entries.keys().find(|rel| rel.ends_with(".md") && !GENERATED_SITE_FILES.contains(&rel.as_str())) {
         return Err(format!("{md}: Markdown sources are never published on Pages"));
     }
     Ok(entries.into_iter().map(|(site_rel, source_path)| StagedEntry { site_rel, source_path }).collect())
@@ -328,7 +328,10 @@ pub fn stage_with_manual(root: &Path, manual_dir: Option<&Path>, out_dir: &Path)
     let extra = if let Some(domain) = CUSTOM_DOMAIN {
         write_atomic(&out_dir.join("CNAME"), format!("{}\n", domain.trim()).as_bytes())
             .map_err(|e| format!("write {}/CNAME: {e}", out_dir.display()))?;
-        let robots = format!("User-agent: *\nAllow: /\n\nSitemap: {}/sitemap.xml\n", SITE_BASE_URL.trim_end_matches('/'));
+        let base = SITE_BASE_URL.trim_end_matches('/');
+        let robots = format!(
+            "User-agent: *\nAllow: /\n\nSitemap: {base}/sitemap.xml\n# AI agent discovery:\n# {base}/llms.txt\n# {base}/agents.md\n# {base}/skill.md\n# {base}/.well-known/mcp/server-card.json\n"
+        );
         write_atomic(&out_dir.join("robots.txt"), robots.as_bytes()).map_err(|e| format!("write {}/robots.txt: {e}", out_dir.display()))?;
         2
     } else {
@@ -460,6 +463,9 @@ mod tests {
             ("docs/images/a.png", "png"),
             ("target/docs-manual/_root/llms.txt", "# CurveBook\n"),
             ("target/docs-manual/_root/llms-full.txt", "# Full\n"),
+            ("target/docs-manual/_root/agents.md", "# CurveBook — Agent Setup Guide\n"),
+            ("target/docs-manual/_root/skill.md", "# CurveBook Agent Skill\n"),
+            ("target/docs-manual/_root/.well-known/mcp/server-card.json", "{}\n"),
             (
                 "target/docs-manual/_root/sitemap.xml",
                 "<urlset><url><loc>https://curvebook.org/</loc></url><url><loc>https://curvebook.org/manual/latest/files.html</loc></url></urlset>",
@@ -487,11 +493,24 @@ mod tests {
     fn publish_stage_manual_dir_and_html_guards() {
         let root = seed("stage");
         let files = check_publish_set(root.path()).unwrap();
-        assert!(files.len() == 28 && !files.iter().any(|f| f.ends_with("manifest.json") || f.ends_with(".md")));
+        assert!(
+            files.len() == 31
+                && files.iter().any(|f| f == "agents.md")
+                && files.iter().any(|f| f == "skill.md")
+                && files.iter().any(|f| f == ".well-known/mcp/server-card.json")
+                && !files.iter().any(|f| f.ends_with("manifest.json") || (f.ends_with(".md") && f != "agents.md" && f != "skill.md"))
+        );
         let out = root.join("_site");
-        assert_eq!(stage(root.path(), &out).unwrap(), 30);
+        assert_eq!(stage(root.path(), &out).unwrap(), 33);
         assert_eq!(std::fs::read_to_string(out.join("CNAME")).unwrap(), "curvebook.org\n");
-        assert!(std::fs::read_to_string(out.join("robots.txt")).unwrap().contains("Sitemap: https://curvebook.org/sitemap.xml"));
+        let robots = std::fs::read_to_string(out.join("robots.txt")).unwrap();
+        assert!(
+            robots.contains("Sitemap: https://curvebook.org/sitemap.xml")
+                && robots.contains("https://curvebook.org/llms.txt")
+                && robots.contains("https://curvebook.org/agents.md")
+                && robots.contains("https://curvebook.org/skill.md")
+                && robots.contains("https://curvebook.org/.well-known/mcp/server-card.json")
+        );
         assert!(!out.join("ROADMAP.md").exists() && !out.join("manual/latest/manifest.json").exists());
         assert!(stage(root.path(), &out).unwrap_err().contains("must be empty"));
         assert!(stage(root.path(), &root.join("_site/../docs/sub")).unwrap_err().contains("outside docs/"));
@@ -501,7 +520,7 @@ mod tests {
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(root.join("target/docs-manual"), &moved).unwrap();
         assert!(check_publish_set(root.path()).unwrap_err().contains("--build-manual"));
-        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 28);
+        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 31);
         assert_eq!(
             parse_args(&["--manual-dir=x", "--check"].map(String::from)).unwrap(),
             StageCli { manual_dir: Some(PathBuf::from("x")), action: StageAction::Check }

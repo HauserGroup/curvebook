@@ -7,14 +7,14 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
-use crate::dialogs_canvas::EditAnalysisParametersState;
+use crate::dialogs_canvas::{EditAnalysisParametersState, toggle_sorted_col};
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r1_paired_or_matched_allowed, r7_correlation_heatmap_toggle, r10_pcr_outcome_column};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
-use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet, toggle_sorted_col};
+use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
 
 pub(super) fn render_factorial_anova_design(
     ui: &mut Ui,
@@ -143,7 +143,7 @@ fn render_pca_design_controls(form: &mut FormCtx<'_>, mvx: MultivariateDesignCtx
     form.check_list(
         [
             CheckItem::new("edit.pca.parallel", "Horn's Monte Carlo parallel analysis", parallel_analysis_seed.is_some(), true),
-            CheckItem::new("edit.pca.biplot", tr(form.tokens.locale, "pca.generate_biplot"), ep.pca_biplot, false),
+            CheckItem::new("edit.pca.biplot", tr(form.tokens.locale, "pca.generate_biplot"), ep.mv_corr.pca_biplot, false),
         ],
         |is_parallel| {
             if is_parallel {
@@ -160,7 +160,7 @@ fn render_pca_design_controls(form: &mut FormCtx<'_>, mvx: MultivariateDesignCtx
     if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::MultipleVariables(mv_tbl) = &ds.archetype
     {
-        let selected_outcome = pcr_outcome_column.or(ep.pcr_outcome_column);
+        let selected_outcome = pcr_outcome_column.or(ep.mv_corr.pcr_outcome_column);
         form.ui.add_space(4.0);
         form.section_title("Optional PCR Outcome Variable (Supervised Mode)");
         let items = mv_tbl.variables.iter().enumerate().filter_map(|(idx, var)| {
@@ -218,20 +218,20 @@ pub(super) fn render_multivariate_design_controls(
             if form.modal_checkbox(
                 "edit.corr.all_pairs",
                 "All pairwise matrix (enables correlation heatmap)",
-                ep.correlation_all_pairs,
+                ep.mv_corr.correlation_all_pairs,
                 &ControlEnablement::enabled(),
             ) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::ToggleCorrAllPairs));
             }
-            if !ep.correlation_all_pairs {
+            if !ep.mv_corr.correlation_all_pairs {
                 form.ui.label(
                     egui::RichText::new("Engine computes all selected column pairs; unchecking disables heatmap graph creation.")
                         .small()
                         .color(form.tokens.text_muted),
                 );
             }
-            let heat_en = r7_correlation_heatmap_toggle(ep.correlation_all_pairs);
-            if form.modal_checkbox("edit.corr.heatmap", "Generate correlation heatmap graph", ep.correlation_heatmap, &heat_en) {
+            let heat_en = r7_correlation_heatmap_toggle(ep.mv_corr.correlation_all_pairs);
+            if form.modal_checkbox("edit.corr.heatmap", "Generate correlation heatmap graph", ep.mv_corr.correlation_heatmap, &heat_en) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::ToggleCorrHeatmap));
             }
         }
@@ -304,7 +304,7 @@ pub(super) fn render_multivariate_design_controls(
             if form.modal_checkbox(
                 "edit.cluster.dendrogram",
                 tr(form.tokens.locale, "cluster.generate_dendrogram"),
-                ep.clustering_dendrogram,
+                ep.mv_corr.clustering_dendrogram,
                 &ControlEnablement::enabled(),
             ) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::ToggleClusteringDendrogram));

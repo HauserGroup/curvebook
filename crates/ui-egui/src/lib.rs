@@ -63,10 +63,10 @@ pub use i18n::{
     normalize_beta_gui_locale, normalize_locale, tr, tr_or_fallback,
 };
 pub use import_state::{
-    ImportCommitMode, ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage,
-    PreviewXlsxSheetInfo, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest,
-    SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions,
-    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo, XlsxSheetSelection,
+    ImportCommitMode, ImportOriginKind, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage, SpreadsheetFileKind,
+    SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable,
+    SpreadsheetReshapeKind, SpreadsheetReshapeOptions, SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions,
+    XlsxSheetInfo,
 };
 pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, ScreenshotRegionTarget, UiTreeSnapshot, ZLayer};
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};
@@ -124,6 +124,8 @@ pub fn is_figure_export_command(command_id: &str) -> bool {
             | "export.png"
             | "export.tiff"
             | "export.jpg"
+            | "export.pptx"
+            | "export.docx"
             | "graph.exportSvg"
             | "graph.exportPdf"
             | "graph.exportPng"
@@ -1833,6 +1835,60 @@ impl UiApp {
             .flatten()
             .and_then(|val| val.get("copied_text").and_then(serde_json::Value::as_str).map(ToOwned::to_owned))
             .filter(|s| !s.is_empty())
+    }
+
+    pub(crate) fn execute_session_ui_cmd_with_journal<B: curvebook_format::JournalBackend>(
+        &mut self,
+        journal: &mut curvebook_format::CrashRecoveryJournal<B>,
+        command_id: &str,
+        params: serde_json::Value,
+    ) -> Result<CommandOutcome, EngineError> {
+        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
+            session.execute_and_record(journal, command_id, params)
+        })?;
+        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+    }
+
+    pub(crate) fn execute_session_typed_cmd_with_journal<B: curvebook_format::JournalBackend>(
+        &mut self,
+        journal: &mut curvebook_format::CrashRecoveryJournal<B>,
+        cmd: curvebook_engine::EngineCommand,
+    ) -> Result<CommandOutcome, EngineError> {
+        let command_id = cmd.command_id();
+        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
+            session.execute_typed_and_record(journal, cmd)
+        })?;
+        Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
+    }
+
+    /// Take the next pending buffered trailing-studio command using disjoint field borrows,
+    /// avoiding a full [`curvebook_doc::ProjectDocument`] clone (`CB-344`).
+    pub fn take_buffered_studio_command(&mut self, queued_only: bool) -> Option<(&'static str, serde_json::Value)> {
+        let doc = self.session.document();
+        if queued_only {
+            self.egui_views.trailing_studio.take_next_queued_buffered_command(doc)
+        } else {
+            self.egui_views.trailing_studio.take_pending_buffered_command(doc)
+        }
+    }
+
+    /// Prepare the active data sheet's clipboard selection as TSV using disjoint field borrows,
+    /// avoiding a full [`curvebook_doc::ProjectDocument`] clone (`CB-344`).
+    ///
+    /// Returns `Ok(None)` when the active sheet is not a data sheet.
+    ///
+    /// # Errors
+    /// Returns an error if serializing the selected cells to TSV fails.
+    pub fn prepare_active_data_sheet_clipboard_tsv(&self) -> Result<Option<String>, String> {
+        let doc = self.session.document();
+        let Some(sheet_id) = doc.active_sheet_id.as_ref() else {
+            return Ok(None);
+        };
+        let Some(ds) = doc.data_sheet(sheet_id) else {
+            return Ok(None);
+        };
+        let dec = self.locale_preset.decimal_separator;
+        self.grid.prepare_clipboard_selection(ds, dec).map(|sel| Some(sel.tsv))
     }
 }
 

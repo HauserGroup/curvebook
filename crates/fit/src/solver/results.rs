@@ -2,6 +2,7 @@
 //!
 //! References:
 //! - Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
+//! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 
 use std::num::NonZeroUsize;
@@ -128,6 +129,29 @@ impl SolverConfig {
     pub const fn uses_predicted_y_weighting(&self) -> bool {
         matches!(self.weighting_source, WeightingSource::PredictedY)
             && matches!(self.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
+    }
+
+    /// Return `true` when fixed-weight [`WeightingSource::PredictedY`] IRLS is active and
+    /// Gaussian likelihood-based criteria (`AICc`, `BIC`, `LRT`) must be withheld (`R30.11`).
+    ///
+    /// Poisson deviance fits ignore `weighting_source` (using exact Poisson MLE IRLS), and
+    /// [`FitMethod::RobustCauchy`] suppresses all parametric inference under
+    /// [`InferenceAvailability::NotApplicableInRobustMode`].
+    #[must_use]
+    pub const fn withholds_likelihood_criteria_in_predicted_y_irls(&self) -> bool {
+        self.uses_predicted_y_weighting() && matches!(self.method, FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. })
+    }
+
+    /// Resolve [`LikelihoodCriteriaAvailability`] for this solver configuration.
+    #[must_use]
+    pub const fn likelihood_criteria_availability(&self) -> LikelihoodCriteriaAvailability {
+        if matches!(self.method, FitMethod::RobustCauchy) {
+            LikelihoodCriteriaAvailability::NotApplicableInRobustMode
+        } else if self.withholds_likelihood_criteria_in_predicted_y_irls() {
+            LikelihoodCriteriaAvailability::WithheldInPredictedYIrls
+        } else {
+            LikelihoodCriteriaAvailability::Available
+        }
     }
 
     /// Resolve effective ROUT outlier handling policy from `method` and `outlier_handling`.
@@ -280,6 +304,53 @@ impl InferenceAvailability {
         match self {
             Self::Available => "Available",
             Self::NotApplicableInRobustMode => "NotApplicableInRobustMode",
+        }
+    }
+}
+
+/// Availability of Gaussian likelihood-based model-selection criteria (`AICc`, `BIC`, and
+/// `Extra-SS F` / `AICc` / `LRT` model comparisons) for a nonlinear fit (`R30.11`).
+///
+/// Under [`WeightingSource::PredictedY`] with response-dependent weighting (`1/Y^2`, `1/|Y|`,
+/// `1/|Y|^k`), CurveBook estimates parameters via fixed-weight iteratively reweighted least
+/// squares (IRLS; Carroll & Ruppert 1988). Because fixed-weight IRLS updates do not in general
+/// maximize the prediction-dependent Gaussian log-likelihood, evaluating Gaussian `AICc`, `BIC`,
+/// or `LRT` at the IRLS fixed point can score a suboptimal likelihood. Those likelihood criteria
+/// are withheld with [`Self::WithheldInPredictedYIrls`], while IRLS point estimates, GLS
+/// standard errors/CIs, residuals, weighted SS, and $R^2$ remain available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum LikelihoodCriteriaAvailability {
+    /// Likelihood-based criteria (`AICc`, `BIC`, and applicable model comparisons) are valid when estimable.
+    #[default]
+    Available,
+    /// Likelihood-based criteria are withheld because regression used [`FitMethod::RobustCauchy`].
+    NotApplicableInRobustMode,
+    /// Gaussian likelihood criteria (`AICc`, `BIC`, and `F` / `AICc` / `LRT` comparisons) are
+    /// withheld because fixed-weight [`WeightingSource::PredictedY`] IRLS does not maximize the
+    /// prediction-dependent Gaussian log-likelihood (`R30.11`).
+    WithheldInPredictedYIrls,
+}
+
+impl LikelihoodCriteriaAvailability {
+    /// Return `true` when likelihood-based criteria (`AICc`, `BIC`, `LRT`) are valid when estimable.
+    #[must_use]
+    pub const fn is_available(self) -> bool {
+        matches!(self, Self::Available)
+    }
+
+    /// Return `true` when Gaussian likelihood criteria were withheld for fixed-weight `PredictedY` IRLS.
+    #[must_use]
+    pub const fn is_withheld_in_predicted_y_irls(self) -> bool {
+        matches!(self, Self::WithheldInPredictedYIrls)
+    }
+
+    /// Canonical machine-readable status string for diagnostics, JSON payloads, and reports.
+    #[must_use]
+    pub const fn status_code(self) -> &'static str {
+        match self {
+            Self::Available => "Available",
+            Self::NotApplicableInRobustMode => "NotApplicableInRobustMode",
+            Self::WithheldInPredictedYIrls => "WithheldInPredictedYIrls",
         }
     }
 }
@@ -498,12 +569,15 @@ pub struct FittedDatasetResult {
     /// Objective value (weighted residual SS or Poisson deviance) for this dataset (`NaN` if unpopulated).
     #[serde(default = "default_nan_f64", deserialize_with = "deserialize_f64_or_nan")]
     pub weighted_ss: f64,
-    /// Per-dataset corrected Akaike Information Criterion (`None` when robust Cauchy or insufficient DF).
+    /// Per-dataset corrected Akaike Information Criterion (`None` when robust Cauchy, fixed-weight `PredictedY` IRLS, or insufficient DF).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aic_c: Option<f64>,
-    /// Per-dataset Schwarz Bayesian Information Criterion (`None` when robust Cauchy or zero obs).
+    /// Per-dataset Schwarz Bayesian Information Criterion (`None` when robust Cauchy, fixed-weight `PredictedY` IRLS, or zero obs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bic: Option<f64>,
+    /// Availability of Gaussian/Poisson likelihood-based criteria (`AICc`, `BIC`) for this dataset (`R30.11`).
+    #[serde(default)]
+    pub likelihood_criteria_availability: LikelihoodCriteriaAvailability,
     /// Per-dataset D'Agostino–Pearson / Shapiro–Wilk residual normality test (`None` when disabled/insufficient N).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normality: Option<NormalityTestResult>,
@@ -578,7 +652,8 @@ impl FittedDatasetResult {
     }
 }
 
-/// Model comparison output (`Extra-SS F`, `AICc`, Likelihood Ratio Test, or `NotApplicableInRobustMode`).
+/// Model comparison output (`Extra-SS F`, `AICc`, Likelihood Ratio Test, `NotNested`,
+/// `NotApplicableInPredictedYIrls`, or `NotApplicableInRobustMode`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum ModelComparisonOutcome {
     /// Nested least-squares Extra-Sum-of-Squares *F*-test outcome.
@@ -621,13 +696,22 @@ pub enum ModelComparisonOutcome {
         /// Explanation of why F-test / LRT p-values were withheld and remediation guidance.
         reason: String,
     },
+    /// Model comparison (`Extra-SS F`, `AICc`, or Likelihood Ratio Test) was withheld because
+    /// fixed-weight [`WeightingSource::PredictedY`] IRLS does not maximize the prediction-dependent
+    /// Gaussian log-likelihood and uses model-dependent observation weights (`R30.11`).
+    NotApplicableInPredictedYIrls {
+        /// Identifier or label of the comparison test requested by the caller.
+        requested_test: String,
+        /// Explanation of why Gaussian likelihood / F model comparisons were withheld and remediation guidance.
+        reason: String,
+    },
 }
 
 impl ModelComparisonOutcome {
     /// Return `true` if a statistical model comparison test was computed.
     #[must_use]
     pub const fn is_applicable(&self) -> bool {
-        !matches!(self, Self::NotApplicableInRobustMode { .. } | Self::NotNested { .. })
+        !matches!(self, Self::NotApplicableInRobustMode { .. } | Self::NotNested { .. } | Self::NotApplicableInPredictedYIrls { .. })
     }
 
     /// Typed inference availability status for this comparison outcome.
@@ -639,7 +723,22 @@ impl ModelComparisonOutcome {
             | Self::Aicc(_)
             | Self::LikelihoodRatioTest(_)
             | Self::PreferredWellDefinedFit { .. }
-            | Self::NotNested { .. } => InferenceAvailability::Available,
+            | Self::NotNested { .. }
+            | Self::NotApplicableInPredictedYIrls { .. } => InferenceAvailability::Available,
+        }
+    }
+
+    /// Typed likelihood-criteria availability status for this comparison outcome (`R30.11`).
+    #[must_use]
+    pub const fn likelihood_criteria_availability(&self) -> LikelihoodCriteriaAvailability {
+        match self {
+            Self::NotApplicableInRobustMode { .. } => LikelihoodCriteriaAvailability::NotApplicableInRobustMode,
+            Self::NotApplicableInPredictedYIrls { .. } => LikelihoodCriteriaAvailability::WithheldInPredictedYIrls,
+            Self::ExtraSumOfSquaresF(_)
+            | Self::Aicc(_)
+            | Self::LikelihoodRatioTest(_)
+            | Self::PreferredWellDefinedFit { .. }
+            | Self::NotNested { .. } => LikelihoodCriteriaAvailability::Available,
         }
     }
 }
@@ -737,10 +836,13 @@ pub struct NonlinearFitResult {
     /// (populated under [`FitMethod::PoissonDeviance`], `None` otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poisson_gof: Option<PoissonNonlinearGof>,
-    /// Corrected Akaike Information Criterion ($\text{AIC}_c$, Burnham & Anderson 2002); `None` when `RobustCauchy` or insufficient residual df.
+    /// Corrected Akaike Information Criterion ($\text{AIC}_c$, Burnham & Anderson 2002); `None` when `RobustCauchy`, fixed-weight `PredictedY` IRLS, or insufficient residual df.
     pub aic_c: Option<f64>,
-    /// Schwarz Bayesian Information Criterion ($\text{BIC}$); `None` when `RobustCauchy` or zero observations.
+    /// Schwarz Bayesian Information Criterion ($\text{BIC}$); `None` when `RobustCauchy`, fixed-weight `PredictedY` IRLS, or zero observations.
     pub bic: Option<f64>,
+    /// Availability of Gaussian/Poisson likelihood-based criteria (`AICc`, `BIC`, `LRT`) for this fit (`R30.11`).
+    #[serde(default)]
+    pub likelihood_criteria_availability: LikelihoodCriteriaAvailability,
     /// Estimated free parameters with SEs, profile/Wald CIs, dependencies, Hougaard skewness, and boundary notes.
     pub parameters: Vec<FittedParameterSummary>,
     /// Fixed constants, hooked values, and equal-bound parameters `(name, value, notes)` consuming `0` free parameters.
@@ -796,22 +898,38 @@ impl NonlinearFitResult {
         self.fit_method == FitMethod::RobustCauchy || self.inference_availability.is_not_applicable_in_robust_mode()
     }
 
+    /// Return `true` when Gaussian likelihood-based criteria (`AICc`, `BIC`, `LRT`) are withheld
+    /// because this fit used fixed-weight `WeightingSource::PredictedY` IRLS (`R30.11`).
+    #[must_use]
+    pub fn is_predicted_y_irls_withheld(&self) -> bool {
+        self.likelihood_criteria_availability.is_withheld_in_predicted_y_irls()
+            || (!self.is_robust_cauchy() && self.fit_method != FitMethod::PoissonDeviance && self.predicted_y_neg_log_weight_sum.is_some())
+    }
+
     /// Typed residual standard deviation (`None` in pure Robust Cauchy mode or when non-finite).
     #[must_use]
     pub fn rsd_option(&self) -> Option<f64> {
         (!self.is_robust_cauchy() && self.rsd.is_finite()).then_some(self.rsd)
     }
 
-    /// Typed corrected Akaike information criterion (`None` in pure Robust Cauchy mode).
+    /// Typed corrected Akaike information criterion (`None` in pure Robust Cauchy mode or fixed-weight `PredictedY` IRLS).
     #[must_use]
     pub fn aic_c_option(&self) -> Option<f64> {
-        if self.is_robust_cauchy() { None } else { self.aic_c }
+        if self.is_robust_cauchy() || !self.likelihood_criteria_availability.is_available() || self.is_predicted_y_irls_withheld() {
+            None
+        } else {
+            self.aic_c
+        }
     }
 
-    /// Typed Bayesian information criterion (`None` in pure Robust Cauchy mode).
+    /// Typed Bayesian information criterion (`None` in pure Robust Cauchy mode or fixed-weight `PredictedY` IRLS).
     #[must_use]
     pub fn bic_option(&self) -> Option<f64> {
-        if self.is_robust_cauchy() { None } else { self.bic }
+        if self.is_robust_cauchy() || !self.likelihood_criteria_availability.is_available() || self.is_predicted_y_irls_withheld() {
+            None
+        } else {
+            self.bic
+        }
     }
 
     /// Typed asymptotic covariance access, returning `Err(InferenceAvailability::NotApplicableInRobustMode)`

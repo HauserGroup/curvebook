@@ -26,13 +26,14 @@
 //!
 //! Reference: Thompson, I. J. & Barnett, A. R. (1986). Coulomb and Bessel functions of complex arguments and order. *Journal of Computational Physics* 64(2), 490–509.
 //!
-//! Module layout: resource limits (`limits`), syntax and bytecode types (`ast`), ODE integration and
-//! budgets (`ode`), the compiled model (`model`), the implicit-equation solver (`implicit`), statement
-//! and section parsing (`statements`), the tokenizer (`lexer`), the expression parser (`parser`),
-//! bytecode compilation (`compile`), the stack VM (`vm`), and special functions (`special`). Every
-//! public item is re-exported here.
+//! Module layout: resource limits (`limits`), scoped thread-local budgets (`budget`), syntax and
+//! bytecode types (`ast`), ODE integration and budgets (`ode`), the compiled model (`model`), the
+//! implicit-equation solver (`implicit`), statement and section parsing (`statements`), the
+//! tokenizer (`lexer`), the expression parser (`parser`), bytecode compilation (`compile`), the
+//! stack VM (`vm`), and special functions (`special`). Every public item is re-exported here.
 
 mod ast;
+mod budget;
 mod compile;
 mod implicit;
 mod lexer;

@@ -1424,3 +1424,83 @@ fn solver_enforces_parameter_and_covariance_matrix_dimension_caps() {
     // oracle: analytical (exact line evaluation has zero RSS)
     assert_approx_eq(fit_plot.rss, 0.0, 1e-12, 1e-12, "built-in plot_function_only RSS");
 }
+
+#[test]
+fn cb_320_unsorted_irls_fits_match_sorted_order_across_all_irls_modes() {
+    use curvebook_doc::WeightingSource;
+
+    let model = dsl_compile("Y = A * exp(-K * X) + B");
+    let xs_sorted: [f64; 10] = [0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+    let ys_clean: Vec<f64> =
+        xs_sorted.iter().enumerate().map(|(i, &x)| 80.0 * (-0.35_f64 * x).exp() + 12.0 + if i % 2 == 0 { 0.4 } else { -0.4 }).collect();
+    let mut ys_outlier = ys_clean.clone();
+    ys_outlier[4] += 180.0;
+
+    // Deterministic permutation scrambling X order (exercises precomputed `sweep_order` across all IRLS solvers).
+    let perm = [7, 2, 9, 0, 5, 1, 8, 4, 3, 6];
+    let xs_perm: Vec<f64> = perm.iter().map(|&i| xs_sorted[i]).collect();
+    let ys_clean_perm: Vec<f64> = perm.iter().map(|&i| ys_clean[i]).collect();
+    let ys_outlier_perm: Vec<f64> = perm.iter().map(|&i| ys_outlier[i]).collect();
+
+    let base_rules = vec![
+        rule_local_bounds("A", Some(60.0), Some(1.0), Some(500.0)),
+        rule_local_bounds("K", Some(0.2), Some(1e-3), Some(5.0)),
+        rule_local_bounds("B", Some(5.0), Some(0.1), Some(200.0)),
+    ];
+
+    let modes: [(&str, FitMethod, WeightingScheme, WeightingSource, bool); 5] = [
+        ("RobustCauchy", FitMethod::RobustCauchy, WeightingScheme::None, WeightingSource::ObservedY, true),
+        ("RobustCauchy+PredY", FitMethod::RobustCauchy, WeightingScheme::RelativeSquare, WeightingSource::PredictedY, true),
+        ("ROUT", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, WeightingScheme::None, WeightingSource::ObservedY, true),
+        ("PredictedY-LS", FitMethod::LeastSquares, WeightingScheme::RelativeSquare, WeightingSource::PredictedY, false),
+        ("PoissonDeviance", FitMethod::PoissonDeviance, WeightingScheme::None, WeightingSource::ObservedY, false),
+    ];
+
+    for (label, method, weighting, weighting_source, use_outlier) in modes {
+        let cfg = SolverConfig {
+            method,
+            weighting,
+            weighting_source,
+            use_simplex_warm_start: true,
+            parameter_rules: base_rules.clone(),
+            compute_profile_ci: false,
+            compute_hougaard: false,
+            compute_bands: false,
+            ..SolverConfig::default()
+        };
+        let (ys_s, ys_p) = if use_outlier { (&ys_outlier, &ys_outlier_perm) } else { (&ys_clean, &ys_clean_perm) };
+        let fit_sorted = fit_with(&model, &[series_xy(0, "Sorted", &xs_sorted, ys_s)], &cfg);
+        let fit_unsorted = fit_with(&model, &[series_xy(0, "Unsorted", &xs_perm, ys_p)], &cfg);
+
+        assert_eq!(fit_sorted.status, FitStatus::Converged, "{label} sorted did not converge");
+        assert_eq!(fit_unsorted.status, FitStatus::Converged, "{label} unsorted did not converge");
+        assert_eq!(fit_sorted.n_outliers_excluded, fit_unsorted.n_outliers_excluded, "{label} outlier count mismatch");
+        for pname in ["A", "K", "B"] {
+            assert_approx_eq(param_val(&fit_unsorted, pname), param_val(&fit_sorted, pname), 1e-8, 1e-8, &format!("{label} {pname}"));
+        }
+        assert_approx_eq(fit_unsorted.weighted_ss, fit_sorted.weighted_ss, 1e-8, 1e-8, &format!("{label} weighted_ss"));
+    }
+
+    // Unsorted ODE observations under RobustCauchy + Nelder-Mead warm start converge accurately to analytical decay.
+    let ode_model = dsl_compile("Y0 = A0\ndY/dX = -k * Y");
+    let ode_xs: [f64; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let mut ode_ys: Vec<f64> = ode_xs.iter().map(|&x| 100.0 * (-0.4_f64 * x).exp()).collect();
+    ode_ys[3] += 150.0;
+    let ode_perm = [5, 1, 7, 0, 4, 2, 6, 3];
+    let ode_xs_p: Vec<f64> = ode_perm.iter().map(|&i| ode_xs[i]).collect();
+    let ode_ys_p: Vec<f64> = ode_perm.iter().map(|&i| ode_ys[i]).collect();
+    let ode_cfg = SolverConfig {
+        method: FitMethod::RobustCauchy,
+        use_simplex_warm_start: true,
+        parameter_rules: vec![rule_local_bounds("k", Some(0.25), Some(1e-3), Some(5.0)), rule_local_bounds("A0", Some(80.0), Some(1.0), Some(500.0))],
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        compute_bands: false,
+        ..SolverConfig::default()
+    };
+    let ode_fit = fit_with(&ode_model, &[series_xy(0, "OdeUnsorted", &ode_xs_p, &ode_ys_p)], &ode_cfg);
+    assert_eq!(ode_fit.status, FitStatus::Converged);
+    // oracle: analytical (Y0 = 100, k = 0.4 with single outlier at x = 3)
+    assert_approx_eq(param_val(&ode_fit, "A0"), 100.0, 1e-3, 1e-3, "unsorted ODE RobustCauchy A0");
+    assert_approx_eq(param_val(&ode_fit, "k"), 0.4, 1e-4, 1e-4, "unsorted ODE RobustCauchy k");
+}

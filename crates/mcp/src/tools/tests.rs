@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use curvebook_engine::cmd::{CommandGroup, Effects, registry};
 use serde_json::{Value, json};
 
-use super::{McpServerState, ToolAnnotations, ToolCallError, call_tool, encode_base64, list_tools, list_tools_for_state, run_guarded_tool};
+use curvebook_platform::base64::encode as encode_base64;
+
+use super::{McpServerState, ToolAnnotations, ToolCallError, call_tool, list_tools, list_tools_for_state, run_guarded_tool};
 use crate::toolsets::command_id_to_mcp_tool_name;
 use crate::ui_catalog::UI_COMMANDS;
 

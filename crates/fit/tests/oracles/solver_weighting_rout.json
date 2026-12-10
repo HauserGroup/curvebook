@@ -4,7 +4,7 @@
   "versions": {
     "R": "4.6.1"
   },
-  "notes": "Solver weighting, ROUT, replicate fit mode, multi-response, and Poisson/WLS GOF oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim.",
+  "notes": "Solver weighting, ROUT, replicate fit mode, multi-response, Poisson/WLS GOF, and Predicted-Y IRLS vs MLE oracles regenerated under pinned R 4.6.1 (R28.8, R30.11), preserving regression and published cases verbatim.",
   "cases": [
     {
       "id": "predicted_y_irls_relative_square",
@@ -404,7 +404,7 @@
     {
       "id": "predicted_y_jacobian_aicc_and_lrt",
       "kind": "regression",
-      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §3a (PredictedY IRLS Jacobian -sum ln w_i, AICc, LRT; tagged regression per Rule 1)",
+      "source": "crates/fit/tests/reference/fit_edge_and_core_oracles.R §3a (PredictedY IRLS converged -sum ln w_i diagnostic; AICc/BIC/LRT withheld per R30.11; tagged regression per Rule 1)",
       "inputs": {
         "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         "noise": [0.10000000000000001, -0.20000000000000001, 0.14999999999999999, -0.10000000000000001, 0.25, -0.29999999999999999, 0.20000000000000001, -0.40000000000000002, 0.29999999999999999, -0.20000000000000001]
@@ -422,35 +422,9 @@
             "abs_tol": 1.0000000000000001e-05,
             "rel_tol": 9.9999999999999995e-07
           }
-        },
-        {
-          "name": "lin_aicc",
-          "expected": 13.617356488778,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-05,
-            "rel_tol": 9.9999999999999995e-07
-          }
-        },
-        {
-          "name": "quad_aicc",
-          "expected": -5.9804971745540003,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-05,
-            "rel_tol": 9.9999999999999995e-07
-          }
-        },
-        {
-          "name": "lrt_statistic",
-          "expected": 25.597853663331001,
-          "comparator": {
-            "kind": "approx",
-            "abs_tol": 1.0000000000000001e-05,
-            "rel_tol": 9.9999999999999995e-07
-          }
         }
-      ]
+      ],
+      "notes": "Under R30.11 (CB-284 Option B), Gaussian AICc, BIC, and LRT are withheld for fixed-weight Predicted-Y IRLS while the converged log-weight sum diagnostic remains pinned."
     },
     {
       "id": "shared_robust_apportioned_ds_rsdr",
@@ -697,6 +671,111 @@
         }
       ],
       "notes": "Fig. 16 prints simulated Y values rounded to 1 decimal place, shifting OLS K by ~8e-4 and Plateau by ~0.35 relative to full-precision inputs (confirmed by R stats::nls)."
+    },
+    {
+      "id": "predicted_y_straight_line_mle_vs_irls",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/solver_weighting_rout.R §predicted_y_straight_line_mle_vs_irls (R 4.6.1 stats::optim BFGS + stats::nlminb vs nlme::gls varPower(fixed = 1))",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "y": [1.2, 4.7999999999999998, 3.5, 10.199999999999999, 6.4000000000000004, 15.800000000000001, 9.0999999999999996, 22, 12.6, 28.5]
+      },
+      "settings": {
+        "model": "straight_line",
+        "weighting": "RelativeSquare",
+        "weighting_source": "PredictedY"
+      },
+      "assertions": [
+        {
+          "name": "mle_intercept",
+          "expected": -1.1185987835997571,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "mle_slope",
+          "expected": 2.2906725674578281,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "q_mle_at_mle",
+          "expected": 20.709238499510953,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "irls_intercept",
+          "expected": -0.96111372511409954,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "irls_slope",
+          "expected": 2.2357268461370077,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "irls_weighted_ss",
+          "expected": 1.0424113140872628,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "irls_neg_log_w_sum",
+          "expected": 43.404098666879541,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "q_mle_at_irls",
+          "expected": 20.793613743461123,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "q_gap",
+          "expected": 0.084375243950169931,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1.0000000000000001e-05
+          }
+        },
+        {
+          "name": "irls_intercept_se",
+          "expected": 0.63427297744000555,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "irls_slope_se",
+          "expected": 0.33150636111786408,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        }
+      ],
+      "notes": "Synthetic heteroscedastic straight-line oracle proving strict Q_MLE(theta_MLE) < Q_MLE(theta_IRLS) under 1/Y_hat^2 weighting while preserving Carroll & Ruppert (1988) GLS estimates and SEs (R30.11 / CB-284)."
     }
   ]
 }

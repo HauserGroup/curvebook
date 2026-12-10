@@ -38,19 +38,20 @@ use curvebook_ui_egui::egui_shell::driver::{
     AccessKitRoleBounds, BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions,
     check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit,
 };
-use curvebook_ui_egui::egui_shell::import_wizard::ImportWizardStep;
+use curvebook_ui_egui::egui_shell::import_wizard::{ImportWizardStep, wizard_preview_cache_builds};
 use curvebook_ui_egui::egui_shell::inspect_bridge::prepare_grid_type_text_target;
 use curvebook_ui_egui::egui_shell::status_footer::{QuickStatsCache, compute_cached_quick_stats};
 use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::grid_view::{
-    GridViewState, ImportOriginKind, ImportPasteWizardState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol,
+    GridViewState, ImportOriginKind, ImportState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol,
     parse_localized_number_input,
 };
 use curvebook_ui_egui::i18n::{CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, all_keys, catalog_len, is_rtl_locale, missing_translations, tr};
 use curvebook_ui_egui::import_paste::commit_import_paste_dialog;
 use curvebook_ui_egui::import_preview_state::{
-    SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest, SpreadsheetImportTrigger,
+    MAX_PREVIEW_PARSE_BYTES, MAX_PREVIEW_PARSE_ROWS, SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger,
+    UnstackGridOptions, UnstackGroupOrder, normalize_text_for_encoding, unstack_cell_grid,
 };
 use curvebook_ui_egui::interaction::{
     KeyModifiers, TextFieldEditState, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder, clear_modal_text_buffers, dispatch_ui_event,
@@ -2205,10 +2206,10 @@ fn aud_07_01_and_13_02_xlsx_wizard_enforces_external_path_policy() -> TestRes {
     assert_eq!(app_wd.grid.import.load_xlsx_from_path_str()?, 1);
     let params = app_wd.grid.import.build_xlsx_import_params().ok_or("missing params")?;
     assert!(params.get("path").is_some() && params.get("bytes_base64").is_none());
-    let mut wiz = ImportPasteWizardState::default();
+    let mut wiz = ImportState::default();
     let _ = wiz.load_xlsx_bytes(&xlsx_bytes)?;
     assert!(wiz.build_xlsx_import_params().ok_or("bytes params")?.get("bytes_base64").is_some());
-    let mut prev = SpreadsheetImportPreviewState::default();
+    let mut prev = ImportState::default();
     assert!(prev.load_from_path(&inside_xlsx.to_string_lossy(), &ExternalPathPolicy::RejectExternal, false).is_err());
     assert!(prev.load_from_path(&outside_xlsx.to_string_lossy(), &wd_policy, false).is_err());
     prev.load_from_path(&inside_xlsx.to_string_lossy(), &wd_policy, false)?;
@@ -2290,6 +2291,7 @@ fn wf_assert_split_preamble(run: &WorkflowRun, t1: &str, t2: &str, k_txt: (&str,
 
 #[test]
 fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
+    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_s)?;
     let dir = temp_dir("r17-7-xlsx-auc-plate")?;
     let xlsx_path = dir.path().join("kinetic_multiblock.xlsx");
     fs::write(&xlsx_path, build_kinetic_multiblock_xlsx()?).map_err(|e| format!("write xlsx: {e}"))?;
@@ -2390,6 +2392,7 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
 
 #[test]
 fn r17_7_workflow_csv_split_and_preamble_info_wizard() -> TestRes {
+    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_s)?;
     let csv_payload = concat!(
         "Operator: LabOne,,,\nGain: 2.5,,,\nBlock,Ctrl,Drug\n",
         "Plate1,10,20\nPlate1,12,24\nPlate1,14,28\n",
@@ -3980,5 +3983,438 @@ fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> Te
     assert_eq!(clear_res.get("applied"), Some(&json!(false)));
     assert_eq!(ds(&app, "xs-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(111.0));
     assert_eq!(ds(&app, "xs-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(999.0));
+    Ok(())
+}
+
+fn run_single_plate_intent(app: &mut UiApp, intent: UiIntent) -> Result<(), curvebook_engine::EngineError> {
+    let mut intents = PendingUiIntents::new();
+    intents.push(intent);
+    let batch = intents.commit_all_if_settled(app, false);
+    match batch.results.into_iter().next() {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(err)) => Err(err),
+        None => Err(curvebook_engine::EngineError::new("expected single intent result")),
+    }
+}
+
+fn seed_sample_plate_map_file() -> Result<(curvebook_format::PlateMapFile, String), String> {
+    use curvebook_format::{PlateMapFile, serialize_cbplate_json};
+    let mut seed_wells = vec![PlateWellRole::Excluded; PlateGeometry::Wells96.well_count()];
+    if let Some(first) = seed_wells.first_mut() {
+        *first = PlateWellRole::Blank;
+    }
+    let valid_plate = PlateMapFile::new("Seed Plate", PlateGeometry::Wells96, "Conc", seed_wells).map_err(err_s)?;
+    let valid_json = serialize_cbplate_json(&valid_plate, true).map_err(err_s)?;
+    Ok((valid_plate, valid_json))
+}
+
+#[test]
+fn cbplate_ui_controls_reflect_external_path_policy() -> TestRes {
+    let workdir = temp_dir("cbplate-ui-policy")?;
+
+    let mut app_rej_ui = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app_rej_ui, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
+    let mut dr_rej = make_commit_driver(app_rej_ui);
+    dr_rej.click_widget_id("import_plate.subtab.grids_io")?;
+    for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
+        let entry = dr_rej.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` under RejectExternal"))?;
+        ensure(!entry.enabled, format!("expected `{wid}` to be disabled under RejectExternal"))?;
+        ensure(entry.disabled_reason.is_some(), format!("expected `{wid}` to record disabled_reason under RejectExternal"))?;
+    }
+
+    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
+    let mut app_wd_ui = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app_wd_ui, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
+    let mut dr_wd = make_commit_driver(app_wd_ui);
+    dr_wd.click_widget_id("import_plate.subtab.grids_io")?;
+    for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
+        let entry = dr_wd.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` under Workdir"))?;
+        ensure(entry.enabled, format!("expected `{wid}` to be enabled under Workdir"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cbplate_save_load_enforces_external_path_policy_and_symlinks() -> TestRes {
+    let workdir = temp_dir("cbplate-policy-workdir")?;
+    let outside = temp_dir("cbplate-policy-outside")?;
+    let (_, valid_json) = seed_sample_plate_map_file()?;
+    let outside_valid = outside.path().join("outside_valid.cbplate");
+    fs::write(&outside_valid, &valid_json).map_err(err_s)?;
+
+    // 1. Direct executor enforcement under `RejectExternal`.
+    let mut app_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+    let rej_target = outside.path().join("should_not_create").join("blocked");
+    let save_rej_err = run_single_plate_intent(&mut app_rej, UiIntent::SavePlateMapFile { path: rej_target.to_string_lossy().into_owned() })
+        .expect_err("RejectExternal must refuse SavePlateMapFile");
+    assert_eq!(save_rej_err.code, ErrorCode::PathEscape);
+    assert!(!outside.path().join("should_not_create").exists());
+
+    let load_rej_err = run_single_plate_intent(&mut app_rej, UiIntent::LoadPlateMapFile { path: outside_valid.to_string_lossy().into_owned() })
+        .expect_err("RejectExternal must refuse LoadPlateMapFile");
+    assert_eq!(load_rej_err.code, ErrorCode::PathEscape);
+    assert!(app_rej.grid.import_reshape.plate_roles.is_empty());
+
+    // 2. `Workdir` containment: contained relative save/load round-trips cleanly while traversal/outside/symlinks fail.
+    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
+    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+    app_wd.grid.import_reshape.mode = ImportReshapeMode::Plate96;
+    app_wd.grid.import_reshape.title = String::from("Contained Screen");
+    app_wd.grid.import_reshape.plate_roles = vec![json!("Blank")];
+    run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("nested/contained_layout") }).map_err(err_s)?;
+    ensure(workdir.path().join("nested").join("contained_layout.cbplate").is_file(), "expected contained_layout.cbplate inside workdir")?;
+    app_wd.grid.import_reshape.plate_roles.clear();
+    run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("nested/contained_layout.cbplate") }).map_err(err_s)?;
+    assert_eq!(app_wd.grid.import_reshape.plate_roles.first(), Some(&json!("Blank")));
+
+    for escape_path in ["../escape_plate", "../escape_plate.cbplate", &outside.path().join("abs_escape.cbplate").to_string_lossy()] {
+        let err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: escape_path.to_owned() })
+            .expect_err("Workdir must refuse escaping SavePlateMapFile");
+        assert_eq!(err.code, ErrorCode::PathEscape, "save escape `{escape_path}`");
+    }
+    assert!(!outside.path().join("abs_escape.cbplate").exists());
+    for escape_path in ["../outside_valid.cbplate", &outside_valid.to_string_lossy()] {
+        let err = run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: escape_path.to_owned() })
+            .expect_err("Workdir must refuse escaping LoadPlateMapFile");
+        assert_eq!(err.code, ErrorCode::PathEscape, "load escape `{escape_path}`");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside_valid, workdir.path().join("link_file.cbplate")).map_err(err_s)?;
+        symlink(outside.path(), workdir.path().join("link_dir")).map_err(err_s)?;
+
+        assert_eq!(
+            run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("link_file.cbplate") })
+                .expect_err("Workdir must block symlink load")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_file.cbplate") })
+                .expect_err("Workdir must block symlink overwrite")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(fs::read_to_string(&outside_valid).map_err(err_s)?, valid_json);
+        assert_eq!(
+            run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_dir/via_symlink") })
+                .expect_err("Workdir must block save through escaping dir symlink")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert!(!outside.path().join("via_symlink.cbplate").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn cbplate_save_load_rejects_invalid_paths_future_schema_and_cross_format_overwrite() -> TestRes {
+    let workdir = temp_dir("cbplate-guards-workdir")?;
+    let (valid_plate, _) = seed_sample_plate_map_file()?;
+    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
+    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+
+    // 1. Reject NUL bytes and trailing `/` or `\` (and `.` / `/.`) BEFORE appending `.cbplate`.
+    for bad in ["bad\0name", "bad\0name.cbplate", "trailing_slash/", "trailing_backslash\\", "/", "\\", ".", "sub/."] {
+        let save_err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(bad) })
+            .expect_err("invalid path must fail SavePlateMapFile");
+        assert_eq!(save_err.code, ErrorCode::BadInput, "save invalid `{bad:?}`");
+        let load_err = run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from(bad) })
+            .expect_err("invalid path must fail LoadPlateMapFile");
+        assert_eq!(load_err.code, ErrorCode::BadInput, "load invalid `{bad:?}`");
+    }
+    assert!(!workdir.path().join("trailing_slash.cbplate").exists());
+    assert!(!workdir.path().join("trailing_backslash.cbplate").exists());
+    assert!(!workdir.path().join("plate_layout.cbplate").exists());
+
+    // 2. Newer-schema `.cbplate` refusal (`format_version: 2`) on both save and load (preserving bytes).
+    let mut v2_val = serde_json::to_value(&valid_plate).map_err(err_s)?;
+    if let Some(obj) = v2_val.as_object_mut() {
+        obj.insert(String::from("format_version"), json!(2_u32));
+    }
+    let v2_raw = serde_json::to_string_pretty(&v2_val).map_err(err_s)?;
+    let future_file = workdir.path().join("future_schema.cbplate");
+    fs::write(&future_file, &v2_raw).map_err(err_s)?;
+    assert_eq!(
+        run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("future_schema.cbplate") })
+            .expect_err("SavePlateMapFile must refuse overwriting newer-schema .cbplate")
+            .code,
+        ErrorCode::UnsupportedVersion
+    );
+    assert_eq!(fs::read_to_string(&future_file).map_err(err_s)?, v2_raw);
+    assert_eq!(
+        run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("future_schema.cbplate") })
+            .expect_err("LoadPlateMapFile must refuse loading newer-schema .cbplate")
+            .code,
+        ErrorCode::UnsupportedVersion
+    );
+
+    // 3. Cross-format `.curvebook` overwrite refusal (both by `.curvebook` path and disguised `.cbplate` archive)
+    //    plus dirty-flag preservation.
+    exec(&mut app_wd, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 2, "cols": 1 }))?;
+    exec(&mut app_wd, "project.save", json!({ "path": "study.curvebook" }))?;
+    let project_bytes = fs::read(workdir.path().join("study.curvebook")).map_err(err_s)?;
+    fs::write(workdir.path().join("disguised.cbplate"), &project_bytes).map_err(err_s)?;
+    exec(&mut app_wd, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] }))?;
+    assert!(app_wd.session().is_dirty());
+
+    for protected in ["study.curvebook", "disguised.cbplate"] {
+        let err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(protected) })
+            .expect_err("SavePlateMapFile must refuse overwriting CurveBook archive");
+        assert_eq!(err.code, ErrorCode::BadInput, "protected `{protected}`");
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str),
+            Some("cross_format_overwrite"),
+            "protected `{protected}` must report cross_format_overwrite"
+        );
+        assert!(app_wd.session().is_dirty(), "refused save must preserve dirty flag");
+    }
+    assert_eq!(fs::read(workdir.path().join("study.curvebook")).map_err(err_s)?, project_bytes);
+    assert_eq!(fs::read(workdir.path().join("disguised.cbplate")).map_err(err_s)?, project_bytes);
+    assert!(!workdir.path().join("study.curvebook.cbplate").exists());
+
+    // 4. Invalid UTF-8 on load fails cleanly with `CorruptData`.
+    fs::write(workdir.path().join("bad_utf8.cbplate"), [0xff_u8, 0xfe_u8, 0x00_u8]).map_err(err_s)?;
+    assert_eq!(
+        run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("bad_utf8.cbplate") })
+            .expect_err("invalid UTF-8 .cbplate must fail")
+            .code,
+        ErrorCode::CorruptData
+    );
+    Ok(())
+}
+
+#[test]
+fn import_delimited_and_plate_matrix_reject_dense_delimiters_and_bound_preview_rows() -> TestRes {
+    // 1. ImportState::try_preview_grid rejects single-row dense delimiters (> max_cols) and oversized single rows.
+    let dense_commas = ",".repeat(600_000);
+    let mut st = ImportState { origin_kind: ImportOriginKind::Clipboard, delimiter: ',', raw_text: dense_commas.clone(), ..ImportState::default() };
+    let dense_err = st.try_preview_grid(None).expect_err("dense single-row commas must fail budget check");
+    assert!(dense_err.contains("column count exceeds") || dense_err.contains("field count exceeds"), "unexpected error: {dense_err}");
+    assert!(st.preview_grid(None).is_empty(), "preview_grid must return empty instead of falling back to split");
+
+    st.raw_text = "x".repeat(MAX_PREVIEW_PARSE_BYTES + 128);
+    assert!(st.try_preview_grid(None).is_err(), "oversized single preview row must fail");
+
+    // 2. Large multi-row delimited buffer bounds preview rows without scanning/materializing all 10k rows.
+    let mut many_rows = String::from("A,B\n");
+    for i in 0..10_000 {
+        many_rows.push_str(&format!("{i},{}\n", i * 2));
+    }
+    st.raw_text = many_rows;
+    let bounded = st.try_preview_grid(None)?;
+    assert!(
+        bounded.len() <= MAX_PREVIEW_PARSE_ROWS + 32 && bounded.len() >= MAX_PREVIEW_PARSE_ROWS,
+        "preview must materialize bounded prefix around MAX_PREVIEW_PARSE_ROWS, got {}",
+        bounded.len()
+    );
+
+    // 3. Wizard Preview surfaces dense-delimiter budget error cleanly and disables modal.ok.
+    let mut app_dense = UiApp::new();
+    app_dense.grid.import.open = true;
+    app_dense.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    app_dense.grid.import.delimiter = ',';
+    app_dense.grid.import.raw_text = dense_commas;
+    let mut dr_dense = make_commit_driver(app_dense);
+    dr_dense.click_widget_id("import_paste.tab.view")?;
+    assert!(dr_dense.state().views.import_wizard.parse_error.is_some(), "wizard preview must surface parse_error on dense delimiter budget failure");
+    assert!(dr_dense.frame_meta().find_by_widget_id("import_paste.preview.error").is_some(), "expected preview error widget");
+    assert!(!wid_enabled(&dr_dense, "modal.ok")?, "modal.ok must be disabled when parse_error is present");
+
+    // 4. Direct commit from Step 1 on syntax-invalid CSV refuses commit and keeps wizard open.
+    let mut app_bad = UiApp::new();
+    app_bad.grid.import.open = true;
+    app_bad.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    app_bad.grid.import.delimiter = ',';
+    app_bad.grid.import.raw_text = String::from("A,B\n\"unclosed,2");
+    let mut dr_bad = make_commit_driver(app_bad);
+    dr_bad.click_widget_id("modal.ok")?;
+    assert!(dr_bad.state().app.grid.import.open, "syntax-invalid CSV must not close wizard on commit");
+    assert!(dr_bad.state().views.import_wizard.parse_error.is_some(), "expected parse_error on syntax-invalid commit");
+    assert!(dr_bad.state().app.document().data_sheets.is_empty(), "failed commit must create no sheet");
+
+    // 5. Plate text matrix strictly enforces 64x64 / byte caps and rejects malformed quotes with EngineError.
+    let mut app_plate = UiApp::new();
+    let too_many_rows = "Sample\tCtrl\n".repeat(65);
+    let err_rows = run_single_plate_intent(
+        &mut app_plate,
+        UiIntent::ApplyPlateGridsText {
+            label_grid_text: too_many_rows,
+            x_grid_text: String::new(),
+            blank_labels: Vec::new(),
+            positive_control_labels: Vec::new(),
+        },
+    )
+    .expect_err("65-row plate matrix must fail");
+    assert_eq!(err_rows.code, ErrorCode::ResourceLimit);
+    assert!(app_plate.grid.import_reshape.plate_status_message.is_some());
+
+    let too_many_cols = "A,".repeat(65);
+    let err_cols = run_single_plate_intent(
+        &mut app_plate,
+        UiIntent::ApplyPlateGridsText {
+            label_grid_text: too_many_cols,
+            x_grid_text: String::new(),
+            blank_labels: Vec::new(),
+            positive_control_labels: Vec::new(),
+        },
+    )
+    .expect_err("65-col plate matrix must fail");
+    assert_eq!(err_cols.code, ErrorCode::ResourceLimit);
+
+    let huge_plate = "A\t".repeat(300_000);
+    let err_bytes = run_single_plate_intent(
+        &mut app_plate,
+        UiIntent::ApplyPlateGridsText {
+            label_grid_text: huge_plate,
+            x_grid_text: String::new(),
+            blank_labels: Vec::new(),
+            positive_control_labels: Vec::new(),
+        },
+    )
+    .expect_err("600 KiB plate matrix must fail before splitting");
+    assert_eq!(err_bytes.code, ErrorCode::ResourceLimit);
+
+    let bad_quote = String::from("\"unclosed\tB\nC\tD");
+    let err_quote = run_single_plate_intent(
+        &mut app_plate,
+        UiIntent::ApplyPlateGridsText {
+            label_grid_text: bad_quote,
+            x_grid_text: String::new(),
+            blank_labels: Vec::new(),
+            positive_control_labels: Vec::new(),
+        },
+    )
+    .expect_err("malformed quote in plate matrix must not fall back to split");
+    assert_eq!(err_quote.code, ErrorCode::BadInput);
+    Ok(())
+}
+
+#[test]
+fn import_wizard_preview_cache_hits_on_steady_frames_and_invalidates_on_edits() -> TestRes {
+    // 1. Delimited wizard: steady frames & tab switches across Steps 2-4 hit cache; edits invalidate.
+    let mut app = UiApp::new();
+    app.grid.import.open = true;
+    app.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    app.grid.import.delimiter = ',';
+    app.grid.import.raw_text = String::from("Grp,Val\nA,10\nB,20\nA,30\n");
+    let mut driver = make_commit_driver(app);
+
+    driver.click_widget_id("import_paste.tab.view")?;
+    let builds_step2 = wizard_preview_cache_builds(driver.ctx());
+    assert_eq!(builds_step2, 1, "first entry to Step 2 Preview must build once");
+
+    // Multiple steady frames + switching to Step 3 and Step 4 with unchanged inputs must reuse cache.
+    driver.run_settled();
+    driver.run_settled();
+    driver.click_widget_id("import_paste.tab.filter")?;
+    driver.run_settled();
+    driver.click_widget_id("import_paste.tab.placement")?;
+    driver.run_settled();
+    assert_eq!(wizard_preview_cache_builds(driver.ctx()), builds_step2, "steady frames and Step 2->3->4 transitions must hit preview cache");
+
+    // Mutating a wizard filter option must invalidate and rebuild once.
+    driver.click_widget_id("import_paste.tab.filter")?;
+    driver.click_widget_id("import_paste.opt.unstack")?;
+    let builds_after_unstack = wizard_preview_cache_builds(driver.ctx());
+    assert_eq!(builds_after_unstack, builds_step2 + 1, "toggling unstack must invalidate preview cache");
+    driver.run_settled();
+    assert_eq!(wizard_preview_cache_builds(driver.ctx()), builds_after_unstack, "subsequent settled frame must hit cache again");
+
+    // Changing encoding on Step 1 updates canonical ImportState::encoding and invalidates cache on return.
+    driver.click_widget_id("import_paste.tab.source")?;
+    driver.click_widget_id("import_paste.encoding.latin1")?;
+    assert_eq!(driver.state().app.grid.import.encoding, "latin-1");
+    assert_eq!(driver.state().views.import_wizard.encoding_name, "Latin-1");
+    driver.click_widget_id("import_paste.tab.view")?;
+    assert_eq!(wizard_preview_cache_builds(driver.ctx()), builds_after_unstack + 1, "encoding change must invalidate preview cache");
+
+    // 2. XLSX single-parse returns (grid, titles) and memoizes across frames, invalidating on mutation_seq.
+    let xlsx_bytes = build_kinetic_multiblock_xlsx()?;
+    let mut xapp = UiApp::new();
+    let _ = xapp.grid.import.load_xlsx_bytes(&xlsx_bytes)?;
+    xapp.grid.import.open = true;
+    xapp.grid.import.split_by_column = Some(0);
+    let (single_grid, single_titles) = xapp.grid.import.preview_xlsx_grid_and_titles()?;
+    assert!(!single_grid.is_empty() && !single_titles.is_empty(), "single-parse preview_xlsx_grid_and_titles must populate both grid and titles");
+
+    let mut xdr = make_commit_driver(xapp);
+    xdr.click_widget_id("import_paste.tab.view")?;
+    let xlsx_builds_1 = wizard_preview_cache_builds(xdr.ctx());
+    assert_eq!(xlsx_builds_1, 1, "XLSX preview must parse once on entry");
+    xdr.run_settled();
+    xdr.click_widget_id("import_paste.tab.filter")?;
+    xdr.run_settled();
+    assert_eq!(wizard_preview_cache_builds(xdr.ctx()), xlsx_builds_1, "XLSX preview must stay cached across frames and steps");
+
+    exec(&mut xdr.state_mut().app, "sheet.createData", json!({ "sheet_id": "d-bump", "kind": "column", "rows": 2, "cols": 1 }))?;
+    xdr.run_settled();
+    assert_eq!(wizard_preview_cache_builds(xdr.ctx()), xlsx_builds_1 + 1, "app.mutation_seq() bump must invalidate wizard preview cache");
+    Ok(())
+}
+
+#[test]
+fn import_state_unified_encoding_and_unstack_preserve_caller_semantics() -> TestRes {
+    // 1. Unified encoding normalizer covers UTF-8 BOM/CRLF, UTF-16*, and Latin-1 consistently.
+    assert_eq!(normalize_text_for_encoding("\u{FEFF}a,b\r\n1,2\r3,4", "utf-8"), "a,b\n1,2\n3,4");
+    assert_eq!(normalize_text_for_encoding("a\0,\0b\u{FFFD}\n", "utf-16le"), "a,b\n");
+    assert_eq!(normalize_text_for_encoding("a\0,\0b\u{FEFF}\n", "UTF-16"), "a,b\n");
+    assert_eq!(normalize_text_for_encoding("\u{201C}Hi\u{201D}\u{00A0}\u{2014}\u{00A0}\u{2018}ok\u{2019}", "Latin-1"), "\"Hi\" - 'ok'");
+
+    // 2. Unified unstack_cell_grid preserves both FirstSeen/trim (commit) and Lexicographic/value_col (wizard) semantics.
+    let preset = curvebook_ui_egui::i18n::LocalePreset::for_locale("en");
+    let grid = vec![
+        vec![Cell::text("Grp"), Cell::text("Val1"), Cell::text("Val2")],
+        vec![Cell::text("Zeta"), Cell::number(1.0), Cell::number(10.0)],
+        vec![Cell::text(" "), Cell::number(2.0), Cell::number(20.0)],
+        vec![Cell::text("Alpha"), Cell::number(3.0), Cell::number(30.0)],
+        vec![Cell::text("Zeta"), Cell::number(4.0), Cell::number(40.0)],
+    ];
+
+    let commit_out = unstack_cell_grid(
+        &grid[1..],
+        UnstackGridOptions {
+            group_col: 0,
+            value_col: None,
+            skip_header_row: false,
+            trim_and_skip_empty_keys: true,
+            fill_missing_value_with_empty: true,
+            group_order: UnstackGroupOrder::FirstSeen,
+            max_groups: Some(curvebook_doc::MAX_DATA_SETS),
+            max_cells: curvebook_doc::MAX_SHEET_CELLS,
+            include_header_row_in_cell_budget: false,
+        },
+        &preset,
+    )?;
+    assert_eq!(commit_out.headers, vec!["Zeta", "Alpha"]);
+    assert_eq!(commit_out.body_rows.len(), 2);
+    assert_eq!(commit_out.body_rows[0][0].value.finite_f64(), Some(1.0));
+    assert_eq!(commit_out.body_rows[0][1].value.finite_f64(), Some(3.0));
+    assert_eq!(commit_out.body_rows[1][0].value.finite_f64(), Some(4.0));
+    assert!(commit_out.body_rows[1][1].is_empty());
+
+    let wiz_out = unstack_cell_grid(
+        &grid,
+        UnstackGridOptions {
+            group_col: 0,
+            value_col: Some(2),
+            skip_header_row: true,
+            trim_and_skip_empty_keys: false,
+            fill_missing_value_with_empty: false,
+            group_order: UnstackGroupOrder::Lexicographic,
+            max_groups: None,
+            max_cells: 50_000,
+            include_header_row_in_cell_budget: true,
+        },
+        &preset,
+    )?;
+    assert_eq!(wiz_out.headers, vec![" ", "Alpha", "Zeta"]);
+    assert_eq!(wiz_out.body_rows[0][0].value.finite_f64(), Some(20.0));
+    assert_eq!(wiz_out.body_rows[0][1].value.finite_f64(), Some(30.0));
+    assert_eq!(wiz_out.body_rows[0][2].value.finite_f64(), Some(10.0));
+    assert_eq!(wiz_out.body_rows[1][2].value.finite_f64(), Some(40.0));
+    assert!(wiz_out.omitted_columns_warning.as_deref().is_some_and(|w| w.contains("Value C3")));
     Ok(())
 }

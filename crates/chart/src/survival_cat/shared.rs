@@ -4,8 +4,7 @@ use curvebook_math::SafeClamp;
 use std::f64::consts::PI;
 
 use curvebook_doc::{
-    DataSheet, FramePreset, GraphAnnotation, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultStatus, ResultTab, SheetId, TableArchetype,
-    TickLabelFormat,
+    DataSheet, FramePreset, GraphAnnotation, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultTab, SheetId, TableArchetype, TickLabelFormat,
 };
 use curvebook_math::AxisScale;
 use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
@@ -286,14 +285,7 @@ pub(crate) fn path_close(path: &mut Path2D) {
 }
 
 pub(crate) fn polygon_path(pts: &[(f64, f64)]) -> Path2D {
-    let mut p = Path2D::new();
-    let Some(&(x0, y0)) = pts.first() else { return p };
-    path_move(&mut p, PointPt::new(x0, y0));
-    for &(x, y) in pts.iter().skip(1) {
-        path_line(&mut p, PointPt::new(x, y));
-    }
-    path_close(&mut p);
-    p
+    Path2D::polygon_xy(pts)
 }
 
 /// Build an annular or full wedge path from `start_rad` to `end_rad` using cubic Beziers.
@@ -540,45 +532,14 @@ pub(crate) fn extract_sheet_grid(doc: &ProjectDocument, source_sheet_id: &SheetI
     None
 }
 
-/// Resolve a [`DataSheet`] from `id`, refusing to read stale `Dirty` or `Failed` intermediate
-/// [`curvebook_doc::ResultSheet`]s and emitting an explicit [`ChartWarning`] when blocked.
+/// Resolve a [`DataSheet`] from `id`, refusing to read stale `Dirty`, `Failed`, or imported
+/// intermediate [`curvebook_doc::ResultSheet`]s and emitting an explicit [`ChartWarning`] when blocked.
 pub(super) fn resolve_fresh_data_sheet_or_upstream<'a>(
     doc: &'a ProjectDocument,
     id: &SheetId,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<&'a DataSheet> {
-    let mut visited = std::collections::HashSet::new();
-    let mut cursor = id;
-    while visited.insert(cursor) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return Some(ds);
-        }
-        let res = doc.result_sheet(cursor)?;
-        match &res.status {
-            ResultStatus::UpToDate => {}
-            ResultStatus::Failed { .. } => {
-                let msg = format!("result sheet '{}' failed; omitted stale analysis data", res.id);
-                if !warnings.iter().any(|w| w.code == "failed_result_sheet" && w.message == msg) {
-                    warnings.push(ChartWarning::new("failed_result_sheet", msg));
-                }
-                return None;
-            }
-            ResultStatus::Dirty => {
-                let msg = format!("result sheet '{}' is pending recalculation; omitted stale analysis data", res.id);
-                if !warnings.iter().any(|w| w.code == "pending_analysis_result" && w.message == msg) {
-                    warnings.push(ChartWarning::new("pending_analysis_result", msg));
-                }
-                return None;
-            }
-            ResultStatus::Imported | ResultStatus::ImportedStale => return None,
-        }
-        if let Some(analyzable) = res.analyzable_data.as_ref() {
-            return Some(analyzable);
-        }
-        let next = res.analysis.source_sheet_id.as_ref()?;
-        cursor = next;
-    }
-    None
+    crate::resolve_data_sheet_or_upstream_with_warnings(doc, id, Some(warnings))
 }
 
 pub(super) fn trim_trailing_zeros(buf: &mut String) {

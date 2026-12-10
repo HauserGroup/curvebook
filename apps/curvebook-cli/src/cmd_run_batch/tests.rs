@@ -1,0 +1,378 @@
+use curvebook_pdf::PdfVersion;
+use serde_json::json;
+
+use super::{parse_batch_manifest, parse_manifest_exports};
+use crate::error::CliError;
+use crate::sandbox::{PathResolver, WorkdirGuard};
+
+#[test]
+fn manifest_exports_parse_pdf_version_and_enforce_workdir_on_ttf_font() {
+    let dir = std::env::temp_dir().join(format!("cb_batch_parse_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    let guard = WorkdirGuard::new(&dir).unwrap();
+    let resolver = PathResolver::Sandboxed(guard);
+
+    let valid = json!([
+        { "format": "pdf", "out": "out/a.pdf", "pdf_version": "1.4", "ttf_font": "fonts/custom.ttf" },
+        { "format": "pdf", "out": "out/b.pdf" }
+    ]);
+    let parsed = parse_manifest_exports(Some(&valid), &resolver).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].pdf_version, PdfVersion::Pdf14);
+    assert!(parsed[0].ttf_font_path.as_ref().is_some_and(|p| p.ends_with("fonts/custom.ttf")));
+    assert_eq!(parsed[1].pdf_version, PdfVersion::Pdf17);
+    assert!(parsed[1].ttf_font_path.is_none());
+
+    let escape = json!([
+        { "format": "pdf", "out": "out/esc.pdf", "ttf_font": "../outside.ttf" }
+    ]);
+    assert!(matches!(parse_manifest_exports(Some(&escape), &resolver), Err(CliError::PathEscape(_))));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn batch_manifest_rejects_unknown_fields_with_schema_error() {
+    let dir = std::env::temp_dir().join(format!("cb_batch_strict_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+
+    let stale_export_kind = json!({
+        "schema": "curvebook.batch.v1",
+        "exports": [{ "kind": "results_csv", "sheet": "4PL Fit", "out": "out/params.txt" }]
+    });
+    let err = parse_batch_manifest(&stale_export_kind.to_string(), &resolver).err().unwrap();
+    assert!(matches!(err, CliError::Schema(ref msg) if msg.contains("`kind`") && msg.contains("`format`")));
+
+    let stale_input_mode = json!({
+        "schema": "curvebook.batch.v1",
+        "inputs": [{ "sheet": "Dose Response", "csv": "plates/plate_01.csv", "mode": "replace_data" }]
+    });
+    let err = parse_batch_manifest(&stale_input_mode.to_string(), &resolver).err().unwrap();
+    assert!(matches!(err, CliError::Schema(ref msg) if msg.contains("`mode`")));
+
+    let unknown_root = json!({
+        "schema": "curvebook.batch.v1",
+        "unexpected": true
+    });
+    assert!(matches!(parse_batch_manifest(&unknown_root.to_string(), &resolver), Err(CliError::Schema(_))));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn batch_manifest_rejects_legacy_and_future_schema_versions() {
+    let dir = std::env::temp_dir().join(format!("cb_batch_legacy_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+
+    for bad_schema in ["lumencraft.batch.v1", "curvebook.batch.v2", "curvebook.batch.v0", ""] {
+        let manifest = json!({
+            "schema": bad_schema,
+            "exports": []
+        });
+        let err = parse_batch_manifest(&manifest.to_string(), &resolver).err().unwrap();
+        assert!(matches!(err, CliError::Schema(ref msg) if msg.contains("curvebook.batch.v1")), "unexpected error for `{bad_schema}`: {err:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn batch_manifest_executes_project_merge_and_clear_origin_under_workdir() {
+    let dir = std::env::temp_dir().join(format!("cb_batch_merge_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let make_proj = |title: &str, val: f64| {
+        let mut doc = curvebook_doc::ProjectDocument::new(title).unwrap();
+        let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+        col.data_sets[0].cells = vec![vec![curvebook_doc::Cell::number(val)], vec![curvebook_doc::Cell::number(val + 1.0)]];
+        doc.add_data_sheet(curvebook_doc::DataSheet::new("d1", title, curvebook_doc::TableArchetype::Column(col)).unwrap()).unwrap();
+        doc
+    };
+    let base_path = dir.join("base.curvebook");
+    let extra_path = dir.join("extra.curvebook");
+    curvebook_format::save_project_file(&base_path, &make_proj("Base", 10.0)).unwrap();
+    curvebook_format::save_project_file(&extra_path, &make_proj("Extra", 40.0)).unwrap();
+
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+    let manifest_json = json!({
+        "schema": "curvebook.batch.v1",
+        "project": "base.curvebook",
+        "commands": [
+            { "cmd": "project.merge", "params": { "path": "extra.curvebook", "merged_at": "unix:1700005000" } },
+            { "cmd": "sheet.clearOrigin", "params": { "source_label": "extra.curvebook" } }
+        ],
+        "exports": []
+    });
+    let manifest = parse_batch_manifest(&manifest_json.to_string(), &resolver).unwrap();
+    let (mut session, _) = super::open_manifest_base_session(&manifest, &resolver).unwrap();
+    session.set_path_policy(curvebook_engine::ExternalPathPolicy::workdir(&dir).unwrap());
+    let executed = super::execute_commands_with_budget(&mut session, manifest.commands, true, &super::RunBudget::default_budget()).unwrap();
+    assert_eq!(executed.commands_executed, 2);
+    assert_eq!(executed.results.len(), 2);
+    assert_eq!(session.document().data_sheets.len(), 2);
+    assert_eq!(session.document().data_sheets[1].title, "Extra");
+    assert!(session.document().data_sheets.iter().all(|s| s.origin.is_none()));
+
+    let escape_manifest = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": [{ "cmd": "project.merge", "params": { "path": "../outside.curvebook" } }],
+        "exports": []
+    });
+    assert!(matches!(parse_batch_manifest(&escape_manifest.to_string(), &resolver), Err(CliError::PathEscape(_))));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_limit_plus_one_commands_inputs_and_exports_before_side_effects() {
+    use curvebook_doc::ErrorCode;
+
+    let dir = std::env::temp_dir().join(format!("cb_batch_limits_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+
+    fn assert_resource_limit<T>(res: Result<T, CliError>, label: &str) {
+        match res {
+            Err(CliError::Engine(err)) => {
+                assert_eq!(err.code, ErrorCode::ResourceLimit, "expected ResourceLimit for {label}, got {err:?}");
+            }
+            Err(other) => panic!("expected Engine(ResourceLimit) for {label}, got {other:?}"),
+            Ok(_) => panic!("expected Engine(ResourceLimit) for {label}, got Ok"),
+        }
+    }
+
+    // 1. JSON array script with MAX_SCRIPT_COMMANDS + 1 entries.
+    let oversized_array = serde_json::Value::Array(vec![json!({ "cmd": "project.getSummary" }); super::MAX_SCRIPT_COMMANDS + 1]);
+    assert_resource_limit(super::parse_script_commands(&oversized_array.to_string(), &resolver), "JSON array script");
+
+    // 2. NDJSON script with MAX_SCRIPT_COMMANDS + 1 entries (the extra line is invalid JSON to prove it stops before parsing it).
+    let mut ndjson = String::with_capacity((super::MAX_SCRIPT_COMMANDS + 1) * 32);
+    for _ in 0..super::MAX_SCRIPT_COMMANDS {
+        ndjson.push_str("{\"cmd\":\"project.getSummary\"}\n");
+    }
+    ndjson.push_str("{invalid json that must never be parsed\n");
+    assert_resource_limit(super::parse_script_commands(&ndjson, &resolver), "NDJSON script");
+
+    // 3. Manifest with MAX_BATCH_INPUTS + 1 inputs (uses escape paths to prove limit triggers before path resolution).
+    let oversized_inputs = json!({
+        "schema": "curvebook.batch.v1",
+        "inputs": vec![json!({ "csv": "../outside.csv" }); super::MAX_BATCH_INPUTS + 1],
+    });
+    assert_resource_limit(parse_batch_manifest(&oversized_inputs.to_string(), &resolver), "manifest inputs");
+
+    // 4. Manifest with MAX_SCRIPT_COMMANDS + 1 commands.
+    let oversized_commands = json!({
+        "schema": "curvebook.batch.v1",
+        "commands": vec![json!({ "cmd": "project.getSummary" }); super::MAX_SCRIPT_COMMANDS + 1],
+    });
+    assert_resource_limit(parse_batch_manifest(&oversized_commands.to_string(), &resolver), "manifest commands");
+
+    // 5. Manifest with MAX_BATCH_EXPORTS + 1 exports (uses escape paths to prove limit triggers before path resolution).
+    let oversized_exports = json!({
+        "schema": "curvebook.batch.v1",
+        "exports": vec![json!({ "format": "csv", "out": "../outside.csv" }); super::MAX_BATCH_EXPORTS + 1],
+    });
+    assert_resource_limit(parse_batch_manifest(&oversized_exports.to_string(), &resolver), "manifest exports");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bounds_retained_result_bytes_in_normal_and_json_modes() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::Session;
+
+    let dir = std::env::temp_dir().join(format!("cb_batch_retain_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+
+    let script = serde_json::Value::Array(vec![json!({ "cmd": "project.inspect" }); 5]);
+    let commands = super::parse_script_commands(&script.to_string(), &resolver).unwrap();
+    let tiny_budget = super::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::new(AtomicBool::new(false)), 256);
+
+    // Normal mode (retain_results = false) discards payloads and succeeds even with a tiny JSON byte budget.
+    let mut normal_session = Session::new();
+    let normal_exec = super::execute_commands_with_budget(&mut normal_session, commands.clone(), false, &tiny_budget).unwrap();
+    assert_eq!(normal_exec.commands_executed, 5);
+    assert!(normal_exec.results.is_empty());
+    assert_eq!(normal_exec.retained_bytes, 0);
+
+    // JSON mode (retain_results = true) fails closed with ResourceLimit once cumulative serialized bytes exceed max_result_bytes.
+    let mut json_session = Session::new();
+    let err = super::execute_commands_with_budget(&mut json_session, commands, true, &tiny_budget).err().unwrap();
+    assert!(matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::ResourceLimit), "expected ResourceLimit, got {err:?}");
+
+    // Final pretty-printed JSON serialization also enforces the byte budget.
+    let large_payload = json!({ "data": "x".repeat(512) });
+    let ser_err = super::serialize_bounded_json_output(&large_payload, 256).err().unwrap();
+    assert!(matches!(ser_err, CliError::Engine(ref e) if e.code == ErrorCode::ResourceLimit), "expected ResourceLimit, got {ser_err:?}");
+
+    // Warning retention caps at MAX_RETAINED_WARNINGS plus one suppression summary line.
+    let mut bounded_warnings = super::BoundedWarnings::default();
+    for idx in 0..(super::MAX_RETAINED_WARNINGS + 10) {
+        bounded_warnings.push_unique(format!("warning #{idx}"));
+    }
+    let warnings = bounded_warnings.into_vec();
+    assert_eq!(warnings.len(), super::MAX_RETAINED_WARNINGS + 1);
+    assert!(warnings.last().is_some_and(|w| w.contains("10 additional warning(s) suppressed")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shared_budget_cancels_commands_and_exports_immediately() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::Session;
+
+    let dir = std::env::temp_dir().join(format!("cb_batch_cancel_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+
+    let script = json!([
+        { "cmd": "table.importCsv", "params": { "csv": "X,Y\n1,2\n3,4\n", "sheet_id": "d1", "archetype": "xy" } }
+    ]);
+    let commands = super::parse_script_commands(&script.to_string(), &resolver).unwrap();
+
+    // 1. Expired deadline cancels before the first command executes and flips the shared AtomicBool.
+    let expired_flag = Arc::new(AtomicBool::new(false));
+    let expired_budget = super::RunBudget::with_parts(
+        Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
+        Arc::clone(&expired_flag),
+        super::MAX_RETAINED_RESULT_BYTES,
+    );
+    let mut session = Session::new();
+    let err = super::execute_commands_with_budget(&mut session, commands.clone(), false, &expired_budget).err().unwrap();
+    assert!(matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled), "expected Cancelled, got {err:?}");
+    assert!(expired_flag.load(Ordering::Relaxed));
+    assert!(session.document().data_sheets.is_empty());
+
+    // 2. Shared cancellation token cancels mid-run before exports run, preventing any output files from being written.
+    let shared_flag = Arc::new(AtomicBool::new(false));
+    let shared_budget =
+        super::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::clone(&shared_flag), super::MAX_RETAINED_RESULT_BYTES);
+    let mut live_session = Session::new();
+    let executed = super::execute_commands_with_budget(&mut live_session, commands, false, &shared_budget).unwrap();
+    assert_eq!(executed.commands_executed, 1);
+    assert_eq!(live_session.document().data_sheets.len(), 1);
+
+    let exports_json = json!([
+        { "format": "csv", "out": "out/a.csv" },
+        { "format": "csv", "out": "out/b.csv" }
+    ]);
+    let exports = parse_manifest_exports(Some(&exports_json), &resolver).unwrap();
+    shared_flag.store(true, Ordering::Relaxed);
+    let mut warnings = super::BoundedWarnings::default();
+    let export_err = super::execute_batch_exports(
+        live_session.document(),
+        &curvebook_engine::ExternalPathPolicy::Unconstrained,
+        &exports,
+        true,
+        &shared_budget,
+        0,
+        &mut warnings,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(export_err, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled), "expected Cancelled, got {export_err:?}");
+    assert!(!dir.join("out/a.csv").exists());
+    assert!(!dir.join("out/b.csv").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn workdir_enforces_containment_on_run_and_batch_source_files() {
+    let root = std::env::temp_dir().join(format!("cb_source_workdir_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let workdir = root.join("wd");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(workdir.join("sub")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let side_effect_script_out = workdir.join("should_not_exist_script.curvebook");
+    let side_effect_batch_out = workdir.join("should_not_exist_batch.csv");
+
+    // Valid outside script and batch manifest that would produce side effects inside --workdir if executed.
+    let outside_script = outside.join("outside.ndjson");
+    std::fs::write(&outside_script, format!("{}\n", json!({ "cmd": "project.save", "params": { "path": "should_not_exist_script.curvebook" } })))
+        .unwrap();
+    let outside_manifest = outside.join("outside_manifest.json");
+    std::fs::write(
+        &outside_manifest,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "curvebook.batch.v1",
+            "commands": [
+                { "cmd": "table.importCsv", "params": { "csv": "X,Y\n1,2\n3,4\n", "sheet_id": "d1", "archetype": "xy" } }
+            ],
+            "exports": [
+                { "format": "csv", "sheet": "d1", "out": "should_not_exist_batch.csv" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Valid inside script and manifest under sub/.
+    let inside_script = workdir.join("sub/inside.ndjson");
+    std::fs::write(&inside_script, format!("{}\n", json!({ "cmd": "project.inspect" }))).unwrap();
+    let inside_manifest = workdir.join("sub/inside_manifest.json");
+    std::fs::write(
+        &inside_manifest,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "curvebook.batch.v1",
+            "commands": [{ "cmd": "project.inspect" }],
+            "exports": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let wd_str = workdir.display().to_string();
+
+    // 1. Reject parent traversal and outside absolute paths for both `run` and `batch`.
+    let mut bad_scripts = vec![String::from("../outside/outside.ndjson"), outside_script.display().to_string()];
+    let mut bad_manifests = vec![String::from("../outside/outside_manifest.json"), outside_manifest.display().to_string()];
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_script, workdir.join("link_outside.ndjson")).unwrap();
+        std::os::unix::fs::symlink(&outside_manifest, workdir.join("link_outside_manifest.json")).unwrap();
+        bad_scripts.push(String::from("link_outside.ndjson"));
+        bad_manifests.push(String::from("link_outside_manifest.json"));
+    }
+
+    for src in &bad_scripts {
+        let err = super::run_script(&[src.clone(), String::from("--workdir"), wd_str.clone()]).err().unwrap();
+        assert!(matches!(err, CliError::PathEscape(_)), "expected PathEscape for run `{src}`, got {err:?}");
+        assert!(!side_effect_script_out.exists(), "side effect created for rejected script `{src}`");
+    }
+    for src in &bad_manifests {
+        let err = super::run_batch(&[src.clone(), String::from("--workdir"), wd_str.clone()]).err().unwrap();
+        assert!(matches!(err, CliError::PathEscape(_)), "expected PathEscape for batch `{src}`, got {err:?}");
+        assert!(!side_effect_batch_out.exists(), "side effect created for rejected manifest `{src}`");
+    }
+
+    // 2. Inside-relative and inside-absolute paths continue to succeed under `--workdir`.
+    for src in [String::from("sub/inside.ndjson"), inside_script.display().to_string()] {
+        super::run_script(&[src.clone(), String::from("--workdir"), wd_str.clone()]).unwrap();
+    }
+    for src in [String::from("sub/inside_manifest.json"), inside_manifest.display().to_string()] {
+        super::run_batch(&[src.clone(), String::from("--workdir"), wd_str.clone()]).unwrap();
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}

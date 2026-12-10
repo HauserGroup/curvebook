@@ -1,7 +1,8 @@
 //! Progressive MCP toolset discovery (`list_toolsets`, `enable_toolset`), `Effects`-derived tool
 //! annotations, and deterministic `[a-z0-9_]` per-command tool mapping over `curvebook_engine::cmd`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 use curvebook_engine::cmd::{CommandGroup, CommandSpec, Effects, registry};
 use serde::{Deserialize, Serialize};
@@ -117,11 +118,9 @@ pub fn compact_json_schema(value: Value) -> Value {
             {
                 return compact_json_schema(Value::Object(compacted));
             }
-            let keys: Vec<String> = obj.keys().cloned().collect();
-            for key in keys {
-                if let Some(val) = obj.remove(&key) {
-                    obj.insert(key, compact_json_schema(val));
-                }
+            for val in obj.values_mut() {
+                let taken = std::mem::replace(val, Value::Null);
+                *val = compact_json_schema(taken);
             }
             Value::Object(obj)
         }
@@ -157,9 +156,59 @@ fn is_null_type_only(val: &Value) -> bool {
     obj.get("type").and_then(Value::as_str) == Some("null") && obj.len() == 1
 }
 
-/// Convert a static [`CommandSpec`] into a full per-command MCP [`ToolDefinition`].
-#[must_use]
-pub fn command_spec_to_tool_definition(spec: &'static CommandSpec) -> ToolDefinition {
+struct CommandToolEntry {
+    spec: &'static CommandSpec,
+    def: ToolDefinition,
+}
+
+struct CommandToolCache {
+    entries: Vec<CommandToolEntry>,
+    by_tool_name: HashMap<String, usize>,
+    by_command_id: HashMap<&'static str, usize>,
+}
+
+fn command_tool_cache() -> &'static CommandToolCache {
+    static CACHE: OnceLock<CommandToolCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let reg = registry();
+        let mut entries = Vec::with_capacity(reg.len());
+        let mut by_tool_name = HashMap::with_capacity(reg.len());
+        let mut by_command_id = HashMap::with_capacity(reg.len());
+        for spec in reg.specs() {
+            let idx = entries.len();
+            let def = build_command_tool_definition(spec);
+            by_tool_name.insert(def.name.clone(), idx);
+            by_command_id.insert(spec.id, idx);
+            entries.push(CommandToolEntry { spec, def });
+        }
+        CommandToolCache { entries, by_tool_name, by_command_id }
+    })
+}
+
+pub(crate) fn cached_gui_tools() -> &'static [ToolDefinition] {
+    static GUI_TOOLS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
+    GUI_TOOLS.get_or_init(crate::gui_tools::list_gui_tools).as_slice()
+}
+
+pub(crate) fn cached_command_tool_name(command_id: &str) -> Option<&'static str> {
+    let cache = command_tool_cache();
+    cache.by_command_id.get(command_id).and_then(|&idx| cache.entries.get(idx)).map(|e| e.def.name.as_str())
+}
+
+pub(crate) fn cached_command_input_schema(command_id: &str) -> Option<&'static Value> {
+    let cache = command_tool_cache();
+    cache.by_command_id.get(command_id).and_then(|&idx| cache.entries.get(idx)).map(|e| &e.def.input_schema)
+}
+
+pub(crate) fn append_enabled_command_tools(state: &McpServerState, out: &mut Vec<ToolDefinition>) {
+    for entry in &command_tool_cache().entries {
+        if state.is_toolset_enabled(entry.spec.group) {
+            out.push(entry.def.clone());
+        }
+    }
+}
+
+fn build_command_tool_definition(spec: &'static CommandSpec) -> ToolDefinition {
     let description = if spec.summary.trim().is_empty() {
         format!("[{}] {}", spec.id, spec.label)
     } else {
@@ -175,16 +224,29 @@ pub fn command_spec_to_tool_definition(spec: &'static CommandSpec) -> ToolDefini
     }
 }
 
+/// Convert a static [`CommandSpec`] into a full per-command MCP [`ToolDefinition`].
+#[must_use]
+pub fn command_spec_to_tool_definition(spec: &'static CommandSpec) -> ToolDefinition {
+    let cache = command_tool_cache();
+    if let Some(&idx) = cache.by_command_id.get(spec.id)
+        && let Some(entry) = cache.entries.get(idx)
+    {
+        return entry.def.clone();
+    }
+    build_command_tool_definition(spec)
+}
+
 /// Return all per-command [`ToolDefinition`] entries belonging to `group`.
 #[must_use]
 pub fn list_tools_for_group(group: CommandGroup) -> Vec<ToolDefinition> {
-    registry().specs_by_group(group).into_iter().map(command_spec_to_tool_definition).collect()
+    command_tool_cache().entries.iter().filter(|entry| entry.spec.group == group).map(|entry| entry.def.clone()).collect()
 }
 
-/// Look up an engine [`CommandSpec`] by its normalized `[a-z0-9_]` MCP tool name.
+/// Look up an engine [`CommandSpec`] by its normalized `[a-z0-9_]` MCP tool name in `O(1)`.
 #[must_use]
 pub fn find_command_spec_by_tool_name(tool_name: &str) -> Option<&'static CommandSpec> {
-    registry().specs().find(|spec| command_id_to_mcp_tool_name(spec.id) == tool_name)
+    let cache = command_tool_cache();
+    cache.by_tool_name.get(tool_name).and_then(|&idx| cache.entries.get(idx)).map(|entry| entry.spec)
 }
 
 /// JSON Schema array of valid [`CommandGroup`] identifiers for tool definitions.
@@ -249,9 +311,10 @@ pub fn handle_list_toolsets(state: &McpServerState, args: &Map<String, Value>) -
             let tools: Vec<Value> = specs
                 .iter()
                 .map(|spec| {
+                    let tool_name = cached_command_tool_name(spec.id);
                     if full_detail {
                         json!({
-                            "name": command_id_to_mcp_tool_name(spec.id),
+                            "name": tool_name.map_or_else(|| command_id_to_mcp_tool_name(spec.id), str::to_owned),
                             "command_id": spec.id,
                             "label": spec.label,
                             "summary": spec.summary,
@@ -259,7 +322,7 @@ pub fn handle_list_toolsets(state: &McpServerState, args: &Map<String, Value>) -
                         })
                     } else {
                         json!({
-                            "name": command_id_to_mcp_tool_name(spec.id),
+                            "name": tool_name.map_or_else(|| command_id_to_mcp_tool_name(spec.id), str::to_owned),
                             "command_id": spec.id,
                             "summary": spec.summary,
                         })
@@ -271,7 +334,7 @@ pub fn handle_list_toolsets(state: &McpServerState, args: &Map<String, Value>) -
         toolsets.push(Value::Object(group_obj));
     }
 
-    let gui_list = crate::gui_tools::list_gui_tools();
+    let gui_list = cached_gui_tools();
     let mut gui_obj = serde_json::Map::new();
     gui_obj.insert(String::from("group"), Value::String(String::from("gui")));
     gui_obj.insert(String::from("title"), Value::String(String::from("GUI Automation")));

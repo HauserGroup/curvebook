@@ -19,7 +19,7 @@ use super::analysis_catalog::{
     ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, analyze_search_matches, catalog_item_by_id, curated_entry_ids_for_table_kind,
     default_analysis_kind_for_id,
 };
-use super::edit_params::{check_pcr_target_leakage, default_true_flag, toggle_sorted_col};
+use super::edit_params::{MvCorrelationOptions, default_true_flag, toggle_sorted_col};
 
 /// Filter rule applied to `MultipleVariables` column pickers in analysis and bubble dialogs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -158,20 +158,8 @@ pub struct AnalyzeDialogState {
     pub variable_candidates: Vec<VariableCandidate>,
     pub role_filter: VariableRoleFilter,
     pub equation_id: String,
-    #[serde(default)]
-    pub pca_predictors: Vec<usize>,
-    #[serde(default)]
-    pub pcr_outcome_column: Option<usize>,
-    #[serde(default = "default_true_flag")]
-    pub correlation_all_pairs: bool,
-    #[serde(default)]
-    pub correlation_heatmap: bool,
-    #[serde(default)]
-    pub pca_biplot: bool,
-    #[serde(default)]
-    pub clustering_dendrogram: bool,
-    #[serde(default)]
-    pub curve_calculus_create_graph: bool,
+    #[serde(flatten)]
+    pub mv_corr: MvCorrelationOptions,
     #[serde(default)]
     pub transform_x: Option<MathTransformPreset>,
     #[serde(default = "default_transform_y")]
@@ -376,13 +364,7 @@ impl Default for AnalyzeDialogState {
             variable_candidates: Vec::new(),
             role_filter: VariableRoleFilter::All,
             equation_id: String::new(),
-            pca_predictors: Vec::new(),
-            pcr_outcome_column: None,
-            correlation_all_pairs: true,
-            correlation_heatmap: false,
-            pca_biplot: false,
-            clustering_dendrogram: false,
-            curve_calculus_create_graph: false,
+            mv_corr: MvCorrelationOptions::default(),
             transform_x: None,
             transform_y: default_transform_y(),
             transform_error_propagation: ErrorPropagationMode::ReplicateEndpoints,
@@ -529,8 +511,7 @@ impl AnalyzeDialogState {
         let has_text = tab.rows.iter().flatten().any(|cell| matches!(cell, ResultCell::Text(_) | ResultCell::Boolean(_)));
         self.source_table_kind = Some(if has_text { TableKind::MultipleVariables } else { TableKind::Column });
         if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &result.analysis.kind {
-            self.pca_predictors.clone_from(&result.analysis.selected_data_sets);
-            self.pcr_outcome_column = *pcr_outcome_column;
+            self.mv_corr.sync_from_pca(&result.analysis.selected_data_sets, *pcr_outcome_column);
         }
         self.variable_candidates = collect_result_tab_candidates(tab);
         self.selected_entry_id =
@@ -550,8 +531,7 @@ impl AnalyzeDialogState {
         }
         if entering_pcr {
             self.selected_data_sets.clear();
-            self.pca_predictors.clear();
-            self.pcr_outcome_column = None;
+            self.mv_corr.clear_pca_selection();
             for cand in &mut self.variable_candidates {
                 cand.selected = false;
             }
@@ -618,27 +598,20 @@ impl AnalyzeDialogState {
     }
 
     pub(super) fn clear_overlapping_pcr_outcome(&mut self) {
-        if let Some(y) = self.pcr_outcome_column
-            && (self.pca_predictors.contains(&y) || self.selected_data_sets.contains(&y))
+        if let Some(y) = self.mv_corr.clear_overlapping_pcr_outcome(&self.selected_data_sets)
+            && self.is_pca_or_pcr_entry()
         {
-            self.pcr_outcome_column = None;
-            if self.is_pca_or_pcr_entry() {
-                for cand in &mut self.variable_candidates {
-                    if cand.col_index == y {
-                        cand.is_response = false;
-                    }
+            for cand in &mut self.variable_candidates {
+                if cand.col_index == y {
+                    cand.is_response = false;
                 }
             }
         }
     }
 
-    pub(super) fn is_pca_predictor(&self, col: usize) -> bool {
-        self.pca_predictors.contains(&col) || self.selected_data_sets.contains(&col)
-    }
-
     /// Toggle a MV predictor column for PCA/PCR while preserving disjoint PCR outcome selection.
     pub fn toggle_pca_predictor(&mut self, col: usize) {
-        toggle_sorted_col(&mut self.pca_predictors, col);
+        self.mv_corr.toggle_pca_predictor(col);
         toggle_sorted_col(&mut self.selected_data_sets, col);
         self.clear_overlapping_pcr_outcome();
         for cand in &mut self.variable_candidates {
@@ -649,7 +622,7 @@ impl AnalyzeDialogState {
     /// Replace the selected PCA/PCR predictor columns while preserving disjoint PCR outcome selection.
     pub fn set_pca_predictors(&mut self, cols: Vec<usize>) {
         self.selected_data_sets.clone_from(&cols);
-        self.pca_predictors = cols;
+        self.mv_corr.pca_predictors = cols;
         self.clear_overlapping_pcr_outcome();
         for cand in &mut self.variable_candidates {
             cand.selected = self.selected_data_sets.contains(&cand.col_index);
@@ -658,26 +631,18 @@ impl AnalyzeDialogState {
 
     /// Toggle correlation all-pairs mode (turning it off clears heatmap generation).
     pub fn set_correlation_all_pairs(&mut self, all_pairs: bool) {
-        self.correlation_all_pairs = all_pairs;
-        if !all_pairs {
-            self.correlation_heatmap = false;
-        }
+        self.mv_corr.set_correlation_all_pairs(all_pairs);
     }
 
     /// Toggle correlation heatmap generation (requires all-pairs mode).
     pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled && !self.correlation_all_pairs {
-            return Err(String::from("Create correlation heatmap is disabled in X vs every Y mode."));
-        }
-        self.correlation_heatmap = enabled;
-        Ok(())
+        self.mv_corr.set_correlation_heatmap(enabled)
     }
 
     /// Select (or toggle off) the disjoint PCR outcome column with R10 predictor leakage guard.
     pub fn select_pcr_outcome(&mut self, col: usize) -> Result<(), String> {
-        check_pcr_target_leakage(col, self.is_pca_predictor(col))?;
-        self.pcr_outcome_column = if self.pcr_outcome_column == Some(col) { None } else { Some(col) };
-        if let Some(outcome) = self.pcr_outcome_column {
+        let next = self.mv_corr.select_pcr_outcome(col, self.selected_data_sets.contains(&col))?;
+        if let Some(outcome) = next {
             self.set_response_column(outcome);
         } else {
             for cand in &mut self.variable_candidates {
@@ -789,7 +754,7 @@ impl AnalyzeDialogState {
         }
         self.selected_data_sets = self.variable_candidates.iter().filter(|v| v.selected).map(|v| v.col_index).collect();
         if is_pca_or_pcr {
-            self.pca_predictors = self.selected_data_sets.clone();
+            self.mv_corr.pca_predictors = self.selected_data_sets.clone();
             self.clear_overlapping_pcr_outcome();
         }
     }
@@ -969,7 +934,7 @@ impl AnalyzeDialogState {
             }
             AnalysisKind::Multivariate(MultivariateSpec::Pca { standardize, pcr_outcome_column, .. }) => {
                 *standardize = self.pca_standardize;
-                *pcr_outcome_column = self.pcr_outcome_column;
+                *pcr_outcome_column = self.mv_corr.pcr_outcome_column;
             }
             AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method }) => {
                 *method = self.corr_method;

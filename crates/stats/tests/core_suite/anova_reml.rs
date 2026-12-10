@@ -2447,3 +2447,65 @@ fn fit_ar1_rm_reml_balanced_and_missing_match_nlme_gls_oracles() {
         ],
     );
 }
+
+#[test]
+fn unstructured_reml_ll_only_backtracking_preserves_scale_and_cluster_permutation_invariance() {
+    // 24 subjects across 6 timepoints with anisotropic covariance and 6 distinct missingness patterns
+    // exercising cached Cholesky solves in `unstructured_eval_ll_only` during EM + BFGS backtracking.
+    let l_true: [[f64; 6]; 6] = [
+        [0.6, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.4, 0.8, 0.0, 0.0, 0.0, 0.0],
+        [-0.5, 0.5, 1.0, 0.0, 0.0, 0.0],
+        [0.7, -0.4, 0.6, 1.3, 0.0, 0.0],
+        [-0.6, 0.7, -0.5, 0.9, 1.5, 0.0],
+        [0.5, -0.6, 0.8, -0.7, 1.0, 1.8],
+    ];
+    let mut st = 0x5EED_CAFE_1234_5678_u64;
+    let mut c_ids = Vec::new();
+    let mut t_ids = Vec::new();
+    let mut y = Vec::new();
+    for s in 0..24_usize {
+        let z: [f64; 6] = std::array::from_fn(|_| lcg_next_norm(&mut st));
+        for (t, l_row) in l_true.iter().enumerate() {
+            // Introduce 6 distinct missingness patterns on subjects 1..=6.
+            if (1..=6).contains(&s) && t == (s % 6) {
+                continue;
+            }
+            let e_t: f64 = (0..=t).map(|k| l_row[k] * z[k]).sum();
+            c_ids.push(s);
+            t_ids.push(t);
+            y.push(15.0 + 1.2 * (t as f64) + e_t);
+        }
+    }
+    let labels: Vec<String> = (1..=6).map(|k| format!("T{k}")).collect();
+    let x = sum_contrast_one_way_matrix(&t_ids, 6);
+    let base = fit_unstructured_rm_reml(&x, &y, &c_ids, &t_ids, &labels, &[("Time", 1, 5)]).unwrap();
+    assert!(base.converged && base.fallback_reason.is_none());
+
+    // 1. Scale invariance: scaling outcomes by 10x scales Sigma by 100x and preserves F, p, KR df, and Corr.
+    let scale = 10.0_f64;
+    let y_scaled: Vec<f64> = y.iter().map(|&v| v * scale).collect();
+    let scaled = fit_unstructured_rm_reml(&x, &y_scaled, &c_ids, &t_ids, &labels, &[("Time", 1, 5)]).unwrap();
+    assert!(scaled.converged && scaled.fallback_reason.is_none());
+    let n_minus_p = (y.len() - 6) as f64;
+    assert_approx_eq(scaled.reml_log_lik, base.reml_log_lik - n_minus_p * scale.ln(), 1e-7, 1e-7, "scale logLik shift");
+    assert_approx_eq(scaled.fixed_terms[0].f_statistic.unwrap(), base.fixed_terms[0].f_statistic.unwrap(), 1e-7, 1e-7, "scale F invariant");
+    assert_approx_eq(scaled.kenward_roger_df[0], base.kenward_roger_df[0], 1e-7, 1e-7, "scale KR df invariant");
+    for i in 0..6 {
+        for j in 0..6 {
+            assert_approx_eq(scaled.covariance_matrix[i][j], base.covariance_matrix[i][j] * scale * scale, 1e-6, 1e-6, "scale Sigma");
+            assert_approx_eq(scaled.correlation_matrix[i][j], base.correlation_matrix[i][j], 1e-7, 1e-7, "scale Corr");
+        }
+    }
+
+    // 2. Row/cluster permutation invariance: reversing observation order produces identical REML fit.
+    let c_rev: Vec<usize> = c_ids.iter().rev().copied().collect();
+    let t_rev: Vec<usize> = t_ids.iter().rev().copied().collect();
+    let y_rev: Vec<f64> = y.iter().rev().copied().collect();
+    let x_rev = sum_contrast_one_way_matrix(&t_rev, 6);
+    let perm = fit_unstructured_rm_reml(&x_rev, &y_rev, &c_rev, &t_rev, &labels, &[("Time", 1, 5)]).unwrap();
+    assert!(perm.converged && perm.fallback_reason.is_none());
+    assert_approx_eq(perm.reml_log_lik, base.reml_log_lik, 1e-8, 1e-8, "permutation logLik invariant");
+    assert_approx_eq(perm.fixed_terms[0].f_statistic.unwrap(), base.fixed_terms[0].f_statistic.unwrap(), 1e-8, 1e-8, "permutation F invariant");
+    assert_approx_eq(perm.kenward_roger_df[0], base.kenward_roger_df[0], 1e-8, 1e-8, "permutation KR df invariant");
+}

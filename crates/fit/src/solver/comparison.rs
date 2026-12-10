@@ -3,6 +3,7 @@
 //! References:
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 //! - Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
+//! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
 
 use std::collections::BTreeSet;
 
@@ -11,10 +12,7 @@ use curvebook_doc::{
     ReplicateFitMode, WeightingScheme,
 };
 
-use crate::diagnostics::{
-    compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compare_models_lrt_from_neg2ll,
-    compute_information_criteria, compute_information_criteria_with_log_weight_penalty, gaussian_neg2_ll_core,
-};
+use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
 use crate::error::{FitError, FitStatus};
 use crate::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
 use crate::solver::fit::fit_nonlinear;
@@ -62,6 +60,28 @@ fn non_nested_outcome(method: ModelComparisonMethod, primary_id: &str, alt_id: &
         primary_equation_id: primary_id.to_owned(),
         alternative_equation_id: alt_id.to_owned(),
         reason: non_nested_reason(method, primary_id, alt_id),
+    }
+}
+
+fn uses_predicted_y_irls_withholding(config: &SolverConfig, fit: &NonlinearFitResult) -> bool {
+    config.withholds_likelihood_criteria_in_predicted_y_irls() || fit.is_predicted_y_irls_withheld()
+}
+
+fn predicted_y_irls_withheld_reason(method: ModelComparisonMethod) -> String {
+    format!(
+        "NotApplicableInPredictedYIrls: {} is withheld under fixed-weight Predicted-Y IRLS weighting (Carroll & Ruppert 1988) because fixed-weight IRLS does not maximize the prediction-dependent Gaussian log-likelihood and uses model-dependent weights; switch to Observed-Y weighting or unweighted least squares for F, AICc, or LRT model comparisons",
+        method_label(method)
+    )
+}
+
+fn predicted_y_irls_fit_error(method: ModelComparisonMethod) -> FitError {
+    FitError::InvalidParameter { name: "comparison", reason: predicted_y_irls_withheld_reason(method) }
+}
+
+fn predicted_y_irls_outcome(method: ModelComparisonMethod) -> ModelComparisonOutcome {
+    ModelComparisonOutcome::NotApplicableInPredictedYIrls {
+        requested_test: method_label(method).to_owned(),
+        reason: predicted_y_irls_withheld_reason(method),
     }
 }
 
@@ -165,17 +185,10 @@ pub fn compare_models(
             reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
         });
     }
-    if (config.uses_predicted_y_weighting() || primary.predicted_y_neg_log_weight_sum.is_some())
-        && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. })
-    {
-        return Err(FitError::InvalidParameter {
-            name: "comparison",
-            reason: String::from(
-                "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
-            ),
-        });
-    }
     let method = spec_to_method(spec);
+    if uses_predicted_y_irls_withholding(config, primary) {
+        return Err(predicted_y_irls_fit_error(method));
+    }
     let nesting = if method == ModelComparisonMethod::Aicc {
         None
     } else {
@@ -246,17 +259,11 @@ fn compare_validated_pair(
     method: ModelComparisonMethod,
     nesting: Option<NestingRelation>,
 ) -> Result<ModelComparisonOutcome, FitError> {
-    let uses_pred_y_penalty = fit_a.predicted_y_neg_log_weight_sum.is_some() || fit_b.predicted_y_neg_log_weight_sum.is_some();
+    if config.withholds_likelihood_criteria_in_predicted_y_irls() || fit_a.is_predicted_y_irls_withheld() || fit_b.is_predicted_y_irls_withheld() {
+        return Err(predicted_y_irls_fit_error(method));
+    }
     match method {
         ModelComparisonMethod::ExtraSumOfSquaresF => {
-            if uses_pred_y_penalty {
-                return Err(FitError::InvalidParameter {
-                    name: "comparison",
-                    reason: String::from(
-                        "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
-                    ),
-                });
-            }
             let Some(rel) = nesting else {
                 return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
             };
@@ -271,7 +278,7 @@ fn compare_validated_pair(
             )?))
         }
         ModelComparisonMethod::Aicc => {
-            if config.method == FitMethod::PoissonDeviance || uses_pred_y_penalty {
+            if config.method == FitMethod::PoissonDeviance {
                 let aicc_a = fit_a.aic_c.ok_or_else(|| FitError::InsufficientData { required: fit_a.k_free + 2, actual: fit_a.n_obs })?;
                 let aicc_b = fit_b.aic_c.ok_or_else(|| FitError::InsufficientData { required: fit_b.k_free + 2, actual: fit_b.n_obs })?;
                 Ok(ModelComparisonOutcome::Aicc(compare_poisson_aicc(aicc_a, aicc_b)?))
@@ -284,25 +291,10 @@ fn compare_validated_pair(
                 return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
             };
             let (null_fit, complex_fit) = resolve_nested_roles_for_relation(fit_a, fit_b, rel)?;
+            ensure_nested_ss_order(null_fit, complex_fit)?;
             let res = if config.method == FitMethod::PoissonDeviance {
-                ensure_nested_ss_order(null_fit, complex_fit)?;
                 compare_models_lrt_deviance(null_fit.weighted_ss, null_fit.df, complex_fit.weighted_ss, complex_fit.df, config.confidence.alpha())?
-            } else if let (Some(nlw_null), Some(nlw_complex)) = (null_fit.predicted_y_neg_log_weight_sum, complex_fit.predicted_y_neg_log_weight_sum)
-            {
-                let neg2ll_null = gaussian_neg2_ll_core(null_fit.weighted_ss, nlw_null, fit_a.n_obs)?;
-                let neg2ll_complex = gaussian_neg2_ll_core(complex_fit.weighted_ss, nlw_complex, fit_a.n_obs)?;
-                if complex_fit.df < null_fit.df && neg2ll_complex > neg2ll_null + 1e-6 * neg2ll_null.abs().max(1.0) {
-                    return Err(FitError::InvalidParameter {
-                        name: "comparison",
-                        reason: format!(
-                            "Nested model comparison failed: complex model (df = {}, -2 ln L = {:.6}) fits worse than simpler model (df = {}, -2 ln L = {:.6})",
-                            complex_fit.df, neg2ll_complex, null_fit.df, neg2ll_null
-                        ),
-                    });
-                }
-                compare_models_lrt_from_neg2ll(neg2ll_null, null_fit.df, neg2ll_complex, complex_fit.df, config.confidence.alpha())?
             } else {
-                ensure_nested_ss_order(null_fit, complex_fit)?;
                 compare_models_lrt(
                     null_fit.weighted_ss,
                     null_fit.df,
@@ -332,9 +324,10 @@ fn ensure_nested_ss_order(null_fit: &NonlinearFitResult, complex_fit: &Nonlinear
 
 /// Compare two models and return a typed [`ModelComparisonResult`] that cleanly carries
 /// [`InferenceAvailability::NotApplicableInRobustMode`] whenever either model uses
-/// [`FitMethod::RobustCauchy`], and [`ModelComparisonOutcome::NotNested`] whenever
-/// `ExtraSumOfSquaresF` or `LikelihoodRatioTest` is requested for equations without a verified
-/// nesting relationship (`R30.10`).
+/// [`FitMethod::RobustCauchy`], [`ModelComparisonOutcome::NotApplicableInPredictedYIrls`] whenever
+/// fixed-weight `WeightingSource::PredictedY` IRLS is active (`R30.11`), and
+/// [`ModelComparisonOutcome::NotNested`] whenever `ExtraSumOfSquaresF` or `LikelihoodRatioTest` is
+/// requested for equations without a verified nesting relationship (`R30.10`).
 pub fn compare_models_checked(
     primary: &NonlinearFitResult,
     alt_model: &dyn ParametricModel,
@@ -375,17 +368,13 @@ pub fn compare_models_checked(
             reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
         });
     }
-    if (config.uses_predicted_y_weighting() || primary.predicted_y_neg_log_weight_sum.is_some())
-        && matches!(spec, ModelComparisonSpec::ExtraSumOfSquaresF { .. })
-    {
-        return Err(FitError::InvalidParameter {
-            name: "comparison",
-            reason: String::from(
-                "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
-            ),
-        });
-    }
     let method = spec_to_method(spec);
+    if uses_predicted_y_irls_withholding(config, primary) {
+        let alt_config = filter_config_rules_for_alt_model(config, alt_model);
+        let alternative_fit = fit_nonlinear(alt_model, datasets, hooks, &alt_config)?;
+        let outcome = predicted_y_irls_outcome(method);
+        return Ok(ModelComparisonResult { inference_availability: outcome.inference_availability(), outcome, alternative_fit });
+    }
     if method != ModelComparisonMethod::Aicc && builtin_nesting_relation(&primary.equation_id, alt_model.id()).is_none() {
         let alt_config = filter_config_rules_for_alt_model(config, alt_model);
         let alternative_fit = fit_nonlinear(alt_model, datasets, hooks, &alt_config)?;
@@ -468,6 +457,7 @@ pub fn compare_models_synchronized(req: &SynchronizedComparisonRequest<'_>) -> R
     if config.effective_outlier_handling() != OutlierHandling::Eliminate
         || primary_fit.is_robust_cauchy()
         || config.method == FitMethod::RobustCauchy
+        || uses_predicted_y_irls_withholding(config, primary_fit)
         || (method != ModelComparisonMethod::Aicc && nesting.is_none())
     {
         let comp = compare_models_checked(primary_fit, alt_model, datasets, hooks, config, spec)?;
@@ -639,16 +629,6 @@ pub fn compare_models_question(
     prefer_well_defined_fit: bool,
     flag_rules: Option<&FitFlagRules>,
 ) -> Result<ModelComparisonQuestionResult, FitError> {
-    if method == ModelComparisonMethod::ExtraSumOfSquaresF
-        && (config.uses_predicted_y_weighting() || primary_fit.predicted_y_neg_log_weight_sum.is_some())
-    {
-        return Err(FitError::InvalidParameter {
-            name: "comparison",
-            reason: String::from(
-                "Extra-sum-of-squares F-test requires a common observation weight matrix across competing models and cannot compare raw weighted SS under PredictedY weighting; use LikelihoodRatioTest or Aicc instead",
-            ),
-        });
-    }
     if config.method == FitMethod::PoissonDeviance && method == ModelComparisonMethod::ExtraSumOfSquaresF {
         return Err(FitError::InvalidParameter {
             name: "comparison",
@@ -770,6 +750,18 @@ pub fn compare_models_question(
             model_a_fit,
             model_b_fit,
             inference_availability: InferenceAvailability::NotApplicableInRobustMode,
+            outcome,
+        });
+    }
+
+    if uses_predicted_y_irls_withholding(config, &model_a_fit) || model_b_fit.is_predicted_y_irls_withheld() {
+        let outcome = predicted_y_irls_outcome(method);
+        return Ok(ModelComparisonQuestionResult {
+            model_a_label,
+            model_b_label,
+            model_a_fit,
+            model_b_fit,
+            inference_availability: outcome.inference_availability(),
             outcome,
         });
     }
@@ -914,6 +906,9 @@ pub enum HorizontalLineClassification {
     NotApplicableInRobustMode,
     /// Primary nonlinear fit did not converge for this dataset, so null-model comparison was skipped.
     PrimaryFitDidNotConverge,
+    /// Gaussian likelihood-based null-model comparison (`Extra-SS F`, `LRT`, and `Delta AICc`)
+    /// is withheld under fixed-weight `WeightingSource::PredictedY` IRLS (`R30.11`).
+    NotApplicableInPredictedYIrls,
 }
 
 /// Per-dataset diagnostic entry comparing a fitted curve against `Y = Mean`.
@@ -1019,7 +1014,6 @@ fn classify_vs_horizontal(
     primary_df: usize,
     primary_n_obs: usize,
     primary_aicc: Option<f64>,
-    primary_pred_y_nlw: Option<f64>,
     primary_poisson_ll: Option<f64>,
     horiz_fit: &NonlinearFitResult,
     method: FitMethod,
@@ -1041,13 +1035,26 @@ fn classify_vs_horizontal(
             summary: String::from("Not applicable in Robust (Cauchy) mode"),
         };
     }
+    if horiz_fit.is_predicted_y_irls_withheld() {
+        return HorizontalLineDatasetDiagnostic {
+            data_set_index,
+            label,
+            primary_ambiguous,
+            horizontal_mean: horiz_mean,
+            p_value: None,
+            f_statistic: None,
+            delta_aicc: None,
+            aicc_primary: None,
+            aicc_horizontal: None,
+            classification: HorizontalLineClassification::NotApplicableInPredictedYIrls,
+            summary: String::from("Not applicable in fixed-weight Predicted-Y IRLS mode (Gaussian LRT, Extra-SS F, and AICc withheld)"),
+        };
+    }
 
     let is_poisson = method == FitMethod::PoissonDeviance;
     let aicc_primary = primary_aicc.or_else(|| {
         if is_poisson {
             primary_poisson_ll.and_then(|ll| information_criteria_from_poisson_ll(ll, primary_n_obs, primary_k).map(|ic| ic.aicc))
-        } else if let Some(nlw) = primary_pred_y_nlw {
-            compute_information_criteria_with_log_weight_penalty(primary_ss, nlw, primary_n_obs, primary_k).ok().map(|ic| ic.aicc)
         } else {
             compute_information_criteria(primary_ss, primary_n_obs, primary_k).ok().map(|ic| ic.aicc)
         }
@@ -1058,31 +1065,13 @@ fn classify_vs_horizontal(
         _ => None,
     };
 
-    let pred_y_neg2ll = if !is_poisson && let (Some(nlw_primary), Some(nlw_horiz)) = (primary_pred_y_nlw, horiz_fit.predicted_y_neg_log_weight_sum) {
-        match (gaussian_neg2_ll_core(primary_ss, nlw_primary, primary_n_obs), gaussian_neg2_ll_core(horiz_fit.weighted_ss, nlw_horiz, primary_n_obs))
-        {
-            (Ok(n2_p), Ok(n2_h)) => Some((n2_p, n2_h)),
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    let primary_no_better = match pred_y_neg2ll {
-        Some((n2_p, n2_h)) => n2_p >= n2_h - 1e-12 * n2_h.abs().max(1.0),
-        None => primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs().max(1.0),
-    };
+    let primary_no_better = primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs().max(1.0);
 
     let (f_statistic, p_value) = if horiz_fit.df > primary_df {
         if primary_no_better {
-            (if is_poisson || pred_y_neg2ll.is_some() { None } else { Some(0.0) }, Some(1.0))
+            (if is_poisson { None } else { Some(0.0) }, Some(1.0))
         } else if is_poisson {
             match compare_models_lrt_deviance(horiz_fit.weighted_ss, horiz_fit.df, primary_ss, primary_df, alpha) {
-                Ok(lrt) => (None, Some(lrt.p_value)),
-                Err(_) => (None, None),
-            }
-        } else if let Some((n2_p, n2_h)) = pred_y_neg2ll {
-            match compare_models_lrt_from_neg2ll(n2_h, horiz_fit.df, n2_p, primary_df, alpha) {
                 Ok(lrt) => (None, Some(lrt.p_value)),
                 Err(_) => (None, None),
             }
@@ -1183,6 +1172,41 @@ pub fn compare_vs_horizontal_line(
             delta_aicc: None,
         });
     }
+    if uses_predicted_y_irls_withholding(config, primary_fit) {
+        let summary = String::from(
+            "Not applicable in fixed-weight Predicted-Y IRLS mode (Gaussian LRT, Extra-SS F, and AICc withheld; switch to Observed-Y weighting or unweighted least squares)",
+        );
+        let mut per_dataset = Vec::with_capacity(primary_fit.datasets.len().max(1));
+        for ds in &primary_fit.datasets {
+            let y_mean = if ds.residuals.is_empty() {
+                f64::NAN
+            } else {
+                ds.y_hat.iter().zip(ds.residuals.iter()).map(|(&yh, &r)| yh + r).sum::<f64>() / (ds.residuals.len() as f64)
+            };
+            per_dataset.push(HorizontalLineDatasetDiagnostic {
+                data_set_index: ds.data_set_index,
+                label: ds.label.clone(),
+                primary_ambiguous: ds.ambiguous,
+                horizontal_mean: y_mean,
+                p_value: None,
+                f_statistic: None,
+                delta_aicc: None,
+                aicc_primary: None,
+                aicc_horizontal: None,
+                classification: HorizontalLineClassification::NotApplicableInPredictedYIrls,
+                summary: summary.clone(),
+            });
+        }
+        return Ok(HorizontalLineComparisonReport {
+            equation_id: primary_fit.equation_id.clone(),
+            equation_name: primary_fit.equation_name.clone(),
+            per_dataset,
+            overall_classification: HorizontalLineClassification::NotApplicableInPredictedYIrls,
+            overall_summary: summary,
+            p_value: None,
+            delta_aicc: None,
+        });
+    }
 
     let cleaned_storage = if config.effective_outlier_handling() == OutlierHandling::Eliminate
         && let Some(rout) = &primary_fit.rout
@@ -1250,7 +1274,6 @@ pub fn compare_vs_horizontal_line(
                 ds_fit.df,
                 n_obs,
                 ds_fit.aic_c,
-                ds_fit.predicted_y_neg_log_weight_sum,
                 ds_fit.poisson_ll,
                 &horiz_fit,
                 primary_fit.fit_method,
@@ -1271,7 +1294,6 @@ pub fn compare_vs_horizontal_line(
             primary_fit.df,
             primary_fit.n_obs,
             primary_fit.aic_c,
-            primary_fit.predicted_y_neg_log_weight_sum,
             None,
             &horiz_fit,
             primary_fit.fit_method,

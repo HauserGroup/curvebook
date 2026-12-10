@@ -522,7 +522,6 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
         "packaging/linux/postinst.sh",
         "packaging/linux/flatpak-bundle.sh",
         "packaging/linux/flatpak-oci.sh",
-        "packaging/linux/flatpak/org.curvebook.CurveBook.yml",
         "packaging/linux/flatpak/org.curvebook.CurveBook.bundle.yml",
     ] {
         assert!(!root.join(removed).exists(), "{removed} must be deleted under R0.28");
@@ -532,6 +531,8 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
         "packaging/linux/org.curvebook.CurveBook.metainfo.xml.in",
         "packaging/linux/org.curvebook.CurveBook.mime.xml",
         "packaging/linux/apprun-test.sh",
+        "packaging/linux/flatpak/org.curvebook.CurveBook.yml",
+        "packaging/linux/flatpak/generate-cargo-sources.py",
     ] {
         assert!(root.join(retained).is_file(), "missing retained packaging file {retained}");
     }

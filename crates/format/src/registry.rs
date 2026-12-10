@@ -161,13 +161,7 @@ pub trait Exporter: Send + Sync {
     /// Persist `source` to `path` atomically (overridden by directory-backed formats such as `.curvebook.d`).
     fn export_path(&self, source: ExportSource<'_>, path: &Path, opts: &ExportOptions) -> Result<(), FormatError> {
         let bytes = self.export_bytes(source, opts)?;
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-        }
-        curvebook_platform::fs::write_atomic(path, &bytes)?;
-        Ok(())
+        write_atomic_creating_parents(path, &bytes)
     }
 }
 
@@ -263,13 +257,23 @@ impl FormatRegistry {
     /// multi-dot suffixes like `.curvebook.d` before single-extension matching, and rejecting
     /// non-project directories from single-file adapters.
     pub fn importer_for_path(&self, path: &Path) -> Option<&dyn Importer> {
-        if is_unpacked_project_dir(path) {
+        let is_unpacked_dir = is_unpacked_project_dir(path);
+        let is_dir = !is_unpacked_dir && path.is_dir();
+        self.importer_for_path_with_dir_state(path, is_unpacked_dir, is_dir)
+    }
+
+    /// Look up a registered [`Importer`] for `path` using caller-supplied directory probes so
+    /// sandboxed callers can inspect the filesystem through an anchored handle without ambient
+    /// `std::fs` calls.
+    #[must_use]
+    pub fn importer_for_path_with_dir_state(&self, path: &Path, is_unpacked_dir: bool, is_dir: bool) -> Option<&dyn Importer> {
+        if is_unpacked_dir {
             return self.importer_by_format(DESC_PROJECT_DIR.id);
         }
         if let Some(ext_token) = path_multi_dot_token(path, &self.supported_import_formats()) {
             return self.importer_by_format(ext_token);
         }
-        if path.is_dir() {
+        if is_dir {
             return None;
         }
         if let Some(ext) = path.extension().and_then(|s| s.to_str())
@@ -293,13 +297,23 @@ impl FormatRegistry {
     /// multi-dot suffixes like `.curvebook.d` before single-extension matching, and refusing to
     /// treat arbitrary existing directories as `.curvebook.d` targets.
     pub fn exporter_for_path(&self, path: &Path) -> Option<&dyn Exporter> {
-        if is_unpacked_project_dir(path) {
+        let is_unpacked_dir = is_unpacked_project_dir(path);
+        let is_dir = !is_unpacked_dir && path.is_dir();
+        self.exporter_for_path_with_dir_state(path, is_unpacked_dir, is_dir)
+    }
+
+    /// Look up a registered [`Exporter`] for `path` using caller-supplied directory probes so
+    /// sandboxed callers can inspect the filesystem through an anchored handle without ambient
+    /// `std::fs` calls.
+    #[must_use]
+    pub fn exporter_for_path_with_dir_state(&self, path: &Path, is_unpacked_dir: bool, is_dir: bool) -> Option<&dyn Exporter> {
+        if is_unpacked_dir {
             return self.exporter_by_format(DESC_PROJECT_DIR.id);
         }
         if let Some(ext_token) = path_multi_dot_token(path, &self.supported_export_formats()) {
             return self.exporter_by_format(ext_token);
         }
-        if path.is_dir() {
+        if is_dir {
             return None;
         }
         if let Some(ext) = path.extension().and_then(|s| s.to_str())
@@ -385,12 +399,18 @@ pub const DESC_PPTX: FormatDescriptor =
 pub const DESC_DOCX: FormatDescriptor =
     FormatDescriptor { id: "docx", label: "Word Document (.docx)", extensions: &["docx"], kind: FormatKind::FigureVector };
 
-fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
+pub(crate) fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
     }
+    Ok(())
+}
+
+pub(crate) fn write_atomic_creating_parents(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
+    ensure_parent_dir_exists(path)?;
+    curvebook_platform::fs::write_atomic(path, bytes)?;
     Ok(())
 }
 

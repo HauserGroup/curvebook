@@ -199,13 +199,7 @@ pub fn save_preferences_file(path: &Path, prefs: &PreferencesFile) -> Result<(),
         normalized.version = CURRENT_PREFERENCES_VERSION;
     }
     let bytes = serde_json::to_vec_pretty(&normalized)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-    }
-    curvebook_platform::fs::write_atomic(path, &bytes)?;
-    Ok(())
+    crate::registry::write_atomic_creating_parents(path, &bytes)
 }
 
 /// Validate that a batch manifest JSON object declares `"schema": "curvebook.batch.v1"`.

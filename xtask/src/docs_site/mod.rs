@@ -14,15 +14,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use curvebook_platform::{read_regular_file_bytes, write_atomic};
 
 use crate::pages_site::resolve_path_for_containment;
-use crate::scan_util::{collect_files_no_symlinks, is_real_dir, is_regular_file, read_dir_paths_sorted};
+use crate::scan_util::{collect_files_no_symlinks, is_real_dir, is_regular_file};
 use sitemap::{GeneratedSite, assemble_site};
 use template::{ManualSnapshotEntry, SiteMeta, render_manual_versions_index};
-use verify::{parse_minor_dir_version, verify_manual_snapshot_build, verify_site};
+use verify::{SnapshotDir, collect_snapshot_dirs, verify_manual_snapshot_build, verify_site};
 
 const MAX_STATIC_ASSET_BYTES: usize = 32 * 1024 * 1024;
 const USAGE: &str = "usage: cargo xtask docs-site [--check] [--output <dir>] [--build-manual [<dir>]] [--manual-dir <dir>] [--release <ver> [--refresh-screenshots]] [--sitemap]";
-
-type SnapshotDir = ((u64, u64), String);
 
 #[derive(Debug, Default)]
 struct CliOptions {
@@ -49,9 +47,9 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
         }
         seo::write_not_found_page(root)?;
         let manual_dir = crate::pages_site::default_manual_dir(root);
-        let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, false)?;
+        let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, None)?;
         println!(
-            "docs-site: wrote {} and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt}} in {}",
+            "docs-site: wrote {} and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
             seo::NOT_FOUND_REL_PATH,
             built.site.html_pages.len(),
             manual_dir.display()
@@ -82,9 +80,15 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
             resolve_opt_path(root, opts.manual_dir.or(opts.output)).unwrap_or_else(|| crate::pages_site::default_manual_dir(root)),
             workspace_version(root),
         );
-        let built = build_manual_into(root, &version, &manual_dir, "workspace", false, opts.check)?;
+        let built = build_manual_into(root, &version, &manual_dir, "workspace", false, None)?;
         if opts.check {
-            verify_manual_snapshot_build(root, &manual_dir, if built.is_newest { "latest" } else { &built.minor_dir }, &built.site)?;
+            verify_manual_snapshot_build(
+                root,
+                &manual_dir,
+                if built.is_newest { "latest" } else { &built.minor_dir },
+                &built.site,
+                Some(&built.generated_root),
+            )?;
         }
         println!("docs-site: built manual HTML v{version} ({} pages) into {}", built.site.html_pages.len(), manual_dir.display());
         return Ok(());
@@ -117,6 +121,12 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
     };
     while let Some(arg) = args.get(idx).map(String::as_str) {
         let (flag, eq_val) = arg.split_once('=').map_or((arg, None), |(f, v)| (f, Some(v)));
+        let take = |i: &mut usize, msg: &str| -> Result<&str, String> {
+            eq_val.ok_or(()).or_else(|()| {
+                *i += 1;
+                args.get(*i).map(String::as_str).ok_or_else(|| format!("{msg}\n{USAGE}"))
+            })
+        };
         match flag {
             "--check" if eq_val.is_none() => opts.check = true,
             "--sitemap" if eq_val.is_none() => opts.sitemap = true,
@@ -131,23 +141,11 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
                 }
             }
             "--manual-dir" | "--output" => {
-                let val = match eq_val {
-                    Some(v) => v,
-                    None => {
-                        idx += 1;
-                        args.get(idx).map(String::as_str).ok_or_else(|| format!("{flag} requires a directory path\n{USAGE}"))?
-                    }
-                };
+                let val = take(&mut idx, &format!("{flag} requires a directory path"))?;
                 set_dir(if flag == "--output" { &mut opts.output } else { &mut opts.manual_dir }, flag, val)?;
             }
             "--release" => {
-                let val = match eq_val {
-                    Some(v) => v,
-                    None => {
-                        idx += 1;
-                        args.get(idx).map(String::as_str).ok_or_else(|| format!("--release requires a semantic version\n{USAGE}"))?
-                    }
-                };
+                let val = take(&mut idx, "--release requires a semantic version")?;
                 if val.trim().is_empty() || val.starts_with('-') || opts.release.replace(val.to_owned()).is_some() {
                     return Err(format!("--release requires a single semantic version\n{USAGE}"));
                 }
@@ -203,13 +201,11 @@ impl Drop for TempDirCleanup {
 fn run_check_into(root: &Path, out_dir: &Path, explicit_manual_dir: Option<&Path>, custom_output: bool) -> Result<(), String> {
     reject_output_inside_docs(root, out_dir, "docs-site preview")?;
     let p_meta = preview_meta(root);
-    let site_a = assemble_site(root, p_meta.clone())?;
-    if site_a.html_pages != assemble_site(root, p_meta)?.html_pages {
-        return Err(String::from("docs-site generation is non-deterministic across consecutive passes"));
-    }
+    let head_info = (p_meta.commit_sha.clone(), p_meta.release_date.clone());
+    let site_a = assemble_site(root, p_meta)?;
     write_preview_site(root, out_dir, &site_a)?;
     if let Some(manual_dir) = explicit_manual_dir {
-        verify_site(root, out_dir, &site_a, manual_dir, None)?;
+        verify_site(root, out_dir, &site_a, manual_dir, None, None)?;
     } else {
         let (manual_dir, _cleanup) = if custom_output {
             let dir = root.join("target").join(format!(
@@ -221,8 +217,8 @@ fn run_check_into(root: &Path, out_dir: &Path, explicit_manual_dir: Option<&Path
         } else {
             (crate::pages_site::default_manual_dir(root), TempDirCleanup(None))
         };
-        let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, true)?;
-        verify_site(root, out_dir, &site_a, &manual_dir, Some(&built.site))?;
+        let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, Some(head_info))?;
+        verify_site(root, out_dir, &site_a, &manual_dir, Some(&built.site), Some(&built.generated_root))?;
     }
     println!(
         "docs-site: verified {} pages, 100% registry coverage, zero broken links/fragments, CSP/privacy, determinism, and compliance gates",
@@ -233,15 +229,21 @@ fn run_check_into(root: &Path, out_dir: &Path, explicit_manual_dir: Option<&Path
 
 fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check_after: bool) -> Result<(), String> {
     let clean_ver = version_raw.trim().trim_start_matches('v');
-    let built = build_manual_into(root, clean_ver, manual_dir, "release", true, check_after)?;
+    let built = build_manual_into(root, clean_ver, manual_dir, "release", true, None)?;
     if built.is_newest {
         seo::write_not_found_page(root)?;
     }
     if check_after {
-        verify_manual_snapshot_build(root, manual_dir, if built.is_newest { "latest" } else { &built.minor_dir }, &built.site)?;
+        verify_manual_snapshot_build(
+            root,
+            manual_dir,
+            if built.is_newest { "latest" } else { &built.minor_dir },
+            &built.site,
+            Some(&built.generated_root),
+        )?;
     }
     println!(
-        "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,llms.txt,llms-full.txt}} into {}{}",
+        "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} into {}{}",
         built.site.html_pages.len(),
         manual_dir.display(),
         if built.is_newest { " and refreshed docs/404.html" } else { " (older minor; preserved latest/ and docs/404.html)" }
@@ -249,10 +251,24 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
     Ok(())
 }
 
+pub(crate) struct BuiltManualFiles {
+    pub(crate) sitemap: String,
+    pub(crate) llms_txt: String,
+    pub(crate) llms_full: String,
+    pub(crate) agents_md: String,
+    pub(crate) skill_md: String,
+    pub(crate) mcp_server_card: String,
+}
+
 struct BuiltManual {
     site: GeneratedSite,
     minor_dir: String,
     is_newest: bool,
+    generated_root: BuiltManualFiles,
+}
+
+fn read_manifest_json(dir: &Path) -> Option<serde_json::Value> {
+    std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|r| serde_json::from_str(&r).ok())
 }
 
 fn build_manual_into(
@@ -261,17 +277,18 @@ fn build_manual_into(
     manual_dir: &Path,
     source_kind: &str,
     require_git_commit: bool,
-    check_determinism: bool,
+    git_head: Option<(Option<String>, Option<String>)>,
 ) -> Result<BuiltManual, String> {
     reject_output_inside_docs(root, manual_dir, "generated manual HTML")?;
     let clean_ver = version_raw.trim().trim_start_matches('v');
     let parsed_ver = semver::Version::parse(clean_ver).map_err(|e| format!("invalid semantic version `{version_raw}`: {e}"))?;
     let minor_dir = format_minor_dir(version_raw)?;
-    let commit = git_head_query(root, &["rev-parse", "HEAD"]).filter(|s| s.len() == 40);
+    let (commit, release_date) = git_head.unwrap_or_else(|| {
+        (git_head_query(root, &["rev-parse", "HEAD"]).filter(|s| s.len() == 40), git_head_query(root, &["show", "-s", "--format=%cs", "HEAD"]))
+    });
     if require_git_commit && commit.is_none() {
         return Err(String::from("cannot determine git HEAD commit SHA for --release manifest"));
     }
-    let release_date = git_head_query(root, &["show", "-s", "--format=%cs", "HEAD"]);
     let is_release = source_kind == "release";
     let meta = SiteMeta {
         version_label: format!("v{clean_ver}"),
@@ -280,21 +297,14 @@ fn build_manual_into(
         is_release_snapshot: true,
         is_tagged_release: is_release,
     };
-    let site = assemble_site(root, meta.clone())?;
-    if check_determinism && site.html_pages != assemble_site(root, meta)?.html_pages {
-        return Err(String::from("docs-site manual generation is non-deterministic across consecutive passes"));
-    }
+    let site = assemble_site(root, meta)?;
     if !is_release {
         // Remove any prior workspace-built `v<major>.<minor>/` directories so release snapshot slots hold tagged releases only.
         for (_, dir_name) in collect_snapshot_dir_versions(manual_dir)? {
             let dir_path = manual_dir.join(&dir_name);
-            let is_ws_snap = std::fs::read_to_string(dir_path.join("manifest.json"))
-                .ok()
-                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
-                .and_then(|v| v.get("source").and_then(serde_json::Value::as_str).map(str::to_owned))
-                .as_deref()
-                == Some("workspace");
-            if is_ws_snap {
+            if read_manifest_json(&dir_path).and_then(|v| v.get("source").and_then(serde_json::Value::as_str).map(str::to_owned)).as_deref()
+                == Some("workspace")
+            {
                 std::fs::remove_dir_all(&dir_path).map_err(|e| format!("remove stale workspace snapshot {}: {e}", dir_path.display()))?;
             }
         }
@@ -328,9 +338,7 @@ fn build_manual_into(
     let snapshot_entries: Vec<ManualSnapshotEntry> = collect_snapshot_dir_versions(manual_dir)?
         .into_iter()
         .map(|(_, dir_name)| {
-            let parsed = std::fs::read_to_string(manual_dir.join(&dir_name).join("manifest.json"))
-                .ok()
-                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok());
+            let parsed = read_manifest_json(&manual_dir.join(&dir_name));
             let ver = parsed.as_ref().and_then(|v| v.get("version").and_then(serde_json::Value::as_str));
             let date = parsed.as_ref().and_then(|v| v.get("release_date").and_then(serde_json::Value::as_str));
             let label = match (ver, date) {
@@ -346,9 +354,7 @@ fn build_manual_into(
     } else if is_newest {
         format!("v{clean_ver}")
     } else if let Some((_, newest_name)) = newest_existing {
-        std::fs::read_to_string(manual_dir.join(&newest_name).join("manifest.json"))
-            .ok()
-            .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
+        read_manifest_json(&manual_dir.join(&newest_name))
             .and_then(|v| v.get("version").and_then(serde_json::Value::as_str).map(|s| format!("v{s}")))
             .unwrap_or(newest_name)
     } else {
@@ -366,12 +372,22 @@ fn build_manual_into(
 
     let generated_root = manual_dir.join(crate::pages_site::MANUAL_ROOT_SUBDIR);
     reject_symlink_path(&generated_root)?;
-    seo::write_sitemap_into(root, Some(manual_dir), &generated_root)?;
+    let sitemap = seo::write_sitemap_into(root, Some(manual_dir), &generated_root)?;
     llms::write_llms_files_into(root, &generated_root)?;
-    if check_determinism && llms::build_llms_full_txt(root)? != llms::build_llms_full_txt(root)? {
-        return Err(String::from("docs-site llms-full.txt generation is non-deterministic across consecutive passes"));
-    }
-    Ok(BuiltManual { site, minor_dir, is_newest })
+    let read_root = |name: &str| std::fs::read_to_string(generated_root.join(name)).map_err(|e| format!("read {name}: {e}"));
+    Ok(BuiltManual {
+        site,
+        minor_dir,
+        is_newest,
+        generated_root: BuiltManualFiles {
+            sitemap,
+            llms_txt: read_root("llms.txt")?,
+            llms_full: read_root("llms-full.txt")?,
+            agents_md: read_root("agents.md")?,
+            skill_md: read_root("skill.md")?,
+            mcp_server_card: read_root(llms::MCP_SERVER_CARD_REL_PATH)?,
+        },
+    })
 }
 
 pub fn format_minor_dir(ver: &str) -> Result<String, String> {
@@ -380,19 +396,8 @@ pub fn format_minor_dir(ver: &str) -> Result<String, String> {
 }
 
 fn collect_snapshot_dir_versions(manual_dir: &Path) -> Result<Vec<SnapshotDir>, String> {
-    let mut dirs = Vec::new();
-    if is_real_dir(manual_dir) {
-        for path in read_dir_paths_sorted(manual_dir)? {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if is_real_dir(&path)
-                && let Some(ver) = parse_minor_dir_version(&name)
-                && is_regular_file(&path.join("manifest.json"))
-            {
-                dirs.push((ver, name));
-            }
-        }
-    }
-    dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut dirs = if is_real_dir(manual_dir) { collect_snapshot_dirs(manual_dir, None)? } else { Vec::new() };
+    dirs.reverse();
     Ok(dirs)
 }
 

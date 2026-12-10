@@ -85,6 +85,7 @@ struct DocHead<'a> {
     robots: Option<&'a str>,
     canonical_url: Option<&'a str>,
     emit_social_meta: bool,
+    emit_agent_links: bool,
     shell_class: &'a str,
 }
 
@@ -103,6 +104,12 @@ fn write_doc_open(out: &mut String, h: &DocHead<'_>) {
     if let Some(url) = h.canonical_url {
         let u = eh(url);
         let _ = writeln!(out, "  <link rel=\"canonical\" href=\"{u}\">");
+        if h.emit_agent_links {
+            let _ = write!(
+                out,
+                "  <link rel=\"alternate\" type=\"text/markdown\" title=\"Agent setup guide\" href=\"{assets}agents.md\">\n  <link rel=\"alternate\" type=\"text/markdown\" title=\"LLMs documentation index\" href=\"{assets}llms.txt\">\n  <link rel=\"alternate\" type=\"application/json\" title=\"MCP server card\" href=\"{assets}.well-known/mcp/server-card.json\">\n"
+            );
+        }
         if h.emit_social_meta {
             let _ = write!(
                 out,
@@ -173,6 +180,7 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
             robots: None,
             canonical_url: Some(&canonical),
             emit_social_meta: true,
+            emit_agent_links: spec.meta.is_release_snapshot,
             shell_class: "site-shell is-manual",
         },
     );
@@ -481,6 +489,7 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
             robots: None,
             canonical_url: Some(&canonical),
             emit_social_meta: false,
+            emit_agent_links: true,
             shell_class: "site-shell",
         },
     );
@@ -519,6 +528,7 @@ pub fn render_not_found_page(base_path: &str) -> String {
             robots: Some("noindex"),
             canonical_url: None,
             emit_social_meta: false,
+            emit_agent_links: false,
             shell_class: "site-shell",
         },
     );

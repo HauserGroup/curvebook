@@ -1,8 +1,8 @@
 #!/usr/bin/env Rscript
-# Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/solver_weighting_rout.json` (R28.8).
+# Independent R 4.6.1 oracle generator for `crates/fit/tests/oracles/solver_weighting_rout.json` (R28.8, R30.11).
 #
-# Uses bundled base R `stats` only. Updates all 5 `tool` cases, leaving the 5
-# `regression` cases untouched.
+# Uses bundled base/recommended R `stats` and `nlme` only. Updates all 6 `tool`
+# cases, leaving the 5 `regression` cases and 1 `published` case untouched.
 #
 # Usage:
 #   Rscript crates/fit/tests/reference/solver_weighting_rout.R [path/to/case_file.json]
@@ -134,8 +134,68 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, cid, w_syx, "wls.Weighted Sy.x")
 }
 
+# 6. predicted_y_straight_line_mle_vs_irls (R30.11 / CB-284)
+# Independent numerical optimization of the exact heteroscedastic Gaussian objective
+# Q_MLE(a, b) = n * log(sum(((y - yh)/yh)^2) / n) + 2 * sum(log(|yh|)) via R stats::optim
+# (BFGS, cross-checked by stats::nlminb) vs black-box nlme::gls(..., weights = varPower(fixed = 1)).
+{
+  cid <- "predicted_y_straight_line_mle_vs_irls"
+  inp <- oracle_get_inputs(cf, cid)
+  x_sl <- oracle_as_num_vec(inp$x)
+  y_sl <- oracle_as_num_vec(inp$y)
+  n_sl <- length(x_sl)
+  q_mle <- function(par) {
+    yh <- par[1L] + par[2L] * x_sl
+    if (any(yh <= 0)) return(1e30)
+    ssw <- sum(((y_sl - yh) / yh)^2)
+    n_sl * log(ssw / n_sl) + 2 * sum(log(abs(yh)))
+  }
+  g_mle <- function(par) {
+    yh <- par[1L] + par[2L] * x_sl
+    r <- (y_sl - yh) / yh
+    ssw <- sum(r^2)
+    dq_dyh <- (n_sl / ssw) * (-2 * y_sl * (y_sl - yh) / yh^3) + 2 / yh
+    c(sum(dq_dyh), sum(dq_dyh * x_sl))
+  }
+  p0 <- unname(stats::coef(stats::lm(y_sl ~ x_sl)))
+  opt_bfgs <- stats::optim(p0, q_mle, g_mle, method = "BFGS", control = list(reltol = 1e-15, abstol = 1e-15, maxit = 2000L))
+  opt_nlm <- stats::nlminb(p0, q_mle, gradient = g_mle, control = list(rel.tol = 1e-14, x.tol = 1e-14))
+  stopifnot(
+    opt_bfgs$convergence == 0L,
+    max(abs(opt_bfgs$par - opt_nlm$par)) < 1e-6,
+    abs(opt_bfgs$value - opt_nlm$objective) < 1e-10
+  )
+  gls_fit <- nlme::gls(
+    y ~ x,
+    data = data.frame(x = x_sl, y = y_sl),
+    weights = nlme::varPower(fixed = 1),
+    method = "ML",
+    control = nlme::glsControl(tolerance = 1e-12, maxIter = 500L)
+  )
+  p_irls <- unname(stats::coef(gls_fit))
+  yh_irls <- as.numeric(stats::fitted(gls_fit))
+  ssw_irls <- sum(((y_sl - yh_irls) / yh_irls)^2)
+  neg_log_w_irls <- 2 * sum(log(abs(yh_irls)))
+  q_irls <- -2 * as.numeric(stats::logLik(gls_fit)) - n_sl * (1 + log(2 * pi))
+  q_gap <- q_irls - opt_bfgs$value
+  stopifnot(q_gap > 0.05)
+  se_irls <- unname(sqrt(diag(stats::vcov(gls_fit))))
+
+  cf <- oracle_set_expected(cf, cid, opt_bfgs$par[1L], "mle_intercept")
+  cf <- oracle_set_expected(cf, cid, opt_bfgs$par[2L], "mle_slope")
+  cf <- oracle_set_expected(cf, cid, opt_bfgs$value, "q_mle_at_mle")
+  cf <- oracle_set_expected(cf, cid, p_irls[1L], "irls_intercept")
+  cf <- oracle_set_expected(cf, cid, p_irls[2L], "irls_slope")
+  cf <- oracle_set_expected(cf, cid, ssw_irls, "irls_weighted_ss")
+  cf <- oracle_set_expected(cf, cid, neg_log_w_irls, "irls_neg_log_w_sum")
+  cf <- oracle_set_expected(cf, cid, q_irls, "q_mle_at_irls")
+  cf <- oracle_set_expected(cf, cid, q_gap, "q_gap")
+  cf <- oracle_set_expected(cf, cid, se_irls[1L], "irls_intercept_se")
+  cf <- oracle_set_expected(cf, cid, se_irls[2L], "irls_slope_se")
+}
+
 cf$generator <- "crates/fit/tests/reference/solver_weighting_rout.R"
-cf$notes <- "Solver weighting, ROUT, replicate fit mode, multi-response, and Poisson/WLS GOF oracles regenerated under pinned R 4.6.1 (R28.8), preserving regression cases verbatim."
+cf$notes <- "Solver weighting, ROUT, replicate fit mode, multi-response, Poisson/WLS GOF, and Predicted-Y IRLS vs MLE oracles regenerated under pinned R 4.6.1 (R28.8, R30.11), preserving regression and published cases verbatim."
 cf <- oracle_record_versions(cf)
 oracle_save_case_file(case_path, cf)
 cat(sprintf("Updated %s (R %s)\n", case_path, cf$versions[["R"]]))

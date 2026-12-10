@@ -201,27 +201,11 @@ impl LayoutBox {
                     });
                 }
                 BoxOp::Path { path, fill, stroke } => {
-                    self.ops.push(BoxOp::Path { path: translate_path(path, dx, dy), fill: *fill, stroke: *stroke });
+                    self.ops.push(BoxOp::Path { path: path.translated(dx, dy), fill: *fill, stroke: *stroke });
                 }
             }
         }
     }
-}
-
-pub(super) fn translate_path(path: &Path2D, dx: f64, dy: f64) -> Path2D {
-    let shift = |p: PointPt| PointPt::new(p.x + dx, p.y + dy);
-    let commands = path
-        .commands
-        .iter()
-        .map(|cmd| match *cmd {
-            PathCmd::MoveTo(p) => PathCmd::MoveTo(shift(p)),
-            PathCmd::LineTo(p) => PathCmd::LineTo(shift(p)),
-            PathCmd::QuadTo { control, to } => PathCmd::QuadTo { control: shift(control), to: shift(to) },
-            PathCmd::CubicTo { c1, c2, to } => PathCmd::CubicTo { c1: shift(c1), c2: shift(c2), to: shift(to) },
-            PathCmd::Close => PathCmd::Close,
-        })
-        .collect();
-    Path2D { commands }
 }
 
 pub(super) fn layout_nodes(nodes: &[MathNode], ctx: LayoutCtx) -> LayoutBox {

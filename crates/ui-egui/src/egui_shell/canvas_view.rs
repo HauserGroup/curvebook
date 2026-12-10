@@ -191,6 +191,58 @@ impl CanvasViewEguiState {
             vp.user_zoomed_in_session = false;
         }
     }
+
+    /// Reconcile selected annotation, per-sheet saved selection, inline textbox editor,
+    /// active drag/resize gesture, and context-menu target after removing annotation
+    /// `removed_idx` from `sheet_id`.
+    pub fn on_graph_annotation_removed(&mut self, sheet_id: &SheetId, removed_idx: usize) {
+        if self.active_viewport_sheet.as_ref() == Some(sheet_id) || self.active_viewport_sheet.is_none() {
+            adjust_index_after_removal(&mut self.selected_graph_annotation, removed_idx);
+        }
+        if let Some(vp) = self.sheet_viewports.get_mut(sheet_id) {
+            adjust_index_after_removal(&mut vp.selected_graph_annotation, removed_idx);
+        }
+        if let Some(edit) = self.editing_textbox.as_mut()
+            && edit.sheet_id == *sheet_id
+        {
+            if edit.annotation_index == removed_idx {
+                self.editing_textbox = None;
+            } else if edit.annotation_index > removed_idx {
+                edit.annotation_index -= 1;
+            }
+        }
+        if let Some(gesture) = self.image_gesture.as_mut()
+            && !gesture.is_layout
+            && gesture.sheet_id == *sheet_id
+        {
+            if gesture.target_index == removed_idx {
+                self.image_gesture = None;
+            } else if gesture.target_index > removed_idx {
+                gesture.target_index -= 1;
+            }
+        }
+        if let Some((menu_sheet_id, opt_idx, _, _)) = self.graph_context_menu.as_mut()
+            && menu_sheet_id == sheet_id
+        {
+            if *opt_idx == Some(removed_idx) {
+                self.graph_context_menu = None;
+            } else if let Some(idx) = *opt_idx
+                && idx > removed_idx
+            {
+                *opt_idx = Some(idx - 1);
+            }
+        }
+    }
+}
+
+fn adjust_index_after_removal(slot: &mut Option<usize>, removed_idx: usize) {
+    if let Some(idx) = *slot {
+        if idx == removed_idx {
+            *slot = None;
+        } else if idx > removed_idx {
+            *slot = Some(idx - 1);
+        }
+    }
 }
 
 /// Input bundle passed to [`render_canvas_view`] (keeping argument count within `<= 7`).

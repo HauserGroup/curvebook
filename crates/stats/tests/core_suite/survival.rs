@@ -1152,3 +1152,142 @@ fn oracle_rmst_group_and_comparison_match_r_survfit_rmean() {
         oracles.assert_assertion(cid, "ratio_p", cmp.ratio_p_value.unwrap());
     }
 }
+
+#[test]
+fn mv_cox_high_cardinality_categorical_and_profiles_match_parity() {
+    use curvebook_doc::CovariateProfile;
+
+    // 24 categorical levels * 10 subjects = 240 rows, explicit reference `"C12"`, plus 4 profiles.
+    let n_levels = 24_usize;
+    let per_level = 10_usize;
+    let n_rows = n_levels * per_level;
+    let mut t_cells = Vec::with_capacity(n_rows);
+    let mut st_cells = Vec::with_capacity(n_rows);
+    let mut grp_cells = Vec::with_capacity(n_rows);
+    let mut age_cells = Vec::with_capacity(n_rows);
+    for lvl in 0..n_levels {
+        let lbl = format!("C{lvl:02}");
+        for j in 0..per_level {
+            let t = 2.0 + (j as f64) * 1.5 + ((lvl % 6) as f64) * 0.4;
+            let ev = if j % 4 == 3 { 0.0 } else { 1.0 };
+            let age = 45.0 + ((lvl * 3 + j * 5) % 25) as f64;
+            t_cells.push(Cell::number(t));
+            st_cells.push(Cell::number(ev));
+            grp_cells.push(Cell::text(lbl.clone()));
+            age_cells.push(Cell::number(age));
+        }
+    }
+    let sheet = mv_cells_sheet(
+        "cox-hi-cat",
+        &[("Time", None, &t_cells), ("Status", None, &st_cells), ("Arm", Some(VariableRole::Categorical), &grp_cells), ("Age", None, &age_cells)],
+    );
+    let profiles = vec![
+        CovariateProfile { label: String::from("RefMean"), numeric_values: Vec::new(), categorical_values: vec![(2, String::from("C12"))] },
+        CovariateProfile { label: String::from("LowAge"), numeric_values: vec![(3, 48.0)], categorical_values: vec![(2, String::from("C00"))] },
+        CovariateProfile { label: String::from("HighAge"), numeric_values: vec![(3, 66.0)], categorical_values: vec![(2, String::from("C23"))] },
+    ];
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2, 3],
+            reference_levels: vec![(2, String::from("C12"))],
+            tie_method: CoxTieMethod::Breslow,
+            formula: None,
+            covariate_profiles: profiles,
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: Default::default(),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .unwrap();
+
+    let ph_tab = tab_by_id(&res, "cox-ph");
+    assert_eq!(ph_tab.rows.len(), n_levels);
+    assert!(ph_tab.row_labels.iter().all(|l| !l.starts_with("Arm[C12 ")));
+    assert_eq!(ph_tab.row_labels.last().map(String::as_str), Some("Age"));
+    let profile_curves: Vec<_> = res.fitted_curves.iter().filter(|c| c.equation_id.starts_with("cox_profile:")).collect();
+    assert_eq!(profile_curves.len(), 3);
+    assert!(tab_by_id(&res, "cox-profile-survival").rows.len() > 1);
+
+    // Unknown categorical profile level must return a typed InvalidParameter error.
+    let bad = run_kind(
+        &sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2, 3],
+            reference_levels: vec![(2, String::from("C12"))],
+            tie_method: CoxTieMethod::Breslow,
+            formula: None,
+            covariate_profiles: vec![CovariateProfile {
+                label: String::from("Bad"),
+                numeric_values: Vec::new(),
+                categorical_values: vec![(2, String::from("MissingLevel"))],
+            }],
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: Default::default(),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .unwrap_err();
+    assert!(matches!(bad, StatsError::InvalidParameter { name: "covariate_profile_level", .. }), "unexpected error: {bad:?}");
+}
+
+#[test]
+fn mv_km_high_cardinality_multi_status_cohorts_preserve_counts() {
+    // 60 categorical cohorts * 5 subjects = 300 rows across 2 status columns (120 KM curves total).
+    let n_groups = 60_usize;
+    let per_group = 5_usize;
+    let n_rows = n_groups * per_group;
+    let mut t_cells = Vec::with_capacity(n_rows);
+    let mut os_cells = Vec::with_capacity(n_rows);
+    let mut pfs_cells = Vec::with_capacity(n_rows);
+    let mut grp_cells = Vec::with_capacity(n_rows);
+    for g in 0..n_groups {
+        let lbl = format!("Cohort{g:02}");
+        for j in 0..per_group {
+            t_cells.push(Cell::number(1.0 + (j as f64) * 2.0 + (g % 3) as f64));
+            os_cells.push(Cell::number(if j < 3 { 1.0 } else { 0.0 }));
+            pfs_cells.push(Cell::number(if j < 4 { 1.0 } else { 0.0 }));
+            grp_cells.push(Cell::text(lbl.clone()));
+        }
+    }
+    let sheet = mv_cells_sheet(
+        "km-hi-cat",
+        &[("Time", None, &t_cells), ("OS", None, &os_cells), ("PFS", None, &pfs_cells), ("Group", Some(VariableRole::Categorical), &grp_cells)],
+    );
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: false,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: Default::default(),
+            mv_time_column: Some(0),
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: vec![1, 2],
+            mv_group_columns: vec![3],
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    let km_tab = tab_by_id(&res, "km-summary");
+    assert_eq!(km_tab.rows.len(), n_groups * 2);
+    assert_eq!(km_tab.row_labels[0], "OS: Cohort00");
+    assert_eq!(km_tab.row_labels[n_groups], "PFS: Cohort00");
+}

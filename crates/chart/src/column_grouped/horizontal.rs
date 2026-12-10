@@ -1,30 +1,18 @@
-//! Horizontal-orientation column/grouped graph compiler, horizontal CLD labels, and right-side brackets.
+//! Horizontal-orientation column/grouped graph compiler.
 
 use curvebook_doc::{AxisSpec, GraphSheet, GraphicalDataObject, GroupedArrangement, PairwiseDisplayMode, ProjectDocument};
-use curvebook_palette::Rgba8;
 use curvebook_text::{RichText, measure_text_pt};
 
 use super::brackets_cld::{
-    CldSlotMeta, ResolvedCldLabels, count_active_brackets, find_cld_bound_index, item_summary_value, resolve_brackets, resolve_cld_overlay,
+    CldSlotMeta, count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented, resolve_cld_overlay,
 };
-use super::items::{BeforeAfterBounds, render_before_after_connectors_oriented, render_single_item_oriented};
+use super::items::{render_before_after_connectors_oriented, render_single_item_oriented};
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
-use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
+use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::xy::{
     ChromeAxes, SegmentedAxis, configure_plot_rect_for_y_ticks, primary_info_sheet_id, render_cartesian_chrome_full,
     render_legend_and_annotations_with_offset,
 };
-
-#[derive(Debug, Clone)]
-pub(super) struct HorizontalSlotBound {
-    pub(super) group_key: usize,
-    pub(super) label: String,
-    pub(super) alt_label: String,
-    pub(super) row_label: Option<String>,
-    pub(super) col_label: String,
-    pub(super) y_pt: f64,
-    pub(super) right_x_pt: f64,
-}
 
 pub(super) fn compile_horizontal_column_or_grouped(
     graph: &GraphSheet,
@@ -125,10 +113,10 @@ pub(super) fn compile_horizontal_column_or_grouped(
     let cat_ticks_opt = if tick_positions.is_empty() { None } else { Some(tick_positions.as_slice()) };
     render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: cat_ticks_opt });
 
-    let mut horiz_bounds: Vec<HorizontalSlotBound> = Vec::with_capacity(items.len());
+    let mut horiz_bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
     let connector_axes = ConnectorAxes { x: &y_axis, y: &x_axis, y2: None };
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
-    render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, BeforeAfterBounds::Horizontal(&mut horiz_bounds));
+    render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, &mut horiz_bounds, true);
 
     let mut stacks = StackAccum::default();
     for item in &mut items {
@@ -137,113 +125,25 @@ pub(super) fn compile_horizontal_column_or_grouped(
         }
         let right_x = render_single_item_oriented(scene, &override_idx, item, &y_axis, &x_axis, &mut stacks, true);
         if let Some((_, y_pt)) = y_axis.map_value(item.x_pos) {
-            horiz_bounds.push(HorizontalSlotBound {
+            horiz_bounds.push(RenderedSlotBound {
                 group_key: item.group_key,
                 label: item.match_label.clone(),
                 alt_label: item.alt_label.clone(),
                 row_label: item.row_label.clone(),
                 col_label: item.col_label.clone(),
-                y_pt,
-                right_x_pt: right_x.unwrap_or(r.x),
+                x_pt: y_pt,
+                top_y_pt: right_x.unwrap_or(r.x),
             });
         }
     }
 
     if let Some(cld) = &resolved_cld {
-        render_horizontal_cld_labels(scene, cld, &mut horiz_bounds);
+        render_cld_labels_oriented(scene, graph, cld, &mut horiz_bounds, true);
     }
     if draw_brackets {
-        render_horizontal_pairwise_brackets(scene, graph, doc, &horiz_bounds);
+        render_pairwise_brackets_oriented(scene, graph, doc, &horiz_bounds, true);
     }
 
     let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right)?;
     Ok(())
-}
-
-fn render_horizontal_cld_labels(scene: &mut ChartScene, cld: &ResolvedCldLabels, bounds: &mut [HorizontalSlotBound]) {
-    let max_x_floor = (scene.width_pt - 8.0).max(scene.plot_rect_pt.x + 12.0);
-    for entry in &cld.labels {
-        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str(), |b| {
-            (b.group_key, b.label.as_str(), b.alt_label.as_str(), b.row_label.as_deref(), b.col_label.as_str())
-        }) else {
-            continue;
-        };
-        let bound = &mut bounds[pos];
-        let rich = RichText::plain(entry.letters.clone());
-        let metrics = measure_text_pt(&rich, cld.font_size_pt);
-        let label_w = metrics.width_pt.max(cld.font_size_pt * 0.6);
-        let desired_x = (bound.right_x_pt + cld.offset_pt).min((max_x_floor - label_w).max(scene.plot_rect_pt.x + 4.0));
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich,
-            anchor_pt: PointPt::new(desired_x, bound.y_pt + cld.font_size_pt * 0.35),
-            anchor: TextAnchor::Start,
-            font_size_pt: cld.font_size_pt,
-            rotation_deg: 0.0,
-            color: cld.color,
-        }));
-        bound.right_x_pt = bound.right_x_pt.max(desired_x + label_w + 2.0);
-    }
-}
-
-fn render_horizontal_pairwise_brackets(scene: &mut ChartScene, graph: &GraphSheet, doc: &ProjectDocument, bounds: &[HorizontalSlotBound]) {
-    if graph.spec.comparisons.is_empty() || bounds.is_empty() {
-        return;
-    }
-    let proxy: Vec<RenderedSlotBound> = bounds
-        .iter()
-        .map(|b| RenderedSlotBound {
-            group_key: b.group_key,
-            label: b.label.clone(),
-            alt_label: b.alt_label.clone(),
-            row_label: b.row_label.clone(),
-            col_label: b.col_label.clone(),
-            x_pt: b.y_pt,
-            top_y_pt: b.right_x_pt,
-        })
-        .collect();
-    let mut resolved = resolve_brackets(graph, doc, &proxy, &mut scene.warnings);
-    if resolved.is_empty() {
-        return;
-    }
-    resolved.sort_by(|a, b| {
-        let span_a = a.slot_a_idx.abs_diff(a.slot_b_idx);
-        let span_b = b.slot_a_idx.abs_diff(b.slot_b_idx);
-        span_a.cmp(&span_b).then_with(|| a.x_lo.total_cmp(&b.x_lo))
-    });
-
-    let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
-    let max_bar_x = (scene.width_pt - 14.0).max(scene.plot_rect_pt.x + 12.0);
-    for br in resolved {
-        let data_right_x =
-            bounds.iter().filter(|b| b.y_pt >= br.x_lo - 1.0 && b.y_pt <= br.x_hi + 1.0).map(|b| b.right_x_pt).fold(scene.plot_rect_pt.x, f64::max);
-        let metrics = measure_text_pt(&br.label, br.font_size_pt);
-        let label_w = metrics.width_pt.max(br.font_size_pt);
-        let min_step = br.step_pt.max(label_w + 8.0);
-        let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
-        for &(py0, py1, p_right) in &placed {
-            if py1 >= br.x_lo - 2.0 && py0 <= br.x_hi + 2.0 {
-                bar_x = bar_x.max(p_right + min_step);
-            }
-        }
-        bar_x = crate::clamp_f64_safe(bar_x, scene.plot_rect_pt.x + 8.0, (max_bar_x - label_w).max(scene.plot_rect_pt.x + 8.0));
-        let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
-        let path = Path2D {
-            commands: vec![
-                PathCmd::MoveTo(PointPt::new(bar_x - 4.0, br.x_lo)),
-                PathCmd::LineTo(PointPt::new(bar_x, br.x_lo)),
-                PathCmd::LineTo(PointPt::new(bar_x, br.x_hi)),
-                PathCmd::LineTo(PointPt::new(bar_x - 4.0, br.x_hi)),
-            ],
-        };
-        scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: br.label,
-            anchor_pt: PointPt::new(bar_x + 4.0, 0.5 * (br.x_lo + br.x_hi) + br.font_size_pt * 0.35),
-            anchor: TextAnchor::Start,
-            font_size_pt: br.font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-        placed.push((br.x_lo, br.x_hi, bar_x + label_w + 4.0));
-    }
 }

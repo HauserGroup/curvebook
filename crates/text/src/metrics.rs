@@ -7,6 +7,7 @@
 
 use curvebook_math::SafeClamp;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use read_fonts::tables::cmap::{Cmap, Cmap0, Cmap4, Cmap12, CmapIterLimits, CmapSubtable, PlatformId};
 use read_fonts::tables::head::MacStyle;
@@ -590,10 +591,17 @@ pub(crate) struct TrueTypeFaceHeader {
     has_glyf_outlines: bool,
 }
 
+static NEXT_FONT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_font_cache_id() -> u64 {
+    NEXT_FONT_CACHE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Safe, zero-allocation SFNT/TrueType font metric & glyph slice reader backed by `read-fonts`.
 #[derive(Clone)]
 pub struct TrueTypeFont<'a> {
     font: FontRef<'a>,
+    cache_id: u64,
     units_per_em: u16,
     x_min: i16,
     y_min: i16,
@@ -715,6 +723,7 @@ impl<'a> TrueTypeFont<'a> {
 
         Ok(Self {
             font,
+            cache_id: next_font_cache_id(),
             units_per_em,
             x_min: head.x_min(),
             y_min: head.y_min(),
@@ -749,9 +758,14 @@ impl<'a> TrueTypeFont<'a> {
         }
     }
 
-    pub(crate) const fn from_font_ref_with_header(font: FontRef<'a>, header: TrueTypeFaceHeader) -> Self {
+    pub(crate) const fn cache_id(&self) -> u64 {
+        self.cache_id
+    }
+
+    pub(crate) const fn from_font_ref_with_header(font: FontRef<'a>, header: TrueTypeFaceHeader, cache_id: u64) -> Self {
         Self {
             font,
+            cache_id,
             units_per_em: header.units_per_em,
             x_min: header.x_min,
             y_min: header.y_min,

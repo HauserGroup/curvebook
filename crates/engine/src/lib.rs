@@ -40,7 +40,10 @@ use curvebook_format::recovery::{CrashRecoveryJournal, JournalBackend, JournalRe
 use curvebook_format::{FormatError, normalize_command_params_in_place};
 use curvebook_platform::FileFingerprint;
 use serde_json::{Value, json};
-use undo::{SingleCellDelta, UndoEntry, command_may_modify_checkpoints, document_allocated_cell_slots, document_checkpoint_bytes};
+use undo::{
+    SingleCellDelta, UndoEntry, command_may_modify_checkpoints, command_may_modify_image_assets, document_allocated_cell_slots,
+    document_checkpoint_bytes,
+};
 
 #[cfg(test)]
 mod dispatch_tests {
@@ -128,6 +131,7 @@ pub struct Session {
     history_epoch: u64,
     clean_epoch: u64,
     baseline_verified: bool,
+    cached_cell_text_bytes: Option<usize>,
 }
 
 impl PartialEq for Session {
@@ -596,6 +600,7 @@ impl Session {
             history_epoch: 0,
             clean_epoch: 0,
             baseline_verified: empty_baseline,
+            cached_cell_text_bytes: empty_baseline.then_some(0),
         }
     }
 
@@ -743,6 +748,16 @@ impl Session {
     /// paths are canonicalized against the workdir guard so host callers cannot clobber a
     /// canonicalized `file_path` with a raw relative parameter (`AUD-13-23`).
     pub fn set_file_path(&mut self, path: Option<PathBuf>, mark_clean: bool) {
+        self.set_file_path_with_fingerprint(path, None, mark_clean);
+    }
+
+    /// Associate or clear the archive file path, installing an already-captured `fingerprint`
+    /// directly without performing a redundant disk read/hash pass (`R30.13`, `AUD-05`, `AUD-10`).
+    ///
+    /// When `path` is `Some` and `fingerprint` is `Some(fp)`, `fp` is installed directly without
+    /// touching the filesystem. When `path` is `Some` and `fingerprint` is `None`, the fingerprint
+    /// is captured from disk only if `mark_clean || path_changed`.
+    pub fn set_file_path_with_fingerprint(&mut self, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>, mark_clean: bool) {
         let normalized = match (&self.path_policy, path) {
             (ExternalPathPolicy::Workdir(guard), Some(raw)) => {
                 if let Some(raw_str) = raw.to_str()
@@ -759,6 +774,9 @@ impl Session {
         self.file_path = normalized;
         match self.file_path.as_deref() {
             None => self.file_fingerprint = None,
+            Some(_) if fingerprint.is_some() => {
+                self.file_fingerprint = fingerprint;
+            }
             Some(p) if mark_clean || path_changed => {
                 let is_unpacked = curvebook_format::is_unpacked_project_dir(p)
                     || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
@@ -772,10 +790,7 @@ impl Session {
     }
 
     pub(crate) fn mark_saved_clean_with_fingerprint(&mut self, path: PathBuf, fingerprint: Option<FileFingerprint>) {
-        self.set_file_path(Some(path), true);
-        if fingerprint.is_some() {
-            self.file_fingerprint = fingerprint;
-        }
+        self.set_file_path_with_fingerprint(Some(path), fingerprint, true);
         self.clean_epoch = self.clean_epoch.wrapping_add(1);
     }
 
@@ -1010,7 +1025,10 @@ impl Session {
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
         match invoke_spec_run(self, spec, params, caller, cancelled) {
-            Ok(res) => Ok(res),
+            Ok(res) => {
+                self.cached_cell_text_bytes = None;
+                Ok(res)
+            }
             Err(err) => {
                 self.doc = before;
                 self.file_path = before_path;
@@ -1107,10 +1125,39 @@ impl Session {
                 self.dirty = before_dirty;
                 self.history_epoch = before_history_epoch;
                 self.baseline_verified = before_cp_verified;
+                self.cached_cell_text_bytes = None;
             }
             return Err(hook_err);
         }
         Ok(res)
+    }
+
+    fn check_fast_cell_text_budget(&mut self, old_text_bytes: usize, new_text_bytes: usize) -> Result<Option<usize>, EngineError> {
+        if new_text_bytes > old_text_bytes {
+            let delta = new_text_bytes - old_text_bytes;
+            let base = match self.cached_cell_text_bytes {
+                Some(cached) => cached,
+                None => {
+                    let total = self.doc.total_cell_text_bytes().map_err(EngineError::from)?;
+                    self.cached_cell_text_bytes = Some(total);
+                    total
+                }
+            };
+            let projected = base.saturating_add(delta);
+            if projected > curvebook_doc::MAX_PROJECT_CELL_TEXT_BYTES {
+                return Err(curvebook_doc::DocError::ProjectCellTextTooLarge {
+                    total_bytes: projected,
+                    max_bytes: curvebook_doc::MAX_PROJECT_CELL_TEXT_BYTES,
+                }
+                .into());
+            }
+            Ok(Some(projected))
+        } else if old_text_bytes > new_text_bytes {
+            let shrink = old_text_bytes - new_text_bytes;
+            Ok(self.cached_cell_text_bytes.map(|cached| cached.saturating_sub(shrink)))
+        } else {
+            Ok(self.cached_cell_text_bytes)
+        }
     }
 
     fn execute_mutating_typed_with_hook<F>(
@@ -1129,6 +1176,8 @@ impl Session {
         {
             let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?;
             if let Some(fast) = prep {
+                let before_cached_text_bytes = self.cached_cell_text_bytes;
+                let next_cached_text_bytes = self.check_fast_cell_text_budget(fast.old_text_bytes, fast.new_text_bytes)?;
                 let outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
                 let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
                 let before_dirty = self.dirty;
@@ -1160,6 +1209,7 @@ impl Session {
                 if let Err(err) = ds.set_cell(fast.coord, fast.cell) {
                     return Err(err.into());
                 }
+                self.cached_cell_text_bytes = next_cached_text_bytes;
                 self.dirty = true;
                 if let Err(hook_err) = after_commit(self, &outcome) {
                     if let Some(ds_mut) = self.doc.data_sheet_mut(&fast.sheet_id) {
@@ -1179,6 +1229,7 @@ impl Session {
                             ds_mut.plate_well_origins = origins;
                         }
                     }
+                    self.cached_cell_text_bytes = before_cached_text_bytes;
                     self.dirty = before_dirty;
                     return Err(hook_err);
                 }
@@ -1211,39 +1262,57 @@ impl Session {
                 || matches!(&command, EngineCommand::TableImportXlsx(p) if !p.merge.unwrap_or(false))
                 || (matches!(&command, EngineCommand::ProjectOpen(_)) && !opens_project_path);
         let may_modify_checkpoints = !self.baseline_verified || command_may_modify_checkpoints(spec.id);
+        let omit_checkpoints = !command_may_modify_checkpoints(spec.id);
+        let omit_image_assets = !command_may_modify_image_assets(spec.id);
         let before_cp_verified = self.baseline_verified;
+        let before_cp_len = self.doc.checkpoints.len();
+        let taken_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut self.doc.checkpoints));
+        let taken_image_assets = omit_image_assets.then(|| std::mem::take(&mut self.doc.image_assets));
         let before = self.doc.clone();
+        if let Some(cps) = taken_checkpoints {
+            self.doc.checkpoints = cps;
+        }
+        if let Some(assets) = taken_image_assets {
+            self.doc.image_assets = assets;
+        }
         let before_path = self.file_path.clone();
         let before_fingerprint = self.file_fingerprint.clone();
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
+        let before_cached_text_bytes = self.cached_cell_text_bytes;
+        let restore_before = |session: &mut Self, mut before_doc: ProjectDocument, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
+            if omit_checkpoints {
+                before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
+            }
+            if omit_image_assets {
+                before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
+            }
+            session.doc = before_doc;
+            session.file_path = path;
+            session.file_fingerprint = fingerprint;
+            session.dirty = before_dirty;
+            session.authorized_external_link_paths = before_authorized;
+            session.cached_cell_text_bytes = before_cached_text_bytes;
+        };
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
             Ok(res) => {
                 if cancelled.load(Ordering::Relaxed) {
-                    self.doc = before;
-                    self.file_path = before_path;
-                    self.file_fingerprint = before_fingerprint;
-                    self.dirty = before_dirty;
-                    self.authorized_external_link_paths = before_authorized;
+                    restore_before(self, before, before_path, before_fingerprint);
                     return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", spec.id))
                         .with_retryable(true)
                         .with_details(json!({ "command_id": spec.id })));
                 }
                 if res.mutated {
-                    let cp_len_changed = self.doc.checkpoints.len() != before.checkpoints.len();
+                    let cp_len_changed = self.doc.checkpoints.len() != before_cp_len;
                     let val_res = if may_modify_checkpoints || cp_len_changed {
                         curvebook_format::validate_project_document(&self.doc)
                     } else {
                         curvebook_format::validate_project_document_skip_checkpoints(&self.doc)
                     };
                     if let Err(err) = val_res {
-                        self.doc = before;
-                        self.file_path = before_path;
-                        self.file_fingerprint = before_fingerprint;
-                        self.dirty = before_dirty;
-                        self.authorized_external_link_paths = before_authorized;
+                        restore_before(self, before, before_path, before_fingerprint);
                         return Err(err.into());
                     }
                     if clears_file_path_on_mutate {
@@ -1255,16 +1324,20 @@ impl Session {
                     }
                     self.dirty = !opens_project_path;
                     if let Err(hook_err) = after_commit(self, &res) {
-                        self.doc = before;
-                        self.file_path = before_path;
-                        self.file_fingerprint = before_fingerprint;
-                        self.dirty = before_dirty;
-                        self.authorized_external_link_paths = before_authorized;
+                        restore_before(self, before, before_path, before_fingerprint);
                         return Err(hook_err);
                     }
                     self.baseline_verified = true;
+                    self.cached_cell_text_bytes = None;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
-                    self.push_undo_snapshot(before, before_path, before_fingerprint, before_snapshot_verified);
+                    self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
+                        before,
+                        before_path,
+                        before_fingerprint,
+                        before_snapshot_verified,
+                        omit_checkpoints,
+                        omit_image_assets,
+                    ));
                     self.redo_stack.clear();
                     self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
                     if opens_project_path {
@@ -1276,11 +1349,7 @@ impl Session {
                 Ok(res)
             }
             Err(err) => {
-                self.doc = before;
-                self.file_path = before_path;
-                self.file_fingerprint = before_fingerprint;
-                self.dirty = before_dirty;
-                self.authorized_external_link_paths = before_authorized;
+                restore_before(self, before, before_path, before_fingerprint);
                 Err(err)
             }
         }
@@ -1295,6 +1364,7 @@ impl Session {
             prev.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
         self.redo_stack.push(redo_entry);
         self.baseline_verified = restored_verified;
+        self.cached_cell_text_bytes = None;
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1309,6 +1379,7 @@ impl Session {
             next.swap_into_document(&mut self.doc, &mut self.file_path, &mut self.file_fingerprint, self.baseline_verified)?;
         self.push_undo_entry(undo_entry);
         self.baseline_verified = restored_verified;
+        self.cached_cell_text_bytes = None;
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1321,7 +1392,10 @@ impl Session {
             let (report, _) = dag::recalculate_project_sanitized_with_report(&mut self.doc)?;
             Ok(report)
         }) {
-            Ok(report) => Ok(report),
+            Ok(report) => {
+                self.cached_cell_text_bytes = None;
+                Ok(report)
+            }
             Err(err) => {
                 self.doc = before_doc;
                 Err(err)
