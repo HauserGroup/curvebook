@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::params::GraphSetKindParams;
 use crate::EngineError;
 use crate::cmd::graph_presets::{GraphPreset, GraphPresetOptions, find_graph_preset};
-use crate::cmd::helpers::{bad_input_ptr, parse_serde_enum, require_graph_sheet, require_graph_sheet_mut};
+use crate::cmd::helpers::{bad_input_ptr, parse_color_string, parse_serde_enum, require_graph_sheet, require_graph_sheet_mut};
 
 pub(super) fn mutate_graph_sheet<T>(
     doc: &mut ProjectDocument,
@@ -54,46 +54,6 @@ pub(crate) fn parse_rgba8(val: &Value) -> Result<Rgba8, EngineError> {
 fn byte_at(arr: &[Value], idx: usize) -> Result<u8, EngineError> {
     let raw = arr.get(idx).and_then(Value::as_u64).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "color channel must be 0..=255"))?;
     u8::try_from(raw).map_err(|_| EngineError::with_code(ErrorCode::BadInput, "color channel out of u8 range"))
-}
-
-fn parse_color_string(raw: &str) -> Result<Rgba8, EngineError> {
-    let s = raw.trim();
-    match s.to_ascii_lowercase().as_str() {
-        "black" => return Ok(Rgba8::BLACK),
-        "white" => return Ok(Rgba8::WHITE),
-        "transparent" => return Ok(Rgba8::TRANSPARENT),
-        "red" => return Ok(Rgba8::rgb(214, 39, 40)),
-        "blue" => return Ok(Rgba8::rgb(31, 119, 180)),
-        "green" => return Ok(Rgba8::rgb(44, 160, 44)),
-        "orange" => return Ok(Rgba8::rgb(255, 127, 14)),
-        "purple" => return Ok(Rgba8::rgb(148, 103, 189)),
-        "teal" => return Ok(Rgba8::rgb(23, 190, 207)),
-        "gray" | "grey" => return Ok(Rgba8::rgb(127, 127, 127)),
-        _ => {}
-    }
-    let hex = s.strip_prefix('#').unwrap_or(s);
-    if !hex.is_ascii() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`")));
-    }
-    match hex.len() {
-        6 => {
-            let (Some(r), Some(g), Some(b)) = (hex.get(0..2), hex.get(2..4), hex.get(4..6)) else {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`")));
-            };
-            Ok(Rgba8::rgb(parse_hex_u8(r)?, parse_hex_u8(g)?, parse_hex_u8(b)?))
-        }
-        8 => {
-            let (Some(r), Some(g), Some(b), Some(a)) = (hex.get(0..2), hex.get(2..4), hex.get(4..6), hex.get(6..8)) else {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`")));
-            };
-            Ok(Rgba8::rgba(parse_hex_u8(r)?, parse_hex_u8(g)?, parse_hex_u8(b)?, parse_hex_u8(a)?))
-        }
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`"))),
-    }
-}
-
-fn parse_hex_u8(pair: &str) -> Result<u8, EngineError> {
-    u8::from_str_radix(pair, 16).map_err(|_| EngineError::with_code(ErrorCode::BadInput, format!("invalid hex byte `{pair}`")))
 }
 
 /// Parse a `[x, y, width, height]` array or [`RectPt`] object.

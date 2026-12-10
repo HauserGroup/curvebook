@@ -3,8 +3,8 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use curvebook_doc::{
-    Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet, MultipleVariablesTable, ProjectDocument, ResultCell, ResultTab,
-    ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet, MultipleVariablesTable, ProjectDocument,
+    ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_ui_egui::control_io::{dispatch_gui_action, dispatch_ui_command};
@@ -21,6 +21,29 @@ use crate::common::{ShellTestState, TestRes, ensure, make_shell_driver_with_stat
 
 pub fn exec(app: &mut UiApp, cmd: &str, params: Value) -> Result<CommandOutcome, String> {
     app.execute_command(cmd, params).map_err(|e| format!("{cmd}: {e}"))
+}
+
+/// Select `id` on `app` via `sheet.select`.
+pub fn select_sheet_app(app: &mut UiApp, id: &str) -> TestRes {
+    exec(app, "sheet.select", json!({ "sheet_id": id })).map(|_| ())
+}
+
+/// Select `id` on `app`, dismiss welcome/dialogs, notify `canvas_dialogs`, and sync views.
+pub fn select_sheet_app_synced(app: &mut UiApp, id: &str) -> TestRes {
+    select_sheet_app(app, id)?;
+    app.nav.welcome.open = false;
+    let doc = app.document().clone();
+    app.canvas_dialogs.on_sheet_selected(&doc, &SheetId::from(id));
+    app.canvas_dialogs.close_dialog();
+    app.sync_views();
+    Ok(())
+}
+
+/// Select `sheet_id` on `driver.state_mut().app` and settle frames without overwriting `driver.state().views`.
+pub fn select_sheet_driver(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &str) -> TestRes {
+    select_sheet_app(&mut driver.state_mut().app, sheet_id)?;
+    driver.run_settled();
+    Ok(())
 }
 
 pub fn gui(app: &mut UiApp, action: &str, params: Value) -> Result<Value, String> {
@@ -242,6 +265,15 @@ pub fn inspector_set_textbox_commit(driver: &mut EguiHumanPathDriver<'_, ShellTe
     Ok(())
 }
 
+/// Construct a [`ResultSheet`] with optional `custom_title`, marked [`ResultStatus::UpToDate`].
+pub fn make_result_sheet(id: &str, src: &str, title: Option<&str>, kind: AnalysisKind) -> Result<ResultSheet, String> {
+    let mut sp = AnalysisSpec::new(id, src, kind).map_err(|e| e.to_string())?;
+    sp.custom_title = title.map(str::to_owned);
+    let mut rs = ResultSheet::new(sp).map_err(|e| e.to_string())?;
+    rs.status = ResultStatus::UpToDate;
+    Ok(rs)
+}
+
 pub fn make_result_tab(id: &str, title: &str, kind: ResultTabKind, headers: &[&str], row_labels: &[&str], rows: Vec<Vec<ResultCell>>) -> ResultTab {
     ResultTab {
         id: id.to_owned(),
@@ -379,11 +411,15 @@ pub fn assert_widget_enabled<S>(driver: &EguiHumanPathDriver<'_, S>, wid: &str, 
     ensure(entry.enabled == expected, format!("widget `{wid}`: expected enabled={expected}, got {}", entry.enabled))
 }
 
-/// Double-click `wid` at its rendered center.
-pub fn dbl_click_widget<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
-    let pos = widget_center(driver, wid)?;
+/// Double-click at an explicit screen coordinate `pos`.
+pub fn dclick_at<S>(driver: &mut EguiHumanPathDriver<'_, S>, pos: Pos2) -> TestRes {
     driver.click_at(pos)?;
     driver.click_at(pos)
+}
+
+/// Double-click `wid` at its rendered center.
+pub fn dbl_click_widget<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
+    dclick_at(driver, widget_center(driver, wid)?)
 }
 
 /// Double-click an inline-editable widget, replace its text, and press `commit_key` (`"Enter"` or `"Escape"`).

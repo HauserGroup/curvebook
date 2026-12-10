@@ -194,11 +194,27 @@ pub fn load_cbplate_file(path: &Path) -> Result<PlateMapFile, FormatError> {
     parse_cbplate_json(&raw)
 }
 
-fn ensure_existing_cbplate_not_newer(path: &Path) -> Result<(), FormatError> {
-    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_PLATE_MAP_FILE_BYTES)? else {
-        return Ok(());
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+/// Inspect raw bytes of an existing `.cbplate` file and refuse if its `format_version` exceeds
+/// [`CURRENT_PLATE_MAP_VERSION`].
+///
+/// Non-JSON or non-object payloads are ignored so damaged or unrelated files can be replaced
+/// (unless protected by higher-level cross-format write guards), while any JSON object declaring
+/// a newer `format_version` fails with [`FormatError::UnsupportedSchemaVersion`].
+///
+/// # Errors
+/// Returns [`FormatError::FileTooLarge`] if `bytes.len() > MAX_PLATE_MAP_FILE_BYTES`,
+/// [`FormatError::UnsupportedSchemaVersion`] if `bytes` is a JSON object whose `format_version`
+/// exceeds [`CURRENT_PLATE_MAP_VERSION`], or [`FormatError::Json`] if `format_version` is present
+/// with a non-integer value.
+pub fn ensure_existing_cbplate_not_newer_bytes(bytes: &[u8]) -> Result<(), FormatError> {
+    if bytes.len() > MAX_PLATE_MAP_FILE_BYTES {
+        return Err(FormatError::FileTooLarge {
+            path: String::from(".cbplate"),
+            actual_bytes: Some(bytes.len() as u64),
+            limit_bytes: MAX_PLATE_MAP_FILE_BYTES,
+        });
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return Ok(());
     };
     let Some(obj) = value.as_object() else {
@@ -209,6 +225,13 @@ fn ensure_existing_cbplate_not_newer(path: &Path) -> Result<(), FormatError> {
         return Err(FormatError::UnsupportedSchemaVersion { version: existing, max_supported: CURRENT_PLATE_MAP_VERSION });
     }
     Ok(())
+}
+
+fn ensure_existing_cbplate_not_newer(path: &Path) -> Result<(), FormatError> {
+    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_PLATE_MAP_FILE_BYTES)? else {
+        return Ok(());
+    };
+    ensure_existing_cbplate_not_newer_bytes(&bytes)
 }
 
 /// Atomically persist a validated [`PlateMapFile`] to disk as `.cbplate`.
@@ -226,11 +249,5 @@ pub fn save_cbplate_file(path: &Path, file: &PlateMapFile, pretty: bool) -> Resu
         normalized.format_version = CURRENT_PLATE_MAP_VERSION;
     }
     let json = serialize_cbplate_json(&normalized, pretty)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-    }
-    curvebook_platform::fs::write_atomic(path, json.as_bytes())?;
-    Ok(())
+    crate::registry::write_atomic_creating_parents(path, json.as_bytes())
 }

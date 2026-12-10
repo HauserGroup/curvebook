@@ -106,39 +106,58 @@ pub struct CurveBookNativeApp {
     last_mac_menu_fingerprint: Option<MacMenuFingerprint>,
 }
 
-#[cfg(target_os = "macos")]
-type MacMenuFingerprint = (
-    DesktopWindowId,
-    u64,
-    String,
-    curvebook_ui_egui::menus::ShortcutRegistry,
-    bool,
-    Option<curvebook_doc::SheetId>,
-    bool,
-    usize,
-    usize,
-    bool,
-    bool,
-    bool,
-);
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacMenuFingerprint {
+    window_id: DesktopWindowId,
+    mutation_seq: u64,
+    locale: String,
+    shortcuts_revision: u64,
+    in_window_menus: bool,
+    active_sheet_id: Option<curvebook_doc::SheetId>,
+    inline_editor_active: bool,
+    undo_depth: usize,
+    redo_depth: usize,
+    is_dirty: bool,
+    has_active_grid_cell: bool,
+    has_pending_studio_edit: bool,
+}
 
-#[cfg(target_os = "macos")]
-fn mac_menu_fingerprint(win: &crate::desktop_host::DesktopWindowSession) -> MacMenuFingerprint {
-    let app = win.app();
-    (
-        win.id(),
-        app.mutation_seq(),
-        app.locale.clone(),
-        app.shortcuts.clone(),
-        win.in_window_menus(),
-        app.document().active_sheet_id.clone(),
-        app.inline_editor.active,
-        app.session().undo_depth(),
-        app.session().redo_depth(),
-        app.session().is_dirty(),
-        app.grid.tool.active.is_some(),
-        app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
-    )
+#[cfg(any(target_os = "macos", test))]
+impl MacMenuFingerprint {
+    fn capture(win: &crate::desktop_host::DesktopWindowSession) -> Self {
+        let app = win.app();
+        Self {
+            window_id: win.id(),
+            mutation_seq: app.mutation_seq(),
+            locale: app.locale.clone(),
+            shortcuts_revision: app.shortcuts.revision(),
+            in_window_menus: win.in_window_menus(),
+            active_sheet_id: app.document().active_sheet_id.clone(),
+            inline_editor_active: app.inline_editor.active,
+            undo_depth: app.session().undo_depth(),
+            redo_depth: app.session().redo_depth(),
+            is_dirty: app.session().is_dirty(),
+            has_active_grid_cell: app.grid.tool.active.is_some(),
+            has_pending_studio_edit: app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
+        }
+    }
+
+    fn matches_window(&self, win: &crate::desktop_host::DesktopWindowSession) -> bool {
+        let app = win.app();
+        self.window_id == win.id()
+            && self.mutation_seq == app.mutation_seq()
+            && self.locale == app.locale
+            && self.shortcuts_revision == app.shortcuts.revision()
+            && self.in_window_menus == win.in_window_menus()
+            && self.active_sheet_id.as_ref() == app.document().active_sheet_id.as_ref()
+            && self.inline_editor_active == app.inline_editor.active
+            && self.undo_depth == app.session().undo_depth()
+            && self.redo_depth == app.session().redo_depth()
+            && self.is_dirty == app.session().is_dirty()
+            && self.has_active_grid_cell == app.grid.tool.active.is_some()
+            && self.has_pending_studio_edit == app.egui_views.trailing_studio.has_effective_pending_edit(app.document())
+    }
 }
 
 impl CurveBookNativeApp {
@@ -437,10 +456,14 @@ impl CurveBookNativeApp {
         #[cfg(target_os = "macos")]
         if self.mac_menu_host.is_installed_for_nsapp() {
             let bar_window_id = self.active_window_id();
-            let fp = self.runtime.window(bar_window_id).ok().map(mac_menu_fingerprint);
-            if fp.is_some() && fp != self.last_mac_menu_fingerprint {
+            let needs_sync = self
+                .runtime
+                .window(bar_window_id)
+                .ok()
+                .is_some_and(|win| !self.last_mac_menu_fingerprint.as_ref().is_some_and(|fp| fp.matches_window(win)));
+            if needs_sync {
                 self.sync_macos_menu_for_window(bar_window_id);
-                self.last_mac_menu_fingerprint = fp;
+                self.last_mac_menu_fingerprint = self.runtime.window(bar_window_id).ok().map(MacMenuFingerprint::capture);
             }
             while let Some(cmd_id) = self.mac_menu_host.poll_triggered_command_id() {
                 self.execute_menu_command(Some(ctx), bar_window_id, &cmd_id);
@@ -813,10 +836,24 @@ impl CurveBookNativeApp {
     }
 
     fn process_canvas_input_inner(&mut self, ui: &egui::Ui, window_id: DesktopWindowId) -> bool {
-        let (events, raw_hovered, raw_dropped) = ui.ctx().input(|i| (i.events.clone(), i.raw.hovered_files.clone(), i.raw.dropped_files.clone()));
+        let (key_events, raw_hovered, raw_dropped) = ui.ctx().input(|i| {
+            let mut keys = Vec::new();
+            for event in &i.events {
+                if let egui::Event::Key { key, pressed, modifiers, .. } = *event {
+                    keys.push((key, pressed, modifiers));
+                }
+            }
+            let hovered = if i.raw.hovered_files.is_empty() { Vec::new() } else { i.raw.hovered_files.clone() };
+            let dropped = if i.raw.dropped_files.is_empty() { Vec::new() } else { i.raw.dropped_files.clone() };
+            (keys, hovered, dropped)
+        });
 
-        let dnd_acted = self.dispatch_file_dnd(window_id, &raw_hovered, &raw_dropped);
-        let key_acted = self.dispatch_egui_events(ui.ctx(), window_id, &events);
+        let dnd_acted = if raw_hovered.is_empty() && raw_dropped.is_empty() && !self.hovered_paths_active {
+            false
+        } else {
+            self.dispatch_file_dnd(window_id, &raw_hovered, &raw_dropped)
+        };
+        let key_acted = if key_events.is_empty() { false } else { self.dispatch_key_events(ui.ctx(), window_id, &key_events) };
         dnd_acted || key_acted
     }
 
@@ -998,3 +1035,30 @@ impl CurveBookNativeApp {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mac_menu_fingerprint_tests {
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+
+    use super::MacMenuFingerprint;
+    use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
+
+    #[test]
+    fn mac_menu_fingerprint_matches_by_borrow_and_detects_shortcut_and_locale_changes() -> Result<(), Box<dyn std::error::Error>> {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
+        let fp = MacMenuFingerprint::capture(rt.window(wid)?);
+        assert!(fp.matches_window(rt.window(wid)?));
+
+        // Shortcut mutation advances ShortcutRegistry::revision without cloning the registry.
+        rt.window_mut(wid)?.app_mut().shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Shift+G")?;
+        assert!(!fp.matches_window(rt.window(wid)?));
+        let fp2 = MacMenuFingerprint::capture(rt.window(wid)?);
+        assert!(fp2.matches_window(rt.window(wid)?));
+
+        // Locale mutation invalidates the fingerprint by borrowed comparison.
+        let _ = rt.window_mut(wid)?.app_mut().set_locale("de");
+        assert!(!fp2.matches_window(rt.window(wid)?));
+        Ok(())
+    }
+}

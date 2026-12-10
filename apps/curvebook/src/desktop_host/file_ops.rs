@@ -389,46 +389,195 @@ pub(super) enum NativeExportTargetKind {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct NativeExportSpec {
     pub(super) command: &'static str,
+    pub(super) aliases: &'static [&'static str],
     pub(super) filter_label: &'static str,
     pub(super) extensions: &'static [&'static str],
     pub(super) default_name: &'static str,
-    pub(super) target_kind: NativeExportTargetKind,
+    pub(super) target_kind: Option<NativeExportTargetKind>,
+    pub(super) allowed_keys: &'static [&'static str],
+    /// Whether this export honors `export_figure.open_folder_after_export` (`CB-370`).
+    /// Kept intentionally decoupled from `curvebook_ui_egui::is_figure_export_command` (`CB-299`).
+    pub(super) reveal_in_folder: bool,
 }
 
-impl NativeExportSpec {
-    const fn new(
-        command: &'static str,
-        filter_label: &'static str,
-        extensions: &'static [&'static str],
-        default_name: &'static str,
-        target_kind: NativeExportTargetKind,
-    ) -> Self {
-        Self { command, filter_label, extensions, default_name, target_kind }
-    }
-}
+const SVG_EXPORT_KEYS: &[&str] =
+    &["pretty", "include_xml_declaration", "include_metadata", "embed_fonts", "precision", "outline_text", "transparent_bg"];
+const PDF_EXPORT_KEYS: &[&str] = &["color_space", "compress_streams", "title", "outline_text", "sheet_ids"];
+const PNG_EXPORT_KEYS: &[&str] = &["width_px", "height_px", "dpi", "transparent_bg", "grayscale"];
+const TIFF_EXPORT_KEYS: &[&str] = &["width_px", "height_px", "dpi", "compression", "transparent_bg", "grayscale"];
+const JPG_EXPORT_KEYS: &[&str] = &["width_px", "height_px", "dpi", "quality", "grayscale"];
+const PPTX_EXPORT_KEYS: &[&str] = &["sheet_ids", "slide_size", "include_titles", "vector_format", "outline_text", "dpi"];
+const DOCX_EXPORT_KEYS: &[&str] =
+    &["figure_sheet_ids", "result_sheet_ids", "include_methods", "methods_scope", "title", "vector_format", "outline_text", "dpi"];
 
-pub(super) fn native_export_spec_for_command(command_id: &str) -> Option<NativeExportSpec> {
+pub(super) const NATIVE_EXPORT_SPECS: &[NativeExportSpec] = {
     use NativeExportTargetKind::{Graph, Layout, Renderable, Result, TableOrResult};
-    let spec = match command_id {
-        "export.svg" | "file.export_svg" => NativeExportSpec::new("export.svg", "SVG Vector", &["svg"], "figure.svg", Renderable),
-        "export.pdf" | "file.export_pdf" => NativeExportSpec::new("export.pdf", "PDF Document", &["pdf"], "figure.pdf", Renderable),
-        "export.png" | "file.export_png" => NativeExportSpec::new("export.png", "PNG Image", &["png"], "figure.png", Renderable),
-        "export.tiff" => NativeExportSpec::new("export.tiff", "TIFF Image", &["tiff", "tif"], "figure.tiff", Renderable),
-        "export.jpg" => NativeExportSpec::new("export.jpg", "JPEG Image", &["jpg", "jpeg"], "figure.jpg", Renderable),
-        "graph.exportSvg" => NativeExportSpec::new("graph.exportSvg", "SVG Vector", &["svg"], "figure.svg", Graph),
-        "graph.exportPdf" => NativeExportSpec::new("graph.exportPdf", "PDF Document", &["pdf"], "figure.pdf", Graph),
-        "graph.exportPng" => NativeExportSpec::new("graph.exportPng", "PNG Image", &["png"], "figure.png", Graph),
-        "graph.exportEmf" => NativeExportSpec::new("graph.exportEmf", "EMF Vector", &["emf"], "figure.emf", Graph),
-        "layout.exportEmf" => NativeExportSpec::new("layout.exportEmf", "EMF Vector", &["emf"], "layout.emf", Layout),
-        "table.exportCsv" => NativeExportSpec::new("table.exportCsv", "CSV Table", &["csv", "tsv"], "table.csv", TableOrResult),
-        "analysis.exportJson" => NativeExportSpec::new("analysis.exportJson", "JSON Results", &["json"], "analysis.json", Result),
-        "analysis.exportCsv" => NativeExportSpec::new("analysis.exportCsv", "CSV Results", &["csv", "tsv"], "analysis.csv", Result),
-        "result.generateReport" => {
-            NativeExportSpec::new("result.generateReport", "Methods Report", &["md", "txt", "tex"], "methods-report.md", Result)
-        }
-        _ => return None,
-    };
-    Some(spec)
+    &[
+        NativeExportSpec {
+            command: "export.svg",
+            aliases: &["file.export_svg"],
+            filter_label: "SVG Vector",
+            extensions: &["svg"],
+            default_name: "figure.svg",
+            target_kind: Some(Renderable),
+            allowed_keys: SVG_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "export.pdf",
+            aliases: &["file.export_pdf"],
+            filter_label: "PDF Document",
+            extensions: &["pdf"],
+            default_name: "figure.pdf",
+            target_kind: Some(Renderable),
+            allowed_keys: PDF_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "export.png",
+            aliases: &["file.export_png"],
+            filter_label: "PNG Image",
+            extensions: &["png"],
+            default_name: "figure.png",
+            target_kind: Some(Renderable),
+            allowed_keys: PNG_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "export.tiff",
+            aliases: &[],
+            filter_label: "TIFF Image",
+            extensions: &["tiff", "tif"],
+            default_name: "figure.tiff",
+            target_kind: Some(Renderable),
+            allowed_keys: TIFF_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "export.jpg",
+            aliases: &[],
+            filter_label: "JPEG Image",
+            extensions: &["jpg", "jpeg"],
+            default_name: "figure.jpg",
+            target_kind: Some(Renderable),
+            allowed_keys: JPG_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "graph.exportSvg",
+            aliases: &[],
+            filter_label: "SVG Vector",
+            extensions: &["svg"],
+            default_name: "figure.svg",
+            target_kind: Some(Graph),
+            allowed_keys: SVG_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "graph.exportPdf",
+            aliases: &[],
+            filter_label: "PDF Document",
+            extensions: &["pdf"],
+            default_name: "figure.pdf",
+            target_kind: Some(Graph),
+            allowed_keys: PDF_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "graph.exportPng",
+            aliases: &[],
+            filter_label: "PNG Image",
+            extensions: &["png"],
+            default_name: "figure.png",
+            target_kind: Some(Graph),
+            allowed_keys: PNG_EXPORT_KEYS,
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "graph.exportEmf",
+            aliases: &[],
+            filter_label: "EMF Vector",
+            extensions: &["emf"],
+            default_name: "figure.emf",
+            target_kind: Some(Graph),
+            allowed_keys: &[],
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "layout.exportEmf",
+            aliases: &[],
+            filter_label: "EMF Vector",
+            extensions: &["emf"],
+            default_name: "layout.emf",
+            target_kind: Some(Layout),
+            allowed_keys: &[],
+            reveal_in_folder: true,
+        },
+        NativeExportSpec {
+            command: "table.exportCsv",
+            aliases: &[],
+            filter_label: "CSV Table",
+            extensions: &["csv", "tsv"],
+            default_name: "table.csv",
+            target_kind: Some(TableOrResult),
+            allowed_keys: &["delimiter", "decimal_separator"],
+            reveal_in_folder: false,
+        },
+        NativeExportSpec {
+            command: "analysis.exportJson",
+            aliases: &[],
+            filter_label: "JSON Results",
+            extensions: &["json"],
+            default_name: "analysis.json",
+            target_kind: Some(Result),
+            allowed_keys: &["pretty"],
+            reveal_in_folder: false,
+        },
+        NativeExportSpec {
+            command: "analysis.exportCsv",
+            aliases: &[],
+            filter_label: "CSV Results",
+            extensions: &["csv", "tsv"],
+            default_name: "analysis.csv",
+            target_kind: Some(Result),
+            allowed_keys: &["tab_id", "tab_index", "delimiter", "decimal_separator"],
+            reveal_in_folder: false,
+        },
+        NativeExportSpec {
+            command: "result.generateReport",
+            aliases: &[],
+            filter_label: "Methods Report",
+            extensions: &["md", "txt", "tex"],
+            default_name: "methods-report.md",
+            target_kind: Some(Result),
+            allowed_keys: &[],
+            reveal_in_folder: false,
+        },
+        NativeExportSpec {
+            command: "export.pptx",
+            aliases: &[],
+            filter_label: "PowerPoint Presentation",
+            extensions: &["pptx"],
+            default_name: "presentation.pptx",
+            target_kind: None,
+            allowed_keys: PPTX_EXPORT_KEYS,
+            reveal_in_folder: false,
+        },
+        NativeExportSpec {
+            command: "export.docx",
+            aliases: &[],
+            filter_label: "Word Document",
+            extensions: &["docx"],
+            default_name: "document.docx",
+            target_kind: None,
+            allowed_keys: DOCX_EXPORT_KEYS,
+            reveal_in_folder: false,
+        },
+    ]
+};
+
+pub(super) fn native_export_spec_for_command(command_id: &str) -> Option<&'static NativeExportSpec> {
+    NATIVE_EXPORT_SPECS.iter().find(|spec| spec.command == command_id || spec.aliases.contains(&command_id))
 }
 
 /// File extensions accepted when opening an embedded image via the native OS picker (`WF-57`).
@@ -461,8 +610,6 @@ pub fn menu_action_triggers_native_file_dialog(command_id: &str) -> bool {
             | "ui.export.allTablesCsv"
             | "ui.export.pzfx.open"
             | "ui.export.archive.open"
-            | "export.pptx"
-            | "export.docx"
     ) || native_export_spec_for_command(command_id).is_some()
 }
 
@@ -647,14 +794,48 @@ pub(crate) fn plan_all_tables_export_paths(dir: &Path, sheets: Vec<(SheetId, Str
 const MAX_EXPORT_BACKUP_COPY_BYTES: usize = 256 * 1024 * 1024;
 
 /// Filesystem step reported to the [`write_staged_export_batch_with_hook`] test seam just before
-/// it happens, so tests can inject a failure at any point of the batch (`GAP-07-05`, `R0.36`).
+/// it happens, so tests can inject a failure at any point of the batch (`GAP-07-05`, `R0.36`, `CB-372`).
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code, reason = "fields are read only by the test hooks"))]
 pub(super) enum ExportBatchStep<'a> {
     /// About to rename the staged file of entry `idx` over `target`.
     Commit { idx: usize, target: &'a Path },
     /// Rolling back: about to rename `backup` back over `target` for entry `idx`.
     Restore { idx: usize, target: &'a Path, backup: &'a Path },
+}
+
+trait ExportBatchHooks {
+    fn on_commit(&mut self, idx: usize, target: &Path) -> Result<(), String>;
+    fn on_restore(&mut self, idx: usize, target: &Path, backup: &Path) -> Result<(), String>;
+}
+
+struct NoopExportBatchHooks;
+
+impl ExportBatchHooks for NoopExportBatchHooks {
+    fn on_commit(&mut self, _idx: usize, _target: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn on_restore(&mut self, _idx: usize, _target: &Path, _backup: &Path) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+struct FnExportBatchHooks<F>(F);
+
+#[cfg(test)]
+impl<F> ExportBatchHooks for FnExportBatchHooks<F>
+where
+    F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
+{
+    fn on_commit(&mut self, idx: usize, target: &Path) -> Result<(), String> {
+        (self.0)(ExportBatchStep::Commit { idx, target })
+    }
+
+    fn on_restore(&mut self, idx: usize, target: &Path, backup: &Path) -> Result<(), String> {
+        (self.0)(ExportBatchStep::Restore { idx, target, backup })
+    }
 }
 
 /// Files that Export All Data Tables wrote, plus any rollback backup it could not remove afterwards.
@@ -764,16 +945,13 @@ fn remove_export_backups(backups: &mut [Option<PathBuf>]) -> Vec<String> {
 ///
 /// A replaced file is restored by renaming its backup back over the target (an atomic swap, so the
 /// target is never missing); a newly created file is removed.
-fn rollback_export_batch<F>(
+fn rollback_export_batch<H: ExportBatchHooks>(
     dir: &Path,
     prepared: &[PreparedExportTarget<'_>],
     committed: &[usize],
     backups: &mut [Option<PathBuf>],
-    hook: &mut F,
-) -> Vec<String>
-where
-    F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
-{
+    hooks: &mut H,
+) -> Vec<String> {
     let mut problems = Vec::new();
     for &idx in committed.iter().rev() {
         let Some(entry) = prepared.get(idx) else {
@@ -781,8 +959,8 @@ where
         };
         match backups.get_mut(idx).and_then(Option::take) {
             Some(backup) => {
-                let restored = hook(ExportBatchStep::Restore { idx, target: entry.target, backup: &backup })
-                    .and_then(|()| std::fs::rename(&backup, entry.target).map_err(|err| err.to_string()));
+                let restored =
+                    hooks.on_restore(idx, entry.target, &backup).and_then(|()| std::fs::rename(&backup, entry.target).map_err(|err| err.to_string()));
                 if let Err(err) = restored {
                     problems.push(format!(
                         "could not restore `{}` ({err}); its previous contents are kept in `{}`",
@@ -807,18 +985,15 @@ where
 
 /// Rename every staged file over its target, stopping at the first failure. Returns the indices
 /// committed so far and the error that stopped the batch, if any.
-fn commit_staged_exports<F>(
+fn commit_staged_exports<H: ExportBatchHooks>(
     dir: &Path,
     prepared: &[PreparedExportTarget<'_>],
     staged: &mut [Option<curvebook_platform::fs::StagedSibling>],
-    hook: &mut F,
-) -> (Vec<usize>, Option<String>)
-where
-    F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
-{
+    hooks: &mut H,
+) -> (Vec<usize>, Option<String>) {
     let mut committed = Vec::with_capacity(prepared.len());
     for (idx, entry) in prepared.iter().enumerate() {
-        if let Err(err) = hook(ExportBatchStep::Commit { idx, target: entry.target }) {
+        if let Err(err) = hooks.on_commit(idx, entry.target) {
             return (committed, Some(err));
         }
         // A destination that was free when the batch started but is occupied now was written by
@@ -854,10 +1029,23 @@ where
 /// destination, so a destination is never missing even if the process dies mid-batch. If any step
 /// fails, committed entries are rolled back; the error names every file the rollback could not
 /// clean up, including backups that still hold a file's previous contents.
-pub(super) fn write_staged_export_batch_with_hook<F>(dir: &Path, entries: &[(PathBuf, Vec<u8>)], mut hook: F) -> Result<ExportBatchReport, String>
+pub(super) fn write_staged_export_batch(dir: &Path, entries: &[(PathBuf, Vec<u8>)]) -> Result<ExportBatchReport, String> {
+    write_staged_export_batch_impl(dir, entries, &mut NoopExportBatchHooks)
+}
+
+#[cfg(test)]
+pub(super) fn write_staged_export_batch_with_hook<F>(dir: &Path, entries: &[(PathBuf, Vec<u8>)], hook: F) -> Result<ExportBatchReport, String>
 where
     F: FnMut(ExportBatchStep<'_>) -> Result<(), String>,
 {
+    write_staged_export_batch_impl(dir, entries, &mut FnExportBatchHooks(hook))
+}
+
+fn write_staged_export_batch_impl<H: ExportBatchHooks>(
+    dir: &Path,
+    entries: &[(PathBuf, Vec<u8>)],
+    hooks: &mut H,
+) -> Result<ExportBatchReport, String> {
     let prepared = prepare_export_targets(entries)?;
 
     let mut staged: Vec<Option<curvebook_platform::fs::StagedSibling>> = Vec::with_capacity(prepared.len());
@@ -883,10 +1071,10 @@ where
         backups.push(backup);
     }
 
-    let (committed, commit_err) = commit_staged_exports(dir, &prepared, &mut staged, &mut hook);
+    let (committed, commit_err) = commit_staged_exports(dir, &prepared, &mut staged, hooks);
     drop(staged);
     if let Some(err) = commit_err {
-        let problems = rollback_export_batch(dir, &prepared, &committed, &mut backups, &mut hook);
+        let problems = rollback_export_batch(dir, &prepared, &committed, &mut backups, hooks);
         return Err(join_export_rollback_problems(format!("{err}; no table was exported"), &problems));
     }
 
@@ -1027,7 +1215,8 @@ impl InterchangeExportKind {
 mod tests {
     use std::path::Path;
 
-    use super::classify_and_load_path;
+    use super::{NATIVE_EXPORT_SPECS, classify_and_load_path, menu_action_triggers_native_file_dialog, native_export_spec_for_command};
+    use crate::desktop_host::DesktopHostRuntime;
 
     #[test]
     fn extensionless_file_reports_clear_missing_extension_message() {
@@ -1037,5 +1226,45 @@ mod tests {
         };
         assert!(err.contains("has no file extension"), "unexpected error: {err}");
         assert!(!err.contains("`.`"), "must not format empty extension as `.`: {err}");
+    }
+
+    #[test]
+    fn native_export_spec_table_unifies_routing_and_decoupled_reveal_flag() {
+        for spec in NATIVE_EXPORT_SPECS {
+            for &cmd_id in std::iter::once(&spec.command).chain(spec.aliases.iter()) {
+                assert!(native_export_spec_for_command(cmd_id).is_some(), "spec lookup missing `{cmd_id}`");
+                assert!(menu_action_triggers_native_file_dialog(cmd_id), "dialog trigger missing `{cmd_id}`");
+                assert!(DesktopHostRuntime::is_native_export_command(cmd_id), "runtime export check missing `{cmd_id}`");
+            }
+        }
+
+        // CB-370 / CB-299 decoupling: OOXML exports stay covered by `is_figure_export_command`
+        // for UI export-warning banners, but must NOT trigger Export Figure's `reveal_in_folder`.
+        for ooxml in ["export.pptx", "export.docx"] {
+            let spec = native_export_spec_for_command(ooxml).expect("ooxml spec registered");
+            assert!(spec.target_kind.is_none());
+            assert!(!spec.reveal_in_folder, "`{ooxml}` must not set reveal_in_folder");
+            assert!(curvebook_ui_egui::is_figure_export_command(ooxml), "`{ooxml}` must remain true in CB-299 is_figure_export_command");
+        }
+        for fig in [
+            "export.svg",
+            "export.pdf",
+            "export.png",
+            "export.tiff",
+            "export.jpg",
+            "graph.exportSvg",
+            "graph.exportPdf",
+            "graph.exportPng",
+            "graph.exportEmf",
+            "layout.exportEmf",
+        ] {
+            assert!(native_export_spec_for_command(fig).is_some_and(|s| s.reveal_in_folder), "figure export `{fig}` must set reveal_in_folder");
+        }
+        for non_fig in ["table.exportCsv", "analysis.exportJson", "analysis.exportCsv", "result.generateReport"] {
+            assert!(
+                native_export_spec_for_command(non_fig).is_some_and(|s| !s.reveal_in_folder),
+                "non-figure export `{non_fig}` must not set reveal_in_folder"
+            );
+        }
     }
 }

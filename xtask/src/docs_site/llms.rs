@@ -153,7 +153,7 @@ const QUICK_FACTS: &[(&str, &str)] = &[
     ("Formats read", "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx`, `.prism`, `.csv`/`.tsv`, `.xlsx`"),
     (
         "Formats written",
-        "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx` (data-only), `.csv`/`.tsv`, `.json`, `SVG`, `PDF`, `PNG`, `TIFF`, `EMF`",
+        "`.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.cbplate`, `.pzfx` (data-only), `.csv`/`.tsv`, `.json`, `SVG`, `PDF`, `PNG`, `TIFF`, `EMF`, `.docx`, `.pptx`",
     ),
     ("Interfaces", "Desktop GUI (`curvebook`), headless CLI (`curvebook-cli`), local stdio MCP server (`curvebook-cli mcp`)"),
     ("Source code", GITHUB_REPO_URL),

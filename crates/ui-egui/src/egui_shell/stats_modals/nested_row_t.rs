@@ -7,6 +7,7 @@ use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use crate::UiApp;
+use crate::dialogs_canvas::toggle_sorted_col;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r4_row_t_lognormal_mode};
 
@@ -20,7 +21,7 @@ use super::curve_ops::{render_area_under_curve_design, render_curve_calculus_des
 use super::descriptive_outlier::{
     render_descriptive_design, render_frequency_distribution_design, render_outlier_design, render_row_statistics_design,
 };
-use super::helpers::{render_dataset_checklist, render_df_method_picker, resolve_source_data_sheet, toggle_sorted_col};
+use super::helpers::{render_dataset_checklist, render_df_method_picker, resolve_source_data_sheet};
 use super::linear_regression::{render_linear_regression_design, render_simple_logistic_design};
 
 pub(super) fn render_misc_stats_design(

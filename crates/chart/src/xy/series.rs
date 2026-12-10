@@ -681,7 +681,7 @@ fn render_xy_series(
             }
             if let Some(mut poly) = build_area_polygon_from_path(top_path, raw_base_py) {
                 if dx_pt != 0.0 || dy_pt != 0.0 {
-                    translate_path(&mut poly, dx_pt, dy_pt);
+                    poly.translate_in_place(dx_pt, dy_pt);
                 }
                 scene.primitives.push(ScenePrimitive::Path {
                     path: poly,
@@ -1636,32 +1636,6 @@ fn build_clipped_xy_area_cell_paths(
         }
     }
     out
-}
-
-fn translate_path(path: &mut Path2D, dx: f64, dy: f64) {
-    for cmd in &mut path.commands {
-        match cmd {
-            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
-                p.x += dx;
-                p.y += dy;
-            }
-            PathCmd::QuadTo { control, to } => {
-                control.x += dx;
-                control.y += dy;
-                to.x += dx;
-                to.y += dy;
-            }
-            PathCmd::CubicTo { c1, c2, to } => {
-                c1.x += dx;
-                c1.y += dy;
-                c2.x += dx;
-                c2.y += dy;
-                to.x += dx;
-                to.y += dy;
-            }
-            PathCmd::Close => {}
-        }
-    }
 }
 
 fn build_area_polygon_from_path(mut top_path: Path2D, baseline_py: f64) -> Option<Path2D> {

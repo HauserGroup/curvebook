@@ -742,3 +742,86 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
         assert!(gs.spec.comparisons.iter().all(|b| b.label_mode == BracketLabelMode::NumericPOrQ));
     }
 }
+
+#[test]
+fn export_pptx_and_docx_modal_predicates_gate_ok_on_selection() {
+    use curvebook_doc::{ErrorCode, SheetId};
+    use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
+    use curvebook_ui_egui::modal_predicates::evaluate_dialog_button;
+
+    let mut doc = build_project();
+    // Mark all result sheets Failed so we also cover the failed-only `.docx` case.
+    for rs in &mut doc.result_sheets {
+        rs.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("synthetic failure") };
+    }
+    let mut app = UiApp::from_session(Session::from_document(doc));
+
+    // 1. ExportPptx: enabled with default selection, disabled when selection is cleared.
+    let doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_export_pptx_for_doc(&doc_snap, &[]));
+    assert!(evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").is_some_and(|e| e.enabled));
+    assert!(evaluate_dialog_button(&app.canvas_dialogs, app.document(), "cancel").is_some_and(|e| e.enabled));
+
+    app.canvas_dialogs.export_pptx.selected_sheet_ids.clear();
+    let pptx_disabled = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").expect("pptx ok button");
+    assert!(!pptx_disabled.enabled);
+    assert!(pptx_disabled.disabled_reason.is_some());
+    let mut pptx_intents = PendingUiIntents::new();
+    pptx_intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    let pptx_err = pptx_intents.commit_if_settled(&mut app, false).expect_err("empty pptx selection must fail Conflict");
+    assert_eq!(pptx_err.code, ErrorCode::Conflict);
+    assert_eq!(pptx_err.details.as_ref().and_then(|d| d.get("disabled")), Some(&json!(true)));
+    assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportPptx));
+
+    // 2. ExportDocx: disabled when all figures/results deselected (even with include_methods=true on Failed-only results).
+    let doc_snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_export_docx_for_doc(&doc_snap));
+    assert!(evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").is_some_and(|e| e.enabled));
+
+    app.canvas_dialogs.export_docx.selected_figure_ids.clear();
+    app.canvas_dialogs.export_docx.selected_result_ids.clear();
+    app.canvas_dialogs.export_docx.include_methods = true;
+    let docx_disabled = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").expect("docx ok button");
+    assert!(!docx_disabled.enabled);
+    assert!(docx_disabled.disabled_reason.is_some());
+    let mut docx_intents = PendingUiIntents::new();
+    docx_intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    let docx_err = docx_intents.commit_if_settled(&mut app, false).expect_err("empty/failed-only docx selection must fail Conflict");
+    assert_eq!(docx_err.code, ErrorCode::Conflict);
+    assert_eq!(docx_err.details.as_ref().and_then(|d| d.get("disabled")), Some(&json!(true)));
+    assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportDocx));
+
+    // Re-selecting a valid graph figure re-enables ExportDocx OK.
+    let first_graph: SheetId = app.document().graph_sheets[0].id.clone();
+    app.canvas_dialogs.export_docx.selected_figure_ids.push(first_graph);
+    assert!(evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").is_some_and(|e| e.enabled));
+}
+
+#[test]
+fn office_exports_surface_and_clear_figure_export_warnings() {
+    use curvebook_ui_egui::{NoticeKey, is_figure_export_command, notice_key_for_command};
+
+    assert!(is_figure_export_command("export.pptx"));
+    assert!(is_figure_export_command("export.docx"));
+    assert_eq!(notice_key_for_command("export.pptx"), NoticeKey::FigureExport);
+    assert_eq!(notice_key_for_command("export.docx"), NoticeKey::FigureExport);
+
+    let mut app = UiApp::new();
+    app.surface_figure_export_warnings("export.pptx", &[String::from("Chart image rasterized")]);
+    assert!(app.canvas_dialogs.figure_export_warning.as_deref().is_some_and(|w| w.contains("Chart image rasterized")));
+    assert_eq!(app.canvas_dialogs.notice.as_ref().and_then(|n| n.key.as_ref()), Some(&NoticeKey::FigureExport));
+
+    // Clean export.docx clears the prior FigureExport banner.
+    app.surface_figure_export_warnings("export.docx", &[]);
+    assert!(app.canvas_dialogs.figure_export_warning.is_none());
+    assert!(app.canvas_dialogs.notice.is_none());
+
+    app.surface_figure_export_warnings("export.docx", &[String::from("Missing glyph fallback")]);
+    assert!(app.canvas_dialogs.figure_export_warning.as_deref().is_some_and(|w| w.contains("Missing glyph fallback")));
+    assert_eq!(app.canvas_dialogs.notice.as_ref().and_then(|n| n.key.as_ref()), Some(&NoticeKey::FigureExport));
+
+    // Clean export.pptx clears the prior FigureExport banner.
+    app.surface_figure_export_warnings("export.pptx", &[]);
+    assert!(app.canvas_dialogs.figure_export_warning.is_none());
+    assert!(app.canvas_dialogs.notice.is_none());
+}

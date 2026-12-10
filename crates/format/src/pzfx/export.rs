@@ -929,12 +929,7 @@ pub fn export_pzfx_bytes(doc: &ProjectDocument) -> Result<PzfxExportReport, Form
 /// Export `doc` to a `.pzfx` file at `path` via atomic write (`curvebook_platform::fs::write_atomic`).
 pub fn export_pzfx_file(path: &Path, doc: &ProjectDocument) -> Result<PzfxExportReport, FormatError> {
     let report = export_pzfx_bytes(doc)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-    }
-    curvebook_platform::fs::write_atomic(path, &report.bytes)?;
+    crate::registry::write_atomic_creating_parents(path, &report.bytes)?;
     Ok(report)
 }
 

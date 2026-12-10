@@ -65,6 +65,78 @@ pub fn serialized_json_len_bounded<T: Serialize>(value: &T, limit: usize) -> Opt
     Some(counter.count())
 }
 
+/// Bounded [`io::Write`] sink that collects written bytes into a [`Vec<u8>`] and fails immediately
+/// with [`io::ErrorKind::WriteZero`] before exceeding `limit` bytes.
+#[derive(Debug, Clone)]
+pub struct BoundedVecWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedVecWriter {
+    /// Construct a new empty bounded writer permitting at most `limit` bytes.
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
+        Self { buf: Vec::new(), limit, exceeded: false }
+    }
+
+    /// Construct a bounded writer pre-allocated to `capacity.min(limit)` bytes.
+    #[must_use]
+    pub fn with_capacity(capacity: usize, limit: usize) -> Self {
+        Self { buf: Vec::with_capacity(capacity.min(limit)), limit, exceeded: false }
+    }
+
+    /// Return the total number of bytes written so far.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Return `true` when no bytes have been written.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    /// Return `true` if a write was rejected because it would have exceeded `limit`.
+    #[must_use]
+    pub const fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+
+    /// Borrow the bytes collected so far.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
+    /// Consume this writer and return the collected byte buffer.
+    #[must_use]
+    pub fn into_inner(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+impl io::Write for BoundedVecWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(next) = self.buf.len().checked_add(buf.len()) else {
+            self.exceeded = true;
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
+        };
+        if next > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "serialized JSON exceeds byte limit"));
+        }
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Single command step inside an atomic batch execution request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchCommandStep {
@@ -242,9 +314,30 @@ impl Session {
         caller: Caller,
         cancelled: &AtomicBool,
     ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>> {
-        self.execute_batch_atomic_with_budget(steps, caller, cancelled, MAX_BATCH_OUTCOME_BYTES)
+        self.execute_batch_atomic_with_progress_and_budget(steps, caller, cancelled, MAX_BATCH_OUTCOME_BYTES, |_, _, _| {})
     }
 
+    /// Execute a slice of [`BatchCommandStep`]s atomically against `self`, invoking
+    /// `on_step(completed_count, total_steps, command_id)` immediately after each step completes
+    /// within the outcome byte budget.
+    ///
+    /// # Errors
+    /// Returns [`BatchStepFailure`] after rolling `self` back to its pre-batch state on step
+    /// failure, cancellation, or outcome budget exhaustion.
+    pub fn execute_batch_atomic_with_progress<F>(
+        &mut self,
+        steps: &[BatchCommandStep],
+        caller: Caller,
+        cancelled: &AtomicBool,
+        on_step: F,
+    ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>>
+    where
+        F: FnMut(usize, usize, &str),
+    {
+        self.execute_batch_atomic_with_progress_and_budget(steps, caller, cancelled, MAX_BATCH_OUTCOME_BYTES, on_step)
+    }
+
+    #[cfg(test)]
     pub(crate) fn execute_batch_atomic_with_budget(
         &mut self,
         steps: &[BatchCommandStep],
@@ -252,10 +345,25 @@ impl Session {
         cancelled: &AtomicBool,
         max_outcome_bytes: usize,
     ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>> {
+        self.execute_batch_atomic_with_progress_and_budget(steps, caller, cancelled, max_outcome_bytes, |_, _, _| {})
+    }
+
+    fn execute_batch_atomic_with_progress_and_budget<F>(
+        &mut self,
+        steps: &[BatchCommandStep],
+        caller: Caller,
+        cancelled: &AtomicBool,
+        max_outcome_bytes: usize,
+        mut on_step: F,
+    ) -> Result<Vec<CommandOutcome>, Box<BatchStepFailure>>
+    where
+        F: FnMut(usize, usize, &str),
+    {
         let baseline = self.clone();
         let mut outcomes = Vec::with_capacity(steps.len());
         let mut rollback = AtomicBatchRollbackState::new();
         let mut cumulative_outcome_bytes: usize = 0;
+        let total = steps.len();
 
         for (idx, step) in steps.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
@@ -293,6 +401,7 @@ impl Session {
                     };
                     cumulative_outcome_bytes = cumulative_outcome_bytes.saturating_add(outcome_bytes);
                     outcomes.push(outcome);
+                    on_step(idx.saturating_add(1), total, &step.command_id);
                 }
                 Err(error) => {
                     return Err(rollback.rollback_and_fail(self, baseline, idx, step.command_id.clone(), error, outcomes));
@@ -537,5 +646,69 @@ mod tests {
             .expect_err("must fail");
         assert!(err_inline.persisted_filesystem_steps.is_empty());
         assert!(!saved.is_dirty(), "in-memory project.save without disk write must keep clean state on rollback");
+    }
+
+    #[test]
+    fn bounded_vec_writer_enforces_exact_limit_and_matches_serde_json() {
+        use super::BoundedVecWriter;
+
+        let payload = json!({ "k": "hello \"world\" \\ slash", "nums": [1, 2, 3] });
+        let expected = serde_json::to_vec(&payload).unwrap();
+
+        let mut exact = BoundedVecWriter::with_capacity(expected.len().saturating_mul(4), expected.len());
+        serde_json::to_writer(&mut exact, &payload).expect("exact limit must succeed");
+        assert!(!exact.exceeded());
+        assert_eq!(exact.len(), expected.len());
+        assert!(!exact.is_empty());
+        assert_eq!(exact.as_slice(), expected.as_slice());
+        assert_eq!(exact.into_inner(), expected);
+
+        let mut too_small = BoundedVecWriter::new(expected.len() - 1);
+        assert!(serde_json::to_writer(&mut too_small, &payload).is_err());
+        assert!(too_small.exceeded());
+        assert!(too_small.len() < expected.len());
+
+        let expected_pretty = serde_json::to_vec_pretty(&payload).unwrap();
+        let mut pretty_exact = BoundedVecWriter::new(expected_pretty.len());
+        serde_json::to_writer_pretty(&mut pretty_exact, &payload).expect("pretty exact limit must succeed");
+        assert_eq!(pretty_exact.into_inner(), expected_pretty);
+
+        let mut pretty_small = BoundedVecWriter::new(expected_pretty.len() - 1);
+        assert!(serde_json::to_writer_pretty(&mut pretty_small, &payload).is_err());
+        assert!(pretty_small.exceeded());
+    }
+
+    #[test]
+    fn execute_batch_atomic_with_progress_streams_steps_before_completion_and_on_rollback() {
+        let mut session = Session::from_document(ProjectDocument::new("Progress Batch").unwrap());
+        let cancel = AtomicBool::new(false);
+        let steps = vec![
+            BatchCommandStep::new("sheet.createData", json!({ "sheet_id": "p1", "title": "P1", "kind": "column", "rows": 2, "cols": 1 })),
+            BatchCommandStep::new("table.setCell", json!({ "sheet_id": "p1", "row": 0, "col": 0, "value": 42.0 })),
+            BatchCommandStep::new("nonexistent.boom", json!({})),
+        ];
+
+        let mut seen_before_fail: Vec<(usize, usize, String)> = Vec::new();
+        let err = session
+            .execute_batch_atomic_with_progress(&steps, Caller::Mcp, &cancel, |done, total, cmd| {
+                seen_before_fail.push((done, total, cmd.to_owned()));
+            })
+            .expect_err("step 2 must fail and roll back");
+        assert_eq!(err.failed_index, 2);
+        assert!(session.document().data_sheet(&SheetId::new("p1")).is_none(), "session must roll back");
+        assert_eq!(
+            seen_before_fail,
+            vec![(1, 3, String::from("sheet.createData")), (2, 3, String::from("table.setCell"))],
+            "progress callback must fire live as each step finishes before rollback"
+        );
+
+        let mut seen_ok: Vec<(usize, usize, String)> = Vec::new();
+        let outcomes = session
+            .execute_batch_atomic_with_progress(&steps[..2], Caller::Mcp, &cancel, |done, total, cmd| {
+                seen_ok.push((done, total, cmd.to_owned()));
+            })
+            .expect("2-step batch must succeed");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(seen_ok, vec![(1, 2, String::from("sheet.createData")), (2, 2, String::from("table.setCell"))]);
     }
 }

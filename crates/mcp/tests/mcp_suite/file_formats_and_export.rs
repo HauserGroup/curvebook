@@ -539,7 +539,11 @@ fn export_tool_reports_pending_fit_warning() {
     for format in ["svg", "pdf", "png"] {
         let result = export_graph(&mut st, format);
         assert!(!result.is_error, "{format}: {result:?}");
-        let warnings = result.structured_content.as_ref().and_then(|v| v.get("warnings")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let sc = result.structured_content.as_ref().expect("structured_content");
+        assert_eq!(sc["format"], json!(format), "{format}: structured_content missing format: {sc}");
+        assert_eq!(sc["sheet_id"], json!("g"), "{format}: structured_content missing sheet_id: {sc}");
+        assert!(sc["bytes_len"].as_u64().is_some_and(|n| n > 0), "{format}: structured_content missing bytes_len: {sc}");
+        let warnings = sc.get("warnings").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         assert!(warnings.iter().any(|w| w["code"] == json!("pending_regression_result")), "{format}: {warnings:?}");
         assert!(
             result.content.iter().any(
@@ -555,8 +559,29 @@ fn export_tool_reports_pending_fit_warning() {
 fn export_tool_adds_nothing_for_current_fit() {
     let mut st = ExportFixture::pending_fit_graph(ResultStatus::UpToDate).unwrap();
     let result = export_graph(&mut st, "svg");
-    assert!(result.structured_content.is_none(), "inline SVG without warnings keeps plain text result: {result:?}");
+    assert!(!result.is_error, "inline SVG must succeed: {result:?}");
+    let svg_text = match result.content.first() {
+        Some(ContentBlock::Text { text }) => text,
+        other => panic!("expected raw SVG text block, got {other:?}"),
+    };
+    assert!(svg_text.contains("<svg"), "content[0].text must keep raw SVG markup");
+    let sc = result.structured_content.as_ref().expect("inline SVG must populate metadata structuredContent");
+    assert_eq!(sc, &json!({ "format": "svg", "sheet_id": "g", "bytes_len": svg_text.len() }));
+    assert!(sc.get("warnings").is_none());
     assert!(!result.content.iter().any(|b| matches!(b, ContentBlock::Text { text } if text.contains("Figure warnings"))));
+
+    // Inline CSV and TSV exports also populate metadata-only structuredContent while keeping raw delimited text in content[0].text.
+    for (fmt, sep) in [("csv", ","), ("tsv", "\t")] {
+        let tab = call_tool(&mut st, "export", json!({ "format": fmt, "sheet_id": "d" })).expect("tabular inline export");
+        assert!(!tab.is_error, "{fmt}: {tab:?}");
+        let text = match tab.content.first() {
+            Some(ContentBlock::Text { text }) => text,
+            other => panic!("{fmt}: expected text block, got {other:?}"),
+        };
+        assert!(text.contains(sep), "{fmt}: content[0].text should contain delimiter {sep:?}: {text:?}");
+        let tab_sc = tab.structured_content.as_ref().expect("tabular structuredContent");
+        assert_eq!(tab_sc, &json!({ "format": fmt, "sheet_id": "d", "bytes_len": text.len() }));
+    }
 }
 
 #[test]
@@ -1090,5 +1115,62 @@ fn mcp_inline_export_rejects_oversized_uncompressed_tiff_and_allows_workdir_outp
     let out_file = dir.child("large_uncompressed.tiff");
     assert!(out_file.is_file(), "TIFF file must exist on disk");
     assert_eq!(std::fs::metadata(&out_file).map_err(|e| e.to_string())?.len(), written);
+    Ok(())
+}
+
+#[test]
+fn foreign_project_export_enforces_inline_budget_in_live_and_headless_modes() -> TestResult {
+    // 1. Live-attach .pzfx and .prism inline exports must reject oversized base64 BEFORE decode_base64.
+    let oversized_b64_len = (curvebook_mcp::MAX_INLINE_EXPORT_BYTES / 3 + 3) * 4;
+    let invalid_oversized_b64 = "!".repeat(oversized_b64_len);
+    for (fmt, expected_cmd) in [("pzfx", "project.exportPzfx"), ("prism", "project.exportPrism")] {
+        let payload_b64 = invalid_oversized_b64.clone();
+        let mut live = McpServerState::with_control_port(49871).map_err(|e| e.to_string())?.with_control_handler(move |method, params| {
+            assert_eq!(method, "engine.execute");
+            assert_eq!(params["command_id"], expected_cmd);
+            Ok(json!({
+                "payload": {
+                    "bytes_len": curvebook_mcp::MAX_INLINE_EXPORT_BYTES + 16,
+                    "bytes_base64": payload_b64,
+                    "warnings": [],
+                }
+            }))
+        });
+        let res = call_tool(&mut live, "export", json!({ "format": fmt })).map_err(|e| format!("live {fmt}: {e:?}"))?;
+        assert!(res.is_error, "live oversized inline {fmt} must return isError");
+        let sc = res.structured_content.as_ref().ok_or("missing structured_content")?;
+        assert_eq!(sc["code"], "resource_limit", "live {fmt}: expected resource_limit, got {sc}");
+        assert!(sc["remediation"].as_str().is_some_and(|r| r.contains("output_path")), "live {fmt}: remediation must advise output_path: {sc}");
+    }
+
+    // 2. Headless .pzfx inline export exceeding MAX_INLINE_EXPORT_BYTES fails with ResourceLimit while disk output_path succeeds.
+    let dir = TempDir::new_canonical("mcp-foreign-inline-budget")?;
+    let mut headless = McpServerState::with_workdir(&dir.path).map_err(|e| e.to_string())?;
+    let mut doc = ProjectDocument::new("Large PZFX Budget").map_err(|e| e.to_string())?;
+    let rows = 80_usize;
+    let big_cell = "A".repeat(85_000); // ~6.8 MiB total XML > 6 MiB MAX_INLINE_EXPORT_BYTES
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 1, rows).map_err(|e| e.to_string())?;
+    if let Some(ds_col) = col.data_sets.first_mut() {
+        for r in 0..rows {
+            if let Some(slot) = ds_col.cells.get_mut(r).and_then(|row| row.first_mut()) {
+                *slot = curvebook_doc::Cell::text(big_cell.clone());
+            }
+        }
+    }
+    doc.add_data_sheet(curvebook_doc::DataSheet::new("col-big", "Big", curvebook_doc::TableArchetype::Column(col)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    *headless.session_mut() = curvebook_engine::Session::from_document(doc);
+    headless.session_mut().set_path_policy(curvebook_engine::ExternalPathPolicy::workdir(&dir.path).map_err(|e| e.to_string())?);
+
+    let inline_res = call_tool(&mut headless, "export", json!({ "format": "pzfx" })).map_err(|e| format!("headless pzfx: {e:?}"))?;
+    assert!(inline_res.is_error, "oversized headless inline pzfx must fail with isError");
+    let sc = inline_res.structured_content.as_ref().ok_or("missing structured_content")?;
+    assert_eq!(sc["code"], "resource_limit", "expected resource_limit, got {sc}");
+    assert!(sc["remediation"].as_str().is_some_and(|r| r.contains("output_path")));
+
+    let disk_res = call_ok_json(&mut headless, "export", json!({ "format": "pzfx", "output_path": "big.pzfx" }))?;
+    assert_eq!(disk_res["exported"], true);
+    assert!(disk_res["bytes_written"].as_u64().unwrap_or(0) > curvebook_mcp::MAX_INLINE_EXPORT_BYTES as u64);
+    assert!(dir.child("big.pzfx").is_file());
     Ok(())
 }

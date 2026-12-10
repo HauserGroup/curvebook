@@ -14,12 +14,12 @@ use crate::dsl::ast::{CompiledInitRule, CompiledOdeInit, CompiledProgram, Datase
 use crate::dsl::compile::compile_program_from_indices;
 use crate::dsl::implicit::{consume_implicit_fit_vm_ops, implicit_fit_budget_exceeded, implicit_newton_fallback, implicit_probes_and_scale};
 use crate::dsl::limits::{
-    MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES, MAX_TOTAL_OPCODES,
-    MAX_VM_STEPS,
+    MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_STEPS, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_DATASET_INDICES,
+    MAX_TOTAL_OPCODES, MAX_VM_STEPS,
 };
 use crate::dsl::ode::{
-    NEXT_ODE_MODEL_ID, OdeRhsSource, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side, ode_fit_budget_exceeded,
-    store_cached_ode_trajectory, take_cached_ode_trajectory,
+    NEXT_ODE_MODEL_ID, OdeRhsSource, Rk45Outcome, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side, lookup_cached_ode_point,
+    ode_fit_budget_exceeded, ode_fit_remaining_budget, store_cached_ode_trajectory, take_cached_ode_trajectory,
 };
 use crate::dsl::statements::{
     DslSection, EqItem, ParsedConstraints, ParsedStatement, ResolvedEquationBody, byte_offset_in_line, collect_free_idents, compile_initial_rules,
@@ -679,33 +679,70 @@ impl CompiledDslModel {
     /// Integrate ODE `dy/dt = f(t, y; theta)` from `t0` to target `t_end` using adaptive Dormand–Prince RK45
     /// with scale-invariant tolerances, VM-operation budget accounting, and order-independent frontier caching.
     pub(in crate::dsl) fn eval_ode_single(&self, t_end: f64, x_tail: &[f64], params: &[f64], ds_idx: usize) -> Option<f64> {
-        if ode_fit_budget_exceeded().is_some() {
-            return None;
+        self.eval_ode_single_budgeted(t_end, x_tail, params, ds_idx, MAX_ODE_VM_OPS_PER_EVAL).0
+    }
+
+    /// Integrate ODE `dy/dt = f(t, y; theta)` from `t0` to `t_end` while capping both VM ops and
+    /// adaptive RK45 step counts by `max_steps` (and any active parent `OdeFitBudget`), returning
+    /// `(value, work_charged)` where `work_charged` is `(vm_ops_used + rk_steps_used).max(1)`
+    /// (`1` on a trajectory cache hit; `max_steps.saturating_add(1)` on budget exhaustion).
+    pub(in crate::dsl) fn eval_ode_single_budgeted(
+        &self,
+        t_end: f64,
+        x_tail: &[f64],
+        params: &[f64],
+        ds_idx: usize,
+        max_steps: usize,
+    ) -> (Option<f64>, usize) {
+        if max_steps == 0 || ode_fit_budget_exceeded().is_some() {
+            return (None, max_steps.saturating_add(1));
         }
-        let prog = self.select_program(ds_idx)?;
-        let init = self.select_ode_init(ds_idx)?;
+        let Some(prog) = self.select_program(ds_idx) else {
+            return (None, 1);
+        };
+        let Some(init) = self.select_ode_init(ds_idx) else {
+            return (None, 1);
+        };
         let t0 = init.t0;
         if !t0.is_finite() || !t_end.is_finite() {
-            return None;
-        }
-
-        let mut budget = OdeEvalBudget { remaining_ops: MAX_ODE_VM_OPS_PER_EVAL, exceeded: false, stack: Vec::with_capacity(32) };
-        let mut xv = Vec::with_capacity(1 + x_tail.len());
-        xv.push(t0);
-        xv.extend_from_slice(x_tail);
-        let mut init_locals = vec![None; init.prog.local_count];
-        let y0 = budget.eval(&init.prog, &xv, 0.0, params, ds_idx, &mut init_locals)?;
-        if !y0.is_finite() {
-            return None;
+            return (None, 1);
         }
 
         let dir = if t_end >= t0 { 1.0 } else { -1.0 };
         let target_dist = (t_end - t0) * dir;
-        if target_dist <= 4.0 * f64::EPSILON * t_end.abs().max(t0.abs()) {
-            return Some(y0);
-        }
         if !target_dist.is_finite() {
-            return None;
+            return (None, 1);
+        }
+        let tol_dist = 4.0 * f64::EPSILON * t_end.abs().max(t0.abs());
+        if target_dist > tol_dist
+            && let Some(cached) = lookup_cached_ode_point(self.model_id, ds_idx, t0, dir, t_end, params, x_tail)
+        {
+            return (Some(cached), 1);
+        }
+
+        let local_vm_cap = max_steps.min(MAX_ODE_VM_OPS_PER_EVAL);
+        let local_rk_cap = max_steps.min(MAX_ODE_STEPS);
+        // Allow `+1` over an active parent's remaining step budget so the overflowing step still
+        // invokes `consume_ode_fit_rk_step` and latches `exceeded = true` on the parent scope.
+        let rk_step_cap = match ode_fit_remaining_budget() {
+            Some((rem_steps, _)) => local_rk_cap.min(rem_steps.saturating_add(1)),
+            None => local_rk_cap,
+        };
+        let mut budget = OdeEvalBudget { remaining_ops: local_vm_cap, used_ops: 0, used_rk_steps: 0, exceeded: false, stack: Vec::with_capacity(32) };
+        let mut xv = Vec::with_capacity(1 + x_tail.len());
+        xv.push(t0);
+        xv.extend_from_slice(x_tail);
+        let mut init_locals = vec![None; init.prog.local_count];
+        let Some(y0) = budget.eval(&init.prog, &xv, 0.0, params, ds_idx, &mut init_locals) else {
+            let cost = if budget.is_exceeded() { max_steps.saturating_add(1) } else { budget.total_work().max(1) };
+            return (None, cost);
+        };
+        if !y0.is_finite() {
+            return (None, budget.total_work().max(1));
+        }
+
+        if target_dist <= tol_dist {
+            return (Some(y0), budget.total_work().max(1));
         }
 
         let mut traj = take_cached_ode_trajectory(self.model_id, ds_idx, t0, y0, params, x_tail);
@@ -713,18 +750,29 @@ impl CompiledDslModel {
 
         if let Some(cached) = side.lookup_point(t_end.to_bits()) {
             store_cached_ode_trajectory(traj);
-            return Some(cached);
+            return (Some(cached), 1);
         }
         if side.failed_beyond_dist.is_some_and(|fail_d| target_dist > fail_d) {
             store_cached_ode_trajectory(traj);
-            return None;
+            return (None, budget.total_work().max(1));
         }
 
         let mut rhs_locals = vec![None; prog.local_count];
         let mut rhs_src = VmOdeRhs { prog, xv: &mut xv, params, ds_idx, rhs_locals: &mut rhs_locals, budget: &mut budget };
-        let result = eval_ode_on_side(side, t0, t_end, dir, target_dist, &mut rhs_src);
+        let outcome = eval_ode_on_side(side, t0, t_end, dir, target_dist, rk_step_cap, &mut rhs_src);
         store_cached_ode_trajectory(traj);
-        result
+        let work = budget.total_work();
+        match outcome {
+            Rk45Outcome::Reached { y } if !budget.is_exceeded() && work <= max_steps => (Some(y), work.max(1)),
+            Rk45Outcome::BudgetExceeded => (None, max_steps.saturating_add(1)),
+            Rk45Outcome::Reached { .. } | Rk45Outcome::IntrinsicFailed => {
+                if budget.is_exceeded() || work > max_steps {
+                    (None, max_steps.saturating_add(1))
+                } else {
+                    (None, work.max(1))
+                }
+            }
+        }
     }
 
     /// Evaluate `f(x; params)` for dataset `ds_idx` while metering actual VM/ODE step work against
@@ -761,8 +809,8 @@ impl CompiledDslModel {
                     return (None, 1);
                 };
                 let tail = if x.len() > 1 { &x[1..] } else { &[] };
-                let val = self.eval_ode_single(t, tail, params, ds_idx);
-                let charge = if ode_fit_budget_exceeded().is_some() { max_steps.saturating_add(1) } else { 64 };
+                let (val, work) = self.eval_ode_single_budgeted(t, tail, params, ds_idx, max_steps);
+                let charge = if ode_fit_budget_exceeded().is_some() { max_steps.saturating_add(1) } else { work.max(1) };
                 (val, charge)
             }
         }
@@ -914,6 +962,8 @@ impl CurveTransformHost for DslCurveHost<'_> {
 
 struct OdeEvalBudget {
     remaining_ops: usize,
+    used_ops: usize,
+    used_rk_steps: usize,
     exceeded: bool,
     stack: Vec<f64>,
 }
@@ -923,14 +973,20 @@ impl OdeEvalBudget {
         self.exceeded || ode_fit_budget_exceeded().is_some()
     }
 
+    fn total_work(&self) -> usize {
+        self.used_ops.saturating_add(self.used_rk_steps)
+    }
+
     fn eval(&mut self, prog: &CompiledProgram, x: &[f64], y: f64, params: &[f64], ds_idx: usize, locals: &mut [Option<f64>]) -> Option<f64> {
         if self.is_exceeded() || self.remaining_ops == 0 {
             self.exceeded = true;
             return None;
         }
         self.stack.clear();
-        let max_steps = self.remaining_ops.min(MAX_VM_STEPS);
+        let parent_vm_cap = ode_fit_remaining_budget().map_or(usize::MAX, |(_, rem_vm)| rem_vm);
+        let max_steps = self.remaining_ops.min(MAX_VM_STEPS).min(parent_vm_cap);
         let (res, ops) = eval_bytecode_with_budget(prog, &VmInput { x, y, params, ds_idx }, locals, &mut self.stack, max_steps);
+        self.used_ops = self.used_ops.saturating_add(ops);
         if ops > self.remaining_ops {
             self.remaining_ops = 0;
             self.exceeded = true;
@@ -964,8 +1020,18 @@ impl OdeRhsSource for VmOdeRhs<'_> {
     fn budget_exceeded(&self) -> bool {
         self.budget.is_exceeded()
     }
-    fn charge_fit_step(&self) -> bool {
-        consume_ode_fit_rk_step()
+    fn charge_fit_step(&mut self) -> bool {
+        if self.budget.is_exceeded() || self.budget.remaining_ops == 0 {
+            self.budget.exceeded = true;
+            return false;
+        }
+        self.budget.used_rk_steps = self.budget.used_rk_steps.saturating_add(1);
+        self.budget.remaining_ops -= 1;
+        if !consume_ode_fit_rk_step() {
+            self.budget.exceeded = true;
+            return false;
+        }
+        true
     }
 }
 
@@ -1050,5 +1116,56 @@ impl ParametricModel for CompiledDslModel {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsl::ode::enter_ode_fit_budget;
+
+    #[test]
+    fn ode_eval_with_step_budget_enforces_max_steps_charges_real_work_and_uses_cache_cost_one() {
+        let model = CompiledDslModel::compile("ode_osc", "Y0 = A0\ndY/dX = -k * Y + amp * sin(15 * X)").expect("valid oscillatory ODE");
+        // Unique parameters avoid cross-test trajectory cache hits.
+        let params = [0.23_f64, 1.37_f64, 42.19_f64];
+
+        // 1. Tight `max_steps` fails cleanly with `(None, max_steps + 1)` without poisoning cache.
+        let tight = 80_usize;
+        let (tight_val, tight_cost) = model.eval_with_step_budget(&[6.0], &params, 0, tight);
+        assert_eq!(tight_val, None, "tight step budget must abort oscillatory ODE");
+        assert_eq!(tight_cost, tight + 1, "budget exhaustion must charge max_steps + 1");
+
+        // 2. Generous `max_steps` succeeds on the exact same trajectory (not poisoned by tight failure)
+        //    and charges real `(vm_ops + rk_steps)` strictly greater than legacy flat `64`.
+        let (ok_val, real_cost) = model.eval_with_step_budget(&[6.0], &params, 0, 50_000);
+        assert!(ok_val.is_some_and(f64::is_finite), "generous budget must succeed after tight abort");
+        assert!(real_cost > 64, "real ODE integration cost must exceed flat 64, got {real_cost}");
+        assert!(real_cost <= 50_000);
+
+        // 3. Re-evaluating the cached point charges exactly `1` without re-integrating.
+        let (cached_val, cached_cost) = model.eval_with_step_budget(&[6.0], &params, 0, 50_000);
+        assert_eq!(cached_val, ok_val);
+        assert_eq!(cached_cost, 1, "trajectory cache hit must charge 1");
+
+        // 4. `solve_curve_x_budgeted` enforces `max_steps` on ODE inversion and succeeds with sufficient budget.
+        let decay = CompiledDslModel::compile("ode_decay_inv", "Y0 = A0\ndY/dX = -k * Y").expect("valid decay ODE");
+        let d_params = [0.5_f64, 100.0_f64];
+        let (inv_tight, inv_tight_cost) = decay.solve_curve_x_budgeted(50.0, &d_params, 0, 120);
+        assert_eq!(inv_tight, None, "tight inversion budget must abort before converging");
+        assert!(inv_tight_cost > 120, "aborted inversion must report exceeded cost: {inv_tight_cost}");
+
+        let (inv_ok, inv_ok_cost) = decay.solve_curve_x_budgeted(50.0, &d_params, 0, 50_000);
+        let root = inv_ok.expect("generous ODE inversion should find half-life");
+        assert!((root - 2.0_f64.ln() / 0.5).abs() < 1e-5, "half-life root={root}");
+        assert!(inv_ok_cost > 64 && inv_ok_cost <= 50_000, "unexpected inversion cost {inv_ok_cost}");
+
+        // 5. Active parent `OdeFitBudget` caps `eval_ode_single_budgeted` and latches parent exceedance.
+        let fresh_params = [0.29_f64, 1.41_f64, 37.13_f64];
+        let _parent = enter_ode_fit_budget(2);
+        let (parent_val, parent_cost) = model.eval_with_step_budget(&[6.0], &fresh_params, 0, 50_000);
+        assert_eq!(parent_val, None);
+        assert_eq!(parent_cost, 50_001);
+        assert_eq!(ode_fit_budget_exceeded(), Some(2));
     }
 }

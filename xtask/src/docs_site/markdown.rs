@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::scan_util::{extract_html_tag_name, find_html_comment_end, find_html_tag_close, is_html_tag_start};
+use crate::scan_util::{HtmlEvent, HtmlWalkMode, walk_html_events};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocHeading {
@@ -32,35 +32,27 @@ impl RenderedMarkdown {
 
 #[must_use]
 pub fn extract_leading_h1(html: &str) -> (&str, Option<&str>, &str) {
-    let (mut offset, mut depth, mut h1_start) = (0usize, 0usize, None);
-    while let Some(rel_lt) = html.get(offset..).and_then(|r| r.find('<')) {
-        let tag_abs = offset + rel_lt;
-        let Some(after_lt) = html.get(tag_abs + 1..) else { break };
-        if !is_html_tag_start(after_lt) {
-            offset = tag_abs + 1;
-            continue;
-        }
-        if let Some(after_c) = after_lt.strip_prefix("!--") {
-            let Some(end) = find_html_comment_end(after_c) else { break };
-            offset = tag_abs + 4 + end;
-            continue;
-        }
-        let Some(tag_end) = find_html_tag_close(after_lt) else { break };
-        let (after_tag, trimmed) = (tag_abs + 2 + tag_end, after_lt.get(..tag_end).unwrap_or("").trim());
-        let (is_close, tag_lower) = (trimmed.starts_with('/'), extract_html_tag_name(trimmed).to_ascii_lowercase());
-        if let Some(start) = h1_start {
-            if is_close && tag_lower == "h1" {
-                let end = after_tag + usize::from(html.get(after_tag..).is_some_and(|s| s.starts_with('\n')));
-                return (html.get(..start).unwrap_or(""), Some(html.get(start..end).unwrap_or("")), html.get(end..).unwrap_or(""));
+    let (mut depth, mut h1_start, mut found) = (0usize, None, None);
+    let _ = walk_html_events(html, HtmlWalkMode::Lenient, &[], |ev| {
+        if let HtmlEvent::Tag { start, end, tag_lower, is_close, self_closing, .. } = ev {
+            if let Some(s) = h1_start {
+                if is_close && tag_lower == "h1" {
+                    let end = end + usize::from(html.get(end..).is_some_and(|r| r.starts_with('\n')));
+                    found = Some((s, end));
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+            } else if matches!(tag_lower, "blockquote" | "div" | "pre" | "code" | "ul" | "ol" | "table") {
+                depth = if is_close { depth.saturating_sub(1) } else { depth + usize::from(!self_closing) };
+            } else if !is_close && !self_closing && tag_lower == "h1" && depth == 0 {
+                h1_start = Some(start);
             }
-        } else if matches!(tag_lower.as_str(), "blockquote" | "div" | "pre" | "code" | "ul" | "ol" | "table") {
-            depth = if is_close { depth.saturating_sub(1) } else { depth + usize::from(!trimmed.ends_with('/')) };
-        } else if !is_close && !trimmed.ends_with('/') && tag_lower == "h1" && depth == 0 {
-            h1_start = Some(tag_abs);
         }
-        offset = after_tag;
+        Ok(std::ops::ControlFlow::Continue(()))
+    });
+    match found {
+        Some((s, e)) => (html.get(..s).unwrap_or(""), Some(html.get(s..e).unwrap_or("")), html.get(e..).unwrap_or("")),
+        None => ("", None, html),
     }
-    ("", None, html)
 }
 
 pub trait LinkResolver {
@@ -308,13 +300,8 @@ impl HtmlRenderer<'_> {
                 Tag::List(None) => "<ul>\n",
                 Tag::List(Some(_)) => "<ol>\n",
                 Tag::Item => "<li>",
-                Tag::TableCell => {
-                    if self.in_table_head {
-                        "<th>"
-                    } else {
-                        "<td>"
-                    }
-                }
+                Tag::TableCell if self.in_table_head => "<th>",
+                Tag::TableCell => "<td>",
                 Tag::Emphasis => "<em>",
                 Tag::Strong => "<strong>",
                 Tag::Strikethrough => "<del>",
@@ -345,13 +332,8 @@ impl HtmlRenderer<'_> {
                 TagEnd::List(false) => "</ul>\n",
                 TagEnd::Item => "</li>\n",
                 TagEnd::TableRow => "</tr>\n",
-                TagEnd::TableCell => {
-                    if self.in_table_head {
-                        "</th>"
-                    } else {
-                        "</td>"
-                    }
-                }
+                TagEnd::TableCell if self.in_table_head => "</th>",
+                TagEnd::TableCell => "</td>",
                 TagEnd::Emphasis => "</em>",
                 TagEnd::Strong => "</strong>",
                 TagEnd::Strikethrough => "</del>",
@@ -886,11 +868,11 @@ fn render_tex_command(rest: &str, depth: usize, plain: bool, out: &mut String) -
         return 1 + nlen;
     }
     if matches!(name, "TeX" | "LaTeX") || ROMAN_MATH_FUNCTIONS.split_ascii_whitespace().any(|w| w == name) {
-        if plain {
-            out.push_str(name);
-        } else {
+        if !plain {
             out.push_str("<span class=\"math-text\">");
-            out.push_str(name);
+        }
+        out.push_str(name);
+        if !plain {
             out.push_str("</span>");
         }
         return 1 + nlen;

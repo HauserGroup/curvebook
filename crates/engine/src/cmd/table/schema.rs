@@ -1,8 +1,10 @@
 //! Shared parameter schemas, cell/delimiter parsers, cell-budget validators, and linked-region guards.
 
+use std::collections::HashSet;
+
 use curvebook_doc::{
-    BaselineOperation, Cell, CellCoord, ColumnEqualsFilter, DataSheet, ImportFilterSpec, PlacementMode, ProjectDocument, SheetCellRange, SheetId,
-    TableKind, validate_project_cells,
+    BaselineOperation, Cell, CellCoord, ColumnEqualsFilter, DataSheet, ImportFilterSpec, LinkedDataRegion, PlacementMode, ProjectDocument,
+    SheetCellRange, SheetId, validate_project_cells,
 };
 use curvebook_format::CsvOptions;
 use curvebook_transform::TargetArchetypeKind;
@@ -280,21 +282,7 @@ pub(super) fn parse_placement_mode(raw: &str) -> Result<PlacementMode, EngineErr
     }
 }
 
-pub(super) fn parse_table_kind(raw: &str) -> Result<TableKind, EngineError> {
-    let norm: String = raw.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    match norm.as_str() {
-        "xy" => Ok(TableKind::Xy),
-        "column" | "col" => Ok(TableKind::Column),
-        "grouped" | "twoway" => Ok(TableKind::Grouped),
-        "contingency" => Ok(TableKind::Contingency),
-        "survival" => Ok(TableKind::Survival),
-        "partsofwhole" | "pie" => Ok(TableKind::PartsOfWhole),
-        "multiplevariables" | "multivar" => Ok(TableKind::MultipleVariables),
-        "nested" => Ok(TableKind::Nested),
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown table archetype `{raw}`"))
-            .with_remediation("Use XY, Column, Grouped, Contingency, Survival, PartsOfWhole, MultipleVariables, or Nested.")),
-    }
-}
+pub(super) use crate::cmd::helpers::parse_table_kind;
 
 pub(super) fn parse_target_archetype_kind(raw: &str) -> Result<TargetArchetypeKind, EngineError> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -541,18 +529,37 @@ pub(super) fn ensure_coord_outside_linked_regions(ds: &DataSheet, coord: CellCoo
     ensure_coord_outside_linked_regions_except(ds, coord, action, None)
 }
 
+pub(super) fn ensure_coords_outside_linked_regions_except(
+    ds: &DataSheet,
+    coords: impl IntoIterator<Item = CellCoord>,
+    action: &str,
+    skip_region_id: Option<&str>,
+) -> Result<(), EngineError> {
+    let active_regions: Vec<(&LinkedDataRegion, Option<HashSet<CellCoord>>)> = ds
+        .linked_regions
+        .iter()
+        .filter(|region| !region.is_empty_footprint() && skip_region_id != Some(region.id.as_str()))
+        .map(|region| (region, region.owned_cells_set()))
+        .collect();
+    if active_regions.is_empty() {
+        return Ok(());
+    }
+    for coord in coords {
+        for (region, owned_set) in &active_regions {
+            if region.owns_coord_with_set(coord, owned_set.as_ref()) {
+                return Err(linked_region_conflict_error(&ds.id, region, action, Some(coord)));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn ensure_coords_outside_linked_regions(
     ds: &DataSheet,
     coords: impl IntoIterator<Item = CellCoord>,
     action: &str,
 ) -> Result<(), EngineError> {
-    if ds.linked_regions.is_empty() {
-        return Ok(());
-    }
-    for coord in coords {
-        ensure_coord_outside_linked_regions(ds, coord, action)?;
-    }
-    Ok(())
+    ensure_coords_outside_linked_regions_except(ds, coords, action, None)
 }
 
 pub(crate) fn ensure_insert_rows_does_not_split_linked_regions(ds: &DataSheet, anchor_row: usize) -> Result<(), EngineError> {
@@ -568,9 +575,14 @@ pub(crate) fn ensure_insert_rows_does_not_split_linked_regions(ds: &DataSheet, a
     Ok(())
 }
 
-pub(super) fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::SheetCellRange, action: &str) -> Result<(), EngineError> {
+pub(super) fn ensure_range_outside_linked_regions_except(
+    ds: &DataSheet,
+    range: curvebook_doc::SheetCellRange,
+    action: &str,
+    skip_region_id: Option<&str>,
+) -> Result<(), EngineError> {
     for region in &ds.linked_regions {
-        if region.is_empty_footprint() {
+        if region.is_empty_footprint() || skip_region_id == Some(region.id.as_str()) {
             continue;
         }
         let overlaps = match &region.owned_cells {
@@ -578,6 +590,27 @@ pub(super) fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebo
             None => ranges_overlap(region.target_range, range),
         };
         if overlaps {
+            return Err(linked_region_conflict_error(&ds.id, region, action, None));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::SheetCellRange, action: &str) -> Result<(), EngineError> {
+    ensure_range_outside_linked_regions_except(ds, range, action, None)
+}
+
+pub(super) fn ensure_cell_box_outside_linked_regions_except(
+    ds: &DataSheet,
+    range: curvebook_doc::SheetCellRange,
+    action: &str,
+    skip_region_id: Option<&str>,
+) -> Result<(), EngineError> {
+    for region in &ds.linked_regions {
+        if region.is_empty_footprint() || skip_region_id == Some(region.id.as_str()) {
+            continue;
+        }
+        if region.overlaps_cell_box(range) {
             return Err(linked_region_conflict_error(&ds.id, region, action, None));
         }
     }

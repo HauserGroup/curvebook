@@ -92,11 +92,61 @@ jobs:
       - name: Check CLI and desktop headless smoke
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
           & ./target/x86_64-pc-windows-msvc/release/curvebook-cli.exe --version
           if ($LASTEXITCODE -ne 0) { throw 'CLI smoke check failed' }
-          $env:CURVEBOOK_NO_PREFS = '1'
-          & ./target/x86_64-pc-windows-msvc/release/curvebook.exe --headless-once
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop headless smoke check failed' }
+
+          $guiExe = (Resolve-Path './target/x86_64-pc-windows-msvc/release/curvebook.exe').Path
+          $savedNoPrefs = [Environment]::GetEnvironmentVariable('CURVEBOOK_NO_PREFS')
+          try {
+            $env:CURVEBOOK_NO_PREFS = '1'
+            foreach ($check in @(
+              @{ Label = 'curvebook.exe --version'; ArgumentList = @('--version'); Expected = '^CurveBook\s+\S+' },
+              @{ Label = 'curvebook.exe --headless-once'; ArgumentList = @('--headless-once'); Expected = '' }
+            )) {
+              $id = [Guid]::NewGuid().ToString('N')
+              $outFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-store-smoke-$id.stdout.log"
+              $errFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-store-smoke-$id.stderr.log"
+              $proc = $null
+              try {
+                Write-Host "==> $($check.Label)"
+                $proc = Start-Process -FilePath $guiExe -ArgumentList $check.ArgumentList -Wait -PassThru -NoNewWindow `
+                  -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+                $stdout = if (Test-Path -LiteralPath $outFile) { [string](Get-Content -LiteralPath $outFile -Raw) } else { '' }
+                $stderr = if (Test-Path -LiteralPath $errFile) { [string](Get-Content -LiteralPath $errFile -Raw) } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+                  Write-Host $stdout.TrimEnd()
+                }
+                if ($null -eq $proc -or $null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+                  if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+                    Write-Host "==> $($check.Label) stderr"
+                    Write-Host $stderr.TrimEnd()
+                  }
+                  $code = if ($null -eq $proc -or $null -eq $proc.ExitCode) { 'unknown' } else { $proc.ExitCode }
+                  throw "$($check.Label) failed with exit code $code."
+                }
+                if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+                  Write-Host "==> $($check.Label) stderr"
+                  Write-Host $stderr.TrimEnd()
+                }
+                if (-not [string]::IsNullOrEmpty($check.Expected) -and $stdout -notmatch $check.Expected) {
+                  throw "$($check.Label) produced unexpected stdout: '$($stdout.Trim())'."
+                }
+              } finally {
+                if ($null -ne $proc) {
+                  $proc.Dispose()
+                }
+                foreach ($f in @($outFile, $errFile)) {
+                  if (Test-Path -LiteralPath $f) {
+                    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+                  }
+                }
+              }
+            }
+          } finally {
+            [Environment]::SetEnvironmentVariable('CURVEBOOK_NO_PREFS', $savedNoPrefs)
+          }
       - name: Package and validate with Windows SDK
         env:
           STORE_PACKAGE_VERSION: ${{ inputs.package_version || '1.0.0.0' }}

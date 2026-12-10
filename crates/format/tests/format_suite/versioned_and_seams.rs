@@ -595,7 +595,6 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
         strip_project_data_for_template, validate_project_document,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     let doc = build_v9_provenance_fixture();
 
     // Direct archive round-trip AND streaming visitor path (schema_version omitted in document.json).
@@ -616,7 +615,7 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
     let streamed_zip = build_zip_entries(&[("document.json", &streamed_bytes), ("manifest.json", &serde_json::to_vec(&streamed_manifest).unwrap())]);
     assert_eq!(open_project_bytes(&streamed_zip).unwrap(), doc);
 
-    // v8 -> v9 -> v10 migration steps upgrade schema_version to CURRENT_SCHEMA_VERSION.
+    // v8 and v9 migration chains upgrade schema_version to CURRENT_SCHEMA_VERSION.
     let base_v8 = sample_column_project("V8 Legacy");
     let mut v8_val = serde_json::to_value(&base_v8).unwrap();
     v8_val["schema_version"] = json!(8_u32);
@@ -1154,8 +1153,6 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
     };
     use curvebook_format::{open_project_bytes_with_warnings, save_project_bytes, validate_project_document};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
-
     // 1. Round-trip v10 TwoGroupSpec (equivalence, bootstrap_ci, bayes_factor) and DescriptiveSpec (bootstrap_ci).
     let mut doc = sample_column_project("V10 Wave2 Roundtrip");
     let src_id = doc.data_sheets[0].id.as_str().to_owned();
@@ -1202,7 +1199,7 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
         other => panic!("expected DescriptiveStats, got {other:?}"),
     }
 
-    // 2. Forward refusal: schema version CURRENT_SCHEMA_VERSION + 1 (11) must be rejected.
+    // 2. Forward refusal: schema version CURRENT_SCHEMA_VERSION + 1 must be rejected.
     let mut future_val = serde_json::to_value(&doc).unwrap();
     future_val["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
     let future_doc_bytes = serde_json::to_vec(&future_val).unwrap();

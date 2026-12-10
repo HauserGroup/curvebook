@@ -16,13 +16,13 @@ use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::grid_view::parse_localized_number_input;
-use crate::i18n::{LocalePreset, tr};
+use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 
 use super::super::helpers::{
     StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioLengthSpinnerSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption,
-    StudioSwitchPatchSpec, StudioTextInputSpec, format_localized_draft_f64, handle_studio_spinner_outcome, record_studio_error_label, studio_chip,
-    studio_chip_wrap_row, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_range_pair_inputs,
-    studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
+    StudioSwitchPatchSpec, StudioTextInputSpec, handle_studio_spinner_outcome, record_studio_error_label, studio_chip, studio_chip_wrap_row,
+    studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_range_pair_inputs, studio_segmented_patch_row,
+    studio_switch_patch_row, studio_text_input,
 };
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::push_axis_update;

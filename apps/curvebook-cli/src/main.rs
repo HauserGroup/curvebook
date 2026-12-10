@@ -16,8 +16,6 @@ use std::process::ExitCode;
 
 use error::{CliError, EXIT_OK};
 
-const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4096;
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&args) {
@@ -122,27 +120,13 @@ fn run_mcp(args: &[String]) -> Result<(), CliError> {
     curvebook_mcp::run_stdio_with_state(&mut state).map_err(|err| CliError::Runtime(format!("MCP stdio server failed: {err}")))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn parse_mcp_args(args: &[String]) -> Result<McpCliConfig, CliError> {
     parse_mcp_args_with_env(args, &|_| None)
 }
 
 fn read_control_token_file(path: &Path) -> Result<String, CliError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        curvebook_platform::private_fs::verify_private_secret_dir(parent, "--control-token-file directory", true)
-            .map_err(|err| CliError::Usage(format!("unsafe --control-token-file `{}`: {err}", path.display())))?;
-    }
-    let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
-        .map_err(|err| CliError::Usage(format!("failed to read --control-token-file `{}`: {err}", path.display())))?
-    else {
-        return Err(CliError::Usage(format!("--control-token-file `{}` does not exist", path.display())));
-    };
-    let text = std::str::from_utf8(&buf).map_err(|_| CliError::Usage(format!("--control-token-file `{}` is not valid UTF-8", path.display())))?;
-    let auth = curvebook_platform::ControlAuth::from_token(text.trim())
-        .map_err(|err| CliError::Usage(format!("invalid --control-token-file `{}`: {err}", path.display())))?;
-    Ok(auth.as_str().to_owned())
+    curvebook_platform::private_fs::read_control_token_file(path).map(|auth| auth.as_str().to_owned()).map_err(CliError::Usage)
 }
 
 fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<McpCliConfig, CliError> {

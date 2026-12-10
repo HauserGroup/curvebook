@@ -178,9 +178,7 @@ pub(super) fn render_annotations_tab(
                 &StudioButtonSpec::new(&wid, &format!("✕ {summary}"), tr(locale, "studio.tip.remove_annotation"), ctx_in.enabled)
                     .with_command_id(Some("graph.setSpec")),
             ) {
-                let mut next_annots = gs.spec.annotations.clone();
-                next_annots.remove(idx);
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": next_annots } }));
+                intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: gs.id.clone(), removed_idx: idx });
             }
         }
     }

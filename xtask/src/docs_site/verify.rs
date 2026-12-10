@@ -11,8 +11,8 @@ use super::markdown::parse_fence_open;
 use super::sitemap::GeneratedSite;
 use super::template::{SEARCH_ACTION, STRICT_CSP, STRICT_CSP_NO_FORMS};
 use crate::scan_util::{
-    collect_files_no_symlinks, extract_html_tag_name, find_html_comment_end, find_html_tag_close, has_ext_ci, is_html_tag_start, is_real_dir,
-    is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, rel_slash_lossy, skip_html_raw_or_rcdata_element, walk_file_paths,
+    HtmlEvent, HtmlWalkMode, collect_files_no_symlinks, has_ext_ci, is_real_dir, is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted,
+    walk_html_events,
 };
 use crate::text_decode::unescape_html_attr;
 
@@ -42,26 +42,35 @@ impl PageFacts {
     }
 }
 
-pub fn verify_site(
+pub(crate) fn verify_site(
     root: &Path,
     preview_out_dir: &Path,
     preview_site: &GeneratedSite,
     manual_dir: &Path,
     manual_site: Option<&GeneratedSite>,
+    built_files: Option<&super::BuiltManualFiles>,
 ) -> Result<(), String> {
     verify_generated_pages(root, preview_out_dir, preview_site)?;
-    run_hygiene_scanners(root, preview_out_dir, false)?;
+    let catalog = crate::assets::load_repo_asset_catalog(root)?;
+    run_hygiene_scanners(&catalog, preview_out_dir, false, manual_site.is_some())?;
     if let Some(site) = manual_site {
         verify_generated_pages(root, &manual_dir.join("latest"), site)?;
     }
     check_guide_readability(root)?;
-    verify_workspace_and_manual(root, manual_dir)
+    verify_workspace_and_manual(root, manual_dir, &catalog, built_files)
 }
 
-pub fn verify_manual_snapshot_build(root: &Path, manual_dir: &Path, snapshot_sub: &str, manual_site: &GeneratedSite) -> Result<(), String> {
+pub(crate) fn verify_manual_snapshot_build(
+    root: &Path,
+    manual_dir: &Path,
+    snapshot_sub: &str,
+    manual_site: &GeneratedSite,
+    built_files: Option<&super::BuiltManualFiles>,
+) -> Result<(), String> {
     verify_generated_pages(root, &manual_dir.join(snapshot_sub), manual_site)?;
     check_guide_readability(root)?;
-    verify_workspace_and_manual(root, manual_dir)
+    let catalog = crate::assets::load_repo_asset_catalog(root)?;
+    verify_workspace_and_manual(root, manual_dir, &catalog, built_files)
 }
 
 fn verify_generated_pages(root: &Path, out_dir: &Path, site: &GeneratedSite) -> Result<(), String> {
@@ -78,83 +87,69 @@ fn verify_generated_pages(root: &Path, out_dir: &Path, site: &GeneratedSite) -> 
     check_registry_coverage(&facts, site)
 }
 
-fn verify_workspace_and_manual(root: &Path, manual_dir: &Path) -> Result<(), String> {
+fn verify_workspace_and_manual(
+    root: &Path,
+    manual_dir: &Path,
+    catalog: &crate::assets::RepoAssetCatalog,
+    built_files: Option<&super::BuiltManualFiles>,
+) -> Result<(), String> {
     check_no_committed_manual_html(root)?;
     check_no_committed_generated_site_files(root)?;
     check_manual_snapshots(root, manual_dir)?;
     check_root_pages(root, manual_dir)?;
     check_software_citation_sync(root)?;
-    super::seo::check_search_metadata_with_manual(root, Some(manual_dir))?;
+    super::seo::check_search_metadata_with_built(root, Some(manual_dir), built_files)?;
     crate::pages_site::check_publish_set_with_manual(root, Some(manual_dir))?;
-    run_hygiene_scanners(root, manual_dir, true)
+    run_hygiene_scanners(catalog, manual_dir, true, false)
 }
 
 fn check_software_citation_sync(root: &Path) -> Result<(), String> {
     use crate::scan_util::normalize_newlines;
     use curvebook_doc::CURVEBOOK_CITATION;
 
-    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
-    let ws_ver = crate::version::read_workspace_version(&cargo_toml)?;
-    let expected_cff = CURVEBOOK_CITATION.render_citation_cff(&ws_ver);
-    let actual_cff = std::fs::read_to_string(root.join("CITATION.cff")).map_err(|e| format!("CITATION.cff: {e}"))?;
-    if normalize_newlines(&actual_cff) != normalize_newlines(&expected_cff) {
+    let read_norm = |rel: &str| std::fs::read_to_string(root.join(rel)).map(|s| normalize_newlines(&s)).map_err(|e| format!("{rel}: {e}"));
+    let ws_ver = crate::version::read_workspace_version(&read_norm("Cargo.toml")?)?;
+    if read_norm("CITATION.cff")? != normalize_newlines(&CURVEBOOK_CITATION.render_citation_cff(&ws_ver)) {
         return Err(String::from("CITATION.cff drifted from curvebook_doc::CURVEBOOK_CITATION (or Cargo.toml version)"));
     }
-
-    let plain_ref = CURVEBOOK_CITATION.plain_text_reference(None);
-    let bibtex = CURVEBOOK_CITATION.bibtex(None);
-    let index_html = normalize_newlines(&std::fs::read_to_string(root.join("docs/index.html")).map_err(|e| format!("docs/index.html: {e}"))?);
-    for needle in [
-        "popovertarget=\"cite-popover\"",
-        "id=\"cite-popover\"",
-        " popover ",
-        "CITATION.cff",
-        "manual/latest/get-started.html#how-to-cite",
-        plain_ref.as_str(),
-        bibtex.as_str(),
-    ] {
-        if !index_html.contains(needle) {
-            return Err(format!("docs/index.html: citation popover missing synced token `{needle}`"));
-        }
-    }
-
-    let get_started = normalize_newlines(
-        &std::fs::read_to_string(root.join("docs/reference/get-started.md")).map_err(|e| format!("docs/reference/get-started.md: {e}"))?,
-    );
-    for needle in ["{#how-to-cite}", "CITATION.cff", plain_ref.as_str(), bibtex.as_str()] {
-        if !get_started.contains(needle) {
-            return Err(format!("docs/reference/get-started.md: How to cite section missing synced token `{needle}`"));
-        }
-    }
-
-    let readme = normalize_newlines(&std::fs::read_to_string(root.join("README.md")).map_err(|e| format!("README.md: {e}"))?);
-    for needle in ["CITATION.cff", plain_ref.as_str(), bibtex.as_str()] {
-        if !readme.contains(needle) {
-            return Err(format!("README.md: Citing CurveBook section missing synced token `{needle}`"));
-        }
-    }
-
-    let faq_html = normalize_newlines(&std::fs::read_to_string(root.join("docs/faq.html")).map_err(|e| format!("docs/faq.html: {e}"))?);
+    let (plain_ref, bibtex) = (CURVEBOOK_CITATION.plain_text_reference(None), CURVEBOOK_CITATION.bibtex(None));
+    let (index_html, get_started, readme, faq_html) =
+        (read_norm("docs/index.html")?, read_norm("docs/reference/get-started.md")?, read_norm("README.md")?, read_norm("docs/faq.html")?);
+    let check_tokens = |rel: &str, body: &str, section: &str, needles: &[&str]| -> Result<(), String> {
+        needles.iter().try_for_each(|&n| if body.contains(n) { Ok(()) } else { Err(format!("{rel}: {section} missing synced token `{n}`")) })
+    };
+    check_tokens(
+        "docs/index.html",
+        &index_html,
+        "citation popover",
+        &[
+            "popovertarget=\"cite-popover\"",
+            "id=\"cite-popover\"",
+            " popover ",
+            "CITATION.cff",
+            "manual/latest/get-started.html#how-to-cite",
+            &plain_ref,
+            &bibtex,
+        ],
+    )?;
+    check_tokens("docs/reference/get-started.md", &get_started, "How to cite section", &["{#how-to-cite}", "CITATION.cff", &plain_ref, &bibtex])?;
+    check_tokens("README.md", &readme, "Citing CurveBook section", &["CITATION.cff", &plain_ref, &bibtex])?;
     match CURVEBOOK_CITATION.concept_doi {
         None => {
             for (rel, body) in [
-                ("docs/index.html", index_html.as_str()),
-                ("docs/faq.html", faq_html.as_str()),
-                ("docs/reference/get-started.md", get_started.as_str()),
-                ("README.md", readme.as_str()),
+                ("docs/index.html", &index_html),
+                ("docs/faq.html", &faq_html),
+                ("docs/reference/get-started.md", &get_started),
+                ("README.md", &readme),
             ] {
                 let lower = body.to_ascii_lowercase();
-                for forbidden in ["10.5281/zenodo.", "easy to cite"] {
-                    if lower.contains(forbidden) {
-                        return Err(format!("{rel}: `{forbidden}` is forbidden before CURVEBOOK_CITATION.concept_doi is minted and resolving"));
-                    }
+                if let Some(f) = ["10.5281/zenodo.", "easy to cite"].into_iter().find(|f| lower.contains(f)) {
+                    return Err(format!("{rel}: `{f}` is forbidden before CURVEBOOK_CITATION.concept_doi is minted and resolving"));
                 }
             }
         }
         Some(doi) => {
-            for (rel, body) in
-                [("docs/index.html", index_html.as_str()), ("docs/reference/get-started.md", get_started.as_str()), ("README.md", readme.as_str())]
-            {
+            for (rel, body) in [("docs/index.html", &index_html), ("docs/reference/get-started.md", &get_started), ("README.md", &readme)] {
                 if !body.contains(doi) {
                     return Err(format!("{rel}: missing minted concept DOI `{doi}`"));
                 }
@@ -217,55 +212,34 @@ fn audit_single_html(rel_path: &str, html: &str) -> Result<PageFacts, String> {
 }
 
 fn scan_html_tags(rel_path: &str, html: &str, facts: &mut PageFacts) -> Result<(), String> {
-    let (mut rest, mut code_depth) = (html, 0usize);
-    while let Some((before_lt, after_lt)) = rest.split_once('<') {
-        if code_depth == 0 {
-            check_unrendered_markup(rel_path, before_lt)?;
-        }
-        if !is_html_tag_start(after_lt) {
-            rest = after_lt;
-            continue;
-        }
-        if let Some(after_c) = after_lt.strip_prefix("!--") {
-            rest =
-                find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).ok_or_else(|| format!("{rel_path}: unclosed HTML comment `<!--`"))?;
-            continue;
-        }
-        let (tag_body, tail) = find_html_tag_close(after_lt)
-            .and_then(|e| after_lt.split_at_checked(e))
-            .ok_or_else(|| format!("{rel_path}: unclosed HTML tag or attribute quote"))?;
-        rest = tail.strip_prefix('>').unwrap_or(tail);
-        let trimmed = tag_body.trim();
-        let tag_lower = extract_html_tag_name(trimmed).to_ascii_lowercase();
-        if trimmed.starts_with('/') {
-            if matches!(tag_lower.as_str(), "code" | "pre") {
-                code_depth = code_depth.saturating_sub(1);
+    let mut code_depth = 0usize;
+    let prefix = format!("{rel_path}: ");
+    walk_html_events(html, HtmlWalkMode::Strict, &["title", "textarea"], |ev| {
+        match ev {
+            HtmlEvent::Text(text) if code_depth == 0 => check_unrendered_markup(rel_path, text)?,
+            HtmlEvent::Text(_) => {}
+            HtmlEvent::Tag { trimmed, tag_lower, is_close, self_closing, .. } => {
+                if is_close {
+                    if matches!(tag_lower, "code" | "pre") {
+                        code_depth = code_depth.saturating_sub(1);
+                    }
+                } else if matches!(tag_lower, "script" | "style" | "base" | "iframe" | "object" | "embed") {
+                    return Err(format!("{rel_path}: forbidden HTML element `<{tag_lower}>`"));
+                } else if tag_lower == "form" {
+                    // The single search form is the only allowed form and the only allowed external `action` (`R12.19`).
+                    check_search_form(rel_path, &parse_html_tag_attributes(trimmed), facts)?;
+                } else {
+                    facts.has_h1 |= tag_lower == "h1";
+                    code_depth += usize::from(matches!(tag_lower, "code" | "pre") && !self_closing);
+                    process_tag_attrs(rel_path, tag_lower, &parse_html_tag_attributes(trimmed), facts)?;
+                }
             }
-            continue;
+            HtmlEvent::RawText { tag_lower: "title", body } => facts.titles.push(unescape_html_attr(body.trim())),
+            HtmlEvent::RawText { .. } => {}
         }
-        if matches!(tag_lower.as_str(), "script" | "style" | "base" | "iframe" | "object" | "embed") {
-            return Err(format!("{rel_path}: forbidden HTML element `<{tag_lower}>`"));
-        }
-        if tag_lower == "form" {
-            // The single search form is the only allowed form and the only allowed external `action` (`R12.19`).
-            check_search_form(rel_path, &parse_html_tag_attributes(trimmed), facts)?;
-            continue;
-        }
-        facts.has_h1 |= tag_lower == "h1";
-        code_depth += usize::from(matches!(tag_lower.as_str(), "code" | "pre") && !trimmed.ends_with('/'));
-        process_tag_attrs(rel_path, &tag_lower, &parse_html_tag_attributes(trimmed), facts)?;
-        if matches!(tag_lower.as_str(), "title" | "textarea") {
-            let (body_end, after_close) = skip_html_raw_or_rcdata_element(rest, 0, &tag_lower).map_err(|e| format!("{rel_path}: {e}"))?;
-            if tag_lower == "title" {
-                facts.titles.push(unescape_html_attr(rest.get(..body_end).unwrap_or("").trim()));
-            }
-            rest = rest.get(after_close..).unwrap_or("");
-        }
-    }
-    if code_depth == 0 {
-        check_unrendered_markup(rel_path, rest)?;
-    }
-    Ok(())
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .map_err(|e| if e.starts_with(&prefix) { e } else { format!("{prefix}{e}") })
 }
 
 fn check_search_form(rel_path: &str, attrs: &[(String, String)], facts: &mut PageFacts) -> Result<(), String> {
@@ -464,6 +438,10 @@ fn verify_same_page_anchor(label: &str, ids: &BTreeSet<String>, frag: Option<&st
     }
 }
 
+fn is_generated_wf_img(rel: &str) -> bool {
+    rel.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot)
+}
+
 fn verify_target_with_cache(
     root: &Path,
     out_dir: &Path,
@@ -485,9 +463,8 @@ fn verify_target_with_cache(
             return Err(format!("{from_rel}: relative target `{raw_ref}` escapes `docs/` root (`{resolved}`)"));
         }
         let target_path = root.join("docs").join(docs_rel);
-        let is_generated_wf_img = docs_rel.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
         let is_generated_root = crate::pages_site::GENERATED_SITE_FILES.contains(&docs_rel);
-        if !is_generated_wf_img && !is_generated_root && !is_regular_file(&target_path) {
+        if !is_generated_wf_img(docs_rel) && !is_generated_root && !is_regular_file(&target_path) {
             return Err(format!("{from_rel}: broken parent-docs asset/page `{raw_ref}` -> `{}`", target_path.display()));
         }
         if let Some(frag) = frag_part
@@ -509,8 +486,7 @@ fn verify_target_with_cache(
             _ => Ok(()),
         };
     }
-    let is_generated_wf_img = resolved.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
-    if is_generated_wf_img || is_regular_file(&out_dir.join(&resolved)) {
+    if is_generated_wf_img(&resolved) || is_regular_file(&out_dir.join(&resolved)) {
         Ok(())
     } else {
         Err(format!("{from_rel}: broken internal link `{raw_ref}` (resolved `{resolved}` missing from site output)"))
@@ -594,11 +570,6 @@ fn check_registry_coverage(facts: &BTreeMap<String, PageFacts>, site: &Generated
         }
     }
     Ok(())
-}
-
-#[must_use]
-pub fn parse_minor_dir_version(name: &str) -> Option<(u64, u64)> {
-    crate::pages_site::parse_minor_dir_version(name)
 }
 
 pub fn check_no_committed_manual_html(root: &Path) -> Result<(), String> {
@@ -688,28 +659,37 @@ fn check_snapshot_manifest(root: &Path, manifest_path: &Path) -> Result<String, 
     Ok(raw)
 }
 
-pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), String> {
-    if !is_real_dir(manual_dir) {
-        return Err(format!("manual build directory `{}` does not exist", manual_dir.display()));
-    }
+pub(crate) type SnapshotDir = ((u64, u64), String);
+
+pub(crate) fn collect_snapshot_dirs(manual_dir: &Path, symlink_ctx: Option<&str>) -> Result<Vec<SnapshotDir>, String> {
     let mut snapshots = Vec::new();
     for path in read_dir_paths_sorted(manual_dir)? {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(ver) = parse_minor_dir_version(&name) {
+        if let Some(ver) = crate::pages_site::parse_minor_dir_version(&name) {
             let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-            if meta.file_type().is_symlink() {
-                return Err(format!("{}: symlinked snapshot directory is forbidden", path.display()));
-            }
             let mp = path.join("manifest.json");
-            if std::fs::symlink_metadata(&mp).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err(format!("{}: symlinked snapshot manifest is forbidden", mp.display()));
+            if let Some(ctx) = symlink_ctx {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("{}: symlinked snapshot directory is forbidden{ctx}", path.display()));
+                }
+                if std::fs::symlink_metadata(&mp).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(format!("{}: symlinked snapshot manifest is forbidden{ctx}", mp.display()));
+                }
             }
-            if meta.file_type().is_dir() && is_regular_file(&mp) {
+            if !meta.file_type().is_symlink() && meta.file_type().is_dir() && is_regular_file(&mp) {
                 snapshots.push((ver, name));
             }
         }
     }
     snapshots.sort_by_key(|(v, _)| *v);
+    Ok(snapshots)
+}
+
+pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), String> {
+    if !is_real_dir(manual_dir) {
+        return Err(format!("manual build directory `{}` does not exist", manual_dir.display()));
+    }
+    let snapshots = collect_snapshot_dirs(manual_dir, Some(""))?;
     let latest_dir = manual_dir.join("latest");
     let has_latest = std::fs::symlink_metadata(&latest_dir).is_ok();
     if !has_latest && snapshots.is_empty() {
@@ -823,8 +803,7 @@ fn verify_docs_relative_target(
     } else {
         docs_dir.join(&resolved)
     };
-    let is_generated_wf_img = resolved.strip_prefix("images/workflows/").is_some_and(super::sitemap::is_declared_workflow_screenshot);
-    if !is_generated_wf_img && !is_regular_file(&target_path) {
+    if !is_generated_wf_img(&resolved) && !is_regular_file(&target_path) {
         return Err(format!("docs/{from_rel}: broken relative target `{raw_ref}` (missing `{}`)", target_path.display()));
     }
     if let Some(frag) = frag_part
@@ -857,43 +836,47 @@ fn resolve_git_tag_commit(root: &Path, tag: &str) -> Result<Option<String>, Stri
     Ok(out.success.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|s| !s.is_empty()))
 }
 
-fn run_hygiene_scanners(root: &Path, out_dir: &Path, is_manual_build_dir: bool) -> Result<(), String> {
-    let brand_hits = if is_manual_build_dir { crate::brands::check_manual_build_dir(out_dir)? } else { crate::brands::check_docs_site_dir(out_dir)? };
-    if !brand_hits.is_empty() {
-        let preview: Vec<String> = brand_hits.iter().take(20).map(|h| format!("{}:{}: `{}`", h.path, h.line, h.brand)).collect();
-        return Err(format!("brands scanner found {} violation(s) in generated docs-site: {}", brand_hits.len(), preview.join("; ")));
+fn run_hygiene_scanners(
+    catalog: &crate::assets::RepoAssetCatalog,
+    out_dir: &Path,
+    is_manual_build_dir: bool,
+    static_assets_only: bool,
+) -> Result<(), String> {
+    let cfg = crate::release_scan::CombinedDistConfig {
+        run_brands: true,
+        run_cleanroom: true,
+        brand_display_prefix: Some(if is_manual_build_dir { "docs-site/manual" } else { "docs-site" }),
+        scan_secrets_text: true,
+        ..Default::default()
+    };
+    let mut c = crate::release_scan::scan_dist_tree_combined(Some(catalog), out_dir, &cfg, |rel| {
+        !static_assets_only || !has_ext_ci(Path::new(rel), &["html", "htm"])
+    })?;
+    c.brand_hits.sort();
+    c.brand_hits.dedup();
+    if !c.brand_hits.is_empty() {
+        let preview: Vec<String> = c.brand_hits.iter().take(20).map(|h| format!("{}:{}: `{}`", h.path, h.line, h.brand)).collect();
+        return Err(format!("brands scanner found {} violation(s) in generated docs-site: {}", c.brand_hits.len(), preview.join("; ")));
     }
-    let cleanroom_hits = crate::cleanroom::scan_dist_artefacts(out_dir)?;
-    if let Some(first) = cleanroom_hits.first() {
+    if let Some(first) = c.cleanroom_hits.first() {
         return Err(format!(
             "cleanroom scanner found {} violation(s) in generated docs-site (first: {}:{}: `{}`)",
-            cleanroom_hits.len(),
+            c.cleanroom_hits.len(),
             first.path,
             first.line,
             first.signature
         ));
     }
-    let (_, asset_violations) = crate::assets::scan_dist_artefacts(&crate::assets::load_repo_asset_catalog(root)?, out_dir)?;
-    let asset_violations: Vec<_> = asset_violations
+    let asset_v: Vec<_> = c
+        .asset_violations
         .into_iter()
-        .filter(|v| {
-            !(v.contains("unattributed asset in release package")
-                && v.strip_prefix("images/workflows/")
-                    .and_then(|rest| rest.split(':').next())
-                    .is_some_and(super::sitemap::is_declared_workflow_screenshot))
-        })
+        .filter(|v| !(v.contains("unattributed asset in release package") && v.split(':').next().is_some_and(is_generated_wf_img)))
         .collect();
-    if let Some(first) = asset_violations.first() {
-        return Err(format!("assets scanner found {} violation(s) in generated docs-site (first: {first})", asset_violations.len()));
+    if let Some(first) = asset_v.first() {
+        return Err(format!("assets scanner found {} violation(s) in generated docs-site (first: {first})", asset_v.len()));
     }
-    let (mut secret_hits, mut text_files) = (Vec::new(), Vec::new());
-    walk_file_paths(out_dir, &|_| false, &|p| has_ext_ci(p, &["html", "htm", "css", "json", "txt", "xml"]), &mut text_files)?;
-    for path in text_files {
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        crate::secrets::scan_text(&rel_slash_lossy(out_dir, &path), &text, &mut secret_hits);
-    }
-    if let Some(first) = secret_hits.first() {
-        return Err(format!("secrets scanner found {} violation(s) in generated docs-site (first: {first})", secret_hits.len()));
+    if let Some(first) = c.secret_hits.first() {
+        return Err(format!("secrets scanner found {} violation(s) in generated docs-site (first: {first})", c.secret_hits.len()));
     }
     Ok(())
 }
@@ -962,23 +945,24 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
             continue;
         }
         let raw = std::fs::read_to_string(&full).map_err(|e| format!("read {repo_path}: {e}"))?;
-        let (words, avg_w, code_100, rs_n, forbidden_id) = compute_html_readability_stats(&raw);
-        if let Some(tok) = forbidden_id {
+        let stats = compute_html_readability_stats(&raw);
+        if let Some(tok) = stats.forbidden_id {
             violations.push(format!("{repo_path}: forbidden internal ID `{tok}` in visible page prose"));
         }
         let tier1_target = TIER1_HTML_GUIDES.iter().find(|(p, _)| *p == repo_path).map(|(_, t)| *t);
         let tier_tag = if tier1_target.is_some() { "tier1" } else { "tier2" };
         println!(
-            "docs-site readability ({tier_tag}): {repo_path}: words={words}, avg_sentence={avg_w:.1} words, code_per_100w={code_100:.1}, rs_refs={rs_n}"
+            "docs-site readability ({tier_tag}): {repo_path}: words={}, avg_sentence={:.1} words, code_per_100w={:.1}, rs_refs={}",
+            stats.words, stats.avg_sentence, stats.code_per_100w, stats.rs_refs
         );
         check_audience_banner(&repo_path, &raw, tier1_target.is_some(), &mut violations);
         if let Some(target) = tier1_target {
-            enforce_tier1_ceilings(&repo_path, Some(words), avg_w, code_100, rs_n, target, &mut violations);
+            enforce_tier1_ceilings(&repo_path, Some(stats.words), stats.avg_sentence, stats.code_per_100w, stats.rs_refs, target, &mut violations);
         } else {
-            if rs_n > 0 {
-                violations.push(format!("{repo_path}: Tier 2 user reference contains {rs_n} `.rs` source reference(s)"));
+            if stats.rs_refs > 0 {
+                violations.push(format!("{repo_path}: Tier 2 user reference contains {} `.rs` source reference(s)", stats.rs_refs));
             }
-            if let Some(repo_pat) = find_html_repo_internal_path(&raw) {
+            if let Some(repo_pat) = stats.repo_internal_path {
                 violations.push(format!(
                     "{repo_path}: Tier 2 user reference contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)"
                 ));
@@ -1014,9 +998,7 @@ fn enforce_tier1_ceilings(
     violations: &mut Vec<String>,
 ) {
     let mut exceeded = Vec::new();
-    if let Some(w) = html_words
-        && w > TIER1_MAX_HTML_WORDS
-    {
+    if let Some(w) = html_words.filter(|&w| w > TIER1_MAX_HTML_WORDS) {
         exceeded.push(format!("words={w} > {TIER1_MAX_HTML_WORDS}"));
     }
     if avg_w > TIER1_MAX_AVG_SENTENCE {
@@ -1029,10 +1011,7 @@ fn enforce_tier1_ceilings(
         exceeded.push(format!("rs_refs={rs_n} > 0"));
     }
     if !exceeded.is_empty() {
-        violations.push(format!(
-            "{repo_path}: Tier 1 scientist guide exceeds readability ceiling ({}); keep guides short and plain, and move technical detail to {tier2_target}",
-            exceeded.join(", ")
-        ));
+        violations.push(format!("{repo_path}: Tier 1 scientist guide exceeds readability ceiling ({}); keep guides short and plain, and move technical detail to {tier2_target}", exceeded.join(", ")));
     }
 }
 
@@ -1043,185 +1022,102 @@ fn count_rs_refs(text: &str) -> usize {
         .count()
 }
 
-fn count_sentence_terminators(text: &str, in_code: bool) -> usize {
-    if in_code {
-        return 0;
+fn count_sentence_terminators(text: &str, mut in_code: bool, toggle_backtick: bool) -> usize {
+    let (cb, mut n) = (text.as_bytes(), 0usize);
+    for (i, &c) in cb.iter().enumerate() {
+        if toggle_backtick && c == b'`' {
+            in_code = !in_code;
+        } else if !in_code
+            && matches!(c, b'.' | b'!' | b'?')
+            && !(c == b'.' && cb.get(i + 1).is_some_and(u8::is_ascii_digit))
+            && matches!(cb.get(i + 1), None | Some(b' ' | b'\t' | b'\r' | b'\n' | b')' | b']' | b'"' | b'\'' | b'*'))
+        {
+            n += 1;
+        }
     }
-    let cb = text.as_bytes();
-    cb.iter()
-        .enumerate()
-        .filter(|&(i, &c)| {
-            matches!(c, b'.' | b'!' | b'?')
-                && !(c == b'.' && cb.get(i + 1).is_some_and(u8::is_ascii_digit))
-                && matches!(cb.get(i + 1), None | Some(b' ' | b'\t' | b'\r' | b'\n' | b')' | b']' | b'"' | b'\'' | b'*'))
-        })
-        .count()
+    n
 }
 
-fn compute_html_readability_stats(raw: &str) -> (usize, f64, f64, usize, Option<String>) {
-    let main_start = raw.find("<main").and_then(|s| raw.get(s..).and_then(|sub| sub.find('>').map(|gt| s + gt + 1)));
-    let main_end = main_start.and_then(|ms| raw.get(ms..).and_then(|sub| sub.find("</main>").map(|me| ms + me)));
+struct HtmlReadabilityStats {
+    words: usize,
+    avg_sentence: f64,
+    code_per_100w: f64,
+    rs_refs: usize,
+    forbidden_id: Option<String>,
+    repo_internal_path: Option<&'static str>,
+}
 
-    let scan_visible_for_leaks = |slice: &str, skip_pre_rs: bool, rs_refs: &mut usize, forbidden: &mut Option<String>| {
-        let (mut rest, mut pre_depth, mut raw_skip_depth) = (slice, 0usize, 0usize);
-        while let Some((before_lt, after_lt)) = rest.split_once('<') {
-            if raw_skip_depth == 0 {
-                let trimmed = before_lt.trim();
-                if !trimmed.is_empty() {
-                    if forbidden.is_none()
-                        && let Some(tok) = find_forbidden_guide_id(trimmed)
-                    {
-                        *forbidden = Some(tok.to_owned());
-                    }
-                    if !(skip_pre_rs && pre_depth > 0) {
-                        *rs_refs += count_rs_refs(trimmed);
-                    }
-                }
-            }
-            if !is_html_tag_start(after_lt) {
-                rest = after_lt;
-                continue;
-            }
-            if let Some(after_c) = after_lt.strip_prefix("!--") {
-                rest = find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).unwrap_or("");
-                continue;
-            }
-            let Some((tag_body, tail)) = find_html_tag_close(after_lt).and_then(|e| after_lt.split_at_checked(e)) else {
-                break;
-            };
-            rest = tail.strip_prefix('>').unwrap_or(tail);
-            let trimmed = tag_body.trim();
-            let is_close = trimmed.starts_with('/');
-            let tag = extract_html_tag_name(trimmed).to_ascii_lowercase();
-            if tag == "pre" {
-                if is_close {
-                    pre_depth = pre_depth.saturating_sub(1);
-                } else if !trimmed.ends_with('/') {
-                    pre_depth += 1;
-                }
-            } else if matches!(tag.as_str(), "script" | "style") {
-                if is_close {
-                    raw_skip_depth = raw_skip_depth.saturating_sub(1);
-                } else if !trimmed.ends_with('/') {
-                    raw_skip_depth += 1;
-                }
-            }
-        }
-        if raw_skip_depth == 0 {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() {
-                if forbidden.is_none()
-                    && let Some(tok) = find_forbidden_guide_id(trimmed)
-                {
-                    *forbidden = Some(tok.to_owned());
-                }
-                if !(skip_pre_rs && pre_depth > 0) {
-                    *rs_refs += count_rs_refs(trimmed);
-                }
-            }
-        }
-    };
-
-    let main_slice = match (main_start, main_end) {
-        (Some(ms), Some(me)) => raw.get(ms..me).unwrap_or(raw),
-        (Some(ms), None) => raw.get(ms..).unwrap_or(raw),
-        _ => raw,
-    };
-    let (mut rest, mut skip_depth, mut code_depth) = (main_slice, 0usize, 0usize);
-    let (mut words, mut sents, mut code_spans, mut rs_refs) = (0usize, 0usize, 0usize, 0usize);
-    let (mut block_words, mut block_sents, mut forbidden) = (0usize, 0usize, None::<String>);
-
-    // Scan `<header>`, `<footer>`, `<title>`, and any surrounding HTML outside `<main>` for leaks (`XDC-2`).
-    if let Some(ms) = main_start {
-        if let Some(prefix) = raw.get(..ms) {
-            scan_visible_for_leaks(prefix, false, &mut rs_refs, &mut forbidden);
-        }
-        if let Some(me) = main_end
-            && let Some(suffix) = raw.get(me..)
-        {
-            scan_visible_for_leaks(suffix, false, &mut rs_refs, &mut forbidden);
-        }
-    }
-
-    let flush_block = |words: &mut usize, sents: &mut usize, bw: &mut usize, bs: &mut usize| {
+fn compute_html_readability_stats(raw: &str) -> HtmlReadabilityStats {
+    let has_main = raw.contains("<main");
+    let (mut in_main, mut seen_main_open, mut skip_depth, mut code_depth, mut pre_depth) = (!has_main, false, 0usize, 0usize, 0usize);
+    let (mut words, mut sents, mut code_spans, mut rs_refs, mut bw, mut bs) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut forbidden_id, mut repo_internal_path) = (None::<String>, None::<&'static str>);
+    let flush = |words: &mut usize, sents: &mut usize, bw: &mut usize, bs: &mut usize| {
         if *bw > 0 {
-            *words += *bw;
-            *sents += (*bs).max(usize::from(*bw >= 4));
-            *bw = 0;
-            *bs = 0;
+            (*words, *sents, *bw, *bs) = (*words + *bw, *sents + (*bs).max(usize::from(*bw >= 4)), 0, 0);
         }
     };
-
-    while let Some((before_lt, after_lt)) = rest.split_once('<') {
-        let trimmed = before_lt.trim();
-        if !trimmed.is_empty() {
-            if forbidden.is_none()
-                && let Some(tok) = find_forbidden_guide_id(trimmed)
-            {
-                forbidden = Some(tok.to_owned());
-            }
-            if !trimmed.is_empty() && skip_depth == 0 {
-                block_words += trimmed.split_whitespace().count();
-                block_sents += count_sentence_terminators(trimmed, code_depth > 0);
-            }
-        }
-        if !is_html_tag_start(after_lt) {
-            rest = after_lt;
-            continue;
-        }
-        if let Some(after_c) = after_lt.strip_prefix("!--") {
-            rest = find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).unwrap_or("");
-            continue;
-        }
-        let Some((tag_body, tail)) = find_html_tag_close(after_lt).and_then(|e| after_lt.split_at_checked(e)) else {
-            break;
-        };
-        rest = tail.strip_prefix('>').unwrap_or(tail);
-        let trimmed = tag_body.trim();
-        let is_close = trimmed.starts_with('/');
-        let tag = extract_html_tag_name(trimmed).to_ascii_lowercase();
-        let is_skipped = matches!(tag.as_str(), "pre" | "nav" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
-        let is_block =
-            is_skipped || matches!(tag.as_str(), "p" | "li" | "div" | "section" | "aside" | "article" | "ul" | "ol" | "figure" | "figcaption");
-        if is_block {
-            flush_block(&mut words, &mut sents, &mut block_words, &mut block_sents);
-        }
-        if is_skipped {
-            if is_close {
-                skip_depth = skip_depth.saturating_sub(1);
-            } else if !trimmed.ends_with('/') {
-                skip_depth += 1;
-            }
-        } else if tag == "code" {
-            if is_close {
-                code_depth = code_depth.saturating_sub(1);
-            } else if !trimmed.ends_with('/') {
-                if skip_depth == 0 {
-                    code_spans += 1;
+    let _ = walk_html_events(raw, HtmlWalkMode::Lenient, &["script", "style"], |ev| {
+        match ev {
+            HtmlEvent::Text(text) => {
+                repo_internal_path = repo_internal_path.or_else(|| find_repo_internal_path(text));
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    if forbidden_id.is_none() {
+                        forbidden_id = find_forbidden_guide_id(trimmed).map(str::to_owned);
+                    }
+                    if !(in_main && pre_depth > 0) {
+                        rs_refs += count_rs_refs(trimmed);
+                    }
+                    if in_main && skip_depth == 0 {
+                        bw += trimmed.split_whitespace().count();
+                        bs += count_sentence_terminators(trimmed, code_depth > 0, false);
+                    }
                 }
-                code_depth += 1;
             }
-        }
-    }
-    if skip_depth == 0 {
-        let trimmed = rest.trim();
-        if !trimmed.is_empty() {
-            if forbidden.is_none()
-                && let Some(tok) = find_forbidden_guide_id(trimmed)
-            {
-                forbidden = Some(tok.to_owned());
+            HtmlEvent::Tag { tag_lower, is_close, self_closing, .. } => {
+                let adj = |d: usize| if is_close { d.saturating_sub(1) } else { d + usize::from(!self_closing) };
+                if has_main && tag_lower == "main" {
+                    if !is_close && !self_closing && !seen_main_open {
+                        (seen_main_open, in_main, skip_depth, code_depth, pre_depth) = (true, true, 0, 0, 0);
+                    } else if is_close && in_main {
+                        flush(&mut words, &mut sents, &mut bw, &mut bs);
+                        (in_main, skip_depth, code_depth, pre_depth) = (false, 0, 0, 0);
+                    }
+                } else {
+                    if tag_lower == "pre" {
+                        pre_depth = adj(pre_depth);
+                    }
+                    if in_main {
+                        let is_skipped = matches!(tag_lower, "pre" | "nav" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+                        if is_skipped
+                            || matches!(tag_lower, "p" | "li" | "div" | "section" | "aside" | "article" | "ul" | "ol" | "figure" | "figcaption")
+                        {
+                            flush(&mut words, &mut sents, &mut bw, &mut bs);
+                        }
+                        if is_skipped {
+                            skip_depth = adj(skip_depth);
+                        } else if tag_lower == "code" {
+                            code_spans += usize::from(!is_close && !self_closing && skip_depth == 0);
+                            code_depth = adj(code_depth);
+                        }
+                    }
+                }
             }
-            block_words += trimmed.split_whitespace().count();
-            block_sents += count_sentence_terminators(trimmed, code_depth > 0);
+            HtmlEvent::RawText { .. } => {}
         }
-    }
-    // Check all visible regions inside `<main>` (including `h1..h6`, `table`, `nav`, and trailing `rest`) for `.rs` and forbidden IDs, skipping `<pre>` `.rs` code samples.
-    scan_visible_for_leaks(main_slice, true, &mut rs_refs, &mut forbidden);
-    flush_block(&mut words, &mut sents, &mut block_words, &mut block_sents);
+        Ok(std::ops::ControlFlow::Continue(()))
+    });
+    flush(&mut words, &mut sents, &mut bw, &mut bs);
     let eff = sents.max(usize::from(words > 0));
-    let avg = if eff == 0 { 0.0 } else { words as f64 / eff as f64 };
-    let code_100 = if words == 0 { 0.0 } else { code_spans as f64 * 100.0 / words as f64 };
-    (words, avg, code_100, rs_refs, forbidden)
+    HtmlReadabilityStats {
+        words,
+        avg_sentence: if eff == 0 { 0.0 } else { words as f64 / eff as f64 },
+        code_per_100w: if words == 0 { 0.0 } else { code_spans as f64 * 100.0 / words as f64 },
+        rs_refs,
+        forbidden_id,
+        repo_internal_path,
+    }
 }
 
 fn is_word_boundary_byte(b: Option<u8>) -> bool {
@@ -1230,53 +1126,10 @@ fn is_word_boundary_byte(b: Option<u8>) -> bool {
 
 fn find_repo_internal_path(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
-    for prefix in ["crates/", "apps/", "xtask/"] {
-        for (pos, _) in text.match_indices(prefix) {
-            let prev = pos.checked_sub(1).and_then(|p| bytes.get(p).copied());
-            let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-'));
-            if boundary {
-                return Some(prefix);
-            }
-        }
-    }
-    None
-}
-
-fn find_html_repo_internal_path(raw: &str) -> Option<&'static str> {
-    let (mut rest, mut raw_skip_depth) = (raw, 0usize);
-    while let Some((before_lt, after_lt)) = rest.split_once('<') {
-        if raw_skip_depth == 0
-            && let Some(hit) = find_repo_internal_path(before_lt)
-        {
-            return Some(hit);
-        }
-        if !is_html_tag_start(after_lt) {
-            rest = after_lt;
-            continue;
-        }
-        if let Some(after_c) = after_lt.strip_prefix("!--") {
-            rest = find_html_comment_end(after_c).and_then(|e| after_c.get(e..)).unwrap_or("");
-            continue;
-        }
-        let Some((tag_body, tail)) = find_html_tag_close(after_lt).and_then(|e| after_lt.split_at_checked(e)) else {
-            break;
-        };
-        rest = tail.strip_prefix('>').unwrap_or(tail);
-        let trimmed = tag_body.trim();
-        let is_close = trimmed.starts_with('/');
-        let tag = extract_html_tag_name(trimmed).to_ascii_lowercase();
-        if matches!(tag.as_str(), "script" | "style") {
-            if is_close {
-                raw_skip_depth = raw_skip_depth.saturating_sub(1);
-            } else if !trimmed.ends_with('/') {
-                raw_skip_depth += 1;
-            }
-        }
-    }
-    if raw_skip_depth == 0 {
-        return find_repo_internal_path(rest);
-    }
-    None
+    ["crates/", "apps/", "xtask/"].into_iter().find(|&p| {
+        text.match_indices(p)
+            .any(|(pos, _)| pos.checked_sub(1).and_then(|i| bytes.get(i)).is_none_or(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-')))
+    })
 }
 
 fn find_forbidden_guide_id(line: &str) -> Option<&str> {
@@ -1320,12 +1173,8 @@ fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
             fence = Some(f);
             continue;
         }
-        let lb = line.as_bytes();
-        rs_refs += line
-            .match_indices(".rs")
-            .filter(|&(d, _)| d > 0 && !is_word_boundary_byte(lb.get(d - 1).copied()) && is_word_boundary_byte(lb.get(d + 3).copied()))
-            .count();
-        code_spans += lb.iter().filter(|&&b| b == b'`').count() / 2;
+        rs_refs += count_rs_refs(line);
+        code_spans += line.bytes().filter(|&b| b == b'`').count() / 2;
         if t.is_empty()
             || t.starts_with(['|', '#'])
             || matches!(t, "---" | "***" | "___" | "$$")
@@ -1339,18 +1188,7 @@ fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
         let w = cleaned.split_whitespace().count();
         if w > 0 {
             words += w;
-            let (cb, mut in_code) = (cleaned.as_bytes(), false);
-            for (i, &c) in cb.iter().enumerate() {
-                if c == b'`' {
-                    in_code = !in_code;
-                } else if !in_code
-                    && matches!(c, b'.' | b'!' | b'?')
-                    && !(c == b'.' && cb.get(i + 1).is_some_and(u8::is_ascii_digit))
-                    && matches!(cb.get(i + 1), None | Some(b' ' | b'\t' | b')' | b']' | b'"' | b'\'' | b'*'))
-                {
-                    sents += 1;
-                }
-            }
+            sents += count_sentence_terminators(cleaned, false, true);
         }
     }
     let eff = sents.max(usize::from(words > 0));
@@ -1528,12 +1366,12 @@ mod tests {
         );
         assert_eq!(compute_guide_readability_stats("# H\n\nUse `a.rs`.\n```rust\n// b.rs\n```\n| `c.rs` |\n").2, 2);
         let html_ok = "<main><!-- R12.8 ok --><h1>Title</h1><p>Short plain sentence. Another clear line.</p><pre><code>a.rs</code></pre></main>";
-        let (w, avg, c100, rs, bad_id) = compute_html_readability_stats(html_ok);
-        assert!(w == 6 && avg <= 4.0 && c100 == 0.0 && rs == 0 && bad_id.is_none());
-        assert_eq!(compute_html_readability_stats("<header>R12.8</header><main><p>Ok.</p></main>").4.as_deref(), Some("R12.8"));
-        assert_eq!(compute_html_readability_stats("<main><h1>R12.8</h1></main><footer>foo.rs</footer>").4.as_deref(), Some("R12.8"));
-        assert_eq!(compute_html_readability_stats("<main><table><td>foo.rs</td></table></main>").3, 1);
-        assert_eq!(compute_html_readability_stats("<main><p>Ok.</p>R12.8").4.as_deref(), Some("R12.8"));
+        let s = compute_html_readability_stats(html_ok);
+        assert!(s.words == 6 && s.avg_sentence <= 4.0 && s.code_per_100w == 0.0 && s.rs_refs == 0 && s.forbidden_id.is_none());
+        assert_eq!(compute_html_readability_stats("<header>R12.8</header><main><p>Ok.</p></main>").forbidden_id.as_deref(), Some("R12.8"));
+        assert_eq!(compute_html_readability_stats("<main><h1>R12.8</h1></main><footer>foo.rs</footer>").forbidden_id.as_deref(), Some("R12.8"));
+        assert_eq!(compute_html_readability_stats("<main><table><td>foo.rs</td></table></main>").rs_refs, 1);
+        assert_eq!(compute_html_readability_stats("<main><p>Ok.</p>R12.8").forbidden_id.as_deref(), Some("R12.8"));
         let mut tier_v = Vec::new();
         enforce_tier1_ceilings("docs/open-pzfx-files.html", Some(1200), 25.0, 12.0, 1, "docs/pzfx-format-specification.html", &mut tier_v);
         check_audience_banner("docs/a.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide (tutorial) -->\n", true, &mut tier_v);

@@ -15,7 +15,7 @@
 
 use curvebook_doc::MixedModelDfMethod;
 use curvebook_math::SafeClamp;
-use curvebook_math::linalg::{DenseMatrix, cholesky, qr_col_pivoted, svd, sym_eigen};
+use curvebook_math::linalg::{Cholesky, DenseMatrix, cholesky, qr_col_pivoted, svd, sym_eigen};
 use curvebook_math::sum::SummaryMoments;
 
 use crate::anova::factorial::checked_dense_vec;
@@ -473,6 +473,81 @@ pub(in crate::anova) fn unstructured_prepare_clusters(
     Ok(UnstructuredPrepared { blocks, reduced_terms, col_map, active_tp_indices, active_labels, p_eff, n_obs: n, y_scale })
 }
 
+/// Evaluate only the unstructured REML log-likelihood without forming `V_c^{-1}`, `Phi`, `u_phi`,
+/// or gradient matrices `s1`/`s2`/`s3` (used during EM warm-start and BFGS Armijo line-search trials).
+pub(in crate::anova) fn unstructured_eval_ll_only(sigma: &DenseMatrix, blocks: &[UnstructuredClusterBlock], p_eff: usize) -> Result<f64, StatsError> {
+    let mut sum_ln_det_v = 0.0_f64;
+    let mut xtvx_data = vec![0.0_f64; p_eff * p_eff];
+    let mut xtvy = vec![0.0_f64; p_eff];
+    let mut tp_index: std::collections::HashMap<&[usize], usize> = std::collections::HashMap::new();
+    let mut tp_factors: Vec<(f64, Cholesky)> = Vec::new();
+    let mut block_tp_idx: Vec<usize> = Vec::with_capacity(blocks.len());
+    let mut x_col_buf: Vec<f64> = Vec::new();
+
+    for block in blocks {
+        let m = block.tps.len();
+        let tp_idx = if let Some(&existing) = tp_index.get(block.tps.as_slice()) {
+            existing
+        } else {
+            let mut v_data = Vec::with_capacity(m * m);
+            for &ti in &block.tps {
+                for &tj in &block.tps {
+                    v_data.push(sigma.get(ti, tj).unwrap_or(0.0));
+                }
+            }
+            let chol_v = cholesky(&symmetrize_dense(&DenseMatrix::from_row_major(m, m, v_data)?)?)?;
+            let ln_det_v = chol_v.ln_det();
+            let idx = tp_factors.len();
+            tp_factors.push((ln_det_v, chol_v));
+            tp_index.insert(block.tps.as_slice(), idx);
+            idx
+        };
+        let (ln_det_v, ref chol_v) = tp_factors[tp_idx];
+        sum_ln_det_v += ln_det_v;
+        block_tp_idx.push(tp_idx);
+
+        let v_inv_y = chol_v.solve(&block.y_c)?;
+        x_col_buf.resize(m, 0.0);
+        for c2 in 0..p_eff {
+            for (a, slot) in x_col_buf.iter_mut().enumerate() {
+                *slot = block.x_c.get(a, c2).unwrap_or(0.0);
+            }
+            let v_inv_x_c2 = chol_v.solve(&x_col_buf)?;
+            let mut sy = 0.0_f64;
+            for (a, &viy_a) in v_inv_y.iter().enumerate() {
+                sy += x_col_buf[a] * viy_a;
+            }
+            xtvy[c2] += sy;
+            for c1 in 0..=c2 {
+                let mut s = 0.0_f64;
+                for (a, &vix_a) in v_inv_x_c2.iter().enumerate() {
+                    s += block.x_c.get(a, c1).unwrap_or(0.0) * vix_a;
+                }
+                xtvx_data[c1 * p_eff + c2] += s;
+            }
+        }
+    }
+    for c1 in 0..p_eff {
+        for c2 in 0..c1 {
+            xtvx_data[c1 * p_eff + c2] = xtvx_data[c2 * p_eff + c1];
+        }
+    }
+
+    let chol_x = cholesky(&symmetrize_dense(&DenseMatrix::from_row_major(p_eff, p_eff, xtvx_data)?)?)?;
+    let ln_det_xtvx = chol_x.ln_det();
+    let beta = chol_x.solve(&xtvy)?;
+
+    let mut quad = 0.0_f64;
+    for (block, &tp_idx) in blocks.iter().zip(block_tp_idx.iter()) {
+        let chol_v = &tp_factors[tp_idx].1;
+        let x_beta = block.x_c.matvec(&beta)?;
+        let r_c: Vec<f64> = block.y_c.iter().zip(x_beta.iter()).map(|(&yv, &xb)| yv - xb).collect();
+        let w_r_c = chol_v.solve(&r_c)?;
+        quad += r_c.iter().zip(w_r_c.iter()).map(|(&r, &wr)| r * wr).sum::<f64>();
+    }
+    Ok(-0.5 * (sum_ln_det_v + ln_det_xtvx + quad))
+}
+
 pub(in crate::anova) fn unstructured_eval_state(
     sigma: &DenseMatrix,
     blocks: &[UnstructuredClusterBlock],
@@ -669,16 +744,17 @@ pub(in crate::anova) fn unstructured_em_warm_start(
                 sigma.as_slice().iter().zip(scaled_step.as_slice().iter()).map(|(&a, &b)| a + b).collect(),
             )?)?;
             if let Ok((cand_spd, _)) = unstructured_floor_spd(&cand_raw, 1e-7, ols_var)
-                && let Ok(cand_st) = unstructured_eval_state(&cand_spd, blocks, p_eff)
-                && cand_st.ll >= st.ll - 1e-12
+                && let Ok(cand_ll) = unstructured_eval_ll_only(&cand_spd, blocks, p_eff)
+                && cand_ll.is_finite()
+                && cand_ll >= st.ll - 1e-12
             {
-                let improve = (cand_st.ll - st.ll).abs();
+                let improve = (cand_ll - st.ll).abs();
                 sigma = cand_spd;
-                st = cand_st;
                 accepted = true;
-                if improve <= 1e-12 * (1.0 + st.ll.abs()) {
+                if improve <= 1e-12 * (1.0 + cand_ll.abs()) || step_idx + 1 >= max_iters {
                     return Ok((sigma, step_idx + 1));
                 }
+                st = unstructured_eval_state(&sigma, blocks, p_eff)?;
                 break;
             }
             alpha *= 0.5;
@@ -711,9 +787,11 @@ fn unstructured_armijo_search(
             eta_cand[i] = if is_diag[i] { val.clamp_or_lo(LOG_CHOL_DIAG_MIN, LOG_CHOL_DIAG_MAX) } else { val };
         }
         if let Ok((lc, sig_c)) = sigma_from_log_chol(&eta_cand, t_obs)
+            && let Ok(ll_c) = unstructured_eval_ll_only(&sig_c, blocks, p_eff)
+            && ll_c.is_finite()
+            && ll_c >= ll_curr - 1e-4 * alpha * g_dot_d
             && let Ok(st_c) = unstructured_eval_state(&sig_c, blocks, p_eff)
             && st_c.ll.is_finite()
-            && st_c.ll >= ll_curr - 1e-4 * alpha * g_dot_d
         {
             return Some((eta_cand, lc, sig_c, st_c));
         }
@@ -1202,4 +1280,43 @@ pub(in crate::anova) fn fit_unstructured_rm_reml_with_method_and_core(
         fallback_reason,
     };
     Ok((res, core))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::linalg::DenseMatrix;
+
+    use super::{UnstructuredClusterBlock, unstructured_eval_ll_only, unstructured_eval_state};
+
+    #[test]
+    fn unstructured_eval_ll_only_matches_full_eval_state_across_missingness_patterns() {
+        // 3x3 SPD covariance matrix with non-trivial off-diagonal correlations.
+        let sigma = DenseMatrix::from_row_major(3, 3, vec![2.4, 0.9, 0.35, 0.9, 1.8, 0.65, 0.35, 0.65, 1.3]).unwrap();
+        // Mix of full [0, 1, 2], partial [0, 2], partial [1, 2], and repeated [0, 1, 2] clusters.
+        let blocks = vec![
+            UnstructuredClusterBlock {
+                x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
+                y_c: vec![2.1, 3.4, 4.9],
+                tps: vec![0, 1, 2],
+            },
+            UnstructuredClusterBlock {
+                x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 1.0, 2.0]).unwrap(),
+                y_c: vec![1.7, 4.2],
+                tps: vec![0, 2],
+            },
+            UnstructuredClusterBlock {
+                x_c: DenseMatrix::from_row_major(2, 2, vec![1.0, 1.0, 1.0, 2.0]).unwrap(),
+                y_c: vec![3.0, 4.6],
+                tps: vec![1, 2],
+            },
+            UnstructuredClusterBlock {
+                x_c: DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap(),
+                y_c: vec![2.5, 3.8, 5.3],
+                tps: vec![0, 1, 2],
+            },
+        ];
+        let full = unstructured_eval_state(&sigma, &blocks, 2).unwrap();
+        let fast = unstructured_eval_ll_only(&sigma, &blocks, 2).unwrap();
+        assert!((fast - full.ll).abs() <= 1e-12 * (1.0 + full.ll.abs()), "ll_only={fast} vs full={}", full.ll);
+    }
 }

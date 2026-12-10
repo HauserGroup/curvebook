@@ -661,3 +661,157 @@ fn mcp_project_save_rejects_inline_return_bytes_above_6_mib_but_allows_guarded_p
 
     Ok(())
 }
+
+#[test]
+fn mcp_workdir_cap_std_containment_for_open_save_export_and_ttf_font() -> BoxResult {
+    use curvebook_doc::CURRENT_SCHEMA_VERSION;
+    use curvebook_format::ZipWriter;
+
+    let root = TempDir::new("cb308-mcp-workdir")?;
+    let workdir = root.child("workdir");
+    let outside = root.child("outside");
+    let nested = workdir.join("nested");
+    let outside_dir = outside.join("out_dir");
+    fs::create_dir_all(&nested)?;
+    fs::create_dir_all(&outside_dir)?;
+
+    // Build a valid project with one XY sheet + one GraphSheet for CSV/PDF export testing.
+    let mut seed = Session::new();
+    seed.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Dose", "kind": "xy", "rows": 2, "cols": 2 }))?;
+    seed.execute("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 5.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 1, "col": 1, "value": 10.0 }] }))?;
+    seed.execute("graph.create", json!({ "sheet_id": "g1", "title": "Curve", "data_sheet_id": "d1" }))?;
+    let doc = seed.document().clone();
+    let archive_bytes = save_project_bytes(&doc)?;
+
+    fs::write(nested.join("proj.curvebook"), &archive_bytes)?;
+    save_project_unpacked_dir(&doc, &nested.join("proj.curvebook.d"))?;
+    fs::write(nested.join("data.csv"), "X,Y\n1,10\n2,20\n")?;
+    fs::write(nested.join("disguised.csv"), &archive_bytes)?;
+
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let future_manifest = format!(r#"{{"format_magic":"curvebook-archive","schema_version":{future_ver}}}"#);
+    let mut future_zip = ZipWriter::new();
+    future_zip.add_file("manifest.json", future_manifest.as_bytes().to_vec())?;
+    let future_bytes = future_zip.finish()?;
+    fs::write(nested.join("newer.curvebook"), &future_bytes)?;
+    fs::create_dir_all(nested.join("newer.curvebook.d"))?;
+    fs::write(nested.join("newer.curvebook.d/manifest.json"), &future_manifest)?;
+
+    // Minimal valid .xlsx workbook for `open_file(list_sheets: true)` and normal open tests.
+    let mut xlsx_zip = ZipWriter::new();
+    xlsx_zip.add_file(
+        "xl/workbook.xml",
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="AssayA" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#
+            .to_vec(),
+    )?;
+    xlsx_zip.add_file(
+        "xl/_rels/workbook.xml.rels",
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#
+            .to_vec(),
+    )?;
+    xlsx_zip.add_file(
+        "xl/worksheets/sheet1.xml",
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>Dose</t></is></c><c r="B1" t="inlineStr"><is><t>Resp</t></is></c></row>
+  <row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>42</v></c></row>
+</sheetData></worksheet>"#
+            .to_vec(),
+    )?;
+    let xlsx_bytes = xlsx_zip.finish()?;
+    fs::write(nested.join("book.xlsx"), &xlsx_bytes)?;
+
+    // Outside targets that must never be read or overwritten under --workdir.
+    let outside_proj = outside.join("secret.curvebook");
+    let outside_unpacked = outside.join("secret.curvebook.d");
+    let outside_csv = outside.join("secret.csv");
+    let outside_xlsx = outside.join("secret.xlsx");
+    let outside_font = outside.join("secret.ttf");
+    fs::write(&outside_proj, &archive_bytes)?;
+    save_project_unpacked_dir(&doc, &outside_unpacked)?;
+    fs::write(&outside_csv, "X,Y\n9,999\n")?;
+    fs::write(&outside_xlsx, &xlsx_bytes)?;
+    fs::write(&outside_font, b"\x00\x01\x00\x00fake-ttf-outside")?;
+
+    let mut state = McpServerState::with_workdir(&workdir)?;
+
+    // 1. Valid relative/subpath reads and unpacked `.curvebook.d/` open & save succeed.
+    let list_ok = call_tool(&mut state, "open_file", json!({ "path": "nested/book.xlsx", "list_sheets": true }))
+        .map_err(|err| format!("list_sheets err: {err:?}"))?;
+    assert!(!list_ok.is_error, "expected inside xlsx list_sheets to succeed: {:?}", list_ok.structured_content);
+    assert_eq!(list_ok.structured_content.as_ref().and_then(|v| v.get("sheet_count")), Some(&json!(1)));
+
+    let open_xlsx = call_tool(&mut state, "open_file", json!({ "path": "nested/book.xlsx" })).map_err(|err| format!("open xlsx err: {err:?}"))?;
+    assert!(!open_xlsx.is_error, "expected inside xlsx open to succeed: {:?}", open_xlsx.structured_content);
+
+    let open_unpacked =
+        call_tool(&mut state, "open_file", json!({ "path": "nested/proj.curvebook.d" })).map_err(|err| format!("open unpacked err: {err:?}"))?;
+    assert!(!open_unpacked.is_error, "expected inside unpacked open to succeed: {:?}", open_unpacked.structured_content);
+    assert_eq!(open_unpacked.structured_content.as_ref().and_then(|v| v.get("format")), Some(&json!("curvebook.d")));
+
+    let save_unpacked = call_tool(&mut state, "save_file", json!({ "path": "nested/saved_copy.curvebook.d" }))
+        .map_err(|err| format!("save unpacked err: {err:?}"))?;
+    assert!(!save_unpacked.is_error, "expected inside unpacked save to succeed: {:?}", save_unpacked.structured_content);
+    assert!(nested.join("saved_copy.curvebook.d/manifest.json").is_file());
+
+    // 2. Confined newer-schema and cross-format overwrite guards stay active under `--workdir`.
+    let newer_arch =
+        call_tool(&mut state, "save_file", json!({ "path": "nested/newer.curvebook" })).map_err(|err| format!("newer arch err: {err:?}"))?;
+    assert_mcp_error(&newer_arch, "unsupported_version", "save_file over newer archive under --workdir")?;
+    let newer_dir =
+        call_tool(&mut state, "save_file", json!({ "path": "nested/newer.curvebook.d" })).map_err(|err| format!("newer dir err: {err:?}"))?;
+    assert_mcp_error(&newer_dir, "unsupported_version", "save_file over newer unpacked dir under --workdir")?;
+    let disguised_exp = call_tool(&mut state, "export", json!({ "format": "csv", "sheet_id": "d1", "output_path": "nested/disguised.csv" }))
+        .map_err(|err| format!("disguised export err: {err:?}"))?;
+    assert_mcp_error(&disguised_exp, "bad_input", "export csv over disguised archive under --workdir")?;
+    assert_eq!(fs::read(nested.join("disguised.csv"))?, archive_bytes);
+
+    // 3. Symlink escapes across open_file (incl. xlsx list_sheets & unpacked dir), save_file, export, and ttf_font are rejected.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        symlink(&outside_proj, workdir.join("sym_proj.curvebook"))?;
+        symlink(&outside_unpacked, workdir.join("sym_proj.curvebook.d"))?;
+        symlink(&outside_csv, workdir.join("sym_data.csv"))?;
+        symlink(&outside_xlsx, workdir.join("sym_book.xlsx"))?;
+        symlink(&outside_font, workdir.join("sym_font.ttf"))?;
+        symlink(&outside_dir, workdir.join("sym_out_dir"))?;
+
+        for (label, tool, args) in [
+            ("open_sym_archive", "open_file", json!({ "path": "sym_proj.curvebook" })),
+            ("open_sym_unpacked", "open_file", json!({ "path": "sym_proj.curvebook.d" })),
+            ("open_sym_csv", "open_file", json!({ "path": "sym_data.csv" })),
+            ("open_sym_xlsx", "open_file", json!({ "path": "sym_book.xlsx" })),
+            ("open_sym_xlsx_list_sheets", "open_file", json!({ "path": "sym_book.xlsx", "list_sheets": true })),
+            ("save_sym_archive", "save_file", json!({ "path": "sym_proj.curvebook" })),
+            ("save_sym_unpacked", "save_file", json!({ "path": "sym_proj.curvebook.d" })),
+            ("save_sym_parent", "save_file", json!({ "path": "sym_out_dir/escaped.curvebook" })),
+            ("export_csv_sym_parent", "export", json!({ "format": "csv", "sheet_id": "d1", "output_path": "sym_out_dir/escaped.csv" })),
+            (
+                "export_pdf_sym_ttf_font",
+                "export",
+                json!({ "format": "pdf", "sheet_id": "g1", "output_path": "nested/out.pdf", "ttf_font": "sym_font.ttf" }),
+            ),
+            (
+                "export_pdf_parent_ttf_font",
+                "export",
+                json!({ "format": "pdf", "sheet_id": "g1", "output_path": "nested/out.pdf", "ttf_font": "../outside/secret.ttf" }),
+            ),
+        ] {
+            let res = call_tool(&mut state, tool, args).map_err(|err| format!("{label} call err: {err:?}"))?;
+            assert_mcp_error(&res, "path_escape", label)?;
+        }
+        assert!(!outside_dir.join("escaped.curvebook").exists());
+        assert!(!outside_dir.join("escaped.csv").exists());
+        assert!(!nested.join("out.pdf").exists());
+    }
+
+    Ok(())
+}

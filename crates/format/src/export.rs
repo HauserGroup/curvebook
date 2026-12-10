@@ -1,13 +1,15 @@
 //! Tidy RFC-4180 CSV and structured JSON exporters for [`ResultSheet`] outputs,
 //! designed for downstream R, Python, Snakemake, and Nextflow analysis pipelines.
 
+use std::borrow::Cow;
+
 use curvebook_doc::{
     AnalysisSpec, ChecklistItem, CiBound, DataSheet, FittedCurveOverlay, ObservationAccounting, PairwiseComparisonRecord, ResultCell,
     ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SourceCellId,
 };
 
 use crate::archive::validate_data_sheet_floats;
-use crate::csv::{CsvOptions, neutralize_csv_formula_text_if, write_delimited_records};
+use crate::csv::{CsvOptions, CsvStreamWriter, neutralize_csv_formula_cow, push_localized_finite_float};
 use crate::error::FormatError;
 
 /// Structured JSON representation of a [`ResultSheet`] for external pipeline consumption.
@@ -73,28 +75,30 @@ pub fn export_result_tab_csv(tab: &ResultTab, opts: &CsvOptions) -> String {
 /// Export a single [`ResultTab`] as a wide RFC-4180 CSV/TSV table with configurable formula neutralization.
 #[must_use]
 pub fn export_result_tab_csv_with_neutralization(tab: &ResultTab, opts: &CsvOptions, neutralize_formulas: bool) -> String {
-    let mut rows: Vec<Vec<String>> = Vec::with_capacity(tab.rows.len() + 1);
     let include_row_labels = !tab.row_labels.is_empty();
-    let mut header = Vec::new();
+    let col_count = usize::from(include_row_labels).saturating_add(tab.column_headers.len());
+    let mut writer = CsvStreamWriter::with_estimated_cells(tab.rows.len(), col_count, opts, neutralize_formulas);
+
+    writer.start_row();
     if include_row_labels {
-        header.push(String::from("Row"));
+        writer.write_field("Row", false);
     }
-    header.extend(tab.column_headers.iter().map(|h| neutralize_csv_formula_text_if(h, neutralize_formulas)));
-    rows.push(header);
+    for header in &tab.column_headers {
+        writer.write_neutralized_field(header);
+    }
 
     for (r_idx, row) in tab.rows.iter().enumerate() {
-        let mut out_row = Vec::new();
+        writer.start_row();
         if include_row_labels {
             let label = tab.row_labels.get(r_idx).map(String::as_str).unwrap_or("");
-            out_row.push(neutralize_csv_formula_text_if(label, neutralize_formulas));
+            writer.write_neutralized_field(label);
         }
         for cell in row {
-            out_row.push(format_result_cell_display(cell, opts, neutralize_formulas));
+            write_result_cell_display(&mut writer, cell);
         }
-        rows.push(out_row);
     }
 
-    write_delimited_records(&rows, opts)
+    writer.finish()
 }
 
 /// Export a single [`ResultTab`] belonging to `sheet` as CSV/TSV, refusing failed result sheets.
@@ -142,25 +146,34 @@ pub fn export_result_sheet_tidy_csv_for_analysis(sheet: &ResultSheet, opts: &Csv
 /// Export a [`ResultSheet`] into a unified tidy RFC-4180 CSV dataframe with configurable formula neutralization.
 #[must_use]
 pub fn export_result_sheet_tidy_csv_with_neutralization(sheet: &ResultSheet, opts: &CsvOptions, neutralize_formulas: bool) -> String {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    rows.push(tidy_header());
+    let tab_rows: usize = sheet.tabs.iter().map(|t| t.rows.iter().map(Vec::len).sum::<usize>().saturating_add(t.footnotes.len())).sum();
+    let curve_rows: usize = sheet.fitted_curves.iter().map(|c| c.points.len()).sum();
+    let est_rows = tab_rows
+        .saturating_add(sheet.scalars.len())
+        .saturating_add(sheet.pairwise_comparisons.len())
+        .saturating_add(curve_rows)
+        .saturating_add(sheet.eliminated_outliers.len())
+        .saturating_add(sheet.checklist.len());
 
-    let res_id = neutralize_csv_formula_text_if(sheet.id.as_str(), neutralize_formulas);
-    let title = neutralize_csv_formula_text_if(sheet.title(), neutralize_formulas);
-    let provenance = tidy_provenance_value(sheet, neutralize_formulas);
-
-    append_tab_tidy_rows(&mut rows, &res_id, &title, &sheet.tabs, opts, neutralize_formulas);
-    append_scalar_tidy_rows(&mut rows, &res_id, &title, &sheet.scalars, opts, neutralize_formulas);
-    append_comparison_tidy_rows(&mut rows, &res_id, &title, &sheet.pairwise_comparisons, opts, neutralize_formulas);
-    append_curve_tidy_rows(&mut rows, &res_id, &title, &sheet.fitted_curves, opts, neutralize_formulas);
-    append_eliminated_outlier_tidy_rows(&mut rows, &res_id, &title, &sheet.eliminated_outliers, neutralize_formulas);
-    append_checklist_tidy_rows(&mut rows, &res_id, &title, &sheet.checklist, neutralize_formulas);
-
-    for row in rows.iter_mut().skip(1) {
-        row.push(provenance.clone());
+    let mut writer = CsvStreamWriter::with_estimated_cells(est_rows, TIDY_HEADERS.len(), opts, neutralize_formulas);
+    writer.start_row();
+    for header in TIDY_HEADERS {
+        writer.write_field(header, false);
     }
 
-    write_delimited_records(&rows, opts)
+    let res_id = neutralize_csv_formula_cow(sheet.id.as_str(), neutralize_formulas);
+    let title = neutralize_csv_formula_cow(sheet.title(), neutralize_formulas);
+    let provenance = tidy_provenance_value(sheet, neutralize_formulas);
+    let ctx = TidyContext { res_id: &res_id, title: &title, provenance: &provenance, neutralize_formulas };
+
+    write_tab_tidy_rows(&mut writer, &ctx, &sheet.tabs);
+    write_scalar_tidy_rows(&mut writer, &ctx, &sheet.scalars);
+    write_comparison_tidy_rows(&mut writer, &ctx, &sheet.pairwise_comparisons);
+    write_curve_tidy_rows(&mut writer, &ctx, &sheet.fitted_curves);
+    write_eliminated_outlier_tidy_rows(&mut writer, &ctx, &sheet.eliminated_outliers);
+    write_checklist_tidy_rows(&mut writer, &ctx, &sheet.checklist);
+
+    writer.finish()
 }
 
 /// Export a [`ResultSheet`] as a tidy RFC-4180 CSV dataframe, refusing failed result sheets.
@@ -210,385 +223,332 @@ pub fn export_result_sheet_json(sheet: &ResultSheet, pretty: bool) -> Result<Str
     Ok(json)
 }
 
-fn tidy_provenance_value(sheet: &ResultSheet, neutralize_formulas: bool) -> String {
+const TIDY_HEADERS: [&str; 22] = [
+    "result_id",
+    "analysis_title",
+    "record_type",
+    "tab_id",
+    "tab_title",
+    "tab_kind",
+    "row_label",
+    "col_header",
+    "value_text",
+    "numeric_value",
+    "prefix",
+    "units",
+    "raw_p_or_q",
+    "stars",
+    "ci_lower",
+    "ci_upper",
+    "significant",
+    "status",
+    "diagnostic_metric",
+    "pred_lower",
+    "pred_upper",
+    "provenance",
+];
+
+struct TidyContext<'a> {
+    res_id: &'a str,
+    title: &'a str,
+    provenance: &'a str,
+    neutralize_formulas: bool,
+}
+
+fn tidy_provenance_value(sheet: &ResultSheet, neutralize_formulas: bool) -> Cow<'static, str> {
     match (&sheet.provenance, &sheet.status) {
-        (ResultProvenance::Computed, _) => String::from("computed"),
+        (ResultProvenance::Computed, _) => Cow::Borrowed("computed"),
         (ResultProvenance::Imported { source_format, .. }, ResultStatus::ImportedStale) => {
-            neutralize_csv_formula_text_if(&format!("imported_stale:{source_format}"), neutralize_formulas)
+            let raw = format!("imported_stale:{source_format}");
+            Cow::Owned(neutralize_csv_formula_cow(&raw, neutralize_formulas).into_owned())
         }
         (ResultProvenance::Imported { source_format, .. }, _) => {
-            neutralize_csv_formula_text_if(&format!("imported:{source_format}"), neutralize_formulas)
+            let raw = format!("imported:{source_format}");
+            Cow::Owned(neutralize_csv_formula_cow(&raw, neutralize_formulas).into_owned())
         }
     }
 }
 
-fn tidy_header() -> Vec<String> {
-    vec![
-        String::from("result_id"),
-        String::from("analysis_title"),
-        String::from("record_type"),
-        String::from("tab_id"),
-        String::from("tab_title"),
-        String::from("tab_kind"),
-        String::from("row_label"),
-        String::from("col_header"),
-        String::from("value_text"),
-        String::from("numeric_value"),
-        String::from("prefix"),
-        String::from("units"),
-        String::from("raw_p_or_q"),
-        String::from("stars"),
-        String::from("ci_lower"),
-        String::from("ci_upper"),
-        String::from("significant"),
-        String::from("status"),
-        String::from("diagnostic_metric"),
-        String::from("pred_lower"),
-        String::from("pred_upper"),
-        String::from("provenance"),
-    ]
-}
-
-fn append_tab_tidy_rows(rows: &mut Vec<Vec<String>>, res_id: &str, title: &str, tabs: &[ResultTab], opts: &CsvOptions, neutralize_formulas: bool) {
+fn write_tab_tidy_rows(writer: &mut CsvStreamWriter<'_>, ctx: &TidyContext<'_>, tabs: &[ResultTab]) {
     for tab in tabs {
         let kind_str = format!("{:?}", tab.kind);
-        let safe_tab_id = neutralize_csv_formula_text_if(&tab.id, neutralize_formulas);
-        let safe_tab_title = neutralize_csv_formula_text_if(&tab.title, neutralize_formulas);
+        let safe_tab_id = neutralize_csv_formula_cow(&tab.id, ctx.neutralize_formulas);
+        let safe_tab_title = neutralize_csv_formula_cow(&tab.title, ctx.neutralize_formulas);
         for (r_idx, row) in tab.rows.iter().enumerate() {
-            let row_label =
-                tab.row_labels.get(r_idx).map_or_else(|| format!("row_{r_idx}"), |s| neutralize_csv_formula_text_if(s, neutralize_formulas));
             for (c_idx, cell) in row.iter().enumerate() {
-                let col_header =
-                    tab.column_headers.get(c_idx).map_or_else(|| format!("col_{c_idx}"), |s| neutralize_csv_formula_text_if(s, neutralize_formulas));
-                let mut rec = vec![
-                    res_id.to_owned(),
-                    title.to_owned(),
-                    String::from("tab_cell"),
-                    safe_tab_id.clone(),
-                    safe_tab_title.clone(),
-                    kind_str.clone(),
-                    row_label.clone(),
-                    col_header,
-                ];
-                append_cell_columns(&mut rec, cell, opts, neutralize_formulas);
-                rec.push(String::new()); // significant
-                rec.push(String::new()); // status
-                rec.push(String::new()); // diagnostic_metric
-                rec.push(String::new()); // pred_lower
-                rec.push(String::new()); // pred_upper
-                rows.push(rec);
+                writer.start_row();
+                writer.write_field(ctx.res_id, false);
+                writer.write_field(ctx.title, false);
+                writer.write_field("tab_cell", false);
+                writer.write_field(&safe_tab_id, false);
+                writer.write_field(&safe_tab_title, false);
+                writer.write_field(&kind_str, false);
+                match tab.row_labels.get(r_idx) {
+                    Some(label) => writer.write_neutralized_field(label),
+                    None => writer.write_fmt_field(format_args!("row_{r_idx}"), false),
+                }
+                match tab.column_headers.get(c_idx) {
+                    Some(header) => writer.write_neutralized_field(header),
+                    None => writer.write_fmt_field(format_args!("col_{c_idx}"), false),
+                }
+                write_cell_columns(writer, cell);
+                writer.write_empty_cells(5);
+                writer.write_field(ctx.provenance, false);
             }
         }
         for (f_idx, footnote) in tab.footnotes.iter().enumerate() {
-            rows.push(vec![
-                res_id.to_owned(),
-                title.to_owned(),
-                String::from("tab_footnote"),
-                safe_tab_id.clone(),
-                safe_tab_title.clone(),
-                kind_str.clone(),
-                format!("footnote_{f_idx}"),
-                String::from("footnote"),
-                neutralize_csv_formula_text_if(footnote, neutralize_formulas),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ]);
+            writer.start_row();
+            writer.write_field(ctx.res_id, false);
+            writer.write_field(ctx.title, false);
+            writer.write_field("tab_footnote", false);
+            writer.write_field(&safe_tab_id, false);
+            writer.write_field(&safe_tab_title, false);
+            writer.write_field(&kind_str, false);
+            writer.write_fmt_field(format_args!("footnote_{f_idx}"), false);
+            writer.write_field("footnote", false);
+            writer.write_neutralized_field(footnote);
+            writer.write_empty_cells(12);
+            writer.write_field(ctx.provenance, false);
         }
     }
 }
 
-fn append_cell_columns(rec: &mut Vec<String>, cell: &ResultCell, opts: &CsvOptions, neutralize_formulas: bool) {
-    let display = format_result_cell_display(cell, opts, neutralize_formulas);
+fn write_cell_columns(writer: &mut CsvStreamWriter<'_>, cell: &ResultCell) {
     match cell {
-        ResultCell::Empty => {
-            rec.extend([display, String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new()])
-        }
+        ResultCell::Empty => writer.write_empty_cells(8),
         ResultCell::Number { value, prefix, units } => {
-            rec.extend([
-                display,
-                format_float_opt(Some(*value), opts),
-                prefix.as_deref().map_or_else(String::new, |p| neutralize_csv_formula_text_if(p, neutralize_formulas)),
-                units.as_deref().map_or_else(String::new, |u| neutralize_csv_formula_text_if(u, neutralize_formulas)),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ]);
+            write_result_cell_display(writer, cell);
+            writer.write_float_opt_field(Some(*value));
+            match prefix.as_deref() {
+                Some(p) => writer.write_neutralized_field(p),
+                None => writer.write_empty_cell(),
+            }
+            match units.as_deref() {
+                Some(u) => writer.write_neutralized_field(u),
+                None => writer.write_empty_cell(),
+            }
+            writer.write_empty_cells(4);
         }
         ResultCell::Integer(n) => {
-            let s = n.to_string();
-            rec.extend([display, s, String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]);
+            writer.write_fmt_field(format_args!("{n}"), false);
+            writer.write_fmt_field(format_args!("{n}"), false);
+            writer.write_empty_cells(6);
         }
         ResultCell::ConfidenceInterval { lower, upper } => {
-            rec.extend([
-                display,
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                format_ci_bound(*lower, opts),
-                format_ci_bound(*upper, opts),
-            ]);
+            write_result_cell_display(writer, cell);
+            writer.write_empty_cells(5);
+            write_ci_bound_field(writer, *lower);
+            write_ci_bound_field(writer, *upper);
         }
         ResultCell::PValue { raw, stars, .. } => {
-            rec.extend([
-                display,
-                format_float_opt(Some(*raw), opts),
-                String::new(),
-                String::new(),
-                format_float_opt(Some(*raw), opts),
-                neutralize_csv_formula_text_if(stars, neutralize_formulas),
-                String::new(),
-                String::new(),
-            ]);
+            write_result_cell_display(writer, cell);
+            writer.write_float_opt_field(Some(*raw));
+            writer.write_empty_cells(2);
+            writer.write_float_opt_field(Some(*raw));
+            writer.write_neutralized_field(stars);
+            writer.write_empty_cells(2);
         }
-        ResultCell::Text(_) => {
-            rec.extend([display, String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]);
+        ResultCell::Text(s) => {
+            writer.write_neutralized_field(s);
+            writer.write_empty_cells(7);
         }
         ResultCell::Boolean(b) => {
-            rec.extend([b.to_string(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]);
+            writer.write_field(if *b { "true" } else { "false" }, false);
+            writer.write_empty_cells(7);
         }
     }
 }
 
-fn append_scalar_tidy_rows(
-    rows: &mut Vec<Vec<String>>,
-    res_id: &str,
-    title: &str,
-    scalars: &[ResultScalarEntry],
-    opts: &CsvOptions,
-    neutralize_formulas: bool,
-) {
+fn write_scalar_tidy_rows(writer: &mut CsvStreamWriter<'_>, ctx: &TidyContext<'_>, scalars: &[ResultScalarEntry]) {
     for entry in scalars {
-        let ds_label = entry.data_set_index.map_or_else(|| String::from("global"), |i| format!("data_set_{i}"));
-        let val_str = format_float_opt(Some(entry.value), opts);
-        rows.push(vec![
-            res_id.to_owned(),
-            title.to_owned(),
-            String::from("scalar"),
-            String::new(),
-            String::new(),
-            String::new(),
-            neutralize_csv_formula_text_if(&entry.key, neutralize_formulas),
-            ds_label,
-            val_str.clone(),
-            val_str,
-            String::new(),
-            entry.units.as_deref().map_or_else(String::new, |u| neutralize_csv_formula_text_if(u, neutralize_formulas)),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ]);
+        writer.start_row();
+        writer.write_field(ctx.res_id, false);
+        writer.write_field(ctx.title, false);
+        writer.write_field("scalar", false);
+        writer.write_empty_cells(3);
+        writer.write_neutralized_field(&entry.key);
+        match entry.data_set_index {
+            Some(i) => writer.write_fmt_field(format_args!("data_set_{i}"), false),
+            None => writer.write_field("global", false),
+        }
+        writer.write_float_opt_field(Some(entry.value));
+        writer.write_float_opt_field(Some(entry.value));
+        writer.write_empty_cell();
+        match entry.units.as_deref() {
+            Some(u) => writer.write_neutralized_field(u),
+            None => writer.write_empty_cell(),
+        }
+        writer.write_empty_cells(9);
+        writer.write_field(ctx.provenance, false);
     }
 }
 
-fn append_comparison_tidy_rows(
-    rows: &mut Vec<Vec<String>>,
-    res_id: &str,
-    title: &str,
-    comparisons: &[PairwiseComparisonRecord],
-    opts: &CsvOptions,
-    neutralize_formulas: bool,
-) {
+fn write_comparison_tidy_rows(writer: &mut CsvStreamWriter<'_>, ctx: &TidyContext<'_>, comparisons: &[PairwiseComparisonRecord]) {
     for cmp in comparisons {
-        let pair_label = neutralize_csv_formula_text_if(&format!("{} vs {}", cmp.label_a, cmp.label_b), neutralize_formulas);
         let metric_kind = if cmp.is_fdr_q { "FDR q" } else { "FWER p" };
-        let diff_str = format_float_opt(cmp.estimate_diff, opts);
-        let p_str = format_float_opt(Some(cmp.raw_p_or_q), opts);
-        rows.push(vec![
-            res_id.to_owned(),
-            title.to_owned(),
-            String::from("pairwise_comparison"),
-            String::new(),
-            String::new(),
-            String::from("MultipleComparisons"),
-            pair_label,
-            String::from(metric_kind),
-            diff_str.clone(),
-            diff_str,
-            String::new(),
-            String::new(),
-            p_str,
-            String::new(),
-            String::new(),
-            String::new(),
-            cmp.significant.to_string(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ]);
+        writer.start_row();
+        writer.write_field(ctx.res_id, false);
+        writer.write_field(ctx.title, false);
+        writer.write_field("pairwise_comparison", false);
+        writer.write_empty_cells(2);
+        writer.write_field("MultipleComparisons", false);
+        writer.write_fmt_field(format_args!("{} vs {}", cmp.label_a, cmp.label_b), true);
+        writer.write_field(metric_kind, false);
+        writer.write_float_opt_field(cmp.estimate_diff);
+        writer.write_float_opt_field(cmp.estimate_diff);
+        writer.write_empty_cells(2);
+        writer.write_float_opt_field(Some(cmp.raw_p_or_q));
+        writer.write_empty_cells(3);
+        writer.write_field(if cmp.significant { "true" } else { "false" }, false);
+        writer.write_empty_cells(4);
+        writer.write_field(ctx.provenance, false);
     }
 }
 
-fn append_curve_tidy_rows(
-    rows: &mut Vec<Vec<String>>,
-    res_id: &str,
-    title: &str,
-    curves: &[FittedCurveOverlay],
-    opts: &CsvOptions,
-    neutralize_formulas: bool,
-) {
+fn write_curve_tidy_rows(writer: &mut CsvStreamWriter<'_>, ctx: &TidyContext<'_>, curves: &[FittedCurveOverlay]) {
     for curve in curves {
-        let diag = format!("converged={},ambiguous={}", curve.converged, curve.ambiguous);
-        let safe_eq_id = neutralize_csv_formula_text_if(&curve.equation_id, neutralize_formulas);
+        let diag = match (curve.converged, curve.ambiguous) {
+            (true, true) => "converged=true,ambiguous=true",
+            (true, false) => "converged=true,ambiguous=false",
+            (false, true) => "converged=false,ambiguous=true",
+            (false, false) => "converged=false,ambiguous=false",
+        };
+        let safe_eq_id = neutralize_csv_formula_cow(&curve.equation_id, ctx.neutralize_formulas);
+        let ds_label = format!("data_set_{}", curve.data_set_index);
         for pt in &curve.points {
-            let x_str = format_float_opt(Some(pt.x), opts);
-            let y_str = format_float_opt(Some(pt.y), opts);
-            rows.push(vec![
-                res_id.to_owned(),
-                title.to_owned(),
-                String::from("curve_point"),
-                safe_eq_id.clone(),
-                format!("data_set_{}", curve.data_set_index),
-                String::from("CurveCoordinates"),
-                x_str,
-                String::from("y"),
-                y_str.clone(),
-                y_str,
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                format_float_opt(pt.ci_lower, opts),
-                format_float_opt(pt.ci_upper, opts),
-                String::new(),
-                String::new(),
-                diag.clone(),
-                format_float_opt(pt.pred_lower, opts),
-                format_float_opt(pt.pred_upper, opts),
-            ]);
+            writer.start_row();
+            writer.write_field(ctx.res_id, false);
+            writer.write_field(ctx.title, false);
+            writer.write_field("curve_point", false);
+            writer.write_field(&safe_eq_id, false);
+            writer.write_field(&ds_label, false);
+            writer.write_field("CurveCoordinates", false);
+            writer.write_float_opt_field(Some(pt.x));
+            writer.write_field("y", false);
+            writer.write_float_opt_field(Some(pt.y));
+            writer.write_float_opt_field(Some(pt.y));
+            writer.write_empty_cells(4);
+            writer.write_float_opt_field(pt.ci_lower);
+            writer.write_float_opt_field(pt.ci_upper);
+            writer.write_empty_cells(2);
+            writer.write_field(diag, false);
+            writer.write_float_opt_field(pt.pred_lower);
+            writer.write_float_opt_field(pt.pred_upper);
+            writer.write_field(ctx.provenance, false);
         }
     }
 }
 
-fn append_eliminated_outlier_tidy_rows(rows: &mut Vec<Vec<String>>, res_id: &str, title: &str, outliers: &[SourceCellId], neutralize_formulas: bool) {
+fn write_eliminated_outlier_tidy_rows(writer: &mut CsvStreamWriter<'_>, ctx: &TidyContext<'_>, outliers: &[SourceCellId]) {
     for outlier in outliers {
-        let safe_sheet_id = neutralize_csv_formula_text_if(outlier.sheet_id.as_str(), neutralize_formulas);
-        let coord = format!("sheet={},row={},col={},subcol={}", outlier.sheet_id.as_str(), outlier.row, outlier.col, outlier.subcol);
-        rows.push(vec![
-            res_id.to_owned(),
-            title.to_owned(),
-            String::from("eliminated_outlier"),
-            safe_sheet_id,
-            format!("data_set_{}", outlier.col),
-            String::from("EliminatedOutliers"),
-            format!("row_{}", outlier.row),
-            format!("col_{}_sub_{}", outlier.col, outlier.subcol),
-            neutralize_csv_formula_text_if(&coord, neutralize_formulas),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ]);
+        writer.start_row();
+        writer.write_field(ctx.res_id, false);
+        writer.write_field(ctx.title, false);
+        writer.write_field("eliminated_outlier", false);
+        writer.write_neutralized_field(outlier.sheet_id.as_str());
+        writer.write_fmt_field(format_args!("data_set_{}", outlier.col), false);
+        writer.write_field("EliminatedOutliers", false);
+        writer.write_fmt_field(format_args!("row_{}", outlier.row), false);
+        writer.write_fmt_field(format_args!("col_{}_sub_{}", outlier.col, outlier.subcol), false);
+        writer.write_fmt_field(
+            format_args!("sheet={},row={},col={},subcol={}", outlier.sheet_id.as_str(), outlier.row, outlier.col, outlier.subcol),
+            true,
+        );
+        writer.write_empty_cells(12);
+        writer.write_field(ctx.provenance, false);
     }
 }
 
-fn append_checklist_tidy_rows(rows: &mut Vec<Vec<String>>, res_id: &str, title: &str, checklist: &[ChecklistItem], neutralize_formulas: bool) {
+fn write_checklist_tidy_rows(writer: &mut CsvStreamWriter<'_>, ctx: &TidyContext<'_>, checklist: &[ChecklistItem]) {
     for item in checklist {
-        rows.push(vec![
-            res_id.to_owned(),
-            title.to_owned(),
-            String::from("checklist"),
-            String::new(),
-            String::new(),
-            String::from("Diagnostics"),
-            neutralize_csv_formula_text_if(&item.assumption, neutralize_formulas),
-            String::from("explanation"),
-            neutralize_csv_formula_text_if(&item.explanation, neutralize_formulas),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            format!("{:?}", item.status),
-            item.diagnostic_metric.as_deref().map_or_else(String::new, |m| neutralize_csv_formula_text_if(m, neutralize_formulas)),
-            String::new(),
-            String::new(),
-        ]);
+        writer.start_row();
+        writer.write_field(ctx.res_id, false);
+        writer.write_field(ctx.title, false);
+        writer.write_field("checklist", false);
+        writer.write_empty_cells(2);
+        writer.write_field("Diagnostics", false);
+        writer.write_neutralized_field(&item.assumption);
+        writer.write_field("explanation", false);
+        writer.write_neutralized_field(&item.explanation);
+        writer.write_empty_cells(8);
+        writer.write_fmt_field(format_args!("{:?}", item.status), false);
+        match item.diagnostic_metric.as_deref() {
+            Some(m) => writer.write_neutralized_field(m),
+            None => writer.write_empty_cell(),
+        }
+        writer.write_empty_cells(2);
+        writer.write_field(ctx.provenance, false);
     }
 }
 
-fn format_result_cell_display(cell: &ResultCell, opts: &CsvOptions, neutralize_formulas: bool) -> String {
+fn write_result_cell_display(writer: &mut CsvStreamWriter<'_>, cell: &ResultCell) {
     match cell {
-        ResultCell::Empty => String::new(),
+        ResultCell::Empty => writer.write_empty_cell(),
         ResultCell::Number { value, prefix, units } => {
-            let num = format_float_opt(Some(*value), opts);
             let has_prefix = prefix.as_deref().is_some_and(|p| !p.is_empty());
             let has_units = units.as_deref().is_some_and(|u| !u.is_empty());
             if !has_prefix && !has_units {
-                return num;
+                writer.write_float_opt_field(Some(*value));
+                return;
             }
-            let mut out = String::new();
-            if let Some(p) = prefix {
-                out.push_str(p);
-            }
-            out.push_str(&num);
-            if let Some(u) = units
-                && !u.is_empty()
-            {
-                out.push(' ');
-                out.push_str(u);
-            }
-            neutralize_csv_formula_text_if(&out, neutralize_formulas)
+            writer.write_with_scratch(true, |buf, opts| {
+                if let Some(p) = prefix {
+                    buf.push_str(p);
+                }
+                push_localized_finite_float(buf, *value, opts.decimal_separator);
+                if let Some(u) = units
+                    && !u.is_empty()
+                {
+                    buf.push(' ');
+                    buf.push_str(u);
+                }
+            });
         }
-        ResultCell::Integer(n) => n.to_string(),
+        ResultCell::Integer(n) => writer.write_fmt_field(format_args!("{n}"), false),
         ResultCell::ConfidenceInterval { lower, upper } => {
-            format!("[{}, {}]", format_ci_bound(*lower, opts), format_ci_bound(*upper, opts))
+            writer.write_with_scratch(false, |buf, opts| {
+                buf.push('[');
+                push_ci_bound(buf, *lower, opts.decimal_separator);
+                buf.push_str(", ");
+                push_ci_bound(buf, *upper, opts.decimal_separator);
+                buf.push(']');
+            });
         }
         ResultCell::PValue { formatted, stars, .. } => {
-            let localized = if opts.decimal_separator == ',' { formatted.replace('.', ",") } else { formatted.clone() };
-            let raw = if stars.is_empty() { localized } else { format!("{localized} ({stars})") };
-            neutralize_csv_formula_text_if(&raw, neutralize_formulas)
+            writer.write_with_scratch(true, |buf, opts| {
+                if opts.decimal_separator == ',' {
+                    for ch in formatted.chars() {
+                        buf.push(if ch == '.' { ',' } else { ch });
+                    }
+                } else {
+                    buf.push_str(formatted);
+                }
+                if !stars.is_empty() {
+                    buf.push_str(" (");
+                    buf.push_str(stars);
+                    buf.push(')');
+                }
+            });
         }
-        ResultCell::Text(s) => neutralize_csv_formula_text_if(s, neutralize_formulas),
-        ResultCell::Boolean(b) => b.to_string(),
+        ResultCell::Text(s) => writer.write_neutralized_field(s),
+        ResultCell::Boolean(b) => writer.write_field(if *b { "true" } else { "false" }, false),
     }
 }
 
-fn format_ci_bound(bound: CiBound, opts: &CsvOptions) -> String {
+fn write_ci_bound_field(writer: &mut CsvStreamWriter<'_>, bound: CiBound) {
     match bound {
-        CiBound::Finite(v) => format_float_opt(Some(v), opts),
-        CiBound::Open => String::from("Open"),
-        CiBound::Unavailable => String::from("Unavailable"),
+        CiBound::Finite(v) => writer.write_float_opt_field(Some(v)),
+        CiBound::Open => writer.write_field("Open", false),
+        CiBound::Unavailable => writer.write_field("Unavailable", false),
     }
 }
 
-fn format_float_opt(val: Option<f64>, opts: &CsvOptions) -> String {
-    let Some(v) = val.filter(|x| x.is_finite()) else {
-        return String::new();
-    };
-    let clean = if v == 0.0 { 0.0 } else { v };
-    let s = format!("{clean}");
-    if opts.decimal_separator == ',' { s.replace('.', ",") } else { s }
+fn push_ci_bound(buf: &mut String, bound: CiBound, decimal_separator: char) {
+    match bound {
+        CiBound::Finite(v) => push_localized_finite_float(buf, v, decimal_separator),
+        CiBound::Open => buf.push_str("Open"),
+        CiBound::Unavailable => buf.push_str("Unavailable"),
+    }
 }
 
 fn validate_result_floats(sheet: &ResultSheet) -> Result<(), FormatError> {

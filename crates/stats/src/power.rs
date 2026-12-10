@@ -70,11 +70,14 @@ use crate::common::{build_tab, checklist_item, count_cell, init_result_sheet, nu
 use crate::error::StatsError;
 
 const MAX_CONTINUOUS_N: f64 = 1e12;
+const MIN_WELCH_CONTINUOUS_N: f64 = 2.0;
 const MIN_ALLOCATION_RATIO: f64 = 1e-6;
 const MAX_ALLOCATION_RATIO: f64 = 1e6;
 const MAX_ANOVA_GROUPS: usize = 10_000;
 const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0; // 2^53 - 1
 const MAX_DISCRETE_VERIFY_STEPS: usize = 100_000;
+/// Maximum number of integer sample-size points evaluated by [`compute_power_curve`].
+pub const MAX_POWER_CURVE_POINTS: usize = 10_000;
 const ROOT_TOL: RootOptions = RootOptions { rel_tol: 1e-12, abs_tol: 1e-12, max_iters: 128 };
 const DEFAULT_SENSITIVITY_ALPHAS: &[f64] = &[0.10, 0.05, 0.01, 0.001];
 const DEFAULT_SENSITIVITY_POWERS: &[f64] = &[0.70, 0.80, 0.90, 0.95];
@@ -1020,6 +1023,10 @@ fn resolve_survival_effect(req: &PowerAnalysisRequest) -> Result<ResolvedEffect,
     Ok(ResolvedEffect::LogRankSurvival { hr, p_e1, p_e2, hint_hr_gt1 })
 }
 
+fn is_welch_request(req: &PowerAnalysisRequest) -> bool {
+    req.family == PowerTestFamily::TwoSampleUnpairedT && matches!(&req.effect, PowerEffectSpec::MeanDiffAndSd { sd_group2: Some(_), .. })
+}
+
 fn build_context(req: &PowerAnalysisRequest) -> Result<ResolvedContext, StatsError> {
     let alpha = validate_prob_open("alpha", req.alpha)?;
     validate_tail_mode(req.family, req.tail_mode)?;
@@ -1030,11 +1037,12 @@ fn build_context(req: &PowerAnalysisRequest) -> Result<ResolvedContext, StatsErr
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "sample_size_group2 is only valid for two-sample designs" });
     }
     if is_two_arm {
-        let is_welch = matches!(&req.effect, PowerEffectSpec::MeanDiffAndSd { sd_group2: Some(_), .. });
-        let min_n2 = if is_welch { 1.0 + 1e-6 } else { 1.0 };
+        let is_welch = is_welch_request(req);
+        let min_n1 = if is_welch { MIN_WELCH_CONTINUOUS_N } else { 1.0 };
+        let min_n2 = if is_welch { MIN_WELCH_CONTINUOUS_N } else { 1.0 };
         match (req.sample_size, req.sample_size_group2) {
             (Some(n1_raw), Some(n2_raw)) => {
-                if !n1_raw.is_finite() || n1_raw < 1.0 || n1_raw > MAX_CONTINUOUS_N {
+                if !n1_raw.is_finite() || n1_raw < min_n1 || n1_raw > MAX_CONTINUOUS_N {
                     return Err(StatsError::InvalidParameter { name: "sample_size", value: n1_raw });
                 }
                 if !n2_raw.is_finite() || n2_raw < min_n2 || n2_raw > MAX_CONTINUOUS_N {
@@ -1148,10 +1156,14 @@ fn t_power(df: f64, delta: f64, alpha: f64, tail_mode: TailMode, numerator_df: O
 /// Conditions on the variance-ratio Beta variable
 /// `B = U_1 / (U_1 + U_2) ~ Beta((n1 - 1)/2, (n2 - 1)/2)` and integrates the conditional
 /// noncentral-*t* rejection probability over `theta in [0, pi/2]` via `B = sin^2(theta)`,
-/// which removes the integrable endpoint singularities at `n1 = 2` or `n2 = 2`.
+/// which removes the integrable endpoint singularities at `n1 = 2` or `n2 = 2` (requiring
+/// `n1 >= 2` and `n2 >= 2`, i.e., `nu1 >= 1` and `nu2 >= 1`).
 fn welch_exact_power(n1: f64, n2: f64, mean_diff: f64, sd1: f64, sd2: f64, alpha: f64, tail_mode: TailMode) -> Result<PowerEval, StatsError> {
-    if !n1.is_finite() || !n2.is_finite() || n1 <= 1.0 || n2 <= 1.0 {
+    if !n1.is_finite() || n1 < MIN_WELCH_CONTINUOUS_N {
         return Err(StatsError::InvalidParameter { name: "sample_size", value: n1 });
+    }
+    if !n2.is_finite() || n2 < MIN_WELCH_CONTINUOUS_N {
+        return Err(StatsError::InvalidParameter { name: "sample_size_group2", value: n2 });
     }
     if !mean_diff.is_finite() {
         return Err(StatsError::InvalidParameter { name: "mean_diff", value: mean_diff });
@@ -1751,17 +1763,28 @@ fn survival_power_from_events(
 // ============================================================================
 
 fn min_continuous_n(ctx: &ResolvedContext) -> f64 {
+    min_continuous_n_for(ctx, None)
+}
+
+fn min_continuous_n_for(ctx: &ResolvedContext, n2_explicit: Option<f64>) -> f64 {
+    let eff_n2 = n2_explicit.or(ctx.fixed_n2);
     match ctx.family {
         PowerTestFamily::TwoSampleUnpairedT => {
-            if let Some(n2_fix) = ctx.fixed_n2 {
+            if let Some(n2_fix) = eff_n2 {
                 return match &ctx.effect {
-                    ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => 1.0 + 1e-6,
+                    ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => MIN_WELCH_CONTINUOUS_N,
                     _ => (2.25 - n2_fix).max(1.0),
                 };
             }
             let k = ctx.allocation_ratio;
             match &ctx.effect {
-                ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => (1.0_f64 + 1e-6).max((1.0 + 1e-6) / k),
+                ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => {
+                    let mut n1 = MIN_WELCH_CONTINUOUS_N.max(MIN_WELCH_CONTINUOUS_N / k);
+                    while n1.is_finite() && k * n1 < MIN_WELCH_CONTINUOUS_N {
+                        n1 = n1.next_up();
+                    }
+                    n1
+                }
                 _ => (2.25 / (1.0 + k)).max(1.0).max((1.0 + 1e-12) / k),
             }
         }
@@ -1774,7 +1797,7 @@ fn min_continuous_n(ctx: &ResolvedContext) -> f64 {
             1.0 + 0.5 / k
         }
         PowerTestFamily::TwoProportions => {
-            if ctx.fixed_n2.is_some() {
+            if eff_n2.is_some() {
                 1.0
             } else {
                 1.0_f64.max((1.0 + 1e-12) / ctx.allocation_ratio)
@@ -1787,7 +1810,7 @@ fn min_continuous_n(ctx: &ResolvedContext) -> f64 {
         },
         PowerTestFamily::SimpleLinearRegression => 2.25,
         PowerTestFamily::LogRankSurvival => {
-            if ctx.fixed_n2.is_some() {
+            if eff_n2.is_some() {
                 1.0
             } else {
                 1.0_f64.max((1.0 + 1e-12) / ctx.allocation_ratio)
@@ -1836,8 +1859,9 @@ fn min_curve_integer_n(ctx: &ResolvedContext) -> Result<usize, StatsError> {
             }
             let need = match &ctx.effect {
                 ResolvedEffect::UnpairedT { welch_sds: Some(_), .. } => {
-                    let mut n = f64_to_checked_usize("sample_size", (1.0 / ctx.allocation_ratio).ceil().max(2.0))?;
-                    while (n as f64) * ctx.allocation_ratio <= 1.0 {
+                    let start = (MIN_WELCH_CONTINUOUS_N / ctx.allocation_ratio).ceil().max(MIN_WELCH_CONTINUOUS_N);
+                    let mut n = f64_to_checked_usize("sample_size", start)?;
+                    while (n as f64) * ctx.allocation_ratio < MIN_WELCH_CONTINUOUS_N {
                         n = n.checked_add(1).ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::INFINITY })?;
                     }
                     n
@@ -1978,8 +2002,13 @@ fn solve_continuous_n(ctx: &ResolvedContext) -> Result<f64, StatsError> {
         return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
     }
     if f_lo > 0.0 {
-        lo = n_min;
-        f_lo = eval(lo);
+        if lo > n_min {
+            lo = n_min;
+            f_lo = eval(lo);
+            if !f_lo.is_finite() {
+                return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
+            }
+        }
         if f_lo >= 0.0 {
             return Ok(n_min);
         }
@@ -2404,11 +2433,6 @@ fn extract_input_n(req: &PowerAnalysisRequest, ctx: &ResolvedContext) -> Result<
         }
         return Ok((n1, None));
     }
-    let n1 = req.sample_size.ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::NAN })?;
-    let n_min = min_continuous_n(ctx);
-    if !n1.is_finite() || n1 < n_min || n1 > MAX_CONTINUOUS_N {
-        return Err(StatsError::InvalidParameter { name: "sample_size", value: n1 });
-    }
     let is_welch = matches!(&ctx.effect, ResolvedEffect::UnpairedT { welch_sds: Some(_), .. });
     let is_two_arm = matches!(req.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoProportions | PowerTestFamily::LogRankSurvival);
     let n2 = match req.sample_size_group2 {
@@ -2416,7 +2440,7 @@ fn extract_input_n(req: &PowerAnalysisRequest, ctx: &ResolvedContext) -> Result<
             if !is_two_arm {
                 return Err(StatsError::IncompatibleAnalysisSpec { expected: "sample_size_group2 is only valid for two-sample designs" });
             }
-            let min_n2 = if is_welch { 1.0 + 1e-6 } else { 1.0 };
+            let min_n2 = if is_welch { MIN_WELCH_CONTINUOUS_N } else { 1.0 };
             if !v.is_finite() || v < min_n2 || v > MAX_CONTINUOUS_N {
                 return Err(StatsError::InvalidParameter { name: "sample_size_group2", value: v });
             }
@@ -2424,6 +2448,11 @@ fn extract_input_n(req: &PowerAnalysisRequest, ctx: &ResolvedContext) -> Result<
         }
         None => None,
     };
+    let n1 = req.sample_size.ok_or(StatsError::InvalidParameter { name: "sample_size", value: f64::NAN })?;
+    let n_min = min_continuous_n_for(ctx, n2);
+    if !n1.is_finite() || n1 < n_min || n1 > MAX_CONTINUOUS_N {
+        return Err(StatsError::InvalidParameter { name: "sample_size", value: n1 });
+    }
     Ok((n1, n2))
 }
 
@@ -2790,7 +2819,15 @@ fn derive_p1_from_p2_and_h(p2: f64, h: f64) -> f64 {
 
 /// Evaluate the power-vs-sample-size curve across `[n_min, n_max]` using up to `num_points`
 /// deduplicated integer sample sizes.
+///
+/// # Errors
+/// Returns [`StatsError::InvalidParameter`] if `num_points > MAX_POWER_CURVE_POINTS`, `n_max` is
+/// below the design minimum or exceeds the supported sample-size domain (`1e12`), or any request
+/// parameter is invalid.
 pub fn compute_power_curve(req: &PowerAnalysisRequest, n_min: usize, n_max: usize, num_points: usize) -> Result<Vec<PowerCurvePoint>, StatsError> {
+    if num_points > MAX_POWER_CURVE_POINTS {
+        return Err(StatsError::InvalidParameter { name: "num_points", value: num_points as f64 });
+    }
     let mut curve_req = req.clone();
     curve_req.solve_target = PowerSolveTarget::Power;
     let ctx = build_context(&curve_req)?;
@@ -2798,7 +2835,7 @@ pub fn compute_power_curve(req: &PowerAnalysisRequest, n_min: usize, n_max: usiz
 
     let min_allowed = min_curve_integer_n(&ctx)?;
     let lo = n_min.max(min_allowed);
-    if n_max < lo {
+    if n_max < lo || (n_max as f64) > MAX_CONTINUOUS_N {
         return Err(StatsError::InvalidParameter { name: "n_max", value: n_max as f64 });
     }
     if num_points == 0 {
@@ -2814,8 +2851,9 @@ pub fn compute_power_curve(req: &PowerAnalysisRequest, n_min: usize, n_max: usiz
             None
         };
 
-    let n_values = sample_integer_grid(lo, n_max, num_points);
-    let mut points = Vec::with_capacity(n_values.len());
+    let n_values = sample_integer_grid(lo, n_max, num_points)?;
+    let mut points = Vec::new();
+    points.try_reserve_exact(n_values.len()).map_err(|_| StatsError::InvalidParameter { name: "num_points", value: n_values.len() as f64 })?;
     for n in n_values {
         let nf = n as f64;
         let explicit_n2 = match design_pair {
@@ -2829,15 +2867,26 @@ pub fn compute_power_curve(req: &PowerAnalysisRequest, n_min: usize, n_max: usiz
     Ok(points)
 }
 
-fn sample_integer_grid(lo: usize, hi: usize, num_points: usize) -> Vec<usize> {
+fn sample_integer_grid(lo: usize, hi: usize, num_points: usize) -> Result<Vec<usize>, StatsError> {
+    if num_points == 0 {
+        return Ok(Vec::new());
+    }
+    if num_points > MAX_POWER_CURVE_POINTS {
+        return Err(StatsError::InvalidParameter { name: "num_points", value: num_points as f64 });
+    }
     if lo >= hi || num_points <= 1 {
-        return vec![lo];
+        return Ok(vec![lo]);
     }
     let span = hi - lo;
     if span < num_points {
-        return (lo..=hi).collect();
+        let count = span.checked_add(1).ok_or(StatsError::InvalidParameter { name: "n_max", value: hi as f64 })?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count).map_err(|_| StatsError::InvalidParameter { name: "num_points", value: count as f64 })?;
+        out.extend(lo..=hi);
+        return Ok(out);
     }
-    let mut out = Vec::with_capacity(num_points);
+    let mut out = Vec::new();
+    out.try_reserve_exact(num_points).map_err(|_| StatsError::InvalidParameter { name: "num_points", value: num_points as f64 })?;
     let denom = (num_points - 1) as f64;
     for i in 0..num_points {
         let frac = (i as f64) / denom;
@@ -2850,7 +2899,7 @@ fn sample_integer_grid(lo: usize, hi: usize, num_points: usize) -> Vec<usize> {
     if out.last().copied() != Some(hi) {
         out.push(hi);
     }
-    out
+    Ok(out)
 }
 
 fn prepare_sensitivity_base(req: &PowerAnalysisRequest) -> Result<(PowerAnalysisRequest, PowerSolveTarget), StatsError> {
@@ -2862,9 +2911,10 @@ fn prepare_sensitivity_base(req: &PowerAnalysisRequest) -> Result<(PowerAnalysis
     if matches!(req.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoProportions | PowerTestFamily::LogRankSurvival)
         && let (Some(n1_raw), Some(n2_raw)) = (req.sample_size, req.sample_size_group2)
     {
-        let is_welch = matches!(&req.effect, PowerEffectSpec::MeanDiffAndSd { sd_group2: Some(_), .. });
-        let min_n2 = if is_welch { 1.0 + 1e-6 } else { 1.0 };
-        if !n1_raw.is_finite() || n1_raw < 1.0 || n1_raw > MAX_CONTINUOUS_N {
+        let is_welch = is_welch_request(req);
+        let min_n1 = if is_welch { MIN_WELCH_CONTINUOUS_N } else { 1.0 };
+        let min_n2 = if is_welch { MIN_WELCH_CONTINUOUS_N } else { 1.0 };
+        if !n1_raw.is_finite() || n1_raw < min_n1 || n1_raw > MAX_CONTINUOUS_N {
             return Err(StatsError::InvalidParameter { name: "sample_size", value: n1_raw });
         }
         if !n2_raw.is_finite() || n2_raw < min_n2 || n2_raw > MAX_CONTINUOUS_N {

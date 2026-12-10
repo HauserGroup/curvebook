@@ -1041,3 +1041,109 @@ fn passing_bablok_cooperative_cancellation_and_uncancelled_parity() {
     handle.join().unwrap();
     assert_eq!(mid_res, Err(CancellableStatsError::Cancelled));
 }
+
+#[test]
+fn mv_glm_oos_batched_and_domain_error_fallback_preserve_exact_predictions() {
+    use curvebook_doc::{FormulaTerm, GlmFamily, GlmSpec, ModelFormulaSpec, MultipleVariablesTable, VariableRole};
+
+    // Build training rows for `Y ~ ln(X) + Group` with 4 categorical levels and reference `"G1"`.
+    let levels = ["G0", "G1", "G2", "G3"];
+    let offsets = [-1.5, 0.0, 2.25, 4.0];
+    let build_sheet = |include_domain_errors: bool| {
+        let n_train = 16_usize;
+        let valid_oos: [(f64, &str); 4] = [(2.0, "G0"), (3.5, "G1"), (5.0, "G2"), (7.25, "G3")];
+        let extra = if include_domain_errors { 2 } else { 0 };
+        let total_rows = n_train + valid_oos.len() + 1 + extra;
+        let mut mv = MultipleVariablesTable::new(3, total_rows).unwrap();
+        mv.variables[0].title = String::from("Y");
+        mv.variables[1].title = String::from("X");
+        mv.variables[2].title = String::from("Group");
+        mv.variables[2].role = VariableRole::Categorical;
+        for r in 0..n_train {
+            let g = r % levels.len();
+            let x = 1.0 + (r as f64) * 0.75;
+            let noise = ((r % 3) as f64 - 1.0) * 0.05;
+            mv.variables[0].cells[r] = Cell::number(1.5 + 2.0 * x.ln() + offsets[g] + noise);
+            mv.variables[1].cells[r] = Cell::number(x);
+            mv.variables[2].cells[r] = Cell::text(levels[g]);
+        }
+        // Valid OOS rows (blank Y) + 1 unseen-level OOS row skipped prior to compilation.
+        for (i, &(x, grp)) in valid_oos.iter().enumerate() {
+            mv.variables[1].cells[n_train + i] = Cell::number(x);
+            mv.variables[2].cells[n_train + i] = Cell::text(grp);
+        }
+        mv.variables[1].cells[n_train + valid_oos.len()] = Cell::number(4.0);
+        mv.variables[2].cells[n_train + valid_oos.len()] = Cell::text("Unseen");
+        if include_domain_errors {
+            // Invalid domain for `ln(X)` forces per-row fallback while preserving all valid rows.
+            mv.variables[1].cells[n_train + valid_oos.len() + 1] = Cell::number(0.0);
+            mv.variables[2].cells[n_train + valid_oos.len() + 1] = Cell::text("G0");
+            mv.variables[1].cells[n_train + valid_oos.len() + 2] = Cell::number(-2.5);
+            mv.variables[2].cells[n_train + valid_oos.len() + 2] = Cell::text("G2");
+        }
+        DataSheet::new(SheetId::new("mv-oos-cmp"), "MV OOS", TableArchetype::MultipleVariables(mv)).unwrap()
+    };
+
+    let spec = AnalysisKind::GeneralizedLinearModel(GlmSpec {
+        family: GlmFamily::Linear,
+        response_column: 0,
+        predictor_columns: vec![1, 2],
+        reference_levels: vec![(2, String::from("G1"))],
+        formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Ln(1), FormulaTerm::Main(2)] }),
+        ..Default::default()
+    });
+    let res_batched = run_kind(&build_sheet(false), spec.clone()).unwrap();
+    let res_fallback = run_kind(&build_sheet(true), spec).unwrap();
+
+    let tab_batched = tab_by_id(&res_batched, "glm-oos-predictions");
+    let tab_fallback = tab_by_id(&res_fallback, "glm-oos-predictions");
+    assert_eq!(tab_batched.row_labels, vec!["Row 17", "Row 18", "Row 19", "Row 20"]);
+    assert_eq!(tab_fallback.row_labels, tab_batched.row_labels);
+    for r in 0..4 {
+        assert_approx(cell_num(&tab_fallback.rows[r][0]), cell_num(&tab_batched.rows[r][0]), 1e-12, "fallback OOS fit matches batched");
+    }
+}
+
+#[test]
+fn mv_glm_high_cardinality_categorical_and_oos_scale_cleanly() {
+    use curvebook_doc::{GlmFamily, GlmSpec, MultipleVariablesTable, VariableRole};
+
+    // 120 categorical levels * 3 training replicates + 360 OOS rows across all levels.
+    let n_levels = 120_usize;
+    let reps = 3_usize;
+    let n_train = n_levels * reps;
+    let mut mv = MultipleVariablesTable::new(2, n_train + n_train).unwrap();
+    mv.variables[0].title = String::from("Y");
+    mv.variables[1].title = String::from("Factor");
+    mv.variables[1].role = VariableRole::Categorical;
+    for lvl in 0..n_levels {
+        let lbl = format!("L{lvl:03}");
+        let mean_y = 10.0 + (lvl as f64) * 0.5;
+        for rep in 0..reps {
+            let r = lvl * reps + rep;
+            let delta = (rep as f64 - 1.0) * 0.25;
+            mv.variables[0].cells[r] = Cell::number(mean_y + delta);
+            mv.variables[1].cells[r] = Cell::text(lbl.clone());
+            mv.variables[1].cells[n_train + r] = Cell::text(lbl.clone());
+        }
+    }
+    let sheet = DataSheet::new(SheetId::new("mv-hi-cat"), "High Card GLM", TableArchetype::MultipleVariables(mv)).unwrap();
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            reference_levels: vec![(1, String::from("L050"))],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    let oos_tab = tab_by_id(&res, "glm-oos-predictions");
+    assert_eq!(oos_tab.rows.len(), n_train);
+    for lvl in 0..n_levels {
+        let expected = 10.0 + (lvl as f64) * 0.5;
+        assert_approx(cell_num(&oos_tab.rows[lvl * reps][0]), expected, 1e-8, "high-cardinality OOS prediction");
+    }
+}

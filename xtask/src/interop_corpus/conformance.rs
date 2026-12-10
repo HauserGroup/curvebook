@@ -954,20 +954,24 @@ pub(super) fn format_error_subclass(err: &curvebook_format::FormatError) -> Stri
                 DocError::TooManyDataSets { .. } => "TooManyDataSets",
                 DocError::TooManySubcolumns { .. } => "TooManySubcolumns",
                 DocError::TooManyCells { .. } => "TooManyCells",
+                DocError::ProjectCellTextTooLarge { .. } => "ProjectCellTextTooLarge",
                 DocError::TooManyLayoutItems { .. } => "TooManyLayoutItems",
                 DocError::TooManySheets { .. } => "TooManySheets",
                 DocError::TooManyImageAssets { .. } => "TooManyImageAssets",
+                DocError::ImageAssetsTooLarge { .. } => "ImageAssetsTooLarge",
                 DocError::TitleTooLong { .. } => "TitleTooLong",
                 DocError::InvalidSubcolumnCount { .. } => "InvalidSubcolumnCount",
                 DocError::IncompatibleSubcolumnMode { .. } => "IncompatibleSubcolumnMode",
                 DocError::SheetFrozen { .. } => "SheetFrozen",
                 DocError::CellOutOfBounds { .. } => "CellOutOfBounds",
                 DocError::InvalidCellValue { .. } => "InvalidCellValue",
+                DocError::InvalidGraphSpec { .. } => "InvalidGraphSpec",
                 DocError::SheetNotFound { .. } => "SheetNotFound",
                 DocError::SheetIndexOutOfBounds { .. } => "SheetIndexOutOfBounds",
                 DocError::DuplicateSheetId { .. } => "DuplicateSheetId",
                 DocError::InvalidConfidenceLevel { .. } => "InvalidConfidenceLevel",
                 DocError::InvalidAxisSegments { .. } => "InvalidAxisSegments",
+                DocError::InvalidAxisSegmentOrder { .. } => "InvalidAxisSegmentOrder",
                 DocError::IncompatibleRetargetTable { .. } => "IncompatibleRetargetTable",
             };
             format!("Doc:{sub}")
@@ -2170,7 +2174,10 @@ pub(super) fn format_error_class(err: &curvebook_format::FormatError) -> &'stati
         FormatError::XmlDepthExceeded { .. } => "XmlDepthExceeded",
         FormatError::UnsupportedFormat { .. } => "UnsupportedFormat",
         FormatError::InvalidPipeline { .. } => "InvalidPipeline",
+        FormatError::ExportRefused { .. } => "ExportRefused",
+        FormatError::InvalidJournal { .. } => "InvalidJournal",
         FormatError::JournalLimitExceeded { .. } => "JournalLimitExceeded",
+        FormatError::WorksheetRangeExceeded { .. } => "WorksheetRangeExceeded",
     }
 }
 

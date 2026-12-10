@@ -301,6 +301,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             weighted_ss: ds_ss,
             aic_c: None,
             bic: None,
+            likelihood_criteria_availability: config.likelihood_criteria_availability(),
             normality: None,
             normality_anderson_darling: None,
             normality_lilliefors_ks: None,
@@ -387,6 +388,7 @@ pub(in crate::solver) fn fit_plot_function_only(
         poisson_gof: None,
         aic_c: None,
         bic: None,
+        likelihood_criteria_availability: config.likelihood_criteria_availability(),
         parameters,
         fixed_constants: layout.fixed_constants,
         covariance: CovarianceDiagnostics {

@@ -16,8 +16,8 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::i18n::{normalize_locale, table_kind_label, tr};
 use crate::import_state::{
-    SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportPreviewState, SpreadsheetImportRequest, SpreadsheetImportTrigger,
-    SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
+    ImportState, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot,
+    SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
 };
 
 use super::form_ctx::FormCtx;
@@ -50,7 +50,7 @@ pub struct ImportPreviewEguiState {
 }
 
 impl ImportPreviewEguiState {
-    fn sync_drafts_from_state(&mut self, st: &SpreadsheetImportPreviewState) {
+    fn sync_drafts_from_state(&mut self, st: &ImportState) {
         self.synced_revision = st.revision;
         self.path_draft = st.file_path.clone();
         self.skip_rows_draft = st.skip_rows.to_string();
@@ -102,7 +102,7 @@ impl ImportPreviewEguiState {
         }
     }
 
-    fn preview_for(&mut self, st: &SpreadsheetImportPreviewState) -> SpreadsheetPreviewSnapshot {
+    fn preview_for(&mut self, st: &ImportState) -> SpreadsheetPreviewSnapshot {
         if self.cached_snapshot_revision == st.revision
             && let Some(ref snap) = self.cached_snapshot
         {
@@ -118,7 +118,7 @@ impl ImportPreviewEguiState {
 struct PreviewModalShared<'a> {
     app: &'a UiApp,
     ui_state: &'a mut ImportPreviewEguiState,
-    st: SpreadsheetImportPreviewState,
+    st: ImportState,
     dirty: bool,
     snapshot: SpreadsheetPreviewSnapshot,
     tokens: &'a Tokens,

@@ -22,8 +22,8 @@ use crate::dialogs_canvas::{
     FormatSelectedPointsState, InsertModelEquationDialogState, PageLayoutComposerState, PairwiseComparisonsState, PrintDialogState,
     RandomSampleRowsDialogState, RandomizeGroupsDialogState, SimulateDistributionsDialogState, VariableRoleFilter,
 };
-use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeState};
-use crate::import_preview_state::{SpreadsheetImportPreviewState, SpreadsheetImportRequest};
+use crate::grid_view::{ImportOriginKind, ImportReshapeState, ImportState};
+use crate::import_state::SpreadsheetImportRequest;
 use crate::power_wizard::PowerWizardState;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::{ActiveWorkspacePane, GallerySortOrder, NavigatorNestingMode};
@@ -343,13 +343,13 @@ pub enum UiIntent {
         is_live_link: bool,
         target_sheet_id: Option<SheetId>,
     },
-    UpdateImportWizard(Box<ImportPasteWizardState>),
+    UpdateImportWizard(Box<ImportState>),
     PasteClipboardIntoImportReshape,
     CloseImportWizard,
     /// Unified desktop spreadsheet import request (`R10.38`): host supplies the file chooser only
     /// when `request.needs_file()` is true, otherwise opens preview directly for `request.path`.
     RequestSpreadsheetImport(SpreadsheetImportRequest),
-    UpdateImportDataPreview(Box<SpreadsheetImportPreviewState>),
+    UpdateImportDataPreview(Box<ImportState>),
     LoadImportDataPreviewPath {
         path: String,
     },
@@ -541,6 +541,11 @@ pub enum UiIntent {
     OpenSheetFind,
     CloseSheetFind,
     RecordSearchRecent(Box<crate::search_engine::UnifiedSearchItem>),
+    /// Remove annotation `removed_idx` from `sheet_id` and reconcile canvas selection/editing state across split panes.
+    RemoveGraphAnnotation {
+        sheet_id: SheetId,
+        removed_idx: usize,
+    },
 }
 
 /// Outcome produced when committing a buffered [`UiIntent`].
@@ -805,6 +810,503 @@ impl PendingUiIntents {
         }
         if let Some(err) = first_err { Err(err) } else { Ok(outcomes) }
     }
+
+    /// Return `true` if any queued intent may mutate [`Session`] state (`CB-344`).
+    #[must_use]
+    pub fn may_mutate_session(&self) -> bool {
+        self.queue.iter().any(UiIntent::may_mutate_session)
+    }
+
+    /// Return `true` when this batch contains exactly one [`UiIntent::Exec`] or
+    /// [`UiIntent::EngineCommand`] eligible for incremental WAL persistence and every other
+    /// queued intent is pure UI shell state (`R30.15`, `CB-294`).
+    #[must_use]
+    pub fn is_single_replayable_engine_batch(&self) -> bool {
+        let mut eligible_engine_count = 0usize;
+        for intent in &self.queue {
+            if !intent.may_mutate_session() {
+                continue;
+            }
+            let eligible = match intent {
+                UiIntent::Exec(cmd) => is_incremental_wal_eligible_command(cmd.command_id()),
+                UiIntent::EngineCommand { command_id, .. } => is_incremental_wal_eligible_command(command_id),
+                _ => false,
+            };
+            if !eligible {
+                return false;
+            }
+            eligible_engine_count += 1;
+            if eligible_engine_count > 1 {
+                return false;
+            }
+        }
+        eligible_engine_count == 1
+    }
+
+    /// Commit a batch satisfying [`Self::is_single_replayable_engine_batch`] by routing its single
+    /// engine command directly through `Session`'s atomic incremental WAL path
+    /// (`execute_and_record` / `execute_typed_and_record`), avoiding both full
+    /// [`UiApp::snapshot_for_rollback`] cloning and full `.curvebook` checkpoint serialization
+    /// (`R30.15`, `CB-294`, `CB-344`).
+    ///
+    /// # Errors
+    /// Returns `Err(String)` only when crash-recovery journaling fails, after rolling back the
+    /// engine mutation and any preceding pure-UI intents in the batch (`R17.11`). Engine command
+    /// validation or precondition errors are returned inside `Ok(IncrementalIntentBatchCommit)`
+    /// matching [`Self::commit_all_if_settled`].
+    pub fn commit_single_replayable_with_journal<B: curvebook_format::JournalBackend>(
+        &mut self,
+        app: &mut UiApp,
+        journal_slot: &mut Option<curvebook_format::CrashRecoveryJournal<B>>,
+    ) -> Result<IncrementalIntentBatchCommit, String> {
+        let Some(engine_idx) = self.queue.iter().position(UiIntent::may_mutate_session) else {
+            return Ok(IncrementalIntentBatchCommit { batch: self.commit_all_if_settled(app, false), mutated_command_id: None });
+        };
+        let pending = std::mem::take(&mut self.queue);
+        let pre_engine_shell_snap = (engine_idx > 0).then(|| app.snapshot_ui_shell());
+        let mut results = Vec::with_capacity(pending.len());
+        let mut had_error = false;
+        let mut mutated_command_id = None;
+        for (idx, intent) in pending.into_iter().enumerate() {
+            // Preserve active modal state when a preceding commit intent in the same batch fails (`AUD-10-22`).
+            if matches!(intent, UiIntent::CloseAllModals) && had_error {
+                continue;
+            }
+            if idx == engine_idx {
+                match apply_incremental_engine_intent(app, intent, journal_slot) {
+                    Ok((res, mutated_cmd)) => {
+                        if res.is_err() {
+                            had_error = true;
+                        }
+                        mutated_command_id = mutated_cmd;
+                        results.push(res);
+                    }
+                    Err(journal_err) => {
+                        if let Some(snap) = pre_engine_shell_snap {
+                            app.restore_ui_shell(snap);
+                        }
+                        return Err(journal_err);
+                    }
+                }
+            } else {
+                let res = executors::apply_single_ui_intent(app, intent);
+                if res.is_err() {
+                    had_error = true;
+                }
+                results.push(res);
+            }
+        }
+        let batch = UiIntentBatchResult { results };
+        if let Some(summary) = batch.first_error_summary(&app.locale) {
+            app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
+        }
+        app.sync_views();
+        app.egui_views.sync_history_with_document(app.session.document());
+        Ok(IncrementalIntentBatchCommit { batch, mutated_command_id })
+    }
+}
+
+/// Result of committing a single replayable engine command batch with incremental WAL persistence (`R30.15`).
+#[derive(Debug)]
+pub struct IncrementalIntentBatchCommit {
+    /// Per-intent commit outcomes, matching [`PendingUiIntents::commit_all_if_settled`].
+    pub batch: UiIntentBatchResult,
+    /// Command ID of the engine command when it succeeded with `outcome.mutated == true`.
+    pub mutated_command_id: Option<String>,
+}
+
+impl UiIntent {
+    /// Return `true` if committing this intent can mutate [`Session`] state (requiring rollback
+    /// protection or WAL journaling when crash recovery is active; `CB-344`).
+    ///
+    /// Uses an exhaustive match without wildcards so any future `UiIntent` variant must be
+    /// explicitly classified.
+    #[must_use]
+    pub fn may_mutate_session(&self) -> bool {
+        match self {
+            Self::Exec(_)
+            | Self::EngineCommand { .. }
+            | Self::EngineCommandGroup { .. }
+            | Self::UiCommand { .. }
+            | Self::RequestDeleteSheet { .. }
+            | Self::RemoveGraphAnnotation { .. }
+            | Self::SetConvertArchetypeTarget { .. }
+            | Self::SetConvertArchetypeSubcolumnMode { .. }
+            | Self::RequestTableSubcolumnMode { .. }
+            | Self::ConfirmTableSubcolumnMode { .. }
+            | Self::ApplyManageVarRecodes { .. }
+            | Self::ApplyManageVarOrder { .. }
+            | Self::CancelManageVariables { .. }
+            | Self::CommitImportDataPreview
+            | Self::GridCutSelection
+            | Self::GridPasteFromClipboard { .. }
+            | Self::GridPasteTransposeFromClipboard { .. }
+            | Self::PasteXCellText { .. }
+            | Self::CanvasPaste { .. }
+            | Self::PasteImageFromClipboard { .. }
+            | Self::CommitPowerWizard { .. }
+            | Self::PlaceSelectedOntoNewLayout { .. }
+            | Self::ResolveUnsavedChanges { .. }
+            | Self::ExecuteFindReplace { .. }
+            | Self::CommitFormulaBar
+            | Self::HistoryBack
+            | Self::HistoryForward
+            | Self::JumpToDataColumn { .. } => true,
+            Self::DialogButtonAction { action } => !action.trim().eq_ignore_ascii_case("cancel"),
+            Self::SetTheme(_)
+            | Self::SetLocale(_)
+            | Self::SetUiScale(_)
+            | Self::SelectGridCell { .. }
+            | Self::SelectXCell { .. }
+            | Self::ExtendGridSelection { .. }
+            | Self::ToggleGridCell { .. }
+            | Self::SetRowTitlesCollapsed { .. }
+            | Self::DialogWidgetClick { .. }
+            | Self::SetTextFieldBuffer { .. }
+            | Self::OpenProjectFile { .. }
+            | Self::ClearRecentItems
+            | Self::CopyResultTable { .. }
+            | Self::SetFloatingNotePosition { .. }
+            | Self::ToggleFloatingNoteCollapsed { .. }
+            | Self::ClearHookPickerSearch
+            | Self::AnalyzePicker(_)
+            | Self::StatParams(_)
+            | Self::SelectResultTab { .. }
+            | Self::SetResultReportOptions { .. }
+            | Self::OpenGraphInspector { .. }
+            | Self::SetFocusPane { .. }
+            | Self::SetCanvasZoom { .. }
+            | Self::ToggleNavigatorSection { .. }
+            | Self::SetNavigatorSectionCollapsed { .. }
+            | Self::SetNavigatorNestedParentCollapsed { .. }
+            | Self::SetNavigatorSearch { .. }
+            | Self::SetNavigatorNesting { .. }
+            | Self::SetSplitRatio { .. }
+            | Self::ToggleInspectorPin
+            | Self::SwitchInspectorTarget { .. }
+            | Self::SetPreviewFilter { .. }
+            | Self::SetCompactToolbar { .. }
+            | Self::SetPaletteOpen { .. }
+            | Self::OpenCheckpointsDialog
+            | Self::SetLauncherOpen { .. }
+            | Self::SyncLeadingWidth { .. }
+            | Self::SyncTrailingWidth { .. }
+            | Self::ToggleLeadingCollapsedRail
+            | Self::ToggleTrailingCollapsedRail
+            | Self::OpenInspector
+            | Self::DismissDiagnosticBanner { .. }
+            | Self::DismissFigureExportWarning
+            | Self::DismissStatusBanner
+            | Self::OpenCitationUrl
+            | Self::OpenRepositoryUrl
+            | Self::OpenHelpEmail
+            | Self::OpenManualWebsite
+            | Self::OpenGitHubIssues
+            | Self::OpenHelpLinksModal
+            | Self::OpenRetargetDialog { .. }
+            | Self::BrushPoint { .. }
+            | Self::AddBrushedPoint { .. }
+            | Self::ClearBrush
+            | Self::SetRetargetSelectedDatasets { .. }
+            | Self::UpdateImportReshapeState(_)
+            | Self::SetImportReshapePlateValuesText { .. }
+            | Self::SetExcludeWithReason { .. }
+            | Self::UpdateFormatSelectedPointsState(_)
+            | Self::UpdateInsertModelEquationState(_)
+            | Self::SetCommandPaletteQuery { .. }
+            | Self::SetCommandPaletteSelection { .. }
+            | Self::TriggerEasterEgg(_)
+            | Self::SetHookPickerSearch { .. }
+            | Self::SetCheckpointsDraft { .. }
+            | Self::CloseAllModals
+            | Self::OpenManageVariables { .. }
+            | Self::SelectManageVarColumn { .. }
+            | Self::StageManageVarRecode { .. }
+            | Self::ClearManageVarRecodes
+            | Self::CloseManageVariables
+            | Self::OpenImportWizard { .. }
+            | Self::UpdateImportWizard(_)
+            | Self::PasteClipboardIntoImportReshape
+            | Self::CloseImportWizard
+            | Self::RequestSpreadsheetImport(_)
+            | Self::UpdateImportDataPreview(_)
+            | Self::LoadImportDataPreviewPath { .. }
+            | Self::OpenPlateMapFromImportPreview
+            | Self::CloseImportDataPreview
+            | Self::SavePlateMapFile { .. }
+            | Self::LoadPlateMapFile { .. }
+            | Self::LoadPlateLayoutFromSheet { .. }
+            | Self::ApplyPlateGridsText { .. }
+            | Self::OpenTransformModal { .. }
+            | Self::CloseTransformModal
+            | Self::GridCopySelection
+            | Self::WorkspaceCopy { .. }
+            | Self::SyncResultSelection { .. }
+            | Self::SetAnalyzeQuery { .. }
+            | Self::SetAnalyzeSelectedDatasets { .. }
+            | Self::SetEditParamsDraft { .. }
+            | Self::SetEditParamsActiveTab { .. }
+            | Self::SetEditParamsConfidence { .. }
+            | Self::SaveEditParamsAsDefault
+            | Self::SelectRetargetSource { .. }
+            | Self::SelectHookConstant { .. }
+            | Self::UnlinkHookConstant
+            | Self::UpdatePowerWizardState(_)
+            | Self::UpdateChangeGraphTypeState(_)
+            | Self::UpdateBubblePlotState(_)
+            | Self::UpdatePairwiseState(_)
+            | Self::UpdatePageLayoutState(_)
+            | Self::UpdateExportFigureState(_)
+            | Self::UpdateExportPptxState(_)
+            | Self::UpdateExportDocxState(_)
+            | Self::SaveExportFigureDefault
+            | Self::UpdatePrintDialogState(_)
+            | Self::UpdateCreateGraphState(_)
+            | Self::UpdateEqualizeScalingState(_)
+            | Self::UpdateFormatEmbeddedTableState(_)
+            | Self::UpdateFormatImageState(_)
+            | Self::UpdateApplyStyleState(_)
+            | Self::UpdateRandomizeGroupsState(_)
+            | Self::UpdateRandomSampleRowsState(_)
+            | Self::UpdateSimulateDistributionsState(_)
+            | Self::SetGallerySelection { .. }
+            | Self::SetGalleryViewOptions { .. }
+            | Self::OpenExportFigure { .. }
+            | Self::OpenPrintForSheets { .. }
+            | Self::OpenCsvExportForSheets { .. }
+            | Self::OpenPreferences { .. }
+            | Self::ClosePreferences { .. }
+            | Self::SetShortcutBinding { .. }
+            | Self::ResetShortcutBinding { .. }
+            | Self::UpdatePreferencesDraft(_)
+            | Self::ResolveWriteConflict { .. }
+            | Self::OpenFindReplace { .. }
+            | Self::CloseFindReplace
+            | Self::CloseShellActionModal
+            | Self::CopyImportWarnings
+            | Self::UpdateCsvExportOptions(_)
+            | Self::SetFormulaBarInput { .. }
+            | Self::CancelFormulaBar
+            | Self::AcceptFormulaBarCompletion
+            | Self::CanvasPinchZoom { .. }
+            | Self::CanvasPanDelta { .. }
+            | Self::OpenPaletteWithQuery { .. }
+            | Self::OpenAnalyzeWithCatalog { .. }
+            | Self::OpenFitWithEquation { .. }
+            | Self::OpenSheetFind
+            | Self::CloseSheetFind
+            | Self::RecordSearchRecent(_) => false,
+        }
+    }
+}
+
+fn is_incremental_wal_eligible_command(command_id: &str) -> bool {
+    if matches!(command_id, "project.save" | "project.new" | "file.new" | "project.open" | "project.instantiateTemplate") {
+        return false;
+    }
+    if Session::command_requires_wal_checkpoint(command_id) {
+        return false;
+    }
+    let Some(spec) = curvebook_engine::cmd::registry().get(command_id) else {
+        return false;
+    };
+    let forbidden = curvebook_engine::cmd::Effects::READS_FILESYSTEM
+        .with(curvebook_engine::cmd::Effects::WRITES_FILESYSTEM)
+        .with(curvebook_engine::cmd::Effects::LAUNCHES_PROCESS);
+    !spec.effects.intersects(forbidden)
+}
+
+fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&SheetId>) {
+    let Some(active_id) = active_id.map(|id| id.as_str().to_owned()) else {
+        return;
+    };
+    match cmd {
+        EngineCommand::SheetDuplicate(p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+        EngineCommand::SheetDuplicateFamily(p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+        EngineCommand::SheetDelete(p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+        EngineCommand::SheetFreeze(p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+        EngineCommand::SheetUnfreeze(p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+        EngineCommand::SheetAddFloatingNote(p) if p.sheet_id.trim().is_empty() => p.sheet_id = active_id,
+        _ => {}
+    }
+}
+
+fn fill_default_sheet_id_for_wire(command_id: &str, params: &mut serde_json::Value, active_id: Option<&SheetId>) {
+    if matches!(
+        command_id,
+        "sheet.duplicate" | "sheet.duplicateFamily" | "sheet.delete" | "sheet.freeze" | "sheet.unfreeze" | "sheet.addFloatingNote"
+    ) && params.get("sheet_id").is_none()
+        && let Some(active_id) = active_id
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert(String::from("sheet_id"), serde_json::Value::String(active_id.as_str().to_owned()));
+    }
+}
+
+fn finish_incremental_engine_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>) {
+    if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
+        crate::interaction::clear_inspector_axis_buffers(app);
+    }
+    if command_id == "sheet.select"
+        && let Some(active_id) = app.session.document().active_sheet_id.clone()
+    {
+        app.sync_split_after_sheet_select(prev_active_id);
+        let doc = app.session.document().clone();
+        app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &active_id, false);
+    } else if command_id == "sheet.delete" {
+        let doc = app.session.document().clone();
+        app.split.sync_pin_invariants(&doc);
+    }
+}
+
+struct JournalTouchTracker<'a, B> {
+    inner: B,
+    touched: &'a std::cell::Cell<bool>,
+}
+
+impl<B: curvebook_format::JournalBackend> curvebook_format::JournalBackend for JournalTouchTracker<'_, B> {
+    fn acquire_lease(
+        &mut self,
+        lease: &curvebook_format::JournalLockLease,
+        now_epoch_ms: u64,
+    ) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &curvebook_format::JournalLockLease, now_epoch_ms: u64) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn write_snapshot_with_seq_outcome(
+        &mut self,
+        bytes: &[u8],
+        covered_seq: u64,
+    ) -> Result<curvebook_format::SnapshotPublishOutcome, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.write_snapshot_with_seq_outcome(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.read_snapshot_covered_seq()
+    }
+
+    fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.read_journal_bytes()
+    }
+
+    fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.open_journal_stream(max_bytes)
+    }
+
+    fn take_recovery_warnings(&mut self) -> Vec<curvebook_format::JournalRecoveryWarning> {
+        self.touched.set(true);
+        self.inner.take_recovery_warnings()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), curvebook_format::FormatError> {
+        self.touched.set(true);
+        self.inner.clear_journal()
+    }
+}
+
+fn apply_incremental_engine_intent<B: curvebook_format::JournalBackend>(
+    app: &mut UiApp,
+    intent: UiIntent,
+    journal_slot: &mut Option<curvebook_format::CrashRecoveryJournal<B>>,
+) -> Result<(Result<UiIntentOutcome, EngineError>, Option<String>), String> {
+    let prev_active_id = app.session.document().active_sheet_id.clone();
+    let (command_id, exec_result, journal_touched) = match intent {
+        UiIntent::Exec(mut cmd) => {
+            fill_default_sheet_id_for_exec(&mut cmd, prev_active_id.as_ref());
+            let command_id = cmd.command_id().to_owned();
+            let touched = std::cell::Cell::new(false);
+            let res = if let Some(journal) = journal_slot.take() {
+                let mut tracked = journal.map_backend(|inner| JournalTouchTracker { inner, touched: &touched });
+                let res = app.execute_session_typed_cmd_with_journal(&mut tracked, *cmd);
+                *journal_slot = Some(tracked.map_backend(|t| t.inner));
+                res
+            } else {
+                app.execute_session_typed_cmd(*cmd)
+            };
+            (command_id, res, touched.get())
+        }
+        UiIntent::EngineCommand { command_id, mut params } => {
+            fill_default_sheet_id_for_wire(&command_id, &mut params, prev_active_id.as_ref());
+            let touched = std::cell::Cell::new(false);
+            let res = if let Some(journal) = journal_slot.take() {
+                let mut tracked = journal.map_backend(|inner| JournalTouchTracker { inner, touched: &touched });
+                let res = app.execute_session_ui_cmd_with_journal(&mut tracked, &command_id, params);
+                *journal_slot = Some(tracked.map_backend(|t| t.inner));
+                res
+            } else {
+                app.execute_session_ui_cmd(&command_id, params)
+            };
+            (command_id, res, touched.get())
+        }
+        other => {
+            let res = executors::apply_single_ui_intent(app, other);
+            return Ok((res, None));
+        }
+    };
+    match exec_result {
+        Ok(outcome) => {
+            let mutated_cmd = outcome.mutated.then(|| command_id.clone());
+            finish_incremental_engine_side_effects(app, &command_id, prev_active_id.as_ref());
+            Ok((Ok(UiIntentOutcome::Engine { command_id, outcome }), mutated_cmd))
+        }
+        Err(err) if journal_touched => Err(err.to_string()),
+        Err(err) => Ok((Err(err), None)),
+    }
 }
 
 #[cfg(test)]
@@ -1036,6 +1538,146 @@ mod tests {
         let out_about = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
         assert_eq!(out_about.action, "dialog.closed");
         assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::None));
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_wal_batch_classification_commit_and_journal_rollback() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_format::{CrashRecoveryJournal, FormatError, JournalBackend, JournalLockLease, MemoryJournalBackend};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct CountingBackend {
+            inner: MemoryJournalBackend,
+            fail_append: Arc<AtomicBool>,
+            appends: Arc<AtomicUsize>,
+            snapshots: Arc<AtomicUsize>,
+        }
+
+        impl JournalBackend for CountingBackend {
+            fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+                self.inner.acquire_lease(lease, now_epoch_ms)
+            }
+            fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+                self.inner.renew_lease(lease, now_epoch_ms)
+            }
+            fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+                self.inner.release_lease(owner_id)
+            }
+            fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+                self.inner.read_lease()
+            }
+            fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+                self.snapshots.fetch_add(1, Ordering::AcqRel);
+                self.inner.write_snapshot_atomic(bytes)
+            }
+            fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+                self.snapshots.fetch_add(1, Ordering::AcqRel);
+                self.inner.write_snapshot_with_seq(bytes, covered_seq)
+            }
+            fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+                self.inner.read_snapshot()
+            }
+            fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+                self.inner.read_snapshot_covered_seq()
+            }
+            fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+                self.inner.clear_snapshot_covered_seq()
+            }
+            fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+                if self.fail_append.load(Ordering::Acquire) {
+                    return Err(FormatError::Io(String::from("injected append failure")));
+                }
+                self.appends.fetch_add(1, Ordering::AcqRel);
+                self.inner.append_journal_line(ndjson_line)
+            }
+            fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+                self.inner.read_journal_bytes()
+            }
+            fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+                self.inner.replace_journal_bytes_atomic(bytes)
+            }
+            fn clear_journal(&mut self) -> Result<(), FormatError> {
+                self.inner.clear_journal()
+            }
+        }
+
+        // 1. Classification checks.
+        let mut pure_ui = PendingUiIntents::new();
+        pure_ui.push(UiIntent::SelectGridCell { sheet_id: None, coord: curvebook_tools::GridCellCoord::new(0, 0, 0) });
+        pure_ui.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        assert!(!pure_ui.may_mutate_session());
+        assert!(!pure_ui.is_single_replayable_engine_batch());
+
+        let mut single_edit = PendingUiIntents::new();
+        single_edit.push(UiIntent::SelectGridCell { sheet_id: None, coord: curvebook_tools::GridCellCoord::new(0, 0, 0) });
+        single_edit.push_engine("table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "value": 7.5 }));
+        assert!(single_edit.may_mutate_session());
+        assert!(single_edit.is_single_replayable_engine_batch());
+
+        let mut undo_batch = PendingUiIntents::new();
+        undo_batch.push_engine("edit.undo", json!({}));
+        assert!(undo_batch.may_mutate_session());
+        assert!(!undo_batch.is_single_replayable_engine_batch());
+
+        let mut save_batch = PendingUiIntents::new();
+        save_batch.push_engine("project.save", json!({ "path": "out.curvebook" }));
+        assert!(!save_batch.is_single_replayable_engine_batch());
+
+        let mut two_edits = PendingUiIntents::new();
+        two_edits.push_engine("table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "value": 1.0 }));
+        two_edits.push_engine("table.setCell", json!({ "sheet_id": "ds-1", "row": 1, "col": 0, "value": 2.0 }));
+        assert!(!two_edits.is_single_replayable_engine_batch());
+
+        // 2. Incremental WAL commit appends without checkpointing.
+        let mut app = UiApp::new();
+        let _ = app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "cols": 1, "rows": 3 }))?;
+        let fail_append = Arc::new(AtomicBool::new(false));
+        let appends = Arc::new(AtomicUsize::new(0));
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let backend = CountingBackend {
+            inner: MemoryJournalBackend::new(),
+            fail_append: Arc::clone(&fail_append),
+            appends: Arc::clone(&appends),
+            snapshots: Arc::clone(&snapshots),
+        };
+        let (mut journal, _) = CrashRecoveryJournal::open_or_recover(backend, "test-inc", 60_000, 1_000)?;
+        app.session().checkpoint_journal(&mut journal)?;
+        assert_eq!(snapshots.load(Ordering::Acquire), 1);
+        let mut journal_slot = Some(journal);
+
+        let committed = single_edit.commit_single_replayable_with_journal(&mut app, &mut journal_slot)?;
+        assert_eq!(committed.mutated_command_id.as_deref(), Some("table.setCell"));
+        assert_eq!(committed.batch.error_count(), 0);
+        assert_eq!(appends.load(Ordering::Acquire), 1);
+        assert_eq!(snapshots.load(Ordering::Acquire), 1, "incremental WAL must not trigger full checkpoint");
+        assert!(journal_slot.is_some());
+
+        // 3. Engine command failure returns Ok(batch) (not Err), leaves journal untouched, and skips CloseAllModals.
+        app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::About;
+        let mut bad_cmd = PendingUiIntents::new();
+        bad_cmd.push_engine("sheet.rename", json!({ "sheet_id": "ds-1", "title": "   " }));
+        bad_cmd.push(UiIntent::CloseAllModals);
+        let err_commit = bad_cmd.commit_single_replayable_with_journal(&mut app, &mut journal_slot)?;
+        assert!(err_commit.mutated_command_id.is_none());
+        assert_eq!(err_commit.batch.error_count(), 1);
+        assert_eq!(appends.load(Ordering::Acquire), 1);
+        assert_eq!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::About);
+
+        // 4. Journal append failure rolls back both the engine mutation and preceding pure-UI intent.
+        fail_append.store(true, Ordering::Release);
+        let seq_before = app.mutation_seq();
+        let prev_focus = app.focus_widget_id.clone();
+        let mut failing_edit = PendingUiIntents::new();
+        failing_edit.push(UiIntent::SelectGridCell { sheet_id: None, coord: curvebook_tools::GridCellCoord::new(2, 0, 0) });
+        failing_edit.push_engine("table.setCell", json!({ "sheet_id": "ds-1", "row": 2, "col": 0, "value": 99.0 }));
+        let err = failing_edit.commit_single_replayable_with_journal(&mut app, &mut journal_slot).expect_err("journal failure must return Err");
+        assert!(err.contains("injected append failure"));
+        assert!(journal_slot.is_some(), "journal must be restored after error");
+        assert_eq!(app.mutation_seq(), seq_before);
+        assert_eq!(app.focus_widget_id, prev_focus);
+        let ds = app.document().data_sheet(&curvebook_doc::SheetId::new("ds-1")).ok_or("missing ds-1")?;
+        assert_eq!(ds.cell(curvebook_doc::CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), None);
         Ok(())
     }
 }

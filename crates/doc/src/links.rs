@@ -282,6 +282,21 @@ impl LinkedDataRegion {
         self.owned_cells.as_ref().is_some_and(Vec::is_empty)
     }
 
+    /// Build an `O(1)` lookup set for sparse [`Self::owned_cells`] footprints (`None` for dense ranges).
+    #[must_use]
+    pub fn owned_cells_set(&self) -> Option<HashSet<CellCoord>> {
+        self.owned_cells.as_ref().map(|coords| coords.iter().copied().collect())
+    }
+
+    /// Whether `coord` is owned by this linked region using a pre-indexed sparse `owned_set` when available.
+    #[must_use]
+    pub fn owns_coord_with_set(&self, coord: CellCoord, owned_set: Option<&HashSet<CellCoord>>) -> bool {
+        if let Some(set) = owned_set {
+            return set.contains(&coord);
+        }
+        self.owns_coord(coord)
+    }
+
     /// Whether `coord` is owned by this linked region (respecting empty and sparse/ragged footprints).
     #[must_use]
     pub fn owns_coord(&self, coord: CellCoord) -> bool {
@@ -295,6 +310,45 @@ impl LinkedDataRegion {
         let (min_cs, max_cs) = if a_cs <= b_cs { (a_cs, b_cs) } else { (b_cs, a_cs) };
         let cs = (coord.col, coord.subcol);
         coord.row >= min_r && coord.row <= max_r && cs >= min_cs && cs <= max_cs
+    }
+
+    /// Whether this linked region owns at least one cell inside the inclusive rectangular box
+    /// `(start.row..=end.row) x (start.col..=end.col) x (start.subcol..=end.subcol)`.
+    #[must_use]
+    pub fn overlaps_cell_box(&self, range: SheetCellRange) -> bool {
+        let r0 = range.start.row.min(range.end.row);
+        let r1 = range.start.row.max(range.end.row);
+        let c0 = range.start.col.min(range.end.col);
+        let c1 = range.start.col.max(range.end.col);
+        let s0 = range.start.subcol.min(range.end.subcol);
+        let s1 = range.start.subcol.max(range.end.subcol);
+        if let Some(coords) = &self.owned_cells {
+            return coords
+                .iter()
+                .any(|&coord| coord.row >= r0 && coord.row <= r1 && coord.col >= c0 && coord.col <= c1 && coord.subcol >= s0 && coord.subcol <= s1);
+        }
+        let min_r = self.target_range.start.row.min(self.target_range.end.row);
+        let max_r = self.target_range.start.row.max(self.target_range.end.row);
+        if r0 > max_r || min_r > r1 {
+            return false;
+        }
+        let a_cs = (self.target_range.start.col, self.target_range.start.subcol);
+        let b_cs = (self.target_range.end.col, self.target_range.end.subcol);
+        let ((rc0, rs0), (rc1, rs1)) = if a_cs <= b_cs { (a_cs, b_cs) } else { (b_cs, a_cs) };
+        let col_lo = c0.max(rc0);
+        let col_hi = c1.min(rc1);
+        if col_lo > col_hi {
+            return false;
+        }
+        if col_lo.saturating_add(1) < col_hi {
+            return true;
+        }
+        let col_overlaps = |c: usize| {
+            let sub_lo = s0.max(if c == rc0 { rs0 } else { 0 });
+            let sub_hi = s1.min(if c == rc1 { rs1 } else { usize::MAX });
+            sub_lo <= sub_hi
+        };
+        col_overlaps(col_lo) || (col_hi != col_lo && col_overlaps(col_hi))
     }
 }
 
@@ -633,6 +687,36 @@ impl DataSheet {
             self.exclusion_notes.retain(|entry| entry.coord != coord);
         }
         Ok(())
+    }
+
+    /// Non-destructively set or clear the exclusion mask for multiple cells in one batch
+    /// (`table.excludeCells`). Enforces freeze state and bounds upfront, and prunes cleared
+    /// [`CellExclusionNote`] entries once for the batch instead of scanning per cell.
+    pub fn set_excluded_batch(&mut self, coords: impl IntoIterator<Item = CellCoord>, excluded: bool) -> Result<usize, DocError> {
+        self.ensure_mutable()?;
+        let coords: Vec<CellCoord> = coords.into_iter().collect();
+        for &coord in &coords {
+            if self.archetype.data_cell(coord).is_none() {
+                return Err(DocError::CellOutOfBounds { row: coord.row, col: coord.col, subcol: coord.subcol });
+            }
+        }
+        let prune_notes = !excluded && !self.exclusion_notes.is_empty();
+        let mut cleared_exclusion_coords: HashSet<CellCoord> = if prune_notes { HashSet::with_capacity(coords.len()) } else { HashSet::new() };
+        let mut count = 0usize;
+        for coord in coords {
+            let Some(slot) = self.archetype.data_cell_mut(coord) else {
+                return Err(DocError::CellOutOfBounds { row: coord.row, col: coord.col, subcol: coord.subcol });
+            };
+            slot.excluded = excluded;
+            if prune_notes {
+                cleared_exclusion_coords.insert(coord);
+            }
+            count = count.saturating_add(1);
+        }
+        if !cleared_exclusion_coords.is_empty() {
+            self.exclusion_notes.retain(|entry| !cleared_exclusion_coords.contains(&entry.coord));
+        }
+        Ok(count)
     }
 
     /// Non-destructively mark `coord` excluded together with an auditable [`CellExclusionNote`] (`QOL-3`).

@@ -1,14 +1,15 @@
 use crate::common::{build_zip_entries, col_sheet, make_result_sheet, pzfx_doc, pzfx_tables, result_sheet_with_kind, rnum, xlsx_single_sheet_zip};
 use curvebook_doc::{
     AnalysisKind, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, FittedCurveOverlay, OneWayAnovaSpec,
-    PairwiseComparisonRecord, ResultCell, ResultScalarEntry, ResultStatus, ResultTab, ResultTabKind, SheetId, SourceCellId, SubcolumnMode,
-    TableArchetype, TableKind, VariableRole,
+    PairwiseComparisonRecord, ResultCell, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId,
+    SourceCellId, SubcolumnMode, TableArchetype, TableKind, VariableRole,
 };
 use curvebook_format::xml::decode_xml_entities;
 use curvebook_format::{
-    CsvOptions, FormatError, ImportWarningKind, XmlLimits, ZipLimits, export_result_sheet_json, export_result_sheet_tidy_csv, export_result_tab_csv,
-    import_prism_bytes, import_prism_bytes_with_limits, import_pzfx_str, import_xlsx_bytes, parse_delimited_records, parse_xml,
-    parse_xml_with_limits,
+    CsvOptions, FormatError, ImportWarningKind, XmlLimits, ZipLimits, export_result_sheet_json, export_result_sheet_tidy_csv,
+    export_result_sheet_tidy_csv_with_neutralization, export_result_tab_csv, export_result_tab_csv_with_neutralization, import_prism_bytes,
+    import_prism_bytes_with_limits, import_pzfx_str, import_xlsx_bytes, parse_delimited_records, parse_xml, parse_xml_with_limits,
+    write_delimited_records,
 };
 use serde_json::json;
 
@@ -269,4 +270,515 @@ fn result_exports_preserve_outliers_pred_bands_footnotes_and_analyzable_data() {
         ct.data_sets[0].cells[0][0] = Cell { value: CellValue::Number(f64::NAN), excluded: false };
     }
     assert!(matches!(export_result_sheet_json(&rs, false), Err(FormatError::NonFiniteFloat { .. })));
+}
+
+#[test]
+fn result_csv_and_tidy_csv_streaming_match_rfc4180_whitespace_and_neutralization_oracle() {
+    fn ref_neutralize(raw: &str, neutralize: bool) -> String {
+        if neutralize && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{raw}") } else { raw.to_owned() }
+    }
+    fn ref_float(val: Option<f64>, opts: &CsvOptions) -> String {
+        let Some(v) = val.filter(|x| x.is_finite()) else {
+            return String::new();
+        };
+        let clean = if v == 0.0 { 0.0 } else { v };
+        let s = format!("{clean}");
+        if opts.decimal_separator == ',' { s.replace('.', ",") } else { s }
+    }
+    fn ref_ci(bound: CiBound, opts: &CsvOptions) -> String {
+        match bound {
+            CiBound::Finite(v) => ref_float(Some(v), opts),
+            CiBound::Open => String::from("Open"),
+            CiBound::Unavailable => String::from("Unavailable"),
+        }
+    }
+    fn ref_cell_display(cell: &ResultCell, opts: &CsvOptions, neutralize: bool) -> String {
+        match cell {
+            ResultCell::Empty => String::new(),
+            ResultCell::Number { value, prefix, units } => {
+                let num = ref_float(Some(*value), opts);
+                let has_prefix = prefix.as_deref().is_some_and(|p| !p.is_empty());
+                let has_units = units.as_deref().is_some_and(|u| !u.is_empty());
+                if !has_prefix && !has_units {
+                    return num;
+                }
+                let mut out = String::new();
+                if let Some(p) = prefix {
+                    out.push_str(p);
+                }
+                out.push_str(&num);
+                if let Some(u) = units
+                    && !u.is_empty()
+                {
+                    out.push(' ');
+                    out.push_str(u);
+                }
+                ref_neutralize(&out, neutralize)
+            }
+            ResultCell::Integer(n) => n.to_string(),
+            ResultCell::ConfidenceInterval { lower, upper } => format!("[{}, {}]", ref_ci(*lower, opts), ref_ci(*upper, opts)),
+            ResultCell::PValue { formatted, stars, .. } => {
+                let localized = if opts.decimal_separator == ',' { formatted.replace('.', ",") } else { formatted.clone() };
+                let raw = if stars.is_empty() { localized } else { format!("{localized} ({stars})") };
+                ref_neutralize(&raw, neutralize)
+            }
+            ResultCell::Text(s) => ref_neutralize(s, neutralize),
+            ResultCell::Boolean(b) => b.to_string(),
+        }
+    }
+    fn ref_export_tab(tab: &ResultTab, opts: &CsvOptions, neutralize: bool) -> String {
+        let mut rows = Vec::new();
+        let include_row_labels = !tab.row_labels.is_empty();
+        let mut header = Vec::new();
+        if include_row_labels {
+            header.push(String::from("Row"));
+        }
+        header.extend(tab.column_headers.iter().map(|h| ref_neutralize(h, neutralize)));
+        rows.push(header);
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            let mut out = Vec::new();
+            if include_row_labels {
+                out.push(ref_neutralize(tab.row_labels.get(r_idx).map(String::as_str).unwrap_or(""), neutralize));
+            }
+            for cell in row {
+                out.push(ref_cell_display(cell, opts, neutralize));
+            }
+            rows.push(out);
+        }
+        write_delimited_records(&rows, opts)
+    }
+    fn ref_export_tidy(sheet: &ResultSheet, opts: &CsvOptions, neutralize: bool) -> String {
+        let mut rows: Vec<Vec<String>> = vec![
+            [
+                "result_id",
+                "analysis_title",
+                "record_type",
+                "tab_id",
+                "tab_title",
+                "tab_kind",
+                "row_label",
+                "col_header",
+                "value_text",
+                "numeric_value",
+                "prefix",
+                "units",
+                "raw_p_or_q",
+                "stars",
+                "ci_lower",
+                "ci_upper",
+                "significant",
+                "status",
+                "diagnostic_metric",
+                "pred_lower",
+                "pred_upper",
+                "provenance",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ];
+        let res_id = ref_neutralize(sheet.id.as_str(), neutralize);
+        let title = ref_neutralize(sheet.title(), neutralize);
+        let provenance = match (&sheet.provenance, &sheet.status) {
+            (ResultProvenance::Computed, _) => String::from("computed"),
+            (ResultProvenance::Imported { source_format, .. }, ResultStatus::ImportedStale) => {
+                ref_neutralize(&format!("imported_stale:{source_format}"), neutralize)
+            }
+            (ResultProvenance::Imported { source_format, .. }, _) => ref_neutralize(&format!("imported:{source_format}"), neutralize),
+        };
+        for tab in &sheet.tabs {
+            let kind = format!("{:?}", tab.kind);
+            let tid = ref_neutralize(&tab.id, neutralize);
+            let ttitle = ref_neutralize(&tab.title, neutralize);
+            for (r_idx, row) in tab.rows.iter().enumerate() {
+                let rlab = tab.row_labels.get(r_idx).map_or_else(|| format!("row_{r_idx}"), |s| ref_neutralize(s, neutralize));
+                for (c_idx, cell) in row.iter().enumerate() {
+                    let chdr = tab.column_headers.get(c_idx).map_or_else(|| format!("col_{c_idx}"), |s| ref_neutralize(s, neutralize));
+                    let disp = ref_cell_display(cell, opts, neutralize);
+                    let mut rec =
+                        vec![res_id.clone(), title.clone(), String::from("tab_cell"), tid.clone(), ttitle.clone(), kind.clone(), rlab.clone(), chdr];
+                    match cell {
+                        ResultCell::Empty => rec.extend([
+                            disp,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        ]),
+                        ResultCell::Number { value, prefix, units } => rec.extend([
+                            disp,
+                            ref_float(Some(*value), opts),
+                            prefix.as_deref().map_or_else(String::new, |p| ref_neutralize(p, neutralize)),
+                            units.as_deref().map_or_else(String::new, |u| ref_neutralize(u, neutralize)),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        ]),
+                        ResultCell::Integer(n) => rec.extend([
+                            disp,
+                            n.to_string(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        ]),
+                        ResultCell::ConfidenceInterval { lower, upper } => rec.extend([
+                            disp,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            ref_ci(*lower, opts),
+                            ref_ci(*upper, opts),
+                        ]),
+                        ResultCell::PValue { raw, stars, .. } => rec.extend([
+                            disp,
+                            ref_float(Some(*raw), opts),
+                            String::new(),
+                            String::new(),
+                            ref_float(Some(*raw), opts),
+                            ref_neutralize(stars, neutralize),
+                            String::new(),
+                            String::new(),
+                        ]),
+                        ResultCell::Text(_) => rec.extend([
+                            disp,
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        ]),
+                        ResultCell::Boolean(b) => rec.extend([
+                            b.to_string(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                        ]),
+                    }
+                    rec.extend([String::new(), String::new(), String::new(), String::new(), String::new(), provenance.clone()]);
+                    rows.push(rec);
+                }
+            }
+            for (f_idx, note) in tab.footnotes.iter().enumerate() {
+                rows.push(vec![
+                    res_id.clone(),
+                    title.clone(),
+                    String::from("tab_footnote"),
+                    tid.clone(),
+                    ttitle.clone(),
+                    kind.clone(),
+                    format!("footnote_{f_idx}"),
+                    String::from("footnote"),
+                    ref_neutralize(note, neutralize),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    provenance.clone(),
+                ]);
+            }
+        }
+        for s in &sheet.scalars {
+            let ds = s.data_set_index.map_or_else(|| String::from("global"), |i| format!("data_set_{i}"));
+            let v = ref_float(Some(s.value), opts);
+            rows.push(vec![
+                res_id.clone(),
+                title.clone(),
+                String::from("scalar"),
+                String::new(),
+                String::new(),
+                String::new(),
+                ref_neutralize(&s.key, neutralize),
+                ds,
+                v.clone(),
+                v,
+                String::new(),
+                s.units.as_deref().map_or_else(String::new, |u| ref_neutralize(u, neutralize)),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                provenance.clone(),
+            ]);
+        }
+        for c in &sheet.pairwise_comparisons {
+            let diff = ref_float(c.estimate_diff, opts);
+            rows.push(vec![
+                res_id.clone(),
+                title.clone(),
+                String::from("pairwise_comparison"),
+                String::new(),
+                String::new(),
+                String::from("MultipleComparisons"),
+                ref_neutralize(&format!("{} vs {}", c.label_a, c.label_b), neutralize),
+                String::from(if c.is_fdr_q { "FDR q" } else { "FWER p" }),
+                diff.clone(),
+                diff,
+                String::new(),
+                String::new(),
+                ref_float(Some(c.raw_p_or_q), opts),
+                String::new(),
+                String::new(),
+                String::new(),
+                c.significant.to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                provenance.clone(),
+            ]);
+        }
+        for curve in &sheet.fitted_curves {
+            let diag = format!("converged={},ambiguous={}", curve.converged, curve.ambiguous);
+            let eq = ref_neutralize(&curve.equation_id, neutralize);
+            for pt in &curve.points {
+                let y = ref_float(Some(pt.y), opts);
+                rows.push(vec![
+                    res_id.clone(),
+                    title.clone(),
+                    String::from("curve_point"),
+                    eq.clone(),
+                    format!("data_set_{}", curve.data_set_index),
+                    String::from("CurveCoordinates"),
+                    ref_float(Some(pt.x), opts),
+                    String::from("y"),
+                    y.clone(),
+                    y,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    ref_float(pt.ci_lower, opts),
+                    ref_float(pt.ci_upper, opts),
+                    String::new(),
+                    String::new(),
+                    diag.clone(),
+                    ref_float(pt.pred_lower, opts),
+                    ref_float(pt.pred_upper, opts),
+                    provenance.clone(),
+                ]);
+            }
+        }
+        for o in &sheet.eliminated_outliers {
+            let coord = format!("sheet={},row={},col={},subcol={}", o.sheet_id.as_str(), o.row, o.col, o.subcol);
+            rows.push(vec![
+                res_id.clone(),
+                title.clone(),
+                String::from("eliminated_outlier"),
+                ref_neutralize(o.sheet_id.as_str(), neutralize),
+                format!("data_set_{}", o.col),
+                String::from("EliminatedOutliers"),
+                format!("row_{}", o.row),
+                format!("col_{}_sub_{}", o.col, o.subcol),
+                ref_neutralize(&coord, neutralize),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                provenance.clone(),
+            ]);
+        }
+        for item in &sheet.checklist {
+            rows.push(vec![
+                res_id.clone(),
+                title.clone(),
+                String::from("checklist"),
+                String::new(),
+                String::new(),
+                String::from("Diagnostics"),
+                ref_neutralize(&item.assumption, neutralize),
+                String::from("explanation"),
+                ref_neutralize(&item.explanation, neutralize),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                format!("{:?}", item.status),
+                item.diagnostic_metric.as_deref().map_or_else(String::new, |m| ref_neutralize(m, neutralize)),
+                String::new(),
+                String::new(),
+                provenance.clone(),
+            ]);
+        }
+        write_delimited_records(&rows, opts)
+    }
+
+    let mut sheet = result_sheet_with_kind("=res-1", "data-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()));
+    sheet.analysis.custom_title = Some(String::from("  Padded, \"Quoted\"\nTitle  "));
+    sheet.status = ResultStatus::UpToDate;
+    sheet.tabs.push(ResultTab {
+        id: String::from("+tab-main"),
+        title: String::from("  Summary  "),
+        kind: ResultTabKind::AnovaTable,
+        column_headers: vec![
+            String::from("  Padded Header  "),
+            String::from("=SUM(A1:A2)"),
+            String::from("Comma, \"Quote\"\nHeader"),
+            String::from("P-Val"),
+            String::from("CI"),
+            String::from("Int"),
+            String::from("Bool"),
+        ],
+        row_labels: vec![String::from("  Row One  "), String::from("-Row Two")],
+        rows: vec![
+            vec![
+                ResultCell::Empty,
+                ResultCell::Number { value: -5.25, prefix: None, units: None },
+                ResultCell::Number { value: -1.5, prefix: Some(String::from("approx. ")), units: Some(String::from(" nM ")) },
+                ResultCell::PValue { raw: 0.000_25, formatted: String::from("< 0.0003"), stars: String::from("***") },
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(-1.25), upper: CiBound::Open },
+                ResultCell::Integer(-42),
+                ResultCell::Boolean(true),
+                ResultCell::Text(String::from("  trailing space text  ")),
+            ],
+            vec![
+                ResultCell::Number { value: -0.0, prefix: None, units: Some(String::from("=units")) },
+                ResultCell::Number { value: f64::NAN, prefix: Some(String::from("+")), units: None },
+                ResultCell::Text(String::from("@formula, \"with\"\nnewline")),
+                ResultCell::PValue { raw: 0.05, formatted: String::from("=0.05"), stars: String::new() },
+                ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Finite(4.5) },
+                ResultCell::Integer(0),
+                ResultCell::Boolean(false),
+            ],
+            // Third row has no matching row_label -> triggers `row_2` in tidy CSV and `""` in wide tab CSV.
+            vec![ResultCell::Text(String::from("\tleading_tab")), ResultCell::Text(String::from("\rleading_cr"))],
+        ],
+        footnotes: vec![String::from("  unquoted padded note  "), String::from("=cmd|note, \"quoted\"")],
+    });
+    // Second tab with empty `row_labels` -> wide export omits the `Row` column.
+    sheet.tabs.push(ResultTab {
+        id: String::from("no-row-labels"),
+        title: String::from("No Labels"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("  A  ")],
+        row_labels: vec![],
+        rows: vec![vec![ResultCell::Text(String::from("  spaced  "))]],
+        footnotes: vec![],
+    });
+    sheet.scalars.push(ResultScalarEntry { key: String::from("  IC50  "), data_set_index: None, value: -0.0, units: Some(String::from(" nM ")) });
+    sheet.scalars.push(ResultScalarEntry { key: String::from("=R2"), data_set_index: Some(2), value: 0.985, units: None });
+    sheet.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 1,
+        label_a: String::from("+Drug A"),
+        label_b: String::from("Control"),
+        estimate_diff: Some(-3.75),
+        raw_p_or_q: 0.0125,
+        is_fdr_q: true,
+        significant: true,
+    });
+    sheet.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 1,
+        group_b: 2,
+        label_a: String::from("  A  "),
+        label_b: String::from("B"),
+        estimate_diff: None,
+        raw_p_or_q: 0.5,
+        is_fdr_q: false,
+        significant: false,
+    });
+    sheet.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 1,
+        equation_id: String::from("-hill"),
+        converged: false,
+        ambiguous: true,
+        points: vec![CurveSamplePoint { x: -6.5, y: 42.25, ci_lower: Some(38.5), ci_upper: Some(46.0), pred_lower: None, pred_upper: Some(55.5) }],
+    });
+    sheet.eliminated_outliers.push(SourceCellId { sheet_id: SheetId::new("+sheet-1"), row: 3, col: 1, subcol: 2 });
+    sheet.checklist.push(ChecklistItem {
+        assumption: String::from("  Homoscedasticity  "),
+        status: ChecklistStatus::Warn,
+        diagnostic_metric: Some(String::from("=F=2.15")),
+        explanation: String::from("  Variance ratio, \"mild\"\ncheck  "),
+        remediation: None,
+    });
+    sheet.checklist.push(ChecklistItem {
+        assumption: String::from("-Normality"),
+        status: ChecklistStatus::Violated,
+        diagnostic_metric: None,
+        explanation: String::from("Non-normal"),
+        remediation: None,
+    });
+
+    let mut single_quote_opts = CsvOptions::csv();
+    single_quote_opts.quote_char = '\'';
+    let option_sets = [CsvOptions::csv(), CsvOptions::european_csv(), single_quote_opts];
+
+    let mut imported_sheet = sheet.clone();
+    imported_sheet.provenance = ResultProvenance::Imported {
+        source_format: String::from("pzfx"),
+        original_kind_label: String::from("One-way ANOVA"),
+        reason: String::from("Imported read-only snapshot"),
+    };
+    let mut stale_sheet = imported_sheet.clone();
+    stale_sheet.status = ResultStatus::ImportedStale;
+
+    // Verify leading/trailing whitespace is NOT force-quoted (matching `write_field(..., false)`).
+    let no_label_csv = export_result_tab_csv_with_neutralization(&sheet.tabs[1], &CsvOptions::csv(), true);
+    assert_eq!(no_label_csv, "  A  \n  spaced  ");
+
+    for candidate in [&sheet, &imported_sheet, &stale_sheet] {
+        for opts in &option_sets {
+            for neutralize in [true, false] {
+                for tab in &candidate.tabs {
+                    assert_eq!(
+                        export_result_tab_csv_with_neutralization(tab, opts, neutralize),
+                        ref_export_tab(tab, opts, neutralize),
+                        "tab `{}` mismatch (neutralize={neutralize}, sep={:?}, dec={:?}, quote={:?})",
+                        tab.id,
+                        opts.delimiter,
+                        opts.decimal_separator,
+                        opts.quote_char
+                    );
+                }
+                assert_eq!(
+                    export_result_sheet_tidy_csv_with_neutralization(candidate, opts, neutralize),
+                    ref_export_tidy(candidate, opts, neutralize),
+                    "tidy CSV mismatch (neutralize={neutralize}, sep={:?}, dec={:?}, quote={:?})",
+                    opts.delimiter,
+                    opts.decimal_separator,
+                    opts.quote_char
+                );
+            }
+        }
+    }
 }

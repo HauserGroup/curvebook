@@ -31,7 +31,7 @@ use crate::prism::schema::{
     looks_like_external_indexed_document_bytes, parse_archive_color, parse_note_position, parse_rich_text_value, parse_strict_iso8601_date,
 };
 use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
-use crate::zip::{MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
+use crate::zip::{BoundedByteCounter, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
 
 /// Maximum cumulative dense `Cell` entries allocated across all tables of a `.prism` import.
 pub const MAX_PROJECT_CELLS: usize = crate::csv::MAX_IMPORT_CELLS;
@@ -93,38 +93,19 @@ fn validate_promoted_fallback_save_budget(report: &ImportReport) -> Result<(), F
     if report.promoted_analyses.is_empty() {
         return Ok(());
     }
-    struct BudgetCounter {
-        written: u64,
-        cap: u64,
-        exceeded: bool,
-    }
-    impl std::io::Write for BudgetCounter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            let next = self.written.saturating_add(buf.len() as u64);
-            if next > self.cap {
-                self.exceeded = true;
-                return Err(std::io::Error::other("archive entry budget exceeded"));
-            }
-            self.written = next;
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
 
     let assets_bytes: u64 = report.document.image_assets.iter().map(|a| a.bytes.len() as u64).sum();
     let doc_cap = crate::archive::MAX_ARCHIVE_ENTRY_BYTES.min(MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(assets_bytes));
-    let mut counter = BudgetCounter { written: 0, cap: doc_cap, exceeded: false };
+    let mut counter = BoundedByteCounter::new(doc_cap);
     if let Err(err) = serde_json::to_writer(&mut counter, &report.document) {
-        if counter.exceeded {
+        if counter.exceeded() {
             return Err(FormatError::ZipBomb { reason: format!("archive document + promoted fallback exceeds save entry budget ({doc_cap} bytes)") });
         }
         return Err(FormatError::from(err));
     }
     for pref in &report.promoted_analyses {
         if let Err(err) = serde_json::to_writer(&mut counter, &(&pref.fallback.tabs, &pref.fallback.scalars)) {
-            if counter.exceeded {
+            if counter.exceeded() {
                 return Err(FormatError::ZipBomb {
                     reason: format!("archive document + promoted fallback exceeds save entry budget ({doc_cap} bytes)"),
                 });

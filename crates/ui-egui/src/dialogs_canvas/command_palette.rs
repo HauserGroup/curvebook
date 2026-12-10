@@ -351,117 +351,73 @@ fn format_schema_params_doc(schema: &Value, fallback: &str) -> String {
 }
 
 fn build_default_params(command_id: &str, session: Option<&Session>) -> Value {
+    use crate::control_io::host_routing::{
+        build_brush_point_params_for_doc, build_canvas_preset_params, first_data_sheet_id, resolve_any_sheet_id, resolve_graph_sheet_id,
+        resolve_layout_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id, resolve_sheet_target, sheet_id_obj_or_empty,
+        ui_command_sheet_target,
+    };
+
     let Some(doc) = session.map(Session::document) else {
         return json!({});
     };
-    let active_data = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| &s.id));
-    let active_result = doc.active_sheet_id.as_ref().filter(|id| doc.result_sheet(id).is_some()).or_else(|| doc.result_sheets.first().map(|s| &s.id));
-    let active_graph = doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some()).or_else(|| doc.graph_sheets.first().map(|s| &s.id));
-    let active_layout = doc.active_sheet_id.as_ref().filter(|id| doc.layout_sheet(id).is_some()).or_else(|| doc.layout_sheets.first().map(|s| &s.id));
-    let active_renderable =
-        doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).or(active_graph).or(active_layout);
-    let active_any = doc.active_sheet_id.as_ref().or(active_data).or(active_graph).or(active_result).or(active_layout);
+    if command_id == "ui.brush.point" {
+        return build_brush_point_params_for_doc(doc);
+    }
+    if matches!(command_id, "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset") {
+        let target = match command_id {
+            "graph.applyCanvasPreset" => resolve_graph_sheet_id(doc),
+            "layout.applyCanvasPreset" => resolve_layout_sheet_id(doc),
+            _ => resolve_renderable_sheet_id(doc),
+        };
+        return build_canvas_preset_params(target, None, "SingleColumn88mm");
+    }
+    if let Some(target_kind) = ui_command_sheet_target(command_id) {
+        return sheet_id_obj_or_empty(resolve_sheet_target(doc, target_kind));
+    }
 
     let mut obj = serde_json::Map::new();
-    match command_id {
-        "ui.brush.point" => {
-            if let Some(id) = active_data {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-                obj.insert(String::from("row"), json!(0));
-                obj.insert(String::from("col"), json!(0));
-                obj.insert(String::from("subcol"), json!(0));
-            }
+    if let Some(spec) = cmd::registry().get(command_id)
+        && let Some(props) = (spec.input_schema)().get("properties").and_then(Value::as_object)
+    {
+        let active_data = first_data_sheet_id(doc);
+        let active_result = resolve_result_sheet_id(doc);
+        let active_graph = resolve_graph_sheet_id(doc);
+        let active_layout = resolve_layout_sheet_id(doc);
+        let active_renderable = resolve_renderable_sheet_id(doc);
+        let active_any = resolve_any_sheet_id(doc);
+
+        let preferred = if command_id.starts_with("graph.") {
+            active_graph
+        } else if command_id.starts_with("layout.") {
+            active_layout
+        } else if command_id.starts_with("analysis.") || command_id.starts_with("result.") {
+            active_result.clone()
+        } else if command_id.starts_with("table.") || command_id.starts_with("transform.") {
+            active_data.clone()
+        } else if command_id.starts_with("export.") {
+            active_renderable
+        } else {
+            active_any.clone()
+        };
+        if props.contains_key("sheet_id")
+            && let Some(id) = preferred.or(active_any)
+        {
+            obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
         }
-        "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => {
-            let target = match command_id {
-                "graph.applyCanvasPreset" => active_graph,
-                "layout.applyCanvasPreset" => active_layout,
-                _ => active_renderable,
-            };
-            if let Some(id) = target {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
-            obj.insert(String::from("preset"), Value::String(String::from("SingleColumn88mm")));
-            obj.insert(String::from("resize_mode"), Value::String(String::from("KeepTypographyPt")));
+        if props.contains_key("data_sheet_id")
+            && let Some(id) = active_data.as_ref()
+        {
+            obj.insert(String::from("data_sheet_id"), Value::String(id.as_str().to_owned()));
         }
-        "ui.analyze.open" | "ui.grid.excludeWithReason" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.table.openFormulaBar" => {
-            if let Some(id) = active_data {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
+        if props.contains_key("source_sheet_id")
+            && let Some(id) = active_data.as_ref()
+        {
+            obj.insert(String::from("source_sheet_id"), Value::String(id.as_str().to_owned()));
         }
-        "ui.editParams.open"
-        | "ui.result.copyMethodsReport"
-        | "ui.result.inspectDiagnostics"
-        | "ui.result.appendClusterColumn"
-        | "ui.export.resultsCsv.open" => {
-            if let Some(id) = active_result {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
-        }
-        "ui.inspector.open"
-        | "ui.changeGraphType.open"
-        | "ui.formatPoints.open"
-        | "ui.applyStyleFrom.open"
-        | "ui.graph.pairwise.open"
-        | "ui.graph.bubblePlot.open"
-        | "ui.graph.insertModelEquation" => {
-            if let Some(id) = active_graph {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
-        }
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => {
-            if let Some(id) = active_layout {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
-        }
-        "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" => {
-            if let Some(id) = active_renderable {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
-        }
-        "ui.clonePipeline.open" | "ui.print.open" => {
-            if let Some(id) = active_any {
-                obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-            }
-        }
-        _ => {
-            if let Some(spec) = cmd::registry().get(command_id)
-                && let Some(props) = (spec.input_schema)().get("properties").and_then(Value::as_object)
-            {
-                let preferred = if command_id.starts_with("graph.") {
-                    active_graph
-                } else if command_id.starts_with("layout.") {
-                    active_layout
-                } else if command_id.starts_with("analysis.") || command_id.starts_with("result.") {
-                    active_result
-                } else if command_id.starts_with("table.") || command_id.starts_with("transform.") {
-                    active_data
-                } else if command_id.starts_with("export.") {
-                    active_renderable
-                } else {
-                    active_any
-                };
-                if props.contains_key("sheet_id")
-                    && let Some(id) = preferred.or(active_any)
-                {
-                    obj.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
-                }
-                if props.contains_key("data_sheet_id")
-                    && let Some(id) = active_data
-                {
-                    obj.insert(String::from("data_sheet_id"), Value::String(id.as_str().to_owned()));
-                }
-                if props.contains_key("source_sheet_id")
-                    && let Some(id) = active_data
-                {
-                    obj.insert(String::from("source_sheet_id"), Value::String(id.as_str().to_owned()));
-                }
-                if props.contains_key("result_sheet_id")
-                    && let Some(id) = active_result
-                {
-                    obj.insert(String::from("result_sheet_id"), Value::String(id.as_str().to_owned()));
-                }
-            }
+        if props.contains_key("result_sheet_id")
+            && let Some(id) = active_result.as_ref()
+        {
+            obj.insert(String::from("result_sheet_id"), Value::String(id.as_str().to_owned()));
         }
     }
     Value::Object(obj)

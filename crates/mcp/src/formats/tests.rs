@@ -1,0 +1,75 @@
+use std::path::Path;
+
+use curvebook_doc::ErrorCode;
+use curvebook_format::ImportOptions;
+use curvebook_render::TiffCompression;
+use serde_json::json;
+
+use super::export::{format_inline_export_result, validate_inline_uncompressed_tiff_dimensions};
+use super::open::build_live_report_import_params;
+use super::{MAX_INLINE_EXPORT_BYTES, MAX_LIVE_INLINE_ARCHIVE_BYTES};
+
+#[test]
+fn live_report_import_prefers_path_and_rejects_oversized_inline_fallback_before_base64() {
+    let opts = ImportOptions::default();
+    let by_path =
+        build_live_report_import_params(Some(Path::new("/study/big.pzfx")), Some(b"ignored"), "pzfx", &opts, true).expect("path-based import params");
+    assert_eq!(by_path, json!({ "path": "/study/big.pzfx", "merge": true }));
+
+    let small_inline = build_live_report_import_params(None, Some(b"PK\x03\x04"), "xlsx", &opts, false).expect("small inline fallback");
+    assert_eq!(small_inline, json!({ "bytes_base64": "UEsDBA==", "merge": false }));
+
+    let oversized = vec![0x55_u8; MAX_LIVE_INLINE_ARCHIVE_BYTES + 1];
+    let err = build_live_report_import_params(None, Some(&oversized), "xlsx", &opts, false).expect_err("oversized inline fallback must fail");
+    assert_eq!(err.code, ErrorCode::ResourceLimit);
+}
+
+#[test]
+fn attach_xlsx_command_params_forwards_r17_7_options() {
+    use curvebook_doc::ColumnEqualsFilter;
+    use curvebook_format::XlsxImportOptions;
+
+    let xopts = XlsxImportOptions {
+        cell_range: Some(String::from("B4:M11")),
+        skip_rows: 3,
+        fill_merged_cells: true,
+        split_by_column: Some(0),
+        row_match: Some(ColumnEqualsFilter { column: 1, equals: String::from("ChA"), drop_column: false }),
+        extract_preamble_info: true,
+        ..XlsxImportOptions::default()
+    };
+    let opts = ImportOptions { xlsx: Some(xopts), ..ImportOptions::default() };
+    let params = build_live_report_import_params(Some(Path::new("/study/kinetic.xlsx")), None, "xlsx", &opts, true).expect("live xlsx params");
+    assert_eq!(params["cell_range"], "B4:M11");
+    assert_eq!(params["skip_rows"], 3);
+    assert_eq!(params["fill_merged_cells"], true);
+    assert_eq!(params["split_by_column"], 0);
+    assert_eq!(params["row_match"], json!({ "column": 1, "equals": "ChA", "drop_column": false }));
+    assert_eq!(params["extract_preamble_info"], true);
+}
+
+#[test]
+fn format_inline_export_result_rejects_oversized_payload_before_base64() {
+    let oversized = vec![0x41_u8; MAX_INLINE_EXPORT_BYTES + 1];
+    for fmt in ["tiff", "png", "svg"] {
+        let res = format_inline_export_result(fmt, "g1", &oversized, None).expect("structured error result");
+        assert!(res.is_error, "{fmt} payload above MAX_INLINE_EXPORT_BYTES must return isError");
+        let sc = res.structured_content.as_ref().expect("structured_content");
+        assert_eq!(sc["code"], "resource_limit");
+        assert!(sc["remediation"].as_str().is_some_and(|r| r.contains("output_path")), "remediation for {fmt} should mention output_path: {sc}");
+    }
+}
+
+#[test]
+fn validate_inline_uncompressed_tiff_dimensions_enforces_bpp_budget() {
+    let err = validate_inline_uncompressed_tiff_dimensions(Some(8192), Some(8192), TiffCompression::None, false, false)
+        .expect_err("8192x8192 RGB uncompressed TIFF must be rejected");
+    assert_eq!(err.code, ErrorCode::ResourceLimit);
+    assert!(err.remediation.as_deref().is_some_and(|r| r.contains("output_path")));
+
+    // 2048x1024 RGBA (4 bpp) = 8 MiB > 6 MiB -> rejected; same dimensions grayscale (1 bpp) = 2 MiB -> allowed.
+    assert!(validate_inline_uncompressed_tiff_dimensions(Some(2048), Some(1024), TiffCompression::None, true, false).is_err());
+    assert!(validate_inline_uncompressed_tiff_dimensions(Some(2048), Some(1024), TiffCompression::None, false, true).is_ok());
+    // LZW-compressed TIFF is not pre-rejected by the uncompressed pixel-byte estimate.
+    assert!(validate_inline_uncompressed_tiff_dimensions(Some(8192), Some(8192), TiffCompression::Lzw, false, false).is_ok());
+}

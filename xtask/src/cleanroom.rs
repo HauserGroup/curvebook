@@ -7,9 +7,8 @@ use std::path::Path;
 
 use crate::brands::{is_corpus_path, is_plan_prism_path};
 use crate::scan_util::{
-    DistScanStats, MAX_ARCHIVE_DEPTH, MAX_DIST_SCAN_BYTES, WordBoundary, ZipOpenError, collect_bounded_spans, contains_bounded_span,
-    inflate_gzip_bounded, is_zip_container, norm_rel, open_zip_at_depth, run_repo_and_dist_gate, visit_lossy_text_with_nul_fallback,
-    visit_zip_comments, walk_dist_entries,
+    DistScanStats, MAX_ARCHIVE_DEPTH, WordBoundary, ZipOpenError, collect_bounded_spans, inflate_gzip_bounded, norm_rel, run_repo_and_dist_gate,
+    visit_lossy_text_with_nul_fallback,
 };
 use crate::text_decode::decode_xml_html_entities;
 
@@ -41,7 +40,7 @@ impl std::fmt::Display for CleanroomHit {
         write!(f, "{}:{}: matched `{}`", self.path, self.line, self.signature)
     }
 }
-fn push_hit(hits: &mut Vec<CleanroomHit>, path: impl Into<String>, line: usize, sig: impl Into<String>) {
+pub(crate) fn push_hit(hits: &mut Vec<CleanroomHit>, path: impl Into<String>, line: usize, sig: impl Into<String>) {
     hits.push(CleanroomHit { path: path.into(), line, signature: sig.into() });
 }
 
@@ -60,14 +59,16 @@ pub fn run(root: &Path) -> Result<(), String> {
 
 #[must_use]
 pub fn scan(root: &Path, files: &[String]) -> Vec<CleanroomHit> {
-    let (mut hits, mut entries) = (Vec::new(), 0usize);
+    let mut hits = Vec::new();
     for path in files.iter().filter(|p| !should_skip(p)) {
         if is_plan_prism_path(path) {
             push_hit(&mut hits, path, 1, "committed plan/prism reference directory");
         } else if is_corpus_path(path) {
             push_hit(&mut hits, path, 1, "committed corpus/ directory");
         } else if let Ok(bytes) = std::fs::read(root.join(path)) {
-            scan_bytes_recursive(path, &bytes, 0, false, &mut entries, &mut hits);
+            if let Ok(r) = crate::release_scan::scan_bytes_for(path, &bytes, 0, (false, true, false), false) {
+                hits.extend(r.cleanroom_hits);
+            }
         } else {
             push_hit(&mut hits, path, 1, "unreadable file");
         }
@@ -77,75 +78,49 @@ pub fn scan(root: &Path, files: &[String]) -> Vec<CleanroomHit> {
 
 #[must_use]
 pub(crate) fn scan_compliance_bytes(display_path: &str, bytes: &[u8]) -> Vec<CleanroomHit> {
-    let (mut entries, mut hits) = (0usize, Vec::new());
-    scan_bytes_recursive(display_path, bytes, 0, true, &mut entries, &mut hits);
-    hits
+    crate::release_scan::scan_bytes_for(display_path, bytes, 0, (false, true, true), false).map_or_else(|_| Vec::new(), |r| r.cleanroom_hits)
 }
 
-#[cfg(any(test, feature = "docs-site"))]
+#[cfg(test)]
 pub fn scan_dist_artefacts(dist_dir: &Path) -> Result<Vec<CleanroomHit>, String> {
     Ok(scan_dist_artefacts_with_stats(dist_dir)?.2)
 }
 
+pub(crate) fn check_dist_forbidden_dir(display_path: &str, rel: &str, archived: bool, hits: &mut Vec<CleanroomHit>) -> bool {
+    let prefix = if archived { "archived" } else { "bundled" };
+    let kind = if is_plan_prism_path(rel) { Some("plan/prism reference") } else { is_corpus_path(rel).then_some("corpus/") };
+    if let Some(k) = kind {
+        push_hit(hits, display_path, 1, format!("{prefix} {k} directory"));
+    }
+    kind.is_some()
+}
+
 pub fn scan_dist_artefacts_with_stats(dist_dir: &Path) -> Result<(usize, usize, Vec<CleanroomHit>), String> {
-    let (mut entries, mut hits) = (0usize, Vec::new());
-    let file_count = walk_dist_entries(dist_dir, |rel, full| {
-        if is_plan_prism_path(rel) {
-            push_hit(&mut hits, rel, 1, "bundled plan/prism reference directory");
-        } else if is_corpus_path(rel) {
-            push_hit(&mut hits, rel, 1, "bundled corpus/ directory");
-        } else if let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES) {
-            scan_bytes_recursive(rel, &bytes, 0, true, &mut entries, &mut hits);
-        } else {
-            push_hit(&mut hits, rel, 1, "unreadable or oversized file");
-        }
-        Ok(())
-    })?;
-    Ok((file_count, entries, hits))
+    let cfg = crate::release_scan::CombinedDistConfig { run_cleanroom: true, ..Default::default() };
+    let res = crate::release_scan::scan_dist_tree_combined(None, dist_dir, &cfg, |_| true)?;
+    Ok((res.stats.files, res.stats.archive_entries, res.cleanroom_hits))
 }
 
 fn should_skip(path: &str) -> bool {
     norm_rel(path) == SELF
 }
 
-fn scan_bytes_recursive(
-    display_path: &str,
-    bytes: &[u8],
-    depth: usize,
-    allow_packaged: bool,
-    archive_entries: &mut usize,
-    hits: &mut Vec<CleanroomHit>,
-) {
-    if is_zip_container(display_path, bytes, &[]) {
-        match open_zip_at_depth(bytes, depth) {
-            Ok(archive) => {
-                visit_zip_comments(display_path, &archive, |cpath, comment| scan_text_bytes(cpath, comment, allow_packaged, hits));
-                for (entry_name, entry_bytes) in archive.iter() {
-                    *archive_entries += 1;
-                    let entry_path = format!("{display_path}!{entry_name}");
-                    if is_plan_prism_path(entry_name) {
-                        push_hit(hits, entry_path, 1, "archived plan/prism reference directory");
-                    } else if is_corpus_path(entry_name) {
-                        push_hit(hits, entry_path, 1, "archived corpus/ directory");
-                    } else {
-                        scan_text(&entry_path, entry_name, allow_packaged, hits, &mut HashSet::new());
-                        scan_bytes_recursive(&entry_path, entry_bytes, depth + 1, allow_packaged, archive_entries, hits);
-                    }
-                }
-            }
-            Err(ZipOpenError::MaxDepth) => push_hit(hits, display_path, 1, "nested archive depth exceeded"),
-            Err(ZipOpenError::Invalid(_)) => {
-                let before = hits.len();
-                scan_text_bytes(display_path, bytes, allow_packaged, hits);
-                if hits.len() == before {
-                    push_hit(hits, display_path, 1, "uninspectable or corrupt archive");
-                }
+pub(crate) fn handle_zip_error(display_path: &str, bytes: &[u8], allow_packaged: bool, err: &ZipOpenError, hits: &mut Vec<CleanroomHit>) {
+    match err {
+        ZipOpenError::MaxDepth => push_hit(hits, display_path, 1, "nested archive depth exceeded"),
+        ZipOpenError::Invalid(_) => {
+            let before = hits.len();
+            scan_text_bytes(display_path, bytes, allow_packaged, hits);
+            if hits.len() == before {
+                push_hit(hits, display_path, 1, "uninspectable or corrupt archive");
             }
         }
-        return;
     }
-    let lower_path = display_path.to_ascii_lowercase();
-    if lower_path.ends_with(".svgz") || (bytes.starts_with(&[0x1F, 0x8B]) && !lower_path.ends_with(".tar.gz") && !lower_path.ends_with(".tgz")) {
+}
+
+pub(crate) fn scan_non_zip_bytes(display_path: &str, bytes: &[u8], depth: usize, allow_packaged: bool, hits: &mut Vec<CleanroomHit>) {
+    let lp = display_path.to_ascii_lowercase();
+    if lp.ends_with(".svgz") || (bytes.starts_with(&[0x1F, 0x8B]) && !lp.ends_with(".tar.gz") && !lp.ends_with(".tgz")) {
         if depth >= MAX_ARCHIVE_DEPTH {
             push_hit(hits, display_path, 1, "nested archive depth exceeded");
         } else if let Ok(raw) = inflate_gzip_bounded(bytes) {
@@ -153,30 +128,24 @@ fn scan_bytes_recursive(
         } else {
             push_hit(hits, display_path, 1, "corrupt or oversized gzip/.svgz asset");
         }
-        return;
+    } else {
+        scan_text_bytes(display_path, bytes, allow_packaged, hits);
     }
-    scan_text_bytes(display_path, bytes, allow_packaged, hits);
 }
 
-fn scan_text_bytes(display_path: &str, bytes: &[u8], allow_packaged: bool, hits: &mut Vec<CleanroomHit>) {
+pub(crate) fn scan_text_bytes(display_path: &str, bytes: &[u8], allow_packaged: bool, hits: &mut Vec<CleanroomHit>) {
     let mut seen = HashSet::new();
     visit_lossy_text_with_nul_fallback(bytes, |text| scan_text(display_path, text, allow_packaged, hits, &mut seen));
 }
 
-fn scan_text(display_path: &str, text: &str, allow_packaged: bool, hits: &mut Vec<CleanroomHit>, seen_lines: &mut HashSet<usize>) {
+pub(crate) fn scan_text(display_path: &str, text: &str, allow_packaged: bool, hits: &mut Vec<CleanroomHit>, seen_lines: &mut HashSet<usize>) {
     let masked = crate::brands::mask_attributed_upstream_url(display_path, text, allow_packaged);
     let attributed: Vec<bool> = if crate::brands::is_attribution_or_notice_path(display_path, allow_packaged) {
         let mut in_sec = false;
         masked
             .lines()
             .map(|l| {
-                in_sec = if crate::brands::is_attributed_source_section_heading(l) {
-                    true
-                } else if crate::brands::closes_attributed_source_section(l) {
-                    false
-                } else {
-                    in_sec
-                };
+                in_sec = crate::brands::is_attributed_source_section_heading(l) || (in_sec && !crate::brands::closes_attributed_source_section(l));
                 in_sec
             })
             .collect()
@@ -188,9 +157,10 @@ fn scan_text(display_path: &str, text: &str, allow_packaged: bool, hits: &mut Ve
             || (!crate::brands::is_legal_policy_doc_path(display_path) && !attributed.get(idx).copied().unwrap_or(false))
     };
     let normalized: Vec<String> = masked.lines().map(normalize_line).collect();
+    let mut candidates = vec![false; normalized.len()];
     for (idx, norm) in normalized.iter().enumerate() {
-        let sig = if norm.contains("<graphpadprismfile") {
-            Some(String::from("<GraphPadPrismFile"))
+        let (sig, has_indicator) = if norm.contains("<graphpadprismfile") {
+            (Some(String::from("<GraphPadPrismFile")), false)
         } else {
             match_created_or_notice(norm, MAX_SAME_LINE_GAP, forbids_vc(idx))
         };
@@ -198,19 +168,43 @@ fn scan_text(display_path: &str, text: &str, allow_packaged: bool, hits: &mut Ve
             && seen_lines.insert(idx + 1)
         {
             push_hit(hits, display_path, idx + 1, sig);
+        } else {
+            candidates[idx] = has_indicator
+                || ["created", "generated", "exported", "created by", "generated by", "exported from", "all", "all rights"]
+                    .iter()
+                    .any(|s| norm.ends_with(s));
         }
     }
     for idx in 0..normalized.len().saturating_sub(1) {
-        if seen_lines.contains(&(idx + 1)) || seen_lines.contains(&(idx + 2)) {
+        let (vc_a, vc_b) = (forbids_vc(idx), forbids_vc(idx + 1));
+        if seen_lines.contains(&(idx + 1)) || seen_lines.contains(&(idx + 2)) || !(candidates[idx] || candidates[idx + 1] || vc_a != vc_b) {
             continue;
         }
         let joined = format!("{} {}", normalized[idx], normalized[idx + 1]);
-        if let Some(sig) = match_created_or_notice(&joined, MAX_ADJACENT_LINE_GAP, forbids_vc(idx) || forbids_vc(idx + 1))
+        if let (Some(sig), _) = match_created_or_notice(&joined, MAX_ADJACENT_LINE_GAP, vc_a || vc_b)
             && seen_lines.insert(idx + 1)
         {
             push_hit(hits, display_path, idx + 1, sig);
         }
     }
+}
+
+fn has_creator_phrase(norm: &str, prefix: &str, target: &str) -> bool {
+    let (bytes, mut start) = (norm.as_bytes(), 0usize);
+    while let Some(rel) = norm.get(start..).and_then(|s| s.find(prefix)) {
+        let pos = start + rel;
+        if (pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric())
+            && norm
+                .get(pos + prefix.len()..)
+                .and_then(|s| s.strip_prefix(' '))
+                .and_then(|s| s.strip_prefix(target))
+                .is_some_and(|t| t.as_bytes().first().is_none_or(|b| !b.is_ascii_alphanumeric()))
+        {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
 }
 
 fn normalize_line(line: &str) -> String {
@@ -230,22 +224,16 @@ fn normalize_line(line: &str) -> String {
     out
 }
 
-fn match_created_or_notice(norm: &str, max_gap: usize, check_vc: bool) -> Option<String> {
+fn match_created_or_notice(norm: &str, max_gap: usize, check_vc: bool) -> (Option<String>, bool) {
     for prefix in CREATOR_PREFIXES {
-        for v in VENDORS.split_ascii_whitespace().chain(std::iter::once("prism")) {
-            if contains_bounded_span(norm, &format!("{prefix} {v}"), WordBoundary::NonAlnum, WordBoundary::NonAlnum) {
-                return Some(format!("vendor creator notice ({v})"));
-            }
+        if !norm.contains(prefix) {
+            continue;
         }
-        if check_vc
-            && contains_bounded_span(
-                norm,
-                &format!("{prefix} {}", crate::brands::ADAPTED_UPSTREAM_BRAND),
-                WordBoundary::NonAlnum,
-                WordBoundary::NonAlnum,
-            )
-        {
-            return Some(String::from("adapted upstream creator notice (vectorcraft)"));
+        if let Some(v) = VENDORS.split_ascii_whitespace().chain(std::iter::once("prism")).find(|&v| has_creator_phrase(norm, prefix, v)) {
+            return (Some(format!("vendor creator notice ({v})")), false);
+        }
+        if check_vc && has_creator_phrase(norm, prefix, crate::brands::ADAPTED_UPSTREAM_BRAND) {
+            return (Some(String::from("adapted upstream creator notice (vectorcraft)")), false);
         }
     }
     let mut indicators = Vec::new();
@@ -253,7 +241,7 @@ fn match_created_or_notice(norm: &str, max_gap: usize, check_vc: bool) -> Option
         collect_bounded_spans(norm, tok, l, r, &mut indicators);
     }
     if indicators.is_empty() {
-        return None;
+        return (None, false);
     }
     let nearby = |needle: &str| {
         let mut spans = Vec::new();
@@ -261,12 +249,13 @@ fn match_created_or_notice(norm: &str, max_gap: usize, check_vc: bool) -> Option
         spans.iter().any(|&(a0, a1)| indicators.iter().any(|&(b0, b1)| (if a1 <= b0 { b0 - a1 } else { a0.saturating_sub(b1) }) <= max_gap))
     };
     if let Some(v) = VENDORS.split_ascii_whitespace().find(|&v| nearby(v)) {
-        return Some(format!("vendor copyright notice ({v})"));
+        return (Some(format!("vendor copyright notice ({v})")), true);
     }
     if let Some(&v) = RETIRED_SUITE_VENDORS.iter().find(|&&v| nearby(v)) {
-        return Some(format!("retired suite copyright notice ({v})"));
+        return (Some(format!("retired suite copyright notice ({v})")), true);
     }
-    (check_vc && nearby(crate::brands::ADAPTED_UPSTREAM_BRAND)).then(|| String::from("adapted upstream copyright notice (vectorcraft)"))
+    let vc = (check_vc && nearby(crate::brands::ADAPTED_UPSTREAM_BRAND)).then(|| String::from("adapted upstream copyright notice (vectorcraft)"));
+    (vc, true)
 }
 
 #[cfg(test)]
@@ -413,5 +402,16 @@ mod tests {
         assert!(dist_hits.iter().any(|h| h.path == "docs/sample.html" && h.signature == "<GraphPadPrismFile"), "{dist_hits:?}");
         assert!(dist_hits.iter().any(|h| h.path == "pkg.zip!nested.xml" && h.signature == "<GraphPadPrismFile"), "{dist_hits:?}");
         assert!(dist_hits.iter().any(|h| h.path == "bin/bad_rodata" && h.signature == "<GraphPadPrismFile"), "{dist_hits:?}");
+
+        // 4. Cross-line creator phrases and split copyright notices stay caught under candidate gating.
+        let split_dir = TestDir::new("cleanroom-split-lines");
+        split_dir.write("a.txt", "This file was created\nby Prism\n");
+        split_dir.write("b.txt", "Exported from\nJMP 18\n");
+        split_dir.write("c.txt", "OriginLab Corporation\nCopyright 2025\n");
+        split_dir.write("d.txt", "OriginLab all rights\nreserved\n");
+        let split_hits = scan(split_dir.path(), &paths(&["a.txt", "b.txt", "c.txt", "d.txt"]));
+        for f in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            assert!(split_hits.iter().any(|h| h.path == f), "cross-line cleanroom violation in {f} missed: {split_hits:?}");
+        }
     }
 }

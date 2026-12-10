@@ -625,3 +625,156 @@ fn middle_button_drag_does_not_move_graph_annotation() -> TestRes {
     ensure(final_bounds == init_bounds, format!("middle-button drag must not move annotation on release: {final_bounds:?} != {init_bounds:?}"))?;
     Ok(())
 }
+
+fn textbox_bounds(driver: &EguiHumanPathDriver<'_, ShellTestState>, gs_id: &SheetId, idx: usize) -> Result<RectPt, String> {
+    match annotation_at(driver, gs_id, idx)? {
+        GraphAnnotation::TextBox { bounds_pt, .. } => Ok(bounds_pt),
+        other => Err(format!("expected TextBox at index {idx}, got {other:?}")),
+    }
+}
+
+#[test]
+fn dragging_point_anchored_textbox_preserves_auto_size_bounds() -> TestRes {
+    let (mut driver, gs_id) = setup_graph_driver()?;
+    let annots = vec![
+        GraphAnnotation::TextBox { bounds_pt: RectPt::new(80.0, 60.0, 0.0, 0.0), markdown: String::from("Point Anchored"), bordered: true },
+        GraphAnnotation::TextBox { bounds_pt: RectPt::new(220.0, 140.0, 95.0, 32.0), markdown: String::from("Explicit Box"), bordered: true },
+    ];
+    exec(&mut driver.state_mut().app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": annots } }))?;
+    sync_app_to_driver(&mut driver);
+
+    // Drag point-anchored (0.0, 0.0) TextBox: x/y must move while width/height remain 0.0 (not 120x24 fallback).
+    let pt_from = widget_center(&driver, "canvas.graph_ann.0")?;
+    driver.drag(pt_from, pt_from + Vec2::new(40.0, 30.0))?;
+    ensure(driver.state().last_intent_error.is_none(), format!("textbox drag error: {:?}", driver.state().last_intent_error))?;
+    let moved_pt = textbox_bounds(&driver, &gs_id, 0)?;
+    ensure(moved_pt.x > 85.0 && moved_pt.y > 65.0, format!("point-anchored textbox should move: {moved_pt:?}"))?;
+    assert_close_res(moved_pt.width, 0.0, 1e-6, "point-anchored width must stay 0.0")?;
+    assert_close_res(moved_pt.height, 0.0, 1e-6, "point-anchored height must stay 0.0")?;
+
+    // Drag explicit-size TextBox: x/y must move while explicit (95, 32) dimensions remain intact.
+    let box_from = widget_center(&driver, "canvas.graph_ann.1")?;
+    driver.drag(box_from, box_from + Vec2::new(28.0, 20.0))?;
+    ensure(driver.state().last_intent_error.is_none(), format!("explicit textbox drag error: {:?}", driver.state().last_intent_error))?;
+    let moved_box = textbox_bounds(&driver, &gs_id, 1)?;
+    ensure(moved_box.x > 225.0 && moved_box.y > 145.0, format!("explicit textbox should move: {moved_box:?}"))?;
+    assert_close_res(moved_box.width, 95.0, 1e-6, "explicit width preserved")?;
+    assert_close_res(moved_box.height, 32.0, 1e-6, "explicit height preserved")?;
+    Ok(())
+}
+
+#[test]
+fn inspector_annotation_removal_reconciles_selection_editor_and_split_panes() -> TestRes {
+    use curvebook_ui_egui::egui_shell::canvas_view::{
+        CanvasPerSheetViewportState, CanvasViewEguiState, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState,
+    };
+    use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
+
+    let (mut driver, gs_id) = setup_graph_driver()?;
+    let annots = vec![
+        GraphAnnotation::TextBox { bounds_pt: RectPt::new(60.0, 50.0, 80.0, 24.0), markdown: String::from("Alpha"), bordered: false },
+        GraphAnnotation::TextBox { bounds_pt: RectPt::new(160.0, 50.0, 80.0, 24.0), markdown: String::from("Beta"), bordered: false },
+        GraphAnnotation::TextBox { bounds_pt: RectPt::new(260.0, 50.0, 80.0, 24.0), markdown: String::from("Gamma"), bordered: false },
+    ];
+    exec(&mut driver.state_mut().app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": annots } }))?;
+    driver.state_mut().app.egui_views.trailing_collapsed_rail = false;
+    driver.state_mut().views.trailing_collapsed_rail = false;
+    sync_app_to_driver(&mut driver);
+
+    driver.click_widget_id("inspector.graph.tab.annotations")?;
+
+    // Select annotation 2 ("Gamma") in primary + secondary split panes and mark it as being edited in secondary.
+    {
+        let st = driver.state_mut();
+        st.views.canvas_view.selected_graph_annotation = Some(2);
+        st.app.egui_views.canvas_view.selected_graph_annotation = Some(2);
+        let sec = &mut st.app.egui_views.center_stage.secondary_canvas_view;
+        sec.active_viewport_sheet = Some(gs_id.clone());
+        sec.selected_graph_annotation = Some(2);
+        sec.sheet_viewports.insert(gs_id.clone(), CanvasPerSheetViewportState { selected_graph_annotation: Some(2), ..Default::default() });
+        sec.editing_textbox = Some(InlineTextBoxEditState {
+            sheet_id: gs_id.clone(),
+            annotation_index: 2,
+            original_markdown: String::from("Gamma"),
+            draft_markdown: String::from("Gamma draft"),
+            needs_focus: false,
+        });
+        st.views.center_stage.secondary_canvas_view = sec.clone();
+    }
+    driver.run_settled();
+
+    // Remove annotation 0 ("Alpha") from Inspector -> index 2 must remap to 1 in both panes.
+    driver.click_widget_id("inspector.graph.annot.remove.0")?;
+    ensure(driver.state().last_intent_error.is_none(), format!("remove.0 error: {:?}", driver.state().last_intent_error))?;
+    ensure(textbox_markdown(&driver, &gs_id, 0)? == "Beta", "index 0 should now be Beta")?;
+    ensure(textbox_markdown(&driver, &gs_id, 1)? == "Gamma", "index 1 should now be Gamma")?;
+    ensure(
+        driver.state().app.egui_views.canvas_view.selected_graph_annotation == Some(1),
+        format!("primary selection should remap 2 -> 1, got {:?}", driver.state().app.egui_views.canvas_view.selected_graph_annotation),
+    )?;
+    let sec_after_0 = &driver.state().app.egui_views.center_stage.secondary_canvas_view;
+    ensure(
+        sec_after_0.selected_graph_annotation == Some(1),
+        format!("secondary selection should remap 2 -> 1, got {:?}", sec_after_0.selected_graph_annotation),
+    )?;
+    ensure(
+        sec_after_0.editing_textbox.as_ref().map(|e| e.annotation_index) == Some(1),
+        format!("secondary editing_textbox should remap 2 -> 1, got {:?}", sec_after_0.editing_textbox),
+    )?;
+
+    // Remove annotation 1 ("Gamma", currently selected & edited) -> selection and editor must clear in both panes.
+    driver.click_widget_id("inspector.graph.annot.remove.1")?;
+    ensure(driver.state().app.egui_views.canvas_view.selected_graph_annotation.is_none(), "primary selection must clear when removed")?;
+    let sec_after_1 = &driver.state().app.egui_views.center_stage.secondary_canvas_view;
+    ensure(sec_after_1.selected_graph_annotation.is_none(), "secondary selection must clear when removed")?;
+    ensure(sec_after_1.editing_textbox.is_none(), "secondary editing_textbox must clear when removed")?;
+
+    // Out-of-range RemoveGraphAnnotation and sizing-pass deferral must leave canvas selection untouched.
+    driver.state_mut().app.egui_views.canvas_view.selected_graph_annotation = Some(0);
+    let mut bad_intents = PendingUiIntents::new();
+    bad_intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: gs_id.clone(), removed_idx: 99 });
+    let batch = bad_intents.commit_all_if_settled(&mut driver.state_mut().app, false);
+    ensure(batch.first_error().is_some(), "out-of-range annotation removal must return an error")?;
+    ensure(
+        driver.state().app.egui_views.canvas_view.selected_graph_annotation == Some(0),
+        "failed annotation removal must preserve selected_graph_annotation",
+    )?;
+    let mut sizing_intents = PendingUiIntents::new();
+    sizing_intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: gs_id.clone(), removed_idx: 0 });
+    let sizing_batch = sizing_intents.commit_all_if_settled(&mut driver.state_mut().app, true);
+    ensure(sizing_batch.first_error().is_none(), "sizing-pass deferral must not error")?;
+    ensure(
+        driver.state().app.egui_views.canvas_view.selected_graph_annotation == Some(0),
+        "sizing-pass deferral must not mutate selected_graph_annotation",
+    )?;
+    ensure(textbox_markdown(&driver, &gs_id, 0)? == "Beta", "sizing-pass deferral must not remove annotation")?;
+
+    // Verify off-sheet viewport map and non-layout image_gesture reconciliation directly on CanvasViewEguiState.
+    let other_id = SheetId::new("gs-other");
+    let mut cv = CanvasViewEguiState { active_viewport_sheet: Some(other_id), selected_graph_annotation: Some(0), ..Default::default() };
+    cv.sheet_viewports.insert(gs_id.clone(), CanvasPerSheetViewportState { selected_graph_annotation: Some(2), ..Default::default() });
+    cv.image_gesture = Some(ImageTransformGestureState {
+        sheet_id: gs_id.clone(),
+        is_layout: false,
+        target_index: 2,
+        kind: ImageGestureKind::Move,
+        start_scene_pt: [0.0, 0.0],
+        start_screen_pt: [0.0, 0.0],
+        initial_bounds_pt: RectPt::new(0.0, 0.0, 10.0, 10.0),
+        current_bounds_pt: RectPt::new(0.0, 0.0, 10.0, 10.0),
+        initial_rotation_deg: 0.0,
+        current_rotation_deg: 0.0,
+        initial_lock_aspect: true,
+        shift_unlocked: false,
+        initial_line_pts: None,
+        current_line_pts: None,
+    });
+    cv.on_graph_annotation_removed(&gs_id, 0);
+    ensure(cv.selected_graph_annotation == Some(0), "live selection on a different active sheet must stay untouched")?;
+    ensure(cv.sheet_viewports.get(&gs_id).and_then(|vp| vp.selected_graph_annotation) == Some(1), "saved sheet_viewports selection must decrement")?;
+    ensure(cv.image_gesture.as_ref().map(|g| g.target_index) == Some(1), "image_gesture target_index must decrement")?;
+    cv.on_graph_annotation_removed(&gs_id, 1);
+    ensure(cv.sheet_viewports.get(&gs_id).and_then(|vp| vp.selected_graph_annotation).is_none(), "saved selection must clear on match")?;
+    ensure(cv.image_gesture.is_none(), "image_gesture must clear on match")?;
+    Ok(())
+}

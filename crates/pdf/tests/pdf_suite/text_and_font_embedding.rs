@@ -715,3 +715,58 @@ fn pdf_enforces_truetype_os2_fs_type_embedding_licence() {
         assert!(pdf.starts_with(b"%PDF-"));
     }
 }
+
+#[test]
+fn pdf_single_pass_selectable_text_preserves_fallback_advances_anchors_and_invisible_spans() {
+    use curvebook_text::RichSpan;
+
+    // Mixed selectable line: WinAnsi + combining cluster (`x\u{0304}`, outlined fallback) + invisible
+    // midline span (`a == 0`, containing both WinAnsi and non-WinAnsi `中`) + underlined trailing WinAnsi.
+    let build_scene = |anchor: TextAnchor| {
+        let mut s = ChartScene::new("g-sel-prep", "Prepared Selectable", 360.0, 180.0, None);
+        let rich = RichText::new(vec![
+            RichSpan::plain("A x\u{0304} "),
+            RichSpan { color: Some(Rgba8::rgba(0, 0, 0, 0)), ..RichSpan::plain("hide中") },
+            RichSpan { underline: true, ..RichSpan::plain("end") },
+        ]);
+        s.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich,
+            anchor_pt: PointPt::new(180.0, 90.0),
+            font_size_pt: 12.0,
+            anchor,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        s
+    };
+
+    let mut opts = pdf_opts(false);
+    opts.embedded_truetype_font = Some(curvebook_text::build_minimal_truetype_font());
+
+    let pdf_start_a = render_pdf(&build_scene(TextAnchor::Start), &opts).expect("render start a");
+    let pdf_start_b = render_pdf(&build_scene(TextAnchor::Start), &opts).expect("render start b");
+    assert_eq!(pdf_start_a, pdf_start_b, "single-pass selectable PDF must be byte-deterministic");
+    let pdf_mid = render_pdf(&build_scene(TextAnchor::Middle), &opts).expect("render middle");
+    let pdf_end = render_pdf(&build_scene(TextAnchor::End), &opts).expect("render end");
+
+    let first_tm_x = |pdf: &[u8]| -> f64 {
+        inflate_stream(pdf).lines().find_map(|line| line.strip_suffix(" Tm")?.split_whitespace().nth(4)?.parse::<f64>().ok()).expect("first Tm x")
+    };
+    let x_start = first_tm_x(&pdf_start_a);
+    let x_mid = first_tm_x(&pdf_mid);
+    let x_end = first_tm_x(&pdf_end);
+    assert!((x_start - 180.0).abs() < 1e-2, "Start anchor tx={x_start}");
+    assert!(x_end < x_mid && x_mid < x_start, "expected End < Middle < Start: {x_end}, {x_mid}, {x_start}");
+    assert!(((x_start - x_mid) - (x_mid - x_end)).abs() < 0.02, "Middle anchor must bisect Start..End: {x_start}, {x_mid}, {x_end}");
+
+    let stream = inflate_stream(&pdf_start_a);
+    assert!(stream.contains("(A ) Tj"), "leading WinAnsi segment must remain selectable:\n{stream}");
+    assert!(stream.contains("(end) Tj"), "trailing WinAnsi segment must remain selectable:\n{stream}");
+    assert!(!stream.contains("hide"), "zero-alpha invisible span must not emit visible text:\n{stream}");
+    assert!(stream.contains(" m\n"), "combining cluster and underline must emit vector paths:\n{stream}");
+
+    // The trailing `(end) Tj` Tm x must sit strictly to the right of `x_start` after both `x\u{0304}` and invisible `hide中`.
+    let tm_xs: Vec<f64> = stream.lines().filter_map(|line| line.strip_suffix(" Tm")?.split_whitespace().nth(4)?.parse::<f64>().ok()).collect();
+    assert!(tm_xs.len() >= 3, "expected separate Tm blocks before/after outlined & invisible segments: {tm_xs:?}");
+    assert!(tm_xs.last().copied().unwrap_or(0.0) > x_start + 35.0, "cursor must advance past outlined + invisible spans: {tm_xs:?}");
+}

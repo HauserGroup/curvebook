@@ -7,17 +7,64 @@ use crate::UiApp;
 use crate::egui_shell::intents::UiIntentOutcome;
 use crate::egui_shell::{import_wizard, plate_editor};
 
+fn validate_cbplate_raw_path(trimmed: &str) -> Result<(), EngineError> {
+    if trimmed.contains('\0') {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "plate map path must not contain NUL bytes"));
+    }
+    if trimmed.ends_with('/') || trimmed.ends_with('\\') || trimmed == "." || trimmed.ends_with("/.") || trimmed.ends_with("\\.") {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "plate map path must name a file, not a directory"));
+    }
+    Ok(())
+}
+
+fn normalize_cbplate_save_path(trimmed: &str) -> std::path::PathBuf {
+    let mut path = std::path::PathBuf::from(trimmed);
+    let has_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(curvebook_format::PLATE_MAP_EXTENSION));
+    let is_protected_native = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(curvebook_format::EXTENSION) || e.eq_ignore_ascii_case(curvebook_format::TEMPLATE_EXTENSION))
+        || path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"));
+    if !has_ext
+        && !is_protected_native
+        && let Some(file_name) = path.file_name().and_then(|n| n.to_str())
+    {
+        path.set_file_name(format!("{file_name}.{}", curvebook_format::PLATE_MAP_EXTENSION));
+    }
+    path
+}
+
 pub(super) fn execute_save_plate_map_file(app: &mut UiApp, raw_path: &str) -> Result<UiIntentOutcome, EngineError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         app.grid.import_reshape.plate_status_message = Some(String::from("Enter a .cbplate file path before saving."));
         return Err(EngineError::with_code(ErrorCode::BadInput, "enter a .cbplate file path before saving"));
     }
-    let mut path = std::path::PathBuf::from(trimmed);
-    let has_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(curvebook_format::PLATE_MAP_EXTENSION));
-    if !has_ext {
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("plate_layout");
-        path.set_file_name(format!("{file_name}.{}", curvebook_format::PLATE_MAP_EXTENSION));
+    if let Err(err) = validate_cbplate_raw_path(trimmed) {
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+        return Err(err);
+    }
+    let path = normalize_cbplate_save_path(trimmed);
+    let path_str = path.to_string_lossy().into_owned();
+
+    let existing_bytes =
+        app.session().path_policy().read_binary_file_if_exists(&path_str, "plate map file", curvebook_format::MAX_PLATE_MAP_FILE_BYTES).map_err(
+            |err| {
+                app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+                err
+            },
+        )?;
+    if path.file_name().is_none() {
+        let err = EngineError::with_code(ErrorCode::BadInput, "plate map path must name a file, not a directory");
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+        return Err(err);
+    }
+    if let Some(bytes) = existing_bytes {
+        curvebook_format::plate::ensure_existing_cbplate_not_newer_bytes(&bytes).map_err(|err| {
+            let engine_err = EngineError::from(err);
+            app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {engine_err}"));
+            engine_err
+        })?;
     }
 
     let geom = if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::Plate384 {
@@ -34,16 +81,20 @@ pub(super) fn execute_save_plate_map_file(app: &mut UiApp, raw_path: &str) -> Re
         app.grid.import_reshape.x_title.trim().to_owned()
     };
     let file = curvebook_format::PlateMapFile::new(name, geom, x_title, roles).map_err(|err| {
-        let msg = err.to_string();
-        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {msg}"));
-        EngineError::with_code(ErrorCode::BadInput, msg)
+        let engine_err = EngineError::from(err);
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {engine_err}"));
+        engine_err
     })?;
-    curvebook_format::save_cbplate_file(&path, &file, true).map_err(|err| {
-        let msg = err.to_string();
-        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {msg}"));
-        EngineError::with_code(ErrorCode::Conflict, msg)
+    let json = curvebook_format::serialize_cbplate_json(&file, true).map_err(|err| {
+        let engine_err = EngineError::from(err);
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {engine_err}"));
+        engine_err
     })?;
-    let path_str = path.to_string_lossy().into_owned();
+    let _ = app.session().write_guarded_export(&path_str, json.as_bytes(), curvebook_format::PLATE_MAP_EXTENSION).map_err(|err| {
+        app.grid.import_reshape.plate_status_message = Some(format!("Save failed: {err}"));
+        err
+    })?;
+
     app.grid.import_reshape.plate_template_path = path_str.clone();
     app.grid.import_reshape.plate_status_message = Some(format!("Saved .cbplate ({} wells): {path_str}", file.wells.len()));
     app.egui_views.import_wizard.plate_cbplate_path_draft = path_str;
@@ -56,10 +107,24 @@ pub(super) fn execute_load_plate_map_file(app: &mut UiApp, raw_path: &str) -> Re
         app.grid.import_reshape.plate_status_message = Some(String::from("Enter a .cbplate file path before loading."));
         return Err(EngineError::with_code(ErrorCode::BadInput, "enter a .cbplate file path before loading"));
     }
-    let file = curvebook_format::load_cbplate_file(std::path::Path::new(trimmed)).map_err(|err| {
-        let msg = err.to_string();
+    if let Err(err) = validate_cbplate_raw_path(trimmed) {
+        app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {err}"));
+        return Err(err);
+    }
+    let bytes =
+        app.session().path_policy().read_binary_file(trimmed, "plate map file", curvebook_format::MAX_PLATE_MAP_FILE_BYTES).map_err(|err| {
+            app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {err}"));
+            err
+        })?;
+    let raw = String::from_utf8(bytes).map_err(|err| {
+        let msg = format!("plate map file `{trimmed}` is not valid UTF-8: {err}");
         app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {msg}"));
-        EngineError::with_code(ErrorCode::BadInput, msg)
+        EngineError::with_code(ErrorCode::CorruptData, msg)
+    })?;
+    let file = curvebook_format::parse_cbplate_json(&raw).map_err(|err| {
+        let engine_err = EngineError::from(err);
+        app.grid.import_reshape.plate_status_message = Some(format!("Load failed: {engine_err}"));
+        engine_err
     })?;
     app.grid.import_reshape.mode = match file.geometry {
         curvebook_doc::PlateGeometry::Wells96 => crate::grid_view::ImportReshapeMode::Plate96,
@@ -150,11 +215,33 @@ pub(super) fn execute_load_plate_layout_from_sheet(
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
-fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Vec<Vec<String>> {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let non_empty_lines: Vec<&str> = normalized.split('\n').filter(|l| !l.trim().is_empty()).collect();
+const MAX_PLATE_MATRIX_ROWS: usize = 64;
+const MAX_PLATE_MATRIX_COLS: usize = 64;
+const MAX_PLATE_MATRIX_BYTES: usize = 512 * 1024;
+
+fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Result<Vec<Vec<String>>, EngineError> {
+    if raw.len() > MAX_PLATE_MATRIX_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("plate text matrix ({} bytes) exceeds {MAX_PLATE_MATRIX_BYTES}-byte limit", raw.len()),
+        ));
+    }
+    let normalized = if raw.contains('\r') { raw.replace("\r\n", "\n").replace('\r', "\n") } else { raw.to_owned() };
+    let mut non_empty_lines: Vec<&str> = Vec::new();
+    for line in normalized.split('\n') {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if non_empty_lines.len() >= MAX_PLATE_MATRIX_ROWS {
+            return Err(EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!("plate text matrix exceeds maximum of {MAX_PLATE_MATRIX_ROWS} rows"),
+            ));
+        }
+        non_empty_lines.push(line);
+    }
     if non_empty_lines.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let delim = if non_empty_lines.iter().any(|l| l.contains('\t')) {
         '\t'
@@ -178,8 +265,21 @@ fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Vec<Vec<String
         missing_sentinels: Vec::new(),
     };
     let joined = non_empty_lines.join("\n");
-    curvebook_format::parse_delimited_records(&joined, &opts)
-        .unwrap_or_else(|_| non_empty_lines.iter().map(|line| line.split(delim).map(|s| s.trim().to_owned()).collect()).collect())
+    let records = curvebook_format::parse_delimited_records(&joined, &opts)
+        .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("failed to parse plate text matrix: {err}")))?;
+    if records.len() > MAX_PLATE_MATRIX_ROWS {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("plate text matrix ({} rows) exceeds maximum of {MAX_PLATE_MATRIX_ROWS} rows", records.len()),
+        ));
+    }
+    if let Some((row_idx, row)) = records.iter().enumerate().find(|(_, r)| r.len() > MAX_PLATE_MATRIX_COLS) {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("plate text matrix row {} ({} columns) exceeds maximum of {MAX_PLATE_MATRIX_COLS} columns", row_idx + 1, row.len()),
+        ));
+    }
+    Ok(records)
 }
 
 pub(super) fn execute_apply_plate_grids_text(
@@ -190,11 +290,15 @@ pub(super) fn execute_apply_plate_grids_text(
     positive_control_labels: Vec<String>,
 ) -> Result<UiIntentOutcome, EngineError> {
     let dec = app.locale_preset.decimal_separator;
-    let label_grid = parse_plate_text_matrix(label_grid_text, dec);
+    let label_grid = parse_plate_text_matrix(label_grid_text, dec).inspect_err(|err| {
+        app.grid.import_reshape.plate_status_message = Some(err.to_string());
+    })?;
     let x_grid = if x_grid_text.trim().is_empty() {
         None
     } else {
-        let raw_x = parse_plate_text_matrix(x_grid_text, dec);
+        let raw_x = parse_plate_text_matrix(x_grid_text, dec).inspect_err(|err| {
+            app.grid.import_reshape.plate_status_message = Some(err.to_string());
+        })?;
         let parsed: Vec<Vec<Option<f64>>> = raw_x
             .into_iter()
             .map(|row| {

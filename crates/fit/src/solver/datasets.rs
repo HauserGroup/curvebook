@@ -9,9 +9,7 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::{CiBound, FitMethod, FittedCurveOverlay, IdentifiabilityMode, OutlierHandling, ParameterRule, ParameterScope};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::diagnostics::{
-    CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_information_criteria_with_log_weight_penalty, compute_rsdr,
-};
+use crate::diagnostics::{CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_rsdr};
 use crate::dsl::SharedFitBudget;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
@@ -109,14 +107,13 @@ pub(in crate::solver) fn fit_single_or_shared(
     let w_gof = if !is_robust && !is_poisson { compute_weighted_gof(&obs, lm_out.weighted_ss, n_obs, df) } else { Default::default() };
     let poisson_gof = if is_poisson && !any_pre_summarized { compute_poisson_gof(&obs, &lm_out.y_hat, df) } else { None };
 
+    let likelihood_criteria_availability = config.likelihood_criteria_availability();
     let predicted_y_neg_log_weight_sum =
         if !is_robust && !is_poisson && config.uses_predicted_y_weighting() { predicted_y_neg_log_weight_sum(&obs) } else { None };
-    let ic = if is_robust {
+    let ic = if !likelihood_criteria_availability.is_available() {
         None
     } else if is_poisson {
         if !any_pre_summarized { poisson_information_criteria(&obs, &lm_out.y_hat, k_free) } else { None }
-    } else if let Some(neg_log_w) = predicted_y_neg_log_weight_sum {
-        compute_information_criteria_with_log_weight_penalty(lm_out.weighted_ss, neg_log_w, n_obs, k_free).ok()
     } else {
         compute_information_criteria(lm_out.weighted_ss, n_obs, k_free).ok()
     };
@@ -172,6 +169,7 @@ pub(in crate::solver) fn fit_single_or_shared(
         ds0.weighted_ss = lm_out.weighted_ss;
         ds0.aic_c = ic.as_ref().map(|x| x.aicc);
         ds0.bic = ic.as_ref().map(|x| x.bic);
+        ds0.likelihood_criteria_availability = likelihood_criteria_availability;
         ds0.normality = res_diag.normality.clone();
         ds0.normality_anderson_darling = res_diag.normality_anderson_darling.clone();
         ds0.normality_lilliefors_ks = res_diag.normality_lilliefors_ks.clone();
@@ -190,6 +188,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     } else {
         for (ds_local_idx, ds_res) in ds_results.iter_mut().enumerate() {
             ds_res.identifiability = unc.identifiability.fit.clone();
+            ds_res.likelihood_criteria_availability = likelihood_criteria_availability;
             ds_res.adj_r_squared = compute_adj_r_squared_with_df(ds_res.r_squared, ds_res.n_obs, ds_res.effective_df_or());
             ds_res.rmse = compute_rmse(ds_res.ss_residual, ds_res.n_obs);
             if is_poisson {
@@ -234,6 +233,7 @@ pub(in crate::solver) fn fit_single_or_shared(
         poisson_gof,
         aic_c: ic.as_ref().map(|x| x.aicc),
         bic: ic.as_ref().map(|x| x.bic),
+        likelihood_criteria_availability,
         parameters,
         fixed_constants: layout.fixed_constants,
         covariance: cov,
@@ -441,6 +441,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     ds_result.weighted_ss = lm_out.weighted_ss;
     ds_result.aic_c = ds_ic.as_ref().map(|x| x.aicc);
     ds_result.bic = ds_ic.as_ref().map(|x| x.bic);
+    ds_result.likelihood_criteria_availability = config.likelihood_criteria_availability();
     ds_result.normality = ds_diag.normality;
     ds_result.normality_anderson_darling = ds_diag.normality_anderson_darling;
     ds_result.normality_lilliefors_ks = ds_diag.normality_lilliefors_ks;
@@ -631,6 +632,7 @@ fn synthesize_failed_dataset_outcome(
         weighted_ss: f64::NAN,
         aic_c: None,
         bic: None,
+        likelihood_criteria_availability: config.likelihood_criteria_availability(),
         normality: None,
         normality_anderson_darling: None,
         normality_lilliefors_ks: None,
@@ -1079,6 +1081,7 @@ pub(in crate::solver) fn fit_independent_datasets(
         poisson_gof,
         aic_c: ic.as_ref().map(|x| x.aicc),
         bic: ic.as_ref().map(|x| x.bic),
+        likelihood_criteria_availability: config.likelihood_criteria_availability(),
         parameters,
         fixed_constants,
         covariance: cov,
@@ -1153,12 +1156,10 @@ fn compute_independent_ic(
     } else {
         None
     };
-    let ic = if is_robust {
+    let ic = if !config.likelihood_criteria_availability().is_available() {
         None
     } else if config.method == FitMethod::PoissonDeviance {
         all_poisson_ll.and_then(|ll| information_criteria_from_poisson_ll(ll, n_obs, k_free))
-    } else if let Some(neg_log_w) = pred_y_nlw {
-        compute_information_criteria_with_log_weight_penalty(weighted_ss, neg_log_w, n_obs, k_free).ok()
     } else {
         compute_information_criteria(weighted_ss, n_obs, k_free).ok()
     };

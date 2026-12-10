@@ -1,6 +1,9 @@
 //! Shared validation, data-extraction, and draft-sync helpers for `fit_modal`.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, TableArchetype};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, FitMethod, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, TableArchetype,
+    WeightingScheme, WeightingSource,
+};
 use curvebook_fit::{CompiledDslModel, DataPoint, ParametricModel, extract_datasets_from_sheet_multi};
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
@@ -10,6 +13,15 @@ use crate::i18n::LocalePreset;
 use super::super::form_ctx::edit_analysis_draft;
 use super::super::{PendingUiIntents, UiIntent};
 use super::{FitModalEguiState, FitModalTab};
+
+/// Return `true` when `nl` uses fixed-weight [`WeightingSource::PredictedY`] IRLS,
+/// under which Gaussian likelihood criteria (`AICc`, `BIC`, `LRT`) and model comparisons
+/// are withheld (`R30.11`).
+pub(super) const fn uses_predicted_y_irls(nl: &NonlinearFitSpec) -> bool {
+    matches!(nl.weighting_source, WeightingSource::PredictedY)
+        && matches!(nl.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
+        && matches!(nl.method, FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. })
+}
 
 /// Clone `spec`, mutate its [`NonlinearFitSpec`] payload, and enqueue [`UiIntent::SetEditParamsDraft`].
 pub(super) fn edit_fit_draft(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut NonlinearFitSpec)) {
@@ -321,7 +333,15 @@ pub(super) fn compute_fit_alerts(
     if !params.is_empty() && fixed_count >= params.len() && !nl.plot_function_only {
         alerts.push(String::from("Identifiability alert: all parameters are fixed; enable Plot Function Only or unfix >= 1 parameter."));
     }
-    if let Some((method, curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })) = nl.effective_comparison()
+    if uses_predicted_y_irls(nl) && nl.effective_comparison().is_some() {
+        let msg = String::from(
+            "Comparison alert: Extra-SS F, AICc, and Likelihood Ratio Test model comparisons are withheld under fixed-weight Predicted-Y IRLS weighting (not exact heteroscedastic MLE). Disable comparison on the Compare tab or switch to Observed-Y / unweighted least squares on the Weight tab.",
+        );
+        if blocking.is_none() {
+            blocking = Some(msg.clone());
+        }
+        alerts.push(msg);
+    } else if let Some((method, curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })) = nl.effective_comparison()
         && matches!(method, curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF | curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest)
         && (nl.custom_dsl.is_some() || curvebook_fit::builtin_nesting_relation(&nl.equation_id, &alternative_equation_id).is_none())
     {
@@ -438,12 +458,12 @@ pub(super) fn update_param_rule<F: FnOnce(&mut ParameterRule)>(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_fit_alerts, format_fit_number, parse_fit_number, seed_x_domain_bounds};
+    use super::{compute_fit_alerts, format_fit_number, parse_fit_number, seed_x_domain_bounds, uses_predicted_y_irls};
     use crate::egui_shell::fit_modal::FitModalEguiState;
     use crate::i18n::LocalePreset;
     use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, DataSheet, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, SubcolumnMode,
-        TableArchetype, XyTable,
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, FitMethod, ModelComparisonSpec, NonlinearFitSpec, ParameterRule, ParameterScope,
+        ProjectDocument, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource, XyTable,
     };
 
     #[test]
@@ -512,5 +532,49 @@ mod tests {
         let (alerts2, blocking2) = compute_fit_alerts(&nl, &[String::from("Bottom")], &valid_x_state, &us);
         assert!(alerts2.iter().any(|a| a.contains("Constraint conflict")));
         assert!(blocking2.is_some());
+    }
+
+    #[test]
+    fn compute_fit_alerts_blocks_predicted_y_irls_with_model_comparison_only() {
+        let us = LocalePreset::for_locale("en");
+        let state = FitModalEguiState::default();
+        let params = vec![String::from("Slope"), String::from("YIntercept")];
+
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.weighting = WeightingScheme::RelativeSquare;
+        nl.weighting_source = WeightingSource::PredictedY;
+        assert!(uses_predicted_y_irls(&nl));
+
+        // Without model comparison, Predicted-Y IRLS fits are allowed cleanly.
+        let (alerts_plain, blocking_plain) = compute_fit_alerts(&nl, &params, &state, &us);
+        assert!(alerts_plain.is_empty(), "plain Predicted-Y IRLS fit should not raise alerts: {alerts_plain:?}");
+        assert!(blocking_plain.is_none());
+
+        // With any comparison method (F, AICc, LRT), Predicted-Y IRLS raises a blocking comparison alert.
+        for cmp in [
+            ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("quadratic") },
+            ModelComparisonSpec::Aicc { alternative_equation_id: String::from("quadratic") },
+            ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("quadratic") },
+        ] {
+            nl.comparison = Some(cmp);
+            let (alerts, blocking) = compute_fit_alerts(&nl, &params, &state, &us);
+            assert!(alerts.iter().any(|a| a.contains("Predicted-Y IRLS")), "expected Predicted-Y IRLS comparison alert, got {alerts:?}");
+            assert!(blocking.is_some(), "expected blocking alert under Predicted-Y IRLS comparison");
+        }
+
+        // Switching to Observed-Y weighting lifts the Predicted-Y IRLS block.
+        nl.weighting_source = WeightingSource::ObservedY;
+        assert!(!uses_predicted_y_irls(&nl));
+        let (alerts_obs, blocking_obs) = compute_fit_alerts(&nl, &params, &state, &us);
+        assert!(alerts_obs.is_empty(), "Observed-Y nested LRT should not alert: {alerts_obs:?}");
+        assert!(blocking_obs.is_none());
+
+        // Poisson deviance ignores weighting_source and does not trigger Predicted-Y IRLS withholding.
+        nl.weighting_source = WeightingSource::PredictedY;
+        nl.method = FitMethod::PoissonDeviance;
+        assert!(!uses_predicted_y_irls(&nl));
+        let (alerts_pois, blocking_pois) = compute_fit_alerts(&nl, &params, &state, &us);
+        assert!(alerts_pois.is_empty(), "Poisson deviance should not trigger Predicted-Y IRLS block: {alerts_pois:?}");
+        assert!(blocking_pois.is_none());
     }
 }

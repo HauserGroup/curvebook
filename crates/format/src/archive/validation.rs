@@ -139,19 +139,10 @@ fn shorten_checkpoint_id(id: &str) -> String {
 }
 
 fn validate_checkpoints(doc: &ProjectDocument) -> Result<(), FormatError> {
-    let mut cloned = doc.checkpoints.clone();
-    validate_checkpoints_slice_with_mode(&mut cloned, ValidationMode::Strict, &mut Vec::new())
+    validate_checkpoints_strict(&doc.checkpoints)
 }
 
-fn validate_checkpoints_with_mode(doc: &mut ProjectDocument, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
-    validate_checkpoints_slice_with_mode(&mut doc.checkpoints, mode, warnings)
-}
-
-fn validate_checkpoints_slice_with_mode(
-    checkpoints: &mut [NamedCheckpoint],
-    mode: ValidationMode,
-    warnings: &mut Vec<String>,
-) -> Result<(), FormatError> {
+pub(super) fn validate_checkpoints_strict(checkpoints: &[NamedCheckpoint]) -> Result<(), FormatError> {
     if checkpoints.len() > MAX_CHECKPOINTS_PER_PROJECT {
         return Err(FormatError::Json(format!("checkpoint count {} exceeds maximum {MAX_CHECKPOINTS_PER_PROJECT}", checkpoints.len())));
     }
@@ -163,58 +154,89 @@ fn validate_checkpoints_slice_with_mode(
             return Err(FormatError::Doc(curvebook_doc::DocError::EmptyIdentifier));
         }
         validate_title(&cp.id)?;
-        if mode == ValidationMode::Normalize {
-            let trimmed = cp.id.trim();
-            if trimmed != cp.id.as_str() {
-                warnings.push(format!("normalized checkpoint id `{trimmed}` by trimming surrounding whitespace"));
-                cp.id = trimmed.to_owned();
-            }
-            if cp.id.len() > MAX_SHEET_ID_BYTES {
-                let orig_len = cp.id.len();
-                let shortened = shorten_checkpoint_id(&cp.id);
-                warnings.push(format!("shortened oversized checkpoint id ({orig_len} bytes) to `{shortened}` (<= {MAX_SHEET_ID_BYTES} UTF-8 bytes)"));
-                cp.id = shortened;
-            }
-            validate_title_with_mode(&mut cp.name, "checkpoint name", mode, warnings)?;
-            validate_title_with_mode(&mut cp.note, "checkpoint note", mode, warnings)?;
-            validate_title_with_mode(&mut cp.created_utc, "checkpoint timestamp", mode, warnings)?;
-            if !seen_ids.insert(cp.id.clone()) {
-                let original = cp.id.clone();
-                let mut suffix = 2_usize;
-                let unique = loop {
-                    let suf = format!("-{suffix}");
-                    let max_base = MAX_SHEET_ID_BYTES.saturating_sub(suf.len());
-                    let base = truncate_utf8_to_bytes(&original, max_base).trim_end();
-                    let candidate = if base.is_empty() { format!("cp{suf}") } else { format!("{base}{suf}") };
-                    if seen_ids.insert(candidate.clone()) {
-                        break candidate;
-                    }
-                    suffix += 1;
-                };
-                warnings.push(format!("deduplicated duplicate checkpoint id `{original}` to `{unique}`"));
-                cp.id = unique;
-            }
-        } else {
-            if cp.id.len() > MAX_SHEET_ID_BYTES {
-                return Err(FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { reason: "checkpoint id must be at most 256 UTF-8 bytes" }));
-            }
-            validate_title(&cp.name)?;
-            validate_title(&cp.note)?;
-            validate_title(&cp.created_utc)?;
-            if !seen_ids.insert(cp.id.clone()) {
-                return Err(FormatError::Json(format!("duplicate checkpoint id `{}`", cp.id)));
-            }
+        if cp.id.len() > MAX_SHEET_ID_BYTES {
+            return Err(FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { reason: "checkpoint id must be at most 256 UTF-8 bytes" }));
+        }
+        validate_title(&cp.name)?;
+        validate_title(&cp.note)?;
+        validate_title(&cp.created_utc)?;
+        if !seen_ids.insert(cp.id.as_str()) {
+            return Err(FormatError::Json(format!("duplicate checkpoint id `{}`", cp.id)));
+        }
+        total_snapshot_bytes = total_snapshot_bytes.saturating_add(cp.snapshot_json.len());
+        if total_snapshot_bytes > max_total_bytes {
+            return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
+        }
+        let (snapshot_doc, _) =
+            decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false, ValidationMode::Strict)?;
+        if !snapshot_doc.checkpoints.is_empty() {
+            return Err(FormatError::Json(format!("checkpoint `{}` snapshot_json must not contain nested checkpoints", cp.id)));
+        }
+    }
+    Ok(())
+}
+
+fn validate_checkpoints_with_mode(doc: &mut ProjectDocument, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
+    if mode == ValidationMode::Strict {
+        validate_checkpoints_strict(&doc.checkpoints)
+    } else {
+        validate_checkpoints_slice_normalize(&mut doc.checkpoints, warnings)
+    }
+}
+
+fn validate_checkpoints_slice_normalize(checkpoints: &mut [NamedCheckpoint], warnings: &mut Vec<String>) -> Result<(), FormatError> {
+    if checkpoints.len() > MAX_CHECKPOINTS_PER_PROJECT {
+        return Err(FormatError::Json(format!("checkpoint count {} exceeds maximum {MAX_CHECKPOINTS_PER_PROJECT}", checkpoints.len())));
+    }
+    let max_total_bytes = MAX_ARCHIVE_FILE_BYTES;
+    let mut total_snapshot_bytes = 0_usize;
+    let mut seen_ids = HashSet::with_capacity(checkpoints.len());
+    for cp in checkpoints {
+        if cp.id.trim().is_empty() {
+            return Err(FormatError::Doc(curvebook_doc::DocError::EmptyIdentifier));
+        }
+        validate_title(&cp.id)?;
+        let trimmed = cp.id.trim();
+        if trimmed != cp.id.as_str() {
+            warnings.push(format!("normalized checkpoint id `{trimmed}` by trimming surrounding whitespace"));
+            cp.id = trimmed.to_owned();
+        }
+        if cp.id.len() > MAX_SHEET_ID_BYTES {
+            let orig_len = cp.id.len();
+            let shortened = shorten_checkpoint_id(&cp.id);
+            warnings.push(format!("shortened oversized checkpoint id ({orig_len} bytes) to `{shortened}` (<= {MAX_SHEET_ID_BYTES} UTF-8 bytes)"));
+            cp.id = shortened;
+        }
+        validate_title_with_mode(&mut cp.name, "checkpoint name", ValidationMode::Normalize, warnings)?;
+        validate_title_with_mode(&mut cp.note, "checkpoint note", ValidationMode::Normalize, warnings)?;
+        validate_title_with_mode(&mut cp.created_utc, "checkpoint timestamp", ValidationMode::Normalize, warnings)?;
+        if !seen_ids.insert(cp.id.clone()) {
+            let original = cp.id.clone();
+            let mut suffix = 2_usize;
+            let unique = loop {
+                let suf = format!("-{suffix}");
+                let max_base = MAX_SHEET_ID_BYTES.saturating_sub(suf.len());
+                let base = truncate_utf8_to_bytes(&original, max_base).trim_end();
+                let candidate = if base.is_empty() { format!("cp{suf}") } else { format!("{base}{suf}") };
+                if seen_ids.insert(candidate.clone()) {
+                    break candidate;
+                }
+                suffix += 1;
+            };
+            warnings.push(format!("deduplicated duplicate checkpoint id `{original}` to `{unique}`"));
+            cp.id = unique;
         }
         let prev_len = cp.snapshot_json.len();
         total_snapshot_bytes = total_snapshot_bytes.saturating_add(prev_len);
         if total_snapshot_bytes > max_total_bytes {
             return Err(FormatError::ZipBomb { reason: format!("checkpoint snapshot_json total size exceeds limit {max_total_bytes}") });
         }
-        let (snapshot_doc, snap_warnings) = decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false, mode)?;
+        let (snapshot_doc, snap_warnings) =
+            decode_and_validate_document_inner(cp.snapshot_json.as_bytes(), CURRENT_SCHEMA_VERSION, false, ValidationMode::Normalize)?;
         if !snapshot_doc.checkpoints.is_empty() {
             return Err(FormatError::Json(format!("checkpoint `{}` snapshot_json must not contain nested checkpoints", cp.id)));
         }
-        if mode == ValidationMode::Normalize && !snap_warnings.is_empty() {
+        if !snap_warnings.is_empty() {
             let reserialized = serde_json::to_string(&snapshot_doc)?;
             total_snapshot_bytes = total_snapshot_bytes.saturating_sub(prev_len).saturating_add(reserialized.len());
             if total_snapshot_bytes > max_total_bytes {

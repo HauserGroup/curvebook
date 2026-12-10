@@ -1514,3 +1514,114 @@ fn xlsx_small_cell_range_ignores_twenty_thousand_out_of_range_cells() -> TestRes
     assert_eq!(ds_merge.cell(CellCoord::new(0, 1, 0)), Some(&Cell::empty()));
     Ok(())
 }
+
+#[test]
+fn xlsx_cell_range_preserves_merged_header_anchor_without_fill_merged_cells_and_sorts_stray_warnings() -> TestResult {
+    let build_single_ws_xlsx = |ws_xml: &str| {
+        let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+        let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+        build_zip_str_entries(&[("xl/workbook.xml", workbook), ("xl/_rels/workbook.xml.rels", wb_rels), ("xl/worksheets/sheet1.xml", ws_xml)])
+    };
+
+    // CB-265: Merged header A1:D1 with cell_range="B1:D3" and default fill_merged_cells=false must still
+    // materialize anchor A1 for header expansion while NOT expanding body merge A3:B3.
+    let ws_header_merge = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>MergedGroup</t></is></c></row>
+    <row r="2"><c r="B2"><v>10</v></c><c r="C2"><v>20</v></c><c r="D2"><v>30</v></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>BodyAnchor</t></is></c><c r="C3"><v>40</v></c><c r="D3"><v>50</v></c></row>
+  </sheetData>
+  <mergeCells count="2">
+    <mergeCell ref="A1:D1"/>
+    <mergeCell ref="A3:B3"/>
+  </mergeCells>
+</worksheet>"#;
+    let xlsx_hdr = build_single_ws_xlsx(ws_header_merge);
+    let rep = import_xlsx_bytes_with_options(
+        &xlsx_hdr,
+        &XlsxImportOptions {
+            cell_range: Some(String::from("B1:D3")),
+            has_header: true,
+            header_rows: 1,
+            fill_merged_cells: false,
+            table_kind: Some(TableKind::Column),
+            ..XlsxImportOptions::default()
+        },
+    )?;
+    let ds = rep.document.data_sheets.first().ok_or("missing sheet")?;
+    let TableArchetype::Column(col) = &ds.archetype else {
+        return Err(format!("expected Column table, got {:?}", ds.archetype).into());
+    };
+    assert_eq!(col.data_sets.len(), 3);
+    assert!(
+        col.data_sets.iter().all(|c| c.title == "MergedGroup"),
+        "all 3 ranged columns must inherit merged header anchor A1 even when fill_merged_cells=false: {:?}",
+        col.data_sets.iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
+    // Body merge A3:B3 must NOT be filled when fill_merged_cells=false (B3 stays empty).
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)), Some(&Cell::number(10.0)));
+    assert_eq!(ds.cell(CellCoord::new(1, 0, 0)), Some(&Cell::empty()));
+    assert_eq!(ds.cell(CellCoord::new(1, 1, 0)), Some(&Cell::number(40.0)));
+
+    // CB-265 high-row nuance: merged header anchor above MAX_ROWS (1,000,005 < MAX_XLSX_SPARSE_ROW)
+    // must still materialize for ranged imports when fill_merged_cells=false.
+    let ws_high_row = r#"<?xml version="1.0" encoding="UTF-8"?>
+<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <x:sheetData>
+    <x:row r="1000005"><x:c r="A1000005" t="inlineStr"><x:is><x:t>HighRowHdr</x:t></x:is></x:c></x:row>
+    <x:row r="1000006"><x:c r="B1000006"><x:v>7.5</x:v></x:c><x:c r="C1000006"><x:v>8.5</x:v></x:c></x:row>
+  </x:sheetData>
+  <x:mergeCells count="1"><x:mergeCell ref="A1000005:C1000005"/></x:mergeCells>
+</x:worksheet>"#;
+    let xlsx_high = build_single_ws_xlsx(ws_high_row);
+    let rep_high = import_xlsx_bytes_with_options(
+        &xlsx_high,
+        &XlsxImportOptions {
+            cell_range: Some(String::from("B1000005:C1000006")),
+            has_header: true,
+            header_rows: 1,
+            fill_merged_cells: false,
+            table_kind: Some(TableKind::Column),
+            ..XlsxImportOptions::default()
+        },
+    )?;
+    let ds_high = rep_high.document.data_sheets.first().ok_or("missing high-row sheet")?;
+    let TableArchetype::Column(col_high) = &ds_high.archetype else {
+        return Err(format!("expected Column table, got {:?}", ds_high.archetype).into());
+    };
+    assert_eq!(col_high.data_sets.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["HighRowHdr", "HighRowHdr"]);
+    assert_eq!(ds_high.cell(CellCoord::new(0, 0, 0)), Some(&Cell::number(7.5)));
+
+    // CB-332: Deterministic sorted stray-cell warning ordering under HashMap + lazy R{row}C{col} coord_label
+    // when cell elements omit the `r` attribute.
+    let ws_stray = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c t="inlineStr"><is><t>A</t></is></c><c t="inlineStr"><is><t>B</t></is></c><c t="inlineStr"><is><t>C</t></is></c></row>
+    <row r="2"><c t="e"><v>#DIV/0!</v></c><c><v>1</v></c><c><v>2</v></c></row>
+    <row r="3"><c><v>3</v></c><c><v>4</v></c><c><v>5</v></c></row>
+    <row r="6000"><c r="Y6000"><v>9</v></c></row>
+    <row r="5000"><c r="Z5000"><v>8</v></c><c r="AA5000"><v>7</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let xlsx_stray = build_single_ws_xlsx(ws_stray);
+    let rep_stray = import_xlsx_bytes(&xlsx_stray)?;
+    assert!(
+        rep_stray.warnings.iter().any(|w| w.message.contains("first: R2C1=#DIV/0!")),
+        "omitted `r` attribute must still lazily format R2C1 for diagnostics: {:?}",
+        rep_stray.warnings
+    );
+    assert!(
+        rep_stray.warnings.iter().any(|w| w.message.contains("isolated distant cell(s): Z5000, AA5000, Y6000")),
+        "stray far cells must be deterministically sorted by (row, col): {:?}",
+        rep_stray.warnings
+    );
+    Ok(())
+}

@@ -789,3 +789,54 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
         }
     }
 }
+
+#[test]
+fn svg_clip_registry_dedups_negative_zero_rounding_and_scales_deterministically() {
+    // 1. `-0.0` vs `+0.0` and precision-rounded clip coordinates must deduplicate identically.
+    let mut dedup_scene = ChartScene::new("clip-dedup", "Clip Dedup", 200.0, 200.0, None);
+    let equivalent_clips = [
+        RectPt::new(-0.0, 0.0, 10.0, 20.0),
+        RectPt::new(0.0, -0.0, 10.0, 20.0),
+        RectPt::new(10.004, 20.004, 30.004, 40.004),
+        RectPt::new(10.001, 20.001, 30.001, 40.001),
+    ];
+    for clip in equivalent_clips {
+        dedup_scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(0.0, 0.0), PointPt::new(10.0, 10.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: Some(clip),
+        });
+    }
+    let opts_p2 = SvgExportOptions { precision: 2, ..SvgExportOptions::default() };
+    let dedup_svg = render_svg(&dedup_scene, &opts_p2).expect("render dedup svg");
+    validate_svg_structure(&dedup_svg).expect("valid dedup svg");
+    assert_eq!(dedup_svg.matches("<clipPath ").count(), 2, "expected 2 deduplicated clipPaths:\n{dedup_svg}");
+    assert_eq!(dedup_svg.matches("clip-path=\"url(#").count(), 4);
+
+    // 2. 500 distinct clip rects referenced twice each emit 500 deterministic `<clipPath>` entries in order.
+    let mut many_scene = ChartScene::new("clip-many", "Many Clips", 600.0, 600.0, None);
+    for pass in 0..2 {
+        for i in 0..500_usize {
+            let x = (i as f64) * 1.1;
+            let y = (i as f64) * 0.7;
+            many_scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(x, y), PointPt::new(x + 5.0, y + 5.0)),
+                fill: None,
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+                clip: Some(RectPt::new(x, y, 25.0 + f64::from(pass == 99), 15.0)),
+            });
+        }
+    }
+    let opts = SvgExportOptions::default();
+    let svg_a = render_svg(&many_scene, &opts).expect("render many clips pass 1");
+    let svg_b = render_svg(&many_scene, &opts).expect("render many clips pass 2");
+    assert_eq!(svg_a, svg_b, "clip registry output must remain byte-deterministic");
+    validate_svg_structure(&svg_a).expect("valid many-clips svg");
+    assert_eq!(svg_a.matches("<clipPath ").count(), 500);
+    let prefix = svg_a.split("<clipPath id=\"").nth(1).and_then(|s| s.split("-clip-0\"").next()).expect("clip-0 prefix");
+    let first_pos = svg_a.find(&format!("id=\"{prefix}-clip-0\"")).expect("clip-0");
+    let mid_pos = svg_a.find(&format!("id=\"{prefix}-clip-250\"")).expect("clip-250");
+    let last_pos = svg_a.find(&format!("id=\"{prefix}-clip-499\"")).expect("clip-499");
+    assert!(first_pos < mid_pos && mid_pos < last_pos, "clipPath <defs> order must match insertion order");
+}
