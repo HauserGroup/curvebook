@@ -23,6 +23,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
+| Cumming et al. 2007 | Journal version, *Journal of Cell Biology* 177(1), feature article. Read in full apart from the reference list. To return to: p. 8 (rule 1, legends say what the bars are), p. 9 (rule 3, no error bars or *P* values on a single "representative" experiment), and pp. 9–11, Figs. 5–6 (overlap rules) for the figure spec. | 7–11 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; the formulas (p. 4) skimmed; the supplement (worked example, choice of distributions) and the per-figure results not read closely. To return to: p. 9 (Brown–Forsythe's *F*\* is not recommended; Welch's *W* loses power when the group with the largest mean has the largest variance) and p. 10 (with skewed data and fewer than about 50 per group, Welch's *W* does not control the Type I error rate either; trimmed-means or rank tests instead) for the register of defaults. | 1–12 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
@@ -46,6 +47,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
 | VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list; the supplement not read. Triaged 2026-12-10: adds nothing new. Its E-value is how strongly an unmeasured confounder would have to be tied to both treatment and outcome, on the risk ratio scale, to explain away an observational association; its points on not thresholding a continuous measure and on absence of evidence are covered by SP5.2 and SP5.4. To return to: Table 1, p. 4 (E-values for an estimate and its confidence limit), if the relative risk in contingency tables gains a sensitivity analysis, which is a roadmap question; and pp. 5–6 as input for open question 4. Not the same quantity as the e-values of Vovk & Wang 2021. | 1–7 |
 | Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8; §3–4, the rest of §5, §6–7, and the supplement not read. Triaged 2026-12-10: adds nothing new. An e-value is a bet against the null hypothesis whose expected value under the null is at most 1; e-values are easier to combine than *P* values (any average of e-values is an e-value), which gives simple multiple-testing procedures. Input for virtue V5 when complements to the *P* value are taken up: the "Bayes factor bound" among the complements Wasserstein et al. (2019) list is the Vovk–Sellke bound, which is an overoptimistic upper bound, not a valid e-value (p. 1738), so if CurveBook adds it, it is labelled as a bound. Its multiple-testing methods are research methods for many hypotheses, not CurveBook's common case (open question 6). Not the same quantity as VanderWeele & Ding's E-value. | 1736–1754 |
+| Weissgerber et al. 2015 | Journal version, *PLoS Biology* 13(4), e1002128, perspective, open access (CC BY), paginated 1–10. Read in full apart from the reference list; the supplements (review methods and tables, templates) not read. To return to: Figs. 1–3, pp. 2–4 (one bar graph, many data sets; paired data drawn as lines) for the figure spec; Box 1, pp. 5–6 (show medians when a rank test is used) for the register of defaults. | 1–10 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 
 ---
@@ -113,6 +115,19 @@ The paper calls its rules recommendations, not requirements, and supports them w
 | SP5.4 | Table 1, p. 609 | *P* values are rounded up to one significant digit, within limits such as > 0.9 and < 0.001; the lower limit may be smaller, but a *P* value is never shown as 0.000. | stated |
 | SP5.4, open question 7 | — | Rounding up to one significant digit turns 0.046 into 0.05, which reads as sitting exactly at the conventional level; values just under 0.05 need a decision. | ours |
 | Open question 7 | p. 608 | Table columns need not share a fixed number of decimal places, and measures of variability need not be as precise as the estimate. | stated |
+
+## Cumming, Fidler & Vaux (2007), "Error bars in experimental biology"
+
+Written for cell biologists, with eight rules for drawing and reading error bars. Its definition of a confidence interval ("a range you can be 95 % confident contains the true mean", Table I) is looser than `SP5.3` allows and is not a model for CurveBook's wording.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP3.4 | pp. 8–9, Fig. 3 | *n* is the number of independent samples or independently repeated experiments, not of replicates: triplicate wells from one stock culture, repeated in four independent experiments, give *n* = 4, not 3 or 12; error bars on replicates show pipetting precision, not whether the effect reproduces. | stated |
+| SP3.4 | — | CurveBook cannot tell replicates from independent samples in a data table, so this is an assumption the data cannot check. | ours |
+| SP2.1 | pp. 9–11, Figs. 5–6 | What an overlap of error bars implies about *P* depends on the kind of bar and on *n*: for independent means with *n* ≥ 10, 95 % CI bars overlapping by half an arm give *P* ≈ 0.05, but at *n* = 3 the rules differ. | stated; figure |
+| SP2.3 | p. 11, Fig. 7 | For repeated measurements of the same group, error bars on each mean say nothing about differences within the group; those need the paired differences and their own interval. | stated |
+| Open question 8, SP1.4 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
+| Open question 8 | p. 10, rule 5 | A 95 % CI means the same at every *n*; SE bars must be doubled at *n* ≥ 10 and multiplied by about 4 at *n* = 3 to approximate it. | stated |
 
 ## Delacre, Lakens & Leys (2017)
 
@@ -394,6 +409,19 @@ The demonstration re-analyses a survey study in psychology, and uses *P* values 
 | Open question 4 | — | A stability view shows estimates and intervals across the alternatives rather than *P* values, in keeping with SP1, SP2, and open question 5. | ours |
 | Open question 1, SP4.2 | — | Showing the familiar test beside its alternative is an honest replacement for choosing a test from a normality check (Rochon et al., 2012). | ours |
 | Open question 4 | — | Laboratory data have a smaller but real multiverse: exclusions, normalisation, transforms, outlier rules, and (once curve fitting is unpinned) fit constraints. | ours (the paper's example is survey coding) |
+
+## Weissgerber, Milic, Winham & Garovic (2015)
+
+A perspective resting on a systematic review of 703 papers in physiology journals (methods in the unread supplement). It names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 8 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
+| Open question 8 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
+| Open question 8, SP1.4 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
+| Open question 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
+| SP2.3 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
+| SP2.3 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
 
 ## Wasserstein, Schirm & Lazar (2019)
 
