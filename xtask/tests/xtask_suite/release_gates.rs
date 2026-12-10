@@ -1105,12 +1105,19 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
     let bad_flag = Command::new("sh").arg(archive_root.join("install.sh")).arg("--bogus").output().map_err(|e| format!("install.sh --bogus: {e}"))?;
     assert!(!bad_flag.status.success(), "unknown flag must fail closed");
 
-    // 3. Desktop Entry Spec v1.5 escaping for reserved characters ($, `, \, ", %, spaces) without awk -v mangling.
-    let special_prefix = fx.path.join("my $lab `b` \\b \"q\" 100%");
+    assert_linux_install_escapes_special_desktop_chars(&archive_root, &fx.path, &home_space)?;
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn assert_linux_install_escapes_special_desktop_chars(archive_root: &Path, fx_path: &Path, home_space: &Path) -> Result<(), String> {
+    // Desktop Entry Spec v1.5 escaping for reserved characters ($, `, \, ", %, spaces) without awk -v mangling.
+    let special_prefix = fx_path.join("my $lab `b` \\b \"q\" 100%");
     let special_in = Command::new("sh")
         .arg(archive_root.join("install.sh"))
         .args(["--prefix", special_prefix.to_str().ok_or("utf8")?])
-        .env("HOME", &home_space)
+        .env("HOME", home_space)
         .output()
         .map_err(|e| format!("install.sh special prefix: {e}"))?;
     assert!(
@@ -1138,6 +1145,5 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
             String::from_utf8_lossy(&val.stderr)
         );
     }
-
     Ok(())
 }
