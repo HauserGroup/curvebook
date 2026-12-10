@@ -19,7 +19,7 @@ pub(super) fn default_json_object() -> Value {
     Value::Object(serde_json::Map::new())
 }
 
-/// Typed errors returned when loading, validating, or querying an oracle [`CaseFile`].
+/// Typed errors returned when loading, validating, or querying an oracle [`super::CaseFile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OracleError {
     /// Failed to parse JSON or unknown field / invalid enum variant encountered.
@@ -451,15 +451,15 @@ impl Serialize for ExpectedValue {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Comparator {
-    /// Absolute tolerance: `|actual - expected| <= tol` ([`assert_close`]).
+    /// Absolute tolerance: `|actual - expected| <= tol` ([`crate::metrics::assert_close`]).
     Abs { tol: f64 },
-    /// Expected-relative tolerance: `|actual - expected| <= tol * |expected|` ([`assert_rel_close`]).
+    /// Expected-relative tolerance: `|actual - expected| <= tol * |expected|` ([`crate::metrics::assert_rel_close`]).
     Rel { tol: f64 },
-    /// Combined absolute + max-scaled relative tolerance ([`assert_approx_eq`]).
+    /// Combined absolute + max-scaled relative tolerance ([`crate::metrics::assert_approx_eq`]).
     Approx { abs_tol: f64, rel_tol: f64 },
-    /// Minimum NIST StRD Log Relative Error digits ([`assert_lre_at_least`]).
+    /// Minimum NIST StRD Log Relative Error digits ([`crate::metrics::assert_lre_at_least`]).
     Lre { min_digits: f64 },
-    /// Maximum IEEE-754 ULP distance ([`assert_ulp_le`]).
+    /// Maximum IEEE-754 ULP distance ([`crate::metrics::assert_ulp_le`]).
     Ulp { max_ulps: u64 },
     /// Exact equality (booleans, integers, strings/enums, null, or exact finite floats).
     Exact,
@@ -485,7 +485,7 @@ pub struct Assertion {
 /// One oracle test case sharing `inputs` and `settings` across one or more [`Assertion`]s.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Case {
-    /// Unique identifier within the [`CaseFile`].
+    /// Unique identifier within the [`super::CaseFile`].
     pub id: String,
     /// Evidence kind (`certified`, `published`, `tool`, `exact`, or `regression`).
     pub kind: Kind,

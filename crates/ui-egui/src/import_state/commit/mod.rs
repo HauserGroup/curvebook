@@ -20,7 +20,7 @@ use super::{ImportOriginKind, SpreadsheetFileKind, SpreadsheetImportDestination,
 pub(crate) use extract::{extract_datasheet_grid, extract_resultsheet_grid};
 pub use paste::commit_import_paste_dialog;
 
-/// Which import surface is committing the unified [`ImportState`].
+/// Which import surface is committing the unified [`super::ImportState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImportCommitMode {
     /// Unified single-screen File › Import preview (`ActiveDialog::ImportDataPreview`).

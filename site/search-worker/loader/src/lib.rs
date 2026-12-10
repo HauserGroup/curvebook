@@ -81,31 +81,19 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn read(path: &Path) -> Result<String, LoaderError> {
     let meta = fs::symlink_metadata(path).map_err(|e| io_error(path, &e))?;
     if meta.file_type().is_symlink() {
-        return Err(LoaderError::Io {
-            path: path.display().to_string(),
-            detail: String::from("refusing to read symlink"),
-        });
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: String::from("refusing to read symlink") });
     }
     if !meta.file_type().is_file() {
-        return Err(LoaderError::Io {
-            path: path.display().to_string(),
-            detail: String::from("not a regular file"),
-        });
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: String::from("not a regular file") });
     }
     if meta.len() > MAX_HTML_BYTES {
-        return Err(LoaderError::Io {
-            path: path.display().to_string(),
-            detail: format!("file exceeds {MAX_HTML_BYTES}-byte limit"),
-        });
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: format!("file exceeds {MAX_HTML_BYTES}-byte limit") });
     }
     let file = fs::File::open(path).map_err(|e| io_error(path, &e))?;
     let mut buf = Vec::new();
     file.take(MAX_HTML_BYTES + 1).read_to_end(&mut buf).map_err(|e| io_error(path, &e))?;
     if (buf.len() as u64) > MAX_HTML_BYTES {
-        return Err(LoaderError::Io {
-            path: path.display().to_string(),
-            detail: format!("file exceeds {MAX_HTML_BYTES}-byte limit"),
-        });
+        return Err(LoaderError::Io { path: path.display().to_string(), detail: format!("file exceeds {MAX_HTML_BYTES}-byte limit") });
     }
     String::from_utf8(buf).map_err(|e| LoaderError::Io { path: path.display().to_string(), detail: e.to_string() })
 }
@@ -207,9 +195,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), LoaderError> {
         }
     }
     let Some((tmp, mut file)) = created else {
-        let (tmp, e) = last_err.unwrap_or_else(|| {
-            (path.to_path_buf(), std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temp file collision"))
-        });
+        let (tmp, e) =
+            last_err.unwrap_or_else(|| (path.to_path_buf(), std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temp file collision")));
         return Err(io_error(&tmp, &e));
     };
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {

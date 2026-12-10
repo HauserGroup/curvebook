@@ -1,8 +1,8 @@
 //! Sub-method metamorphic relations, universal `ResultSheet` internal-coherence checks,
 //! exhaustiveness-guarded applicability table, and strict `xfail` ledger (`R28.17`).
 //!
-//! All assertions operate on typed [`ResultSheet`] values (`ResultSheet::lookup_scalar`,
-//! [`ResultCell`], [`ResultStatus`], [`RuntimePValueMethod`]) rather than display strings.
+//! All assertions operate on typed [`curvebook_doc::ResultSheet`] values (`ResultSheet::lookup_scalar`,
+//! [`curvebook_doc::ResultCell`], [`curvebook_doc::ResultStatus`], [`curvebook_doc::RuntimePValueMethod`]) rather than display strings.
 
 mod applicability;
 mod runner;

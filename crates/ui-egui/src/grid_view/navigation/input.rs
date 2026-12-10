@@ -239,20 +239,20 @@ pub(crate) fn apply_type_text_to_x_cell(
     }))
 }
 
-/// Return the [`LinkedDataRegion`] containing any owned subcolumn of domain cell `(row, col)`.
+/// Return the [`curvebook_doc::LinkedDataRegion`] containing any owned subcolumn of domain cell `(row, col)`.
 #[must_use]
 pub fn linked_region_for_cell(ds: &DataSheet, row: usize, col: usize) -> Option<&curvebook_doc::LinkedDataRegion> {
     let subs = data_set_subcolumn_count(&ds.archetype, col).max(1);
     ds.linked_regions.iter().rev().find(|region| (0..subs).any(|sub| region.owns_coord(CellCoord::new(row, col, sub))))
 }
 
-/// Return the [`LinkedDataRegion`] containing domain cell `(row, col, subcol)`, if owned (`CB-164`).
+/// Return the [`curvebook_doc::LinkedDataRegion`] containing domain cell `(row, col, subcol)`, if owned (`CB-164`).
 #[must_use]
 pub fn linked_region_for_cell_subcol(ds: &DataSheet, row: usize, col: usize, subcol: usize) -> Option<&curvebook_doc::LinkedDataRegion> {
     ds.linked_regions.iter().rev().find(|region| region.owns_coord(CellCoord::new(row, col, subcol)))
 }
 
-/// Block direct typing when the active grid cell sits inside a frozen sheet or [`LinkedDataRegion`].
+/// Block direct typing when the active grid cell sits inside a frozen sheet or [`curvebook_doc::LinkedDataRegion`].
 #[must_use]
 pub fn handle_grid_text_input(app: &crate::UiApp, text: &str) -> crate::interaction::UiEventOutcome {
     if text.is_empty() {
