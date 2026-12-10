@@ -33,6 +33,7 @@ BASENAME="curvebook-$VERSION-linux-$ARCH"
 echo "==> CurveBook $VERSION for Linux $ARCH (AppImage)"
 
 stage_linux_ofl_fonts() {
+  local sysroot="${1:-}"
   if [[ -n "${CURVEBOOK_FONTS_DIR:-}" ]]; then
     [[ -f "$CURVEBOOK_FONTS_DIR/fonts/manifest.txt" ]] || {
       echo "error: CURVEBOOK_FONTS_DIR ($CURVEBOOK_FONTS_DIR) missing fonts/manifest.txt" >&2
@@ -48,24 +49,55 @@ stage_linux_ofl_fonts() {
 
   local fam="" copyright="" ttf=""
   local -a faces=()
-  if [[ -f /usr/share/doc/fonts-inter/copyright ]] && grep -qi 'Open Font License' /usr/share/doc/fonts-inter/copyright; then
+  if [[ -f "$sysroot/usr/share/doc/fonts-inter-variable/copyright" ]] && grep -qi 'Open Font License' "$sysroot/usr/share/doc/fonts-inter-variable/copyright"; then
     fam="Inter"
-    copyright="/usr/share/doc/fonts-inter/copyright"
-    for ttf in /usr/share/fonts/truetype/inter/InterVariable.ttf /usr/share/fonts/truetype/inter/Inter-Regular.ttf /usr/share/fonts/opentype/inter/Inter-Regular.otf; do
-      if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
+    copyright="$sysroot/usr/share/doc/fonts-inter-variable/copyright"
+    for ttf in \
+      "$sysroot/usr/share/fonts/truetype/inter-vf/InterVariable.ttf" \
+      "$sysroot/usr/share/fonts/truetype/inter/InterVariable.ttf"; do
+      if [[ -f "$ttf" ]]; then
+        faces+=("$ttf")
+        break
+      fi
     done
   fi
-  if [[ ${#faces[@]} -eq 0 ]] && [[ -f /usr/share/doc/fonts-noto-core/copyright ]] && grep -qi 'Open Font License' /usr/share/doc/fonts-noto-core/copyright; then
+  if [[ ${#faces[@]} -eq 0 ]] && [[ -f "$sysroot/usr/share/doc/fonts-inter/copyright" ]] && grep -qi 'Open Font License' "$sysroot/usr/share/doc/fonts-inter/copyright"; then
+    fam="Inter"
+    copyright="$sysroot/usr/share/doc/fonts-inter/copyright"
+    if [[ -f "$sysroot/usr/share/fonts/truetype/inter/InterVariable.ttf" ]]; then
+      faces+=("$sysroot/usr/share/fonts/truetype/inter/InterVariable.ttf")
+    else
+      for ttf in \
+        "$sysroot/usr/share/fonts/truetype/inter/Inter-Regular.ttf" \
+        "$sysroot/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf" \
+        "$sysroot/usr/share/fonts/truetype/inter/Inter-Bold.ttf"; do
+        if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
+      done
+    fi
+    if [[ ${#faces[@]} -eq 0 ]]; then
+      for ttf in \
+        "$sysroot/usr/share/fonts/opentype/inter/Inter-Regular.otf" \
+        "$sysroot/usr/share/fonts/opentype/inter/Inter-SemiBold.otf" \
+        "$sysroot/usr/share/fonts/opentype/inter/Inter-Bold.otf"; do
+        if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
+      done
+    fi
+  fi
+  if [[ ${#faces[@]} -eq 0 ]] && [[ -f "$sysroot/usr/share/doc/fonts-noto-core/copyright" ]] && grep -qi 'Open Font License' "$sysroot/usr/share/doc/fonts-noto-core/copyright"; then
     fam="NotoSans"
-    copyright="/usr/share/doc/fonts-noto-core/copyright"
-    for ttf in /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf /usr/share/fonts/truetype/noto/NotoSans-Bold.ttf; do
+    copyright="$sysroot/usr/share/doc/fonts-noto-core/copyright"
+    for ttf in \
+      "$sysroot/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf" \
+      "$sysroot/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"; do
       if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
     done
   fi
-  if [[ ${#faces[@]} -eq 0 ]] && [[ -f /usr/share/doc/fonts-liberation/copyright ]] && grep -qi 'Open Font License' /usr/share/doc/fonts-liberation/copyright; then
+  if [[ ${#faces[@]} -eq 0 ]] && [[ -f "$sysroot/usr/share/doc/fonts-liberation/copyright" ]] && grep -qi 'Open Font License' "$sysroot/usr/share/doc/fonts-liberation/copyright"; then
     fam="LiberationSans"
-    copyright="/usr/share/doc/fonts-liberation/copyright"
-    for ttf in /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf /usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf; do
+    copyright="$sysroot/usr/share/doc/fonts-liberation/copyright"
+    for ttf in \
+      "$sysroot/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf" \
+      "$sysroot/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"; do
       if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
     done
   fi
@@ -81,12 +113,15 @@ stage_linux_ofl_fonts() {
     export CURVEBOOK_FONTS_DIR="$stage_dir"
     export CURVEBOOK_FONTS_REQUIRED=1
     echo "==> staged Linux SIL OFL UI face ($fam) at $CURVEBOOK_FONTS_DIR"
+  elif [[ -n "${CURVEBOOK_FONTS_REQUIRED:-}" && "${CURVEBOOK_FONTS_REQUIRED}" != "0" ]]; then
+    echo "error: CURVEBOOK_FONTS_REQUIRED=${CURVEBOOK_FONTS_REQUIRED} is set, but no installed SIL OFL UI face was found (install fonts-inter-variable, fonts-noto-core, or fonts-liberation, or set CURVEBOOK_FONTS_DIR)" >&2
+    exit 1
   else
     warn "Linux: no installed SIL OFL UI face found to stage into CURVEBOOK_FONTS_DIR; falling back to host fontdb sans"
   fi
 }
 
-stage_linux_ofl_fonts
+stage_linux_ofl_fonts ""
 
 if [[ "$SKIP_BUILD" = 0 ]]; then
   if [[ -n "${CROSS_TARGET:-}" ]]; then
@@ -175,6 +210,7 @@ CLI_STAGE="$WORK/$CLI_BASENAME"
 mkdir -p "$CLI_STAGE/bin" "$CLI_STAGE/share/doc/curvebook"
 install -m 755 "$STAGE/usr/bin/curvebook-cli" "$CLI_STAGE/bin/"
 copy_docs "$CLI_STAGE/share/doc/curvebook"
+copy_font_licences "$CLI_STAGE/share/doc/curvebook"
 CLI_OUT="$(cd "$DIST" && pwd)/$CLI_BASENAME.tar.gz"
 tar -C "$WORK" -czf "$CLI_OUT" "$CLI_BASENAME"
 echo "wrote $CLI_OUT"

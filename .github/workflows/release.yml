@@ -263,6 +263,7 @@ jobs:
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
             libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
             libgl1-mesa-dev desktop-file-utils appstream fuse3 squashfs-tools
+            fonts-inter-variable
           )
           for attempt in 1 2 3 4; do
             if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
@@ -296,6 +297,7 @@ jobs:
       - name: Build Linux AppImage
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+          CURVEBOOK_FONTS_REQUIRED: "1"
         run: |
           ./packaging/linux/package.sh
           ./packaging/linux/apprun-test.sh
@@ -307,7 +309,8 @@ jobs:
           python3 ./packaging/mcpb/package.py \
             --platform linux \
             --arch "$MATRIX_ARCH" \
-            --binary target/linux-package/root/usr/bin/curvebook-cli
+            --binary target/linux-package/root/usr/bin/curvebook-cli \
+            --font-licenses-dir target/linux-package/root/usr/share/doc/curvebook
       - name: Scan Linux release assets
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
