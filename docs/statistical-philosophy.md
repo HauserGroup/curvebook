@@ -142,7 +142,7 @@ The editors then go a step further than earlier guidance and recommend no longer
 
 They also argue that change must be gradual. Proposals that keep the familiar tools while adding better ones (for example, reporting a *P* value alongside an S-value, a Bayes factor bound, or a test against a minimal important effect) are more likely to be adopted than proposals that replace them outright (their §3.2.3 and §5).
 
-**Status.** The editors present these ideas as their own distillation of the special issue, open to debate (their §1). The editorial is a strong voice in current methods literature, not a consensus position, so for CurveBook it informs virtue V2 rather than settling it.
+**Status.** The editors present these ideas as their own distillation of the special issue, open to debate (their §1). The editorial is a strong voice in current methods literature, not a consensus position, so for CurveBook it informs virtue V2 rather than settling it. A task force appointed by the ASA's president answered it two years later: the editorial is not ASA policy, and *P* values and significance tests, properly applied and interpreted, should not be abandoned (Benjamini et al., 2021).
 
 #### What it asks of CurveBook
 
@@ -239,6 +239,7 @@ These need a decision before the Statistical Philosophy becomes a reference.
 ## References
 
 - **Aguinis, H., Gottfredson, R. K. & Joo, H. (2013).** Best-practice recommendations for defining, identifying, and handling outliers. *Organizational Research Methods* **16**(2), 270–301. <https://doi.org/10.1177/1094428112470848>
+- **Benjamini, Y., De Veaux, R. D., Efron, B., Evans, S., Glickman, M., Graubard, B. I., He, X., Meng, X.-L., Reid, N., Stigler, S. M., Vardeman, S. B., Wikle, C. K., Wright, T., Young, L. J. & Kafadar, K. (2021).** The ASA president's task force statement on statistical significance and replicability. *Annals of Applied Statistics* **15**(3), 1084–1085. <https://doi.org/10.1214/21-AOAS1501>
 - **Bender, R. & Lange, S. (2001).** Adjusting for multiple testing—when and how? *Journal of Clinical Epidemiology* **54**(4), 343–349. <https://doi.org/10.1016/S0895-4356(00)00314-0>
 - **Cole, T. J. (2015).** Too many digits: the presentation of numerical data. *Archives of Disease in Childhood* **100**(7), 608–609. <https://doi.org/10.1136/archdischild-2014-307149>
 - **Delacre, M., Lakens, D. & Leys, C. (2017).** Why psychologists should by default use Welch's *t*-test instead of Student's *t*-test. *International Review of Social Psychology* **30**(1), 92–101. <https://doi.org/10.5334/irsp.82>

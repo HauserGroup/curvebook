@@ -20,6 +20,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Key | Version read | Pages |
 |---|---|---|
 | Aguinis et al. 2013 | **OnlineFirst version**, *Organizational Research Methods*, published online 14 January 2013, paginated 1–32. The version of record is 16(2), 270–301; its pages differ, and locators here use the OnlineFirst pages. | 1–29 read (30–32 are references) |
+| Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
@@ -62,6 +63,20 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP6.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.7 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
 | SP6.4, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
+
+## Benjamini et al. (2021), ASA president's task force statement
+
+A two-page statement by a task force the ASA president appointed in 2019, written because the Wasserstein et al. (2019) editorial might be taken as ASA policy. It sets out principles, not evidence, and like the editorial it is one position, not a consensus.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §2.4 status | p. 1084 | The 2019 editorial is not official ASA policy; *P* values and significance tests, properly applied and interpreted, are important tools that should not be abandoned. | stated |
+| SP3.4 | p. 1084 | Reports should describe the sources of variation their summaries address and, where possible, name those they do not. | stated |
+| SP3.4 | — | Applied to CurveBook: whether the replicates behind an uncertainty capture the variation the question is about (for example technical against biological replicates) is something the data cannot show. | ours |
+| SP3.2 | p. 1085 | Where a threshold is needed for a decision, it should be defined explicitly from the study's goals and the consequences of wrong decisions; conventions vary by discipline and purpose. | stated |
+| SP3.2 | — | A default significance level is a default like any other and needs a stated reason. | ours |
+| SP5.2 | p. 1085 | *P* values and significance assess results against sampling variation and are not necessarily measures of practical significance. | stated (already covered; not cited) |
+| §2.3, SP3.8 | p. 1085 | Selective reporting, even highlighting a few persuasive results among those reported, distorts the evidence; adjusting for multiplicity can help in some settings. | stated (already covered; not cited) |
 
 ## Bender & Lange (2001)
 
