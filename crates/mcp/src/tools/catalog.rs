@@ -633,6 +633,13 @@ pub(super) fn handle_command_list(state: &McpServerState, args: &Map<String, Val
                     if !spec.beginner.is_empty() {
                         m.insert(String::from("beginner"), json!(spec.beginner));
                     }
+                    m.insert(String::from("headless"), json!(spec.headless.status()));
+                    if let Some(reason) = spec.headless.no_reason() {
+                        m.insert(String::from("headless_reason"), json!(reason));
+                    }
+                    if !spec.headless.engine_commands().is_empty() {
+                        m.insert(String::from("engine_commands"), json!(spec.headless.engine_commands()));
+                    }
                 }
                 commands.push(Value::Object(m));
             }

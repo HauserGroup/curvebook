@@ -2,7 +2,7 @@
   "schema_version": 1,
   "generator": "crates/transform/tests/reference/normalization.py",
   "versions": {
-    "mpmath": "1.3.0",
+    "mpmath": "1.4.1",
     "python": "3.13.14"
   },
   "notes": "Affine normalization and linear/rowwise baseline-removal cases are labelled regression with exact rational derivation notes (white-box mirror per R28 rule 1); nonlinear uncertainty propagation (delta method and replicate endpoints) and analytical logit SEM cases are labelled exact from 120-digit mpmath evaluations.",
@@ -254,7 +254,7 @@
     {
       "id": "math_uncertainty_ln_and_presets_mpmath",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.3.0 at 120 dps, JCGM 100:2008 GUM §5.1.2)",
+      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.4.1 at 120 dps, JCGM 100:2008 GUM §5.1.2)",
       "inputs": {
         "mean": 2.5,
         "spread": 0.35,
@@ -278,7 +278,7 @@
     {
       "id": "math_uncertainty_proportions_mpmath",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.3.0 at 120 dps; analytical ReplicateEndpoints logit SEM = 0.5*(logit(0.33)-logit(0.17)))",
+      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.4.1 at 120 dps; analytical ReplicateEndpoints logit SEM = 0.5*(logit(0.33)-logit(0.17)))",
       "inputs": {
         "p0": 0.25,
         "sem0": 0.08,
@@ -300,7 +300,7 @@
     {
       "id": "math_decreasing_endpoints_mpmath",
       "kind": "exact",
-      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.3.0 at 120 dps: decreasing monotone endpoint swap on UpperLowerLimits, MedianIqr, MeanLowHigh)",
+      "source": "crates/transform/tests/reference/normalization.py §eval_transform_suite (mpmath 1.4.1 at 120 dps: decreasing monotone endpoint swap on UpperLowerLimits, MedianIqr, MeanLowHigh)",
       "inputs": {
         "center": 2.0,
         "lower": 1.2,

@@ -7,9 +7,9 @@
 # [tool.uv]
 # exclude-newer = "2026-12-04"
 # ///
-"""Regenerate d1_normalization.rs reference values using exact rationals and mpmath 1.3.0.
+"""Regenerate d1_normalization.rs reference values using exact rationals and mpmath 1.4.1.
 
-Run with an isolated Python environment containing mpmath 1.3.0. The Rust tests
+Run with an isolated Python environment containing mpmath 1.4.1. The Rust tests
 use the stored binary64 values offline. The optional CLI argument sets mpmath
 working decimal precision (default 120, minimum 80) and cross-checks against an
 80-digit evaluation.

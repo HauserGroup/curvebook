@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "generator": null,
+  "versions": {},
+  "notes": "Published simulation results for Gray's (1988) K-sample test of cumulative incidence, rerun through CurveBook's test with a fixed seed. These check the test's size under Gray's own design; they cannot confirm exact statistic values, for which no published individual-level data set exists.",
+  "cases": [
+    {
+      "id": "gray_1988_table1_null_sizes",
+      "kind": "published",
+      "source": "Gray, R. J. (1988). A class of K-sample tests for comparing the cumulative incidence of a competing risk. Annals of Statistics 16(3):1141-1154, Section 4 and Table 1 (p. 1148): empirical sizes of a nominal 5% test, 1000 simulated samples per entry.",
+      "inputs": {
+        "n_per_group": 50,
+        "replications": 4000,
+        "seed": 1988,
+        "groups": [
+          2,
+          3,
+          5
+        ],
+        "censoring_percent": [
+          0,
+          25,
+          50
+        ],
+        "censoring_uniform_upper": [
+          0.0,
+          3.9207,
+          1.59362
+        ],
+        "rho": [
+          1.0,
+          0.0,
+          -1.0
+        ]
+      },
+      "notes": "Design from Section 4: n = 50 per group; each subject fails from cause 1 or 2 with probability 1/2; failure time given the cause is unit exponential; censoring none or Uniform(0, C) with C = 3.9207 (25% censored) or 1.59362 (50% censored). The test compares cause 1, and the rho = 1, 0 and -1 statistics are computed on the same simulated samples, as in the paper. Tolerance 0.027 = 3.5 standard errors of the difference between Gray's 1000-sample rate and a 4000-sample rate at a true size of 5% (sqrt(0.05 * 0.95 * (1/1000 + 1/4000)) = 0.0077). Table 2 (power) is not used: its alternatives cannot be reconstructed unambiguously from the text.",
+      "assertions": [
+        {
+          "name": "size_k2_cens0_rho1",
+          "expected": 0.051,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens0_rho0",
+          "expected": 0.048,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens0_rho-1",
+          "expected": 0.046,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens0_rho1",
+          "expected": 0.052,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens0_rho0",
+          "expected": 0.045,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens0_rho-1",
+          "expected": 0.045,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens0_rho1",
+          "expected": 0.045,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens0_rho0",
+          "expected": 0.046,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens0_rho-1",
+          "expected": 0.048,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens25_rho1",
+          "expected": 0.039,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens25_rho0",
+          "expected": 0.044,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens25_rho-1",
+          "expected": 0.043,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens25_rho1",
+          "expected": 0.054,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens25_rho0",
+          "expected": 0.061,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens25_rho-1",
+          "expected": 0.055,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens25_rho1",
+          "expected": 0.041,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens25_rho0",
+          "expected": 0.046,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens25_rho-1",
+          "expected": 0.041,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens50_rho1",
+          "expected": 0.049,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens50_rho0",
+          "expected": 0.049,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k2_cens50_rho-1",
+          "expected": 0.047,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens50_rho1",
+          "expected": 0.044,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens50_rho0",
+          "expected": 0.043,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k3_cens50_rho-1",
+          "expected": 0.047,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens50_rho1",
+          "expected": 0.04,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens50_rho0",
+          "expected": 0.037,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        },
+        {
+          "name": "size_k5_cens50_rho-1",
+          "expected": 0.035,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.027
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -7,7 +7,7 @@ Fixes #
 
 ## What changed
 
-<!-- Concise summary of the implementation, docs, or fix and why this approach was chosen. -->
+<!-- What the user gains (or what the user saw + root cause for bugs), what changed, why the diff is no wider, and any departure from an AGENTS.md SHOULD default with its reason. -->
 
 ## Verified
 
@@ -15,15 +15,15 @@ Fixes #
 
 ## Usability
 
-<!-- Required when this PR adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message (docs/interface-design.md §11.2): which of U1–U12 and which I-rules it affects, how it meets them, and any Cognitive Dimensions or walkthrough risk. Otherwise write "Not applicable". -->
+<!-- Required when this PR adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message (docs/interface-design.md §9.1 & §11.2): which of U1–U12 and I-rules (including I9 accessibility checks) it affects, how it meets them, and any Cognitive Dimensions or walkthrough risk. Otherwise write "Not applicable". -->
 
 ## Not verified
 
-<!-- State explicitly what was skipped, requires another OS, or waits on downstream tasks. Write "None" if everything applicable ran cleanly. -->
+<!-- State explicitly what was skipped, requires another OS, waits on downstream tasks, or fails pre-existing on `main` (link the failing `main` run instead of touching it). Write "None" if everything applicable ran cleanly. -->
 
 ## Checklist
 
-- [ ] Issue fixes only: a regression test named `issue_<N>_*` failed before the fix and passes after it (a `D1` oracle with a cited reference for numerical results), and no existing oracle tolerance or reference value was loosened without a reason under **Not verified**.
+- [ ] Issue fixes only: a regression test named `issue_<N>_*` was proven to fail without the fix (red-first before implementing, or verified once with the fix temporarily reverted if written/rewritten afterwards; a `D1` oracle with a cited reference for numerical results) and passes after it, with no existing oracle tolerance or reference value loosened without a reason under **Not verified**.
 - [ ] `cargo xtask ci quick` passes locally. The Workspace CI gate runs the full default suite on GitHub.
 - [ ] No panics in shipped code: no `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!` or `unimplemented!` outside tests, and no unchecked indexing on files, parameters, or messages. Errors return typed `Result` values ([AGENTS.md](../AGENTS.md)).
 - [ ] Clean-room & neutral wording: nothing copied from proprietary commercial statistical/graphing applications or `GPL`/`AGPL`/`LGPL` codebases, and no competitor or placeholder suite brand names; lowercase `.pzfx files` and `.prism files` naming is specifically allowed and preferred where appropriate ([AGENTS.md](../AGENTS.md)).

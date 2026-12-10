@@ -67,7 +67,7 @@ jobs:
           fi
           ./packaging/verify-release-ref.sh >> "$GITHUB_OUTPUT"
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - name: Validate release version parity
@@ -153,7 +153,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - name: Run cargo xtask contributors
@@ -263,6 +263,7 @@ jobs:
             pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
             libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
             libgl1-mesa-dev desktop-file-utils appstream fuse3 squashfs-tools
+            fonts-inter-variable
           )
           for attempt in 1 2 3 4; do
             if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
@@ -275,7 +276,7 @@ jobs:
             sleep $((attempt * 5))
           done
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -296,6 +297,7 @@ jobs:
       - name: Build Linux AppImage
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+          CURVEBOOK_FONTS_REQUIRED: "1"
         run: |
           ./packaging/linux/package.sh
           ./packaging/linux/apprun-test.sh
@@ -307,7 +309,8 @@ jobs:
           python3 ./packaging/mcpb/package.py \
             --platform linux \
             --arch "$MATRIX_ARCH" \
-            --binary target/linux-package/root/usr/bin/curvebook-cli
+            --binary target/linux-package/root/usr/bin/curvebook-cli \
+            --font-licenses-dir target/linux-package/root/usr/share/doc/curvebook
       - name: Scan Linux release assets
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
@@ -344,7 +347,7 @@ jobs:
           name: third-party-licenses
           path: licenses
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -557,7 +560,7 @@ jobs:
             --arch universal \
             --binary target/macos-package/CurveBook.app/Contents/MacOS/curvebook-cli
       - name: Install Rust toolchain for release-scan
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - name: Scan macOS release assets
@@ -595,7 +598,7 @@ jobs:
           name: third-party-licenses
           path: licenses
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
@@ -688,13 +691,70 @@ jobs:
           path: dist/scan-report-windows-*.json
           if-no-files-found: error
 
+  jsign-tool:
+    name: Build reproducible Jsign JAR (unprivileged)
+    if: >-
+      github.event_name != 'schedule' &&
+      needs.git-sources.outputs.allow_signing == 'true' &&
+      (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.alpha))
+    needs: [git-sources]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pinned Jsign source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ebourg/jsign
+          ref: 60d95025dcafe1e7450c66d3128992951cac93d5
+          path: jsign-src
+          persist-credentials: false
+      - name: Build and verify reproducible Jsign JAR
+        run: |
+          set -euo pipefail
+          # CB-625: Build jsign.jar strictly outside the credentialed windows-sign job with
+          # pinned JDK, Maven, and source commit, then verify the exact reproducible JAR SHA-256
+          # here and again inside windows-sign before any signing secrets are materialized.
+          tools="$RUNNER_TEMP/curvebook-jsign-build"
+          mkdir -p "$tools"
+          jdk_tar="$tools/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"
+          jdk_sha256="bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$jdk_tar" \
+            "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"
+          printf '%s  %s\n' "$jdk_sha256" "$jdk_tar" | sha256sum -c -
+          mkdir -p "$tools/jdk"
+          tar -xzf "$jdk_tar" -C "$tools/jdk" --strip-components=1
+
+          mvn_ver="3.9.9"
+          mvn_zip="$tools/apache-maven-${mvn_ver}-bin.zip"
+          mvn_sha512="8beac8d11ef208f1e2a8df0682b9448a9a363d2ad13ca74af43705549e72e74c9378823bf689287801cbbfc2f6ea9596201d19ccacfdfb682ee8a2ff4c4418ba"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$mvn_zip" \
+            "https://archive.apache.org/dist/maven/maven-3/${mvn_ver}/binaries/apache-maven-${mvn_ver}-bin.zip"
+          printf '%s  %s\n' "$mvn_sha512" "$mvn_zip" | sha512sum -c -
+          unzip -q "$mvn_zip" -d "$tools/maven"
+
+          export JAVA_HOME="$tools/jdk"
+          export PATH="$JAVA_HOME/bin:$tools/maven/apache-maven-${mvn_ver}/bin:$PATH"
+          mvn -f jsign-src/pom.xml -B -DskipTests -Dmaven.javadoc.skip=true -pl jsign -am package
+
+          built_jar="jsign-src/jsign/target/jsign-8.0-SNAPSHOT.jar"
+          expected_jar_sha256="bf6b57a77b2bb16920e53144cde8eb55c985c5ac45d4557994ea4d6f280b9a42"
+          printf '%s  %s\n' "$expected_jar_sha256" "$built_jar" | sha256sum -c -
+
+          mkdir -p dist/jsign
+          cp "$built_jar" dist/jsign/jsign.jar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-jsign-jar
+          path: dist/jsign/jsign.jar
+          if-no-files-found: error
+
   windows-sign:
     name: Windows (${{ matrix.arch }} sign and package)
     if: >-
       github.event_name != 'schedule' &&
       needs.git-sources.outputs.allow_signing == 'true' &&
       (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.alpha))
-    needs: [git-sources, credits, licenses, windows]
+    needs: [git-sources, credits, licenses, windows, jsign-tool]
     environment: release
     outputs:
       signed: ${{ steps.sign-package.outputs.signed }}
@@ -777,51 +837,35 @@ jobs:
           $useCertum = (-not $hasCert) -and (-not $hasAzure) -and $hasCertum
           "require_signing=$($requireSigning.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "use_certum=$($useCertum.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-      - name: Set up Java 21 for Jsign
+      - name: Set up Java 21 runtime for Jsign
         if: steps.signing-mode.outputs.use_certum == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
-      - name: Checkout pinned Jsign source
+      - name: Download Jsign JAR
         if: steps.signing-mode.outputs.use_certum == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          repository: ebourg/jsign
-          ref: 60d95025dcafe1e7450c66d3128992951cac93d5
-          path: .tools/jsign-src
-          persist-credentials: false
-      - name: Build pinned Jsign JAR
+          name: windows-jsign-jar
+          path: .tools/jsign
+      - name: Verify pinned Jsign JAR SHA-256
         if: steps.signing-mode.outputs.use_certum == 'true'
-        id: build-jsign
-        timeout-minutes: 10
+        id: verify-jsign
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $mvnCmd = Get-Command mvn -ErrorAction SilentlyContinue
-          if (-not $mvnCmd) {
-            $mvnVer = '3.9.9'
-            $mvnSha512 = '8beac8d11ef208f1e2a8df0682b9448a9a363d2ad13ca74af43705549e72e74c9378823bf689287801cbbfc2f6ea9596201d19ccacfdfb682ee8a2ff4c4418ba'
-            $mvnZip = Join-Path $env:RUNNER_TEMP "apache-maven-$mvnVer-bin.zip"
-            $mvnDir = Join-Path $env:RUNNER_TEMP 'curvebook-maven'
-            Invoke-WebRequest -Uri "https://archive.apache.org/dist/maven/maven-3/$mvnVer/binaries/apache-maven-$mvnVer-bin.zip" -OutFile $mvnZip
-            $actual = (Get-FileHash -Path $mvnZip -Algorithm SHA512).Hash.ToLowerInvariant()
-            if ($actual -ne $mvnSha512) { throw "Apache Maven $mvnVer SHA-512 mismatch: got $actual" }
-            Expand-Archive -Path $mvnZip -DestinationPath $mvnDir -Force
-            Remove-Item -Force $mvnZip
-            $mvnBin = Join-Path $mvnDir "apache-maven-$mvnVer\bin"
-            $mvnCmd = Get-Command (Join-Path $mvnBin 'mvn.cmd') -ErrorAction Stop
+          $expectedSha256 = 'bf6b57a77b2bb16920e53144cde8eb55c985c5ac45d4557994ea4d6f280b9a42'
+          $stagedJar = '.tools/jsign/jsign.jar'
+          if (-not (Test-Path -LiteralPath $stagedJar)) { throw "missing $stagedJar" }
+          $actualSha256 = (Get-FileHash -Path $stagedJar -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "Jsign JAR SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
           }
-          & $mvnCmd.Source -f .tools/jsign-src/pom.xml -B -DskipTests -Dmaven.javadoc.skip=true -pl jsign -am package
-          if ($LASTEXITCODE -ne 0) { throw "Jsign Maven build failed with exit code $LASTEXITCODE" }
-          $builtJar = Get-ChildItem -Path .tools/jsign-src/jsign/target -Filter 'jsign-*.jar' -File |
-            Where-Object { $_.Name -notmatch '-(javadoc|sources)\.jar$' -and $_.Name -notmatch '_proguard_base\.jar$' } |
-            Select-Object -First 1
-          if (-not $builtJar) { throw 'Built Jsign JAR not found under .tools/jsign-src/jsign/target' }
           $jsignDir = Join-Path $env:RUNNER_TEMP 'curvebook-jsign'
           New-Item -ItemType Directory -Force -Path $jsignDir | Out-Null
           $destJar = Join-Path $jsignDir 'jsign.jar'
-          Copy-Item -Force $builtJar.FullName $destJar
+          Copy-Item -Force $stagedJar $destJar
           Remove-Item -Recurse -Force .tools -ErrorAction SilentlyContinue
           "jar=$destJar" >> $env:GITHUB_OUTPUT
       - name: Sign and package Windows MSI
@@ -830,7 +874,7 @@ jobs:
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
-          JSIGN_JAR: ${{ steps.build-jsign.outputs.jar }}
+          JSIGN_JAR: ${{ steps.verify-jsign.outputs.jar }}
           WINDOWS_SIGNING_ENABLED: ${{ github.event_name != 'schedule' && !inputs.alpha && vars.WINDOWS_SIGNING_ENABLED || '' }}
           WINDOWS_CERTIFICATE: ${{ github.event_name != 'schedule' && !inputs.alpha && secrets.WINDOWS_CERTIFICATE || '' }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name != 'schedule' && !inputs.alpha && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
@@ -866,7 +910,7 @@ jobs:
             --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
       - name: Install Rust toolchain for release-scan
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - name: Scan Windows release assets
@@ -919,7 +963,7 @@ jobs:
             rustc --version
             bash ./packaging/freebsd/package.sh
       - name: Install Rust toolchain on host for release-scan
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1079,7 +1123,7 @@ jobs:
             sleep $((attempt * 5))
           done
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

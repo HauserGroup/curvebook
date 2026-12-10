@@ -586,6 +586,22 @@
             "kind": "abs",
             "tol": 1e-10
           }
+        },
+        {
+          "name": "rho_neg1_chi2",
+          "expected": 2.3932346929401773,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "rho_neg1_p",
+          "expected": 0.30221477270496599,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
         }
       ]
     },

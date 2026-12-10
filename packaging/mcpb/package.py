@@ -85,6 +85,12 @@ def main() -> int:
     parser.add_argument("--binary", required=True, type=Path, help="Path to curvebook-cli binary")
     parser.add_argument("--version", default="", help="Override workspace version")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/release", help="Output directory")
+    parser.add_argument(
+        "--font-licenses-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing OFL-*.txt font licence notices to include under docs/",
+    )
     args = parser.parse_args()
 
     manifest_platform, bin_name, valid_arches = PLATFORM_SPEC[args.platform]
@@ -121,6 +127,16 @@ def main() -> int:
     licenses_html = ROOT / "licenses/THIRD-PARTY-LICENSES.html"
     if licenses_html.is_file():
         entries.append(("docs/licenses/THIRD-PARTY-LICENSES.html", licenses_html.read_bytes(), False))
+
+    if args.font_licenses_dir is not None:
+        font_lic_dir = args.font_licenses_dir.resolve()
+        if not font_lic_dir.is_dir():
+            raise SystemExit(f"error: font licences directory not found: {font_lic_dir}")
+        ofl_files = sorted(p for p in font_lic_dir.glob("OFL-*.txt") if p.is_file())
+        if not ofl_files:
+            raise SystemExit(f"error: no OFL-*.txt font licence files found in {font_lic_dir}")
+        for ofl_path in ofl_files:
+            entries.append((f"docs/{ofl_path.name}", ofl_path.read_bytes(), False))
 
     entries.sort(key=lambda item: item[0])
 

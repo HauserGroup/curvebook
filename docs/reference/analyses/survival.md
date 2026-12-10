@@ -48,7 +48,7 @@ See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-surviv
   - Under monotone separation, the Cox fit stops and reports a non-converged status instead of returning diverging estimates.
 - **References and verification:**
   - References: Kaplan & Meier (1958); Greenwood (1926); Kalbfleisch & Prentice (2002); Brookmeyer & Crowley (1982); Klein & Moeschberger (2003), Royston & Parmar (2013) & Uno et al. (2014) (RMST); Mantel (1966) & Mantel–Haenszel (1959); Greenland & Robins (1985); Peto & Peto (1972); Gehan (1965); Breslow (1970, 1974); Tarone (1975); Berry, Kitchin & Mock (1991); Cox (1972); Efron (1977); Schoenfeld (1982); Grambsch & Therneau (1994); Harrell et al. (1982).
-  - Verified against: `R 4.6.1` (`survival 3.8.3`, `coxph`) ([verification overview](../../evidence/overview.md)).
+  - Verified against: `R 4.6.1` (`survival 3.8.6`, `coxph`) ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -62,14 +62,15 @@ When subjects are exposed to mutually exclusive failure causes, treating competi
   - `censored_code`: numeric status code denoting right-censored subjects (default `0.0`).
   - `primary_event_code`: numeric status code denoting the primary event of interest (default `1.0`).
   - `competing_event_code`: optional specific status code for competing events; when omitted, every finite status value other than `censored_code` and `primary_event_code` is treated as a competing event.
-  - `gray_rho`: nonnegative Fleming–Harrington weight exponent $\rho \ge 0$ for Gray's test (default `0.0`, equal weighting across time; $\rho = 1$ emphasizes early differences).
+  - `gray_rho`: weight exponent $\rho$ for Gray's test, any finite number (default `0.0`, equal weighting across time). Positive values such as $\rho = 1$ emphasize early differences; negative values such as $\rho = -1$ emphasize later ones (Gray 1988).
   - `log_log_ci`: boolean (default `true`). When `true`, computes complementary log-log transformed confidence intervals guaranteed to stay inside $[0, 1]$ (Choudhury 2002); when `false`, reports symmetric linear Wald intervals clipped to $[0, 1]$.
 - **Reported outputs:**
   - **Competing-Risks Summary** (`cr-summary`): per-cohort $N$, primary events, competing events, censored counts, final primary CIF and its confidence interval, and final competing CIF and its confidence interval.
   - **Gray's K-Sample Test** (`cr-gray-test`, when $K \ge 2$ groups): weight exponent $\rho$, test statistic $\chi^2$, degrees of freedom, $P$ value, and interpretation for both the primary event CIF and the competing event CIF.
   - **CIF Schedule** (`cr-cif-<index>`): time-indexed step schedule with risk set size, primary/competing/censored counts, overall event-free survival $S(t)$ (satisfying $S(t) + I_1(t) + I_2(t) = 1$ at every event time), primary and competing CIFs, Marubini–Valsecchi/Greenwood SEs, and confidence intervals, plus step-curve overlays for plotting.
 - **Diagnostic checks:** Non-negative survival times are validated; incomplete or excluded rows are summarized in the checklist. When no competing events occur, Gray's test with $\rho = 0$ reduces algebraically to the Mantel–Cox log-rank test.
-- **Edge cases and limits:** Negative or non-finite follow-up times and negative `gray_rho` are rejected cleanly. Cohorts with zero primary events yield a flat zero CIF with zero SE.
+- **Edge cases and limits:** Negative or non-finite follow-up times and a non-finite `gray_rho` are rejected cleanly. Cohorts with zero primary events yield a flat zero CIF with zero SE.
 - **References and verification:**
   - References: Aalen & Johansen (1978); Gray (1988); Marubini & Valsecchi (1995); Fine & Gray (1999); Choudhury (2002).
   - Verified against: `R 4.6.1` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error reference oracles ([verification overview](../../evidence/overview.md)).
+  - Gray's test: with no competing events it matches the `survival::survdiff` log-rank and Peto–Peto statistics. Its false-positive rate is checked against Gray's (1988) published simulation (Table 1) by rerunning the same design for 2, 3, and 5 groups with no, 25%, or 50% censoring, at $\rho = 1$, $0$, and $-1$. No published data set prints individual records together with a Gray's test result, so statistic values with competing events are checked only against a separate implementation written for the test suite.

@@ -948,7 +948,8 @@ pub struct CompetingRisksSpec {
     /// other than `censored_code` and `primary_event_code` as a competing event (standard convention: `2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub competing_event_code: Option<f64>,
-    /// Non-negative Gray (1988) weight exponent `rho >= 0.0` (default `0.0` for unweighted Gray test).
+    /// Finite Gray (1988) weight exponent `rho` (default `0.0` for unweighted Gray test; `rho > 0` weights early
+    /// differences, `rho < 0` late ones).
     #[serde(default)]
     pub gray_rho: f64,
     /// When `true` (default), computes asymmetrical complementary log-log confidence intervals

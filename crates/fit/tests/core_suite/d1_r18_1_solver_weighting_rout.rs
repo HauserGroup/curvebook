@@ -1,9 +1,12 @@
 //! D1 independent R 4.5.2 oracle tests for R18.1 (§1.4 Nonlinear Solver, Weighting & Method Extensions).
 //!
-//! Reference R script: `crates/fit/tests/reference/solver_weighting_rout.R` (R 4.5.2).
+//! Reference R script: `crates/fit/tests/reference/solver_weighting_rout.R` (R 4.5.2); Predicted-Y quasi-score
+//! oracles: `crates/fit/tests/reference/predicted_y_quasi_score.py` (`SciPy 1.18.1`, `statsmodels 0.15.0`).
 //!
 //! References:
 //! - Carroll, R. J. & Ruppert, D. (1988). *Transformation and Weighting in Regression*. Chapman & Hall.
+//! - Wedderburn, R. W. M. (1974). Quasi-likelihood functions, generalized linear models, and the Gauss–Newton method. *Biometrika* 61(3), 439–447.
+//! - McCullagh, P. & Nelder, J. A. (1989). *Generalized Linear Models*, 2nd ed., ch. 9. Chapman & Hall.
 //! - Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 //! - Motulsky, H. J. & Brown, R. E. (2006). Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate. *BMC Bioinformatics* 7, 123. doi:10.1186/1471-2105-7-123
 //! - Moré, J. J. (1978). The Levenberg–Marquardt algorithm: implementation and theory. *Lecture Notes in Mathematics* 630, 105–116. doi:10.1007/BFb0067700
@@ -72,12 +75,135 @@ fn d1_r18_1_predicted_y_irls_matches_r_oracle_and_handles_zero_y_obs() {
     }
 }
 
+/// Apportioned per-dataset RSDR for shared robust fits is a CurveBook convention (each shared parameter
+/// counts `1 / m` towards each of its `m` datasets), so no outside implementation exists to compare against.
+/// These relation checks pin its defining properties: the effective parameter counts add up to the global
+/// count, a single dataset reproduces the unshared fit, and the RSDR is translation-invariant and
+/// scale-equivariant in Y (Motulsky & Brown 2006), which also guards the robust loop's stopping rule.
+#[test]
+fn shared_robust_apportioned_rsdr_relations() {
+    let m_lin = get_builtin_model("straight_line").unwrap();
+    let xs5 = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let make = |shift: f64, scale: f64| -> Vec<DatasetSeries> {
+        (0..4)
+            .map(|d| {
+                let ys: Vec<f64> = xs5
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| scale * (2.0 * x + 5.0 + if i == 2 { 0.5 } else { 0.1 * ((i + d) as f64 - 2.0) }) + shift)
+                    .collect();
+                series_xy(d, &format!("D{d}"), &xs5, &ys)
+            })
+            .collect()
+    };
+    let robust = |rules: Vec<_>| SolverConfig { method: FitMethod::RobustCauchy, parameter_rules: rules, ..cfg_fast() };
+    let rsdr = |fit: &curvebook_fit::NonlinearFitResult| -> Vec<f64> { fit.datasets.iter().map(|d| d.rsdr.unwrap()).collect() };
+    let k_eff = |fit: &curvebook_fit::NonlinearFitResult| -> Vec<f64> { fit.datasets.iter().map(|d| d.effective_k_free.unwrap()).collect() };
+
+    let base = make(0.0, 1.0);
+    let both = fit_with(m_lin.as_ref(), &base, &robust(vec![rule_shared("Slope"), rule_shared("YIntercept")]));
+    assert_eq!(k_eff(&both), vec![0.5; 4], "two shared parameters over four datasets");
+    let slope_only = fit_with(m_lin.as_ref(), &base, &robust(vec![rule_shared("Slope")]));
+    assert_eq!(k_eff(&slope_only), vec![1.25; 4], "one shared and one local parameter over four datasets");
+    assert_approx_eq(k_eff(&slope_only).iter().sum::<f64>(), 5.0, 1e-12, 1e-12, "effective counts add up to the global count");
+
+    let single = std::slice::from_ref(&base[0]);
+    let shared_single = fit_with(m_lin.as_ref(), single, &robust(vec![rule_shared("Slope"), rule_shared("YIntercept")]));
+    let unshared_single = fit_with(m_lin.as_ref(), single, &robust(Vec::new()));
+    assert_eq!(k_eff(&shared_single), vec![2.0]);
+    assert_approx_eq(rsdr(&shared_single)[0], rsdr(&unshared_single)[0], 1e-12, 1e-12, "one dataset: apportioning changes nothing");
+
+    // The robust reweighting loop stops when a pass moves the fitted values by less than a fixed fraction
+    // of the residual scatter, so adding a constant to Y, even one 10^4 times the scatter, must not
+    // change where it stops. Each pass's inner fit cannot resolve a change in fitted values much below
+    // sqrt(machine epsilon) times the residual norm (the drop in the sum of squares rounds away), so
+    // agreement is to about 1e-7 of the pooled scatter: absolute 1e-6 here, where the scatter is about 0.2.
+    for (shift, scale) in [(1.0, 1.0), (-7.5, 1.0), (1.0e3, 1.0), (1.0e4, 1.0), (0.0, 4.0), (0.0, 0.01)] {
+        let moved = fit_with(m_lin.as_ref(), &make(shift, scale), &robust(vec![rule_shared("Slope"), rule_shared("YIntercept")]));
+        for (got, want) in rsdr(&moved).iter().zip(rsdr(&both)) {
+            assert_approx_eq(*got, scale * want, scale * 1e-6, 0.0, &format!("RSDR under y -> {scale} y + {shift}"));
+        }
+    }
+}
+
+/// Predicted-Y IRLS against an independent route: at convergence the weights `1 / |Y_hat|^k` make the
+/// fit solve the quasi-likelihood score equation `sum (y - mu) / |mu|^k * dmu/dbeta = 0` (Wedderburn 1974;
+/// McCullagh & Nelder 1989, ch. 9), which `scipy.optimize.root` solves directly without reweighting.
+#[test]
+fn predicted_y_irls_matches_scipy_quasi_score_root() {
+    let oracles =
+        CaseFile::from_json_str("crates/fit/tests/oracles/predicted_y_quasi_score.json", include_str!("../oracles/predicted_y_quasi_score.json"))
+            .expect("valid predicted_y_quasi_score.json");
+    let model = get_builtin_model("one_phase_decay").unwrap();
+    for (case_id, scheme) in [
+        ("quasi_score_relative_square", WeightingScheme::RelativeSquare),
+        ("quasi_score_relative", WeightingScheme::Relative),
+        ("quasi_score_general_power_1_5", WeightingScheme::GeneralPowerY(1.5)),
+    ] {
+        let case = oracles.case(case_id).unwrap();
+        assert_eq!(case.setting_str(&oracles.file, "model").unwrap(), "one_phase_decay");
+        let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+        let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+        let ds = series_xy(0, "QuasiScore", &xs, &ys);
+        let cfg = SolverConfig { weighting: scheme, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
+        let fit = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg);
+        assert_converged(&fit, &format!("scheme={scheme:?}"));
+        oracles.assert_case(
+            case_id,
+            &[
+                ("Y0", ActualValue::from(param_val(&fit, "Y0"))),
+                ("Plateau", ActualValue::from(param_val(&fit, "Plateau"))),
+                ("K", ActualValue::from(param_val(&fit, "K"))),
+                ("weighted_ss", ActualValue::from(fit.weighted_ss)),
+                ("Y0.se", ActualValue::from(find_param(&fit, "Y0").se)),
+                ("Plateau.se", ActualValue::from(find_param(&fit, "Plateau").se)),
+                ("K.se", ActualValue::from(find_param(&fit, "K").se)),
+            ],
+        );
+    }
+}
+
 #[test]
 fn d1_r18_1_predicted_y_returns_impossible_weights_when_y_hat_is_zero() {
     let model = get_builtin_model("straight_line").unwrap();
     let ds = series_xy(0, "ZeroCrossing", &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0], &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
     let cfg = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     assert_eq!(fit_with(model.as_ref(), &[ds], &cfg).status, FitStatus::ImpossibleWeights);
+}
+
+/// For a straight line, Predicted-Y IRLS solves the score equation of a GLM with identity link and
+/// variance `mu^k`, so statsmodels' own GLM fitter (Gamma, Poisson, Tweedie 1.5; `scale="X2"`) is an
+/// independent implementation (McCullagh & Nelder 1989, ch. 9).
+#[test]
+fn predicted_y_irls_straight_line_matches_statsmodels_glm() {
+    let oracles =
+        CaseFile::from_json_str("crates/fit/tests/oracles/predicted_y_quasi_score.json", include_str!("../oracles/predicted_y_quasi_score.json"))
+            .expect("valid predicted_y_quasi_score.json");
+    let model = get_builtin_model("straight_line").unwrap();
+    for (case_id, scheme) in [
+        ("glm_straight_line_relative_square", WeightingScheme::RelativeSquare),
+        ("glm_straight_line_relative", WeightingScheme::Relative),
+        ("glm_straight_line_general_power_1_5", WeightingScheme::GeneralPowerY(1.5)),
+    ] {
+        let case = oracles.case(case_id).unwrap();
+        assert_eq!(case.setting_str(&oracles.file, "model").unwrap(), "straight_line");
+        let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+        let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+        let ds = series_xy(0, "GlmLine", &xs, &ys);
+        let cfg = SolverConfig { weighting: scheme, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
+        let fit = fit_with(model.as_ref(), std::slice::from_ref(&ds), &cfg);
+        assert_converged(&fit, &format!("scheme={scheme:?}"));
+        oracles.assert_case(
+            case_id,
+            &[
+                ("YIntercept", ActualValue::from(param_val(&fit, "YIntercept"))),
+                ("Slope", ActualValue::from(param_val(&fit, "Slope"))),
+                ("weighted_ss", ActualValue::from(fit.weighted_ss)),
+                ("YIntercept.se", ActualValue::from(find_param(&fit, "YIntercept").se)),
+                ("Slope.se", ActualValue::from(find_param(&fit, "Slope").se)),
+            ],
+        );
+    }
 }
 
 #[test]

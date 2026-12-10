@@ -1,0 +1,559 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/predicted_y_quasi_score.py",
+  "versions": {
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1",
+    "statsmodels": "0.15.0"
+  },
+  "notes": "Predicted-Y IRLS weighting oracles (R28.22): at convergence, iteratively reweighted least squares with weights 1/|Y_hat|^k solves the quasi-likelihood score equation sum (y - mu) / |mu|^k * dmu/dbeta = 0 (Wedderburn 1974; McCullagh & Nelder 1989, ch. 9; Carroll & Ruppert 1988), solved here by a general root finder rather than by reweighting. The glm_straight_line_* cases instead come from statsmodels' GLM fitter (identity link, variance mu^k), which solves the same equation for a straight line without the generator writing the equation out.",
+  "cases": [
+    {
+      "id": "quasi_score_relative_square",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/predicted_y_quasi_score.py (scipy.optimize.root hybr on the quasi-likelihood score equation with variance function |mu|^2; SEs from scipy.optimize.curve_fit with weights frozen at the root)",
+      "inputs": {
+        "x": [
+          0.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          8.0,
+          10.0,
+          10.0,
+          12.0,
+          12.0
+        ],
+        "y": [
+          114.2,
+          116.8,
+          82.1,
+          59.5,
+          44.0,
+          34.2,
+          27.5,
+          23.1,
+          18.4,
+          0.0,
+          32.2,
+          15.8,
+          16.4
+        ]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "weighting": "RelativeSquare",
+        "weighting_source": "PredictedY",
+        "power": 2.0
+      },
+      "notes": "Same data as the regression case of the same weighting in solver_weighting_rout.json (one observed Y of 0, which Predicted-Y weighting tolerates). Tolerances match those regression cases, which reflect the solver's convergence tolerance.",
+      "assertions": [
+        {
+          "name": "Y0",
+          "expected": 116.37894563273584,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 15.011016501485745,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.41913716245760474,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 1.89835019665091,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Y0.se",
+          "expected": 30.92806954446128,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Plateau.se",
+          "expected": 4.2687288345186074,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "K.se",
+          "expected": 0.15464722994674324,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "quasi_score_relative",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/predicted_y_quasi_score.py (scipy.optimize.root hybr on the quasi-likelihood score equation with variance function |mu|^1; SEs from scipy.optimize.curve_fit with weights frozen at the root)",
+      "inputs": {
+        "x": [
+          0.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          8.0,
+          10.0,
+          10.0,
+          12.0,
+          12.0
+        ],
+        "y": [
+          114.2,
+          116.8,
+          82.1,
+          59.5,
+          44.0,
+          34.2,
+          27.5,
+          23.1,
+          18.4,
+          0.0,
+          32.2,
+          15.8,
+          16.4
+        ]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "weighting": "Relative",
+        "weighting_source": "PredictedY",
+        "power": 1.0
+      },
+      "notes": "Same data as the regression case of the same weighting in solver_weighting_rout.json (one observed Y of 0, which Predicted-Y weighting tolerates). Tolerances match those regression cases, which reflect the solver's convergence tolerance.",
+      "assertions": [
+        {
+          "name": "Y0",
+          "expected": 115.85395045175915,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 14.912996303296248,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.41449399948245347,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 31.50188895606119,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Y0.se",
+          "expected": 12.454616354579096,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Plateau.se",
+          "expected": 3.98071830817632,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "K.se",
+          "expected": 0.097176703703411235,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "quasi_score_general_power_1_5",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/predicted_y_quasi_score.py (scipy.optimize.root hybr on the quasi-likelihood score equation with variance function |mu|^1.5; SEs from scipy.optimize.curve_fit with weights frozen at the root)",
+      "inputs": {
+        "x": [
+          0.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          8.0,
+          10.0,
+          10.0,
+          12.0,
+          12.0
+        ],
+        "y": [
+          114.2,
+          116.8,
+          82.1,
+          59.5,
+          44.0,
+          34.2,
+          27.5,
+          23.1,
+          18.4,
+          0.0,
+          32.2,
+          15.8,
+          16.4
+        ]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "weighting": "GeneralPowerY(1.5)",
+        "weighting_source": "PredictedY",
+        "power": 1.5
+      },
+      "notes": "Same data as the regression case of the same weighting in solver_weighting_rout.json (one observed Y of 0, which Predicted-Y weighting tolerates). Tolerances match those regression cases, which reflect the solver's convergence tolerance.",
+      "assertions": [
+        {
+          "name": "Y0",
+          "expected": 116.05293688963519,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 14.963796140727489,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.41664785197694792,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-06
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 7.7331120957933983,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Y0.se",
+          "expected": 19.699926506473751,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Plateau.se",
+          "expected": 4.1174590234069983,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "K.se",
+          "expected": 0.12233321621373576,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "glm_straight_line_relative_square",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/predicted_y_quasi_score.py (statsmodels.api.GLM, family Gamma(link=Identity()), fit(scale='X2'))",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0,
+          10.0
+        ],
+        "y": [
+          1.2,
+          4.8,
+          3.5,
+          10.2,
+          6.4,
+          15.8,
+          9.1,
+          22.0,
+          12.6,
+          28.5
+        ]
+      },
+      "settings": {
+        "model": "straight_line",
+        "weighting": "RelativeSquare",
+        "weighting_source": "PredictedY",
+        "power": 2.0
+      },
+      "notes": "A GLM with identity link and variance function mu^k has the same quasi-score equation as Predicted-Y weighting with power k; statsmodels solves it with its own IRLS, and scale='X2' gives the Pearson-scaled covariance. Same data as predicted_y_straight_line_mle_vs_irls in solver_weighting_rout.json; tolerances match that case.",
+      "assertions": [
+        {
+          "name": "YIntercept",
+          "expected": -0.96111372511407678,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Slope",
+          "expected": 2.2357268461370015,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 1.0424113140872635,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "YIntercept.se",
+          "expected": 0.63427297744008171,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Slope.se",
+          "expected": 0.33150636111786796,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "glm_straight_line_relative",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/predicted_y_quasi_score.py (statsmodels.api.GLM, family Poisson(link=Identity()), fit(scale='X2'))",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0,
+          10.0
+        ],
+        "y": [
+          1.2,
+          4.8,
+          3.5,
+          10.2,
+          6.4,
+          15.8,
+          9.1,
+          22.0,
+          12.6,
+          28.5
+        ]
+      },
+      "settings": {
+        "model": "straight_line",
+        "weighting": "Relative",
+        "weighting_source": "PredictedY",
+        "power": 1.0
+      },
+      "notes": "A GLM with identity link and variance function mu^k has the same quasi-score equation as Predicted-Y weighting with power k; statsmodels solves it with its own IRLS, and scale='X2' gives the Pearson-scaled covariance. Same data as predicted_y_straight_line_mle_vs_irls in solver_weighting_rout.json; tolerances match that case.",
+      "assertions": [
+        {
+          "name": "YIntercept",
+          "expected": -1.0447781978159123,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Slope",
+          "expected": 2.2645051268756209,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 12.455718928270278,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "YIntercept.se",
+          "expected": 1.4173758154217668,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Slope.se",
+          "expected": 0.36863777395298269,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        }
+      ]
+    },
+    {
+      "id": "glm_straight_line_general_power_1_5",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/predicted_y_quasi_score.py (statsmodels.api.GLM, family Tweedie(var_power=1.5, link=Identity()), fit(scale='X2'))",
+      "inputs": {
+        "x": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0,
+          10.0
+        ],
+        "y": [
+          1.2,
+          4.8,
+          3.5,
+          10.2,
+          6.4,
+          15.8,
+          9.1,
+          22.0,
+          12.6,
+          28.5
+        ]
+      },
+      "settings": {
+        "model": "straight_line",
+        "weighting": "GeneralPowerY",
+        "weighting_source": "PredictedY",
+        "power": 1.5
+      },
+      "notes": "A GLM with identity link and variance function mu^k has the same quasi-score equation as Predicted-Y weighting with power k; statsmodels solves it with its own IRLS, and scale='X2' gives the Pearson-scaled covariance. Same data as predicted_y_straight_line_mle_vs_irls in solver_weighting_rout.json; tolerances match that case.",
+      "assertions": [
+        {
+          "name": "YIntercept",
+          "expected": -0.95923557607842136,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "Slope",
+          "expected": 2.2376108282511895,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "weighted_ss",
+          "expected": 3.4843424307794399,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-05
+          }
+        },
+        {
+          "name": "YIntercept.se",
+          "expected": 0.930662446485506,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        },
+        {
+          "name": "Slope.se",
+          "expected": 0.33995576592242899,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0001
+          }
+        }
+      ]
+    }
+  ]
+}

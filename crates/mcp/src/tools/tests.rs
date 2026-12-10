@@ -524,3 +524,79 @@ fn live_control_rejects_mismatched_auth_response_id() {
     .expect("matching auth_resp.id succeeds");
     assert_eq!(ok["accepted"], json!(true));
 }
+
+fn assert_registered_engine_ids(ui_id: &str, ids: &[&str]) {
+    use std::collections::BTreeSet;
+
+    let reg = curvebook_engine::cmd::registry();
+    assert!(!ids.is_empty(), "`{ui_id}` declares headless engine reach with no engine command IDs");
+    let mut seen = BTreeSet::new();
+    for &engine_id in ids {
+        assert!(seen.insert(engine_id), "`{ui_id}` lists duplicate engine command `{engine_id}`");
+        assert!(reg.get(engine_id).is_some(), "`{ui_id}` references unregistered engine command `{engine_id}`");
+    }
+}
+
+#[test]
+fn ui_commands_headless_reach_references_registered_engine_commands() {
+    use crate::ui_catalog::HeadlessReach;
+
+    let (mut engine_backed, mut needs_window, mut needs_os) = (0usize, 0usize, 0usize);
+
+    for spec in UI_COMMANDS {
+        match spec.headless {
+            HeadlessReach::Engine(ids) => {
+                engine_backed += 1;
+                assert_eq!(spec.headless.status(), "yes");
+                assert_eq!(spec.headless.no_reason(), None);
+                assert_registered_engine_ids(spec.id, ids);
+            }
+            HeadlessReach::Partial(ids) => {
+                assert_eq!(spec.headless.status(), "partial");
+                assert_eq!(spec.headless.no_reason(), None);
+                assert_registered_engine_ids(spec.id, ids);
+            }
+            HeadlessReach::NeedsWindow => {
+                needs_window += 1;
+                assert_eq!(spec.headless.status(), "no");
+                assert_eq!(spec.headless.no_reason(), Some("needs_window"));
+                assert!(spec.headless.engine_commands().is_empty());
+            }
+            HeadlessReach::NeedsOsService => {
+                needs_os += 1;
+                assert_eq!(spec.headless.status(), "no");
+                assert_eq!(spec.headless.no_reason(), Some("needs_os_service"));
+                assert!(spec.headless.engine_commands().is_empty());
+            }
+            HeadlessReach::EngineGap => {
+                assert_eq!(spec.headless.status(), "no");
+                assert_eq!(spec.headless.no_reason(), Some("engine_gap"));
+                assert!(spec.headless.engine_commands().is_empty());
+            }
+        }
+    }
+
+    assert!(engine_backed > 0 && needs_window > 0 && needs_os > 0);
+}
+
+#[test]
+fn command_list_full_detail_surfaces_headless_reach_metadata() {
+    let mut state = McpServerState::new();
+    let res = call_tool(&mut state, "command_list", json!({ "ui_only": true, "detail": "full" })).expect("command_list full");
+    assert!(!res.is_error);
+    let parsed = res.structured_content.expect("structured_content");
+    let list = parsed["commands"].as_array().expect("commands array");
+    assert_eq!(list.len(), UI_COMMANDS.len());
+
+    for spec in UI_COMMANDS {
+        let entry = list.iter().find(|c| c["id"] == spec.id).expect("ui entry");
+        assert_eq!(entry["headless"], json!(spec.headless.status()));
+        if let Some(reason) = spec.headless.no_reason() {
+            assert_eq!(entry["headless_reason"], json!(reason));
+            assert!(entry.get("engine_commands").is_none());
+        } else {
+            assert!(entry.get("headless_reason").is_none());
+            assert_eq!(entry["engine_commands"], json!(spec.headless.engine_commands()));
+        }
+    }
+}
