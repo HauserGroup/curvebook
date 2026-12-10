@@ -72,8 +72,9 @@ jobs:
           set -euo pipefail
           desktop-file-validate packaging/linux/org.curvebook.CurveBook.desktop
           ./packaging/check-app-specific.sh
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
+          work="$(mktemp -d "$PWD/.flatpak-lint.XXXXXX")"
+          trap 'rm -rf "$work" packaging/linux/flatpak/cargo-sources.json' EXIT
+          python3 packaging/linux/flatpak/generate-cargo-sources.py
           sed -e 's/@VERSION@/0.1.0/g' -e 's/@DATE@/2026-12-09/g' \
             packaging/linux/org.curvebook.CurveBook.metainfo.xml.in \
             >"$work/org.curvebook.CurveBook.metainfo.xml"
@@ -92,7 +93,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Flatpak and flatpak-builder
+      - name: Install Flatpak and D-Bus session tools
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -102,7 +103,7 @@ jobs:
             -o Acquire::https::Timeout=30
             -o Dpkg::Use-Pty=0
           )
-          pkgs=(flatpak flatpak-builder)
+          pkgs=(flatpak dbus-daemon)
           for attempt in 1 2 3 4; do
             if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
               && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
@@ -135,8 +136,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          flatpak-builder --user --disable-rofiles-fuse --force-clean \
+          dbus-run-session -- flatpak run org.flatpak.Builder \
+            --user --sandbox --disable-rofiles-fuse --force-clean \
             --default-branch=stable \
+            --compose-url-policy=full \
+            --mirror-screenshots-url=https://dl.flathub.org/media \
             --repo=dist/flatpak-repo \
             --state-dir=.flatpak-builder \
             build-flatpak \

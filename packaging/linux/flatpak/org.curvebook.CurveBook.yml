@@ -10,9 +10,10 @@
 #   pointing at the release tag + commit SHA on https://github.com/HauserGroup/curvebook.git,
 #   and commit the matching `cargo-sources.json` generated from that tag's Cargo.lock.
 #
-# Minimum Rust version: Cargo.toml requires rust-version = "1.99.1" (edition 2024).
-# Verify that org.freedesktop.Sdk.Extension.rust-stable for the runtime branch below
-# ships rustc >= 1.99.1 before building.
+# Minimum Rust version: Cargo.toml declares rust-version = "1.99.1" (edition 2024),
+# while org.freedesktop.Sdk.Extension.rust-stable//25.08 currently ships 1.98.1 and
+# all locked external crates require <= 1.95. Pass --ignore-rust-version until the
+# Flathub rust-stable extension advances to >= 1.99.1.
 id: org.curvebook.CurveBook
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
@@ -39,7 +40,7 @@ modules:
       env:
         CARGO_NET_OFFLINE: 'true'
     build-commands:
-      - cargo --offline build --release --locked -p curvebook -p curvebook-cli
+      - cargo --offline build --release --locked --ignore-rust-version -p curvebook -p curvebook-cli
       - install -Dm755 target/release/curvebook /app/bin/curvebook
       - install -Dm755 target/release/curvebook-cli /app/bin/curvebook-cli
       - install -Dm644 LICENSE-MIT /app/share/licenses/org.curvebook.CurveBook/LICENSE-MIT
