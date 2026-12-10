@@ -48,7 +48,7 @@ pub use graph_overlays::{
     ApplyStyleFromState, BubblePlotInspectorState, InsertModelEquationDialogState, PairwiseComparisonsState, build_auto_add_brackets_intent,
     graph_supports_pairwise_result, resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
 };
-pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
+pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind, active_graph_type_option_id};
 pub use layout_export::{
     CsvExportOptionsState, CsvExportTargetKind, DocxMethodsScopeChoice, ExportDocxState, ExportFigureFormat, ExportFigureState, ExportPptxState,
     OoxmlVectorMode, PageLayoutComposerState, PptxSlideSizeChoice,

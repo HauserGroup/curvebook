@@ -4,7 +4,7 @@ use curvebook_doc::{AnalysisKind, AnalysisSpec, ErrorPropagationMode, MathTransf
 use egui::{RichText, Stroke, Ui, vec2};
 
 use crate::UiApp;
-use crate::grid_view::parse_localized_number_input;
+use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::tr;
 
 use super::super::form_ctx::FormCtx;
@@ -17,7 +17,7 @@ pub(super) fn parse_k_constant(raw: &str, locale_preset: &crate::i18n::LocalePre
     if trimmed.is_empty() {
         return None;
     }
-    parse_localized_number_input(trimmed, locale_preset).or_else(|| trimmed.parse::<f64>().ok()).filter(|v| v.is_finite())
+    parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite())
 }
 
 pub(super) fn build_linear_scale_for_k(
@@ -345,7 +345,7 @@ pub(super) fn render_inline_hook_picker(
                         );
                         found += 1;
                         if r.clicked() {
-                            state.constant_k_draft = format!("{num}");
+                            state.constant_k_draft = format_localized_draft_f64(num, &app.locale_preset);
                             state.hook_picker_open = false;
                             state.validation_error = validate_transform_k(state.selected_k_op, &state.constant_k_draft, &app.locale_preset);
                         }

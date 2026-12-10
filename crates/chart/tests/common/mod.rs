@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -7,10 +9,8 @@ use curvebook_doc::{
     ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId, SizePt, SubcolumnMode, TableArchetype, XyTable,
 };
 
-#[allow(dead_code)]
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-#[allow(dead_code)]
 pub fn compile_guarded(doc: ProjectDocument, graph: GraphSheet) -> ChartScene {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -24,52 +24,70 @@ pub fn compile_guarded(doc: ProjectDocument, graph: GraphSheet) -> ChartScene {
     }
 }
 
-#[allow(dead_code)]
-pub fn assert_all_primitives_finite(scene: &ChartScene) {
+fn first_non_finite_primitive(scene: &ChartScene) -> Option<String> {
     for prim in &scene.primitives {
         match prim {
             ScenePrimitive::Path { path, clip, .. } => {
                 for cmd in &path.commands {
                     match *cmd {
-                        PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
-                            assert!(p.x.is_finite() && p.y.is_finite(), "non-finite path point: {p:?}");
+                        PathCmd::MoveTo(p) | PathCmd::LineTo(p) if !p.x.is_finite() || !p.y.is_finite() => {
+                            return Some(format!("non-finite path point: {p:?}"));
                         }
-                        PathCmd::QuadTo { control, to } => {
-                            assert!(control.x.is_finite() && control.y.is_finite() && to.x.is_finite() && to.y.is_finite());
+                        PathCmd::QuadTo { control, to }
+                            if !control.x.is_finite() || !control.y.is_finite() || !to.x.is_finite() || !to.y.is_finite() =>
+                        {
+                            return Some(format!("non-finite quad curve: control={control:?}, to={to:?}"));
                         }
-                        PathCmd::CubicTo { c1, c2, to } => {
-                            assert!(
-                                c1.x.is_finite() && c1.y.is_finite() && c2.x.is_finite() && c2.y.is_finite() && to.x.is_finite() && to.y.is_finite()
-                            );
+                        PathCmd::CubicTo { c1, c2, to }
+                            if !c1.x.is_finite()
+                                || !c1.y.is_finite()
+                                || !c2.x.is_finite()
+                                || !c2.y.is_finite()
+                                || !to.x.is_finite()
+                                || !to.y.is_finite() =>
+                        {
+                            return Some(format!("non-finite cubic curve: c1={c1:?}, c2={c2:?}, to={to:?}"));
                         }
-                        PathCmd::Close => {}
+                        _ => {}
                     }
                 }
-                if let Some(c) = clip {
-                    assert!(c.x.is_finite() && c.y.is_finite() && c.width.is_finite() && c.height.is_finite());
+                if let Some(c) = clip
+                    && (!c.x.is_finite() || !c.y.is_finite() || !c.width.is_finite() || !c.height.is_finite())
+                {
+                    return Some(format!("non-finite path clip rect: {c:?}"));
                 }
             }
-            ScenePrimitive::Text(t) => {
-                assert!(t.anchor_pt.x.is_finite() && t.anchor_pt.y.is_finite() && t.font_size_pt.is_finite());
+            ScenePrimitive::Text(t)
+                if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() || !t.font_size_pt.is_finite() || !t.rotation_deg.is_finite() =>
+            {
+                return Some(format!("non-finite text primitive: {t:?}"));
             }
-            ScenePrimitive::RasterImage(img) => {
-                assert!(
-                    img.bounds_pt.x.is_finite()
-                        && img.bounds_pt.y.is_finite()
-                        && img.bounds_pt.width.is_finite()
-                        && img.bounds_pt.height.is_finite()
-                        && img.rotation_deg.is_finite()
-                );
+            ScenePrimitive::RasterImage(img)
+                if !img.bounds_pt.x.is_finite()
+                    || !img.bounds_pt.y.is_finite()
+                    || !img.bounds_pt.width.is_finite()
+                    || !img.bounds_pt.height.is_finite()
+                    || !img.rotation_deg.is_finite() =>
+            {
+                return Some(format!("non-finite raster image primitive: {img:?}"));
             }
-            ScenePrimitive::PushClip { rect } => {
-                assert!(rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite());
+            ScenePrimitive::PushClip { rect }
+                if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite() || !rect.height.is_finite() =>
+            {
+                return Some(format!("non-finite push clip rect: {rect:?}"));
             }
-            ScenePrimitive::PopClip => {}
+            _ => {}
         }
+    }
+    None
+}
+
+pub fn assert_all_primitives_finite(scene: &ChartScene) {
+    if let Some(err) = first_non_finite_primitive(scene) {
+        panic!("{err}");
     }
 }
 
-#[allow(dead_code)]
 pub fn scene_texts(scene: &ChartScene) -> Vec<String> {
     scene
         .primitives
@@ -81,39 +99,15 @@ pub fn scene_texts(scene: &ChartScene) -> Vec<String> {
         .collect()
 }
 
-#[allow(dead_code)]
 pub fn all_points_finite(scene: &ChartScene) -> bool {
-    scene.primitives.iter().all(|p| match p {
-        ScenePrimitive::Path { path, clip, .. } => {
-            path.commands.iter().all(|c| match *c {
-                PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => pt.x.is_finite() && pt.y.is_finite(),
-                PathCmd::QuadTo { control, to } => control.x.is_finite() && control.y.is_finite() && to.x.is_finite() && to.y.is_finite(),
-                PathCmd::CubicTo { c1, c2, to } => {
-                    c1.x.is_finite() && c1.y.is_finite() && c2.x.is_finite() && c2.y.is_finite() && to.x.is_finite() && to.y.is_finite()
-                }
-                PathCmd::Close => true,
-            }) && clip.is_none_or(|r| r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite())
-        }
-        ScenePrimitive::Text(t) => t.anchor_pt.x.is_finite() && t.anchor_pt.y.is_finite() && t.font_size_pt.is_finite() && t.rotation_deg.is_finite(),
-        ScenePrimitive::RasterImage(img) => {
-            img.bounds_pt.x.is_finite()
-                && img.bounds_pt.y.is_finite()
-                && img.bounds_pt.width.is_finite()
-                && img.bounds_pt.height.is_finite()
-                && img.rotation_deg.is_finite()
-        }
-        ScenePrimitive::PushClip { rect } => rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite(),
-        ScenePrimitive::PopClip => true,
-    })
+    first_non_finite_primitive(scene).is_none()
 }
 
-#[allow(dead_code)]
 pub fn assert_point_bits_eq(a: PointPt, b: PointPt, ctx: &str) {
     assert_eq!(a.x.to_bits(), b.x.to_bits(), "x bit mismatch at {ctx}");
     assert_eq!(a.y.to_bits(), b.y.to_bits(), "y bit mismatch at {ctx}");
 }
 
-#[allow(dead_code)]
 pub fn assert_rect_bits_eq(a: RectPt, b: RectPt, ctx: &str) {
     assert_eq!(a.x.to_bits(), b.x.to_bits(), "rect.x bit mismatch at {ctx}");
     assert_eq!(a.y.to_bits(), b.y.to_bits(), "rect.y bit mismatch at {ctx}");
@@ -121,7 +115,6 @@ pub fn assert_rect_bits_eq(a: RectPt, b: RectPt, ctx: &str) {
     assert_eq!(a.height.to_bits(), b.height.to_bits(), "rect.height bit mismatch at {ctx}");
 }
 
-#[allow(dead_code)]
 pub fn assert_paths_bit_identical(p1: &Path2D, p2: &Path2D, idx: usize) {
     assert_eq!(p1.commands.len(), p2.commands.len(), "path command count mismatch at {idx}");
     for (cmd_idx, (ca, cb)) in p1.commands.iter().zip(&p2.commands).enumerate() {
@@ -143,7 +136,6 @@ pub fn assert_paths_bit_identical(p1: &Path2D, p2: &Path2D, idx: usize) {
     }
 }
 
-#[allow(dead_code)]
 pub fn assert_scenes_bit_identical(a: &ChartScene, b: &ChartScene) {
     assert_eq!(a.sheet_id, b.sheet_id);
     assert_eq!(a.title, b.title);
@@ -199,7 +191,6 @@ pub fn assert_scenes_bit_identical(a: &ChartScene, b: &ChartScene) {
 }
 
 /// Compile a graph and verify all emitted scene primitives have finite coordinates.
-#[allow(dead_code)]
 pub fn compile_checked(graph: &GraphSheet, doc: &ProjectDocument, label: &str) -> TestResult<ChartScene> {
     let scene = compile_graph(graph, doc).map_err(|e| format!("{label}: compile_graph failed: {e}"))?;
     assert_all_primitives_finite(&scene);
@@ -207,7 +198,6 @@ pub fn compile_checked(graph: &GraphSheet, doc: &ProjectDocument, label: &str) -
 }
 
 /// Compile a graph twice and verify bit-identical determinism, finite primitives, and zero preflight issues.
-#[allow(dead_code)]
 pub fn compile_checked_deterministic(graph: &GraphSheet, doc: &ProjectDocument, label: &str) -> TestResult<ChartScene> {
     let s1 = compile_graph(graph, doc)?;
     let s2 = compile_graph(graph, doc)?;
@@ -219,11 +209,9 @@ pub fn compile_checked_deterministic(graph: &GraphSheet, doc: &ProjectDocument, 
 }
 
 /// Declarative scene-matrix test case: label, spec mutator, and scene assertion.
-#[allow(dead_code)]
 pub type SceneMatrixCase = (&'static str, fn(&mut GraphSpec), fn(&ChartScene));
 
 /// Run a table of declarative graph variants against a base graph and document.
-#[allow(dead_code)]
 pub fn run_scene_matrix(doc: &ProjectDocument, base_graph: &GraphSheet, deterministic: bool, cases: &[SceneMatrixCase]) -> TestResult {
     for &(label, configure, check) in cases {
         let mut graph = base_graph.clone();
@@ -235,7 +223,6 @@ pub fn run_scene_matrix(doc: &ProjectDocument, base_graph: &GraphSheet, determin
 }
 
 /// Build a `ProjectDocument` populated with the given data sheets and result sheets.
-#[allow(dead_code)]
 pub fn doc_with_sheets(data_sheets: Vec<DataSheet>, result_sheets: Vec<ResultSheet>) -> TestResult<ProjectDocument> {
     let mut doc = ProjectDocument::default();
     for ds in data_sheets {
@@ -248,7 +235,6 @@ pub fn doc_with_sheets(data_sheets: Vec<DataSheet>, result_sheets: Vec<ResultShe
 }
 
 /// Build a single-series XY `DataSheet` from `(x, y)` slices of equal length.
-#[allow(dead_code)]
 pub fn xy_single_sheet(id: &str, title: &str, xs: &[f64], ys: &[f64]) -> TestResult<DataSheet> {
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, xs.len())?;
     for (r, (&x, &y)) in xs.iter().zip(ys).enumerate() {
@@ -259,7 +245,6 @@ pub fn xy_single_sheet(id: &str, title: &str, xs: &[f64], ys: &[f64]) -> TestRes
 }
 
 /// Build an unpaired `ColumnTable` `DataSheet` from named numeric columns.
-#[allow(dead_code)]
 pub fn col_sheet(id: &str, title: &str, cols: &[(&str, &[f64])]) -> TestResult<DataSheet> {
     let rows = cols.iter().map(|(_, vals)| vals.len()).max().unwrap_or(0);
     let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), rows)?;
@@ -273,7 +258,6 @@ pub fn col_sheet(id: &str, title: &str, cols: &[(&str, &[f64])]) -> TestResult<D
 }
 
 /// Build an all-numeric `MultipleVariablesTable` `DataSheet` from column titles and row slices.
-#[allow(dead_code)]
 pub fn mv_num_sheet(id: &str, title: &str, headers: &[&str], rows: &[&[f64]]) -> TestResult<DataSheet> {
     let mut mv = MultipleVariablesTable::new(headers.len(), rows.len())?;
     for (c, &h) in headers.iter().enumerate() {
@@ -288,7 +272,6 @@ pub fn mv_num_sheet(id: &str, title: &str, headers: &[&str], rows: &[&[f64]]) ->
 }
 
 /// Build an initialized `GraphSheet` targeting `source_id` with a standard 420x280 pt canvas.
-#[allow(dead_code)]
 pub fn graph_for(id: &str, ds: &DataSheet, source_id: SheetId, kind: GraphKind) -> TestResult<GraphSheet> {
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(id), ds)?;
     gs.initialized = true;
@@ -299,7 +282,6 @@ pub fn graph_for(id: &str, ds: &DataSheet, source_id: SheetId, kind: GraphKind) 
 }
 
 /// Build an initialized diagnostic `GraphSheet` targeting `source_id` with default X/Y titles.
-#[allow(dead_code)]
 pub fn diag_graph(id: &str, ds: &DataSheet, source_id: SheetId, kind: DiagnosticPlotKind) -> TestResult<GraphSheet> {
     let mut gs = graph_for(id, ds, source_id, GraphKind::Diagnostic(kind))?;
     gs.spec.x_axis.title = String::from("X");
@@ -308,7 +290,6 @@ pub fn diag_graph(id: &str, ds: &DataSheet, source_id: SheetId, kind: Diagnostic
 }
 
 /// Build a numeric `ResultTab` from headers, row labels, and numeric rows.
-#[allow(dead_code)]
 pub fn numeric_result_tab(id: &str, title: &str, kind: ResultTabKind, headers: &[&str], row_labels: &[&str], rows: &[&[f64]]) -> ResultTab {
     ResultTab {
         id: String::from(id),
@@ -322,7 +303,6 @@ pub fn numeric_result_tab(id: &str, title: &str, kind: ResultTabKind, headers: &
 }
 
 /// Assert that `scene.warnings` contains every warning code in `expected_codes`.
-#[allow(dead_code)]
 pub fn assert_warning_codes(scene: &ChartScene, expected_codes: &[&str], ctx: &str) {
     for &code in expected_codes {
         assert!(scene.warnings.iter().any(|w| w.code == code), "{ctx}: expected warning `{code}`, got {:?}", scene.warnings);
@@ -330,7 +310,6 @@ pub fn assert_warning_codes(scene: &ChartScene, expected_codes: &[&str], ctx: &s
 }
 
 /// Count semi-transparent closed tail-shading polygons clipped to the plot area.
-#[allow(dead_code)]
 pub fn shaded_tail_polygon_count(scene: &ChartScene) -> usize {
     scene
         .primitives
@@ -343,7 +322,6 @@ pub fn shaded_tail_polygon_count(scene: &ChartScene) -> usize {
 }
 
 /// Return `(min_x, max_x)` of the unclipped stroked-and-filled legend frame rectangle, if present.
-#[allow(dead_code)]
 pub fn legend_box_x_bounds(scene: &ChartScene) -> Option<(f64, f64)> {
     scene.primitives.iter().find_map(|p| match p {
         ScenePrimitive::Path { path, fill: Some(_), stroke: Some(_), clip: None } if path.commands.len() == 5 => {

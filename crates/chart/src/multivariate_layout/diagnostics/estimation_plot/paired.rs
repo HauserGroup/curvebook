@@ -1,0 +1,326 @@
+use std::collections::BTreeMap;
+
+use curvebook_doc::{DataSheet, GraphSheet, TableArchetype, TwoGroupMethod, VariableRole};
+use curvebook_math::ConfidenceLevel;
+use curvebook_stats::two_group::{paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs};
+
+use super::super::super::multivariate::{cell_token, column_categorical_levels};
+use super::super::collect_ds_active_values_with_sources;
+use super::shared::{EffectMode, ObsPoint, group_geom_mean_ci, group_mean_ci, group_median_ci};
+use crate::scene::{ChartWarning, SourceCellId};
+
+pub(super) type EstimationStatsTuple = (f64, f64, f64, f64, f64, f64, f64, Option<(f64, f64)>);
+
+pub(super) fn retain_positive_lognormal_observations(
+    obs_a: &mut Vec<ObsPoint>,
+    obs_b: &mut Vec<ObsPoint>,
+    paired_links: &mut Vec<(f64, f64)>,
+    is_paired: bool,
+    warnings: &mut Vec<ChartWarning>,
+) {
+    if is_paired {
+        let mut filtered_a = Vec::with_capacity(obs_a.len());
+        let mut filtered_b = Vec::with_capacity(obs_b.len());
+        let mut filtered_links = Vec::with_capacity(paired_links.len());
+        let mut dropped = 0_usize;
+        for ((oa, ob), link) in obs_a.drain(..).zip(obs_b.drain(..)).zip(paired_links.drain(..)) {
+            if oa.value > 0.0 && ob.value > 0.0 {
+                filtered_a.push(oa);
+                filtered_b.push(ob);
+                filtered_links.push(link);
+            } else {
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            warnings.push(ChartWarning::new(
+                "non_positive_lognormal_value",
+                format!("excluded {dropped} non-positive pair(s) from ratio/lognormal estimation plot"),
+            ));
+        }
+        *obs_a = filtered_a;
+        *obs_b = filtered_b;
+        *paired_links = filtered_links;
+    } else {
+        let orig_total = obs_a.len() + obs_b.len();
+        obs_a.retain(|o| o.value > 0.0);
+        obs_b.retain(|o| o.value > 0.0);
+        let dropped = orig_total.saturating_sub(obs_a.len() + obs_b.len());
+        if dropped > 0 {
+            warnings.push(ChartWarning::new(
+                "non_positive_lognormal_value",
+                format!("excluded {dropped} non-positive observation(s) from ratio/lognormal estimation plot"),
+            ));
+        }
+    }
+}
+
+pub(super) fn summarize_paired_estimation(
+    paired_links: &[(f64, f64)],
+    confidence: ConfidenceLevel,
+    effect_mode: EffectMode,
+    linked_method: Option<TwoGroupMethod>,
+) -> Option<EstimationStatsTuple> {
+    if paired_links.len() < 2 {
+        return None;
+    }
+    let vals_a: Vec<f64> = paired_links.iter().map(|&(a, _)| a).collect();
+    let vals_b: Vec<f64> = paired_links.iter().map(|&(_, b)| b).collect();
+    match effect_mode {
+        EffectMode::GeometricMeanRatio => {
+            let (ma, loa, hia) = group_geom_mean_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
+            let res = ratio_paired_t_test(&vals_b, &vals_a, true, confidence).ok()?;
+            let ratio = res.geometric_mean_ratio?;
+            Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
+        }
+        EffectMode::SampleMedianDiff => {
+            let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
+            let res = paired_sign_test(&vals_b, &vals_a, true, confidence).ok()?;
+            Some((ma, loa, hia, mb, lob, hib, res.median_difference, res.ci))
+        }
+        EffectMode::HodgesLehmannMedianDiff => {
+            let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
+            let (est, ci) = if matches!(linked_method, Some(TwoGroupMethod::PairedSignTest)) {
+                let res = paired_sign_test(&vals_b, &vals_a, true, confidence).ok()?;
+                (res.median_difference, res.ci)
+            } else {
+                let res = wilcoxon_matched_pairs(&vals_b, &vals_a, true, confidence, false).ok()?;
+                (res.hodges_lehmann_pseudomedian, res.hodges_lehmann_ci)
+            };
+            Some((ma, loa, hia, mb, lob, hib, est, ci))
+        }
+        EffectMode::ArithmeticMeanDiff => {
+            let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| b - a).collect();
+            let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
+            let (d, dlo, dhi) = group_mean_ci(&diffs, confidence)?;
+            let zero_var = (dhi - dlo).abs() <= 1e-12 * d.abs().max(1.0);
+            Some((ma, loa, hia, mb, lob, hib, d, (!zero_var).then_some((dlo, dhi))))
+        }
+    }
+}
+
+// ============================================================================
+// Shared Extraction Helpers
+// ============================================================================
+
+pub(super) type ExtractedTwoGroups = (String, Vec<ObsPoint>, String, Vec<ObsPoint>, Vec<(f64, f64)>);
+
+fn extract_unpaired_col_pair(ds: &DataSheet, ca: usize, cb: usize) -> ExtractedTwoGroups {
+    let (raw_a, la) = collect_ds_active_values_with_sources(ds, ca);
+    let (raw_b, lb) = collect_ds_active_values_with_sources(ds, cb);
+    let obs_a = raw_a.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+    let obs_b = raw_b.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+    (la, obs_a, lb, obs_b, Vec::new())
+}
+
+fn extract_paired_col_pair(
+    ds: &DataSheet,
+    row_count: usize,
+    cols: (usize, usize),
+    labels: (String, String),
+    cell_val: impl Fn(usize, usize) -> Option<f64>,
+) -> ExtractedTwoGroups {
+    let (ca, cb) = cols;
+    let mut obs_a = Vec::new();
+    let mut obs_b = Vec::new();
+    let mut links = Vec::new();
+    for r in 0..row_count {
+        if let (Some(va), Some(vb)) = (cell_val(ca, r), cell_val(cb, r)) {
+            obs_a.push(ObsPoint { value: va, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ca, subcol: 0 } });
+            obs_b.push(ObsPoint { value: vb, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: cb, subcol: 0 } });
+            links.push((va, vb));
+        }
+    }
+    (labels.0, obs_a, labels.1, obs_b, links)
+}
+
+fn pair_mv_groups(
+    raw_a: Vec<(ObsPoint, Option<String>)>,
+    raw_b: Vec<(ObsPoint, Option<String>)>,
+    warnings: &mut Vec<ChartWarning>,
+) -> (Vec<ObsPoint>, Vec<ObsPoint>, Vec<(f64, f64)>) {
+    let orig_a = raw_a.len();
+    let orig_b = raw_b.len();
+    let all_labeled = !raw_a.is_empty() && !raw_b.is_empty() && raw_a.iter().all(|(_, id)| id.is_some()) && raw_b.iter().all(|(_, id)| id.is_some());
+
+    let mut matched_a = Vec::new();
+    let mut matched_b = Vec::new();
+    let mut links = Vec::new();
+
+    if all_labeled {
+        let mut by_id_b: BTreeMap<String, Vec<ObsPoint>> = BTreeMap::new();
+        for (pt, id_opt) in raw_b {
+            if let Some(id) = id_opt {
+                by_id_b.entry(id).or_default().push(pt);
+            }
+        }
+        for bucket in by_id_b.values_mut() {
+            bucket.reverse();
+        }
+        for (pa, id_opt) in raw_a {
+            if let Some(id) = id_opt
+                && let Some(bucket) = by_id_b.get_mut(&id)
+                && let Some(pb) = bucket.pop()
+            {
+                links.push((pa.value, pb.value));
+                matched_a.push(pa);
+                matched_b.push(pb);
+            }
+        }
+    } else {
+        for ((pa, _), (pb, _)) in raw_a.into_iter().zip(raw_b) {
+            links.push((pa.value, pb.value));
+            matched_a.push(pa);
+            matched_b.push(pb);
+        }
+    }
+
+    let dropped = orig_a.saturating_sub(matched_a.len()) + orig_b.saturating_sub(matched_b.len());
+    if dropped > 0 {
+        warnings.push(ChartWarning::new(
+            "unmatched_mv_paired_observations_omitted",
+            format!("excluded {dropped} unmatched observation(s) in paired MultipleVariables estimation plot"),
+        ));
+    }
+    (matched_a, matched_b, links)
+}
+
+pub(super) fn extract_two_groups_from_sheet(
+    ds: &DataSheet,
+    graph: &GraphSheet,
+    preferred_cols: Option<(usize, usize)>,
+    mv_group_col: Option<usize>,
+    mv_resp_col: Option<usize>,
+    paired: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<ExtractedTwoGroups> {
+    match &ds.archetype {
+        TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
+            let (ca, cb) = preferred_cols
+                .filter(|&(a, b)| a < col.data_sets.len() && b < col.data_sets.len() && a != b)
+                .or_else(|| {
+                    if graph.spec.series.len() >= 2 {
+                        let a = graph.spec.series[0].data_set_index;
+                        let b = graph.spec.series[1].data_set_index;
+                        (a < col.data_sets.len() && b < col.data_sets.len() && a != b).then_some((a, b))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or((0, 1));
+            if paired {
+                Some(extract_paired_col_pair(
+                    ds,
+                    col.row_count(),
+                    (ca, cb),
+                    (col.data_sets[ca].title.clone(), col.data_sets[cb].title.clone()),
+                    |c, r| col.data_sets[c].cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).filter(|v| v.is_finite()),
+                ))
+            } else {
+                Some(extract_unpaired_col_pair(ds, ca, cb))
+            }
+        }
+        TableArchetype::Grouped(g) if g.data_sets.len() >= 2 => {
+            let (ca, cb) = preferred_cols.filter(|&(a, b)| a < g.data_sets.len() && b < g.data_sets.len() && a != b).unwrap_or((0, 1));
+            if paired {
+                let label_a = g.data_sets[ca].title.clone();
+                let label_b = g.data_sets[cb].title.clone();
+                let mut obs_a = Vec::new();
+                let mut obs_b = Vec::new();
+                let mut links = Vec::new();
+                let pre_sum = g.subcolumn_mode.is_pre_summarized();
+                for r in 0..g.row_count() {
+                    let (Some(row_a), Some(row_b)) = (g.data_sets[ca].cells.get(r), g.data_sets[cb].cells.get(r)) else {
+                        continue;
+                    };
+                    let sub_count = if pre_sum { 1.min(row_a.len()).min(row_b.len()) } else { row_a.len().min(row_b.len()) };
+                    for sub in 0..sub_count {
+                        if let (Some(va), Some(vb)) = (
+                            row_a.get(sub).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
+                            row_b.get(sub).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
+                        ) {
+                            obs_a.push(ObsPoint { value: va, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ca, subcol: sub } });
+                            obs_b.push(ObsPoint { value: vb, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: cb, subcol: sub } });
+                            links.push((va, vb));
+                        }
+                    }
+                }
+                Some((label_a, obs_a, label_b, obs_b, links))
+            } else {
+                Some(extract_unpaired_col_pair(ds, ca, cb))
+            }
+        }
+        TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
+            let cat_idx = mv_group_col
+                .filter(|&i| i < mv.variables.len())
+                .or_else(|| {
+                    graph
+                        .spec
+                        .multivariate
+                        .as_ref()
+                        .map(|m| m.x_column)
+                        .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                })
+                .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
+            if let Some(ci) = cat_idx {
+                let ri = mv_resp_col
+                    .filter(|&i| i < mv.variables.len() && i != ci)
+                    .or_else(|| graph.spec.multivariate.as_ref().map(|m| m.y_column).filter(|&i| i < mv.variables.len() && i != ci))
+                    .or_else(|| {
+                        mv.variables
+                            .iter()
+                            .enumerate()
+                            .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+                    })?;
+                let cat_col = &mv.variables[ci];
+                let resp_col = &mv.variables[ri];
+                let subj_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
+                let levels = column_categorical_levels(cat_col, None);
+                if levels.len() < 2 {
+                    return None;
+                }
+                let la = levels[0].clone();
+                let lb = levels[1].clone();
+                let mut raw_a: Vec<(ObsPoint, Option<String>)> = Vec::new();
+                let mut raw_b: Vec<(ObsPoint, Option<String>)> = Vec::new();
+                for r in 0..mv.row_count() {
+                    if let (Some(tok), Some(val)) =
+                        (cell_token(cat_col, r), resp_col.cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite()))
+                    {
+                        let pt = ObsPoint { value: val, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ri, subcol: 0 } };
+                        let subj = subj_col.and_then(|sc| cell_token(&mv.variables[sc], r));
+                        if tok == la {
+                            raw_a.push((pt, subj));
+                        } else if tok == lb {
+                            raw_b.push((pt, subj));
+                        }
+                    }
+                }
+                if paired {
+                    let (obs_a, obs_b, links) = pair_mv_groups(raw_a, raw_b, warnings);
+                    return Some((la, obs_a, lb, obs_b, links));
+                }
+                let obs_a = raw_a.into_iter().map(|(pt, _)| pt).collect();
+                let obs_b = raw_b.into_iter().map(|(pt, _)| pt).collect();
+                return Some((la, obs_a, lb, obs_b, Vec::new()));
+            }
+            let (ca, cb) = preferred_cols.filter(|&(a, b)| a < mv.variables.len() && b < mv.variables.len() && a != b).unwrap_or((0, 1));
+            if paired {
+                Some(extract_paired_col_pair(
+                    ds,
+                    mv.row_count(),
+                    (ca, cb),
+                    (mv.variables[ca].title.clone(), mv.variables[cb].title.clone()),
+                    |c, r| mv.variables[c].cells.get(r).and_then(|cell| cell.active_number()).filter(|v| v.is_finite()),
+                ))
+            } else {
+                Some(extract_unpaired_col_pair(ds, ca, cb))
+            }
+        }
+        _ => None,
+    }
+}

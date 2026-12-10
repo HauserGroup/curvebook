@@ -314,7 +314,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { y_transform, .. })) => {
             if let Some((op, k)) = y_transform.and_then(ConstantKOp::infer_from_preset) {
                 state.selected_k_op = Some(op);
-                state.constant_k_draft = format!("{k}");
+                state.constant_k_draft = crate::grid_view::format_localized_draft_f64(k, &app.locale_preset);
             }
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, .. })) => {

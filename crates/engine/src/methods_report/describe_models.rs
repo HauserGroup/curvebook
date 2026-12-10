@@ -10,7 +10,7 @@ use curvebook_doc::{
 };
 use curvebook_math::SafeClamp;
 
-use super::describe_groups::describe_multiplicity_runs;
+use super::describe_groups::{describe_multiplicity_runs, describe_non_anova_multiplicity_runs};
 use super::{
     ReportBlock, TextRun, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain, plain_para,
     push_code_list, push_labeled_code,
@@ -295,11 +295,24 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             runs.push(plain(format!(
                 ") using {tie_lbl} tie handling. Reported outputs include regression coefficients (beta), Wald z-statistics, hazard ratios with confidence intervals, Harrell's concordance index (C-index), likelihood-ratio omnibus test, and Schoenfeld residual proportional-hazards tests."
             )));
+            if *ci_method == RegressionCiMethod::ProfileLikelihood {
+                let recorded_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };
+                let non_converged = res.is_computed_up_to_date() && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
+                if recorded_ci == Some("Wald") {
+                    if non_converged {
+                        runs.push(plain(
+                            " Profile-likelihood confidence intervals were requested, but the Cox fit did not converge; asymptotic Wald confidence intervals were used where estimable and non-estimable SE/Wald/CI bounds were omitted.",
+                        ));
+                    } else {
+                        runs.push(plain(
+                            " Profile-likelihood confidence intervals were requested, but asymptotic Wald confidence intervals were reported as a fallback.",
+                        ));
+                    }
+                } else {
+                    runs.push(plain(" Hazard-ratio and coefficient confidence intervals used asymmetrical profile partial likelihood."));
+                }
+            }
             for (on, msg) in [
-                (
-                    *ci_method == RegressionCiMethod::ProfileLikelihood,
-                    " Hazard-ratio and coefficient confidence intervals used asymmetrical profile partial likelihood.",
-                ),
                 (formula.is_some(), " An explicit model formula specified interaction/nonlinear covariate terms."),
                 (nested_comparison.is_some(), " Nested model comparison evaluated a partial-likelihood ratio test against a reduced specification."),
                 (*emit_cox_snell_residuals, " Cox-Snell and covariate residual diagnostics were emitted."),
@@ -357,18 +370,17 @@ pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds
         return runs;
     }
     match mult.method {
-        MultiplicityMethod::None => {
-            runs.push(plain("pairwise log-rank comparisons across all cohort pairs were reported without multiplicity adjustment."));
-        }
-        MultiplicityMethod::FisherLsd => {
-            runs.push(plain(
+        MultiplicityMethod::None | MultiplicityMethod::FisherLsd => {
+            runs.extend(describe_non_anova_multiplicity_runs(
+                mult,
+                "pairwise log-rank comparisons across all cohort pairs were reported without multiplicity adjustment.",
                 "pairwise log-rank comparisons across all cohort pairs reported unadjusted Fisher's LSD P values without familywise error control.",
+                None,
             ));
         }
         m if m.is_pairwise_adjustment() => {
-            let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
             runs.push(plain("pairwise log-rank comparisons used "));
-            runs.extend(describe_multiplicity_runs(&eff_spec, false));
+            runs.extend(describe_non_anova_multiplicity_runs(mult, "", "", None));
         }
         _ => {
             runs.extend(multiplicity_adjustment_clause(
@@ -468,17 +480,7 @@ pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
                 GlmFamily::NegativeBinomial => "glm-negbin-ratios",
                 GlmFamily::Linear | GlmFamily::Poisson => "glm-poisson-ratios",
             };
-            let tab_ci = if res.is_computed_up_to_date() {
-                res.tabs.iter().find(|t| t.id == tab_id).and_then(|tab| {
-                    let col_idx = tab.column_headers.iter().position(|h| h == "CI method")?;
-                    match tab.rows.first()?.get(col_idx) {
-                        Some(ResultCell::Text(txt)) => Some(txt.as_str()),
-                        _ => None,
-                    }
-                })
-            } else {
-                None
-            };
+            let tab_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, tab_id, "CI method") } else { None };
             let used_profile = match tab_ci {
                 Some("Profile likelihood") => true,
                 Some("Wald") => false,
@@ -604,10 +606,15 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                 || String::from("a candidate-k WCSS elbow and mean-silhouette sweep (k >= 2)"),
                 |k_max| format!("a candidate-k WCSS elbow and mean-silhouette sweep up to k = {k_max}"),
             );
-            let algo_note = match kmeans_algorithm {
-                KMeansAlgorithm::Lloyd => "",
-                KMeansAlgorithm::HartiganWong => " using the Hartigan-Wong (1979) live-transfer algorithm",
-                KMeansAlgorithm::MacQueen => " using the MacQueen (1967) incremental update algorithm",
+            let lloyd_fallback = *distance != ClusterDistance::Euclidean && *kmeans_algorithm != KMeansAlgorithm::Lloyd;
+            let algo_note = if lloyd_fallback {
+                " using Lloyd's algorithm (fallback from requested Euclidean-only algorithm for non-Euclidean dissimilarity)"
+            } else {
+                match kmeans_algorithm {
+                    KMeansAlgorithm::Lloyd => "",
+                    KMeansAlgorithm::HartiganWong => " using the Hartigan-Wong (1979) live-transfer algorithm",
+                    KMeansAlgorithm::MacQueen => " using the MacQueen (1967) incremental update algorithm",
+                }
             };
             let mode = match k_means_k {
                 Some(k) => format!("with k-means++ partitioning{algo_note} into k = {k} clusters alongside {sweep_desc}"),

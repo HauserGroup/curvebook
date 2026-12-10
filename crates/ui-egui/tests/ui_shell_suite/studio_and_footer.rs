@@ -4,7 +4,6 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive};
 use curvebook_doc::{
@@ -810,9 +809,7 @@ fn quick_stats_50k_cells_under_half_ms_and_cached_steady_frames() -> TestRes {
     }
 
     let mut cache = QuickStatsCache::default();
-    let t0 = Instant::now();
     let stats = compute_cached_quick_stats(&app, &mut cache).clone();
-    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     assert_eq!((stats.n, stats.truncated_at_cap, cache.recompute_count), (QUICK_STATS_CELL_CAP, false, 1));
     let (mean, median, range, sd, sem) =
@@ -820,25 +817,19 @@ fn quick_stats_50k_cells_under_half_ms_and_cached_steady_frames() -> TestRes {
     assert!((mean - 25_000.5).abs() < 1e-6 && (median - 25_000.5).abs() < 1e-6 && (range - 49_999.0).abs() < 1e-6);
     assert!(sd > 14_433.0 && sd < 14_435.0 && (sem - sd / (50_000.0_f64).sqrt()).abs() < 1e-6);
 
-    let mut miss_ms = Vec::with_capacity(5);
     for shift in 1..=5_usize {
         app.grid.tool.select_single(GridCellCoord::new(shift, 0, 0));
         app.grid.tool.extend_selection(GridCellCoord::new(shift + 49_999, 0, 0));
-        let ts = Instant::now();
         let next = compute_cached_quick_stats(&app, &mut cache);
-        miss_ms.push(ts.elapsed().as_secs_f64() * 1000.0);
         assert_eq!(next.n, QUICK_STATS_CELL_CAP);
     }
-    miss_ms.sort_by(f64::total_cmp);
-    let median_budget = if cfg!(debug_assertions) { 2.0 } else { 0.5 };
-    assert!(first_ms < 25.0 && miss_ms[2] < median_budget, "Quick-Stats timing: first={first_ms:.3} ms, median={:.3} ms", miss_ms[2]);
 
+    // Functional cache-hit check: steady-state frames must not recompute (strict timing budgets live in r10_perf_suite).
     let count_before = cache.recompute_count;
-    let t1 = Instant::now();
     for _ in 0..1_000 {
         assert_eq!(compute_cached_quick_stats(&app, &mut cache).n, QUICK_STATS_CELL_CAP);
     }
-    assert!(cache.recompute_count == count_before && t1.elapsed().as_secs_f64() * 1000.0 < 0.5);
+    assert_eq!(cache.recompute_count, count_before);
 
     app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
     app.grid.tool.extend_selection(GridCellCoord::new(59_999, 0, 0));

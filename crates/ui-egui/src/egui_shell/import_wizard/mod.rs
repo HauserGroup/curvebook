@@ -6,6 +6,8 @@ mod convert_modal;
 mod plate_reshape;
 mod wizard_stages;
 
+use std::borrow::Cow;
+
 use curvebook_math::SafeClamp;
 use egui::{Align, Context, Key, Layout, Modifiers, Rect, RichText, Ui};
 
@@ -239,7 +241,7 @@ pub struct ImportWizardFrameReport {
 pub(super) struct ImportModalCtx<'a> {
     pub(super) app: &'a UiApp,
     pub(super) state: &'a mut ImportWizardEguiState,
-    pub(super) wiz: ImportState,
+    pub(super) wiz: Cow<'a, ImportState>,
     pub(super) wiz_dirty: bool,
     pub(super) tokens: &'a Tokens,
     pub(super) meta: &'a mut FrameInspectMeta,
@@ -283,12 +285,14 @@ pub fn render_import_or_convert_modal(
         }
     }
 
-    let (wiz, mut wiz_dirty) = if !state.initialized_for_open {
-        let res = sync_drafts_from_app(app, state);
+    let (wiz, mut wiz_dirty) = if !is_wizard {
+        (Cow::Borrowed(&app.grid.import), false)
+    } else if !state.initialized_for_open {
+        let (w, d) = sync_drafts_from_app(app, state);
         state.initialized_for_open = true;
-        res
+        (Cow::Owned(w), d)
     } else {
-        (app.grid.import.clone(), false)
+        (Cow::Borrowed(&app.grid.import), false)
     };
 
     let (widget_id, title) = if is_convert {
@@ -335,7 +339,7 @@ pub fn render_import_or_convert_modal(
                 let idx = ImportWizardStep::ALL.iter().position(|s| *s == modal_cx.state.active_step).unwrap_or(0);
                 if idx + 1 < ImportWizardStep::ALL.len() {
                     modal_cx.state.active_step = ImportWizardStep::ALL[idx + 1];
-                    modal_cx.wiz.stage = modal_cx.state.active_step.sync_backend_stage();
+                    modal_cx.wiz.to_mut().stage = modal_cx.state.active_step.sync_backend_stage();
                     modal_cx.wiz_dirty = true;
                 } else {
                     wizard_stages::commit_wizard_import(&mut modal_cx);
@@ -346,7 +350,7 @@ pub fn render_import_or_convert_modal(
         }
         wiz_dirty = modal_cx.wiz_dirty;
         if wiz_dirty && is_wizard {
-            modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz)));
+            modal_cx.intents.push(UiIntent::UpdateImportWizard(Box::new(modal_cx.wiz.into_owned())));
         }
     });
 
@@ -522,7 +526,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
                 if next_r.clicked() && has_next {
                     cx.state.active_step = ImportWizardStep::ALL[idx + 1];
-                    cx.wiz.stage = cx.state.active_step.sync_backend_stage();
+                    cx.wiz.to_mut().stage = cx.state.active_step.sync_backend_stage();
                     cx.wiz_dirty = true;
                 }
 
@@ -535,7 +539,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
                 if back_r.clicked() && has_back {
                     cx.state.active_step = ImportWizardStep::ALL[idx - 1];
-                    cx.wiz.stage = cx.state.active_step.sync_backend_stage();
+                    cx.wiz.to_mut().stage = cx.state.active_step.sync_backend_stage();
                     cx.wiz_dirty = true;
                 }
             } else if is_reshape {

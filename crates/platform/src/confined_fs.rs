@@ -9,7 +9,6 @@ use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use cap_std::ambient_authority;
@@ -20,8 +19,8 @@ use cap_std::fs::{MetadataExt as CapMetadataExt, OpenOptionsExt as CapOpenOption
 use crate::PlatformError;
 use crate::fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FINGERPRINT_CHUNK_BYTES, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES,
-    MAX_TEMP_CREATE_ATTEMPTS, STALE_TEMP_HARD_MAX_AGE, TMP_FILE_SEQ, acquire_path_write_lock, check_dir_sync_result, file_identity_from_meta,
-    is_pid_alive, parse_sibling_temp_name, sanitize_sibling_stem, validate_regular_file_meta,
+    acquire_path_write_lock, check_dir_sync_result, create_unique_sibling_temp_with, file_identity_from_meta, is_pid_alive, sanitize_sibling_stem,
+    sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid, validate_regular_file_meta,
 };
 #[cfg(unix)]
 use crate::fs::{unix_o_nofollow, unix_o_nonblock};
@@ -53,6 +52,8 @@ pub struct ConfinedEntryMeta {
     pub len: u64,
     /// Permissions snapshot for preservation across staged writes.
     pub permissions: ConfinedPermissions,
+    /// Platform file identity (`dev`/`ino` on Unix) when reported.
+    pub identity: Option<FileIdentity>,
 }
 
 /// An open, OS-anchored directory capability handle.
@@ -211,6 +212,7 @@ impl ConfinedDir {
                 is_symlink: meta.file_type().is_symlink(),
                 len: meta.len(),
                 permissions: ConfinedPermissions(meta.permissions()),
+                identity: cap_file_identity_from_meta(&meta),
             })),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(self.map_err(&err, "inspect entry", &clean)),
@@ -554,9 +556,8 @@ impl ConfinedDir {
         existing_perms: Option<ConfinedPermissions>,
     ) -> Result<StagedConfinedSibling, PlatformError> {
         let stem = sanitize_sibling_stem(Path::new(target_name));
-        let safe_tag: String = tag.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_').take(16).collect();
-        let effective_tag = if safe_tag.is_empty() { "tmp" } else { safe_tag.as_str() };
-        let (cap_file, staged_name) = self.create_unique_sibling_temp(&stem, effective_tag, existing_perms.is_some())?;
+        let safe_tag = sanitize_temp_tag(tag);
+        let (cap_file, staged_name) = self.create_unique_sibling_temp(&stem, &safe_tag, existing_perms.is_some())?;
         let parent_clone = self.try_clone()?;
         let staged = StagedConfinedSibling { parent: parent_clone, file_name: staged_name, armed: true };
         let display_staged = staged.display_path();
@@ -665,9 +666,23 @@ impl ConfinedDir {
             parent_dir.dir.symlink_metadata(target_name_path).map_err(|err| parent_dir.map_err(&err, "inspect saved file", target_name_path))?;
         drop(_write_lock);
 
-        let stem = sanitize_sibling_stem(target_name_path);
-        let _ = parent_dir.sweep_stale_temp_files_inner(Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
+        if should_run_auto_sweep(&parent_dir.display_root) {
+            let stem = sanitize_sibling_stem(target_name_path);
+            let _ = parent_dir.sweep_stale_temp_files_inner(Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
+        }
         Ok(fingerprint_from_cap_meta_and_bytes(&post_meta, bytes))
+    }
+
+    /// Create a hard link at `dst` pointing to `src` strictly within this directory handle.
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`] or [`PlatformError::Io`].
+    pub fn hard_link(&self, src: &Path, dst: &Path) -> Result<(), PlatformError> {
+        let clean_src = validate_relative_subpath(src, &self.display_root, false)?;
+        let clean_dst = validate_relative_subpath(dst, &self.display_root, false)?;
+        self.dir
+            .hard_link(&clean_src, &self.dir, &clean_dst)
+            .map_err(|err| self.map_err(&err, &format!("hard-link `{}` to `{}`", clean_src.display(), clean_dst.display()), &clean_dst))
     }
 
     /// Rename `from` to `to` strictly within this directory handle (`renameat` / handle-relative rename).
@@ -919,10 +934,7 @@ impl ConfinedDir {
     }
 
     fn create_unique_sibling_temp(&self, stem: &str, tag: &str, restrict_mode: bool) -> Result<(cap_std::fs::File, String), PlatformError> {
-        let pid = std::process::id();
-        for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
-            let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp_name = format!(".{stem}.{tag}.{pid}.{seq}");
+        create_unique_sibling_temp_with(&self.display_root, stem, tag, |tmp_name| {
             let mut opts = CapOpenOptions::new();
             opts.write(true).create_new(true);
             #[cfg(unix)]
@@ -931,15 +943,11 @@ impl ConfinedDir {
             }
             #[cfg(not(unix))]
             let _ = restrict_mode;
-            match self.dir.open_with(&tmp_name, &opts) {
-                Ok(file) => return Ok((file, tmp_name)),
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(self.map_err(&err, "create temp file", Path::new(&tmp_name))),
+            match self.dir.open_with(tmp_name, &opts) {
+                Ok(file) => Ok(Some(file)),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+                Err(err) => Err(self.map_err(&err, "create temp file", Path::new(tmp_name))),
             }
-        }
-        Err(PlatformError::Io {
-            context: format!("create temp file in `{}`", self.display_root.display()),
-            message: String::from("exhausted unique sibling temp-file attempts"),
         })
     }
 
@@ -963,17 +971,9 @@ impl ConfinedDir {
             let Some(name) = os_name.to_str() else {
                 continue;
             };
-            let Some((stem, tag, pid, _seq)) = parse_sibling_temp_name(name) else {
+            let Some(pid) = stale_temp_candidate_pid(name, stem_filter, current_pid) else {
                 continue;
             };
-            if tag != "tmp" || pid == current_pid {
-                continue;
-            }
-            if let Some(expected_stem) = stem_filter
-                && stem != expected_stem
-            {
-                continue;
-            }
             let Ok(meta) = self.dir.symlink_metadata(&os_name) else {
                 continue;
             };
@@ -983,13 +983,7 @@ impl ConfinedDir {
             let Some(modified) = meta.modified().ok().and_then(cap_system_time_to_std) else {
                 continue;
             };
-            let Ok(elapsed) = now.duration_since(modified) else {
-                continue;
-            };
-            if elapsed < max_age {
-                continue;
-            }
-            if elapsed < STALE_TEMP_HARD_MAX_AGE && is_pid_alive(pid) != Some(false) {
+            if !should_remove_stale_temp(now, modified, max_age, pid, &is_pid_alive) {
                 continue;
             }
             if self.dir.remove_file(&os_name).is_ok() {

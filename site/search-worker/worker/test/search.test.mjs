@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import MiniSearch from '../vendor/minisearch.mjs'
-import { INDEX_OPTIONS, SEARCH_OPTIONS, foldTerm } from '../options.mjs'
+import { INDEX_OPTIONS, MAX_STORED_BODY_CHARS, SEARCH_OPTIONS, foldTerm } from '../options.mjs'
 import {
   MAX_PER_PAGE,
   MAX_QUERY_CHARS,
@@ -207,4 +207,50 @@ test('a broken shell falls back to a minimal page', async () => {
 test('a 1,000-character query is handled', async () => {
   const { res } = await search('welch '.repeat(170))
   assert.equal(res.status, 200)
+})
+
+test('malformed request.url returns 400 with security headers', async () => {
+  const res = await handler.fetch({ url: 'not-a-valid-url', method: 'GET' })
+  assert.equal(res.status, 400)
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    assert.equal(res.headers.get(k), v, k)
+  }
+})
+
+test('long body text is fully indexed while stored body is bounded', () => {
+  const longBody = 'alpha '.repeat(200) + 'uniquetailtoken'
+  assert.ok(longBody.length > MAX_STORED_BODY_CHARS)
+  const index = makeIndex([
+    { id: 0, url: `${P}/long.html#s0`, title: 'Long page', heading: 'Section', body: longBody, category: '', kind: 'page' }
+  ])
+  const { hits } = runSearch(index, 'uniquetailtoken')
+  assert.equal(hits.length, 1)
+  assert.ok(hits[0].body.length <= MAX_STORED_BODY_CHARS)
+})
+
+test('adversarial long unknown multi-term query stays under 10 ms CPU budget', () => {
+  const vocab = []
+  for (let i = 0; i < 600; i++) {
+    const words = []
+    for (let j = 0; j < 10; j++) words.push(`metric${i}word${j}value`)
+    vocab.push({
+      id: i,
+      url: `${P}/p${i}.html#s0`,
+      title: `Page ${i}`,
+      heading: `Heading ${i}`,
+      body: words.join(' '),
+      category: '',
+      kind: 'page'
+    })
+  }
+  const index = makeIndex(vocab)
+  // Warm up JIT once before measuring.
+  runSearch(index, 'metric0word0value')
+  const adversarial = Array.from({ length: MAX_QUERY_TERMS }, (_, i) => `z${String(i).repeat(23)}`).join(' ')
+  const t0 = performance.now()
+  const result = runSearch(index, adversarial)
+  const elapsedMs = performance.now() - t0
+  assert.equal(result.hits.length, 0)
+  assert.equal(SEARCH_OPTIONS.maxFuzzy, 2)
+  assert.ok(elapsedMs < 10, `expected adversarial query < 10 ms, took ${elapsedMs.toFixed(2)} ms`)
 })

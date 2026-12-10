@@ -517,6 +517,25 @@ payload <- list(
   special_functions_r = special_functions_out
 )
 
-out_path <- "crates/transform/tests/reference/r23_transform_oracles_r.json"
-writeLines(to_json(payload), con = out_path)
-cat(sprintf("Wrote %s\n", out_path))
+out_args <- commandArgs(trailingOnly = TRUE)
+if (length(out_args) >= 1L && nzchar(out_args[[1L]])) {
+  writeLines(to_json(payload), con = out_args[[1L]])
+  cat(sprintf("Wrote %s\n", out_args[[1L]]))
+} else {
+  source("crates/testkit/reference/oracle_io.R")
+  lb_path <- "crates/transform/tests/oracles/lineweaver_burk.json"
+  cf_lb <- oracle_load_case_file(lb_path)
+  s_exact <- c(1.0, 2.0, 4.0, 8.0)
+  v_exact <- 100.0 * s_exact / (2.0 + s_exact)
+  lb_exact <- stats::lm(I(1 / v_exact) ~ I(1 / s_exact))
+  lb_exact_c <- unname(stats::coef(lb_exact))
+  cf_lb <- oracle_set_expected(cf_lb, "lineweaver_burk_exact_mm", 1.0 / lb_exact_c[1], "apparent_vmax")
+  cf_lb <- oracle_set_expected(cf_lb, "lineweaver_burk_exact_mm", lb_exact_c[2] / lb_exact_c[1], "apparent_km")
+  cf_lb <- oracle_set_expected(cf_lb, "lineweaver_burk_exact_mm", summary(lb_exact)$r.squared, "r_squared")
+  cf_lb <- oracle_set_expected(cf_lb, "lineweaver_burk_noisy_r461", lineweaver_burk_out$apparent_vmax, "apparent_vmax")
+  cf_lb <- oracle_set_expected(cf_lb, "lineweaver_burk_noisy_r461", lineweaver_burk_out$apparent_km, "apparent_km")
+  cf_lb <- oracle_set_expected(cf_lb, "lineweaver_burk_noisy_r461", lineweaver_burk_out$r_squared, "r_squared")
+  cf_lb <- oracle_record_versions(cf_lb)
+  oracle_save_case_file(lb_path, cf_lb)
+  cat(sprintf("Wrote %s\n", lb_path))
+}

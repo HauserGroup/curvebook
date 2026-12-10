@@ -19,9 +19,10 @@ use serde_json::{Value, json};
 use super::file_ops::{
     DEFAULT_TEMPLATE_FILE_NAME, IMPORT_BLOCKED_BY_DIALOG_MESSAGE, ImportModePrompt, InterchangeExportKind, NATIVE_IMAGE_FILE_EXTENSIONS,
     NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, NativeExportSpec, NativeExportTargetKind, OPEN_BLOCKED_BY_DIALOG_MESSAGE,
-    StartupImportWarnings, execute_native_import_at_path_with_params, export_path_is_occupied, file_dialog_req, has_unpacked_dir_suffix,
+    StartupImportWarnings, execute_native_import_at_path_with_params, export_entry_is_occupied_in_dir, file_dialog_req, has_unpacked_dir_suffix,
     menu_action_triggers_native_file_dialog, native_export_spec_for_command, open_document_from_files_with_warnings,
-    open_import_mode_prompt_if_needed, plan_all_tables_export_paths, resolve_native_export_sheet_id_with_hint, write_staged_export_batch,
+    open_import_mode_prompt_if_needed, plan_all_tables_export_names_in_dir, resolve_native_export_sheet_id_with_hint,
+    write_staged_export_batch_in_dir,
 };
 use super::recovery::validate_path_with_policy;
 use super::session::DesktopWindowSession;
@@ -143,13 +144,40 @@ impl DesktopHostRuntime {
             && (self.config.human_path_only || self.windows.get(&window_id).is_some_and(|w| w.app.is_human_path_only()))
     }
 
-    pub(super) fn validate_host_path_for_window(&self, window_id: Option<DesktopWindowId>, path: &Path) -> Result<PathBuf, String> {
-        let policy = window_id
+    fn effective_path_policy_for_window(&self, window_id: Option<DesktopWindowId>) -> &curvebook_engine::ExternalPathPolicy {
+        window_id
             .and_then(|id| self.windows.get(&id))
             .map(|w| w.app.session().path_policy())
             .filter(|p| p.is_constrained())
-            .unwrap_or(&self.config.path_policy);
-        validate_path_with_policy(policy, path)
+            .unwrap_or(&self.config.path_policy)
+    }
+
+    pub(super) fn validate_host_path_for_window(&self, window_id: Option<DesktopWindowId>, path: &Path) -> Result<PathBuf, String> {
+        validate_path_with_policy(self.effective_path_policy_for_window(window_id), path)
+    }
+
+    fn open_or_create_export_dir_for_window(
+        &self,
+        window_id: Option<DesktopWindowId>,
+        path: &Path,
+    ) -> Result<curvebook_platform::ConfinedDir, String> {
+        let raw = path.to_string_lossy();
+        if raw.trim().is_empty() {
+            return Err(format!("{}: path must not be empty", curvebook_doc::ErrorCode::BadInput.as_str()));
+        }
+        if raw.contains('\0') {
+            return Err(format!("{}: path must not contain NUL bytes", curvebook_doc::ErrorCode::BadInput.as_str()));
+        }
+        match self.effective_path_policy_for_window(window_id) {
+            curvebook_engine::ExternalPathPolicy::Unconstrained => curvebook_platform::ConfinedDir::create_ambient_dir_all_and_open(path)
+                .map_err(|err| format!("failed to prepare export folder `{}`: {err}", path.display())),
+            curvebook_engine::ExternalPathPolicy::Workdir(guard) => guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| err.to_string()),
+            curvebook_engine::ExternalPathPolicy::RejectExternal => Err(format!(
+                "{}: external filesystem access to `{}` is disabled by policy",
+                curvebook_doc::ErrorCode::PathEscape.as_str(),
+                path.display()
+            )),
+        }
     }
 
     /// Install a [`curvebook_ui_egui::PlatformUrlOpener`] across all current and future windows
@@ -883,22 +911,26 @@ impl DesktopHostRuntime {
         policy: Option<ExistingExportFilePolicy>,
     ) -> Result<DesktopEventOutcome, String> {
         const COMMAND_ID: &str = "ui.export.allTablesCsv";
-        let dir = self.validate_host_path_for_window(Some(window_id), &batch.dir)?;
-        batch.dir = dir.clone();
-        let win = self.window_mut(window_id)?;
-        let sheets: Vec<(SheetId, String)> = win.app().document().data_sheets.iter().map(|ds| (ds.id.clone(), ds.title.clone())).collect();
+        let _ = self.validate_host_path_for_window(Some(window_id), &batch.dir)?;
+        let sheets: Vec<(SheetId, String)> = {
+            let win = self.window(window_id)?;
+            win.app().document().data_sheets.iter().map(|ds| (ds.id.clone(), ds.title.clone())).collect()
+        };
         if sheets.is_empty() {
             return Err(String::from("no data tables available to export"));
         }
-        std::fs::create_dir_all(&dir).map_err(|err| format!("failed to prepare export folder `{}`: {err}", dir.display()))?;
+        let confined_dir = self.open_or_create_export_dir_for_window(Some(window_id), &batch.dir)?;
+        let dir = confined_dir.display_root().to_path_buf();
+        batch.dir = dir.clone();
+        let win = self.window_mut(window_id)?;
         let ext = if batch.delimiter == "\t" { "tsv" } else { "csv" };
-        let planned = plan_all_tables_export_paths(&dir, sheets, ext, policy == Some(ExistingExportFilePolicy::KeepBoth));
+        let planned = plan_all_tables_export_names_in_dir(&confined_dir, sheets, ext, policy == Some(ExistingExportFilePolicy::KeepBoth));
 
         if policy.is_none() {
             let existing_files: Vec<String> = planned
                 .iter()
-                .filter(|(_, path)| export_path_is_occupied(path))
-                .map(|(_, path)| path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned()))
+                .filter(|(_, file_name)| export_entry_is_occupied_in_dir(&confined_dir, file_name))
+                .map(|(_, name)| name.clone())
                 .collect();
             if !existing_files.is_empty() {
                 win.app_mut().open_export_all_tables_conflict_dialog(dir.to_string_lossy().into_owned(), existing_files.clone());
@@ -913,8 +945,8 @@ impl DesktopHostRuntime {
         }
 
         // Render and validate every table before modifying any file on disk (`GAP-07-05`).
-        let mut staged_entries: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(planned.len());
-        for (sheet_id, file_path) in planned {
+        let mut staged_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(planned.len());
+        for (sheet_id, file_name) in planned {
             let outcome = win
                 .app_mut()
                 .execute_typed(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
@@ -930,9 +962,9 @@ impl DesktopHostRuntime {
                 .get("csv")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("table `{}` export did not produce CSV payload", sheet_id.as_str()))?;
-            staged_entries.push((file_path, csv_text.as_bytes().to_vec()));
+            staged_entries.push((file_name, csv_text.as_bytes().to_vec()));
         }
-        let report = write_staged_export_batch(&dir, &staged_entries)?;
+        let report = write_staged_export_batch_in_dir(&confined_dir, &staged_entries)?;
         let count = report.exported_files.len();
         let mut payload = json!({
             "path": dir.to_string_lossy(),
@@ -1219,7 +1251,7 @@ impl DesktopHostRuntime {
             Some(path) => {
                 let validated = validate_path_with_policy(&self.config.path_policy, &path)?;
                 if let Some(existing_id) = self.find_open_window_for_path(&validated) {
-                    self.focused_window = Some(existing_id);
+                    let _ = self.focus_window(existing_id)?;
                     return Ok(existing_id);
                 }
                 vec![validated]

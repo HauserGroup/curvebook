@@ -73,6 +73,7 @@ pub fn qr_col_pivoted(a: &DenseMatrix) -> Result<PivotedQr, MathError> {
     factor_householder(a, true)
 }
 
+#[derive(Debug, Clone)]
 struct HouseholderTrailingScratch {
     prod_acc: Vec<NeumaierSum>,
     err_acc: Vec<NeumaierSum>,
@@ -83,6 +84,179 @@ impl HouseholderTrailingScratch {
     fn with_capacity(max_cols: usize) -> Self {
         Self { prod_acc: Vec::with_capacity(max_cols), err_acc: Vec::with_capacity(max_cols), dots: Vec::with_capacity(max_cols) }
     }
+}
+
+/// Reusable workspace for allocation-free repeated column-pivoted Householder QR factorizations
+/// (`qr_col_pivoted_into`) and basic least-squares solves (`solve_basic_into`).
+#[derive(Debug, Clone)]
+pub struct PivotedQrWorkspace {
+    nrows: usize,
+    ncols: usize,
+    factors: DenseMatrix,
+    taus: Vec<f64>,
+    perm: Vec<usize>,
+    rank: usize,
+    default_tol: f64,
+    col_norms: Vec<f64>,
+    orig_norms: Vec<f64>,
+    trailing: HouseholderTrailingScratch,
+    qtb: Vec<f64>,
+    z_buf: Vec<f64>,
+}
+
+impl Default for PivotedQrWorkspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PivotedQrWorkspace {
+    /// Create an empty reusable QR workspace.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_capacity(0, 0)
+    }
+
+    /// Create a reusable QR workspace pre-sized for matrices up to `max_rows x max_cols`.
+    #[must_use]
+    pub fn with_capacity(max_rows: usize, max_cols: usize) -> Self {
+        let cap_elems = max_rows.saturating_mul(max_cols);
+        let factors = DenseMatrix::empty_with_capacity(cap_elems);
+        let k_cap = max_rows.min(max_cols);
+        Self {
+            nrows: 0,
+            ncols: 0,
+            factors,
+            taus: Vec::with_capacity(k_cap),
+            perm: Vec::with_capacity(max_cols),
+            rank: 0,
+            default_tol: 0.0,
+            col_norms: Vec::with_capacity(max_cols),
+            orig_norms: Vec::with_capacity(max_cols),
+            trailing: HouseholderTrailingScratch::with_capacity(max_cols),
+            qtb: Vec::with_capacity(max_rows),
+            z_buf: Vec::with_capacity(max_cols),
+        }
+    }
+
+    /// Detected numerical rank of the most recently factored matrix.
+    #[must_use]
+    pub const fn rank(&self) -> usize {
+        self.rank
+    }
+
+    /// Row count of the most recently factored matrix.
+    #[must_use]
+    pub const fn nrows(&self) -> usize {
+        self.nrows
+    }
+
+    /// Column count of the most recently factored matrix.
+    #[must_use]
+    pub const fn ncols(&self) -> usize {
+        self.ncols
+    }
+
+    /// Column permutation `P` of the most recently factored matrix.
+    #[must_use]
+    pub fn permutation(&self) -> &[usize] {
+        &self.perm
+    }
+
+    /// Solve `min_x ||A x - b||_2` using the basic QR solution on non-aliased columns, writing
+    /// the `ncols` solution coefficients into `out` without allocating when capacity suffices.
+    ///
+    /// # Errors
+    /// Returns [`MathError::DimensionMismatch`] if `b.len() != self.nrows`.
+    pub fn solve_basic_into(&mut self, b: &[f64], out: &mut Vec<f64>) -> Result<(), MathError> {
+        if b.len() != self.nrows {
+            return Err(MathError::DimensionMismatch { expected: self.nrows, actual: b.len() });
+        }
+        self.qtb.clear();
+        self.qtb.extend_from_slice(b);
+        for (k, &tau) in self.taus.iter().enumerate() {
+            apply_reflector_compensated_raw(&self.factors, self.nrows, k, tau, &mut self.qtb);
+        }
+        let active_cols = self.rank;
+        self.z_buf.clear();
+        self.z_buf.resize(self.ncols, 0.0);
+        for i in (0..active_cols).rev() {
+            let diag = self.factors.entry(i, i);
+            let mut acc = NeumaierSum::new();
+            acc.add(self.qtb.get(i).copied().unwrap_or(0.0));
+            for (j, &zj) in self.z_buf.iter().enumerate().take(active_cols).skip(i + 1) {
+                acc.add(-self.factors.entry(i, j) * zj);
+            }
+            if let Some(slot) = self.z_buf.get_mut(i) {
+                *slot = acc.total() / diag;
+            }
+        }
+        out.clear();
+        out.resize(self.ncols, 0.0);
+        for (piv_idx, &orig_col) in self.perm.iter().enumerate() {
+            let z_val = self.z_buf.get(piv_idx).copied().unwrap_or(0.0);
+            if let Some(slot) = out.get_mut(orig_col) {
+                *slot = z_val;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Compute rank-revealing column-pivoted Householder QR factorization `A P = Q R` from a row-major
+/// `nrows x ncols` slice directly into a reusable [`PivotedQrWorkspace`].
+///
+/// Produces the same factorization and basic least-squares solution as [`qr_col_pivoted`] while
+/// reusing heap allocations across repeated solves (e.g., sliding-window Savitzky–Golay fits).
+///
+/// # Errors
+/// Returns [`MathError::DomainError`] if `row_major` contains non-finite entries, or
+/// [`MathError::DimensionMismatch`] / [`MathError::InvalidParameter`] if dimensions are invalid.
+pub fn qr_col_pivoted_into(nrows: usize, ncols: usize, row_major: &[f64], ws: &mut PivotedQrWorkspace) -> Result<(), MathError> {
+    if !row_major.iter().all(|v| v.is_finite()) {
+        return Err(MathError::DomainError { name: "matrix", value: f64::NAN });
+    }
+    ws.factors.copy_from_row_major(nrows, ncols, row_major)?;
+    let m = nrows;
+    let n = ncols;
+    let k_max = m.min(n);
+    ws.nrows = m;
+    ws.ncols = n;
+
+    ws.perm.clear();
+    ws.perm.extend(0..n);
+    ws.taus.clear();
+    ws.taus.resize(k_max, 0.0);
+    ws.col_norms.clear();
+    ws.col_norms.extend((0..n).map(|c| ws.factors.col_norm2_from(c, 0)));
+    ws.orig_norms.clear();
+    ws.orig_norms.extend_from_slice(&ws.col_norms);
+
+    for k in 0..k_max {
+        let best_col = select_max_norm_column_cached(&ws.col_norms, k, n);
+        if best_col != k {
+            swap_matrix_columns(&mut ws.factors, k, best_col);
+            ws.perm.swap(k, best_col);
+            ws.col_norms.swap(k, best_col);
+            ws.orig_norms.swap(k, best_col);
+        }
+        let tau = compute_householder_column(&mut ws.factors, k, m);
+        if let Some(slot) = ws.taus.get_mut(k) {
+            *slot = tau;
+        }
+        if tau != 0.0 && k + 1 < n {
+            apply_householder_to_trailing(&mut ws.factors, k, m, n, tau, &mut ws.trailing);
+        }
+        if k + 1 < n {
+            downdate_trailing_norms(&ws.factors, k, n, &mut ws.col_norms, &mut ws.orig_norms);
+        }
+    }
+
+    let diag_raw = if k_max > 0 { ws.factors.entry(0, 0).abs() } else { 0.0 };
+    let diag_scale = if diag_raw.is_finite() { diag_raw } else { f64::MAX };
+    ws.default_tol = f64::EPSILON * (m.max(n) as f64) * diag_scale;
+    ws.rank = count_rank(&ws.factors, k_max, ws.default_tol, true);
+    Ok(())
 }
 
 fn factor_householder(a: &DenseMatrix, pivot_columns: bool) -> Result<PivotedQr, MathError> {
@@ -471,29 +645,7 @@ impl PivotedQr {
     /// Apply the `k`-th Householder reflector `H_k = I - tau * v_k * v_k^T` in place to `vec`
     /// using compensated (`Dot2` FMA) inner-product accumulation.
     fn apply_reflector_compensated(&self, k: usize, tau: f64, vec: &mut [f64]) {
-        if tau == 0.0 {
-            return;
-        }
-        let mut prod_acc = NeumaierSum::new();
-        let mut err_acc = NeumaierSum::new();
-        prod_acc.add(vec.get(k).copied().unwrap_or(0.0));
-        for r in (k + 1)..self.nrows {
-            let vr = self.factors.entry(r, k);
-            let xr = vec.get(r).copied().unwrap_or(0.0);
-            let p = vr * xr;
-            prod_acc.add(p);
-            err_acc.add(vr.mul_add(xr, -p));
-        }
-        let w = tau * (prod_acc.total() + err_acc.total());
-        if let Some(xk) = vec.get_mut(k) {
-            *xk -= w;
-        }
-        for r in (k + 1)..self.nrows {
-            let vr = self.factors.entry(r, k);
-            if let Some(xr) = vec.get_mut(r) {
-                *xr -= w * vr;
-            }
-        }
+        apply_reflector_compensated_raw(&self.factors, self.nrows, k, tau, vec);
     }
 
     /// Compute `Q^T * b` (`m` elements) implicitly from the stored Householder vectors without
@@ -630,6 +782,32 @@ impl PivotedQr {
             }
         }
         Ok(unpermuted)
+    }
+}
+
+fn apply_reflector_compensated_raw(factors: &DenseMatrix, nrows: usize, k: usize, tau: f64, vec: &mut [f64]) {
+    if tau == 0.0 {
+        return;
+    }
+    let mut prod_acc = NeumaierSum::new();
+    let mut err_acc = NeumaierSum::new();
+    prod_acc.add(vec.get(k).copied().unwrap_or(0.0));
+    for r in (k + 1)..nrows {
+        let vr = factors.entry(r, k);
+        let xr = vec.get(r).copied().unwrap_or(0.0);
+        let p = vr * xr;
+        prod_acc.add(p);
+        err_acc.add(vr.mul_add(xr, -p));
+    }
+    let w = tau * (prod_acc.total() + err_acc.total());
+    if let Some(xk) = vec.get_mut(k) {
+        *xk -= w;
+    }
+    for r in (k + 1)..nrows {
+        let vr = factors.entry(r, k);
+        if let Some(xr) = vec.get_mut(r) {
+            *xr -= w * vr;
+        }
     }
 }
 
@@ -1159,5 +1337,41 @@ mod tests {
         let pqr = qr_col_pivoted(&leading_zero).unwrap();
         assert_eq!(pqr.rank(), 1);
         assert_eq!(pqr.aliased_columns(), vec![0]);
+    }
+
+    #[test]
+    fn pivoted_qr_workspace_matches_qr_col_pivoted_across_reuses() {
+        let mut ws = super::PivotedQrWorkspace::with_capacity(8, 4);
+        let mut out = Vec::new();
+        let cases: &[(&[f64], usize, usize, &[f64])] = &[
+            // Full-rank Vandermonde-like system
+            (&[1.0, -1.0, 1.0, 1.0, -0.5, 0.25, 1.0, 0.0, 0.0, 1.0, 0.5, 0.25, 1.0, 1.0, 1.0], 5, 3, &[2.1, 1.2, 0.9, 1.4, 2.7]),
+            // Rank-deficient system
+            (&[1.0, 2.0, 3.0, 1.0, 4.0, 5.0, 1.0, 6.0, 7.0, 1.0, 8.0, 9.0], 4, 3, &[4.0, 6.0, 8.0, 10.0]),
+            // Larger dimensions exceeding initial capacity
+            (
+                &[
+                    1.0, 0.1, 0.01, 0.001, 1.0, 0.2, 0.04, 0.008, 1.0, 0.4, 0.16, 0.064, 1.0, 0.7, 0.49, 0.343, 1.0, 0.9, 0.81, 0.729, 1.0, 1.1,
+                    1.21, 1.331, 1.0, 1.5, 2.25, 3.375, 1.0, 2.0, 4.0, 8.0, 1.0, 2.5, 6.25, 15.625,
+                ],
+                9,
+                4,
+                &[1.0, 1.5, 2.3, 3.1, 4.0, 5.2, 7.8, 11.4, 17.0],
+            ),
+        ];
+        for &(data, m, n, b) in cases {
+            let mat = DenseMatrix::from_row_major(m, n, data.to_vec()).unwrap();
+            let pqr = qr_col_pivoted(&mat).unwrap();
+            let expected = pqr.solve_basic(b).unwrap();
+
+            super::qr_col_pivoted_into(m, n, data, &mut ws).unwrap();
+            assert_eq!(ws.rank(), pqr.rank());
+            assert_eq!(ws.permutation(), pqr.permutation());
+            ws.solve_basic_into(b, &mut out).unwrap();
+            assert_eq!(out.len(), expected.len());
+            for (&got, &exp) in out.iter().zip(expected.iter()) {
+                assert!((got - exp).abs() <= 1e-14, "got={got} vs exp={exp}");
+            }
+        }
     }
 }

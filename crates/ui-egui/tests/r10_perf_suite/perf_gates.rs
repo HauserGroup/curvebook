@@ -282,3 +282,59 @@ fn r10_22_one_million_cell_virtualized_grid_frame_budget() {
         assert!(max_ms <= 16.67 && mean_ms <= 16.67, "1M grid frame budget exceeded in release: max={max_ms:.2}ms mean={mean_ms:.2}ms");
     }
 }
+
+#[test]
+fn quick_stats_50k_cells_perf_budget() -> TestRes {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+    use curvebook_tools::GridCellCoord;
+    use curvebook_ui_egui::egui_shell::status_footer::{QUICK_STATS_CELL_CAP, QuickStatsCache, compute_cached_quick_stats};
+
+    let mut table =
+        ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, 1, 60_000).map_err(|e| e.to_string())?;
+    for r in 0..60_000 {
+        table.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+    }
+    let mut doc = ProjectDocument::new("50k Perf").map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("col-50k", "Big Sheet", TableArchetype::Column(table)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    doc.select_in_navigator(&SheetId::new("col-50k")).map_err(|e| e.to_string())?;
+    let mut app = new_shell_app(doc);
+    app.grid.select_single_for_sheet(&SheetId::new("col-50k"), GridCellCoord::new(0, 0, 0));
+    if let Some(ds50) = app.document().data_sheet(&SheetId::new("col-50k")).cloned() {
+        app.grid.extend_shift_range(&ds50, GridCellCoord::new(49_999, 0, 0));
+    }
+
+    let mut cache = QuickStatsCache::default();
+    let t0 = Instant::now();
+    let stats = compute_cached_quick_stats(&app, &mut cache).clone();
+    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(stats.n, QUICK_STATS_CELL_CAP);
+
+    let mut miss_ms = Vec::with_capacity(5);
+    for shift in 1..=5_usize {
+        app.grid.tool.select_single(GridCellCoord::new(shift, 0, 0));
+        app.grid.tool.extend_selection(GridCellCoord::new(shift + 49_999, 0, 0));
+        let ts = Instant::now();
+        let next = compute_cached_quick_stats(&app, &mut cache);
+        miss_ms.push(ts.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(next.n, QUICK_STATS_CELL_CAP);
+    }
+    miss_ms.sort_by(f64::total_cmp);
+
+    let count_before = cache.recompute_count;
+    let t1 = Instant::now();
+    for _ in 0..1_000 {
+        assert_eq!(compute_cached_quick_stats(&app, &mut cache).n, QUICK_STATS_CELL_CAP);
+    }
+    let cached_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(cache.recompute_count, count_before);
+
+    if !cfg!(debug_assertions) {
+        assert!(
+            first_ms < 25.0 && miss_ms[2] < 0.5 && cached_ms < 0.5,
+            "Quick-Stats release timing budget exceeded: first={first_ms:.3} ms, median_miss={:.3} ms, 1k_cached={cached_ms:.3} ms",
+            miss_ms[2]
+        );
+    }
+    Ok(())
+}

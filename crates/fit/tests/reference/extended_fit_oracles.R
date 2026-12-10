@@ -880,6 +880,55 @@ payload <- list(
   section_6_2_distribution_grids = plot_function_grids_out
 )
 
-out_path <- "crates/fit/tests/reference/r23_fit_oracles.json"
-writeLines(to_json(payload), con = out_path)
+source("crates/testkit/reference/oracle_io.R")
+out_path <- "crates/fit/tests/oracles/extended_fit_oracles.json"
+cf <- oracle_load_case_file(out_path)
+
+resolve_ext_value <- function(src, aname) {
+  if (startsWith(aname, "param.")) {
+    parts <- strsplit(aname, ".", fixed = TRUE)[[1L]]
+    pname <- parts[[2L]]
+    field <- parts[[3L]]
+    pobj <- src$params[[pname]]
+    if (is.null(pobj)) stop(sprintf("Missing param '%s'", pname), call. = FALSE)
+    if (!is.null(pobj[[field]])) return(pobj[[field]])
+    stop(sprintf("Missing param field '%s' on '%s'", field, pname), call. = FALSE)
+  }
+  if (!is.null(src[[aname]])) return(src[[aname]])
+  if (!is.null(src$fit) && !is.null(src$fit[[aname]])) return(src$fit[[aname]])
+  if (!is.null(src$params) && !is.null(src$params[[aname]])) {
+    pv <- src$params[[aname]]
+    if (is.list(pv) && !is.null(pv$est)) return(pv$est)
+    return(pv)
+  }
+  stop(sprintf("Missing assertion '%s'", aname), call. = FALSE)
+}
+
+for (i in seq_along(cf$cases)) {
+  cid <- cf$cases[[i]]$id
+  dot <- regexpr(".", cid, fixed = TRUE)
+  sec <- substr(cid, 1L, dot - 1L)
+  sub <- substr(cid, dot + 1L, nchar(cid))
+  if (sec == "relational_constraints" && sub == "two_phase_decay_direct") {
+    src <- payload$relational_constraints$two_phase_decay_kfast_gt_kslow$direct
+    src$reparam_gap_se_kfast <- payload$relational_constraints$two_phase_decay_kfast_gt_kslow$reparam_gap_se_kfast
+  } else if (sec == "relational_constraints" && sub == "two_phase_decay_active_min_gap_2_0") {
+    src <- payload$relational_constraints$two_phase_decay_kfast_gt_kslow$active_min_gap_2_0
+  } else if (sec == "relational_constraints" && sub == "two_site_binding_kdlo_gt_kdhi") {
+    parent <- payload$relational_constraints$two_site_binding_kdlo_gt_kdhi
+    src <- parent$direct
+    src$reparam_kdlo <- parent$reparam_kdlo
+    src$reparam_rss <- parent$reparam_rss
+  } else {
+    src <- payload[[sec]][[sub]]
+  }
+  if (is.null(src)) stop(sprintf("Missing payload section '%s.%s'", sec, sub), call. = FALSE)
+  for (a in cf$cases[[i]]$assertions) {
+    val <- resolve_ext_value(src, a$name)
+    cf <- oracle_set_expected(cf, cid, val, a$name)
+  }
+}
+
+cf <- oracle_record_versions(cf)
+oracle_save_case_file(out_path, cf)
 cat(sprintf("Wrote %s\n", out_path))

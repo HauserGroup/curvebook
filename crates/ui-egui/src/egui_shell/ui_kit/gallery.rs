@@ -114,7 +114,7 @@ pub(crate) fn render_gallery_well(
     let has_more = spec.more.is_some();
 
     let inner_cards_w = (cols as f32) * card_w + ((cols.saturating_sub(1)) as f32) * gap;
-    let inner_w = inner_cards_w + if has_more && rows == 1 { m.space_xs + more_w } else { 0.0 };
+    let inner_w = inner_cards_w + if has_more { m.space_xs + more_w } else { 0.0 };
     let inner_h = (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap;
     let well_w = inner_w + pad_x * 2.0;
     let well_h = spec.well_height.unwrap_or(inner_h + pad_y * 2.0).max(inner_h + pad_y * 2.0);
@@ -469,11 +469,14 @@ pub(crate) fn popover_gallery(
     let pad_y = spec.well.well_padding.y.max(m.space_xxs);
     let cols = spec.well.max_columns.map_or(items.len(), |c| c.max(1).min(items.len()));
     let rows = items.len().div_ceil(cols);
-    let more_w =
-        spec.well.more.as_ref().map_or(0.0, |more| spec.well.more_width.unwrap_or(m.min_toolbar_target_pt + m.space_lg + more.label.len() as f32));
-    let well_inner_w = (cols as f32) * card_w
-        + ((cols.saturating_sub(1)) as f32) * gap
-        + if spec.well.more.is_some() && rows == 1 { m.space_xs + more_w } else { 0.0 };
+    let more_w = spec.well.more.as_ref().map_or(0.0, |more| {
+        spec.well
+            .more_width
+            .unwrap_or_else(|| measure_gallery_more_width(&ctx.layer_painter(egui::LayerId::background()), tokens, more.label))
+            .max(m.min_toolbar_target_pt)
+    });
+    let well_inner_w =
+        (cols as f32) * card_w + ((cols.saturating_sub(1)) as f32) * gap + if spec.well.more.is_some() { m.space_xs + more_w } else { 0.0 };
     let well_inner_h = (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap;
     let well_w = well_inner_w + pad_x * 2.0;
     let well_h = spec.well.well_height.unwrap_or(well_inner_h + pad_y * 2.0).max(well_inner_h + pad_y * 2.0);

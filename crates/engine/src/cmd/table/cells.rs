@@ -397,6 +397,22 @@ pub struct XCellEditItem {
     pub cell: CellPayloadFields,
 }
 
+/// Compact range of X/time cells to clear without materializing a dense null payload (`CB-423`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct XClearRangeParams {
+    /// First row index (inclusive).
+    pub row_start: usize,
+    /// Last row index (inclusive).
+    pub row_end: usize,
+    /// First X subcolumn index (inclusive, default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol_start: Option<usize>,
+    /// Last X subcolumn index (inclusive, defaults to `subcol_start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcol_end: Option<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SetXCellsParams {
     /// Target XY or Survival sheet identifier.
@@ -409,6 +425,9 @@ pub struct SetXCellsParams {
     #[schemars(with = "Option<Vec<CellValueSchema>>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<Value>>,
+    /// Compact rectangular range of X/time cells to clear without dense `values` arrays (`CB-423`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_range: Option<XClearRangeParams>,
     /// Starting row for `values` batch (default 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_row: Option<usize>,
@@ -449,6 +468,62 @@ fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>
 
 pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
+    if let Some(cr) = p.clear_range {
+        let s0 = cr.subcol_start.unwrap_or(0);
+        let s1 = cr.subcol_end.unwrap_or(s0);
+        if cr.row_start > cr.row_end {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("`clear_range.row_start` ({}) must be <= `row_end` ({})", cr.row_start, cr.row_end),
+            ));
+        }
+        if s0 > s1 {
+            return Err(EngineError::with_code(ErrorCode::BadInput, format!("`clear_range.subcol_start` ({s0}) must be <= `subcol_end` ({s1})")));
+        }
+        let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
+            if let TableArchetype::Xy(xy) = &ds.archetype
+                && matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })
+            {
+                return Err(EngineError::from(DocError::InvalidCellValue {
+                    archetype: TableKind::Xy,
+                    row: cr.row_start,
+                    col: 0,
+                    reason: "generated X sequence cannot be edited directly; switch X mode to explicit values first",
+                }));
+            }
+            let row_count = ds.archetype.row_count();
+            if row_count == 0 || cr.row_start >= row_count {
+                // Validate archetype & subcolumn bounds via a no-op bounds check on the first cell if needed.
+                if !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
+                    ds.set_x_or_time_cell(0, s0, Cell::empty())?;
+                }
+                return Ok(0);
+            }
+            let r_end = cr.row_end.min(row_count - 1);
+            // Validate upper subcolumn bound upfront even if all cells in range are already empty.
+            if ds.x_or_time_cell(cr.row_start, s1).is_none() {
+                ds.set_x_or_time_cell(cr.row_start, s1, Cell::empty())?;
+            }
+            let mut cleared = 0usize;
+            for r in cr.row_start..=r_end {
+                for s in s0..=s1 {
+                    if ds.x_or_time_cell(r, s).is_some_and(|c| !c.is_empty() || c.excluded) {
+                        ds.set_x_or_time_cell(r, s, Cell::empty())?;
+                        cleared += 1;
+                    }
+                }
+            }
+            Ok(cleared)
+        })?;
+        return Ok(recalc.outcome(
+            "table.setXCells",
+            "cleared X/time cell range",
+            json!({
+                "sheet_id": id.as_str(),
+                "edited_count": edited_count,
+            }),
+        ));
+    }
     let updates = collect_set_x_updates(p)?;
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
         if let TableArchetype::Xy(xy) = &ds.archetype

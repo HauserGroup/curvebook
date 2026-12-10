@@ -909,6 +909,18 @@ define_engine_commands!(
             effects: Effects::MUTATES_DOCUMENT,
             enabled: helpers::has_data_sheet,
         },
+        TableDuplicateColumn => {
+            id: "table.duplicateColumn",
+            params: table::DuplicateColumnParams,
+            exec: table::exec_duplicate_column,
+            path_access: none,
+            label: "Duplicate Column",
+            menu_path: "Edit/Duplicate Column",
+            summary: "Duplicate an existing data set, cohort, group, or variable column in-place without materializing per-cell payloads.",
+            beginner: "Append a copy of an existing column, preserving values, exclusions, and subcolumn titles.",
+            effects: Effects::MUTATES_DOCUMENT,
+            enabled: helpers::has_data_sheet,
+        },
         TablePaste => {
             id: "table.paste",
             params: table::PasteParams,

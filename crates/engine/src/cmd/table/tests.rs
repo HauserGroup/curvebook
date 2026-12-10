@@ -212,3 +212,50 @@ fn clear_cells_unlink_region_id_detaches_only_target_and_validates_before_mutati
     assert!(s.document().data_sheet(&SheetId::new("dst")).ok_or("missing dst")?.linked_regions.is_empty());
     Ok(())
 }
+
+#[test]
+fn set_x_cells_clear_range_and_duplicate_column_support_undo() -> Result<(), String> {
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 1, "rows": 4 })).map_err(|e| e.to_string())?;
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-1", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0] })).map_err(|e| e.to_string())?;
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "xy-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0 },
+                { "row": 1, "col": 0, "value": 20.0, "excluded": true },
+                { "row": 2, "col": 0, "value": 30.0 }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+
+    // CB-423: compact clear_range clears X cells [1..=2] without dense null array
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-1", "clear_range": { "row_start": 1, "row_end": 2, "subcol_start": 0, "subcol_end": 0 } }))
+        .map_err(|e| e.to_string())?;
+    {
+        let ds = s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?;
+        assert_eq!(ds.x_or_time_cell(0, 0).and_then(Cell::active_number), Some(1.0));
+        assert!(ds.x_or_time_cell(1, 0).is_some_and(Cell::is_empty));
+        assert!(ds.x_or_time_cell(2, 0).is_some_and(Cell::is_empty));
+        assert_eq!(ds.x_or_time_cell(3, 0).and_then(Cell::active_number), Some(4.0));
+    }
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert_eq!(s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?.x_or_time_cell(1, 0).and_then(Cell::active_number), Some(2.0));
+
+    // CB-423: table.duplicateColumn clones values, exclusions, and titles in one undoable command
+    s.execute("table.duplicateColumn", json!({ "sheet_id": "xy-1", "col": 0, "title": "Group A (Copy)" })).map_err(|e| e.to_string())?;
+    {
+        let ds = s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?;
+        assert_eq!(ds.archetype.column_count(), 2);
+        assert_eq!(ds.cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number), Some(10.0));
+        let c1 = ds.cell(CellCoord::new(1, 1, 0)).ok_or("missing c1")?;
+        assert_eq!(c1.value, curvebook_doc::CellValue::Number(20.0));
+        assert!(c1.excluded);
+        assert_eq!(ds.cell(CellCoord::new(2, 1, 0)).and_then(Cell::active_number), Some(30.0));
+    }
+    s.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    assert_eq!(s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?.archetype.column_count(), 1);
+    Ok(())
+}

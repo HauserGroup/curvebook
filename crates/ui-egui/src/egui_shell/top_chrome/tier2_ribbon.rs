@@ -1254,7 +1254,38 @@ pub(super) fn render_captioned_toolbar(
             });
         }
 
-        if include_trailing_utility {
+        let show_trailing_utility =
+            include_trailing_utility && (fit.search != crate::egui_shell::top_bar_fit::SearchVisibility::Hidden || fit.split_toggle);
+        if include_trailing_utility && !show_trailing_utility {
+            overflow.items.push(DropdownOptionSpec {
+                widget_id: String::from("toolbar.search"),
+                label: tr(&app.locale, "menu.view.command_palette").to_owned(),
+                command_id: String::from("ui.palette.open"),
+                variant: None,
+                params: Value::Null,
+                is_engine: false,
+                enabled,
+                disabled_reason: modal_reason(enabled).map(str::to_owned),
+                tooltip: String::new(),
+                shortcut: search_shortcut.clone(),
+                retarget_sheet_id: None,
+            });
+            overflow.items.push(DropdownOptionSpec {
+                widget_id: String::from("toolbar.split"),
+                label: tr(&app.locale, "cmd.ui.split.toggle").to_owned(),
+                command_id: String::from("ui.view.toggleSplit"),
+                variant: None,
+                params: Value::Null,
+                is_engine: false,
+                enabled,
+                disabled_reason: modal_reason(enabled).map(str::to_owned),
+                tooltip: String::new(),
+                shortcut: String::new(),
+                retarget_sheet_id: None,
+            });
+        }
+
+        if show_trailing_utility {
             let show_sep = any_visible || fit.show_more_button;
             let filler = (ui.available_width() - utilities_width - if show_sep { sep_w } else { 0.0 }).max(0.0);
             ui.add_space(filler);

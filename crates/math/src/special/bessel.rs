@@ -346,7 +346,10 @@ fn bessel_y0_series(x: f64) -> Result<f64, MathError> {
         let contrib = term * harmonic;
         let next = sum + contrib;
         if contrib.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE) {
-            return Ok(FRAC_2_PI * ((half_x.ln() + EULER_GAMMA) * j0 - next));
+            // Compute `ln(x/2) = ln(x) - ln(2)` so positive subnormals (where `0.5 * x` underflows
+            // to `0.0`) still evaluate `Y_0(x)` accurately (`CB-439`).
+            let ln_half_x = x.ln() - core::f64::consts::LN_2;
+            return Ok(FRAC_2_PI * ((ln_half_x + EULER_GAMMA) * j0 - next));
         }
         sum = next;
     }
@@ -369,7 +372,10 @@ fn bessel_y1_series(x: f64) -> Result<f64, MathError> {
         let contrib = term * coeff;
         let next = sum + contrib;
         if contrib.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE) {
-            return Ok(FRAC_2_PI * ((half_x.ln() + EULER_GAMMA) * j1 - 1.0 / x - 0.5 * next));
+            // Compute `ln(x/2) = ln(x) - ln(2)` so `(-inf) * 0.0` never produces `NaN` for
+            // subnormal `x` where `0.5 * x` underflows to `0.0` (`CB-439`).
+            let ln_half_x = x.ln() - core::f64::consts::LN_2;
+            return Ok(FRAC_2_PI * ((ln_half_x + EULER_GAMMA) * j1 - 1.0 / x - 0.5 * next));
         }
         sum = next;
     }

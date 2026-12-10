@@ -54,7 +54,7 @@ pub(super) fn render_fit_constrain_tab(
                                     ParameterScope::Constant(v) => v,
                                     _ => 1.0,
                                 };
-                                state.constant_drafts.insert(p.clone(), format_fit_number(cur));
+                                state.constant_drafts.insert(p.clone(), format_fit_number(cur, locale_preset));
                                 ParameterScope::Constant(cur)
                             }
                             "col_title" => ParameterScope::ColumnTitleConstant,
@@ -75,7 +75,7 @@ pub(super) fn render_fit_constrain_tab(
             });
 
             if let ParameterScope::Constant(val) = rule.scope {
-                let mut text = state.constant_drafts.get(p).cloned().unwrap_or_else(|| format_fit_number(val));
+                let mut text = state.constant_drafts.get(p).cloned().unwrap_or_else(|| format_fit_number(val, locale_preset));
                 grp.horizontal(|row| {
                     row.ui.label("Constant value:");
                     let ed = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
@@ -173,10 +173,16 @@ fn render_param_bound_inputs(
     intents: &mut PendingUiIntents,
 ) {
     let FitTabCtx { spec, locale_preset, .. } = *tab_ctx;
-    let mut lo_text =
-        state.lower_bound_drafts.entry(param.to_owned()).or_insert_with(|| rule.lower_bound.map(format_fit_number).unwrap_or_default()).clone();
-    let mut hi_text =
-        state.upper_bound_drafts.entry(param.to_owned()).or_insert_with(|| rule.upper_bound.map(format_fit_number).unwrap_or_default()).clone();
+    let mut lo_text = state
+        .lower_bound_drafts
+        .entry(param.to_owned())
+        .or_insert_with(|| rule.lower_bound.map(|v| format_fit_number(v, locale_preset)).unwrap_or_default())
+        .clone();
+    let mut hi_text = state
+        .upper_bound_drafts
+        .entry(param.to_owned())
+        .or_insert_with(|| rule.upper_bound.map(|v| format_fit_number(v, locale_preset)).unwrap_or_default())
+        .clone();
 
     form.horizontal_wrapped(|row| {
         row.ui.label("Lower bound:");
@@ -255,10 +261,13 @@ pub(super) fn render_fit_initial_tab(
         let override_val = rule.and_then(|r| r.initial_override);
         let auto_guess = heuristic_vals.get(idx).copied().unwrap_or(1.0);
         let is_auto = override_val.is_none();
-        let auto_str = format_fit_number(auto_guess);
+        let auto_str = format_fit_number(auto_guess, locale_preset);
         let auto_btn_lbl = if has_data { format!("Auto ({auto_str})") } else { format!("Model default ({auto_str})") };
-        let mut init_text =
-            state.initial_override_drafts.entry(p.clone()).or_insert_with(|| override_val.map(format_fit_number).unwrap_or_default()).clone();
+        let mut init_text = state
+            .initial_override_drafts
+            .entry(p.clone())
+            .or_insert_with(|| override_val.map(|v| format_fit_number(v, locale_preset)).unwrap_or_default())
+            .clone();
 
         form.horizontal_wrapped(|row| {
             row.ui.label(egui::RichText::new(p).strong());
@@ -294,11 +303,11 @@ pub(super) fn render_fit_initial_tab(
             }
 
             let cur = override_val.unwrap_or(auto_guess);
-            let cur_text = format_fit_number(cur);
+            let cur_text = format_fit_number(cur, locale_preset);
             let step = row.stepper_row(StepperRowSpec::new(&format!("fit.init.val.{p}"), "Step", &cur_text));
             if step != 0 {
                 let next_v = cur + f64::from(step) * 0.5;
-                init_text = format_fit_number(next_v);
+                init_text = format_fit_number(next_v, locale_preset);
                 update_param_rule(spec, p, |r| r.initial_override = Some(next_v), intents);
             }
         });

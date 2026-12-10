@@ -7,7 +7,7 @@ use curvebook_doc::{
 use curvebook_fit::{CompiledDslModel, DataPoint, ParametricModel, extract_datasets_from_sheet_multi};
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
-use crate::grid_view::parse_localized_number_input;
+use crate::grid_view::{format_localized_draft_f64, localize_decimal_str, parse_localized_number_input};
 use crate::i18n::LocalePreset;
 
 use super::super::form_ctx::edit_analysis_draft;
@@ -33,8 +33,9 @@ pub(super) fn edit_fit_draft(spec: &AnalysisSpec, intents: &mut PendingUiIntents
 }
 
 /// Format a finite floating-point fit parameter or domain bound concisely without
-/// truncating small scientific values (for example `1e-7`) to `0.000`.
-pub(super) fn format_fit_number(value: f64) -> String {
+/// truncating small scientific values (for example `1e-7`) to `0.000`, honoring
+/// `preset.decimal_separator` (`CB-394`).
+pub(super) fn format_fit_number(value: f64, preset: &LocalePreset) -> String {
     if !value.is_finite() {
         return format!("{value}");
     }
@@ -42,17 +43,20 @@ pub(super) fn format_fit_number(value: f64) -> String {
         return String::from("0");
     }
     let abs = value.abs();
-    if !(1e-4..1e6).contains(&abs) {
+    let formatted = if !(1e-4..1e6).contains(&abs) {
         let raw = format!("{value:.6e}");
         if let Some((mantissa, exp)) = raw.split_once('e') {
             let trimmed_m = mantissa.trim_end_matches('0').trim_end_matches('.');
-            return format!("{trimmed_m}e{exp}");
+            format!("{trimmed_m}e{exp}")
+        } else {
+            raw
         }
-        return raw;
-    }
-    let raw = format!("{value:.6}");
-    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
-    if trimmed == "-0" || trimmed.is_empty() { String::from("0") } else { trimmed.to_owned() }
+    } else {
+        let raw = format!("{value:.6}");
+        let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" || trimmed.is_empty() { String::from("0") } else { trimmed.to_owned() }
+    };
+    localize_decimal_str(formatted, preset)
 }
 
 pub(super) fn parse_fit_number(raw: &str, preset: &LocalePreset) -> Option<f64> {
@@ -60,7 +64,7 @@ pub(super) fn parse_fit_number(raw: &str, preset: &LocalePreset) -> Option<f64> 
     if trimmed.is_empty() {
         return None;
     }
-    parse_localized_number_input(trimmed, preset).or_else(|| trimmed.parse::<f64>().ok()).filter(|v| v.is_finite())
+    parse_localized_number_input(trimmed, preset).filter(|v| v.is_finite())
 }
 
 pub(super) fn resolve_fit_source_sheet<'a>(doc: &'a ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> Option<&'a curvebook_doc::DataSheet> {
@@ -114,12 +118,14 @@ pub(super) fn seed_x_domain_bounds(doc: &ProjectDocument, spec: &curvebook_doc::
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_fit_modal_state(
     result_sheet_id: &SheetId,
     doc: &ProjectDocument,
     ep: &EditAnalysisParametersState,
     spec: &AnalysisSpec,
     nl: &NonlinearFitSpec,
+    preset: &LocalePreset,
     state: &mut FitModalEguiState,
     intents: &mut PendingUiIntents,
 ) {
@@ -149,9 +155,11 @@ pub(super) fn sync_fit_modal_state(
         state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
         state.custom_equation_draft =
             effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
-        state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format!("{v}"));
+        state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format_localized_draft_f64(v, preset));
         let (xmin_str, xmax_str) = match effective_nl.x_range_filter {
-            Some((lo, hi)) => (lo.map_or_else(String::new, format_fit_number), hi.map_or_else(String::new, format_fit_number)),
+            Some((lo, hi)) => {
+                (lo.map_or_else(String::new, |v| format_fit_number(v, preset)), hi.map_or_else(String::new, |v| format_fit_number(v, preset)))
+            }
             None => (String::new(), String::new()),
         };
         state.x_min_draft = xmin_str;
@@ -162,16 +170,16 @@ pub(super) fn sync_fit_modal_state(
         state.constant_drafts.clear();
         for rule in &effective_nl.parameter_rules {
             if let ParameterScope::Constant(val) = rule.scope {
-                state.constant_drafts.insert(rule.name.clone(), format_fit_number(val));
+                state.constant_drafts.insert(rule.name.clone(), format_fit_number(val, preset));
             }
             if let Some(init) = rule.initial_override {
-                state.initial_override_drafts.insert(rule.name.clone(), format_fit_number(init));
+                state.initial_override_drafts.insert(rule.name.clone(), format_fit_number(init, preset));
             }
             if let Some(lo) = rule.lower_bound {
-                state.lower_bound_drafts.insert(rule.name.clone(), format_fit_number(lo));
+                state.lower_bound_drafts.insert(rule.name.clone(), format_fit_number(lo, preset));
             }
             if let Some(hi) = rule.upper_bound {
-                state.upper_bound_drafts.insert(rule.name.clone(), format_fit_number(hi));
+                state.upper_bound_drafts.insert(rule.name.clone(), format_fit_number(hi, preset));
             }
         }
     } else {
@@ -270,7 +278,11 @@ pub(super) fn compute_fit_alerts(
     if let Some((Some(xmin), Some(xmax))) = nl.x_range_filter
         && xmin >= xmax
     {
-        let msg = format!("Range alert: X min ({}) must be strictly less than X max ({}).", format_fit_number(xmin), format_fit_number(xmax));
+        let msg = format!(
+            "Range alert: X min ({}) must be strictly less than X max ({}).",
+            format_fit_number(xmin, preset),
+            format_fit_number(xmax, preset)
+        );
         if blocking.is_none() {
             blocking = Some(msg.clone());
         }
@@ -299,8 +311,8 @@ pub(super) fn compute_fit_alerts(
             let msg = format!(
                 "Constraint conflict on `{}`: lower bound ({}) >= upper bound ({}).",
                 rule.name,
-                format_fit_number(lo),
-                format_fit_number(hi)
+                format_fit_number(lo, preset),
+                format_fit_number(hi, preset)
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());
@@ -314,8 +326,8 @@ pub(super) fn compute_fit_alerts(
                 alerts.push(format!(
                     "Identifiability warning: `{}` initial ({}) < lower bound ({}).",
                     rule.name,
-                    format_fit_number(init),
-                    format_fit_number(lo)
+                    format_fit_number(init, preset),
+                    format_fit_number(lo, preset)
                 ));
             }
             if let Some(hi) = rule.upper_bound
@@ -324,8 +336,8 @@ pub(super) fn compute_fit_alerts(
                 alerts.push(format!(
                     "Identifiability warning: `{}` initial ({}) > upper bound ({}).",
                     rule.name,
-                    format_fit_number(init),
-                    format_fit_number(hi)
+                    format_fit_number(init, preset),
+                    format_fit_number(hi, preset)
                 ));
             }
         }
@@ -468,13 +480,22 @@ mod tests {
 
     #[test]
     fn format_fit_number_preserves_scientific_values() {
-        assert_eq!(format_fit_number(0.0), "0");
-        assert_eq!(format_fit_number(-0.0), "0");
-        assert_eq!(format_fit_number(1e-7), "1e-7");
-        assert_eq!(format_fit_number(2.5e-8), "2.5e-8");
-        assert_eq!(format_fit_number(-9.0), "-9");
-        assert_eq!(format_fit_number(-4.5), "-4.5");
-        assert_eq!(format_fit_number(100.0), "100");
+        let us = LocalePreset::for_locale("en");
+        let de = LocalePreset::for_locale("de");
+        assert_eq!(format_fit_number(0.0, &us), "0");
+        assert_eq!(format_fit_number(-0.0, &us), "0");
+        assert_eq!(format_fit_number(1e-7, &us), "1e-7");
+        assert_eq!(format_fit_number(2.5e-8, &us), "2.5e-8");
+        assert_eq!(format_fit_number(-9.0, &us), "-9");
+        assert_eq!(format_fit_number(-4.5, &us), "-4.5");
+        assert_eq!(format_fit_number(100.0, &us), "100");
+        // CB-394: comma-decimal locale formats and round-trips 3-decimal values without 1000x corruption
+        assert_eq!(format_fit_number(1.125, &de), "1,125");
+        assert_eq!(format_fit_number(12.345, &de), "12,345");
+        assert_eq!(format_fit_number(2.5e-8, &de), "2,5e-8");
+        assert!((parse_fit_number(&format_fit_number(1.125, &de), &de).unwrap() - 1.125).abs() < 1e-12);
+        assert!((parse_fit_number(&format_fit_number(12.345, &de), &de).unwrap() - 12.345).abs() < 1e-12);
+        assert!(parse_fit_number("-0.5", &de).is_none());
     }
 
     #[test]

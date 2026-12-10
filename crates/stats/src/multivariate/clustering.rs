@@ -86,9 +86,9 @@ pub(super) fn seed_kmeans_pp_centroids(rows: &[Vec<f64>], k: usize, distance: Cl
     let n = rows.len();
     let mut rng = DeterministicRng::from_seed(seed);
     let mut centroids = Vec::with_capacity(k);
-    let mut chosen_idx = Vec::with_capacity(k);
+    let mut chosen_mask = vec![false; n];
     let first = rng.gen_index(n).unwrap_or(0);
-    chosen_idx.push(first);
+    chosen_mask[first] = true;
     centroids.push(rows[first].clone());
 
     let mut min_d2 = vec![f64::INFINITY; n];
@@ -96,18 +96,19 @@ pub(super) fn seed_kmeans_pp_centroids(rows: &[Vec<f64>], k: usize, distance: Cl
         let last = centroids.last().map_or(&rows[0], |c| c);
         let mut total_d2 = 0.0_f64;
         for (i, r) in rows.iter().enumerate() {
+            if chosen_mask[i] {
+                min_d2[i] = 0.0;
+                continue;
+            }
             let dv = pairwise_distance_unchecked(r, last, distance);
             let d2 = dv * dv;
             if d2 < min_d2[i] {
                 min_d2[i] = d2;
             }
-            if chosen_idx.contains(&i) {
-                min_d2[i] = 0.0;
-            }
             total_d2 += min_d2[i];
         }
         let chosen = if total_d2 <= 0.0 {
-            (0..n).find(|i| !chosen_idx.contains(i)).unwrap_or_else(|| rng.gen_index(n).unwrap_or(0))
+            (0..n).find(|&i| !chosen_mask[i]).unwrap_or_else(|| rng.gen_index(n).unwrap_or(0))
         } else {
             let target = rng.next_open_f64() * total_d2;
             let mut acc = 0.0_f64;
@@ -119,12 +120,82 @@ pub(super) fn seed_kmeans_pp_centroids(rows: &[Vec<f64>], k: usize, distance: Cl
                     break;
                 }
             }
-            pick.or_else(|| (0..n).find(|i| min_d2[*i] > 0.0)).unwrap_or(n - 1)
+            pick.or_else(|| (0..n).find(|&i| min_d2[i] > 0.0)).unwrap_or(n - 1)
         };
-        chosen_idx.push(chosen);
+        chosen_mask[chosen] = true;
         centroids.push(rows[chosen].clone());
     }
     centroids
+}
+
+struct CentroidUpdateScratch {
+    counts: Vec<usize>,
+    transformed_rows: Option<Vec<Vec<f64>>>,
+    members_by_cluster: Vec<Vec<usize>>,
+    col_buf: Vec<f64>,
+}
+
+impl CentroidUpdateScratch {
+    fn new(rows: &[Vec<f64>], k: usize, distance: ClusterDistance) -> Self {
+        let transformed_rows = matches!(distance, ClusterDistance::Cosine | ClusterDistance::Pearson)
+            .then(|| rows.iter().map(|r| transform_row_for_centroid(r, distance)).collect());
+        let members_by_cluster = if distance == ClusterDistance::Manhattan { vec![Vec::new(); k] } else { Vec::new() };
+        Self { counts: vec![0_usize; k], transformed_rows, members_by_cluster, col_buf: Vec::new() }
+    }
+
+    fn recompute_all_centroids(&mut self, rows: &[Vec<f64>], assignments: &[usize], centroids: &mut [Vec<f64>], d: usize, distance: ClusterDistance) {
+        let k = centroids.len();
+        match distance {
+            ClusterDistance::Euclidean | ClusterDistance::Cosine | ClusterDistance::Pearson => {
+                self.counts.fill(0);
+                for cent in centroids.iter_mut() {
+                    cent.fill(0.0);
+                }
+                let src = self.transformed_rows.as_deref().unwrap_or(rows);
+                for (r, &c_idx) in src.iter().zip(assignments.iter()) {
+                    if c_idx < k {
+                        self.counts[c_idx] += 1;
+                        let cent = &mut centroids[c_idx];
+                        for j in 0..d {
+                            cent[j] += r[j];
+                        }
+                    }
+                }
+                for (c_idx, cent) in centroids.iter_mut().enumerate() {
+                    let cnt = self.counts[c_idx];
+                    if cnt > 0 {
+                        let denom = cnt as f64;
+                        for slot in cent.iter_mut() {
+                            *slot /= denom;
+                        }
+                    }
+                }
+            }
+            ClusterDistance::Manhattan => {
+                for members in &mut self.members_by_cluster {
+                    members.clear();
+                }
+                for (i, &c_idx) in assignments.iter().enumerate() {
+                    if c_idx < k {
+                        self.members_by_cluster[c_idx].push(i);
+                    }
+                }
+                for (c_idx, cent) in centroids.iter_mut().enumerate() {
+                    let members = &self.members_by_cluster[c_idx];
+                    if members.is_empty() {
+                        cent.fill(0.0);
+                        continue;
+                    }
+                    for (j, slot) in cent.iter_mut().enumerate() {
+                        self.col_buf.clear();
+                        self.col_buf.extend(members.iter().map(|&idx| rows[idx][j]));
+                        self.col_buf.sort_by(f64::total_cmp);
+                        *slot = quantile_sorted(&self.col_buf, 0.5).unwrap_or(0.0);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn recompute_cluster_centroid(rows: &[Vec<f64>], assignments: &[usize], c_idx: usize, d: usize, distance: ClusterDistance) -> Vec<f64> {
@@ -229,6 +300,7 @@ pub fn kmeans_pp(rows: &[Vec<f64>], k: usize, seed: u64) -> Result<KMeansResult,
     let sq_dist = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum() };
     let mut centroids = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
     let mut assignments = vec![0_usize; n];
+    let mut scratch = CentroidUpdateScratch::new(rows, k, ClusterDistance::Euclidean);
     for _iter in 0..100 {
         let mut changed = false;
         for (i, r) in rows.iter().enumerate() {
@@ -249,9 +321,7 @@ pub fn kmeans_pp(rows: &[Vec<f64>], k: usize, seed: u64) -> Result<KMeansResult,
         if repair_empty_clusters(rows, &mut assignments, &mut centroids, ClusterDistance::Euclidean) {
             changed = true;
         }
-        for (c_idx, cent) in centroids.iter_mut().enumerate() {
-            *cent = recompute_cluster_centroid(rows, &assignments, c_idx, d, ClusterDistance::Euclidean);
-        }
+        scratch.recompute_all_centroids(rows, &assignments, &mut centroids, d, ClusterDistance::Euclidean);
         if !changed {
             break;
         }
@@ -389,25 +459,9 @@ pub fn kmeans_pp_with_distance(rows: &[Vec<f64>], k: usize, distance: ClusterDis
     kmeans_pp_from_dist(rows, k, distance, &dist_mat, seed)
 }
 
-pub(super) fn kmeans_pp_from_dist(
-    rows: &[Vec<f64>],
-    k: usize,
-    distance: ClusterDistance,
-    dist_mat: &[Vec<f64>],
-    seed: u64,
-) -> Result<KMeansResult, StatsError> {
+pub(super) fn kmeans_pp_lloyd_unchecked(rows: &[Vec<f64>], k: usize, distance: ClusterDistance, seed: u64) -> KMeansResult {
     let n = rows.len();
     let d = rows.first().map_or(0, Vec::len);
-    if n < 2 || d == 0 || k == 0 || k > n {
-        return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
-    }
-    if dist_mat.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: dist_mat.len() }));
-    }
-    let n_distinct = count_distinct_rows(rows).min(count_distinct_by_dist(dist_mat));
-    if k > n_distinct {
-        return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
-    }
     let sq_dist = |a: &[f64], b: &[f64]| -> f64 {
         let v = pairwise_distance_unchecked(a, b, distance);
         v * v
@@ -415,6 +469,7 @@ pub(super) fn kmeans_pp_from_dist(
 
     let mut centroids = seed_kmeans_pp_centroids(rows, k, distance, seed);
     let mut assignments = vec![0_usize; n];
+    let mut scratch = CentroidUpdateScratch::new(rows, k, distance);
     for _iter in 0..100 {
         let mut changed = false;
         for (i, r) in rows.iter().enumerate() {
@@ -435,9 +490,7 @@ pub(super) fn kmeans_pp_from_dist(
         if repair_empty_clusters(rows, &mut assignments, &mut centroids, distance) {
             changed = true;
         }
-        for (c_idx, cent) in centroids.iter_mut().enumerate() {
-            *cent = recompute_cluster_centroid(rows, &assignments, c_idx, d, distance);
-        }
+        scratch.recompute_all_centroids(rows, &assignments, &mut centroids, d, distance);
         if !changed {
             break;
         }
@@ -451,8 +504,31 @@ pub(super) fn kmeans_pp_from_dist(
             sq_dist(r, &centroids[c_idx])
         };
     }
-    let mean_silhouette = compute_mean_silhouette_from_dist(dist_mat, &assignments, k);
-    Ok(KMeansResult { k, assignments, centroids, wcss, mean_silhouette })
+    KMeansResult { k, assignments, centroids, wcss, mean_silhouette: 0.0 }
+}
+
+pub(super) fn kmeans_pp_from_dist(
+    rows: &[Vec<f64>],
+    k: usize,
+    distance: ClusterDistance,
+    dist_mat: &[Vec<f64>],
+    seed: u64,
+) -> Result<KMeansResult, StatsError> {
+    let n = rows.len();
+    let d = rows.first().map_or(0, Vec::len);
+    if n < 2 || d == 0 || k == 0 || k > n {
+        return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
+    }
+    if dist_mat.len() != n {
+        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: dist_mat.len() }));
+    }
+    let n_distinct = count_distinct_rows(rows).min(count_distinct_by_dist(dist_mat));
+    if k > n_distinct {
+        return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
+    }
+    let mut res = kmeans_pp_lloyd_unchecked(rows, k, distance, seed);
+    res.mean_silhouette = compute_mean_silhouette_from_dist(dist_mat, &res.assignments, k);
+    Ok(res)
 }
 
 fn compute_mean_silhouette(rows: &[Vec<f64>], assignments: &[usize], k: usize) -> Result<f64, StatsError> {
@@ -468,12 +544,14 @@ pub fn compute_mean_silhouette_from_dist(dist_mat: &[Vec<f64>], assignments: &[u
         return 0.0;
     }
     let mut sum_s = 0.0_f64;
+    let mut cluster_sums = vec![0.0_f64; k];
+    let mut cluster_cnts = vec![0_usize; k];
     for i in 0..n {
         let ci = assignments[i];
         let mut intra_sum = 0.0_f64;
         let mut intra_cnt = 0_usize;
-        let mut cluster_sums = vec![0.0_f64; k];
-        let mut cluster_cnts = vec![0_usize; k];
+        cluster_sums.fill(0.0);
+        cluster_cnts.fill(0);
         for j in 0..n {
             if i == j {
                 continue;

@@ -336,6 +336,8 @@ pub(super) fn render_frequency_distribution_design(
     form.horizontal_wrapped(|row| {
         if let Some(new_first) = render_optional_numeric_input(
             row,
+            state,
+            &app.locale_preset,
             ("edit_freq_first_center", sid),
             "edit.freq.first_bin_center",
             tr(locale, "freq.first_bin_center"),
@@ -350,6 +352,8 @@ pub(super) fn render_frequency_distribution_design(
         }
         if let Some(new_last) = render_optional_numeric_input(
             row,
+            state,
+            &app.locale_preset,
             ("edit_freq_last_center", sid),
             "edit.freq.last_bin_center",
             tr(locale, "freq.last_bin_center"),
@@ -363,6 +367,7 @@ pub(super) fn render_frequency_distribution_design(
             });
         }
     });
+    render_numeric_field_errors(&mut form, state, &["edit.freq.first_bin_center", "edit.freq.last_bin_center"]);
 
     form.ui.add_space(6.0);
     form.section_title(tr(locale, "freq.section.output"));

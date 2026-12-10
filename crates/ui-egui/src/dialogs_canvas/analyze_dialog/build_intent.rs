@@ -1,0 +1,389 @@
+//! Analysis spec synthesis, duplicate detection, and command intent construction for [`AnalyzeDialogState`].
+
+use curvebook_doc::{
+    AnalysisKind, CorrelationMethod, MultivariateSpec, NonlinearFitSpec, OutlierSpec, ProjectDocument, SheetId, SurvivalAnalysisSpec, TableKind,
+    TransformAnalysisSpec, VariableRole,
+};
+use curvebook_tools::ToolCommandIntent;
+use serde_json::json;
+
+use super::super::analysis_catalog::default_analysis_kind_for_id;
+use super::candidates::same_analysis_family;
+use super::{AnalyzeDialogState, AnalyzeDuplicateChoice};
+
+impl AnalyzeDialogState {
+    /// Synthesize the configured [`AnalysisKind`] from the currently selected catalog entry and
+    /// variable/equation choices.
+    #[must_use]
+    pub fn build_analysis_kind(&self) -> Option<AnalysisKind> {
+        let id = self.selected_entry_id.as_deref()?;
+        let mut kind = default_analysis_kind_for_id(id)?;
+        let response_col = self.variable_candidates.iter().find(|v| v.is_response).map(|v| v.col_index);
+        let predictor_cols: Vec<usize> = self
+            .variable_candidates
+            .iter()
+            .filter(|v| self.is_candidate_ticked(v) && !v.is_response && !matches!(v.role, VariableRole::Label))
+            .map(|v| v.col_index)
+            .collect();
+
+        match &mut kind {
+            AnalysisKind::OutlierDetection(out) => {
+                *out = if self.outlier_method == "grubbs" {
+                    OutlierSpec::Grubbs { alpha: self.outlier_alpha, iterative: self.outlier_iterative }
+                } else {
+                    OutlierSpec::Rout { fdr_q_percent: self.outlier_fdr_q_percent }
+                };
+            }
+            AnalysisKind::DescriptiveStats(desc) => {
+                desc.aggregation = self.descriptive_aggregation;
+                desc.custom_upper_percentile = self.descriptive_custom_upper_percentile;
+                desc.run_normality_battery = self.descriptive_run_normality_battery;
+                desc.visible_metrics = self.descriptive_visible_metrics;
+                desc.significant_digits = self.descriptive_significant_digits;
+                // Never persist `save_as_default = true` onto a newly created analysis spec (`N10-7`).
+                desc.save_as_default = false;
+            }
+            AnalysisKind::TwoGroupComparison(tg) => {
+                if let Some(ces) = self.compute_effect_sizes {
+                    tg.compute_effect_sizes = ces;
+                }
+                if self.mv_group_column.is_some() {
+                    tg.mv_group_column = self.mv_group_column;
+                } else if self.source_table_kind == Some(TableKind::MultipleVariables) {
+                    tg.mv_group_column = self
+                        .variable_candidates
+                        .iter()
+                        .find(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical)
+                        .map(|v| v.col_index);
+                }
+                if self.mv_response_column.is_some() {
+                    tg.mv_response_column = self.mv_response_column;
+                } else if self.source_table_kind == Some(TableKind::MultipleVariables) {
+                    tg.mv_response_column = response_col.or_else(|| {
+                        self.variable_candidates
+                            .iter()
+                            .rev()
+                            .find(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+                            .map(|v| v.col_index)
+                    });
+                }
+            }
+            AnalysisKind::OneWayAnova(anova) => {
+                if let Some(ces) = self.compute_effect_sizes {
+                    anova.compute_effect_sizes = ces;
+                }
+            }
+            AnalysisKind::Ancova(anc) => {
+                if let Some(ces) = self.compute_effect_sizes {
+                    anc.compute_effect_sizes = ces;
+                }
+                if self.source_table_kind == Some(TableKind::MultipleVariables) {
+                    let Ok((chosen_group, chosen_resp, covs)) = self.resolve_mv_ancova_columns(response_col) else {
+                        return None;
+                    };
+                    anc.group_column = chosen_group;
+                    anc.response_column = chosen_resp;
+                    anc.covariate_columns = covs;
+                }
+            }
+            AnalysisKind::Contingency(cont) => {
+                if let Some(m) = self.contingency_method {
+                    cont.method = m;
+                }
+                if self.contingency_null_proportion.is_some() {
+                    cont.null_proportion = self.contingency_null_proportion;
+                }
+                if self.contingency_expected_proportions.is_some() {
+                    cont.expected_proportions.clone_from(&self.contingency_expected_proportions);
+                }
+            }
+            AnalysisKind::NonlinearRegression(fit) => self.populate_nonlinear_kind(fit),
+            AnalysisKind::GeneralizedLinearModel(glm) => self.populate_glm_kind(glm, response_col, &predictor_cols),
+            AnalysisKind::Survival(surv) => self.populate_survival_kind(surv, response_col, &predictor_cols),
+            AnalysisKind::FactorialAnova(fac) => {
+                fac.three_way = self.factorial_three_way;
+                if fac.three_way {
+                    fac.max_interaction_order = fac.max_interaction_order.max(3);
+                }
+                fac.repeated_measures = self.factorial_repeated_measures;
+                fac.residual_covariance = self.factorial_residual_covariance;
+                fac.ss_type = self.factorial_ss_type;
+                fac.multiplicity.method = self.factorial_multiplicity;
+                if let Some(ces) = self.compute_effect_sizes {
+                    fac.compute_effect_sizes = ces;
+                }
+                if self.source_table_kind == Some(TableKind::MultipleVariables) {
+                    let cat_cols: Vec<usize> = self
+                        .variable_candidates
+                        .iter()
+                        .filter(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical)
+                        .map(|v| v.col_index)
+                        .collect();
+                    let factor_limit = if fac.three_way { 3 } else { 2 };
+                    if !cat_cols.is_empty() {
+                        fac.multifactor_columns = cat_cols.into_iter().take(factor_limit).collect();
+                    } else if !predictor_cols.is_empty() {
+                        fac.multifactor_columns = predictor_cols;
+                    }
+                    fac.response_column = response_col;
+                } else if !predictor_cols.is_empty() {
+                    fac.multifactor_columns = predictor_cols;
+                    fac.response_column = response_col;
+                }
+            }
+            AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k, distance, linkage, k_sweep_max, .. }) => {
+                *k_means_k = self.cluster_k_means_k;
+                *distance = self.cluster_distance;
+                *linkage = self.cluster_linkage;
+                *k_sweep_max = self.cluster_k_sweep_max;
+            }
+            AnalysisKind::Multivariate(MultivariateSpec::Pca { standardize, pcr_outcome_column, .. }) => {
+                *standardize = self.pca_standardize;
+                *pcr_outcome_column = self.mv_corr.pcr_outcome_column;
+            }
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method }) => {
+                *method = self.corr_method;
+                *spearman_rank = self.corr_spearman_rank || self.corr_method == Some(CorrelationMethod::Spearman);
+            }
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { imputations_m, response_column, predictor_columns, .. }) => {
+                *imputations_m = self.imputation_m.max(1);
+                *response_column = response_col;
+                if !predictor_cols.is_empty() {
+                    *predictor_columns = predictor_cols;
+                }
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, error_propagation, .. }) => {
+                *x_transform = self.transform_x;
+                *y_transform = self.transform_y;
+                *error_propagation = self.transform_error_propagation;
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, .. }) => {
+                *baseline_columns = self.baseline_columns.clone();
+                *operation = self.baseline_operation;
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, target_archetype, .. }) => {
+                *filter_formula = self.transform_formula.clone();
+                *target_archetype = self.transform_target_archetype;
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed, sample_size, stratify_column, proportional_allocation }) => {
+                *seed = self.sample_seed;
+                *sample_size = self.sample_size.max(1);
+                *stratify_column = self.sample_stratify_column;
+                *proportional_allocation = self.sample_proportional;
+            }
+            AnalysisKind::PValueStack(ps) => {
+                ps.method = self.pvalue_stack_method;
+                ps.threshold = self.pvalue_stack_threshold;
+                ps.column = self.pvalue_stack_column;
+            }
+            _ => {}
+        }
+        Some(kind)
+    }
+
+    fn populate_nonlinear_kind(&self, fit: &mut NonlinearFitSpec) {
+        if !self.equation_id.trim().is_empty() {
+            fit.equation_id = self.equation_id.trim().to_owned();
+        }
+        if self.custom_dsl.is_some() {
+            fit.custom_dsl.clone_from(&self.custom_dsl);
+        }
+        fit.method = self.fit_method;
+        fit.weighting = self.fit_weighting;
+        if !self.parameter_rules.is_empty() {
+            fit.parameter_rules.clone_from(&self.parameter_rules);
+        }
+        if !self.mv_x_columns.is_empty() {
+            fit.mv_x_columns.clone_from(&self.mv_x_columns);
+        }
+        if self.mv_y_column.is_some() {
+            fit.mv_y_column = self.mv_y_column;
+        }
+        if !self.mv_group_columns.is_empty() {
+            fit.mv_group_columns.clone_from(&self.mv_group_columns);
+        }
+        if self.source_table_kind == Some(TableKind::MultipleVariables) && fit.mv_x_columns.is_empty() && fit.mv_y_column.is_none() {
+            let numeric_cols: Vec<usize> = self
+                .variable_candidates
+                .iter()
+                .filter(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+                .map(|v| v.col_index)
+                .collect();
+            if numeric_cols.len() >= 2 {
+                fit.mv_x_columns = vec![numeric_cols[0]];
+                fit.mv_y_column = numeric_cols.last().copied();
+            }
+        }
+    }
+
+    fn populate_glm_kind(&self, glm: &mut curvebook_doc::GlmSpec, response_col: Option<usize>, predictor_cols: &[usize]) {
+        glm.family = self.glm_family;
+        glm.compute_vif = self.glm_compute_vif;
+        if !self.glm_reference_levels.is_empty() {
+            glm.reference_levels.clone_from(&self.glm_reference_levels);
+        }
+        let first_numeric = self
+            .variable_candidates
+            .iter()
+            .find(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+            .map(|v| v.col_index);
+        if let Some(resp) = self.explicit_response_column.or(response_col).or(first_numeric) {
+            glm.response_column = resp;
+            let preds: Vec<usize> = self
+                .variable_candidates
+                .iter()
+                .filter(|v| self.is_candidate_ticked(v) && v.col_index != resp && !matches!(v.role, VariableRole::Label))
+                .map(|v| v.col_index)
+                .collect();
+            if !preds.is_empty() {
+                glm.predictor_columns = preds;
+            }
+        } else if !predictor_cols.is_empty() {
+            glm.predictor_columns = predictor_cols.to_vec();
+        }
+    }
+
+    fn populate_survival_kind(&self, surv: &mut SurvivalAnalysisSpec, response_col: Option<usize>, predictor_cols: &[usize]) {
+        match surv {
+            SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, reference_levels, tie_method, .. } => {
+                let numeric_cols: Vec<usize> = self
+                    .variable_candidates
+                    .iter()
+                    .filter(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+                    .map(|v| v.col_index)
+                    .collect();
+                if let Some(tc) = self.cox_time_column.or_else(|| numeric_cols.first().copied()).or(response_col) {
+                    *time_column = tc;
+                }
+                if let Some(sc) = self
+                    .cox_status_column
+                    .or_else(|| numeric_cols.iter().copied().find(|&c| c != *time_column))
+                    .or_else(|| predictor_cols.first().copied())
+                {
+                    *status_column = sc;
+                }
+                if !self.cox_predictor_columns.is_empty() {
+                    predictor_columns.clone_from(&self.cox_predictor_columns);
+                } else {
+                    let covs: Vec<usize> = self
+                        .variable_candidates
+                        .iter()
+                        .filter(|v| {
+                            self.is_candidate_ticked(v)
+                                && !matches!(v.role, VariableRole::Label)
+                                && v.col_index != *time_column
+                                && v.col_index != *status_column
+                        })
+                        .map(|v| v.col_index)
+                        .collect();
+                    if !covs.is_empty() {
+                        *predictor_columns = covs;
+                    }
+                }
+                if !self.cox_reference_levels.is_empty() {
+                    reference_levels.clone_from(&self.cox_reference_levels);
+                }
+                *tie_method = self.cox_tie_method;
+            }
+            SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox,
+                gehan_breslow_wilcoxon,
+                trend_test,
+                multiplicity,
+                mv_time_column,
+                mv_status_column,
+                mv_group_column,
+                ..
+            } => {
+                *log_rank_mantel_cox = self.km_log_rank_mantel_cox;
+                *gehan_breslow_wilcoxon = self.km_gehan_breslow_wilcoxon;
+                *trend_test = self.km_trend_test;
+                multiplicity.method = self.km_multiplicity_method;
+                *mv_time_column = self.km_mv_time_column;
+                *mv_status_column = self.km_mv_status_column;
+                if self.mv_group_column.is_some() {
+                    *mv_group_column = self.mv_group_column;
+                }
+            }
+        }
+    }
+
+    /// Find existing result sheets on `doc` that already analyze the same source table using the
+    /// same high-level analysis family (for the duplicate-analysis confirmation prompt).
+    #[must_use]
+    pub fn matching_existing_analyses(&self, doc: &ProjectDocument) -> Vec<SheetId> {
+        let Some(src) = &self.source_sheet_id else {
+            return Vec::new();
+        };
+        let Some(pending) = self.build_analysis_kind() else {
+            return Vec::new();
+        };
+        doc.result_sheets
+            .iter()
+            .filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(src) && same_analysis_family(&rs.analysis.kind, &pending))
+            .map(|rs| rs.id.clone())
+            .collect()
+    }
+
+    /// Either return `Err(existing_ids)` to prompt `Modify existing` vs `Create new`, return
+    /// `Err(vec![])` when the current selection is incomplete/invalid, or build an `analysis.run`
+    /// [`ToolCommandIntent`].
+    pub fn try_build_run_intent(&self, doc: &ProjectDocument) -> Result<ToolCommandIntent, Vec<SheetId>> {
+        let matches = self.matching_existing_analyses(doc);
+        if !matches.is_empty() {
+            return Err(matches);
+        }
+        self.build_create_new_intent().ok_or_else(Vec::new)
+    }
+
+    /// Resolve a duplicate-analysis confirmation prompt into `analysis.updateParams` or `analysis.run`,
+    /// preserving the existing `ResultSheet`'s parameters when `doc` is supplied (`CB-098`).
+    #[must_use]
+    pub fn resolve_duplicate_choice_for_doc(&self, doc: Option<&ProjectDocument>, choice: &AnalyzeDuplicateChoice) -> Option<ToolCommandIntent> {
+        match choice {
+            AnalyzeDuplicateChoice::ModifyExisting(result_sheet_id) => {
+                if let Some(rs) = doc.and_then(|d| d.result_sheet(result_sheet_id)) {
+                    return Some(ToolCommandIntent::new(
+                        "analysis.updateParams",
+                        json!({
+                            "sheet_id": result_sheet_id.as_str(),
+                            "kind": rs.analysis.kind,
+                            "selected_data_sets": rs.analysis.selected_data_sets,
+                        }),
+                    ));
+                }
+                let kind = self.build_analysis_kind()?;
+                Some(ToolCommandIntent::new(
+                    "analysis.updateParams",
+                    json!({
+                        "sheet_id": result_sheet_id.as_str(),
+                        "kind": kind,
+                        "selected_data_sets": self.selected_data_sets,
+                    }),
+                ))
+            }
+            AnalyzeDuplicateChoice::CreateNew => self.build_create_new_intent(),
+        }
+    }
+
+    /// Resolve a duplicate-analysis confirmation prompt into `analysis.updateParams` or `analysis.run`.
+    #[must_use]
+    pub fn resolve_duplicate_choice(&self, choice: &AnalyzeDuplicateChoice) -> Option<ToolCommandIntent> {
+        self.resolve_duplicate_choice_for_doc(None, choice)
+    }
+
+    /// Build an unconditional `analysis.run` intent for creating a new result sheet.
+    #[must_use]
+    pub fn build_create_new_intent(&self) -> Option<ToolCommandIntent> {
+        let src = self.source_sheet_id.as_ref()?;
+        let kind = self.build_analysis_kind()?;
+        Some(ToolCommandIntent::new(
+            "analysis.run",
+            json!({
+                "source_sheet_id": src.as_str(),
+                "selected_data_sets": self.selected_data_sets,
+                "kind": kind,
+            }),
+        ))
+    }
+}

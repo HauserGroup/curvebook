@@ -1,0 +1,640 @@
+//! Row and column-header context menus and clipboard/exclusion actions for the multi-archetype data grid.
+
+use curvebook_doc::{DataSheet, LinkedDataRegion, TableArchetype, VariableSource};
+use curvebook_tools::GridCellCoord;
+use egui::{Id, Ui};
+use serde_json::json;
+
+use crate::UiApp;
+use crate::grid_view::linked_region_for_cell_subcol;
+use crate::i18n::tr;
+
+use super::super::super::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+use super::super::super::{PendingUiIntents, UiIntent};
+use super::super::headers::row_title_at;
+use super::super::linked_regions::open_link_popover;
+use super::super::shared::{ColHeaderSortTarget, ContextCellTarget, GridContextMenuKind, MultiGridCtx, MultiGridFrameState};
+use super::super::shortcuts::{
+    clear_x_clipboard_cache, copy_x_range_to_clipboard, first_linked_region_in_selection, push_exclude_selection_intent,
+    push_x_cell_text_paste_intents, push_x_range_clear_intents, push_x_range_exclude_intent, read_clipboard_text_for_x_paste, resolve_grid_selection,
+};
+
+fn find_linked_graph_for_data_sheet<'a>(app: &'a UiApp, ds_id: &curvebook_doc::SheetId) -> Option<&'a curvebook_doc::GraphSheet> {
+    let doc = app.document();
+    if let Some(active) = doc.active_sheet_id.as_ref().and_then(|id| doc.graph_sheet(id))
+        && (active.spec.primary_source_sheet_id == *ds_id
+            || doc.result_sheet(&active.spec.primary_source_sheet_id).is_some_and(|r| r.analysis.source_sheet_id.as_ref() == Some(ds_id)))
+    {
+        return Some(active);
+    }
+    doc.graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == *ds_id).or_else(|| {
+        doc.graph_sheets
+            .iter()
+            .find(|g| doc.result_sheet(&g.spec.primary_source_sheet_id).is_some_and(|r| r.analysis.source_sheet_id.as_ref() == Some(ds_id)))
+    })
+}
+
+fn row_title_or_default(ds: &DataSheet, row: usize) -> String {
+    let raw = row_title_at(&ds.archetype, row);
+    if raw.trim().is_empty() { format!("Row {}", row + 1) } else { raw }
+}
+
+pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) {
+    let app = mctx.app;
+    let ds = mctx.ds;
+    let tokens = mctx.tokens;
+    let Some(ctx_menu) = fstate.state.context_menu.clone() else { return };
+    if mctx.blocked {
+        fstate.state.context_menu = None;
+        return;
+    }
+    let (pos, row, cell_ctx) = match ctx_menu.kind {
+        GridContextMenuKind::RowCell { row, cell } => (ctx_menu.pos, row, cell),
+        GridContextMenuKind::ColumnHeader { target, header_label } => {
+            render_col_header_context_menu_popup(ui, mctx, fstate, ctx_menu.pos, target, &header_label);
+            return;
+        }
+    };
+    let selected_x_bounds = fstate.aux.selected_x_bounds();
+    let record_inspect_meta = fstate.state.record_inspect_meta;
+    let mut close_menu = false;
+    let mut linked_guard_to_open: Option<LinkedDataRegion> = None;
+    let meta = &mut *fstate.meta;
+    let intents = &mut *fstate.intents;
+
+    let linked_graph = find_linked_graph_for_data_sheet(app, &ds.id);
+    let has_graph = linked_graph.is_some();
+    let row_override_points: Vec<serde_json::Value> = linked_graph
+        .map(|g| {
+            g.spec
+                .point_overrides
+                .iter()
+                .filter(|ov| ov.point_index == row)
+                .map(|ov| match ov.subcol {
+                    Some(sc) => json!({ "series_index": ov.series_index, "point_index": ov.point_index, "subcol": sc }),
+                    None => json!({ "series_index": ov.series_index, "point_index": ov.point_index }),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let is_parts_of_whole = matches!(ds.archetype, TableArchetype::PartsOfWhole(_));
+    let at_col_cap = ds.archetype.column_count() >= curvebook_doc::MAX_DATA_SETS;
+    let right_clicked_x = cell_ctx.is_some_and(|t| t.is_x);
+    let target_dup_col = cell_ctx
+        .filter(|t| !t.is_x)
+        .map(|t| t.col)
+        .or_else(|| app.grid.active_cell_for_sheet(&ds.id).map(|c| c.col))
+        .unwrap_or(0)
+        .min(ds.archetype.column_count().saturating_sub(1));
+    let unequal_nested_units = nested_group_has_unequal_units(ds, target_dup_col);
+    let dup_enabled = !ds.frozen && !right_clicked_x && ds.archetype.column_count() > 0 && !is_parts_of_whole && !at_col_cap && !unequal_nested_units;
+    let dup_disabled_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if right_clicked_x {
+        Some("Right-click a data column cell (not X/Time) to duplicate.")
+    } else if is_parts_of_whole {
+        Some("Parts-of-Whole tables contain a single column.")
+    } else if at_col_cap {
+        Some("Maximum data column limit reached.")
+    } else if ds.archetype.column_count() == 0 {
+        Some("No data columns available to duplicate.")
+    } else if unequal_nested_units {
+        Some("Nested group biological unit count differs from Group 1 and cannot be duplicated.")
+    } else {
+        None
+    };
+
+    let mv_calc_target = cell_ctx.filter(|t| !t.is_x).and_then(|t| match &ds.archetype {
+        TableArchetype::MultipleVariables(mv) => {
+            mv.variables.get(t.col).filter(|v| matches!(v.source, VariableSource::Calculated { .. })).map(|v| (t.col, v.title.as_str()))
+        }
+        _ => None,
+    });
+    let mv_calc_target_col = mv_calc_target.map(|(col, _)| col);
+    let mv_unlink_label = mv_calc_target.map(|(_, title)| format!("{} ({title})", tr(mctx.locale, "cmd.table.unlinkCalculatedVariable")));
+
+    let paste_transpose_on_x = right_clicked_x || (cell_ctx.is_none() && selected_x_bounds.is_some());
+    let paste_transpose_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if paste_transpose_on_x {
+        Some("Paste Transpose is not supported on X/Time columns.")
+    } else {
+        None
+    };
+
+    let header_title = format!("Row {} Actions", row + 1);
+    let paste_transpose_lbl = tr(mctx.locale, "grid.ctx.paste_transpose");
+    type GridCtxItemTuple<'a> = (&'a str, &'a str, Option<&'a str>, bool, Option<&'a str>);
+    let mut items: Vec<GridCtxItemTuple<'_>> = vec![
+        (
+            "grid.ctx.style_points",
+            "Style Selected Points on Graph",
+            Some("ui.formatPoints.open"),
+            has_graph,
+            (!has_graph).then_some("No graph linked to this data table yet."),
+        ),
+        (
+            "grid.ctx.show_row_titles",
+            "Show Row Titles on Graph",
+            Some("graph.addAnnotation"),
+            has_graph,
+            (!has_graph).then_some("No graph linked to this data table yet."),
+        ),
+        (
+            "grid.ctx.reset_style",
+            "Reset to Dataset Style",
+            Some("graph.formatSelectedPoints"),
+            has_graph && !row_override_points.is_empty(),
+            if !has_graph {
+                Some("No graph linked to this data table yet.")
+            } else if row_override_points.is_empty() {
+                Some("No per-point style overrides exist on this row.")
+            } else {
+                None
+            },
+        ),
+        (
+            "grid.ctx.exclude",
+            "Exclude Selected (Cmd/Ctrl+E)",
+            Some("table.excludeCells"),
+            !ds.frozen,
+            ds.frozen.then_some("Data sheet is frozen (read-only)."),
+        ),
+        (
+            "grid.ctx.exclude_reason",
+            "Exclude with Reason",
+            Some("ui.grid.excludeWithReason"),
+            !ds.frozen,
+            ds.frozen.then_some("Data sheet is frozen (read-only)."),
+        ),
+        ("grid.ctx.cut", "Cut Selection", Some("edit.cut"), !ds.frozen, ds.frozen.then_some("Data sheet is frozen (read-only).")),
+        ("grid.ctx.copy", "Copy Selection", Some("edit.copy"), true, None),
+        ("grid.ctx.paste", "Paste Here", Some("edit.paste"), !ds.frozen, ds.frozen.then_some("Data sheet is frozen (read-only).")),
+        ("grid.ctx.paste_transpose", paste_transpose_lbl, Some("table.pasteTranspose"), !ds.frozen && !paste_transpose_on_x, paste_transpose_reason),
+        ("grid.ctx.duplicate_column", "Duplicate Column", Some("table.paste"), dup_enabled, dup_disabled_reason),
+    ];
+    if let Some(ref unlink_lbl) = mv_unlink_label {
+        items.push((
+            "grid.ctx.unlink_calculated",
+            unlink_lbl.as_str(),
+            Some("table.unlinkCalculatedVariable"),
+            !ds.frozen,
+            ds.frozen.then_some("Data sheet is frozen (read-only)."),
+        ));
+    }
+
+    let mut entries = Vec::with_capacity(items.len() + 2);
+    entries.push(ActionMenuEntry::Header(&header_title));
+    entries.push(ActionMenuEntry::Separator);
+    for &(wid, label, command_id, enabled, disabled_reason) in &items {
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item(wid, label).command_id(command_id).enabled(enabled).disabled_reason(disabled_reason),
+        ));
+    }
+
+    let out = action_menu_popup(
+        ui.ctx(),
+        tokens,
+        record_inspect_meta.then_some(meta),
+        ActionMenuSpec::context(Id::unique(("grid_ctx_menu", ds.id.as_str())), "popup.grid.ctx", "Row Actions", pos),
+        &entries,
+    );
+
+    if let Some(hit) = out.clicked_entry
+        && let Some(item_idx) = hit.checked_sub(2)
+        && let Some((wid, _, _, enabled, _)) = items.get(item_idx)
+        && *enabled
+    {
+        linked_guard_to_open = dispatch_row_context_menu_click(
+            ui,
+            wid,
+            &RowCtxDispatch {
+                app,
+                ds,
+                row,
+                cell_ctx,
+                selected_x_bounds,
+                linked_graph,
+                row_override_points: &row_override_points,
+                mv_calc_target_col,
+            },
+            intents,
+        );
+        close_menu = true;
+    }
+
+    if close_menu || out.dismissed {
+        fstate.state.context_menu = None;
+    }
+    if let Some(reg) = linked_guard_to_open {
+        open_link_popover(fstate.state, &reg, mctx.locale);
+        ui.ctx().request_repaint();
+    }
+}
+
+struct RowCtxDispatch<'a> {
+    app: &'a UiApp,
+    ds: &'a DataSheet,
+    row: usize,
+    cell_ctx: Option<ContextCellTarget>,
+    selected_x_bounds: Option<(usize, usize, usize, usize)>,
+    linked_graph: Option<&'a curvebook_doc::GraphSheet>,
+    row_override_points: &'a [serde_json::Value],
+    mv_calc_target_col: Option<usize>,
+}
+
+fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, intents: &mut PendingUiIntents) -> Option<LinkedDataRegion> {
+    let &RowCtxDispatch { app, ds, row, cell_ctx, selected_x_bounds, linked_graph, row_override_points, mv_calc_target_col } = d;
+    match wid {
+        "grid.ctx.style_points" => {
+            if let Some(g) = linked_graph {
+                let points: Vec<serde_json::Value> = if let Some(tgt) = cell_ctx
+                    && !tgt.is_x
+                    && tgt.col < g.spec.series.len()
+                {
+                    vec![json!({ "series_index": tgt.col, "point_index": row })]
+                } else if !g.spec.series.is_empty() {
+                    vec![json!({ "series_index": 0, "point_index": row })]
+                } else {
+                    Vec::new()
+                };
+                intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": g.id.as_str(), "points": points }));
+            }
+        }
+        "grid.ctx.show_row_titles" => {
+            if let Some(g) = linked_graph {
+                let text = row_title_or_default(ds, row);
+                #[allow(clippy::cast_precision_loss)]
+                let x_pt = 72.0 + f64::from((row % 3) as u32) * 124.0;
+                #[allow(clippy::cast_precision_loss)]
+                let y_pt = 48.0 + f64::from((row / 3) as u32) * 30.0;
+                intents.push_engine(
+                    "graph.addAnnotation",
+                    json!({
+                        "sheet_id": g.id.as_str(),
+                        "kind": "text",
+                        "text": text,
+                        "x_pt": x_pt,
+                        "y_pt": y_pt,
+                    }),
+                );
+            }
+        }
+        "grid.ctx.reset_style" => {
+            if let Some(g) = linked_graph
+                && !row_override_points.is_empty()
+            {
+                intents.push_engine(
+                    "graph.formatSelectedPoints",
+                    json!({
+                        "sheet_id": g.id.as_str(),
+                        "mode": "clear",
+                        "points": row_override_points,
+                    }),
+                );
+            }
+        }
+        "grid.ctx.exclude" => {
+            return handle_grid_ctx_exclude(app, ds, row, cell_ctx, selected_x_bounds, intents);
+        }
+        "grid.ctx.exclude_reason" => intents.push_ui("ui.grid.excludeWithReason", json!({ "sheet_id": ds.id.as_str() })),
+        "grid.ctx.cut" => {
+            return handle_grid_ctx_cut(ui, app, ds, cell_ctx, selected_x_bounds, intents);
+        }
+        "grid.ctx.copy" => {
+            if let Some(tgt) = cell_ctx
+                && tgt.is_x
+            {
+                if let Some((r0, r1, s0, s1)) = selected_x_bounds
+                    && (r0..=r1).contains(&tgt.row)
+                    && (s0..=s1).contains(&tgt.subcol)
+                {
+                    copy_x_range_to_clipboard(ui, app, ds, r0, r1, s0, s1);
+                } else {
+                    copy_x_range_to_clipboard(ui, app, ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol);
+                }
+            } else if let Some((xr0, xr1, xs0, xs1)) = selected_x_bounds {
+                copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
+            } else {
+                clear_x_clipboard_cache(ui);
+                intents.push(UiIntent::GridCopySelection);
+            }
+        }
+        "grid.ctx.paste" => {
+            if let Some(tgt) = cell_ctx
+                && tgt.is_x
+            {
+                if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
+                    push_x_cell_text_paste_intents(app, ds, tgt.row, tgt.subcol, &clip, intents);
+                }
+            } else if cell_ctx.is_none()
+                && let Some((xr0, _, xs0, _)) = selected_x_bounds
+            {
+                if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
+                    push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, intents);
+                }
+            } else {
+                let start_coord = cell_ctx
+                    .filter(|t| !t.is_x)
+                    .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
+                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id));
+                if let Some(c) = start_coord
+                    && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
+                {
+                    return Some(reg.clone());
+                }
+                intents.push(UiIntent::GridPasteFromClipboard { start_coord });
+            }
+        }
+        "grid.ctx.paste_transpose" => {
+            let on_x = cell_ctx.is_some_and(|t| t.is_x) || (cell_ctx.is_none() && selected_x_bounds.is_some());
+            if !on_x {
+                let start_coord = cell_ctx
+                    .filter(|t| !t.is_x)
+                    .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
+                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
+                    .or(Some(GridCellCoord::new(row, 0, 0)));
+                if let Some(c) = start_coord
+                    && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
+                {
+                    return Some(reg.clone());
+                }
+                intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord });
+            }
+        }
+        "grid.ctx.duplicate_column" => {
+            if let Some(intent) = build_duplicate_column_intent(app, ds, cell_ctx) {
+                intents.push(intent);
+            }
+        }
+        "grid.ctx.unlink_calculated" => {
+            if let Some(col) = mv_calc_target_col {
+                intents.push_engine("table.unlinkCalculatedVariable", json!({ "sheet_id": ds.id.as_str(), "col": col }));
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+pub(super) fn render_col_header_context_menu_popup(
+    ui: &mut Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &mut MultiGridFrameState<'_>,
+    pos: egui::Pos2,
+    target: ColHeaderSortTarget,
+    header_label: &str,
+) {
+    let ds = mctx.ds;
+    let tokens = mctx.tokens;
+    let record_inspect_meta = fstate.state.record_inspect_meta;
+    let meta = &mut *fstate.meta;
+    let intents = &mut *fstate.intents;
+
+    let disabled_reason = crate::menus::tooltips::sort_rows_disabled_reason_for_sheet(ds);
+    let sort_enabled = disabled_reason.is_none();
+    let sort_asc_lbl = tr(mctx.locale, "grid.col_hdr.sort_asc");
+    let sort_desc_lbl = tr(mctx.locale, "grid.col_hdr.sort_desc");
+    let row_titles_lbl = tr(mctx.locale, "cmd.ui.view.rowTitles.toggle");
+    let row_titles_shown = !mctx.geom.row_titles_collapsed;
+
+    let entries = [
+        ActionMenuEntry::Header(header_label),
+        ActionMenuEntry::Separator,
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("grid.col_hdr.sort_asc", sort_asc_lbl)
+                .command_id(Some("table.sortRows"))
+                .enabled(sort_enabled)
+                .disabled_reason(disabled_reason),
+        ),
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("grid.col_hdr.sort_desc", sort_desc_lbl)
+                .command_id(Some("table.sortRows"))
+                .enabled(sort_enabled)
+                .disabled_reason(disabled_reason),
+        ),
+        ActionMenuEntry::Separator,
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("grid.col_hdr.toggle_row_titles", row_titles_lbl)
+                .command_id(Some("ui.view.rowTitles.toggle"))
+                .icon(Some(super::super::super::ui_kit::ActionMenuIcon::Check(row_titles_shown)))
+                .selected(row_titles_shown),
+        ),
+    ];
+
+    let out = action_menu_popup(
+        ui.ctx(),
+        tokens,
+        record_inspect_meta.then_some(meta),
+        ActionMenuSpec::context(Id::unique(("grid_col_hdr_ctx_menu", ds.id.as_str())), "popup.grid.col_hdr_ctx", header_label, pos),
+        &entries,
+    );
+
+    let mut close_menu = false;
+    if let Some(hit) = out.clicked_entry {
+        if hit == 5 {
+            let next = !mctx.geom.row_titles_collapsed;
+            fstate.state.row_titles_collapsed = next;
+            intents.push(UiIntent::SetRowTitlesCollapsed { collapsed: next });
+            close_menu = true;
+        } else if sort_enabled
+            && let Some(direction) = match hit {
+                2 => Some("asc"),
+                3 => Some("desc"),
+                _ => None,
+            }
+        {
+            let mut params = serde_json::Map::new();
+            params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
+            match target {
+                ColHeaderSortTarget::X { subcol } => {
+                    params.insert(String::from("by"), json!("x"));
+                    if let Some(sc) = subcol {
+                        params.insert(String::from("subcol"), json!(sc));
+                    }
+                }
+                ColHeaderSortTarget::RowTitle => {
+                    params.insert(String::from("by"), json!("row_title"));
+                }
+                ColHeaderSortTarget::Column { col, subcol } => {
+                    params.insert(String::from("by"), json!("column"));
+                    params.insert(String::from("col"), json!(col));
+                    if let Some(sc) = subcol {
+                        params.insert(String::from("subcol"), json!(sc));
+                    }
+                }
+            }
+            params.insert(String::from("direction"), json!(direction));
+            intents.push_engine("table.sortRows", serde_json::Value::Object(params));
+            close_menu = true;
+        }
+    }
+
+    if close_menu || out.dismissed {
+        fstate.state.context_menu = None;
+    }
+}
+
+fn nested_group_has_unequal_units(ds: &DataSheet, src_col: usize) -> bool {
+    let TableArchetype::Nested(nt) = &ds.archetype else {
+        return false;
+    };
+    let default_units = nt.groups.first().map_or(1, curvebook_doc::NestedGroupColumn::biological_unit_count).max(1);
+    let src_units = nt.groups.get(src_col).map_or(default_units, curvebook_doc::NestedGroupColumn::biological_unit_count).max(1);
+    src_units != default_units
+}
+
+fn build_duplicate_column_intent(app: &UiApp, ds: &DataSheet, cell_ctx: Option<ContextCellTarget>) -> Option<UiIntent> {
+    let col_count = ds.archetype.column_count();
+    if col_count == 0 {
+        return None;
+    }
+    let src_col = cell_ctx
+        .filter(|t| !t.is_x)
+        .map(|t| t.col)
+        .or_else(|| app.grid.active_cell_for_sheet(&ds.id).map(|c| c.col))
+        .unwrap_or(0)
+        .min(col_count.saturating_sub(1));
+    build_duplicate_column_intent_for_col(ds, src_col)
+}
+
+/// Build an atomic `UiIntent` duplicating `src_col` in `ds` (preserving exclusions, Nested
+/// subcolumn titles, and MV calculated/categorical roles in a single Undo step, and refusing
+/// unequal-unit Nested groups that `table.paste` cannot append without splitting).
+#[must_use]
+pub fn build_duplicate_column_intent_for_col(ds: &DataSheet, src_col: usize) -> Option<UiIntent> {
+    let col_count = ds.archetype.column_count();
+    if ds.frozen
+        || col_count == 0
+        || src_col >= col_count
+        || col_count >= curvebook_doc::MAX_DATA_SETS
+        || matches!(ds.archetype, TableArchetype::PartsOfWhole(_))
+        || nested_group_has_unequal_units(ds, src_col)
+    {
+        return None;
+    }
+    let src_title = crate::dialogs_canvas::data_column_title(ds, src_col)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| curvebook_doc::default_column_label(src_col), str::to_owned);
+    let max_base_len = curvebook_doc::MAX_TITLE_BYTES.saturating_sub(" (Copy)".len());
+    let truncated_base: String = src_title.char_indices().take_while(|(idx, ch)| idx + ch.len_utf8() <= max_base_len).map(|(_, ch)| ch).collect();
+    let new_title = format!("{truncated_base} (Copy)");
+
+    if let TableArchetype::MultipleVariables(mv) = &ds.archetype
+        && let Some(var) = mv.variables.get(src_col)
+        && let VariableSource::Calculated { formula } = &var.source
+    {
+        let unique_title = crate::egui_shell::trailing_studio::mv_formula::unique_new_calc_title(mv, &new_title);
+        return Some(UiIntent::EngineCommand {
+            command_id: String::from("table.setCalculatedVariable"),
+            params: json!({
+                "sheet_id": ds.id.as_str(),
+                "title": unique_title,
+                "formula": formula,
+            }),
+        });
+    }
+
+    Some(UiIntent::EngineCommand {
+        command_id: String::from("table.duplicateColumn"),
+        params: json!({
+            "sheet_id": ds.id.as_str(),
+            "col": src_col,
+            "title": new_title,
+        }),
+    })
+}
+
+fn handle_grid_ctx_exclude(
+    app: &UiApp,
+    ds: &DataSheet,
+    row: usize,
+    cell_ctx: Option<ContextCellTarget>,
+    selected_x_bounds: Option<(usize, usize, usize, usize)>,
+    intents: &mut PendingUiIntents,
+) -> Option<LinkedDataRegion> {
+    if let Some(tgt) = cell_ctx
+        && tgt.is_x
+    {
+        if let Some((r0, r1, s0, s1)) = selected_x_bounds
+            && (r0..=r1).contains(&tgt.row)
+            && (s0..=s1).contains(&tgt.subcol)
+        {
+            push_x_range_exclude_intent(ds, r0, r1, s0, s1, intents);
+        } else {
+            push_x_range_exclude_intent(ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol, intents);
+        }
+        return None;
+    }
+    if cell_ctx.is_none()
+        && let Some((xr0, xr1, xs0, xs1)) = selected_x_bounds
+    {
+        push_x_range_exclude_intent(ds, xr0, xr1, xs0, xs1, intents);
+        return None;
+    }
+    if let Some(sel) =
+        resolve_grid_selection(app, ds).filter(|sel| cell_ctx.is_none_or(|t| sel.contains_coord(GridCellCoord::new(t.row, t.col, t.subcol))))
+    {
+        if let Some(reg) = first_linked_region_in_selection(ds, &sel) {
+            return Some(reg.clone());
+        }
+        let target_excluded = !sel.first_coord().and_then(|c| ds.archetype.data_cell(c)).is_some_and(|c| c.excluded);
+        push_exclude_selection_intent(ds, &sel, target_excluded, intents);
+        return None;
+    }
+    let c = cell_ctx
+        .filter(|t| !t.is_x)
+        .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
+        .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
+        .unwrap_or(GridCellCoord::new(row, 0, 0));
+    if let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol) {
+        return Some(reg.clone());
+    }
+    let was_ex = ds.archetype.data_cell(c.into()).is_some_and(|cell| cell.excluded);
+    intents.push_engine(
+        "table.excludeCells",
+        json!({ "sheet_id": ds.id.as_str(), "row": c.row, "col": c.col, "subcol": c.subcol, "excluded": !was_ex }),
+    );
+    None
+}
+
+fn handle_grid_ctx_cut(
+    ui: &Ui,
+    app: &UiApp,
+    ds: &DataSheet,
+    cell_ctx: Option<ContextCellTarget>,
+    selected_x_bounds: Option<(usize, usize, usize, usize)>,
+    intents: &mut PendingUiIntents,
+) -> Option<LinkedDataRegion> {
+    let x_target_bounds = if let Some(tgt) = cell_ctx.filter(|t| t.is_x) {
+        if let Some((r0, r1, s0, s1)) = selected_x_bounds
+            && (r0..=r1).contains(&tgt.row)
+            && (s0..=s1).contains(&tgt.subcol)
+        {
+            Some((r0, r1, s0, s1))
+        } else {
+            Some((tgt.row, tgt.row, tgt.subcol, tgt.subcol))
+        }
+    } else {
+        selected_x_bounds
+    };
+    if let Some((xr0, xr1, xs0, xs1)) = x_target_bounds {
+        copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
+        push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, intents);
+        return None;
+    }
+    if ds.frozen {
+        return None;
+    }
+    let linked = resolve_grid_selection(app, ds).and_then(|sel| first_linked_region_in_selection(ds, &sel)).or_else(|| {
+        app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol))
+    });
+    if let Some(reg) = linked {
+        return Some(reg.clone());
+    }
+    clear_x_clipboard_cache(ui);
+    intents.push(UiIntent::GridCutSelection);
+    None
+}
