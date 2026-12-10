@@ -44,8 +44,10 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Krzywinski & Altman 2014b | *Nature Methods* 11(4), "Comparing samples—part II". To return to: p. 356 (inspecting unadjusted *P* values before correcting) for analyses with many tests. | 355–356 |
 | Krzywinski & Altman 2014c | *Nature Methods* 11(5), "Nonparametric tests", with its corrigendum | 467–468 |
 | Krzywinski & Altman 2014d | *Nature Methods* 11(7), "Analysis of variance and blocking". Read in full; the supplementary ANOVA tables and spreadsheet not read. The column it continues (11, 597–598, on designing comparative experiments) not read. To return to: p. 700, Fig. 2c (completely randomised, randomised complete block, and incomplete block designs) for the register of defaults, if CurveBook's guidance on choosing an analysis covers design. | 699–700 |
+| Lakens 2013 | Journal version, *Frontiers in Psychology* 4, article 863, open access (CC BY), "Calculating and reporting effect sizes to facilitate cumulative science: a practical primer for *t*-tests and ANOVAs", <https://doi.org/10.3389/fpsyg.2013.00863>. Read in full including appendix, apart from the reference list; supplementary spreadsheet not read. Triaged 2026-12-10. | 1–12 |
 | Lakens et al. 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2), "Equivalence testing for psychological research: A tutorial", <https://doi.org/10.1177/2515245918770963>. Triaged 2026-12-10. | 259–269 |
 | Lazic et al. 2018 | Journal version, *PLoS Biology* 16(4), e2005282, "What exactly is 'N' in cell culture and animal experiments?", <https://doi.org/10.1371/journal.pbio.2005282>. Triaged 2026-12-10. | 1–16 |
+| Lew 2007 | Journal version, *British Journal of Pharmacology* 152(3), "Good statistical practice in pharmacology: Problem 2", <https://doi.org/10.1038/sj.bjp.0707372>. Read in full. Triaged 2026-12-10. | 299–303 |
 | López Puga et al. 2015a | *Nature Methods* 12(4), "Bayes' theorem", <https://doi.org/10.1038/nmeth.3335>. Read in full; the supplementary table not read. Triaged 2026-12-10: adds nothing new. It introduces Bayes' theorem through coin and diagnostic examples; its one practical point, that the probability of the data given a hypothesis is not the probability of the hypothesis given the data, is covered by SP7.1. | 277–278 |
 | López Puga et al. 2015b | *Nature Methods* 12(5), "Bayesian statistics", <https://doi.org/10.1038/nmeth.3368>, with its corrigendum (likelihood curves in Fig. 2). Read in full. Triaged 2026-12-10: adds nothing new. It contrasts frequentist and Bayesian inference on a coin's bias: priors, posteriors, credible intervals, conjugate beta priors, and how the prior's influence fades with more data. Input for virtue V5 when complements to the *P* value are taken up: the prior shapes the result (Fig. 2, p. 378), which CurveBook's JZS Bayes factor already states and varies. Its wording is not a model for CurveBook's: it says a non-significant test "accepts" the null (p. 377), against SP7.2, and calls a ratio of posterior probabilities the Bayes factor (p. 378), which holds only when the prior odds are equal. | 377–378 |
 | Lord et al. 2020 | Viewpoint, *Journal of Cell Biology* 219(6), e202001064, "SuperPlots: Communicating reproducibility and variability in cell biology", <https://doi.org/10.1083/jcb.202001064>. Read in full apart from the reference list; the supplement's software tutorials (Figs. S2–S5) were skimmed, and Table S1 (online only) was not read. Triaged 2026-12-10: CurveBook's nested tables and nested tests already use the experiments as *n*, but its nested-table graphs are not SuperPlots and fall back to technical replicates for a single unit (see Ideas reported). To return to: p. 3, Fig. 1, and p. S1, Fig. S1 (SuperPlot designs; colour by experiment; linking an experiment's means across conditions). | 1–5, S1–S5 |
@@ -421,6 +423,19 @@ The column calls η² = SSB/(SSB + SSW) "the coefficient of variation (also call
 | SPA6 | p. 700, Fig. 2c | Technical repeats within a block are averaged, not counted as replicates. | stated |
 | SP3.1 | — | CurveBook's repeated-measures one-way ANOVA partitions subjects × treatments as a randomised block, so a blocked design can be analysed as one; whether its guidance says so was not checked. | ours |
 
+## Lakens (2013), effect sizes for *t*-tests and ANOVAs
+
+A practical primer on the *d* and *r* families of standardized effect sizes across independent and paired designs. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP1.3 | p. 3; p. 5, Table 1; p. 10 | Without a subscript, "Cohen's *d*" is ambiguous across standardizers (*d*<sub>s</sub> pooled SD, *d*<sub>z</sub> SD of differences, *d*<sub>rm</sub>, *d*<sub>av</sub>, Glass's Δ); always specify which variant was computed, and use Hedges' *g* to correct small-sample positive bias (*n* < 20). | stated |
+| SP1.3, SPA17 | p. 2; pp. 7–9, Table 3 | The same data (mean difference 1.0) give *d*<sub>s</sub> = 1.13 and η²<sub>p</sub> = 0.26 between-subjects, but *d*<sub>z</sub> = 1.50 and η²<sub>p</sub> = 0.71 within-subjects, while Hedges' *g*<sub>av</sub> = 1.08 and generalized η²<sub>G</sub> = 0.26 stay comparable across designs. | figure; stated |
+| SP1.3, SPA17 | p. 3; p. 7 | Cohen's small/medium/large benchmarks for *d* and η² are arbitrary and should not be interpreted rigidly (and η² benchmarks do not apply to partial η²<sub>p</sub> in repeated-measures or covariate designs); relate effects to the literature or practical context instead. | stated |
+| SP1.3 | p. 6; p. 7, Table 2; p. 9 | For ANOVAs, report generalized η²<sub>G</sub> (for cross-design comparison) alongside or instead of partial η²<sub>p</sub> (for power analyses); ω² / ω²<sub>p</sub> are less biased alternatives. | stated |
+| SP1.1 | p. 2; pp. 7–9 | Standardized effect sizes are point estimates with wide uncertainty at small *n* (e.g. *d*<sub>s</sub> = 1.13 with 95 % CI [0.16, 2.06]) and should be reported with CIs (90 % CI for one-sided *F*-test η²<sub>p</sub>). | stated; figure |
+| SP1.3 (check) | — | CurveBook's two-group sheets label Cohen's *d*, *d*<sub>z</sub>, and Hedges' *g*/*g*<sub>z</sub> explicitly, and ANOVA offers generalized η²; Hedges' *g*<sub>av</sub> and Glass's Δ are not yet offered (see Ideas reported). | ours |
+
 ## Lakens, Scheel & Isager (2018), equivalence testing
 
 A tutorial on two one-sided tests (TOST) and setting the smallest effect size of interest (SESOI).
@@ -444,6 +459,19 @@ Defines genuine replication in cell-culture and animal experiments around the ex
 | SPA6 | pp. 2–3 | The wrong choice of replicate cannot be fixed by analysis after the experiment; a correct reanalysis of pseudoreplicated data can leave too little power. | stated |
 | SPA6 | p. 3, Fig. 1A | Of 200 randomly sampled animal studies (2011–2016) with treatments given to parents and outcomes measured in offspring, 22 % had genuine replication, 46 % pseudoreplication, and 32 % too little information to tell. | stated; figure |
 | SP8.3 | p. 12 | A simple remedy is one value per experimental unit (a mean, slope, or area under the curve); such summary analyses often agree with hierarchical models. | stated |
+
+## Lew (2007), percent of control and randomized blocks
+
+A pharmacology review analysing a 6-day cell-culture experiment (control, drug 1, drug 2 per day) to compare percent-of-control normalization against randomized block ANOVA on the raw values.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SPA18, SP5.1 | p. 299; p. 300; p. 303, rec. 1 | Expressing data as percentage of control collapses the control group's variance to zero, violating ANOVA's equal-variance assumption, distorting relative variability, and obscuring the raw data; if percent of control is displayed for clarity, the analysis should still run on the raw values. | stated |
+| SPA18, SP3.1 | pp. 301–302, Tables 3–4 | In 10,000 Monte Carlo simulations (3 groups × 6 blocks, 1 SD effect), randomized block ANOVA on raw values achieved 58 % power vs 48 % for one-way ANOVA on percent-of-control (and 28 % on raw one-way) when rows were correlated (*r* = 0.5), and 32 % vs 26 % when rows were independent—percent-of-control never beat randomized block ANOVA. | figure; stated |
+| SP3.1, SP3.4 | p. 302; p. 303, recs. 2–3 | When an experiment is designed in blocks (days, plates, animals), always use randomized block ANOVA and ignore the block *P* value: in simulations with true within-block correlation (*r* = 0.5), the block *P* value failed to reject 46 % of the time. | stated; figure |
+| SP2 | p. 300, Figs. 1–2 | Plotting every raw observation connected by experimental run (with control in the centre) conveys far more information than a percent-of-control bar chart in the same space. | stated; figure |
+| SP8.4 | p. 303 | When comparing treatments against a single control, Dunnett's test controls Type I error with more power than Bonferroni or all-pairs tests by omitting irrelevant treatment-vs-treatment pairs. | stated |
+| SPA18 | — | Extending Lew's zero-variance control finding to one-sample tests against 100 % on control-mean-normalized data: the control mean's own uncertainty is dropped from the test, yielding overly narrow intervals and overly small *P* values. | ours |
 
 ## Lord, Velle, Mullins & Fritz-Laylin (2020), "SuperPlots"
 
@@ -625,4 +653,6 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Round displayed S-values above 10 to the nearest integer, and keep "S-value (surprisal)" clearly distinguished from "Type S error (sign)" once `R26.15` lands | Rafi & Greenland 2020, pp. 10–11 | `interface-design.md` / `interpreting-results.md` | Open |
 | Let the user name the experimental unit (animal, litter, cage, well, day), carry it into the result and methods report (ARRIVE item 1b), and warn when *n* exceeds the number of units | Lazic et al. 2018, Box 1 | Roadmap | Open |
 | Reword nested-table "biological unit" / "technical replicate" labels around "experimental unit" (what was randomised) and measurements within it | Lazic et al. 2018, pp. 5–6, Box 2 | `interface-design.md` | Open |
+| Offer Hedges' *g*<sub>av</sub> (for paired meta-analyses) alongside Cohen's *d*<sub>z</sub> (for power), and Glass's Δ when an intervention may alter the variance | Lakens 2013, p. 5, Table 1 | `ROADMAP.md` (effect sizes) | Open |
+| Offer Common Language Effect Size (probability of superiority) as an intuitive complement on two-group result sheets | Lakens 2013, pp. 4, 7–8 | `ROADMAP.md` (effect sizes) | Open |
 
