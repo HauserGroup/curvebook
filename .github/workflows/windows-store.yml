@@ -39,7 +39,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
         with:
+          restore-cache: 'false'
           save-cache: 'false'
           install-gui-libs: 'false'
           install-linker: 'false'
@@ -71,7 +73,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
           targets: x86_64-pc-windows-msvc
@@ -79,6 +81,7 @@ jobs:
         timeout-minutes: 5
         with:
           key: msix-x64
+          save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
           cache-workspace-crates: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

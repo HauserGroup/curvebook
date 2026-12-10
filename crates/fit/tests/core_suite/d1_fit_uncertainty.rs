@@ -5,7 +5,7 @@
 //! 2. Globally shared weighted Gaussian regression (`straight_line` with shared `Slope`,
 //!    unequal dataset sizes, and `1/|X|` weights) verifying covariance & pointwise CI/PI bands.
 //!
-//! Reference values: `crates/fit/tests/reference/fit_uncertainty.py` (`mpmath 1.3.0`, 80/120 digits,
+//! Reference values: `crates/fit/tests/reference/fit_uncertainty.py` (`mpmath 1.4.1`, 80/120 digits,
 //! corroborated with R 4.5.2). References: Bates & Watts (1988); Green (1984); McCullagh & Nelder (1989);
 //! Motulsky & Christopoulos (2004); Seber & Wild (1989); Venzon & Moolgavkar (1988).
 

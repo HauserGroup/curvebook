@@ -554,6 +554,7 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
             && !linux_pkg.contains("nfpm")
             && !linux_pkg.contains("--formats")
             && linux_pkg.contains("BASENAME=\"curvebook-$VERSION-linux-$ARCH\"")
+            && linux_pkg.contains("copy_font_licences \"$CLI_STAGE/share/doc/curvebook\"")
     );
     let macos_pkg = read("packaging/macos/package.sh");
     assert!(
@@ -591,6 +592,9 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     for required in [
         "runner: ubuntu-24.04",
         "runner: ubuntu-24.04-arm",
+        "fonts-inter-variable",
+        "CURVEBOOK_FONTS_REQUIRED: \"1\"",
+        "--font-licenses-dir target/linux-package/root/usr/share/doc/curvebook",
         "arch: [x64, arm64]",
         "targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc",
         "APPLE_CERTIFICATE",
@@ -604,7 +608,11 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/verify-release-ref.sh",
         "./packaging/check-draft-binding.sh",
         "macos-sign:",
+        "jsign-tool:",
         "windows-sign:",
+        "name: windows-jsign-jar",
+        "Verify pinned Jsign JAR SHA-256",
+        "bf6b57a77b2bb16920e53144cde8eb55c985c5ac45d4557994ea4d6f280b9a42",
         "smoke-linux:",
         "smoke-macos:",
         "smoke-windows:",
@@ -658,6 +666,17 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "release.yml must re-run ./packaging/check-draft-binding.sh between attestation and gh release upload"
     );
     assert!(release_yml.contains("--target \"$EXPECTED_SHA\""), "gh release create must bind new draft releases to --target \"$EXPECTED_SHA\"");
+
+    // CB-625: Maven must never execute inside the credentialed windows-sign job.
+    let win_sign_start = release_yml.find("\n  windows-sign:\n").expect("release.yml must define windows-sign");
+    let win_sign_tail = release_yml.get(win_sign_start..).expect("valid utf-8 boundary");
+    let freebsd_rel = win_sign_tail.find("\n  freebsd:\n").expect("release.yml must define freebsd after windows-sign");
+    let win_sign_block = win_sign_tail.get(..freebsd_rel).expect("valid utf-8 boundary");
+    assert!(!win_sign_block.contains("mvn"), "windows-sign must not run Maven inside environment: release (CB-625)");
+    assert!(
+        win_sign_block.contains("bf6b57a77b2bb16920e53144cde8eb55c985c5ac45d4557994ea4d6f280b9a42"),
+        "windows-sign must verify the pinned reproducible jsign.jar SHA-256 before signing (CB-625)"
+    );
 }
 
 #[cfg(unix)]
@@ -774,4 +793,153 @@ fn r810_macos_package_sh_fails_closed_when_signing_required_without_credentials(
     assert!(!missing_id.status.success() && String::from_utf8_lossy(&missing_id.stderr).contains("MACOS_SIGN_IDENTITY"));
     let missing_notary = run_pkg(&[("MACOS_SIGN_IDENTITY", "Developer ID Application: Test"), ("APPLE_ID", "test@example.com")]);
     assert!(!missing_notary.status.success() && String::from_utf8_lossy(&missing_notary.stderr).contains("APPLE_PASSWORD"));
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required() -> Result<(), String> {
+    let root = workspace_root()?;
+    let pkg_sh = root.join("packaging/linux/package.sh");
+    let pkg_text = fs::read_to_string(&pkg_sh).map_err(|e| format!("read {}: {e}", pkg_sh.display()))?;
+    let fn_start = pkg_text.find("stage_linux_ofl_fonts() {").ok_or("missing stage_linux_ofl_fonts in packaging/linux/package.sh")?;
+    let fn_tail = pkg_text.get(fn_start..).ok_or("stage_linux_ofl_fonts start out of bounds")?;
+    let fn_end = fn_tail.find("\n}\n").ok_or("unterminated stage_linux_ofl_fonts function")? + 3;
+    let fn_def = fn_tail.get(..fn_end).ok_or("stage_linux_ofl_fonts end out of bounds")?;
+
+    let fx = TempDirGuard::new("linux-ofl-fonts")?;
+    let harness = fx.path.join("run-stage.sh");
+    let harness_src = format!(
+        "#!/usr/bin/env bash\nset -euo pipefail\nwarn() {{ echo \"warning: $*\" >&2; }}\n{fn_def}\nstage_linux_ofl_fonts \"$1\"\nprintf 'FONTS_DIR=%s\\nREQUIRED=%s\\n' \"${{CURVEBOOK_FONTS_DIR:-}}\" \"${{CURVEBOOK_FONTS_REQUIRED:-}}\"\n"
+    );
+    fs::write(&harness, harness_src).map_err(|e| e.to_string())?;
+
+    let write_file = |path: PathBuf, bytes: &[u8]| -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(path, bytes).map_err(|e| e.to_string())
+    };
+    let run_stage = |sysroot: &Path, target_dir: &Path, required: Option<&str>| -> Result<std::process::Output, String> {
+        let mut cmd = Command::new("bash");
+        cmd.arg(&harness)
+            .arg(sysroot)
+            .env("CARGO_TARGET_DIR", target_dir)
+            .env_remove("CURVEBOOK_FONTS_DIR")
+            .env_remove("CURVEBOOK_FONTS_REQUIRED")
+            .env_remove("GITHUB_ACTIONS");
+        if let Some(v) = required {
+            cmd.env("CURVEBOOK_FONTS_REQUIRED", v);
+        }
+        cmd.output().map_err(|e| format!("run stage_linux_ofl_fonts harness: {e}"))
+    };
+
+    // 1. Both fonts-inter-variable and fonts-liberation installed: prefers Inter Variable (`inter-vf/InterVariable.ttf`).
+    let both_root = fx.path.join("sysroot-both");
+    let both_target = fx.path.join("target-both");
+    fs::create_dir_all(&both_target).map_err(|e| e.to_string())?;
+    write_file(both_root.join("usr/share/doc/fonts-inter-variable/copyright"), b"License: OFL-1.1\nSIL Open Font License\n")?;
+    write_file(both_root.join("usr/share/fonts/truetype/inter-vf/InterVariable.ttf"), b"\x00\x01\x00\x00inter-vf")?;
+    write_file(both_root.join("usr/share/doc/fonts-liberation/copyright"), b"License: SIL-OFL-1.1\nSIL Open Font License\n")?;
+    write_file(both_root.join("usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"), b"\x00\x01\x00\x00lib-reg")?;
+    let both_out = run_stage(&both_root, &both_target, Some("1"))?;
+    assert!(
+        both_out.status.success(),
+        "fonts-inter-variable staging failed:\n{}\n{}",
+        String::from_utf8_lossy(&both_out.stdout),
+        String::from_utf8_lossy(&both_out.stderr)
+    );
+    let both_stdout = String::from_utf8_lossy(&both_out.stdout);
+    let both_stderr = String::from_utf8_lossy(&both_out.stderr);
+    assert!(both_stderr.is_empty(), "expected zero warnings when staging fonts-inter-variable, got:\n{both_stderr}");
+    assert!(both_stdout.contains("staged Linux SIL OFL UI face (Inter)"), "unexpected stdout:\n{both_stdout}");
+    assert!(both_stdout.contains("REQUIRED=1"), "expected CURVEBOOK_FONTS_REQUIRED=1:\n{both_stdout}");
+    let stage_dir = both_target.join("linux-fonts-stage");
+    assert_eq!(fs::read_to_string(stage_dir.join("fonts/manifest.txt")).map_err(|e| e.to_string())?, "Inter/InterVariable.ttf\n");
+    assert!(stage_dir.join("fonts/Inter/InterVariable.ttf").is_file());
+    assert!(stage_dir.join("fonts/Inter/OFL.txt").is_file());
+
+    // 2. Static fonts-inter (.otf) fallback stages Regular + SemiBold + Bold.
+    let otf_root = fx.path.join("sysroot-inter-otf");
+    let otf_target = fx.path.join("target-inter-otf");
+    fs::create_dir_all(&otf_target).map_err(|e| e.to_string())?;
+    write_file(otf_root.join("usr/share/doc/fonts-inter/copyright"), b"License: OFL-1.1\nSIL Open Font License\n")?;
+    for face in ["Inter-Regular.otf", "Inter-SemiBold.otf", "Inter-Bold.otf"] {
+        write_file(otf_root.join("usr/share/fonts/opentype/inter").join(face), b"OTTOinter")?;
+    }
+    let otf_out = run_stage(&otf_root, &otf_target, Some("1"))?;
+    assert!(otf_out.status.success(), "static fonts-inter staging failed: {}", String::from_utf8_lossy(&otf_out.stderr));
+    let otf_manifest = fs::read_to_string(otf_target.join("linux-fonts-stage/fonts/manifest.txt")).map_err(|e| e.to_string())?;
+    assert_eq!(otf_manifest, "Inter/Inter-Regular.otf\nInter/Inter-SemiBold.otf\nInter/Inter-Bold.otf\n");
+
+    // 3. Empty sysroot (like bare ubuntu-24.04-arm) fails closed when CURVEBOOK_FONTS_REQUIRED=1.
+    let empty_root = fx.path.join("sysroot-empty");
+    let empty_target = fx.path.join("target-empty");
+    fs::create_dir_all(&empty_root).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&empty_target).map_err(|e| e.to_string())?;
+    let req_fail = run_stage(&empty_root, &empty_target, Some("1"))?;
+    assert!(!req_fail.status.success(), "expected fail-closed exit when CURVEBOOK_FONTS_REQUIRED=1 and no font installed");
+    let req_stderr = String::from_utf8_lossy(&req_fail.stderr);
+    assert!(
+        req_stderr.contains("CURVEBOOK_FONTS_REQUIRED=1") && req_stderr.contains("fonts-inter-variable"),
+        "expected actionable error naming CURVEBOOK_FONTS_REQUIRED and fonts-inter-variable:\n{req_stderr}"
+    );
+
+    // 4. Empty sysroot without CURVEBOOK_FONTS_REQUIRED warns and leaves CURVEBOOK_FONTS_DIR unset.
+    let opt_warn = run_stage(&empty_root, &empty_target, None)?;
+    assert!(opt_warn.status.success(), "expected graceful fallback without CURVEBOOK_FONTS_REQUIRED");
+    assert!(String::from_utf8_lossy(&opt_warn.stderr).contains("no installed SIL OFL UI face"));
+    assert!(String::from_utf8_lossy(&opt_warn.stdout).contains("FONTS_DIR=\n"));
+
+    // 5. packaging/mcpb/package.py --font-licenses-dir bundles OFL-*.txt and fails closed when missing.
+    let fake_cli = fx.path.join("curvebook-cli");
+    write_file(fake_cli.clone(), b"\x7fELF_clean_cli_stub")?;
+    let lic_dir = fx.path.join("font-lics");
+    write_file(lic_dir.join("OFL-Inter.txt"), b"SIL Open Font License 1.1\nCopyright (c) The Inter Project Authors\n")?;
+    let mcpb_out = fx.path.join("mcpb-out");
+    fs::create_dir_all(&mcpb_out).map_err(|e| e.to_string())?;
+    let mcpb_ok = Command::new("python3")
+        .arg(root.join("packaging/mcpb/package.py"))
+        .args(["--platform", "linux", "--arch", "aarch64", "--version", "0.1.0-beta.3", "--binary"])
+        .arg(&fake_cli)
+        .arg("--output-dir")
+        .arg(&mcpb_out)
+        .arg("--font-licenses-dir")
+        .arg(&lic_dir)
+        .output()
+        .map_err(|e| format!("run packaging/mcpb/package.py: {e}"))?;
+    assert!(mcpb_ok.status.success(), "mcpb package.py failed:\n{}", String::from_utf8_lossy(&mcpb_ok.stderr));
+    let mcpb_path = mcpb_out.join("curvebook-0.1.0-beta.3-linux-aarch64.mcpb");
+    let mcpb_bytes = fs::read(&mcpb_path).map_err(|e| e.to_string())?;
+    let archive = rawzip::ZipArchive::from_slice(&mcpb_bytes).map_err(|e| format!("parse mcpb zip: {e}"))?;
+    let mut has_ofl = false;
+    let mut entries = archive.entries();
+    while let Some(entry) = entries.next_entry().map_err(|e| format!("read zip entry: {e}"))? {
+        if entry.file_path().as_bytes() == b"docs/OFL-Inter.txt" {
+            has_ofl = true;
+            break;
+        }
+    }
+    assert!(has_ofl, "expected docs/OFL-Inter.txt inside Linux .mcpb archive");
+    let scan = run_release_scan(&["--no-checksums", mcpb_out.to_str().ok_or("non-UTF-8 path")?])?;
+    assert!(scan.status.success(), "release-scan rejected Linux .mcpb with OFL-Inter.txt:\n{}", String::from_utf8_lossy(&scan.stderr));
+
+    let empty_lic_dir = fx.path.join("font-lics-empty");
+    fs::create_dir_all(&empty_lic_dir).map_err(|e| e.to_string())?;
+    let mcpb_fail = Command::new("python3")
+        .arg(root.join("packaging/mcpb/package.py"))
+        .args(["--platform", "linux", "--arch", "aarch64", "--version", "0.1.0-beta.3", "--binary"])
+        .arg(&fake_cli)
+        .arg("--output-dir")
+        .arg(&mcpb_out)
+        .arg("--font-licenses-dir")
+        .arg(&empty_lic_dir)
+        .output()
+        .map_err(|e| format!("run packaging/mcpb/package.py empty check: {e}"))?;
+    assert!(
+        !mcpb_fail.status.success() && String::from_utf8_lossy(&mcpb_fail.stderr).contains("OFL-*.txt"),
+        "expected fail-closed error when --font-licenses-dir has no OFL-*.txt: {}",
+        String::from_utf8_lossy(&mcpb_fail.stderr)
+    );
+
+    Ok(())
 }

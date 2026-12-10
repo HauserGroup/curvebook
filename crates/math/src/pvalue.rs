@@ -314,6 +314,45 @@ mod tests {
     }
 
     #[test]
+    fn pvalue_format_exact_thresholds_and_stars_boundaries() {
+        // new_custom filters non-finite and non-positive scientific_below cutoffs.
+        assert_eq!(PValueFormat::new_custom(2, Some(0.0)), PValueFormat::Custom { decimals: 2, scientific_below: None });
+        assert_eq!(PValueFormat::new_custom(2, Some(-1e-3)), PValueFormat::Custom { decimals: 2, scientific_below: None });
+        assert_eq!(PValueFormat::new_custom(2, Some(f64::INFINITY)), PValueFormat::Custom { decimals: 2, scientific_below: None });
+        assert_eq!(PValueFormat::new_custom(2, Some(1e-4)), PValueFormat::Custom { decimals: 2, scientific_below: Some(1e-4) });
+
+        // stars_at_alpha uses inclusive p <= alpha and rejects non-finite alpha.
+        assert_eq!(PValueFormat::FourDecimal.stars_at_alpha(0.05, 0.05), "*");
+        assert_eq!(PValueFormat::FourDecimal.stars_at_alpha(0.050_001, 0.05), "ns");
+        assert_eq!(PValueFormat::FourDecimal.stars_at_alpha(0.01, f64::NAN), "ns");
+
+        // FourDecimal exact boundaries.
+        assert_eq!(PValueFormat::FourDecimal.format_p(0.0001), "0.0001");
+        assert_eq!(PValueFormat::FourDecimal.format_p(0.9999), "0.9999");
+        assert_eq!(PValueFormat::FourDecimal.format_p(1.0), "1.0000");
+
+        // Apa exact boundaries.
+        assert_eq!(PValueFormat::Apa.format_p(0.001), ".001");
+        assert_eq!(PValueFormat::Apa.format_p(0.999), ".999");
+        assert_eq!(PValueFormat::Apa.format_p(1.0), "1.000");
+
+        // Nejm lower/upper ceiling and exact boundaries.
+        assert_eq!(PValueFormat::Nejm.format_p(0.0005), "< 0.001");
+        assert_eq!(PValueFormat::Nejm.format_p(0.001), "0.001");
+        assert_eq!(PValueFormat::Nejm.format_p(0.999), "0.999");
+        assert_eq!(PValueFormat::Nejm.format_p(0.9995), "> 0.999");
+        assert_eq!(PValueFormat::Nejm.format_p(1.0), "1.000");
+
+        // Custom scientific_below boundary and floor/ceiling boundaries.
+        let custom = PValueFormat::new_custom(2, Some(1e-4));
+        assert_eq!(custom.format_p(1e-4), "< 0.01");
+        assert_eq!(custom.format_p(0.01), "0.01");
+        assert_eq!(custom.format_p(0.99), "0.99");
+        assert_eq!(custom.format_p(0.995), "> 0.99");
+        assert_eq!(custom.format_p(1.0), "1.00");
+    }
+
+    #[test]
     fn confidence_level_try_from_and_serde_traits_enforced() {
         fn assert_serde<T: serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
         assert_serde::<ConfidenceLevel>();

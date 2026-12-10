@@ -18,7 +18,7 @@ pub enum EquationSegment {
 ///
 /// Unwraps enclosing balanced `$...$` / `$$...$$` math delimiters (preserving currency literals
 /// such as `"$100"` or `"Costs $5 to $10"`), splits top-level `\frac{num}{den}` sequences into
-/// recursive [`EquationSegment::Fraction`] nodes, and parses inline runs via [`parse_markup`].
+/// recursive [`EquationSegment::Fraction`] nodes, and parses inline runs via [`super::parse_markup`].
 /// Empty inline segments are omitted.
 #[must_use]
 pub fn parse_equation_segments(input: &str) -> Vec<EquationSegment> {

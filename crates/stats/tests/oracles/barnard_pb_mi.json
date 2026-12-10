@@ -59,7 +59,7 @@
         },
         {
           "name": "pi_3_1_1_3",
-          "expected": 0.50000000000031353,
+          "expected": 0.5000000000003135,
           "comparator": {
             "kind": "approx",
             "abs_tol": 0.001,
@@ -86,7 +86,7 @@
         },
         {
           "name": "p_1_19_6_14",
-          "expected": 0.048758220852725451,
+          "expected": 0.04875822085272545,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -386,7 +386,7 @@
         },
         {
           "name": "within_variance",
-          "expected": 0.050000000000000003,
+          "expected": 0.05,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -395,7 +395,7 @@
         },
         {
           "name": "between_variance",
-          "expected": 0.021250000000000008,
+          "expected": 0.02125000000000001,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -404,7 +404,7 @@
         },
         {
           "name": "total_variance",
-          "expected": 0.075500000000000012,
+          "expected": 0.07550000000000001,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -422,7 +422,7 @@
         },
         {
           "name": "riv",
-          "expected": 0.51000000000000012,
+          "expected": 0.5100000000000001,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -431,7 +431,7 @@
         },
         {
           "name": "lambda",
-          "expected": 0.33774834437086099,
+          "expected": 0.337748344370861,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-12,
@@ -440,7 +440,7 @@
         },
         {
           "name": "df",
-          "expected": 12.180396862592829,
+          "expected": 12.18039686259283,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -449,7 +449,7 @@
         },
         {
           "name": "fmi",
-          "expected": 0.42499924586225002,
+          "expected": 0.42499924586225,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-11,
@@ -458,7 +458,7 @@
         },
         {
           "name": "t_statistic",
-          "expected": 7.2787452524683891,
+          "expected": 7.278745252468389,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-11,
@@ -467,7 +467,7 @@
         },
         {
           "name": "p_value",
-          "expected": 8.9680270119038453e-06,
+          "expected": 8.968027011903845e-06,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -490,6 +490,683 @@
             "kind": "approx",
             "abs_tol": 1e-10,
             "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_nist_dataplot_example1",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: NIST Dataplot PASSING BABLOK FIT reference page, example program 1 data (n = 8; even slope count, K = 2).",
+      "inputs": {
+        "xs": [
+          7.0,
+          8.3,
+          10.5,
+          9.0,
+          5.1,
+          8.2,
+          10.2,
+          10.3
+        ],
+        "ys": [
+          7.9,
+          8.2,
+          9.6,
+          9.0,
+          6.5,
+          7.3,
+          10.2,
+          10.6
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 0.803321678321678,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 1.8881118881118906,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.70710678118654757,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.69937419913101539,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_nist_dataplot_example2",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: NIST Dataplot PASSING BABLOK FIT reference page, example program 2 data (n = 5; even slope count, one point on the line).",
+      "inputs": {
+        "xs": [
+          10.1,
+          12.2,
+          15.3,
+          14.8,
+          19.1
+        ],
+        "ys": [
+          10.5,
+          12.1,
+          15.5,
+          15.0,
+          19.5
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 1.0232558139534884,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": -0.14418604651162958,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.96394524366487511,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_benchmark_16pt",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: Same inputs as passing_bablok_16pt_benchmark (even slope count with equal middle slopes).",
+      "inputs": {
+        "xs": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0,
+          9.0,
+          10.0,
+          12.0,
+          14.0,
+          16.0,
+          18.0,
+          20.0,
+          22.0
+        ],
+        "ys": [
+          3.4,
+          5.1,
+          6.8,
+          9.3,
+          10.6,
+          13.1,
+          14.9,
+          17.4,
+          18.8,
+          21.3,
+          24.7,
+          29.2,
+          32.8,
+          37.5,
+          41.0,
+          45.2
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 1.0999999999999996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.26726124191242445,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.99999970412847206,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_kpos_10pt",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: Same inputs as passing_bablok_kpos_and_quadratic_cusum K = 1 data (odd slope count).",
+      "inputs": {
+        "xs": [
+          1.0,
+          2.0,
+          3.0,
+          4.5,
+          5.0,
+          6.0,
+          7.5,
+          9.0,
+          11.0,
+          13.0
+        ],
+        "ys": [
+          2.1,
+          4.5,
+          5.8,
+          11.2,
+          9.0,
+          12.4,
+          15.1,
+          18.3,
+          22.5,
+          26.2
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.0181818181818181,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.10909090909090935,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.63245553203367599,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.8186211744710058,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_tied_x_vertical_pairs",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: Tied x with one upward and one downward vertical pair (dyadic values).",
+      "inputs": {
+        "xs": [
+          1.0,
+          2.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          6.0,
+          7.0
+        ],
+        "ys": [
+          1.25,
+          1.875,
+          2.5,
+          3.125,
+          3.875,
+          5.25,
+          6.25,
+          5.75,
+          7.125
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 0.98958333333333326,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.19791666666666696,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.35355339059327379,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.99963329215772778,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_exact_minus_one_slope",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: One pair with a slope of exactly -1, which is excluded (dyadic values).",
+      "inputs": {
+        "xs": [
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0,
+          8.0
+        ],
+        "ys": [
+          1.125,
+          2.25,
+          2.875,
+          4.25,
+          3.25,
+          6.125,
+          7.25,
+          7.75
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.40824829046386302,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.99625519237939875,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_duplicate_points",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: Two identical (x, y) points, whose pair is excluded.",
+      "inputs": {
+        "xs": [
+          1.0,
+          2.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          7.0
+        ],
+        "ys": [
+          1.0,
+          2.125,
+          2.125,
+          2.875,
+          4.25,
+          4.75,
+          6.25,
+          6.875
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.0625,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.35355339059327379,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.99963329215772778,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_tau_seeded_40pt",
+      "kind": "tool",
+      "source": "crates/stats/tests/reference/scipy_statsmodels_oracles.py update_passing_bablok_tool_cases: slope as the root of scipy.stats.kendalltau(x + y, y - m x) (Dufey 2020, Int J Biostat 16(2):20190157, Table 1), intercept median(y - b x); CUSUM via scipy.stats.ks_2samp scaled by sqrt(l L / (l + L)) with p from scipy.stats.kstwobign (Passing & Bablok 1983, pp. 719-720). Data: 40 points, x ~ U(1, 100), y = 1.03 x + 0.5 + N(0, (0.05 x)^2), rounded to 1/64 (Python random.Random(20261209)).",
+      "inputs": {
+        "xs": [
+          29.484375,
+          77.078125,
+          38.078125,
+          97.578125,
+          54.703125,
+          28.265625,
+          63.734375,
+          77.203125,
+          33.78125,
+          79.703125,
+          77.265625,
+          84.59375,
+          20.078125,
+          19.984375,
+          88.546875,
+          16.65625,
+          90.640625,
+          73.78125,
+          43.5,
+          63.171875,
+          28.265625,
+          56.9375,
+          44.25,
+          25.84375,
+          27.734375,
+          24.625,
+          81.25,
+          15.9375,
+          75.71875,
+          58.046875,
+          59.390625,
+          89.5,
+          89.765625,
+          38.359375,
+          4.609375,
+          58.15625,
+          79.671875,
+          50.71875,
+          59.140625,
+          19.671875
+        ],
+        "ys": [
+          30.359375,
+          82.0,
+          39.03125,
+          100.015625,
+          56.875,
+          28.203125,
+          72.40625,
+          76.1875,
+          37.109375,
+          87.171875,
+          84.171875,
+          85.515625,
+          19.265625,
+          19.015625,
+          92.1875,
+          17.265625,
+          95.390625,
+          79.90625,
+          45.40625,
+          64.6875,
+          29.796875,
+          56.484375,
+          43.515625,
+          29.234375,
+          30.625,
+          27.28125,
+          80.203125,
+          16.21875,
+          76.8125,
+          67.375,
+          57.40625,
+          94.34375,
+          92.34375,
+          40.59375,
+          5.40625,
+          61.296875,
+          80.890625,
+          51.671875,
+          62.015625,
+          21.828125
+        ]
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 1.0367295153053031,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.23558590864195139,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_statistic",
+          "expected": 0.47434164902525716,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "cusum_p",
+          "expected": 0.97803593531596222,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "passing_bablok_false_positive_rate_equal_cvs",
+      "kind": "published",
+      "source": "Passing & Bablok (1984), J Clin Chem Clin Biochem 22(6):431-445, Table 1 (p. 435): actual probability of a false positive test of beta = 1 for procedure P1, n = 40, gamma = 5%, uniform sampling, normal errors, no extreme values; simulation model on p. 434.",
+      "inputs": {
+        "n": 40,
+        "replications": 4000,
+        "seed": 1984,
+        "range_c": [
+          4.0,
+          4.0,
+          4.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "cv_percent": [
+          2.0,
+          7.0,
+          13.0,
+          2.0,
+          7.0,
+          10.0
+        ]
+      },
+      "notes": "Rows with CVx = CVy only. x* equidistant on [1/c, 1], y* = x*, errors N(0, (CV x*)^2) on both methods. Tolerance 0.03 = the paper's stated accuracy of +/-2 percentage points (p. 435) plus about three Monte Carlo standard errors of 4000 replications (sqrt(0.05 * 0.95 / 4000) = 0.0034).",
+      "assertions": [
+        {
+          "name": "rate_c4_cv2",
+          "expected": 0.04,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.03
+          }
+        },
+        {
+          "name": "rate_c4_cv7",
+          "expected": 0.05,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.03
+          }
+        },
+        {
+          "name": "rate_c4_cv13",
+          "expected": 0.06,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.03
+          }
+        },
+        {
+          "name": "rate_c2_cv2",
+          "expected": 0.05,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.03
+          }
+        },
+        {
+          "name": "rate_c2_cv7",
+          "expected": 0.05,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.03
+          }
+        },
+        {
+          "name": "rate_c2_cv10",
+          "expected": 0.04,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.03
           }
         }
       ]

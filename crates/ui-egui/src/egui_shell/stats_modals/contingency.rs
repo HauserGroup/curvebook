@@ -224,6 +224,7 @@ pub(super) fn render_competing_risks_design(
     if let Some(rho) = form.segmented_row([
         SegmentItem::new("edit.cr.rho.0", "rho = 0 (Gray log-rank)", 0.0_f64, (cr.gray_rho - 0.0).abs() < 1e-9),
         SegmentItem::new("edit.cr.rho.1", "rho = 1 (early-time weight)", 1.0_f64, (cr.gray_rho - 1.0).abs() < 1e-9),
+        SegmentItem::new("edit.cr.rho.neg1", "rho = -1 (late-time weight)", -1.0_f64, (cr.gray_rho + 1.0).abs() < 1e-9),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::CompetingRisks(c) = kind {

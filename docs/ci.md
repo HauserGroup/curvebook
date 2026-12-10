@@ -56,7 +56,7 @@ finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
 `timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls
 fail fast instead of hitting the 40-minute job limit. The setup action also installs `clang` and `lld` on Linux for faster
 linking. Later test failures therefore do not discard the completed build cache.
-Only the build job writes that shared debug cache (`ci-build`), and the
+Only the build job writes that shared debug cache (`ci-build`, on `main` pushes), and the
 parallel `release-performance` job reads and (on `main`) writes a separate
 `ci-release` cache so release benchmarks compile independently of `build`.
 Native correctness and performance jobs download the exact archive produced for
@@ -69,9 +69,9 @@ full test archives reclaim unused preinstalled runner SDK directories beforehand
 so cold-cache compilations and multi-gigabyte archive extractions do not exhaust
 runner disk space. Uploaded archives are removed before the build cache is
 saved, avoiding a second cached copy. Artifacts are retained for two days, and
-`prune-caches` on `main` prunes superseded `ci-build`, `ci-release`, and Windows
-Store (`msix-*`) caches plus stale PR caches to stay under GitHub's 10 GB cache
-cap.
+`prune-caches` on `main` prunes superseded `ci-build`, `ci-release`, release
+platform (`linux`/`windows`/`macos`/`freebsd`), `renders`, and Windows Store
+(`msix-*`) caches plus stale PR caches to stay under GitHub's 10 GB cache cap.
 
 The hosted correctness job fetches the locked workspace dependencies for audit
 tests that call Cargo metadata offline, including dependencies for other targets.
@@ -163,6 +163,14 @@ and performs no document mutation.
   - **Fails on:** generator execution errors, missing or extra case files/cases/assertions, changed case `kind` or assertion `comparator`, `exact`/type/list-length/non-finite (`NaN`/`+Inf`/`-Inf`) mismatches, or numeric drift exceeding `allowed_abs + allowed_rel * max(|old|, |new|)` where `allowed_abs` / `allowed_rel` combine a floor (`atol = 1e-11`, `rtol = 1e-9`) with `0.1 * comparator_tol` for non-exact comparators (`abs`, `rel`, `approx`, `lre`).
   - **Informational only:** sub-tolerance floating-point jitter is summarized per file (perturbed value count, max absolute error, max relative error, worst assertion) without failing the run.
   - For local verification without leaving float-jitter edits in the working tree, run `python3 crates/testkit/reference/check_oracle_drift.py --restore` (or `--check-only` to compare on-disk case files against `git show HEAD:<path>`).
+
+## Weekly fuzzing, coverage, and mutation testing
+
+Three non-blocking weekly (`schedule`, Sundays) and `workflow_dispatch` workflows complement `ci.yml` and `oracles.yml` without adding PR latency or writing multi-GB Rust build caches against the 10 GB cache cap:
+
+- [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs `cargo-fuzz` (libFuzzer on nightly) against the standalone `fuzz/` crate (excluded from the root workspace in `Cargo.toml`) for `open_archive`, `import_pzfx`, `import_foreign_archive` (`.prism` files via `FormatRegistry`), `import_xlsx`, `import_csv`, `parse_xml`, and `fit_dsl`, caching only minimized per-target corpora and failing with uploaded crash artifacts if any target panics, hangs (`-timeout=5`), or exceeds `-rss_limit_mb=2048`.
+- [`.github/workflows/coverage.yml`](../.github/workflows/coverage.yml) runs `cargo-llvm-cov` on the core headless crates (`math`, `stats`, `fit`, `transform`, `format`, `doc`, `engine`), publishing an informational crate summary to `$GITHUB_STEP_SUMMARY` and an HTML report artifact (14-day retention) with no percentage gate.
+- [`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) runs diff-scoped `cargo-mutants` (`--in-diff`) over the last 7 days of changes in `crates/{math,stats,fit,transform}/src`, publishing an informational caught/missed/timeout summary and artifact (14-day retention).
 
 ## Local verification policy
 

@@ -1346,6 +1346,7 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::scan_util::test_support::{TestDir, zip_bytes};
     use curvebook_platform::sha256::sha256_hex;
     use std::path::{Path, PathBuf};

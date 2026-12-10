@@ -104,8 +104,8 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
             super::compare_groups::validate_multiplicity_spec_semantics(multiplicity, true, true)?;
         }
-        AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() || cr.gray_rho < 0.0 => {
-            return Err(bad_input("`gray_rho` must be finite and >= 0"));
+        AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() => {
+            return Err(bad_input("`gray_rho` must be finite"));
         }
         _ => {}
     }
@@ -398,6 +398,9 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
             apply_reference_levels(norm, &mut spec.reference_levels)?;
         }
         AnalysisKind::Multivariate(spec) => apply_multivariate_custom_overrides(spec, norm)?,
+        AnalysisKind::CompetingRisks(spec) if !spec.gray_rho.is_finite() => {
+            return Err(bad_input("`gray_rho` must be finite"));
+        }
         _ => {}
     }
     Ok(())

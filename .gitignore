@@ -3,6 +3,9 @@
 /plan/*
 !/plan/curvebook-rename.md
 /target
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus
 /dist
 /mutants.out*
 /corpus

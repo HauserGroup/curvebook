@@ -450,10 +450,10 @@ pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, String> {
 /// Validate a Windows SDDL security descriptor string for a private directory or token file.
 ///
 /// Enforces:
-/// - Trusted owner (`O:`) in `{current_user_sid, BA, S-1-5-32-544, SY, S-1-5-18}` (case-insensitive).
+/// - Trusted owner (`O:`) in `{current_user_sid, BA, LA, S-1-5-32-544, SY, S-1-5-18}` (case-insensitive).
 /// - Explicit DACL (`D:`) section present and not `D:NO_ACCESS_CONTROL`.
 /// - Every Allow ACE (`A`, `OA`, `XA`, `ZA`) grants access only to trustees in
-///   `{current_user_sid, SY, S-1-5-18, BA, S-1-5-32-544, OW, S-1-3-4}` (plus `CO` / `S-1-3-0` on
+///   `{current_user_sid, SY, S-1-5-18, BA, LA, S-1-5-32-544, OW, S-1-3-4}` (plus `CO` / `S-1-3-0` on
 ///   [`WindowsPrivateObjectKind::Directory`] only when the `IO` inherit-only flag is present).
 /// - For [`WindowsPrivateObjectKind::TokenFileCreated`], additionally requires a protected DACL
 ///   (`P` flag), zero inherited (`ID`) Allow ACEs, and at least one Allow ACE.
@@ -674,6 +674,7 @@ pub(crate) fn ensure_unix_strict_private_dir(dir: &Path, uid: u32, label: &str) 
 
 /// Pure table checker verifying whether `gid` is a single-user private group (UPG) belonging
 /// exclusively to `uid` based on `/etc/passwd` and `/etc/group` contents (`CB-632`).
+#[cfg(any(unix, test))]
 fn is_single_user_private_group_in_tables(uid: u32, gid: u32, passwd: &str, group: &str) -> bool {
     let mut owner_name: Option<&str> = None;
     let mut owner_primary_gid: Option<u32> = None;
@@ -1457,6 +1458,7 @@ fn is_allow_ace_type(ace_type: &str) -> bool {
 fn is_allowed_sddl_owner(owner: &str, current_user_sid: &str) -> bool {
     owner.eq_ignore_ascii_case(current_user_sid)
         || owner.eq_ignore_ascii_case("BA")
+        || owner.eq_ignore_ascii_case("LA")
         || owner.eq_ignore_ascii_case("S-1-5-32-544")
         || owner.eq_ignore_ascii_case("SY")
         || owner.eq_ignore_ascii_case("S-1-5-18")
@@ -1467,6 +1469,7 @@ fn is_allowed_sddl_trustee(trustee: &str, current_user_sid: &str) -> bool {
         || trustee.eq_ignore_ascii_case("SY")
         || trustee.eq_ignore_ascii_case("S-1-5-18")
         || trustee.eq_ignore_ascii_case("BA")
+        || trustee.eq_ignore_ascii_case("LA")
         || trustee.eq_ignore_ascii_case("S-1-5-32-544")
         || trustee.eq_ignore_ascii_case("OW")
         || trustee.eq_ignore_ascii_case("S-1-3-4")
@@ -1511,6 +1514,12 @@ mod tests {
 
         let elevated = format!("O:BAG:S-1-5-21-1-2-3-513D:PAI(A;OICI;FA;;;{USER_SID})(A;OICI;FA;;;S-1-5-18)(A;OICI;FA;;;S-1-5-32-544)(A;;FR;;;OW)");
         assert_eq!(validate_windows_private_sddl(&elevated, USER_SID, WindowsPrivateObjectKind::Directory), Ok(()));
+
+        // Built-in local Administrator (RID -500, e.g. GitHub Actions runneradmin) is abbreviated
+        // as `LA` by ConvertSecurityDescriptorToStringSecurityDescriptorW.
+        let local_admin_sid = "S-1-5-21-305700462-3032579219-2959144209-500";
+        let local_admin_dir = "O:LAG:S-1-5-21-305700462-3032579219-2959144209-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)";
+        assert_eq!(validate_windows_private_sddl(local_admin_dir, local_admin_sid, WindowsPrivateObjectKind::Directory), Ok(()));
     }
 
     #[test]

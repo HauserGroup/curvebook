@@ -125,7 +125,7 @@ pub struct CifCohortResult {
 pub struct GrayTestResult {
     /// Label of the tested cause (`"Primary event"` or `"Competing event"`).
     pub cause_label: String,
-    /// Weight exponent $\rho \ge 0$ (`0.0` = unweighted Gray test).
+    /// Weight exponent $\rho$ (`0.0` = unweighted Gray test; $\rho > 0$ weights early and $\rho < 0$ late differences).
     pub rho: f64,
     /// Asymptotic $\chi^2$ test statistic (`f64::NAN` if rank is zero).
     pub chi_square: f64,
@@ -346,7 +346,8 @@ pub fn aalen_johansen_cif(
 ///
 /// Implements the exact subdistribution hazard score vector and martingale variance–covariance
 /// matrix of Gray (1988, Section 2) with weight $w(t) = (1 - \hat{F}_{\text{pool}}(t^-))^\rho$
-/// ($\rho \ge 0$). Reduces identically to the Mantel–Cox log-rank test when no competing events
+/// for any finite $\rho$ (Gray 1988, eq. 3.2): $\rho > 0$ gives more weight to early differences and
+/// $\rho < 0$ to later ones. Reduces identically to the Mantel–Cox log-rank test when no competing events
 /// occur and $\rho = 0$.
 ///
 struct GrayTrajectory {
@@ -593,7 +594,7 @@ fn gray_quadratic_form(score: &[f64], cov: &[Vec<f64>]) -> Result<(f64, f64, f64
 
 /// # Errors
 /// Returns [`StatsError`] when fewer than 2 groups are provided, any observation has an invalid
-/// time, `rho` is negative or non-finite, or `target_cause` is `Censored`.
+/// time, `rho` is non-finite, or `target_cause` is `Censored`.
 pub fn gray_k_sample_test(
     groups: &[(String, Vec<CompetingRiskObservation>)],
     target_cause: CompetingRiskStatus,
@@ -602,7 +603,7 @@ pub fn gray_k_sample_test(
     if matches!(target_cause, CompetingRiskStatus::Censored) {
         return Err(StatsError::InvalidParameter { name: "target_cause", value: 0.0 });
     }
-    if !rho.is_finite() || rho < 0.0 {
+    if !rho.is_finite() {
         return Err(StatsError::InvalidParameter { name: "gray_rho", value: rho });
     }
     if groups.len() < 2 {
@@ -638,6 +639,18 @@ pub fn gray_k_sample_test(
     }
 
     let traj = build_gray_trajectory(&sorted_groups, &ev_times, target_cause, rho);
+    // With rho < 0 a pooled 1 - F(t-) of zero would give an infinite weight. That cannot happen at a
+    // time with subjects still at risk, but report the test as non-estimable rather than propagate it.
+    if traj.score.iter().any(|s| !s.is_finite()) {
+        return Ok(GrayTestResult {
+            cause_label,
+            rho,
+            chi_square: f64::NAN,
+            df: f64::NAN,
+            p_value: f64::NAN,
+            group_scores: groups.iter().map(|(lbl, _)| (lbl.clone(), f64::NAN)).collect(),
+        });
+    }
     let cov = gray_martingale_covariance(&traj);
     let (chi_square, df, p_value) = gray_quadratic_form(&traj.score, &cov)?;
     let group_scores = groups.iter().enumerate().map(|(i, (lbl, _))| (lbl.clone(), traj.score[i])).collect();
@@ -1030,7 +1043,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     {
         return Err(StatsError::InvalidParameter { name: "competing_event_code", value: cc });
     }
-    if !cr_spec.gray_rho.is_finite() || cr_spec.gray_rho < 0.0 {
+    if !cr_spec.gray_rho.is_finite() {
         return Err(StatsError::InvalidParameter { name: "gray_rho", value: cr_spec.gray_rho });
     }
 
