@@ -56,8 +56,11 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 | `fit_curve` | Fitted curves, distribution overlays | `1.5` | varies by family |
 | `reference` | Identity lines, thresholds, zero lines, cut heights, quartile rules | `0.75`, dashed | `0.4`–`0.9` by family |
 | `grid` | Gridlines, when on | `0.5`, dotted, `20%–25%` black on white paper (within `15%–45%`, Heer & Bostock, 2010) | `0.5`, dotted, light grey (only on additional ticks; graphs have no general gridlines) |
+| `arrow` | Arrow annotations, PCA loading vectors | `1.0`; filled head `5.5 × 4.5` stem widths (length × width), at least `3 pt` long and at most `60 %` of the arrow | annotation `1.25` with a fixed `7 × 6 pt` head; PCA `1.35` with a fixed `6.5 × 5.6 pt` head |
+| `leader` | Lines from a label to its point | `0.5`, no head | `0.65` (volcano labels) |
 
 - **F2.4 Stroke floor.** No stroke on figure paper is thinner than `0.25 pt` at final size, judged at the resolved export size as in `F2.3`. *Check: `preflight_check_scene` (existing; export scale `FD12`).*
+- **F2.12 One arrow.** Every arrow in a figure is drawn by one shared routine from the `arrow` role: a filled triangular head sized from the stem width, so a thinner arrow gets a smaller head, and a stem that stops at the head's base so the tip stays sharp. Open (`V`-shaped) and swept-wing heads are not offered, because the white space they trap draws the eye (Wong, 2011a). *Check: planned chart test (`FD21`): one routine; head size scales with stem width; no stem ink past the tip.*
 
 ### 2.3 Markers and spacing
 
@@ -107,7 +110,7 @@ These rules follow the layered grammar of graphics (Wickham, 2010): defaults inh
 - **F4.7 Not by colour alone.** Series stay distinguishable in grayscale and under colour-vision deficiency: markers differ by shape (`F2.5`), and lines SHOULD differ by dash when more than one line series shares a graph in the Monochrome Print palette (Wong, 2010a). *Check: palette CVD tests (`V10.1`); review.*
 - **F4.8 Connect only ordered or paired points.** Connecting lines join points only when the axis is ordered (numeric, time, or ordinal) or the observations are paired (`BeforeAfterLines` on repeated measures), because a line implies continuity or a trajectory (Wong, 2010c). Default column and grouped graphs MUST NOT connect summaries across unordered categories. *Check: `default_gdo_for_archetype` in `crates/doc/src/graph.rs` and `column_grouped/items.rs`; review.*
 - **F4.9 Break connecting lines at gaps.** A connecting line MUST break at a missing, excluded, or hidden value rather than bridging across it, so a gap is never read as an observation. Replicate trajectories already break at missing cells; summary-mean connecting lines and hidden rows MUST do the same (`FD17`), while saved graphs keep today's bridging under `F2.11` until updated. *Check: chart suite tests for replicate trajectories (existing) and planned summary-mean gap and hidden-row tests (`FD17`).*
-- **F4.10 Colour maps put weight where the data does.** Readers take whatever stands out as what matters, and a display that makes the wrong variable stand out leads them to wrong answers (Hegarty, Canham & Fabrikant, 2010; Wong, 2011). In a continuous colour map, visual weight comes mostly from lightness, so:
+- **F4.10 Colour maps put weight where the data does.** Readers take whatever stands out as what matters, and a display that makes the wrong variable stand out leads them to wrong answers (Hegarty, Canham & Fabrikant, 2010; Wong, 2011b). In a continuous colour map, visual weight comes mostly from lightness, so:
   - **Sequential maps:** OKLab lightness MUST increase at every step from the low end to the high end.
   - **Diverging maps:** stops at mirrored positions SHOULD match in OKLab lightness to within `0.05`, so neither direction looks stronger than the other. A built-in diverging map that does not MUST be labelled as unbalanced wherever it is offered.
   - **Custom ramps** are the user's choice and are not checked.
@@ -174,6 +177,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 
 - **F5.8 Label directly where it fits.** When a graph has two to four line or curve series, the series SHOULD be labelled at their line ends instead of through a legend, if the labels fit without colliding; otherwise the legend stays. *Check: planned (`FD7`).*
 - **F5.9 Small data may be a table.** For a handful of numbers (roughly 20 or fewer), a table shows values more precisely than a graph (Tufte, 2001). CurveBook does not force this, but a layout MAY place a live results table next to or instead of a graph (`LayoutItem::LiveTable`). *Check: review.*
+- **F5.12 Arrowheads mean direction.** An arrowhead tells the reader that something moves, changes, or causes something; people describe diagrams with arrows in terms of what happens, and diagrams without them in terms of how they are built (Heiser & Tversky, 2006). Arrowheads are used only for direction, sequence, or vectors (PCA loadings, user arrows). Lines that tie a label to its point use the `leader` role: a plain line, or a small dot at the point end, never an arrowhead. *Check: review (volcano leaders meet this today).*
 
 ### 5.4 Advice, not enforcement
 
@@ -191,7 +195,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   | Colour | Palette, paper fill |
   | Frame and axes | Canvas size, frame preset, `axis` and `grid` strokes, tick direction and tick-label visibility, break ornaments, `title`, `axis_title`, and `tick` type roles |
   | Error bars and legend | `error_bar` stroke and caps, legend visibility and border, `legend` type role |
-  | Marks and annotations (new) | Marker size, outline, and shape cycle; `data_line`, `fit_curve`, and `reference` strokes; `annotation` and `dense` type roles; spacing scale |
+  | Marks and annotations (new) | Marker size, outline, and shape cycle; `data_line`, `fit_curve`, `reference`, `arrow`, and `leader` strokes; `annotation` and `dense` type roles; spacing scale |
 
   - **Parameters.** The first three groups keep today's parameters (`clone_palette`, `clone_frame_and_axes`, `clone_error_bars_and_legend`); the fourth adds one.
   - **Inheritance.** Within a copied group, the target takes the donor's graph-level setting as stored: where the donor inherits a value, the target inherits too, and where the donor overrides, the target gets the same override. When donor and target use different style profiles (`F2.11`), copied fields are written to the target as explicit values, so the target matches the donor without changing its profile.
@@ -251,6 +255,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] Series can be told apart in grayscale (F4.7).
 - [ ] In a colour-mapped figure, the values that matter are the ones that stand out, diverging maps centre on their reference value, and points stay visible at the light end of the map (F4.10–F4.13).
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
+- [ ] Arrowheads appear only where something has a direction; label leaders are plain lines (F5.12), and every arrow has the same proportions (F2.12).
 - [ ] Areas and angles are proportional to the values they show (F5.1).
 - [ ] Repeated panels of one design share their axis ranges, the same group name keeps the same colour and marker across panels on the page, and panel letters follow reading order (F5.3, F6.4, F6.5).
 - [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
@@ -284,6 +289,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 | `FD18` | F4.10, F4.11 | Lightness tests check Batlow and Lipari only at their ends (both increase at every step when measured), and no test checks diverging maps. PuOr's ends differ by about `0.20` in OKLab lightness (purple `0.24`, orange `0.44`), so its purple side looks stronger, and nothing labels it as unbalanced. The inspector's colour-map picker labels Berlin plain "Berlin", dropping the dark-centre note that `ColormapId::label` carries. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD19` | F4.13, F5.10 | `resolve_heatmap_ramp` (`heatmap_grid.rs`) and `ColorChannelMapping::Continuous` (`graph.rs`) map user-chosen diverging ramps across `[min, max]` with no reference centre, so asymmetric data such as `[-2, 10]` place neutral at `+4`; colour bars label only the ends and not the centre; and one-sided diverging data raise no advisory warning. Coordinate with `R24.1`'s 3-stop diverging midpoint. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD20` | F2.5 | `build_marker_path` (`crates/chart/src/markers.rs`) inscribes every shape in `±r`, so at the same `size_pt` a square (`4.00 r²`) has `3.1×` the area of a triangle (`1.30 r²`) and `2.0×` the area of a diamond (`2.00 r²`); and `GROUP_SHAPES` in `crates/chart/src/multivariate_layout/multivariate.rs` includes `MarkerShape::Star`. | [`R24.5`](ROADMAP.md#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) |
+| `FD21` | F2.12 | Two routines draw arrows with different, fixed proportions: `render_line_or_arrow_annotation` (`crates/chart/src/scales/annotations.rs`, `1.25 pt` stem, `7 × 6 pt` head) and the PCA loading vectors (`pca_biplot.rs`, `1.35 pt` stem, `6.5 × 5.6 pt` head). Head size does not follow stem width, `GraphAnnotation::LineOrArrow` has no width setting, and the annotation stem runs to the tip with a round cap, so it extends about `0.6 pt` past the point. | [`R24.5`](ROADMAP.md#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) |
 
 ---
 
@@ -307,6 +313,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Gehlenborg, N. & Wong, B. (2012).** Points of view: Mapping quantitative data to color. *Nature Methods* **9**(8), 769. <https://doi.org/10.1038/nmeth.2134>
 - **Heer, J. & Bostock, M. (2010).** Crowdsourcing graphical perception: Using Mechanical Turk to assess visualization design. *Proceedings of the SIGCHI Conference on Human Factors in Computing Systems (CHI '10)*, 203–212. <https://doi.org/10.1145/1753326.1753357>
 - **Hegarty, M., Canham, M. S. & Fabrikant, S. I. (2010).** Thinking about the weather: How display salience and knowledge affect performance in a graphic inference task. *Journal of Experimental Psychology: Learning, Memory, and Cognition* **36**(1), 37–53. <https://doi.org/10.1037/a0017683>
+- **Heiser, J. & Tversky, B. (2006).** Arrows in comprehending and producing mechanical diagrams. *Cognitive Science* **30**(3), 581–592. <https://doi.org/10.1207/s15516709cog0000_70>
 - **Inbar, O., Tractinsky, N. & Meyer, J. (2007).** Minimalism in information visualization: Attitudes towards maximizing the data-ink ratio. *Proceedings of the 14th European Conference on Cognitive Ergonomics (ECCE '07)*, 185–188. <https://doi.org/10.1145/1362550.1362587>
 - **ISO 80000-1:2022.** *Quantities and units — Part 1: General.* International Organization for Standardization.
 - **ISO 80000-2:2019.** *Quantities and units — Part 2: Mathematics.* International Organization for Standardization.
@@ -321,4 +328,5 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Wong, B. (2010a).** Points of view: Color coding. *Nature Methods* **7**(8), 573. <https://doi.org/10.1038/nmeth0810-573>
 - **Wong, B. (2010b).** Points of view: Design of data figures. *Nature Methods* **7**(9), 665. <https://doi.org/10.1038/nmeth0910-665>
 - **Wong, B. (2010c).** Points of view: Gestalt principles (Part 1). *Nature Methods* **7**(11), 863. <https://doi.org/10.1038/nmeth1110-863>
-- **Wong, B. (2011).** Points of view: Salience to relevance. *Nature Methods* **8**(11), 889. <https://doi.org/10.1038/nmeth.1762>
+- **Wong, B. (2011a).** Points of view: Arrows. *Nature Methods* **8**(9), 701. <https://doi.org/10.1038/nmeth.1676>
+- **Wong, B. (2011b).** Points of view: Salience to relevance. *Nature Methods* **8**(11), 889. <https://doi.org/10.1038/nmeth.1762>
