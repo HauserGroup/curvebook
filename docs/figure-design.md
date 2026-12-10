@@ -22,6 +22,7 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 - **F1.4 Data over decoration.** The main comparison is encoded as position on a common scale (`V10.2`), and ink goes to data (`V10.3`). Gridlines, frames, fills, and shading are off or quiet by default ([§5](#5-integrity-ink-and-density)). *Check: review.*
 - **F1.5 Honest by default.** A default figure never hides data, invents a result, or misleads with an axis ([§4](#4-honest-defaults)). *Check: per rule.*
 - **F1.6 Unify before restyling.** Where graph families disagree today, the target value is the one most families already use. Changes to the overall look go through reference renders ([§8](#8-verification)), not through a single family. *Check: review.*
+- **F1.7 Familiar on the surface, consistent underneath.** Graph types, the graph gallery, and the inspector keep the shapes scientists already know from desktop graphing tools. Consistency and polish come from the shared model underneath ([§2](#2-figure-style)), not from new workflows; a change to how users build a graph needs its own reason, stated in the pull request. *Check: review.*
 
 ---
 
@@ -63,6 +64,15 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 - **F2.5 Markers.** Default marker diameter `5 pt` with a `1.0 pt` outline; series cycle shapes in the order circle, square, triangle up, triangle down, diamond, hexagon. *Check: `MarkerStyle::default` and `default_marker_shape` (existing); review.*
 - **F2.6 Spacing scale.** Gaps and padding inside a figure (legend padding, swatch gaps, card insets, label offsets, bracket steps) come from one scale: `2`, `4`, `6`, `8`, `12 pt`. *Check: planned (`FD1`). Today these are ad hoc values between `2` and `13 pt`.*
 
+### 2.4 Shared structure and output
+
+These rules follow the layered grammar of graphics (Wickham, 2010): defaults inherit through layers, and guides are the inverse of the scales that map data.
+
+- **F2.7 Defaults cascade.** Style resolves in one order: built-in default, then project, then graph, then series, then single element. A user overrides only what they care about, and any override can be reset to the value it inherits. *Check: planned (`FD1`).*
+- **F2.8 Guides come from scales.** Axes, tick marks and labels, legends, and colour bars are drawn by shared code from the scale that maps the data. A graph family supplies legend entries and scale settings; it does not draw its own legend, colour bar, or tick labels. *Check: planned (`FD8`).*
+- **F2.9 One position adjustment system.** Side-by-side, stacked, and jittered or beeswarm placement share one implementation and one set of spacing values across column, grouped, contingency, histogram, and multivariate graphs. *Check: planned (`FD9`).*
+- **F2.10 Crisp raster output.** In PNG and TIFF export, axis lines, tick marks, and bar edges that run horizontally or vertically snap to the device pixel grid, so a `1 pt` line stays sharp at every resolution. Curves, markers, and text stay anti-aliased, and vector exports are never snapped. *Check: planned (`FD10`).*
+
 ---
 
 ## 3. Typography
@@ -71,6 +81,7 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 - **F3.2 Axis titles name a quantity and its unit.** Default and suggested axis titles read `Quantity (unit)` in sentence case, for example `Concentration (µM)`. Quantity symbols are italic and units upright (ISO 80000-1, ISO 80000-2). *Check: review.*
 - **F3.3 Consistent tick labels.** All tick labels on one axis use the same number format and the same number of decimals; negative values use the true minus (`V10.4`). *Check: chart suite tick tests; review.*
 - **F3.4 Horizontal by default.** Text is horizontal except the Y-axis title (rotated `90°`) and category labels that would otherwise collide (`45°` or `90°`, chosen automatically). *Check: review.*
+- **F3.5 Nice ticks.** Linear tick steps are 1, 2, or 5 × 10ⁿ, autoranged axes end on a tick, and colliding tick labels are thinned rather than overlapped. *Check: chart suite tick tests (`nice_linear_step`, `crates/chart/src/scales/ticks.rs`).*
 
 ---
 
@@ -123,6 +134,11 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 - **F5.8 Label directly where it fits.** When a graph has two to four line or curve series, the series SHOULD be labelled at their line ends instead of through a legend, if the labels fit without colliding; otherwise the legend stays. *Check: planned (`FD7`).*
 - **F5.9 Small data may be a table.** For a handful of numbers (roughly 20 or fewer), a table shows values more precisely than a graph (Tufte, 2001). CurveBook does not force this, but a layout MAY place a live results table next to or instead of a graph (`LayoutItem::LiveTable`). *Check: review.*
 
+### 5.4 Advice, not enforcement
+
+- **F5.10 Warn, don't block.** CurveBook flags likely design mistakes as advisory `ChartWarning`s with a suggested fix and never changes the graph by itself: too many encodings in one panel (suggest separate panels), heavy overplotting (suggest transparency or smaller markers), categories in alphabetical order on a summary graph (offer to order by mean or median), and angle encodings such as pie and donut graphs (note that bars compare more accurately). Advisory warnings look different from error warnings and can be dismissed per graph. *Check: planned (`FD11`).*
+- **F5.11 Say which transform applies.** A log or other nonlinear axis transforms the axis, not the data: fits run on the data values, and fitted curves are sampled in axis space so they stay smooth ([`graphing-and-layouts.md` §3.1](implementation/graphing-and-layouts.md#31-scale-transforms-axisscale)). Methods text and axis labels must not suggest the data were transformed when only the axis was. *Check: review.*
+
 ---
 
 ## 6. Layout pages
@@ -138,7 +154,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 Before a new family or plot kind lands:
 
 1. Pick the encoding from `V10.2` (position on a common scale first) and say in the pull request why if it uses length without a baseline, angle, area, or colour saturation.
-2. Take every size, stroke, marker, and gap from the figure style (`F2.1`). Add a missing role to [§2](#2-figure-style) in the same pull request rather than writing a literal.
+2. Take every size, stroke, marker, and gap from the figure style (`F2.1`), and draw legends, colour bars, ticks, and mark placement through the shared code (`F2.8`, `F2.9`). Add a missing role to [§2](#2-figure-style) in the same pull request rather than writing a literal.
 3. Meet the honest-default and integrity rules in [§4](#4-honest-defaults) and [§5](#5-integrity-ink-and-density), including warnings for points that cannot be drawn and marks proportional to their values.
 4. Add a gallery thumbnail and a reference render ([§8](#8-verification)).
 5. Run the [§9](#9-figure-review-checklist) checklist at final size, in colour and in Monochrome Print.
@@ -151,7 +167,7 @@ Before a new family or plot kind lands:
 |---|---|---|
 | `preflight_check_scene` (graph export, layout export, export dialogs, bottom banner) | No text below `5 pt` and no stroke below `0.25 pt` at final size, after layout scaling | F2.3, F2.4, F6.2 |
 | Palette tests (`crates/palette`) | Colour-vision-safe defaults and CVD simulation | F4.7, `V10.1` |
-| Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F4.2, F4.3, F4.6 |
+| Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F3.5, F4.2, F4.3, F4.6 |
 | `cargo xtask design-tokens` over `crates/chart` (*planned*, `FD1`) | No raw size, stroke, or gap literals in graph-family modules, under a tracked ceiling that only goes down | F1.3, F2.1, F2.6 |
 | Figure reference renders (*planned*, `FD4`) | One canonical figure per graph family at single-column width, regenerated by a command and compared during review. **Not a pass/fail gate.** | F1.1, F1.6, §8 |
 
@@ -171,6 +187,8 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
 - [ ] Areas and angles are proportional to the values they show (F5.1).
 - [ ] Repeated panels of one design share their axis ranges (F5.3).
+- [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
+- [ ] Building the graph used the same steps a scientist would expect from other desktop graphing tools (F1.7).
 
 ---
 
@@ -187,6 +205,10 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 | `FD5` | F5.1 | Variable bubble radii are clamped to a minimum, so values below it are drawn larger than their share, and there is no size legend yet (planned under [`R24.1`](ROADMAP.md#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)). | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
 | `FD6` | F5.3 | No command or default shares axis ranges across graphs; `layout.equalizeScaling` matches plot-area scale only. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
 | `FD7` | F5.8 | Series are labelled only through the legend; there is no direct labelling. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
+| `FD8` | F2.8 | Legends are drawn by a shared renderer in some families, but survival, contingency, and parts-of-whole graphs use their own legend code, volcano plots have their own legend, and there are two colour-bar implementations. Tick values are shared; tick drawing is repeated in several families. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
+| `FD9` | F2.9 | Side-by-side, stacked, and beeswarm placement live in the column and grouped compiler; contingency, histogram side-by-side, and multivariate summaries place marks with their own code. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
+| `FD10` | F2.10 | The CPU rasterizer anti-aliases every stroke without pixel snapping, so straight `1 pt` lines straddle pixel boundaries and export with soft edges. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
+| `FD11` | F5.10 | `ChartWarning` codes report errors only (empty data, failed results, clipping, legend overlap); none of the four advisory checks exists. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-across-graph-families) |
 
 ---
 
@@ -196,7 +218,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 
 1. **Default canvas size.** Change the default canvas to a single-column width (about `252 × 180 pt`, `89 × 63.5 mm`) so `100 %` is final size, or keep `360 × 260 pt` and raise the type sizes to survive scaling. Changing it alters every new graph's look; existing files keep their stored size.
 2. **Text under layout scaling.** Keep uniform scaling (text shrinks with the panel, as today) or hold text and strokes at their final size while the plot area scales.
-3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, or default to a `100 %` stacked bar.
+3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, keep it with the `F5.10` advisory note, or default to a `100 %` stacked bar.
 4. **Graph titles.** Journal figures usually carry their title in the caption. Decide whether new graphs show the `title` role by default.
 
 ---
@@ -215,4 +237,5 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Tufte, E. R. (2001).** *The Visual Display of Quantitative Information* (2nd ed.). Graphics Press.
 - **Tufte, E. R. (2006).** *Beautiful Evidence.* Graphics Press.
 - **Weissgerber, T. L., Milic, N. M., Winham, S. J. & Garovic, V. D. (2015).** Beyond bar and line graphs: Time for a new data presentation paradigm. *PLOS Biology* **13**(4), e1002128. <https://doi.org/10.1371/journal.pbio.1002128>
+- **Wickham, H. (2010).** A layered grammar of graphics. *Journal of Computational and Graphical Statistics* **19**(1), 3–28. <https://doi.org/10.1198/jcgs.2009.07098>
 - **Wilkinson, L. (2005).** *The Grammar of Graphics* (2nd ed.). Springer.

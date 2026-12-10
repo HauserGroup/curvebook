@@ -29,7 +29,7 @@ Active tracks grouped by horizon.
 | **CI & build infrastructure** | [`R0.28`](#r028-ci-pipeline-latency-trigger-hygiene--workflow-deduplication) | None | Ongoing (non-blocking) |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
-| **Figure style consistency** | [`R24.4`](#r244-shared-figure-style-across-graph-families) (shared figure style, [`figure-design.md`](figure-design.md) `FD1`–`FD7`) | Decisions in [`figure-design.md` §11](figure-design.md#11-open-decisions) | Post-Beta (non-blocking) |
+| **Figure style consistency** | [`R24.4`](#r244-shared-figure-style-across-graph-families) (shared figure style, [`figure-design.md`](figure-design.md) `FD1`–`FD11`) | Decisions in [`figure-design.md` §11](figure-design.md#11-open-decisions) | Post-Beta (non-blocking) |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`–`v0.1.0-beta.3`) are complete; Microsoft Store (`R8.9`) and MCP Registry / Claude Desktop `.mcpb` setup (`R14.5`) are live. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), and a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)).
@@ -157,7 +157,7 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 ### R24.4 Shared figure style across graph families
 Owner: open · Status: todo · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: maintainer answers to [`figure-design.md` §11](figure-design.md#11-open-decisions) · Gate: post-Beta (non-blocking)
 
-Give every graph family one shared figure style so sizes, strokes, markers, and spacing match across XY, column, grouped, survival, histogram, multivariate, and diagnostic plots, and close deviations `FD1`–`FD7` in [`figure-design.md`](figure-design.md). Unify on the values most families already use (`F1.6`) before changing the overall look.
+Give every graph family one shared figure style so sizes, strokes, markers, and spacing match across XY, column, grouped, survival, histogram, multivariate, and diagnostic plots, and close deviations `FD1`–`FD11` in [`figure-design.md`](figure-design.md). Unify on the values most families already use (`F1.6`) before changing the overall look.
 
 - [ ] Record the answers to the four [`figure-design.md` §11](figure-design.md#11-open-decisions) decisions (default canvas size, text under layout scaling, parts-of-whole default, default graph titles) as rules in `figure-design.md`.
 - [ ] Add one figure-style type (type, stroke, marker, and spacing roles from `figure-design.md` §2) shared by `curvebook-doc` and `curvebook-chart`, fold `FigureTypography` into it, and store it on `GraphSpec` per [`file-formats.md`](file-formats.md), so existing files load with today's look.
@@ -168,6 +168,10 @@ Give every graph family one shared figure style so sizes, strokes, markers, and 
 - [ ] Draw bubble sizes proportional to their values, stating any minimum mark size in the figure (closes `FD5`; coordinate the size legend with `R24.1`).
 - [ ] Let graphs that repeat one design (`one_per_data_set`, layout panels of one quantity) share axis ranges, on by default for new small multiples (closes `FD6`).
 - [ ] Add direct series labels at line ends for graphs with two to four line or curve series, falling back to the legend when labels would collide (closes `FD7`).
+- [ ] Draw all legends and colour bars through one shared renderer, with families supplying entries only, and share tick drawing as well as tick values (closes `FD8`).
+- [ ] Move side-by-side, stacked, and beeswarm placement into one position-adjustment module used by every family (closes `FD9`).
+- [ ] Snap horizontal and vertical axis lines, ticks, and bar edges to the pixel grid in PNG and TIFF export, with a raster test that a `1 pt` axis has no partially covered edge pixels (closes `FD10`).
+- [ ] Add the four advisory `ChartWarning` checks (too many encodings, overplotting, alphabetical ordering, angle encodings), shown apart from error warnings and dismissible per graph (closes `FD11`).
 - [ ] Add one reference render per graph family at single-column width, regenerated by an existing command, for review (closes `FD4`).
 - [ ] **Verification:** chart-suite tests that two graph families compiled with the same figure style produce identical text sizes and stroke widths for shared roles, an engine test that `graph.applyStyleFrom` copies every style field, and preflight clean on every reference render.
 
