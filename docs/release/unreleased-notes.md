@@ -16,6 +16,7 @@
 
 ## Improvements
 
+- **Consistent figure typography across operating systems.** Every release now bundles **Liberation Sans 2.1.5** (SIL Open Font License 1.1; Regular, Bold, Italic, and Bold Italic) as the default figure export font, so PDF, outlined or font-embedded SVG, and PNG/TIFF exports render identically on macOS, Windows, Linux, and FreeBSD while leaving native interface fonts unchanged. Re-exporting an older project produces a one-time change from host-dependent figure fonts to Liberation Sans.
 - **Simpler Linux installs without FUSE.** Linux releases now ship as self-contained `.tar.gz` archives (`x86_64` and `aarch64`) with both `curvebook` and `curvebook-cli` plus zero-root `install.sh` and `uninstall.sh` scripts, removing the FUSE v2 (`libfuse2`) dependency required by older AppImages.
 - **Exact Welch *t*-test power calculations.** Sample-size and statistical power calculations for unequal-variance Welch *t*-tests now use the exact Jan & Shieh (2011) method rather than an approximation. (#279)
 - **Stronger workspace isolation and resource safeguards.** Headless CLI and MCP `--workdir` sessions harden symlink containment and external-link authorization, local control tokens enforce tighter OS permissions, and parsers, archives, formula evaluation, and solvers enforce strict memory and work budgets with responsive cancellation. (#265, #272, #276)
