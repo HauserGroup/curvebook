@@ -149,11 +149,15 @@ Each position says what CurveBook believes, what that means in the program, what
 **In CurveBook.**
 - A non-significant result is never described as showing no effect; a significant one is never described as proof.
 - Results say what the data can't check: independence, whether replicates are independent samples, how the sample was drawn.
-- Digits follow precision; small samples are flagged.
+- Digits follow precision; small samples are flagged. The flag also says that significant effects from small samples tend to be overestimated.
+- Planning a study reports more than power. For the assumed true effect, the power tool also gives the chance that a significant result has the wrong sign (Type S error) and how much a significant estimate overstates the true effect on average (the exaggeration ratio). For example, with 4 points per group and a true difference of 1 SD, power is under 20 %, and a significant result overstates the difference by more than twice on average.
+- The same design analysis can be run after the data are in, but only with an effect size taken from outside the study: the literature, earlier experiments, or a range of plausible values. CurveBook never computes power, Type S, or exaggeration from a result's own estimate; that adds nothing beyond the *P* value.
+- CurveBook does not shrink estimates to correct the exaggeration; that would need a prior (P9).
 
-**Costs.** Generated text is more hedged than some users would like.
+**Costs.** Generated text is more hedged than some users would like. A design analysis needs a plausible effect size from outside the data, which is the hard part and is the user's to supply. Gelman & Carlin offer their calculation as a demonstration rather than for routine use, which is why CurveBook puts it in planning and not on every result.
 
-**Grounds.** §1.2 ("Modest"); `SP1.3`, `SP1.4`, `SP3.4`, `SP5.2`; Benjamini et al. (2021); Cumming et al. (2007).
+**Grounds.** §1.2 ("Modest"); `SP1.3`, `SP1.4`, `SP3.4`, `SP5.2`; Benjamini et al. (2021); Cumming et al. (2007); Gelman & Carlin (2014), pp. 642–643 (design analysis, Type S and M, use after the data only with an external effect size) and p. 649 (an effect size taken from the same data adds nothing).
+**Today.** The power tool gives exact power, sample size, and minimum detectable effect for nine test families, but no Type S error or exaggeration ratio (roadmap `R26.15`). No "observed power" computed from a result was found. Gelman & Carlin (2014) has been read but not yet triaged into the Statistical Philosophy.
 
 ### P8 Every result is a record
 

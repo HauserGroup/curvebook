@@ -25,6 +25,7 @@ Active tracks grouped by horizon.
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Current focus |
 | **1.0 signing & desktop QA** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24`; Windows signing account for `R8.11` | **1.0 gate** |
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold), [`R24.8`](#r248-nested-table-graphs-no-inferential-bars-from-technical-replicates) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
+| **Design analysis** | [`R26.15`](#r2615-type-s-errors-and-exaggeration-ratios-in-the-power-tool) | Builds on the power tool (`R8.7`, done) | Post-Beta (non-blocking) |
 | **Robust estimation** | [`R26.13`](#r2613-trimmed-means-and-yuens-test), [`R26.14`](#r2614-robust-spread-and-quantiles) | Independent; `R26.13` reuses the bootstrap module (`R26.7`, done) | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
 | **CI & build infrastructure** | [`R0.28`](#r028-ci-pipeline-latency-trigger-hygiene--workflow-deduplication) | None | Ongoing (non-blocking) |
@@ -145,6 +146,19 @@ Add robust measures of spread and quantile estimators to column statistics, and 
 - [ ] **Edge cases (`D1`):** `n` below each estimator's minimum, all-tied data (zero MAD), `NaN`/`±Inf`, empty columns.
 - [ ] **Oracles:** `scipy.stats.median_abs_deviation` and `scipy.stats.mstats.hdquantiles` (allowed Python tools); published values or an independent black-box implementation for *S*<sub>n</sub>, *Q*<sub>n</sub>, and the shift function.
 - [ ] **Wiring:** register through the seams in [`extending.md`](extending.md).
+
+### R26.15 Type S errors and exaggeration ratios in the power tool
+Owner: open · Status: todo · Was: statistical-stance P7, 2026-12-10 · Depends on: `R8.7` (done) · Gate: post-Beta (non-blocking)
+
+Extend the power tool so that planning a study reports, beside power, the probability that a significant result has the wrong sign (Type S error rate) and the expected factor by which a significant estimate overstates the true effect (exaggeration ratio), following Gelman & Carlin (2014, *Perspectives on Psychological Science* 9, 641–651).
+
+- [ ] **Quantities:** for an assumed true effect *D*, its standard error *s*, α, and degrees of freedom, compute power, the Type S rate (probability of the wrong sign given significance), and the exaggeration ratio (expected absolute estimate given significance, divided by *D*). Gelman & Carlin give closed forms for power and Type S (note 2) and simulate the exaggeration ratio; compute all three deterministically by numerical integration over the noncentral *t* distribution already in `curvebook_math::dist`, never by simulation.
+- [ ] **Scope:** start with the *t*-test families (unpaired, paired, one-sample) and simple linear regression's slope; add others only where the sampling distribution of the estimate is available.
+- [ ] **Input rule:** *D* is the user's assumption, entered as a value or a range of plausible values; the tool shows the quantities across that range. The tool never fills *D* from a result sheet's own estimate; label the input "assumed true effect (from outside this study)".
+- [ ] **Edge cases (`D1`):** *D* = 0 (exaggeration undefined: report it as such), *D* < 0 (by symmetry), power near α, very large df, `NaN`/`±Inf`, *s* ≤ 0.
+- [ ] **Oracles:** the published values (*D* = 2.8, *s* = 1: power 0.80, Type S 1.2 × 10⁻⁶, exaggeration 1.12; *D* = 2, *s* = 8.1: power 0.06, Type S 0.24; Gelman & Carlin, pp. 643 and 646, normal case), and an independent `scipy` numerical integration for finite df. The paper's R function is a simulation and is not used as an oracle or translated.
+- [ ] **Reporting:** results and the methods report name the assumed effect and its source as entered by the user; the generated sentence is of the form "if the true difference is …, a significant result would have the wrong sign with probability … and would overstate the difference by about … on average".
+- [ ] **Wiring:** extend the existing power analysis spec, engine command, schema, and desktop dialog through the seams in [`extending.md`](extending.md); regenerate derived files.
 
 ### R7.5 MCP 2.0 (2026-07-28) protocol readiness
 Owner: open · Status: todo · Was: MCP protocol review 2026-12-08 · Depends on: `R7.3` (done) · Gate: post-Beta (non-blocking)
