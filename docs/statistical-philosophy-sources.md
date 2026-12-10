@@ -20,11 +20,13 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Key | Version read | Pages |
 |---|---|---|
 | Aguinis et al. 2013 | **OnlineFirst version**, *Organizational Research Methods*, published online 14 January 2013, paginated 1–32. The version of record is 16(2), 270–301; its pages differ, and locators here use the OnlineFirst pages. | 1–29 read (30–32 are references) |
+| Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
+| Gelman et al. 2009 | **Preprint**, arXiv:0907.2478v1, 13 July 2009, 30 pages. The version of record (*Journal of Research on Educational Effectiveness* 5(2), 189–211, 2012) was not read; its text and pages may differ, and locators here use the preprint pages. The caption of Fig. 4 is garbled in this version. To return to: pp. 8–12 (partial pooling) for the register of defaults, if estimates for many groups are taken up; p. 7 and Fig. 2 (errors of magnitude in noisy studies) for SP5. | 1–27 read (28–30 are references) |
 | Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. To return to: p. 213, step 3 (judging models by out-of-sample prediction), for curve fitting. | 198–218 |
 | Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
@@ -36,6 +38,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Krzywinski & Altman 2014c | *Nature Methods* 11(5), "Nonparametric tests", with its corrigendum | 467–468 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP5.2, SP5.3, and SP5.5. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
+| Rothman 1990 | Journal version, *Epidemiology* 1(1), JSTOR copy. Read in full. | 43–46 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for the figure spec. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
@@ -59,6 +62,20 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP6.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.7 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
 | SP6.4, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
+
+## Bender & Lange (2001)
+
+Written for clinical trials: a confirmatory study is one with a pre-specified key hypothesis for a final decision. The paper does not discuss false-discovery-rate methods. It treats the arguments against adjusting (Rothman, 1990, among them) as fundamental errors (p. 343). It names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 6 | p. 344, §3 | Adjusting is unnecessary if only the per-comparison error rate is to be controlled, and required if the family-wise rate is; which rate to control has no unique answer, and reasonable people differ. | stated |
+| Open question 6 | p. 344, §3 | Family-wise control is needed when a well-defined family of tests supports one conclusion, and is strictly required in confirmatory studies. | stated |
+| Open question 6 | p. 344, §3 | In exploratory studies they prefer no adjustment, with "significant" results clearly labelled as exploratory and tested again in confirmatory studies. | stated |
+| Open question 6, open question 10 | — | If users can mark analyses as pre-specified, the multiplicity default could follow from that mark. | ours |
+| SP3.7 | p. 344, §3 | Which tests form a family must be defined first: for example, comparisons with a control as one family and comparisons among the treatments as another, each adjusted separately. | stated |
+| SP3.7 | p. 344, §3 | Whatever the decision, state why and how the analyses were done, and which error rate is controlled. | stated |
+| §2.3 | p. 344, §3; p. 347, §6 | Data-driven analyses give exploratory results whether or not they are corrected; multiple test procedures cannot protect against the bias of data fishing. | stated |
 
 ## Cole (2015), "Too many digits"
 
@@ -141,6 +158,19 @@ A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; c
 | §2.3, SP3.8 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
 | §2.3, open question 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
 | §2.3, SP3.3, SP4.2, open questions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
+
+## Gelman, Hill & Yajima (2009, preprint)
+
+Written for social science and education, where the authors hold that effects are rarely exactly zero. Their remedy, Bayesian multilevel models, is not a way CurveBook compares groups today. The paper names statistics packages, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 6 | p. 2; §3.1, p. 7 | True effects are rarely exactly zero, so Type I errors are the wrong concern; the errors that matter are claiming the wrong sign (Type S) or a badly wrong size (Type M). | stated |
+| Open question 6 | p. 2; §3.2, pp. 9–11, Figs. 1 and 4 | Standard corrections leave the estimates in place and widen the intervals; a multilevel model pulls the estimates toward each other, most strongly when the groups differ little. | stated |
+| Open question 6 | §4.2, pp. 18–19 | Simulation of eight groups with small true differences: 7 % of standard comparisons were significant, 63 % of them with the correct sign; with the multilevel model, 0.5 % and 89 %. | figure |
+| Open question 6 | §2.4, p. 6 | False-discovery-rate control suits fields with many truly zero effects, such as gene expression, and less so where effects are rarely exactly zero. | stated |
+| Open question 6 | — | CurveBook has REML mixed models for repeated-measures and nested designs, but no partially pooled estimates for comparing groups were found; the search was not exhaustive. | ours |
+| SP3.7 | §2.5, p. 6 | An informal alternative to correcting: note that among 20 tests at the 0.05 level, about one significant result is expected by chance. | stated |
 
 ## Gigerenzer (2018)
 
@@ -283,6 +313,18 @@ Corrected after print (23 May 2014) for a subscript typo only.
 | SP5.5 ("flag trivial departures") | — | That such departures may be too small to matter for the analysis. | ours |
 | SP4.3 | pp. 9–10 | Support for normality should come from outside the data, such as earlier trials or pilot studies. | stated |
 | Open question 1 (variance pretest) | pp. 2–3 | Citing Zimmerman: choosing the pooled or separate-variance *t* test from the sample data keeps neither the significance level nor the power. | stated (secondary; Zimmerman not yet read) |
+
+## Rothman (1990)
+
+An editorial in epidemiology: an argument, without data.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 6 | Abstract, p. 43 | Adjusting lowers false positives for null associations only by raising false negatives for associations that are not null. | stated |
+| Open question 6 | pp. 44–45 | Routine adjustment rests on a "universal null hypothesis" that every association in the data is due to chance, which conflicts with empirical science; outside contrived settings, no adjustment is appropriate. | stated |
+| Open question 6 | p. 44 | As with a screening test, whether adjusting helps depends on how many of the null hypotheses are true: if all are, adjusting may be a good idea; if some are not, it weakens the information about them. | stated |
+| SP3.7 | p. 46 | The "penalty for peeking": the family's boundary is arbitrary, so a comparison of drugs A and B loses importance because a drug C was also studied, and would have kept it had C's data arrived later. | stated |
+| SP3.7 | — | SP3.7's expected count assumes every null hypothesis is true, a premise Rothman rejects; the requirement states that assumption rather than adopting it. | ours |
 
 ## Steegen, Tuerlinckx, Gelman & Vanpaemel (2016)
 
