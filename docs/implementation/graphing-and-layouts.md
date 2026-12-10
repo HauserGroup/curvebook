@@ -2,6 +2,8 @@
 
 Governing specification for `crates/palette` (`L0`), `crates/text` (`L2`), `crates/chart` (`L2`), `crates/render` (`L3`), `crates/svg` (`L3`), `crates/pdf` (`L3`), and canvas tools in `crates/tools` (`L4`). Verified status: [`STATUS.md`](../STATUS.md) and [`evidence/overview.md`](../evidence/overview.md).
 
+How figures should look (type sizes, strokes, markers, honest defaults, review checklist) is governed by [`figure-design.md`](../figure-design.md); this file covers what each graph family can draw and how the compiler and exporters work.
+
 Design, typography, and color-vision literature references:
 - **Grammar & statistical graphics:** Wilkinson (2005) *The Grammar of Graphics* (2nd ed., Springer); Cleveland (1994) *The Elements of Graphing Data*; Tufte (2001) *The Visual Display of Quantitative Information*.
 - **Colorblind-safe palettes & CVD simulation:** Okabe & Ito (2008) *Color Universal Design*; Tol (2021) SRON Technical Note SRON/EPS/TN/09-002; Machado, Oliveira & Fernandes (2009) *IEEE Trans. Vis. Comput. Graph.* 15(6):1291–1298 (`10.1109/TVCG.2009.113`).
@@ -89,7 +91,7 @@ Data series and fitted curves clip cleanly per segment without drawing spurious 
 ## 5. Consistent Styling ("Apply Graph Style / Clone Style") & Palettes
 
 - **Perceptual, accessible palettes (`crates/palette`):** Ships original, license-clean scientific schemes (Okabe–Ito colorblind-safe, Paul Tol Bright/Muted/High-Contrast, Viridis, Cividis, Plasma, Monochrome journal print grays) plus live Deuteranopia / Protanopia / Tritanopia preview matrices (`AGENTS.md`: zero vendor colour schemes copied).
-- **Batch creation & style cloning (`graph.create`, `graph.applyStyleFrom`):** `graph.create` supports `one_per_data_set` batch creation (checking `MAX_SHEETS_PER_PROJECT` upfront); `graph.applyStyleFrom` copies visual appearance tokens (palette, fonts, axis frame/thickness, symbol shapes, error-bar cap width, background) from a reference graph onto one or multiple target graphs (`target_sheet_ids`) in a single undoable command without altering target data bindings.
+- **Batch creation & style cloning (`graph.create`, `graph.applyStyleFrom`):** `graph.create` supports `one_per_data_set` batch creation (checking `MAX_SHEETS_PER_PROJECT` upfront); `graph.applyStyleFrom` copies palette and paper fill, canvas size, frame preset, axis stroke widths, tick direction and tick-label visibility, break ornaments, error-bar dash/stroke/cap width, and legend visibility and border from a reference graph onto one or multiple target graphs (`target_sheet_ids`) in a single undoable command without altering target data bindings. It does not yet copy type sizes or marker shapes ([`figure-design.md`](../figure-design.md) `FD2`).
 
 ---
 
