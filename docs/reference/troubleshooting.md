@@ -93,22 +93,21 @@ Download your installer and `SHA256SUMS.txt` from the same release into one fold
 
    You can also run `gh attestation verify` directly on any downloaded installer. If a check fails, delete the file, download a fresh copy, and follow [If a check fails](privacy-security.md#verification-fails).
 
-### The AppImage fails with a FUSE error {#linux-fuse}
+### Older Linux AppImages fail with a FUSE error {#linux-fuse}
 
-You see `dlopen(): error loading libfuse.so.2` or `AppImages require FUSE to run`.
+You see `dlopen(): error loading libfuse.so.2` or `AppImages require FUSE to run` when running an earlier Beta (`v0.1.0-beta.1`–`v0.1.0-beta.3`) `.AppImage`.
 
-**Cause:** Your system does not have FUSE version 2 (`libfuse2`), which the AppImage runtime needs.
+**Cause:** Those older releases used the AppImage runtime, which required FUSE version 2 (`libfuse2`). Current Linux releases ship as self-contained `.tar.gz` archives and do not need FUSE.
 
-**Fix:** First make sure the `.AppImage` is marked executable (`chmod +x`). Then use one of these workarounds:
+**Fix:**
 
-1. Extract the AppImage once and run the extracted copy, which does not need FUSE:
+1. Download the current `curvebook-<version>-linux-x86_64.tar.gz` (or `aarch64`) archive from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases), unpack it, and run `./install.sh` (or `./bin/curvebook` directly).
+2. If you must run an older `.AppImage`, extract it once without FUSE:
 
 ```sh
 ./curvebook-<version>-linux-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
 ```
-
-2. Run the headless CLI directly from `squashfs-root/usr/bin/curvebook-cli`. The CLI needs neither FUSE nor a display server.
 
 ---
 

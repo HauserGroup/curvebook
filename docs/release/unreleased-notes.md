@@ -16,6 +16,7 @@
 
 ## Improvements
 
+- **Simpler Linux installs without FUSE.** Linux releases now ship as self-contained `.tar.gz` archives (`x86_64` and `aarch64`) with both `curvebook` and `curvebook-cli` plus zero-root `install.sh` and `uninstall.sh` scripts, removing the FUSE v2 (`libfuse2`) dependency required by older AppImages.
 - **Exact Welch *t*-test power calculations.** Sample-size and statistical power calculations for unequal-variance Welch *t*-tests now use the exact Jan & Shieh (2011) method rather than an approximation. (#279)
 - **Stronger workspace isolation and resource safeguards.** Headless CLI and MCP `--workdir` sessions harden symlink containment and external-link authorization, local control tokens enforce tighter OS permissions, and parsers, archives, formula evaluation, and solvers enforce strict memory and work budgets with responsive cancellation. (#265, #272, #276)
 - **Cleaner desktop toolbar layout and faster large-project recalculation.** Top-bar anchor buttons use consistent, clearly labelled cells, and dependency-graph updates scale linearly for large multi-sheet projects. (#280)
