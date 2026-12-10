@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- AppStream metadata for software centres and AppImage bundles. package.sh
+<!-- AppStream metadata for software centres and Linux release archives. package.sh
      substitutes @VERSION@ and @DATE@ from Cargo.toml and the UTC build date. -->
 <component type="desktop-application">
   <id>org.curvebook.CurveBook</id>

@@ -70,11 +70,11 @@ Use the `command` path for your operating system:
 ```text
 macOS:   /Applications/CurveBook.app/Contents/MacOS/curvebook-cli
 Windows: C:\Users\YOURNAME\AppData\Local\Programs\CurveBook\curvebook-cli.exe
-Linux:   <extracted-folder>/squashfs-root/usr/bin/curvebook-cli
+Linux:   /home/YOURNAME/.local/bin/curvebook-cli
 ```
 
 - **Windows:** Write each backslash twice (`\\`) in JSON, and type your real username instead of environment variables.
-- **Linux:** Extract the AppImage once with `--appimage-extract` ([CLI install locations](reference/automation/cli.md#install-locations)).
+- **Linux:** Run `./install.sh` from the unpacked `.tar.gz` archive (or point `command` directly at `<unpacked-folder>/bin/curvebook-cli`; see [CLI install locations](reference/automation/cli.md#install-locations)).
 - **FreeBSD or source builds:** See [CLI install locations](reference/automation/cli.md#install-locations) or the [developer MCP guide](mcp.md).
 
 Save the file, then fully quit and reopen your AI app.
