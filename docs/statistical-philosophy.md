@@ -90,6 +90,7 @@ Entries describe practices, not motives. Some can be constrained in software; ot
 | `SPA18` | Normalising data to the control (= 100 % with zero variance) and running a one-way ANOVA including the zero-variance control or a one-sample test against 100 %, distorting variance and dropping the control's own uncertainty | Lew (2007) | Normalisation is a recorded act (`SP5.1`); analyse raw values in a randomized block / design-matched model (`SP3.1`, `SP10`) |
 | `SPA19` | Dividing a response *Y* by a covariate *X* (weight, protein, baseline) when *Y* vs. *X* is not a straight line through the origin, introducing mathematical coupling and distorting group comparisons | Curran-Everett (2013) | Plot *Y* vs. *X* first (`SP2`); guidance points to ANCOVA/regression (`SP3.4`) |
 | `SPA20` | Choosing equivalence bounds after seeing the data, or from a stock effect size such as *d* = 0.5, so that a non-significant result can be called "equivalent" | Lakens et al. (2018) | `SP3.2`, `SP3.5` |
+| `SPA21` | Adding an arbitrary constant (such as `0.01` or `0.1`) to dose 0 so a log-dose model can run, distorting the fitted curve and `EC50` | Ritz et al. (2015) | Leave dose 0 at exact 0 during estimation and show it via a broken log axis (`SP6.1`) |
 
 ---
 
@@ -163,8 +164,13 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 
 **Position.** Fitting a curve is a claim about how the system behaves: every parameter carries an interval (`SP1.1`), residuals and fit diagnostics are part of the result (virtue V4), and comparing conditions compares fits rather than eyeballing curves.
 
-**Costs.** Fit results are longer than a bare list of best-fit values.
-**Today.** Curve fitting is pinned; this position governs it when work resumes.
+- **SP6.1 Fit on the log-dose scale for small datasets, and handle dose 0 honestly.** For dose–response curves on small datasets (< 15–20 observations), CurveBook SHOULD prefer parameterizing `log(EC50)` / `log(ED50)` and back-transforming CIs to the dose scale rather than symmetric intervals on linear `EC50`. When dose 0 is present, estimation MUST keep dose 0 at exact 0—never silently adding an arbitrary fudge constant (`SPA21`)—and log-axis plots SHOULD show dose 0 via a broken axis (Ritz et al., 2015, pp. 3–5, 10–11). *Check: review.*
+- **SP6.2 Distinguish fixed parameters, bounds, and relative vs. absolute effective doses.** Fixing a parameter *a priori* (e.g. `Bottom = 0`, `HillSlope = 1`) MUST be recorded separately from box-constrained estimation where the parameter is still estimated (Ritz et al., 2015, pp. 4–5). Derived effective doses (`EC50` / `IC50` / `EDx`) MUST state whether they are *relative* (between fitted asymptotes) or *absolute* (at a fixed response `y0`), and relative potency between curves MUST note when non-parallelism makes potency vary with response level (pp. 9–10). *Check: review.*
+- **SP6.3 Unidentifiable parameters and robust fits report honest uncertainty.** When a fit's information matrix is singular or parameters are unidentifiable, CurveBook MUST mark them as ambiguous and omit invalid CIs rather than printing inflated SEs (Ritz et al., 2015, p. 6). Robust nonlinear fits SHOULD still report parameter uncertainty (e.g. information-type or bootstrap CIs) rather than omitting SEs altogether (p. 7). *Check: review (`SPD10`).*
+- **SP6.4 Compare curves by comparing models, and normalize only for display.** Comparing curves MUST use model comparisons (nested *F* / likelihood-ratio tests, AICc, or direct parameter contrasts / relative potency with CIs), never eyeballing curves (Ritz et al., 2015, pp. 8–10). Normalizing a dose–response curve relative to control (dose 0) SHOULD be computed from the fitted model for display rather than modifying raw data before fitting (`SPA18`, `SP5.1`; p. 11). *Check: review.*
+
+**Costs.** Fit results are longer than a bare list of best-fit values, and honest ambiguity flags refuse to print numbers when a plateau is missing.
+**Today.** `crates/fit` already supports `LogEC50` and linear `EC50` models, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc comparisons, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; `SPD4` (ROUT all-points fit) and `SPD10` (SEs in pure Robust mode) remain open.
 
 ### SP7 One study is one study
 
@@ -295,6 +301,7 @@ Known gaps between requirements above and current code (not yet exhaustively aud
 | `SPD7` | `SP1.1` | Paired two-group results show Cohen's *d*<sub>z</sub> without an interval (Hedges' *g*<sub>z</sub> has one); one-way ANOVA shows ω² and Cohen's *f* without intervals. |
 | `SPD8` | `SP11.1` | Power tools label the power at the rounded-up integer sample size "Achieved power", a phrase commonly used for post-hoc power. |
 | `SPD9` | `SP3.5` | Enabling the equivalence test in the two-group dialog fills in bounds of −0.5 to +0.5 in the data's units (`EquivalenceSpec::default`), and the methods report has no place for the reason the bounds were chosen. |
+| `SPD10` | `SP6.3` | Pure Robust nonlinear fitting (`FitMethod::RobustCauchy`) suppresses parameter SEs and CIs (`InferenceAvailability::NotApplicableInRobustMode`) rather than reporting information-type or bootstrap uncertainty. |
 
 ---
 
@@ -333,6 +340,7 @@ Known gaps between requirements above and current code (not yet exhaustively aud
 - **Percie du Sert, N., Hurst, V., Ahluwalia, A., Alam, S., Avey, M. T., Baker, M., et al. (2020).** The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research. *PLoS Biology* **18**(7), e3000410. <https://doi.org/10.1371/journal.pbio.3000410>
 - **Piepho, H.-P. (2018).** Letters in mean comparisons: what they do and don't mean. *Agronomy Journal* **110**(2), 431–434. <https://doi.org/10.2134/agronj2017.10.0580>
 - **Rafi, Z. & Greenland, S. (2020).** Semantic and cognitive tools to aid statistical science: replace confidence and significance by compatibility and surprise. *BMC Medical Research Methodology* **20**, 244. <https://doi.org/10.1186/s12874-020-01105-9>
+- **Ritz, C., Baty, F., Streibig, J. C. & Gerhard, D. (2015).** Dose-response analysis using R. *PLoS ONE* **10**(12), e0146021. <https://doi.org/10.1371/journal.pone.0146021>
 - **Rochon, J., Gondan, M. & Kieser, M. (2012).** To test or not to test: Preliminary assessment of normality when comparing two independent samples. *BMC Medical Research Methodology* **12**, 81. <https://doi.org/10.1186/1471-2288-12-81>
 - **Rothman, K. J. (1990).** No adjustments are needed for multiple comparisons. *Epidemiology* **1**(1), 43–46. <https://pubmed.ncbi.nlm.nih.gov/2081237/>
 - **Rouder, J. N., Speckman, P. L., Sun, D., Morey, R. D. & Iverson, G. (2009).** Bayesian *t* tests for accepting and rejecting the null hypothesis. *Psychonomic Bulletin & Review* **16**(2), 225–237. <https://doi.org/10.3758/PBR.16.2.225>
