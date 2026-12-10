@@ -173,6 +173,7 @@ The papers behind these foundations describe practices that weaken published res
 | `SPA14` | Reporting only the comparisons that reached significance | Gelman & Loken (2013); Benjamini et al. (2021) | `SP3.8` |
 | `SPA15` | Reading a non-significant result as evidence of no effect, including through power computed afterwards | Gigerenzer (2018); Hoenig & Heisey (2001); Greenland et al. (2016) | `SP5.2`, `SP5.8` |
 | `SPA16` | Taking a significant estimate from a small study at face value, or using it as the effect size to plan the next study | Gelman & Carlin (2014) | `SP1.4`, `SP5.8` |
+| `SPA17` | Judging an effect by a "small", "medium", or "large" label for its standardized size, or comparing standardized effects across designs or populations as if they shared one scale | Baguley (2009) | `SP5.10` |
 
 ---
 
@@ -260,6 +261,7 @@ These need a decision before the Statistical Philosophy becomes a reference. Eac
 ## References
 
 - **Aguinis, H., Gottfredson, R. K. & Joo, H. (2013).** Best-practice recommendations for defining, identifying, and handling outliers. *Organizational Research Methods* **16**(2), 270–301. <https://doi.org/10.1177/1094428112470848>
+- **Baguley, T. (2009).** Standardized or simple effect size: What should be reported? *British Journal of Psychology* **100**, 603–617. <https://doi.org/10.1348/000712608X377117>
 - **Benjamini, Y., De Veaux, R. D., Efron, B., Evans, S., Glickman, M., Graubard, B. I., He, X., Meng, X.-L., Reid, N., Stigler, S. M., Vardeman, S. B., Wikle, C. K., Wright, T., Young, L. J. & Kafadar, K. (2021).** The ASA president's task force statement on statistical significance and replicability. *Annals of Applied Statistics* **15**(3), 1084–1085. <https://doi.org/10.1214/21-AOAS1501>
 - **Bender, R. & Lange, S. (2001).** Adjusting for multiple testing—when and how? *Journal of Clinical Epidemiology* **54**(4), 343–349. <https://doi.org/10.1016/S0895-4356(00)00314-0>
 - **Cole, T. J. (2015).** Too many digits: the presentation of numerical data. *Archives of Disease in Childhood* **100**(7), 608–609. <https://doi.org/10.1136/archdischild-2014-307149>

@@ -20,6 +20,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Key | Version read | Pages |
 |---|---|---|
 | Aguinis et al. 2013 | **OnlineFirst version**, *Organizational Research Methods*, published online 14 January 2013, paginated 1–32. The version of record is 16(2), 270–301; its pages differ, and locators here use the OnlineFirst pages. | 1–29 read (30–32 are references) |
+| Baguley 2009 | Journal version, *British Journal of Psychology* 100(3). Read in full apart from the reference list. Triaged 2026-12-10. To return to: pp. 605–607 (reliability and range-restriction corrections, Fig. 1), for the register of defaults if CurveBook ever offers corrected standardized effects; p. 612 (odds ratios over φ for categorical outcomes). | 603–617 |
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
@@ -77,6 +78,21 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP6.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.7 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
 | SP6.4, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
+
+## Baguley (2009), simple and standardized effect sizes
+
+Argues that simple effect sizes in the data's units are more robust and meaningful than standardized ones, and gives seven reporting guidelines (p. 615).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP5.10 | pp. 604–605 | A standardized effect size divides a simple effect by a standard deviation, so anything that changes the SD (reliability, range restriction, design) changes it, even when the effect in the data's units is unchanged. | stated |
+| SP5.10, SPA17 | p. 608, Table 1 | The same data give partial η² = .071 analysed as repeated measures and .037 as independent groups, purely because of how the partial statistic is computed. | stated |
+| SP5.10, SPA17 | p. 609 | *d* computed from a paired *t* test is typically much higher than for the equivalent independent design. | stated |
+| SP5.10 | pp. 610–611 | A simple effect size does not depend on the variance, is usually more meaningful in the field's own units, and is easier to compute correctly. | stated |
+| SP5.10, SPA17 | p. 613 | Interpreting effect sizes through "canned" labels such as small, medium, and large is misleading and should be avoided; statements about relative size in context are better. | stated |
+| SP1.1 | p. 614 | A point estimate of an effect size says nothing about its uncertainty: a correlation of .064 (29 df) is not "no relationship" when its interval runs from −.30 to .41. | stated |
+| SP5.10 (check) | — | Two-group results lead with the mean difference and its interval, and add Cohen's *d* (unpaired, with an interval) or Cohen's *d*<sub>z</sub> and Hedges' *g*<sub>z</sub> (paired); generalized η² is available for ANOVA; no small, medium, or large labels were found. | ours |
+| SP1.1, SPD7 (check) | — | Paired results show Cohen's *d*<sub>z</sub> without an interval, and the one-way ANOVA table shows ω² and Cohen's *f* without intervals. | ours |
 
 ## Benjamini et al. (2021), ASA president's task force statement
 
@@ -532,6 +548,7 @@ Ideas a triage reported that are not statistical principles or requirements ("Id
 | Power planning for nested designs: the trade-off between more experiments and more cells per experiment | Lord et al. 2020, p. 2 | Roadmap | Open |
 | Test the JZS Bayes factor at large samples: the paper reports its integral as unstable above about 5,000 observations, and CurveBook's oracle cases stop at an effective *n* of 80 | Rouder et al. 2009, p. 233, Fig. 5 | Roadmap (test coverage) | Open |
 | State the reason for the default JZS prior scale (*r* = √2/2 rather than the paper's *r* = 1) in the analysis reference and the methods report, with a published source | Rouder et al. 2009, p. 233 | Register of defaults | Open |
+| When a factor's levels are numbers (doses, times), suggest a regression whose slope gives the effect per unit, alongside or instead of an ANOVA across the levels | Baguley 2009, p. 611 | Roadmap (analysis guidance) | Open |
 
 ---
 
