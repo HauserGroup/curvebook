@@ -34,9 +34,16 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
 ## 3. Claiming Work in `docs/ROADMAP.md`
 
 1. Browse [docs/ROADMAP.md](docs/ROADMAP.md) for an unclaimed `Owner: open` task (`R<m>.<n>`), and check open PRs/issues so nobody duplicates work. Items marked `Owner: maintainers` are maintainer-steered foundation, security, or release tasks; ownership is never assigned to an individual handle as a permanent lock.
-2. Claim the item first in `docs/ROADMAP.md` (and/or an issue referencing its `R<m>.<n>` ID) before branching.
+2. Claim the item first in `docs/ROADMAP.md` with a date (`Status: in progress — claimed: <handle>, YYYY-MM-DD, branch <branch-name>`) and/or a comment on an issue referencing its `R<m>.<n>` ID before branching.
 3. Keep each PR focused on a single `R<m>.<n>` task unless splitting/grouping is explicitly planned in `docs/ROADMAP.md`.
 4. If you step away before finishing, unclaim the task in `docs/ROADMAP.md` or on the issue and note partial findings cleanly.
+5. **Claim expiry:** A comment-only or roadmap claim with no visible progress (no draft PR or pushed commits) expires after **24 hours** for automated agents (**48 hours** for human contributors working offline on statistical or oracle verification). An open draft PR or pushed branch holds a claim for **7 days** of inactivity, after which a maintainer may release it.
+6. **Settling duplicate PRs:** If two PRs solve the same issue or roadmap item, maintainers decide which to keep using four questions:
+   1. Did one contributor claim first and stay within the expiry window?
+   2. Which PR has the smaller, cleaner, better-scoped diff?
+   3. Which PR has stronger verification (`D1` oracles, five-stage GUI workflow tests, edge-case coverage)?
+   4. Which PR needs fewer review rounds to reach merge-ready quality?
+   When reusing tests or ideas from the closed PR, credit that contributor in the merge commit.
 
 ---
 
@@ -84,7 +91,7 @@ Bug reports arrive through the **Bug report** and **Wrong numerical result** iss
 
 1. **Triage:** a maintainer tries the reported steps. If the bug reproduces, add `confirmed`; if the steps are missing or do not reproduce it, add `needs-repro` and ask the reporter. Apply both labels by hand after reading the report, never on submission.
 2. **Claim:** comment on the issue before branching. A fix that is not planned roadmap work needs no `R<m>.<n>` ID: branch as `bugfix/issue-<N>-short-slug` (or `hotfix/issue-<N>-short-slug`) and keep the PR to that one issue.
-3. **Test first:** add a regression test named `issue_<N>_*` that fails before the fix. For a wrong numerical result, make it a `D1` oracle test that cites a published reference and documents its tolerance. Never loosen an existing oracle tolerance or reference value in a bug fix without explaining why under **Not verified** in the PR.
+3. **Test first:** add a regression test named `issue_<N>_*` that fails before the fix (run red-first before implementing, or verified once with the fix temporarily reverted if the test was written or substantially rewritten afterwards). For a wrong numerical result, make it a `D1` oracle test that cites a published reference and documents its tolerance. Never loosen an existing oracle tolerance or reference value in a bug fix without explaining why under **Not verified** in the PR.
 4. **Fix and verify:** fix the cause, then run `cargo xtask ci quick`. (Coding agents can follow [`.claude/skills/fix-issue/SKILL.md`](.claude/skills/fix-issue/SKILL.md).)
 5. **Link:** put `Fixes #<N>` in the PR body and as a commit-message trailer; leave the issue number out of the PR title. Merging to `main` closes the issue and links the fixing commit.
 6. **Tell the reporter:** when a release ships, the release checklist ([releasing.md](docs/release/releasing.md#4-closing-roadmap-items-after-release)) comments on each issue closed since the previous release.
