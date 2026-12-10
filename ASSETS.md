@@ -6,7 +6,7 @@ Every non-code asset in this repository (icons, images, presets, example dataset
 
 Generated-in-code art (scientific colour palettes, marker glyphs, error-bar caps, graph previews and tool cursors) is original and has no file to list.
 
-**Font files are never committed here.** Optional bundled SIL OFL font faces are read from an external directory only when `CURVEBOOK_FONTS_DIR` is supplied at build time.
+**Font files are never committed here.** Release builds stage SIL OFL 1.1 font faces (Liberation Sans 2.1.5 for figure exports on every platform, plus a Linux UI face on Linux packages) from an external `CURVEBOOK_FONTS_DIR` directory at build time.
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|
@@ -356,3 +356,9 @@ The colour palettes and continuous colormaps compiled into `crates/palette` are 
 - **Paul Tol qualitative schemes (`crates/palette/src/categorical.rs`, `PAUL_TOL_BRIGHT`, `PAUL_TOL_MUTED`, `PAUL_TOL_HIGH_CONTRAST`, `PAUL_TOL_VIBRANT`):** Paul Tol (2021), *Colour Schemes*, SRON/EPS/TN/09-002 (BSD-3-Clause).
 - **ColorBrewer 2.0 qualitative schemes — Set2 & Dark2 (`crates/palette/src/categorical.rs`, `COLORBREWER_SET2`, `COLORBREWER_DARK2`, 8 swatches each):** Cynthia A. Brewer, Mark Harrower & The Pennsylvania State University, *ColorBrewer 2.0* (Apache-2.0 Licence).
 - **Monochrome Print (`crates/palette/src/categorical.rs`, `MONOCHROME_PRINT`, 8 swatches):** CurveBook contributors, MIT OR Apache-2.0.
+
+## Staged release fonts (never committed)
+
+Font binaries are never committed to this repository; release builds stage them at build time through `CURVEBOOK_FONTS_DIR` and ship their licence texts alongside the release packages:
+
+- **Liberation Sans `2.1.5` (Regular, Bold, Italic, Bold Italic):** Red Hat, Inc. / Liberation Fonts project (`https://github.com/liberationfonts/liberation-fonts`), SIL Open Font License 1.1 (`OFL-1.1`). Staged in the `export` role in every release build (macOS, Windows, Linux, and FreeBSD) for cross-platform reproducible figure exports; licence notice shipped alongside release packages as `OFL-Liberation-Sans.txt` (see [`ATTRIBUTION.md`](ATTRIBUTION.md#liberation-sans-215) and [`NOTICE`](NOTICE)).
