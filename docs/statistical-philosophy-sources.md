@@ -38,6 +38,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Krzywinski & Altman 2014b | *Nature Methods* 11(4), "Comparing samples—part II". To return to: p. 356 (inspecting unadjusted *P* values before correcting) for analyses with many tests. | 355–356 |
 | Krzywinski & Altman 2014c | *Nature Methods* 11(5), "Nonparametric tests", with its corrigendum | 467–468 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP5.2, SP5.3, and SP5.5. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
+| Piepho 2018 | Journal version, *Agronomy Journal* 110(2), forum article. Read in full apart from the reference list. To return to: p. 434 (no pairwise comparisons for a quantitative factor such as a dose, which calls for a regression; in a factorial design with an interaction, compare one factor's levels within each level of the other) for the register of defaults; p. 434 (letter displays stop helping beyond about ten groups) for the figure spec. | 431–434 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
 | Rothman 1990 | Journal version, *Epidemiology* 1(1), JSTOR copy. Read in full. | 43–46 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for the figure spec. | 702–712 |
@@ -314,6 +315,19 @@ Corrected after print (23 May 2014) for a subscript typo only.
 | SP3.6, SP5 | p. 468 | A *t* test and a rank test can disagree because they ask different questions (mean and median); for asymmetric distributions these can differ widely. | stated |
 | Open question 1 | p. 468, Fig. 3 | There is no unqualified answer to which test to use: under skew, the rank test is much more powerful; under normality, the *t* test is slightly better; at *n* = 5 the rank test's lower false-positive rate comes from its coarse *P* values, not better performance. | stated; figure |
 | SP1.5 | — | No CurveBook code was found that flags a test which cannot reach significance at its sample size; the search was not exhaustive. | ours |
+
+## Piepho (2018), letter displays
+
+A short forum article from agronomy, by the author of the algorithm CurveBook uses to compute letter displays (Piepho, 2004, cited in the glossary). It names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP5.9 | pp. 431–432, Figs. 1–2 | Letters are derived from a lines display: each letter is a line joining means that do not differ significantly, so two means sharing any one letter are not significantly different. | stated |
+| SP5.9 | Table 2, p. 432; pp. 432–433 | Common captions ("different letters indicate significant differences") are inaccurate: they suggest that means differ when their sets of letters differ, but means with letters `ab` and `bc` share `b` and do not differ significantly. | stated |
+| SP5.9 | p. 432 | Suggested caption: means followed by a common letter are not significantly different by the named test at the named level; or, means sharing no letter are significantly different by that test at that level. | stated |
+| SP5.9, SP5.2 | p. 433 | A shared letter does not show that the means are equal: a non-significant comparison is inconclusive, and equal means for every pair sharing a letter would contradict the differences found. | stated |
+| SP5.9 | p. 433 | The meaning of the letters is the same however complex the model they come from (unbalanced designs, mixed models). | stated |
+| `SPD6` | — | No caption or methods-report sentence stating what CurveBook's letters mean was found; the glossary's wording is correct but names neither the test nor the level. | ours (search not exhaustive) |
 
 ## Rochon, Gondan & Kieser (2012)
 
