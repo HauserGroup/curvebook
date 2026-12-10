@@ -1,6 +1,6 @@
 # CurveBook Desktop Smoke & Manual QA Walkthrough (`R10.24`)
 
-This document is the canonical cross-OS smoke walkthrough for `CurveBook` Beta candidate installers on **macOS** (universal `.dmg`), **Windows 11** (`x64` / `arm64` unsigned `.msi`), and **Linux** (`x86_64` / `aarch64` `.AppImage`), aligned with the `R0.28` single-format-per-OS Beta download set and [`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate).
+This document is the canonical cross-OS smoke walkthrough for `CurveBook` Beta candidate installers on **macOS** (universal `.dmg`), **Windows 11** (`x64` / `arm64` unsigned `.msi`), and **Linux** (`x86_64` / `aarch64` `.tar.gz`), aligned with the `R0.28` single-format-per-OS Beta download set and [`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate).
 
 > **Gate (updated 2026-11-20):** this recorded walkthrough is a **1.0** requirement. **Beta** relies on automated completion of all `65` workflows through the drawn desktop GUI (`R10.25`) and does not wait on this walkthrough. Run it on release candidates as they become available.
 
@@ -17,7 +17,7 @@ Automated interactive regression backing is tracked in [GUI Workflows](../gui-wo
 |---|---|---|
 | **macOS** (`universal`: `aarch64` + `x86_64`) | `curvebook-<version>-macos-universal.dmg` (signed & notarized under `R8.10`, bundles `CurveBook.app` + `curvebook-cli`) | Mount `.dmg`, drag `CurveBook.app` to Applications, launch via Finder; verify menu bar (`File`, `Edit`, `View`, `Insert`, `Data`, `Analyze`, `Graph`, `Help`, plus the macOS `CurveBook` app menu), Retina scaling (`2.0x` / `3.0x`), bundled `curvebook-cli --help`, and `CurveBook.app --headless-once` exit `0`. |
 | **Windows 11** (`x64`, `arm64`) | `curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi` (**unsigned** until `R8.11`) | Install `.msi` on `x64` (and `arm64` where hardware is available); observe and **record the Windows SmartScreen prompt** for Beta release notes; test at **100%** and **200%** display scaling, window resize/maximize, and crisp HiDPI text/hairlines. |
-| **Linux** (`x86_64`, `aarch64`) | `curvebook-<version>-linux-x86_64.AppImage`, `curvebook-<version>-linux-aarch64.AppImage` *(only Linux format in the `R0.28` Beta set)* | `chmod +x` and run the `.AppImage` on both a **Wayland** session and an **X11** session using the **XDG file-chooser portal** at **1x** and **2x** scaling; confirm `--in-window-menus` chrome works without missing shared libraries. |
+| **Linux** (`x86_64`, `aarch64`) | `curvebook-<version>-linux-x86_64.tar.gz`, `curvebook-<version>-linux-aarch64.tar.gz` *(only Linux format in the `R0.28` Beta set)* | Unpack the `.tar.gz`, run `./install.sh` (no `sudo`), and launch **CurveBook** on both a **Wayland** session and an **X11** session using the **XDG file-chooser portal** at **1x** and **2x** scaling; confirm `--in-window-menus` chrome works without missing shared libraries and verify `~/.local/share/curvebook/uninstall.sh`. |
 | **FreeBSD** (`x86_64`) | `curvebook-<version>-freebsd-x86_64.tar.gz` *(Tier 2 CLI-only)* | Tier 2 CLI-only — desktop GUI is not supported on FreeBSD. |
 
 ### Theme, RTL & Language Checks
@@ -86,7 +86,7 @@ Execute the first-run core desktop probe (`R10.13` / `R10.37`), then complete ev
     - **Uninstall cleanly** from the OS:
       - **macOS**: Move `CurveBook.app` from `/Applications` to Trash and confirm clean removal.
       - **Windows 11**: Uninstall `CurveBook` via *Settings › Apps › Installed apps* (or `msiexec /x`) and confirm clean removal with no leftover Start Menu or broken shortcuts.
-      - **Linux**: Remove the executable `.AppImage` (and desktop integration entry if created) cleanly.
+      - **Linux**: Run `~/.local/share/curvebook/uninstall.sh` (or remove the unpacked folder if run portably) and confirm clean removal without deleting user settings.
 
 ---
 
