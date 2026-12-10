@@ -4,7 +4,9 @@
 use std::fmt;
 
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_text::{RICH_TEXT_LINE_HEIGHT_MULT, RichText, effective_span_scale, measure_text_pt, metrics::split_rich_text_lines};
+use curvebook_text::{
+    ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichText, effective_span_scale, measure_text_pt_with_typography, metrics::split_rich_text_lines,
+};
 use serde::{Deserialize, Serialize};
 
 /// Two-dimensional point in PostScript points (`1 pt = 1/72 inch`).
@@ -459,7 +461,7 @@ fn intersect_clip_rect(a: RectPt, b: RectPt) -> RectPt {
 
 /// Compute axis-aligned bounding box of a [`PositionedText`] in PostScript points.
 #[must_use]
-pub(crate) fn text_primitive_bounds_pt(t: &PositionedText) -> Option<RectPt> {
+pub(crate) fn text_primitive_bounds_pt(t: &PositionedText, typography: &ExportTypography) -> Option<RectPt> {
     if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() || !t.font_size_pt.is_finite() || t.font_size_pt <= 0.0 {
         return None;
     }
@@ -477,7 +479,7 @@ pub(crate) fn text_primitive_bounds_pt(t: &PositionedText) -> Option<RectPt> {
         if line.plain_text().trim().is_empty() {
             continue;
         }
-        let m = measure_text_pt(line, t.font_size_pt);
+        let m = measure_text_pt_with_typography(line, t.font_size_pt, typography, None);
         let anchor_dx = t.anchor.horizontal_offset_pt(m.width_pt);
         let baseline_y = (line_idx as f64) * line_step;
         let x0 = anchor_dx;
@@ -507,6 +509,12 @@ pub(crate) fn text_primitive_bounds_pt(t: &PositionedText) -> Option<RectPt> {
 /// Inspect a compiled [`ChartScene`] for typography or stroke violations at print dimensions (`QOL-8`).
 #[must_use]
 pub fn preflight_check_scene(scene: &ChartScene) -> Vec<PreflightIssue> {
+    preflight_check_scene_with_typography(scene, ExportTypography::global_default())
+}
+
+/// Inspect a compiled [`ChartScene`] for typography or stroke violations using `typography`.
+#[must_use]
+pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &ExportTypography) -> Vec<PreflightIssue> {
     let mut issues = Vec::new();
     let mut min_font_found: Option<f64> = None;
     let mut min_stroke_found: Option<f64> = None;
@@ -538,7 +546,7 @@ pub fn preflight_check_scene(scene: &ChartScene) -> Vec<PreflightIssue> {
                 }
                 let anchor_outside =
                     t.anchor_pt.x < -2.0 || t.anchor_pt.y < -2.0 || t.anchor_pt.x > scene.width_pt + 2.0 || t.anchor_pt.y > scene.height_pt + 2.0;
-                let bbox_clipped = text_primitive_bounds_pt(t).is_some_and(|tb| {
+                let bbox_clipped = text_primitive_bounds_pt(t, typography).is_some_and(|tb| {
                     let outside_canvas = tb.x < -2.0 || tb.y < -2.0 || tb.right() > scene.width_pt + 2.0 || tb.bottom() > scene.height_pt + 2.0;
                     let outside_clip = clip_stack
                         .last()

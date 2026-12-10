@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use curvebook_math::SafeClamp as _;
-use curvebook_text::BUNDLED_FONTS;
+use curvebook_text::UI_FONTS;
 use curvebook_text::metrics::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
 
 use crate::font_discovery::{cached_host_fonts, discover_env_fonts_in_dir};
@@ -104,7 +104,7 @@ pub struct FontDiscoveryConfig {
     pub fonts_dir: Option<PathBuf>,
     /// Whether to scan curated host OS font candidates and system font directories.
     pub include_os_fonts: bool,
-    /// Whether to include compile-time `BUNDLED_FONTS` when built with the `bundled-fonts` feature.
+    /// Whether to include compile-time `UI_FONTS` when built with the `bundled-fonts` feature.
     pub include_bundled_fonts: bool,
 }
 
@@ -123,7 +123,7 @@ impl Default for FontDiscoveryConfig {
 pub struct FontDiscoveryReport {
     /// Number of faces loaded from `CURVEBOOK_FONTS_DIR`.
     pub env_override_faces: usize,
-    /// Number of faces loaded from optional `BUNDLED_FONTS`.
+    /// Number of faces loaded from optional `UI_FONTS`.
     pub bundled_faces: usize,
     /// Number of faces loaded from host OS system font paths and directories.
     pub os_faces: usize,

@@ -57,7 +57,12 @@ struct BubblePoint {
     label: Option<String>,
 }
 
-pub(super) fn compile_multiple_variables(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_multiple_variables(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some(ds) = super::diagnostics::resolve_source_data_sheet_checked(graph, doc, &mut scene.warnings) else {
         draw_empty_open_frame(scene);
         return Ok(());
@@ -69,9 +74,9 @@ pub(super) fn compile_multiple_variables(graph: &GraphSheet, doc: &ProjectDocume
     };
     let encoding = default_mv_encoding(graph, mv);
     match &encoding.plot_mode {
-        MultivariatePlotMode::BubbleScatter => compile_bubble_scatter(graph, mv, &encoding, doc, scene),
+        MultivariatePlotMode::BubbleScatter => compile_bubble_scatter(graph, mv, &encoding, doc, scene, typography),
         MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } => {
-            compile_categorical_summary(graph, mv, &encoding, gdo, *y_error_bars, doc, scene)
+            compile_categorical_summary(graph, mv, &encoding, gdo, *y_error_bars, doc, scene, typography)
         }
     }
 }
@@ -124,6 +129,7 @@ fn compile_bubble_scatter(
     enc: &MultivariateGraphEncoding,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let (Some(x_col), Some(y_col)) = (mv.variables.get(enc.x_column), mv.variables.get(enc.y_column)) else {
         scene.warnings.push(ChartWarning::new("missing_mv_column", "bubble scatter X or Y column index out of bounds"));
@@ -184,7 +190,7 @@ fn compile_bubble_scatter(
         legend_labels.push("Unassigned");
     }
     let has_cat_legend = !legend_labels.is_empty();
-    let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_labels, doc, info_id);
+    let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_labels, doc, info_id, typography);
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
@@ -197,6 +203,7 @@ fn compile_bubble_scatter(
             cat_y: None,
             margins: PlotMarginConfig { has_legend: has_cat_legend, legend_box_width_pt, has_colorbar, ..PlotMarginConfig::default() },
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -319,7 +326,7 @@ fn compile_bubble_scatter(
                 is_line: false,
             });
         }
-        draw_legend_entries(scene, &graph.spec, &entries, doc);
+        draw_legend_entries(scene, &graph.spec, &entries, doc, typography);
     }
 
     Ok(())
@@ -804,6 +811,7 @@ fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataO
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_categorical_summary(
     graph: &GraphSheet,
     mv: &curvebook_doc::MultipleVariablesTable,
@@ -812,6 +820,7 @@ fn compile_categorical_summary(
     y_error_bars: Option<curvebook_doc::ErrorBarSpec>,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let (Some(x_col), Some(y_col)) = (mv.variables.get(enc.x_column), mv.variables.get(enc.y_column)) else {
         scene.warnings.push(ChartWarning::new("missing_mv_column", "categorical summary column index missing"));
@@ -895,6 +904,7 @@ fn compile_categorical_summary(
             cat_y: None,
             margins: PlotMarginConfig { extra_top_pt: cld_top_margin, ..PlotMarginConfig::default() },
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -957,7 +967,7 @@ fn compile_categorical_summary(
     }
 
     if let Some(cld) = &resolved_cld {
-        crate::column_grouped::render_cld_labels(scene, graph, cld, &mut slot_bounds);
+        crate::column_grouped::render_cld_labels(scene, graph, cld, &mut slot_bounds, typography);
     }
     emit_categorical_connecting_line(scene, gdo, &line_centers, r);
 

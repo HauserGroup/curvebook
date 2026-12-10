@@ -87,6 +87,7 @@ pub(in crate::multivariate_layout) fn compile_homoscedasticity_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let extracted = extract_homoscedasticity_points(graph, doc, &mut scene.warnings);
     let pts: Vec<DiagPoint> = extracted.points.into_iter().filter(|p| p.x.is_finite() && p.y.is_finite() && p.y >= 0.0).collect();
@@ -104,7 +105,8 @@ pub(in crate::multivariate_layout) fn compile_homoscedasticity_plot(
     let y_top = if y_max > 0.0 { y_max * 1.15 } else { 1.0 };
 
     let frame_graph = apply_default_axis_titles(graph, extracted.x_label, extracted.y_label, true);
-    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (0.0, y_top), PlotMarginConfig::default());
+    let (x_axis, y_axis) =
+        layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (0.0, y_top), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
     emit_homoscedasticity_reference_line(scene, &pts, &x_axis, &y_axis, r);

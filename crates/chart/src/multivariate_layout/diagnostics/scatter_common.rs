@@ -41,12 +41,14 @@ pub(super) fn layout_diag_xy_frame(
     x_bounds: (f64, f64),
     y_bounds: (f64, f64),
     margins: PlotMarginConfig,
+    typography: &curvebook_text::ExportTypography,
 ) -> (SegmentedAxis, SegmentedAxis) {
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         frame_graph,
         doc,
         &SegmentedFrameSpec { x_bounds, y_bounds, y2_bounds: None, cat_x: None, cat_y: None, margins },
+        typography,
     );
     (x_axis, y_axis)
 }

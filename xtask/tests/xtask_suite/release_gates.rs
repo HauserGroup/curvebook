@@ -880,7 +880,7 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
     assert!(both_stdout.contains("staged Linux SIL OFL UI face (Inter)"), "unexpected stdout:\n{both_stdout}");
     assert!(both_stdout.contains("REQUIRED=1"), "expected CURVEBOOK_FONTS_REQUIRED=1:\n{both_stdout}");
     let stage_dir = both_target.join("linux-fonts-stage");
-    assert_eq!(fs::read_to_string(stage_dir.join("fonts/manifest.txt")).map_err(|e| e.to_string())?, "Inter/InterVariable.ttf\n");
+    assert_eq!(fs::read_to_string(stage_dir.join("fonts/manifest.txt")).map_err(|e| e.to_string())?, "ui Inter/InterVariable.ttf\n");
     assert!(stage_dir.join("fonts/Inter/InterVariable.ttf").is_file());
     assert!(stage_dir.join("fonts/Inter/OFL.txt").is_file());
 
@@ -895,7 +895,7 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
     let otf_out = run_stage(&otf_root, &otf_target, Some("1"))?;
     assert!(otf_out.status.success(), "static fonts-inter staging failed: {}", String::from_utf8_lossy(&otf_out.stderr));
     let otf_manifest = fs::read_to_string(otf_target.join("linux-fonts-stage/fonts/manifest.txt")).map_err(|e| e.to_string())?;
-    assert_eq!(otf_manifest, "Inter/Inter-Regular.otf\nInter/Inter-SemiBold.otf\nInter/Inter-Bold.otf\n");
+    assert_eq!(otf_manifest, "ui Inter/Inter-Regular.otf\nui Inter/Inter-SemiBold.otf\nui Inter/Inter-Bold.otf\n");
 
     // 3. Empty sysroot (like bare ubuntu-24.04-arm) fails closed when CURVEBOOK_FONTS_REQUIRED=1.
     let empty_root = fx.path.join("sysroot-empty");

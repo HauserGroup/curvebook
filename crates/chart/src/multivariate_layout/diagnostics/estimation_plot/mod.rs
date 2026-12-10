@@ -33,11 +33,12 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     if should_use_cumming_layout(graph, doc) {
-        return compile_cumming_estimation(graph, doc, scene);
+        return compile_cumming_estimation(graph, doc, scene, typography);
     }
-    compile_gardner_altman(graph, doc, scene)
+    compile_gardner_altman(graph, doc, scene, typography)
 }
 
 fn should_use_cumming_layout(graph: &GraphSheet, doc: &ProjectDocument) -> bool {

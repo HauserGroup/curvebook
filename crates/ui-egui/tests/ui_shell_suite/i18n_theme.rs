@@ -247,7 +247,7 @@ fn bundled_fonts_and_ui_app_defaults_handle_feature_modes_cleanly() {
     let (installed, entries) = (install_fonts(), bundled_font_entries());
     assert_eq!(installed, entries.len());
     if bundled_fonts_enabled() {
-        assert_eq!(installed, curvebook_text::BUNDLED_FONTS.iter().filter(|(n, b)| !n.is_empty() && !b.is_empty()).count());
+        assert_eq!(installed, curvebook_text::UI_FONTS.iter().filter(|(n, b)| !n.is_empty() && !b.is_empty()).count());
     } else {
         assert_eq!(installed, 0);
     }

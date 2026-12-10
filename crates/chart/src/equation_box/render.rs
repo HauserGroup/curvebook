@@ -7,7 +7,7 @@
 use curvebook_doc::ProjectDocument;
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::{RichSpan, RichText, SpanSlope, SpanWeight, measure_text_pt, parse_markup};
+use curvebook_text::{ExportTypography, RichSpan, RichText, SpanSlope, SpanWeight, measure_text_pt_with_typography, parse_markup};
 
 use super::layout::{BoxOp, LayoutBox, LayoutCtx, MathStyle, layout_nodes, layout_single_node};
 use super::parser::{DelimKind, MathNode, parse_math_nodes};
@@ -16,19 +16,29 @@ use crate::scene::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedTe
 
 /// Compile and append primitives for a `GraphAnnotation::ModelEquation` into `scene`.
 pub fn render_model_equation_annotation(scene: &mut ChartScene, doc: &ProjectDocument, params: &ModelEquationParams<'_>) {
+    render_model_equation_annotation_with_typography(scene, doc, params, ExportTypography::global_default());
+}
+
+/// Compile and append primitives for a `GraphAnnotation::ModelEquation` into `scene` using `typography`.
+pub(crate) fn render_model_equation_annotation_with_typography(
+    scene: &mut ChartScene,
+    doc: &ProjectDocument,
+    params: &ModelEquationParams<'_>,
+    typography: &ExportTypography,
+) {
     let safe_font = sanitize_font_size(params.font_size_pt);
     let bounds = RectPt::from(params.bounds_pt);
 
     match resolve_model_equation(doc, params.result_sheet_id, params.data_set_index, params.mode) {
         ResolvedEquation::Empty => {}
         ResolvedEquation::Placeholder(label) => {
-            let _ = render_placeholder_box(scene, bounds, &label, safe_font, params.bordered);
+            let _ = render_placeholder_box(scene, bounds, &label, safe_font, params.bordered, typography);
         }
         ResolvedEquation::Tex(tex) => {
             if tex.trim().is_empty() {
                 return;
             }
-            let _ = render_tex_box(scene, bounds, &tex, safe_font, params.bordered);
+            let _ = render_tex_box(scene, bounds, &tex, safe_font, params.bordered, typography);
         }
     }
 }
@@ -38,10 +48,21 @@ pub fn render_model_equation_annotation(scene: &mut ChartScene, doc: &ProjectDoc
 /// Uses the same Knuth Appendix G two-dimensional mathematical layout engine as
 /// [`render_model_equation_annotation`].
 pub fn render_tex_equation_box(scene: &mut ChartScene, bounds_pt: curvebook_doc::RectPt, tex: &str, font_size_pt: f64, bordered: bool) {
+    render_tex_equation_box_with_typography(scene, bounds_pt, tex, font_size_pt, bordered, ExportTypography::global_default());
+}
+
+pub(crate) fn render_tex_equation_box_with_typography(
+    scene: &mut ChartScene,
+    bounds_pt: curvebook_doc::RectPt,
+    tex: &str,
+    font_size_pt: f64,
+    bordered: bool,
+    typography: &ExportTypography,
+) {
     if tex.trim().is_empty() {
         return;
     }
-    let _ = render_tex_box(scene, RectPt::from(bounds_pt), tex, sanitize_font_size(font_size_pt), bordered);
+    let _ = render_tex_box(scene, RectPt::from(bounds_pt), tex, sanitize_font_size(font_size_pt), bordered, typography);
 }
 
 fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
@@ -86,6 +107,17 @@ fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
 /// or laid-out equation runs anchored at `(bounds_pt.x, bounds_pt.y)`).
 #[must_use]
 pub fn resolve_model_equation_hit_bounds(scene: &ChartScene, bounds_pt: curvebook_doc::RectPt, font_size_pt: f64, bordered: bool) -> Option<RectPt> {
+    resolve_model_equation_hit_bounds_with_typography(scene, bounds_pt, font_size_pt, bordered, ExportTypography::global_default())
+}
+
+#[must_use]
+pub(crate) fn resolve_model_equation_hit_bounds_with_typography(
+    scene: &ChartScene,
+    bounds_pt: curvebook_doc::RectPt,
+    font_size_pt: f64,
+    bordered: bool,
+    typography: &ExportTypography,
+) -> Option<RectPt> {
     let b = RectPt::from(bounds_pt);
     if b.width > 0.0 && b.height > 0.0 {
         return Some(b);
@@ -149,7 +181,7 @@ pub fn resolve_model_equation_hit_bounds(scene: &ChartScene, bounds_pt: curveboo
     for prim in &scene.primitives[scan_from..] {
         match prim {
             ScenePrimitive::Text(t) if is_eq_text(t) => {
-                if let Some(tb) = crate::scene::text_primitive_bounds_pt(t) {
+                if let Some(tb) = crate::scene::text_primitive_bounds_pt(t, typography) {
                     max_x = max_x.max(tb.right());
                     max_y = max_y.max(tb.bottom());
                 } else {
@@ -193,10 +225,17 @@ fn emit_box_background(scene: &mut ChartScene, box_rect: RectPt) {
     });
 }
 
-fn render_placeholder_box(scene: &mut ChartScene, bounds: RectPt, label: &str, font_size: f64, bordered: bool) -> RectPt {
+fn render_placeholder_box(
+    scene: &mut ChartScene,
+    bounds: RectPt,
+    label: &str,
+    font_size: f64,
+    bordered: bool,
+    typography: &ExportTypography,
+) -> RectPt {
     let (pad_x, pad_y) = sanitize_padding(font_size);
     let rich = parse_markup(label);
-    let m = measure_text_pt(&rich, font_size);
+    let m = measure_text_pt_with_typography(&rich, font_size, typography, None);
     let box_w = if bounds.width > 0.0 { bounds.width } else { m.width_pt + 2.0 * pad_x };
     let box_h = if bounds.height > 0.0 { bounds.height } else { (m.ascent_pt + m.descent_pt).max(font_size) + 2.0 * pad_y };
     let box_rect = RectPt::new(bounds.x, bounds.y, box_w, box_h);
@@ -229,13 +268,20 @@ fn render_placeholder_box(scene: &mut ChartScene, bounds: RectPt, label: &str, f
     box_rect
 }
 
-fn render_tex_box(scene: &mut ChartScene, bounds: RectPt, tex: &str, font_size: f64, bordered: bool) -> Option<RectPt> {
+fn render_tex_box(
+    scene: &mut ChartScene,
+    bounds: RectPt,
+    tex: &str,
+    font_size: f64,
+    bordered: bool,
+    typography: &ExportTypography,
+) -> Option<RectPt> {
     let nodes = parse_math_nodes(tex);
     if nodes.is_empty() {
         return None;
     }
 
-    let root_ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0 };
+    let root_ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0, typography };
     let (pad_x, pad_y) = sanitize_padding(font_size);
     let lines = if bounds.width > 0.0 {
         let max_inner_w = (bounds.width - 2.0 * pad_x).max(1.0);
@@ -280,7 +326,7 @@ fn render_tex_box(scene: &mut ChartScene, bounds: RectPt, tex: &str, font_size: 
 // Line Wrapping & ScenePrimitive Emission
 // ---------------------------------------------------------------------------
 
-fn wrap_math_nodes(nodes: &[MathNode], ctx: LayoutCtx, max_width: f64) -> Vec<Vec<MathNode>> {
+fn wrap_math_nodes(nodes: &[MathNode], ctx: LayoutCtx<'_>, max_width: f64) -> Vec<Vec<MathNode>> {
     let whole = layout_nodes(nodes, ctx);
     if whole.width <= max_width {
         return vec![nodes.to_vec()];
@@ -323,7 +369,7 @@ fn wrap_math_nodes(nodes: &[MathNode], ctx: LayoutCtx, max_width: f64) -> Vec<Ve
     if lines.is_empty() { vec![nodes.to_vec()] } else { lines }
 }
 
-fn flatten_for_wrap(nodes: &[MathNode], ctx: LayoutCtx) -> Vec<MathNode> {
+fn flatten_for_wrap(nodes: &[MathNode], ctx: LayoutCtx<'_>) -> Vec<MathNode> {
     enum FlattenItem<'a> {
         Node(&'a MathNode, usize),
         Literal(&'static str),

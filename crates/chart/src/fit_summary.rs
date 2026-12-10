@@ -49,7 +49,7 @@
 use curvebook_doc::{GraphSheet, ProjectDocument, ResultSheet, ResultStatus, TableArchetype};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::{RichSpan, RichText, SpanWeight, measure_text_pt};
+use curvebook_text::{ExportTypography, RichSpan, RichText, SpanWeight, measure_text_pt_with_typography};
 use serde::{Deserialize, Serialize};
 
 use crate::scene::{ChartScene, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
@@ -464,6 +464,12 @@ fn entry_status_text(entry: &FitSummaryEntry) -> Option<&str> {
 /// Measure the exact `(width_pt, height_pt)` of a fit-summary card at `font_size_pt`.
 #[must_use]
 pub fn measure_fit_summary_card(entries: &[FitSummaryEntry], font_size_pt: f64) -> (f64, f64) {
+    measure_fit_summary_card_with_typography(entries, font_size_pt, ExportTypography::global_default())
+}
+
+/// Measure the exact `(width_pt, height_pt)` of a fit-summary card at `font_size_pt` using `typography`.
+#[must_use]
+pub(crate) fn measure_fit_summary_card_with_typography(entries: &[FitSummaryEntry], font_size_pt: f64, typography: &ExportTypography) -> (f64, f64) {
     if entries.is_empty() {
         return (0.0, 0.0);
     }
@@ -474,19 +480,19 @@ pub fn measure_fit_summary_card(entries: &[FitSummaryEntry], font_size_pt: f64) 
 
     for entry in entries {
         let hdr = entry_header_rich(entry);
-        let hdr_w = CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT + measure_text_pt(&hdr, fs).width_pt;
+        let hdr_w = CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT + measure_text_pt_with_typography(&hdr, fs, typography, None).width_pt;
         max_line_w = max_line_w.max(hdr_w);
         total_lines += 1;
 
         if let Some(status) = entry_status_text(entry) {
             let st_rich = RichText::plain(status);
-            max_line_w = max_line_w.max(measure_text_pt(&st_rich, fs).width_pt);
+            max_line_w = max_line_w.max(measure_text_pt_with_typography(&st_rich, fs, typography, None).width_pt);
             total_lines += 1;
         }
 
         for m in &entry.metrics {
             let line = RichText::plain(format!("{} = {}", m.label, m.formatted_value));
-            max_line_w = max_line_w.max(measure_text_pt(&line, fs).width_pt);
+            max_line_w = max_line_w.max(measure_text_pt_with_typography(&line, fs, typography, None).width_pt);
             total_lines += 1;
         }
     }
@@ -509,6 +515,7 @@ pub(crate) fn reserved_adjacent_fit_summary_width_pt(
     canvas_width_pt: f64,
     has_right_y2: bool,
     spec: &FitSummarySpec,
+    typography: &ExportTypography,
 ) -> Option<f64> {
     if !spec.enabled || matches!(spec.placement, FitSummaryPlacement::AutoInset | FitSummaryPlacement::Explicit(_)) {
         return None;
@@ -518,8 +525,8 @@ pub(crate) fn reserved_adjacent_fit_summary_width_pt(
         return None;
     }
     let (base_pt, min_pt) = spec.typography.sanitized_fit_summary_sizes();
-    let (card_w, _) = measure_fit_summary_card(&entries, base_pt);
-    let (min_card_w, _) = measure_fit_summary_card(&entries, min_pt);
+    let (card_w, _) = measure_fit_summary_card_with_typography(&entries, base_pt, typography);
+    let (min_card_w, _) = measure_fit_summary_card_with_typography(&entries, min_pt, typography);
     let left_est = if graph.spec.y_axis.title.trim().is_empty() { 42.0_f64 } else { 56.0_f64 }.min(canvas_width_pt * 0.28);
     let y2_est = if has_right_y2 { 48.0 } else { 0.0 };
     let avail_for_right = canvas_width_pt - left_est - MIN_USABLE_PLOT_WIDTH_PT - y2_est - (CARD_OUTSIDE_GAP_PT + CARD_OUTSIDE_RIGHT_BUFFER_PT);
@@ -580,14 +587,20 @@ fn score_candidate(
     }
 }
 
-fn resolve_scaled_font_for_width(entries: &[FitSummaryEntry], base_pt: f64, min_pt: f64, max_w: f64) -> (f64, f64, f64) {
-    let (w0, h0) = measure_fit_summary_card(entries, base_pt);
+fn resolve_scaled_font_for_width(
+    entries: &[FitSummaryEntry],
+    base_pt: f64,
+    min_pt: f64,
+    max_w: f64,
+    typography: &ExportTypography,
+) -> (f64, f64, f64) {
+    let (w0, h0) = measure_fit_summary_card_with_typography(entries, base_pt, typography);
     if w0 <= max_w || max_w <= 0.0 {
         return (base_pt, w0, h0);
     }
     let scale = (max_w / w0).clamp_or_lo(min_pt / base_pt, 1.0);
     let scaled_pt = (base_pt * scale).max(min_pt);
-    let (w1, h1) = measure_fit_summary_card(entries, scaled_pt);
+    let (w1, h1) = measure_fit_summary_card_with_typography(entries, scaled_pt, typography);
     (scaled_pt, w1, h1)
 }
 
@@ -602,6 +615,27 @@ pub fn evaluate_fit_summary_placement(
     right_gutter_offset_pt: f64,
     spec: &FitSummarySpec,
 ) -> Option<PlacementEvaluation> {
+    evaluate_fit_summary_placement_with_typography(
+        scene,
+        entries,
+        curve_samples_pt,
+        legend_bottom_y_pt,
+        right_gutter_offset_pt,
+        spec,
+        ExportTypography::global_default(),
+    )
+}
+
+#[must_use]
+pub(crate) fn evaluate_fit_summary_placement_with_typography(
+    scene: &ChartScene,
+    entries: &[FitSummaryEntry],
+    curve_samples_pt: &[PointPt],
+    legend_bottom_y_pt: Option<f64>,
+    right_gutter_offset_pt: f64,
+    spec: &FitSummarySpec,
+    typography: &ExportTypography,
+) -> Option<PlacementEvaluation> {
     if entries.is_empty() {
         return None;
     }
@@ -611,7 +645,7 @@ pub fn evaluate_fit_summary_placement(
     // 1. Evaluate AdjacentRight (outside-right gutter, stacked below auto-legend if present).
     let adj_x = r.right() + right_gutter_offset_pt.max(0.0) + CARD_OUTSIDE_GAP_PT;
     let avail_right_w = (scene.width_pt - adj_x - CARD_OUTSIDE_RIGHT_BUFFER_PT).max(0.0);
-    let (adj_fs, adj_w, adj_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, avail_right_w);
+    let (adj_fs, adj_w, adj_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, avail_right_w, typography);
     let adj_y = match legend_bottom_y_pt {
         Some(ly) if ly.is_finite() => ly + CARD_LEGEND_STACK_GAP_PT,
         _ => r.y,
@@ -621,7 +655,7 @@ pub fn evaluate_fit_summary_placement(
 
     // 2. Evaluate all 4 AutoInset corners inside `plot_rect_pt`.
     let max_inset_w = (r.width - 2.0 * CARD_INSET_MARGIN_PT).max(0.0);
-    let (inset_fs, inset_w, inset_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, max_inset_w);
+    let (inset_fs, inset_w, inset_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, max_inset_w, typography);
     let mut inset_candidates = [adjacent; 4];
     for (idx, corner) in InsetCorner::ALL_ORDERED.into_iter().enumerate() {
         let (ix, iy) = match corner {
@@ -654,7 +688,7 @@ pub fn evaluate_fit_summary_placement(
         FitSummaryPlacement::AdjacentRight => adjacent,
         FitSummaryPlacement::AutoInset => best_inset,
         FitSummaryPlacement::Explicit(pt) => {
-            let (ew, eh) = measure_fit_summary_card(entries, base_pt);
+            let (ew, eh) = measure_fit_summary_card_with_typography(entries, base_pt, typography);
             let ex = if pt.x.is_finite() { pt.x } else { adj_x };
             let ey = if pt.y.is_finite() { pt.y } else { adj_y };
             score_candidate(PlacementStrategy::Explicit, None, RectPt::new(ex, ey, ew, eh), base_pt, min_pt, scene, curve_samples_pt)

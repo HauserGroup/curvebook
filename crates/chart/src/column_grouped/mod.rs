@@ -104,6 +104,15 @@ struct ConnectorAxes<'a> {
 
 /// Compile a column, grouped, or nested graph sheet into vector primitives inside `scene`.
 pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::global_default())
+}
+
+pub(crate) fn compile_column_or_grouped_graph_with_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let primary_opt = resolve_data_sheet(doc, &graph.spec.primary_source_sheet_id);
     if primary_opt.is_none() {
         scene
@@ -111,7 +120,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
             .push(ChartWarning::new("missing_source_sheet", format!("primary data sheet '{}' not found", graph.spec.primary_source_sheet_id)));
     }
     if matches!(graph.spec.orientation, CartesianOrientation::Horizontal) {
-        return compile_horizontal_column_or_grouped(graph, doc, scene, primary_opt);
+        return compile_horizontal_column_or_grouped(graph, doc, scene, primary_opt, typography);
     }
 
     let has_y2 = graph.spec.y2_axis.is_some()
@@ -148,10 +157,11 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
         scene.width_pt,
         scene.height_pt,
         has_y2,
+        typography,
     );
     let Some(primary) = primary_opt else {
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None, &[]);
-        render_empty_axes(graph, doc, scene, has_y2);
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None, &[], typography);
+        render_empty_axes(graph, doc, scene, has_y2, typography);
         return Ok(());
     };
 
@@ -166,8 +176,18 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
         if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
-    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None, &y_preview_ticks);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        has_y2,
+        bracket_margin_pt + cld_margin_pt,
+        legend_reserve,
+        None,
+        &y_preview_ticks,
+        typography,
+    );
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
@@ -180,7 +200,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     };
 
     let cat_ticks_opt = if tick_positions.is_empty() { None } else { Some(tick_positions.as_slice()) };
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), cat_ticks_opt);
+    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), cat_ticks_opt, typography);
 
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
@@ -210,16 +230,16 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     }
 
     if let Some(cld) = &resolved_cld {
-        render_cld_labels(scene, graph, cld, &mut bounds);
+        render_cld_labels(scene, graph, cld, &mut bounds, typography);
     }
     if draw_brackets {
-        render_pairwise_brackets_oriented(scene, graph, doc, &bounds, false);
+        render_pairwise_brackets_oriented(scene, graph, doc, &bounds, false, typography);
     }
-    render_legend_and_annotations(scene, graph, doc, &legend_items)?;
+    render_legend_and_annotations(scene, graph, doc, &legend_items, typography)?;
     Ok(())
 }
 
-fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene, has_y2: bool) {
+fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene, has_y2: bool, typography: &curvebook_text::ExportTypography) {
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &[0.0, 1.0], false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &[0.0, 1.0], false, 0.0);
@@ -229,7 +249,7 @@ fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut Char
     } else {
         None
     };
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), None);
+    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), None, typography);
 }
 
 fn item_z_footprint(item: &CategorySlotItem) -> (f64, f64) {

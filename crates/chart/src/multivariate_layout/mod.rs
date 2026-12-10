@@ -6,15 +6,25 @@ mod layout_sheet;
 mod multivariate;
 
 use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument};
+use curvebook_text::ExportTypography;
 
-pub(crate) use layout_sheet::check_layout_primitive_budget;
 pub use layout_sheet::{MAX_LAYOUT_PRIMITIVES, compile_layout_scene};
+pub(crate) use layout_sheet::{check_layout_primitive_budget, compile_layout_scene_with_typography};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::survival_cat::{draw_empty_open_frame, draw_graph_annotations};
 
 /// Compile a multivariate or diagnostic graph sheet into vector primitives inside `scene`.
 pub fn compile_multivariate_or_diagnostic_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, scene, ExportTypography::global_default())
+}
+
+pub(crate) fn compile_multivariate_or_diagnostic_graph_with_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &ExportTypography,
+) -> Result<(), ChartError> {
     if doc.data_sheet(&graph.spec.primary_source_sheet_id).is_none() && doc.result_sheet(&graph.spec.primary_source_sheet_id).is_none() {
         scene
             .warnings
@@ -22,25 +32,27 @@ pub fn compile_multivariate_or_diagnostic_graph(graph: &GraphSheet, doc: &Projec
     }
 
     match graph.spec.kind {
-        GraphKind::MultipleVariables => multivariate::compile_multiple_variables(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap) => diagnostics::compile_heatmap(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::Volcano) => diagnostics::compile_volcano(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman) => diagnostics::compile_bland_altman(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve) => diagnostics::compile_roc_curve(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot) => diagnostics::compile_forest_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::ResidualPlot) => diagnostics::compile_residual_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::NormalQqPlot) => diagnostics::compile_normal_qq_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::HomoscedasticityPlot) => diagnostics::compile_homoscedasticity_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::ActualVsPredictedPlot) => diagnostics::compile_actual_vs_predicted_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::ResidualVsRowPlot) => diagnostics::compile_residual_vs_row_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::GapStatisticPlot) => diagnostics::compile_gap_statistic_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap) => {
-            diagnostics::compile_parameter_correlation_heatmap(graph, doc, scene)
+        GraphKind::MultipleVariables => multivariate::compile_multiple_variables(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap) => diagnostics::compile_heatmap(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::Volcano) => diagnostics::compile_volcano(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman) => diagnostics::compile_bland_altman(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve) => diagnostics::compile_roc_curve(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot) => diagnostics::compile_forest_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::ResidualPlot) => diagnostics::compile_residual_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::NormalQqPlot) => diagnostics::compile_normal_qq_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::HomoscedasticityPlot) => diagnostics::compile_homoscedasticity_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::ActualVsPredictedPlot) => {
+            diagnostics::compile_actual_vs_predicted_plot(graph, doc, scene, typography)
         }
-        GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot) => diagnostics::compile_lognormal_qq_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram) => diagnostics::compile_dendrogram_plot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => diagnostics::compile_pca_biplot(graph, doc, scene),
-        GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) => diagnostics::compile_estimation_plot(graph, doc, scene),
+        GraphKind::Diagnostic(DiagnosticPlotKind::ResidualVsRowPlot) => diagnostics::compile_residual_vs_row_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::GapStatisticPlot) => diagnostics::compile_gap_statistic_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap) => {
+            diagnostics::compile_parameter_correlation_heatmap(graph, doc, scene, typography)
+        }
+        GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot) => diagnostics::compile_lognormal_qq_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram) => diagnostics::compile_dendrogram_plot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => diagnostics::compile_pca_biplot(graph, doc, scene, typography),
+        GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) => diagnostics::compile_estimation_plot(graph, doc, scene, typography),
         _ => {
             scene.warnings.push(ChartWarning::new("unexpected_graph_kind", "non-multivariate graph kind dispatched"));
             draw_empty_open_frame(scene);
@@ -48,7 +60,7 @@ pub fn compile_multivariate_or_diagnostic_graph(graph: &GraphSheet, doc: &Projec
         }
     }?;
 
-    draw_graph_annotations(scene, &graph.spec.annotations, doc, doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id))?;
+    draw_graph_annotations(scene, &graph.spec.annotations, doc, doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id), typography)?;
     Ok(())
 }
 
