@@ -14,7 +14,7 @@ feasible polytope {n in Z>=0^H : sum n_h = S, l_h <= n_h <= N_h} paired with han
 fractional derivations (never mirroring procedural allocation loops), exact Binomial and
 Poisson CDFs at preselected integer cutoffs, theoretical moments, statistical acceptance
 bounds for both discrete distributions and multi-seed uniformity tests, and exact
-family-wise false-positive probabilities at high working precision (mpmath 1.3.0 when
+family-wise false-positive probabilities at high working precision (mpmath 1.4.1 when
 available, or stdlib Decimal at 120 digits).
 
 Run standalone:
@@ -434,7 +434,7 @@ def main() -> None:
     if dps < 80:
         raise ValueError("use at least 80 decimal digits")
 
-    print(f"# Reference generation with dps={dps} ({'mpmath ' + getattr(mp, '__version__', '1.3.0') if mp is not None else 'stdlib Decimal+Fraction'})")
+    print(f"# Reference generation with dps={dps} ({'mpmath ' + getattr(mp, '__version__', '1.4.1') if mp is not None else 'stdlib Decimal+Fraction'})")
     print("\n## 1. Subject Randomization Exact Quotas (Declarative Integer Optimization)")
     cb_4 = list(solve_proportional_quota(15, [4, 3, 2, 1]))
     cb_3 = list(solve_proportional_quota(9, [3, 2, 2]))

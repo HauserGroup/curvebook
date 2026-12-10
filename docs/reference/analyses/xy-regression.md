@@ -69,7 +69,7 @@ This analysis fits built-in models ([Parametric Equations Registry](../registry/
 - **Edge cases and limits:** On [pre-summarized XY subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N), the fit uses the exact sufficient statistics. Custom equations have strict limits: `4,096` AST nodes and `50,000` ODE steps per point (see [Custom DSL and ODE caps](../fitting.md#custom-dsl-and-ode)).
 - **References and verification:**
   - References: Bates & Watts (1988); Seber & Wild (1989); Motulsky & Christopoulos (2004); Venzon & Moolgavkar (1988); Motulsky & Brown (2006); Moré (1978); Hairer, Nørsett & Wanner (1993).
-  - Verified against: NIST StRD Nonlinear Least Squares, `R 4.6.1` (`stats::nls`, `stats::lm`), and `mpmath 1.3.0` (80- and 120-digit references) ([verification overview](../../evidence/overview.md); see [Curve fitting verification](../fitting.md#oracle-verification)).
+  - Verified against: NIST StRD Nonlinear Least Squares, `R 4.6.1` (`stats::nls`, `stats::lm`), and `mpmath 1.4.1` (80- and 120-digit references) ([verification overview](../../evidence/overview.md); see [Curve fitting verification](../fitting.md#oracle-verification)).
 
 ---
 

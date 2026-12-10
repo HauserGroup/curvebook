@@ -31,7 +31,7 @@ Transforms apply math functions, normalization, baseline removal, transposition,
   - `random_sample` fills stratified quotas reproducibly from the recorded seed.
 - **References and verification:**
   - References: JCGM 100:2008 / GUM §5.1.2 (delta-method propagation); Zar (2010) (logit, probit, angular $\arcsin\sqrt{u}$); Cleveland (1979); Savitzky & Golay (1964); Gorry (1990).
-  - Verified against: `mpmath 1.3.0` (80- and 120-digit rational and transcendental benchmarks) and `R 4.6.1` ([verification overview](../../evidence/overview.md)).
+  - Verified against: `mpmath 1.4.1` (80- and 120-digit rational and transcendental benchmarks) and `R 4.6.1` ([verification overview](../../evidence/overview.md)).
 
 ---
 
