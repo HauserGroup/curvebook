@@ -274,6 +274,7 @@ Toolbar-band glyphs use **Material Symbols Rounded, filled, weight 500** (`IconW
 - **V9.1 Short and functional.** Hover, expand, and collapse transitions MUST take no longer than `150 ms` (`max_motion_sec`). *Check: `Tokens::apply_to_ctx` caps egui's `animation_time` at this value; review.*
 - **V9.2 Respect reduced motion.** When the operating system's reduce-motion setting is on, every transition MUST be immediate. *Check: review.*
 - **V9.3 Data never animates.** Grid edits, recomputed results, and redrawn charts MUST appear immediately, without animation. *Check: review.*
+- **V9.4 Nothing moves at rest.** Continuous motion draws the eye more strongly than colour or size, so anything that keeps moving outcompetes the content beside it (Wong, 2011). Only a running task's progress indicator MAY move continuously, and it stops when the task ends. Pulsing badges, looping hints, blinking carets, and animated empty states MUST NOT be used. When the reduce-motion setting is on, an indeterminate progress indicator MUST hold still (for example a static partial bar with a "Working…" label). *Check: review; the text caret's blink is off (`Tokens` visuals); reduce-motion for the progress indicator is `D19`.*
 
 ---
 
@@ -327,6 +328,7 @@ Before a GUI change counts as done, look at the specimen, the three-platform ren
 - [ ] **Optical balance.** Text looks centred in its control, and asymmetric glyphs (disclosure triangles, chevrons, play arrows) are nudged `0.5–1 pt` toward their visual mass where geometric centring looks off.
 - [ ] Padding, nested radii, alignment lines, and line length follow V4.10, V6.6, V4.11, and V5.9; nothing moves when a state changes (V4.12); lines and icons are crisp at `1.0×` (V6.7).
 - [ ] Secondary surfaces (empty states, Preferences, import warnings, rare error dialogs) match the main workspace's alignment rails, prose width, and spacing discipline (§1 *When the spec is silent*).
+- [ ] Nothing moves when the app is idle; only a running task's progress indicator animates, and it holds still under reduce-motion (V9.2, V9.4).
 
 The checklist covers appearance only. Passing it is not evidence that a person can complete a workflow ([pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)).
 
@@ -351,6 +353,7 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 |---|---|---|---|
 | `D15` | §2 | Chrome surface, neutral, and accent seeds in `ThemeSeeds` still use the cool-slate OKLab/OKLCH seeds rather than Flexoki paper/base tones (toolbar `icon_ink_*` tokens already use Flexoki). | `R31` Flexoki surface migration |
 | `D18` | V7.7 | Toolbar band overflow/sizing needs a hard non-wrapping guarantee verified visually across narrow and wide viewports so the band never wraps onto an extra row. | `R31` toolbar polish |
+| `D19` | V9.2, V9.4 | The indeterminate progress bar on the busy card is drawn from egui's input clock and repaints about every `33 ms`, so it keeps sweeping when the reduce-motion setting is on; `Tokens::reduced_motion` only zeroes egui's `animation_time`. | Open: needs a roadmap item |
 
 ---
 
@@ -370,3 +373,4 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 - **Tufte, E. R. (1983).** *The Visual Display of Quantitative Information.* Graphics Press.
 - **W3C (2023).** *Web Content Accessibility Guidelines (WCAG) 2.2*, W3C Recommendation — SC 1.4.3, 1.4.6, 1.4.11, 2.4.7, 2.4.11, 2.5.7, 2.5.8; applied to desktop software per *Guidance on Applying WCAG 2.2 to Non-Web Information and Communications Technologies (WCAG2ICT)*. <https://www.w3.org/TR/WCAG22/> · <https://www.w3.org/TR/wcag2ict-22/>
 - **Wertheimer, M. (1923).** Untersuchungen zur Lehre von der Gestalt II. *Psychologische Forschung* **4**, 301–350. <https://doi.org/10.1007/BF00410640>
+- **Wong, B. (2011).** Salience to relevance. *Nature Methods* **8**(11), 889. <https://doi.org/10.1038/nmeth.1762>
