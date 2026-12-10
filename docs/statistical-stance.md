@@ -151,6 +151,23 @@ Each position says what CurveBook believes, what that means in the program, what
 
 **Grounds.** `SP3.1`, `SP6`; `AGENTS.md` `D1`; `pitfalls.md` #10.
 
+### P9 Frequentist, with Bayesian complements
+
+**Position.** CurveBook is a frequentist program. It does not fit Bayesian models. It offers a few Bayesian quantities as complements to the *P* value, never as replacements.
+
+**In CurveBook.**
+- No prior elicitation, posterior sampling, or Bayesian model fitting.
+- A Bayesian quantity is offered only if it uses a published default prior, has a closed-form or deterministic answer that can be checked against an independent implementation, and answers a question the *P* value cannot, such as whether the data favour "no difference" over "a difference".
+- Each such quantity is shown with its prior and labelled as a complement to the frequentist result.
+- Partial pooling, the multilevel answer to many comparisons and to nested data, is reached through REML mixed models, not Bayesian ones.
+
+**Why.** Priors are a choice CurveBook's users can't be expected to make or defend, and a default prior chosen silently by CurveBook would be the hidden opinion §1.1 of the Statistical Philosophy warns against. Sampled results also vary from run to run and can't be verified the way `D1` requires.
+
+**Costs.** Users who want posterior distributions or informative priors need other software. CurveBook takes no side in the Bayesian–frequentist debate beyond this practical one.
+
+**Grounds.** Virtue V5 (§2.1, deferred); §2.4 on complements to the *P* value; `AGENTS.md` `D1`.
+**Today.** Two-group tests report a default (JZS) Bayes factor, with its Cauchy prior scale and its sources in a footnote. No document yet says why it is there; this position is that reason. Regression and model comparison report the Bayesian information criterion, which is a model-selection criterion, not a Bayesian analysis.
+
 ## 4. Where CurveBook stays familiar, on purpose
 
 Being opinionated doesn't mean refusing what users need for their papers. These stay, by choice:
