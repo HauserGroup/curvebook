@@ -15,12 +15,12 @@ How requirements are implemented belongs in the roadmap. How results are drawn b
 
 | File | Holds |
 |---|---|
-| This file | Vision, foundations, principles (statement and rationale), open questions, references |
+| This file | Vision, foundations, practices CurveBook should make harder, principles (statement and rationale), open questions, references |
 | [`statistical-philosophy-requirements.md`](statistical-philosophy-requirements.md) | Requirements (title, rule, strength, check) and the deviations from them |
 | [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) | For each source: the version read, and the passage, figure, or table each item rests on |
 
-Other files refer to an item only by its ID (`SP1`, `SP1.1`, `SPD1`) or open-question number, never by restating it. These rules keep the files short:
-- **Triage each paper.** Every triage begins with a summary of the paper in two or three sentences, whatever the verdict. A paper may then (0) add nothing new, which is always an acceptable verdict: it is then only listed as read in the sources file's table of versions read, so it is not read again. Otherwise, in order of preference, it (1) strengthens an existing requirement or open question, adding only a citation there; (2) adds a requirement, if it brings a new, checkable rule that no existing requirement can be widened to cover; (3) belongs elsewhere: drawing in the figure spec, interface behaviour in `interface-design.md`, a per-method default in the register of defaults; if that document does not exist yet, record no rows, and let the versions-read note name the pages to return to; or (4) becomes a foundation, only if it adds an argument the principles rest on.
+Other files refer to an item only by its ID (`SP1`, `SP1.1`, `SPD1`, `SPA1`) or open-question number, never by restating it. These rules keep the files short:
+- **Triage each paper.** Every triage begins with a summary of the paper in two or three sentences, whatever the verdict. A paper may then (0) add nothing new, which is always an acceptable verdict: it is then only listed as read in the sources file's table of versions read, so it is not read again. Otherwise, in order of preference, it (1) strengthens an existing requirement, open question, or practice in §2.5, adding only a citation there; (2) adds a requirement, if it brings a new, checkable rule that no existing requirement can be widened to cover, or adds a practice to §2.5 that no listed practice covers; (3) belongs elsewhere: drawing in the figure spec, interface behaviour in `interface-design.md`, a per-method default in the register of defaults; if that document does not exist yet, record no rows, and let the versions-read note name the pages to return to; or (4) becomes a foundation, only if it adds an argument the principles rest on.
 - **Nothing is added without the maintainer.** An agent triaging a paper reports its summary, proposed verdict, and the exact edits it would make, then waits: it changes none of the three files until the maintainer approves those edits. This holds for every verdict, including (0).
 - **Sources first.** Record the passage in the sources file before writing the requirement or open question it supports. Cite only sources listed as read: a work known only through another source's citation is not cited.
 - **Open questions hold the question, not the argument.** Each states the decision, the options, and at most three citations; the arguments stay in the sources file's rows.
@@ -81,12 +81,7 @@ The virtue names and numbers follow Gelman and Hennig's Table 1. The right-hand 
 
 #### Practices the virtues warn against
 
-Gelman and Hennig list common problems in published work (their §6.2). Several are things software can make easier or harder. The Statistical Philosophy should aim to make each of these harder:
-- presenting an analysis that depended on the data without saying that exploration and selection took place;
-- choosing a method because it needs no tuning, so that it *seems* objective;
-- choosing a method because it "makes no assumptions", when every method treats the data in some assumed way (nonparametric tests included);
-- using a standard method without considering whether it suits the situation;
-- departing from a standard method without saying why.
+Gelman and Hennig list common problems in published work (their §6.2). Several are things software can make easier or harder; they open CurveBook's list of practices to make harder (§2.5, `SPA1`–`SPA5`).
 
 #### The tension the virtues expose
 
@@ -155,6 +150,28 @@ They also argue that change must be gradual. Proposals that keep the familiar to
 - Read an interval as a whole → `SP5.3`.
 - Whether to say "significant" → open question 5.
 - Complements to the *P* value, such as S-values and equivalence tests (both already in CurveBook) → virtue V5, deferred (§3).
+
+### 2.5 Practices CurveBook should make harder
+
+The papers behind these foundations describe practices that weaken published results. Some happen in software, so software can make them easier or harder; others happen before the data reach CurveBook, where it can at most say what it cannot see. Each entry names the practice, at most three sources, and how CurveBook makes it harder: by a requirement, by an open question, or by stating that the practice is outside its view. Entries describe practices, not motives (§1.2).
+
+| ID | Practice | Sources | How CurveBook makes it harder |
+|---|---|---|---|
+| `SPA1` | Presenting an analysis that depended on the data without saying that exploration and selection took place | Gelman & Hennig (2017); Gelman & Loken (2013) | Choices are recorded (`SP6.1`) and every comparison in a family is reported (`SP3.8`); marking analyses as pre-specified is open question 10 |
+| `SPA2` | Choosing a method because it needs no tuning, so that it seems objective | Gelman & Hennig (2017) | Defaults state their reason (`SP3.2`) |
+| `SPA3` | Choosing a method because it "makes no assumptions", when every method, nonparametric ones included, assumes something | Gelman & Hennig (2017); Delacre et al. (2017) | Each *P* value names its assumptions, rank tests included (`SP3.6`) |
+| `SPA4` | Using a standard method without considering whether it suits the situation | Gelman & Hennig (2017) | Results list what the data cannot check (`SP3.4`); guidance points to the design (`SP4.3`) |
+| `SPA5` | Departing from a standard method without saying why | Gelman & Hennig (2017) | Results say what ran (`SP3.1`); defaults state their reason (`SP3.2`) |
+| `SPA6` | Counting replicates (wells, aliquots, repeated readings) as independent samples | Cumming et al. (2007); Vaux (2012); Krzywinski & Altman (2014d) | Outside CurveBook's view: a table does not say which values are replicates. Results state the assumption (`SP3.4`) |
+| `SPA7` | Showing error bars or *P* values for a single "representative" experiment | Cumming et al. (2007); Vaux (2012) | Outside CurveBook's view; how such figures are drawn belongs in the figure spec |
+| `SPA8` | Repeating an experiment until *P* < 0.05 | Vaux (2012) | Outside CurveBook's view; open question 10 |
+| `SPA9` | Summarising small groups as bars of mean ± SEM, which hides the data and makes groups look more different | Cumming et al. (2007); Weissgerber et al. (2015) | Points are drawn by default; the default bar is open question 8 |
+| `SPA10` | Inferring a difference from overlapping error bars, or from one significant and one non-significant result | Gelman & Stern (2006); Krzywinski & Altman (2013b); Cumming et al. (2007) | `SP2.1`, `SP2.2` |
+| `SPA11` | Analysing paired, repeated, or blocked measurements as independent groups | Krzywinski & Altman (2014a, 2014d); Weissgerber et al. (2015) | `SP2.3` |
+| `SPA12` | Choosing the test from a preliminary test of the same data | Rochon et al. (2012); Delacre et al. (2017); Gelman & Loken (2013) | `SP4.2`, `SP4.3`; known gap `SPD5` |
+| `SPA13` | Removing outlying points before establishing that they are errors, then testing what is left | Aguinis et al. (2013); Gelman & Loken (2013) | `SP4.2`, `SP6.3`, `SP6.4`; open question 3 |
+| `SPA14` | Reporting only the comparisons that reached significance | Gelman & Loken (2013); Benjamini et al. (2021) | `SP3.8` |
+| `SPA15` | Reading a non-significant result as evidence of no effect, including through power computed afterwards | Gigerenzer (2018); Hoenig & Heisey (2001); Greenland et al. (2016) | `SP5.2`, `SP5.8` |
 
 ---
 
@@ -267,4 +284,5 @@ These need a decision before the Statistical Philosophy becomes a reference. Eac
 - **Rothman, K. J. (1990).** No adjustments are needed for multiple comparisons. *Epidemiology* **1**(1), 43–46. <https://pubmed.ncbi.nlm.nih.gov/2081237/>
 - **Steegen, S., Tuerlinckx, F., Gelman, A. & Vanpaemel, W. (2016).** Increasing transparency through a multiverse analysis. *Perspectives on Psychological Science* **11**(5), 702–712. <https://doi.org/10.1177/1745691616658637>
 - **Weissgerber, T. L., Milic, N. M., Winham, S. J. & Garovic, V. D. (2015).** Beyond bar and line graphs: time for a new data presentation paradigm. *PLoS Biology* **13**(4), e1002128. <https://doi.org/10.1371/journal.pbio.1002128>
+- **Vaux, D. L. (2012).** Know when your numbers are significant. *Nature* **492**, 180–181. <https://doi.org/10.1038/492180a>
 - **Wasserstein, R. L., Schirm, A. L. & Lazar, N. A. (2019).** Moving to a world beyond "*p* < 0.05". *The American Statistician* **73**(sup1), 1–19. <https://doi.org/10.1080/00031305.2019.1583913>

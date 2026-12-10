@@ -49,7 +49,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for the figure spec. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
 | VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list. Triaged 2026-12-10: adds nothing new (sensitivity to unmeasured confounding in observational studies). To return to: Table 1, p. 4, if relative risks gain a sensitivity analysis; pp. 5–6 for open question 4. Unrelated to Vovk & Wang's e-values. | 1–7 |
-| Vaux 2012 | Comment, *Nature* 492, "Know when your numbers are significant", <https://doi.org/10.1038/492180a>. Read in full. Triaged 2026-12-10: adds nothing new. A reviewer's comment, by a co-author of Cumming et al. (2007): statistics and error bars only for independent data, never for replicates or a single "representative" experiment (N = 1), and points rather than bars when N is 2 or 3; covered by SP3.4 and open question 8 through Cumming et al. Not covered: repeating an experiment until *P* < 0.05 (p. 180), a data-dependent stopping rule; possible input for open question 10. Its glossary's definition of a confidence interval (p. 181) is not a model for CurveBook's wording. | 180–181 |
+| Vaux 2012 | Comment, *Nature* 492, "Know when your numbers are significant", <https://doi.org/10.1038/492180a>. Read in full. Triaged 2026-12-10, revisited the same day: its main points are covered by SP3.4 and open question 8 through Cumming et al. (2007), and it adds practices SPA6–SPA8. Its glossary's definition of a confidence interval (p. 181) is not a model for CurveBook's wording. | 180–181 |
 | Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8. Triaged 2026-12-10: adds nothing new (e-values as bets against the null). To return to: p. 1738 for virtue V5: the Bayes factor bound in Wasserstein et al. (2019) is an upper bound, not a valid e-value, and would be labelled as one. Unrelated to VanderWeele & Ding's E-value. | 1736–1754 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 | Weissgerber et al. 2015 | Journal version, *PLoS Biology* 13(4), e1002128, perspective, open access (CC BY), paginated 1–10. Read in full apart from the reference list; the supplements (review methods and tables, templates) not read. To return to: Figs. 1–3, pp. 2–4 (one bar graph, many data sets; paired data drawn as lines) for the figure spec; Box 1, pp. 5–6 (show medians when a rank test is used) for the register of defaults. | 1–10 |
@@ -68,7 +68,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP6.3 | pp. 11–12 | First overarching principle: describe every outlier choice in detail, with its rationale. | stated |
 | SP5.6, open question 3 | pp. 12–13, Figure 1 | Three kinds, handled in order: error outliers, interesting outliers, influential outliers. | stated |
 | SP5.6 | pp. 13–15 | Identification yields candidates; the cause must then be checked (for example against the original records) before a point is called an error. | stated |
-| SP6.3, open question 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
+| SP6.3, SPA13, open question 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
 | SP5.6 | p. 15; pp. 18–19 | Accurate but unusual (interesting) outliers should be studied rather than treated as harmful by default. | stated |
 | SP6.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.7 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
@@ -85,6 +85,7 @@ A two-page statement by a task force the ASA president appointed in 2019, writte
 | SP3.4 | — | Applied to CurveBook: whether the replicates behind an uncertainty capture the variation the question is about (for example technical against biological replicates) is something the data cannot show. | ours |
 | SP3.2 | p. 1085 | Where a threshold is needed for a decision, it should be defined explicitly from the study's goals and the consequences of wrong decisions; conventions vary by discipline and purpose. | stated |
 | SP3.2 | — | A default significance level is a default like any other and needs a stated reason. | ours |
+| SPA14 | p. 1085 | Selective reporting, even highlighting a few persuasive results among those reported, distorts the evidence; adjusting for multiplicity can help in some settings. | stated |
 
 ## Bender & Lange (2001)
 
@@ -124,11 +125,12 @@ Written for cell biologists, with eight rules for drawing and reading error bars
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP3.4 | pp. 8–9, Fig. 3 | *n* is the number of independent samples or independently repeated experiments, not of replicates: triplicate wells from one stock culture, repeated in four independent experiments, give *n* = 4, not 3 or 12; error bars on replicates show pipetting precision, not whether the effect reproduces. | stated |
+| SP3.4, SPA6 | pp. 8–9, Fig. 3 | *n* is the number of independent samples or independently repeated experiments, not of replicates: triplicate wells from one stock culture, repeated in four independent experiments, give *n* = 4, not 3 or 12; error bars on replicates show pipetting precision, not whether the effect reproduces. | stated |
+| SPA7 | p. 8, Fig. 3; p. 9, rule 3 | A "representative" experiment has *n* = 1: it should be shown without error bars or *P* values, and the means and errors of all the independent experiments given instead. | stated |
 | SP3.4 | — | CurveBook cannot tell replicates from independent samples in a data table, so this is an assumption the data cannot check. | ours |
-| SP2.1 | pp. 9–11, Figs. 5–6 | What an overlap of error bars implies about *P* depends on the kind of bar and on *n*: for independent means with *n* ≥ 10, 95 % CI bars overlapping by half an arm give *P* ≈ 0.05, but at *n* = 3 the rules differ. | stated; figure |
+| SP2.1, SPA10 | pp. 9–11, Figs. 5–6 | What an overlap of error bars implies about *P* depends on the kind of bar and on *n*: for independent means with *n* ≥ 10, 95 % CI bars overlapping by half an arm give *P* ≈ 0.05, but at *n* = 3 the rules differ. | stated; figure |
 | SP2.3 | p. 11, Fig. 7 | For repeated measurements of the same group, error bars on each mean say nothing about differences within the group; those need the paired differences and their own interval. | stated |
-| Open question 8 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
+| Open question 8, SPA9 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
 | Open question 8 | p. 10, rule 5 | A 95 % CI means the same at every *n*; SE bars must be doubled at *n* ≥ 10 and multiplied by about 4 at *n* = 3 to approximate it. | stated |
 
 ## Delacre, Lakens & Leys (2017)
@@ -144,10 +146,10 @@ A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; c
 | Open question 1 | pp. 94–95 | Equal variances seldom hold: groups are often pre-existing (measured, not assigned), and treatments that act differently on different individuals increase the spread in the treated group. | stated |
 | Open question 1, SP6 | p. 96 | Unequal group sizes also arise in balanced designs when values are removed as outliers or are missing. | stated |
 | Open question 1 | — | CurveBook's own exclusion tools can therefore turn a balanced design into the unbalanced case where Student's test goes wrong. | ours |
-| SP4.3 | p. 93 | Choosing Student's or Welch's test from a variance test of the same data makes the *t* test's error rates depend on the variance test's power. | stated |
+| SP4.3, SPA12 | p. 93 | Choosing Student's or Welch's test from a variance test of the same data makes the *t* test's error rates depend on the variance test's power. | stated |
 | SP4.3 | pp. 93–94, Fig. 1 | Levene's test has little power at realistic sizes: about 120 subjects for 80 % power at an SD ratio of 1.5, and power of only 0.16 at 160 subjects for a ratio of 1.1, which already calls for Welch's test. | figure |
 | SP4.3 | p. 93 | The *F* ratio test (and Bartlett's) are valid only under normality and break down with slight departures from it; they are not recommended as variance checks. | stated (cites Rakotomalala, 2008) |
-| SP3.6 | p. 93; note 6, p. 99 | Rank tests assume the two distributions are the same, so unequal variances alone can lead them to reject; the Mann–Whitney test is not a remedy for unequal variances. | stated (cites Zimmerman, 2000, and others; not read) |
+| SP3.6, SPA3 | p. 93; note 6, p. 99 | Rank tests assume the two distributions are the same, so unequal variances alone can lead them to reject; the Mann–Whitney test is not a remedy for unequal variances. | stated (cites Zimmerman, 2000, and others; not read) |
 | SP3.2 | p. 99 | Convention is a weak reason for keeping Student's test as the default. | stated |
 
 ## Delacre, Leys, Mora & Lakens (2019)
@@ -180,14 +182,14 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 | §2.1 | §3.4, p. 977 | Virtues can oppose each other; their example is consensus (V2) against multiple perspectives (V5). | stated |
 | §2.1 tension, open question 1 | §3.4, p. 977 | The tension between familiar and recommended defaults. | ours (their example is a different pair of virtues) |
 | §2.1 | §5 introduction, p. 985 | No one interpretation of probability is claimed correct; what is lacking is transparency about which is intended. | stated |
-| §2.1, SP6.1 | §6.2, p. 993, items (a), (d), (e), (g), (h) | The list of common problems in published work. | stated |
+| §2.1, SP6.1, SPA1–SPA5 | §6.2, p. 993, items (a), (d), (e), (g), (h) | The list of common problems in published work. | stated |
 | V7 in the virtues table | §3.3, p. 977 | Stability includes alternative analyses of the same data (transformations, outlier removal, other methods). | stated |
 
 ## Gelman & Stern (2006)
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| §2.2, SP2, SP5.2 | §1, p. 328 | A change from significant to not significant is not itself significant. | stated |
+| §2.2, SP2, SP5.2, SPA10 | §1, p. 328 | A change from significant to not significant is not itself significant. | stated |
 | §2.2 | §2, pp. 328–329 | Example: 25 ± 10 against 10 ± 10; difference 15 ± 14; a third study at 2.5 ± 1.0. | figure |
 | §2.2, SP2.1 | §2, p. 329 | Compare the estimates directly, not their significance levels. | stated |
 | §2.2 | §4 and Figure 2, p. 330 | Shading estimates by significance misleads; estimates with standard errors show the pattern. | stated |
@@ -199,14 +201,14 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
 | §2.3 | Abstract, p. 1; §1.1, p. 2 | Multiple comparisons can arise with a single analysis when its details depend on the data, without any fishing. | stated |
-| §2.3 | §1.2, p. 2 | The four procedures, numbered 1–4. Their claim is that researchers do the third while believing they do the first. | stated |
+| §2.3, SPA1 | §1.2, p. 2 | The four procedures, numbered 1–4. Their claim is that researchers do the third while believing they do the first. | stated |
 | §2.3 | §1.2, p. 2 | Accepting the *P* value means accepting reasoning about what would have been done with other data. | stated |
 | §2.3 | §3.1, pp. 8–10 | Examples: exclusion and coding rules, combining categories, choice of comparison. Each data-dependent choice feels predetermined. | stated |
 | §2.3, vision ("records choices neutrally") | §4.1, p. 11 | The problem implies no cheating, manipulation, or incompetence. | stated |
 | §2.3 | §2.1, p. 4; §4.4, p. 15 | Refining hypotheses in light of the data is reasonable, even good practice. | stated |
-| §2.3, SP3.8 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
+| §2.3, SP3.8, SPA14 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
 | §2.3, open question 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
-| §2.3, SP3.3, SP4.2, open questions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
+| §2.3, SP3.3, SP4.2, SPA12, SPA13, open questions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
 
 ## Gelman, Hill & Yajima (2009, preprint)
 
@@ -232,7 +234,7 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | SP5.1 | p. 204 | A *P* value is the probability of a result at least as extreme if the null hypothesis, including every assumption of the model, is true; it says little else. | stated |
 | SP5.1 | p. 204 | A *P* value of 0.05 does not mean a replication will succeed with probability 0.95; whether a replication succeeds depends on the test's power and on which hypothesis is true. | stated |
 | SP5.1 | pp. 204–205 | In the surveys reviewed, 20 % of psychologists teaching statistics, 39 % of other academic psychologists, and 66 % of students read 1 − *P* as the probability of a successful replication. | figure |
-| SP5.1, SP5.2 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
+| SP5.1, SP5.2, SPA15 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
 | SP5 rationale | p. 212 | In every study reviewed, 56 %–80 % of statistics instructors and 74 %–97 % of other academic psychologists held at least one of these misreadings. | figure |
 | Open question 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
 | Open question 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
@@ -249,7 +251,7 @@ Most of the paper's 25 misreadings repeat points already cited to other sources 
 | SP5.3 | pp. 343–344 | Misreading 19: a computed 95 % interval does not have a 95 % chance of containing the true value; it either does or does not, and the 95 % describes how often intervals from very many valid studies would. | stated |
 | SP5.8 | p. 345 | Power is a pre-study probability over repetitions of a design. Power calculated from the observed data is a transformation of the null *P* value and tests no alternative. | stated |
 | SP5.8 | p. 345 | Misreading 24: after a non-significant result with 90 % power, the chance of a false negative is not 10 %. | stated |
-| SP5.8 | p. 345 | Misreading 25: a non-significant null *P* value with high power at an alternative does not mean the data support the null over that alternative; the alternative can be more compatible with the data. | stated |
+| SP5.8, SPA15 | p. 345 | Misreading 25: a non-significant null *P* value with high power at an alternative does not mean the data support the null over that alternative; the alternative can be more compatible with the data. | stated |
 | SP5.8 | p. 345 | Power remains useful for designing studies, and for seeing why "significance" often fails to replicate even under ideal conditions (two studies at 80 % power both reach *P* ≤ 0.05 only 64 % of the time). | stated |
 | SP5.8 (check) | — | CurveBook's power tools are prospective only; none computes power from a result's observed effect. | ours |
 
@@ -257,7 +259,7 @@ Most of the paper's 25 misreadings repeat points already cited to other sources 
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP5.8 | p. 20 | "Observed power" is a one-to-one function of the *P* value, so it adds nothing to interpreting a result; non-significant *P* values always go with low observed power. | stated |
+| SP5.8, SPA15 | p. 20 | "Observed power" is a one-to-one function of the *P* value, so it adds nothing to interpreting a result; non-significant *P* values always go with low observed power. | stated |
 | SP5.8 | p. 21 | The "detectable effect size" (the effect that would have given high power, computed from the observed variability) and the power at a "biologically significant" effect are used as bounds on the true effect after a non-significant result. Both make the experiment closer to significance appear to support the null more strongly: the "power approach paradox". | stated |
 | SP5.8 | p. 22 | A value inside the 95 % confidence interval can have computed power near 0.975, so power-based reasoning would wrongly treat it as ruled out. Once the interval is known, power calculations add nothing. | stated |
 | SP5.8 | p. 22 | To show an effect is negligible, test equivalence: reverse the burden of proof and check whether a 1 − 2α interval lies within the bounds of a negligible effect. | stated |
@@ -282,7 +284,7 @@ Most of the paper's 25 misreadings repeat points already cited to other sources 
 | §2.1 tension | p. 921 | Readers misjudge error bars: in a cited survey, few estimated the separation for *P* = 0.05 within a factor of 2. | stated |
 | §2.1 tension | p. 922 | No error-bar type is intuitive, yet all three will stay in use through convention. | stated |
 | SP1.2 | p. 921 | In *Nature Methods* figures from 2012, 5 % of cases did not state the error-bar type. | figure |
-| SP2.1, SP2.2 | p. 921 | A gap between bars does not ensure significance, and overlap does not rule it out. | stated |
+| SP2.1, SP2.2, SPA10 | p. 921 | A gap between bars does not ensure significance, and overlap does not rule it out. | stated |
 | SP2.1 | p. 921, Fig. 1a | With *n* = 10, SEM bars that just touch give *P* = 0.17. | figure |
 | SP2.1 | p. 922, Fig. 3 | 95 % CI bars can overlap by about half and still give *P* < 0.05. | figure |
 | SP1.4 | p. 921, Fig. 2b | A 95 % CI is about 4 SEM at *n* = 3 and about 2 SEM once *n* > 15. | figure |
@@ -311,7 +313,7 @@ The column uses "uncertainty" for the spread measured by the SD (p. 215), the op
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP2.3 | p. 216, Fig. 3 | The same values analysed as independent samples give *t* = 2.06, *P* = 0.073; analysed as pairs (a one-sample test on the differences), *t* = 3.77, *P* = 0.02. | figure |
+| SP2.3, SPA11 | p. 216, Fig. 3 | The same values analysed as independent samples give *t* = 2.06, *P* = 0.073; analysed as pairs (a one-sample test on the differences), *t* = 3.77, *P* = 0.02. | figure |
 | SP2.3 | p. 216, Fig. 3 | The paired analysis removes the spread within each sample, leaving only the spread of the differences, which makes the test more sensitive. | stated |
 | SP2.3 | p. 216 | Positively correlated samples (from matched samples or repeated measurements) make the two-sample test conservative; negatively correlated samples raise its actual Type I error. | stated (cites Wiederman & von Eye, 2013) |
 | Open question 1 | p. 216 | Normality is the least burdensome assumption: across a wide range of distributions, the actual Type I error stays between 0.03 and 0.06 at α = 0.05 for *n* ≥ 5. | stated (secondary; Ramsey, 1980, not read) |
@@ -353,9 +355,10 @@ The column calls η² = SSB/(SSB + SSW) "the coefficient of variation (also call
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP2.3 | p. 700, Fig. 2 | Blocking assigns every treatment to each block (for example, aliquots of one culture), so differences between blocks shift all treatments equally and can be removed from the error; the paired *t* test is blocking on one subject. | stated |
+| SP2.3, SPA11 | p. 700, Fig. 2 | Blocking assigns every treatment to each block (for example, aliquots of one culture), so differences between blocks shift all treatments equally and can be removed from the error; the paired *t* test is blocking on one subject. | stated |
 | SP2.3 | p. 700, Figs. 3–4 | Example: the same values gave *F* = 3.1, *P* = 0.08 analysed as completely randomised, and *F* = 5.5, *P* = 0.024 with the culture as a block; without blocking, about twice the sample size would be needed for the same power. | figure |
 | SP2.3 | p. 700 | Blocking does not always help: estimating the block effect costs degrees of freedom (here from 15 to 10), so blocks that explain little variation can lose power. | stated |
+| SPA6 | p. 700, Fig. 2c | Technical repeats within a block are averaged, not counted as replicates. | stated |
 | SP2.3 | — | CurveBook's repeated-measures one-way ANOVA partitions subjects × treatments as a randomised block, so a blocked design can be analysed as one; whether its guidance says so was not checked. | ours |
 
 ## Piepho (2018), letter displays
@@ -380,7 +383,7 @@ A short forum article from agronomy, by the author of the algorithm CurveBook us
 | Open question 1 | Table 2, p. 5 | Pretesting the pooled residuals instead was worse, above 70 % in some settings (for example 70.9 % at *n* = 30, pretest level 0.100). | figure |
 | Open question 1 | Tables 3–4, pp. 7–8 | Over the whole two-stage procedure the overall Type I error rate stayed near 5 %, and power lay between that of the two tests. | figure |
 | SP5.5 | p. 8 | A sample is not normal because the pretest suggests it; the pretest only selects samples that appear normal. | stated |
-| SP4.3, open question 1 | pp. 9–10, Conclusions | Formally, pretesting for normality is incorrect and should be avoided; in practice it seems to do little harm and is mostly unnecessary. | stated |
+| SP4.3, SPA12, open question 1 | pp. 9–10, Conclusions | Formally, pretesting for normality is incorrect and should be avoided; in practice it seems to do little harm and is mostly unnecessary. | stated |
 | SP4.3, SP5.5 | p. 10 | At large *n* the *t* test is robust; at small *n* Shapiro–Wilk lacks power to detect non-normality. If the *t* test is in doubt, use a nonparametric test unconditionally. | stated |
 | SP5.5 | p. 6; p. 9 | At large *n*, Shapiro–Wilk detects departures with nearly 100 % power. | stated |
 | SP5.5 ("flag trivial departures") | — | That such departures may be too small to matter for the analysis. | ours |
@@ -427,12 +430,23 @@ A perspective resting on a systematic review of 703 papers in physiology journal
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 8 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
-| Open question 8 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
+| Open question 8, SPA9 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
+| Open question 8, SPA9 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
 | Open question 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
 | Open question 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
-| SP2.3 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
+| SP2.3, SPA11 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
 | SP2.3 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
+
+## Vaux (2012), "Know when your numbers are significant"
+
+A reviewer's comment for cell and molecular biologists, by a co-author of Cumming et al. (2007).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SPA6 | p. 180; p. 181 | Statistics and error bars belong to independent data only; error bars on replicates within one experiment show how well the replicates were made (for example, the pipetting), not anything about the hypothesis. | stated |
+| SPA7 | p. 181 | If one "representative" experiment is shown, N = 1 and statistics do not apply; showing the full data set is better than withholding results that are not representative. | stated |
+| SPA8 | p. 181 | When results are equivocal, a mechanistically different experiment is better than repeating the same one until *P* < 0.05. | stated |
+| SPA8 | — | CurveBook sees only the data entered, so it cannot tell whether an experiment was repeated until it reached significance. | ours |
 
 ## Wasserstein, Schirm & Lazar (2019)
 
