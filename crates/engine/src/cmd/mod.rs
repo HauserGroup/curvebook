@@ -305,13 +305,17 @@ fn summarize_schema_properties(schema: &Value) -> String {
     parts.join(", ")
 }
 
+/// Maximum byte length of `query` considered by [`fuzzy_suggest`] to bound `O(|query| * N_cands)` CPU work.
+const MAX_FUZZY_SUGGEST_QUERY_BYTES: usize = 256;
+
 /// Rank up to `limit` unique candidate identifiers closest to `query` using token overlap + edit distance.
 #[must_use]
 pub fn fuzzy_suggest<'a>(query: &str, token_sep: char, candidates: impl IntoIterator<Item = &'a str>, limit: usize) -> Vec<String> {
-    if limit == 0 {
+    let trimmed_query = query.trim();
+    if limit == 0 || trimmed_query.len() > MAX_FUZZY_SUGGEST_QUERY_BYTES {
         return Vec::new();
     }
-    let q_norm = query.trim().to_ascii_lowercase().replace('-', &token_sep.to_string());
+    let q_norm = trimmed_query.to_ascii_lowercase().replace('-', &token_sep.to_string());
     let q_tokens: Vec<&str> = q_norm.split(token_sep).filter(|t| !t.is_empty()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut scored: Vec<(usize, String)> = Vec::new();

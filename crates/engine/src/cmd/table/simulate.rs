@@ -150,11 +150,19 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
         Some(raw_id) => parse_sheet_id(raw_id)?,
         None => next_unique_sheet_id(doc, "data")?,
     };
+    let overwriting = doc.data_sheet(&id).is_some();
+    if overwriting {
+        let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
+    }
+    let projected_slots = row_count
+        .checked_mul(replicates.saturating_add(1))
+        .ok_or_else(|| EngineError::from(curvebook_doc::DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS }))?;
+    validate_project_cell_budget_after_change(doc, overwriting.then_some(&id), projected_slots)?;
 
     let report = simulate_xy_sheet_with_report(id.as_str(), title, seed, row_count, replicates, x_min, x_max, equation_id, &sim_params, noise)?;
     let mut simulated = report.sheet;
 
-    if doc.data_sheet(&id).is_some() {
+    if overwriting {
         validate_project_cell_budget_after_change(doc, Some(&id), simulated.archetype.allocated_cell_slots())?;
         let existing_info = doc.data_sheet(&id).and_then(|d| d.info_sheet_id.clone());
         let slot = require_unfrozen_data_sheet_mut(doc, &id)?;
@@ -162,8 +170,14 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
             simulated.info_sheet_id = Some(info_id);
         }
         *slot = simulated;
+        super::super::helpers::prune_out_of_bounds_point_overrides(doc);
     } else {
         validate_project_cell_budget_after_change(doc, None, simulated.archetype.allocated_cell_slots())?;
+        let new_graph = p
+            .graph_sheet_id
+            .as_deref()
+            .map(|graph_id| Ok::<_, EngineError>(GraphSheet::new_uninitialized_for_data(parse_sheet_id(graph_id)?, &simulated)?))
+            .transpose()?;
         doc.add_data_sheet(simulated)?;
         if p.auto_info.unwrap_or(false) {
             let iid = next_unique_sheet_id(doc, "info")?;
@@ -173,10 +187,8 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
             doc.add_info_sheet(InfoSheet::new_preseeded(iid.clone(), format!("{title} Info"))?)?;
             link_data_sheet_to_info(doc, &iid, &id);
         }
-        if let Some(graph_id) = p.graph_sheet_id.as_deref()
-            && let Some(ds) = doc.data_sheet(&id).cloned()
-        {
-            doc.add_graph_sheet(GraphSheet::new_uninitialized_for_data(parse_sheet_id(graph_id)?, &ds)?)?;
+        if let Some(graph) = new_graph {
+            doc.add_graph_sheet(graph)?;
         }
         doc.select_in_navigator(&id)?;
     }
@@ -367,22 +379,25 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
     let seed = p.seed.unwrap_or(1);
 
     let config = match (p.subject_ids, p.subject_count) {
-        (Some(ids), Some(count)) => {
-            if ids.len() != count {
+        (Some(ids), count_opt) => {
+            if let Some(count) = count_opt
+                && ids.len() != count
+            {
                 return Err(bad_input(format!("`subject_ids` length ({}) does not match `subject_count` ({count})", ids.len())));
             }
             validate_rows(ids.len())?;
-            validate_project_cell_budget_after_change(doc, None, ids.len().saturating_mul(4))?;
-            SubjectRandomizationConfig { sheet_id: id.to_string(), title: title.clone(), subject_ids: ids, groups, scheme, seed }
-        }
-        (Some(ids), None) => {
-            validate_rows(ids.len())?;
-            validate_project_cell_budget_after_change(doc, None, ids.len().saturating_mul(4))?;
+            let projected = ids.len().checked_mul(5).ok_or_else(|| {
+                EngineError::from(curvebook_doc::DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS })
+            })?;
+            validate_project_cell_budget_after_change(doc, None, projected)?;
             SubjectRandomizationConfig { sheet_id: id.to_string(), title: title.clone(), subject_ids: ids, groups, scheme, seed }
         }
         (None, Some(count)) => {
             validate_rows(count)?;
-            validate_project_cell_budget_after_change(doc, None, count.saturating_mul(4))?;
+            let projected = count.checked_mul(5).ok_or_else(|| {
+                EngineError::from(curvebook_doc::DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS })
+            })?;
+            validate_project_cell_budget_after_change(doc, None, projected)?;
             SubjectRandomizationConfig::try_from_subject_count(id.to_string(), title.clone(), count, groups, scheme, seed)?
         }
         (None, None) => {
@@ -391,14 +406,10 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
     };
 
     let subject_count = config.subject_ids.len();
-    let mut rand_out = randomize_subjects_to_groups(&config)?;
-    validate_project_cell_budget_after_change(doc, None, rand_out.data_sheet.archetype.allocated_cell_slots())?;
+    let rand_out = randomize_subjects_to_groups(&config)?;
     let info_id = upsert_info_constants(doc, p.info_sheet_id.as_deref(), None, true, &format!("{title} Info"), &rand_out.arrive_constants)?
         .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "failed resolving InfoSheet for ARRIVE constants"))?;
-    rand_out.data_sheet.info_sheet_id = Some(info_id.clone());
-    doc.add_data_sheet(rand_out.data_sheet)?;
-    link_data_sheet_to_info(doc, &info_id, &id);
-    let recalc = recalculate_dirty_with_links(doc, &[id.clone(), info_id.clone()], None, Some(ctx.cancelled))?;
+    let recalc = register_generated_data_sheet(doc, rand_out.data_sheet, Some(&info_id), ctx.cancelled)?;
 
     let constants_map: serde_json::Map<String, Value> = rand_out.arrive_constants.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
     Ok(CommandOutcome::mutated(
@@ -453,26 +464,33 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
     let proportional = p.proportional_allocation.unwrap_or(true);
 
     let doc = &mut ctx.session.doc;
-    let src = require_analyzable_data_sheet(doc, &src_id)?.clone();
-    let src_info_id = src.info_sheet_id.clone();
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
-    let title = p.title.unwrap_or_else(|| format!("{} (Sample n={})", src.title, p.sample_size));
-
-    let (mut sampled, population_size) = random_sample_rows_with_population(
-        &src,
-        &RowSampleConfig {
-            seed,
-            sample_size: p.sample_size,
-            stratify_column: p.stratify_column,
-            proportional_allocation: proportional,
-            output_id: Some(id.to_string()),
-            output_title: Some(title.clone()),
-        },
-    )?;
+    let (sampled, population_size, src_info_id, title) = {
+        let src = require_analyzable_data_sheet(doc, &src_id)?;
+        let src_rows = src.archetype.row_count().max(1);
+        let slots_per_row = src.archetype.allocated_cell_slots().div_ceil(src_rows);
+        let projected = p
+            .sample_size
+            .checked_mul(slots_per_row)
+            .ok_or_else(|| EngineError::from(curvebook_doc::DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS }))?;
+        validate_project_cell_budget_after_change(doc, None, projected)?;
+        let title = p.title.unwrap_or_else(|| format!("{} (Sample n={})", src.title, p.sample_size));
+        let (sampled, population_size) = random_sample_rows_with_population(
+            src,
+            &RowSampleConfig {
+                seed,
+                sample_size: p.sample_size,
+                stratify_column: p.stratify_column,
+                proportional_allocation: proportional,
+                output_id: Some(id.to_string()),
+                output_title: Some(title.clone()),
+            },
+        )?;
+        (sampled, population_size, src.info_sheet_id.clone(), title)
+    };
 
     let out_rows = sampled.archetype.row_count();
     let out_cols = sampled.archetype.column_count();
-    validate_project_cell_budget_after_change(doc, None, sampled.archetype.allocated_cell_slots())?;
     let mut provenance = vec![
         (String::from("sample.source_sheet_id"), src_id.to_string()),
         (String::from("sample.seed"), seed.to_string()),
@@ -488,18 +506,7 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
         doc.info_sheet(iid).is_some_and(|info| !info.constants.iter().any(|c| c.name.starts_with("sample.") || c.name.starts_with("randomization.")))
     });
     let info_id = upsert_info_constants(doc, p.info_sheet_id.as_deref(), reusable_src_info_id.as_ref(), true, &format!("{title} Info"), &provenance)?;
-    if let Some(ref iid) = info_id {
-        sampled.info_sheet_id = Some(iid.clone());
-    }
-    doc.add_data_sheet(sampled)?;
-    if let Some(ref iid) = info_id {
-        link_data_sheet_to_info(doc, iid, &id);
-    }
-    let mut dirty_seeds = vec![id.clone()];
-    if let Some(ref iid) = info_id {
-        dirty_seeds.push(iid.clone());
-    }
-    let recalc = recalculate_dirty_with_links(doc, &dirty_seeds, None, Some(ctx.cancelled))?;
+    let recalc = register_generated_data_sheet(doc, sampled, info_id.as_ref(), ctx.cancelled)?;
 
     Ok(CommandOutcome::mutated(
         "table.randomSampleRows",
@@ -530,7 +537,7 @@ fn sim_dist_columns_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Sc
                 "name": { "type": "string", "minLength": 1 },
                 "distribution": {
                     "anyOf": [
-                        { "type": "string", "enum": ["uniform", "gaussian", "log_normal", "binomial", "poisson", "exponential"] },
+                        { "type": "string", "enum": ["uniform", "gaussian", "normal", "log_normal", "binomial", "poisson", "exponential", "exp"] },
                         { "type": "object" }
                     ]
                 },
@@ -576,22 +583,48 @@ pub struct SimulateDistributionsParams {
     pub title: Option<String>,
 }
 
-fn find_dist_f64(sources: &[&serde_json::Map<String, Value>], field_name: &str, idx: usize) -> Result<f64, EngineError> {
+fn register_generated_data_sheet(
+    doc: &mut ProjectDocument,
+    mut sheet: curvebook_doc::DataSheet,
+    info_id: Option<&SheetId>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<super::super::project::RecalcSummary, EngineError> {
+    let sheet_id = sheet.id.clone();
+    validate_project_cell_budget_after_change(doc, None, sheet.archetype.allocated_cell_slots())?;
+    if let Some(iid) = info_id {
+        sheet.info_sheet_id = Some(iid.clone());
+    }
+    doc.add_data_sheet(sheet)?;
+    let mut dirty_seeds = vec![sheet_id.clone()];
+    if let Some(iid) = info_id {
+        link_data_sheet_to_info(doc, iid, &sheet_id);
+        dirty_seeds.push(iid.clone());
+    }
+    recalculate_dirty_with_links(doc, &dirty_seeds, None, Some(cancelled))
+}
+
+fn find_dist_field<T>(
+    sources: &[&serde_json::Map<String, Value>],
+    field_name: &str,
+    idx: usize,
+    kind_label: &str,
+    type_hint: &str,
+    parse: impl Fn(&Value) -> Option<T>,
+) -> Result<T, EngineError> {
     for src in sources {
         if let Some(val) = src.get(field_name) {
-            return crate::cmd::params::json_finite_f64(val).ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be a finite number")));
+            return parse(val).ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be {type_hint}")));
         }
     }
-    Err(bad_input(format!("columns[{idx}] missing numeric parameter `{field_name}`")))
+    Err(bad_input(format!("columns[{idx}] missing {kind_label} parameter `{field_name}`")))
+}
+
+fn find_dist_f64(sources: &[&serde_json::Map<String, Value>], field_name: &str, idx: usize) -> Result<f64, EngineError> {
+    find_dist_field(sources, field_name, idx, "numeric", "a finite number", crate::cmd::params::json_finite_f64)
 }
 
 fn find_dist_u64(sources: &[&serde_json::Map<String, Value>], field_name: &str, idx: usize) -> Result<u64, EngineError> {
-    for src in sources {
-        if let Some(val) = src.get(field_name) {
-            return val.as_u64().ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be a non-negative integer")));
-        }
-    }
-    Err(bad_input(format!("columns[{idx}] missing integer parameter `{field_name}`")))
+    find_dist_field(sources, field_name, idx, "integer", "a non-negative integer", Value::as_u64)
 }
 
 fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColumnSpec, EngineError> {
@@ -662,6 +695,11 @@ pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistribu
     let doc = &mut ctx.session.doc;
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let col_count = columns.len();
+    let projected = p
+        .n_rows
+        .checked_mul(col_count)
+        .ok_or_else(|| EngineError::from(curvebook_doc::DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS }))?;
+    validate_project_cell_budget_after_change(doc, None, projected)?;
     let cfg = DistributionSimulationConfig {
         sheet_id: id.to_string(),
         title: title.clone(),
@@ -672,9 +710,7 @@ pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistribu
     };
     let sheet = simulate_distribution_columns(&cfg)?;
     let kind = sheet.archetype.kind();
-    validate_project_cell_budget_after_change(doc, None, sheet.archetype.allocated_cell_slots())?;
-    doc.add_data_sheet(sheet)?;
-    let recalc = recalculate_dirty_with_links(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
+    let recalc = register_generated_data_sheet(doc, sheet, None, ctx.cancelled)?;
 
     Ok(CommandOutcome::mutated(
         "table.simulateDistributions",

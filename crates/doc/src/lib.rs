@@ -20,6 +20,36 @@
 #![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 
+macro_rules! impl_validated_sheet_deserialize {
+    ($sheet:ty, $raw:ty) => {
+        impl $sheet {
+            /// Deserialize a sheet using `mode` to either strictly reject or normalize recoverable anomalies.
+            pub fn deserialize_with_mode<'de, D>(
+                deserializer: D,
+                mode: crate::error::ValidationMode,
+                warnings: &mut Vec<String>,
+            ) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                let raw = <$raw as serde::Deserialize>::deserialize(deserializer)?;
+                let mut sheet = Self::from_raw(raw);
+                sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
+                Ok(sheet)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $sheet {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
+            }
+        }
+    };
+}
+
 pub mod analysis;
 pub mod archetypes;
 pub mod cell;
@@ -77,9 +107,9 @@ pub use cell::{
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
-    DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
+    BorrowedDelimitedField, DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
     default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell, is_delimited_missing_sentinel,
-    parse_delimited_field_cell, parse_delimited_token, scan_delimited,
+    parse_delimited_field_cell, parse_delimited_token, scan_delimited, scan_delimited_borrowed,
 };
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,

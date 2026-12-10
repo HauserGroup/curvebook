@@ -169,22 +169,13 @@ fn has_outgoing_links_from(doc: &ProjectDocument, source_id: &SheetId) -> bool {
 }
 
 fn ensure_no_frozen_downstream_link(doc: &ProjectDocument, target_sheet_id: &SheetId) -> Result<(), EngineError> {
-    for other in &doc.data_sheets {
-        if other.id == *target_sheet_id || !other.frozen {
-            continue;
-        }
-        let references_target = other.linked_regions.iter().any(|region| {
-            matches!(
-                &region.spec.source,
-                LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, .. }
-                    if *sheet_id == *target_sheet_id
-            )
-        });
-        if references_target {
-            return Err(EngineError::from(DocError::SheetFrozen { sheet_id: other.id.clone() }));
-        }
-    }
-    Ok(())
+    super::convert::ensure_no_frozen_downstream_link_matching(doc, target_sheet_id, |_, region| {
+        matches!(
+            &region.spec.source,
+            LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, .. }
+                if *sheet_id == *target_sheet_id
+        )
+    })
 }
 
 fn count_affected_point_overrides(doc: &ProjectDocument, sheet_id: &SheetId, new_k: usize) -> usize {

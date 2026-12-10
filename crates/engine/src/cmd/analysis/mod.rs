@@ -1268,6 +1268,7 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         AnalysisKind::Multivariate(_)
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::Survival(_)
         | AnalysisKind::CompetingRisks(_) => survival_multivariate::validate_survival_multivariate_spec_semantics(spec),
         _ => Ok(()),
     }
@@ -1298,8 +1299,27 @@ fn persist_default_mv_columns(source_ds: &DataSheet, spec: &mut AnalysisSpec, ex
         AnalysisKind::TwoGroupComparison(tg) => compare_groups::persist_mv_two_group_defaults(mv, &mut spec.selected_data_sets, tg),
         AnalysisKind::NonlinearRegression(nl) => regression_fit::persist_mv_nonlinear_defaults(mv, &spec.selected_data_sets, nl),
         AnalysisKind::LinearRegression(_) => regression_fit::persist_mv_linear_defaults(mv, &mut spec.selected_data_sets),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) => {
-            survival_multivariate::persist_mv_km_defaults(mv, &spec.selected_data_sets, mv_time_column, mv_status_column, mv_group_column);
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            mv_time_column,
+            mv_status_column,
+            mv_group_column,
+            mv_status_columns,
+            mv_group_columns,
+            event_code,
+            censored_code,
+            ..
+        }) => {
+            survival_multivariate::persist_mv_km_defaults(
+                mv,
+                &spec.selected_data_sets,
+                mv_time_column,
+                mv_status_column,
+                mv_group_column,
+                mv_status_columns,
+                mv_group_columns,
+                *event_code,
+                *censored_code,
+            );
         }
         other if other.descriptor().auto_selects_mv_numeric_columns && spec.selected_data_sets.is_empty() => {
             let numeric_cols: Vec<usize> = mv.variables.iter().enumerate().filter(|(_, v)| is_mv_numeric_var(v)).map(|(i, _)| i).collect();

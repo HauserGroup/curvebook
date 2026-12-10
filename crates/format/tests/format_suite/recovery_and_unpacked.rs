@@ -17,7 +17,7 @@ use crate::common::{
     write_stale_lock,
 };
 use curvebook_doc::{
-    Cell, ColumnDesignHint, ColumnTable, DataSheet, InfoConstant, InfoSheet, MAX_TITLE_BYTES, ProjectDocument, SheetId, SheetSection, TableArchetype,
+    Cell, ColumnDesignHint, ColumnTable, DataSheet, InfoConstant, InfoSheet, ProjectDocument, SheetId, SheetSection, TableArchetype,
 };
 use curvebook_format::recovery::{
     CURRENT_JOURNAL_VERSION, CrashRecoveryJournal, DirectoryJournalBackend, JOURNAL_FILE_NAME, JournalBackend, JournalLimits, JournalLockLease,
@@ -792,15 +792,18 @@ fn r2_s06_05_unpacked_save_enforces_zip_limits_matching_reopen() -> TestResult {
     save_project_unpacked_dir(&base_doc, &proj_dir)?;
 
     let mut big_doc = ProjectDocument::new("Oversized")?;
-    let huge_name = "x".repeat(MAX_TITLE_BYTES);
-    let mut info = InfoSheet::new_preseeded("info-big", "Big Constants")?;
-    let over_entry_count = usize::try_from(MAX_ARCHIVE_ENTRY_BYTES / (MAX_TITLE_BYTES as u64)).unwrap_or(usize::MAX) + 512;
-    info.constants.extend((0..over_entry_count).map(|i| InfoConstant {
-        name: huge_name.clone(),
-        value: curvebook_doc::ConstantValue::Number(i as f64),
-        units: None,
-    }));
-    big_doc.add_info_sheet(info)?;
+    let huge_val = "x".repeat(curvebook_doc::info::MAX_INFO_CONSTANT_TEXT_BYTES);
+    let per_sheet =
+        (usize::try_from(MAX_ARCHIVE_ENTRY_BYTES / (curvebook_doc::info::MAX_INFO_CONSTANT_TEXT_BYTES as u64)).unwrap_or(usize::MAX) / 2) + 64;
+    for s in 0..2 {
+        let mut info = InfoSheet::new_preseeded(format!("info-big-{s}"), format!("Big Constants {s}"))?;
+        info.constants.extend((0..per_sheet).map(|i| InfoConstant {
+            name: format!("k{i:04}"),
+            value: curvebook_doc::ConstantValue::Text(huge_val.clone()),
+            units: None,
+        }));
+        big_doc.add_info_sheet(info)?;
+    }
 
     assert!(matches!(save_project_unpacked_dir(&big_doc, &proj_dir), Err(FormatError::ZipBomb { .. })));
     assert!(matches!(save_project_bytes(&big_doc), Err(FormatError::ZipBomb { .. })));

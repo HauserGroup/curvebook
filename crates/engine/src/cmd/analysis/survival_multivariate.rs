@@ -84,6 +84,12 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
             if !sl.classification_cutoff.is_finite() || sl.classification_cutoff <= 0.0 || sl.classification_cutoff >= 1.0 {
                 return Err(bad_input(format!("simple logistic `classification_cutoff` ({}) must lie strictly in (0, 1)", sl.classification_cutoff)));
             }
+            if sl.plot_x_min.is_some_and(|lo| !lo.is_finite()) {
+                return Err(bad_input("`plot_x_min` must be finite"));
+            }
+            if sl.plot_x_max.is_some_and(|hi| !hi.is_finite()) {
+                return Err(bad_input("`plot_x_max` must be finite"));
+            }
             if let (Some(lo), Some(hi)) = (sl.plot_x_min, sl.plot_x_max)
                 && hi <= lo
             {
@@ -106,7 +112,7 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
     Ok(())
 }
 
-fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize) -> bool {
+fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize, event_code: f64, censored_code: f64) -> bool {
     let Some(var) = mv.variables.get(col_idx) else { return false };
     let mut count = 0_usize;
     for cell in &var.cells {
@@ -114,43 +120,57 @@ fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize) -> bool {
             continue;
         }
         match cell.value {
-            CellValue::Number(v) if v.is_finite() && (v == 0.0 || v == 1.0) => count += 1,
+            CellValue::Number(v) if v.is_finite() && (v == event_code || v == censored_code) => count += 1,
             _ => return false,
         }
     }
     count > 0
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn persist_mv_km_defaults(
     mv: &MultipleVariablesTable,
     selected: &[usize],
     mv_time_column: &mut Option<usize>,
     mv_status_column: &mut Option<usize>,
     mv_group_column: &mut Option<usize>,
+    mv_status_columns: &[usize],
+    mv_group_columns: &[usize],
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
 ) {
     let n_vars = mv.variables.len();
-    if mv_time_column.is_some_and(|t| t >= n_vars) || mv_status_column.is_some_and(|s| s >= n_vars) || mv_group_column.is_some_and(|g| g >= n_vars) {
+    if mv_time_column.is_some_and(|t| t >= n_vars)
+        || mv_status_column.is_some_and(|s| s >= n_vars)
+        || mv_group_column.is_some_and(|g| g >= n_vars)
+        || mv_status_columns.iter().any(|&s| s >= n_vars)
+        || mv_group_columns.iter().any(|&g| g >= n_vars)
+    {
         return;
     }
+    let ev_code = event_code.unwrap_or(1.0);
+    let cen_code = censored_code.unwrap_or(0.0);
     let was_time_none = mv_time_column.is_none();
-    let was_status_none = mv_status_column.is_none();
+    let has_explicit_status = mv_status_column.is_some() || !mv_status_columns.is_empty();
+    let has_explicit_group = mv_group_column.is_some() || !mv_group_columns.is_empty();
     let pool: Vec<usize> = if selected.is_empty() { (0..n_vars).collect() } else { selected.iter().copied().filter(|&i| i < n_vars).collect() };
-    let status_col = match *mv_status_column {
-        Some(s) => s,
-        None => {
-            let candidates: Vec<usize> =
-                pool.iter().copied().filter(|&i| Some(i) != *mv_time_column && Some(i) != *mv_group_column && is_binary_status_col(mv, i)).collect();
-            let preferred = candidates.iter().copied().find(|&i| {
-                mv.variables.get(i).is_some_and(|v| {
-                    let lower = v.title.to_ascii_lowercase();
-                    ["status", "event", "censor", "death"].iter().any(|h| lower.contains(h))
-                })
-            });
-            let Some(chosen) = preferred.or_else(|| candidates.first().copied()) else { return };
-            *mv_status_column = Some(chosen);
-            chosen
-        }
-    };
+    let is_group_col = |i: usize| Some(i) == *mv_group_column || mv_group_columns.contains(&i);
+    if !has_explicit_status {
+        let candidates: Vec<usize> = pool
+            .iter()
+            .copied()
+            .filter(|&i| Some(i) != *mv_time_column && !is_group_col(i) && is_binary_status_col(mv, i, ev_code, cen_code))
+            .collect();
+        let preferred = candidates.iter().copied().find(|&i| {
+            mv.variables.get(i).is_some_and(|v| {
+                let lower = v.title.to_ascii_lowercase();
+                ["status", "event", "censor", "death"].iter().any(|h| lower.contains(h))
+            })
+        });
+        let Some(chosen) = preferred.or_else(|| candidates.first().copied()) else { return };
+        *mv_status_column = Some(chosen);
+    }
+    let is_status_col = |i: usize| Some(i) == *mv_status_column || mv_status_columns.contains(&i);
     let time_col = match *mv_time_column {
         Some(t) => t,
         None => {
@@ -158,8 +178,8 @@ pub(super) fn persist_mv_km_defaults(
                 .iter()
                 .copied()
                 .filter(|&i| {
-                    i != status_col
-                        && Some(i) != *mv_group_column
+                    !is_status_col(i)
+                        && !is_group_col(i)
                         && mv.variables.get(i).is_some_and(|v| {
                             v.role != VariableRole::Categorical && v.cells.iter().filter_map(|c| c.active_number()).any(|x| x >= 0.0)
                         })
@@ -176,14 +196,14 @@ pub(super) fn persist_mv_km_defaults(
             chosen
         }
     };
-    if time_col == status_col {
+    if is_status_col(time_col) {
         return;
     }
-    if mv_group_column.is_none() && (was_time_none || was_status_none || !selected.is_empty()) {
+    if !has_explicit_group && (was_time_none || !has_explicit_status || !selected.is_empty()) {
         *mv_group_column = pool
             .iter()
             .copied()
-            .find(|&i| i != time_col && i != status_col && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical));
+            .find(|&i| i != time_col && !is_status_col(i) && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical));
     }
 }
 
@@ -378,9 +398,6 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
             apply_reference_levels(norm, &mut spec.reference_levels)?;
         }
         AnalysisKind::Multivariate(spec) => apply_multivariate_custom_overrides(spec, norm)?,
-        AnalysisKind::CompetingRisks(spec) if !spec.gray_rho.is_finite() || spec.gray_rho < 0.0 => {
-            return Err(bad_input("`gray_rho` must be finite and >= 0"));
-        }
         _ => {}
     }
     Ok(())
@@ -395,30 +412,13 @@ fn apply_reference_levels(norm: &Value, target: &mut Vec<(usize, String)>) -> Re
 
 fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value) -> Result<(), EngineError> {
     match spec {
-        MultivariateSpec::Clustering { k_means_k, distance, linkage, k_sweep_max, kmeans_algorithm, cluster_direction, .. } => {
-            if let Some(k) = *k_means_k
-                && k < 2
-            {
-                return Err(bad_input("`k_means_k` must be >= 2"));
-            }
+        MultivariateSpec::Clustering { distance, linkage, kmeans_algorithm, cluster_direction, .. } => {
             apply_enum_field(norm, "distance", distance, "cluster `distance`")?;
             apply_enum_field(norm, "linkage", linkage, "cluster `linkage`")?;
             apply_enum_field(norm, "kmeans_algorithm", kmeans_algorithm, "`kmeans_algorithm`")?;
             apply_enum_field(norm, "cluster_direction", cluster_direction, "`cluster_direction`")?;
-            if let Some(k_max) = *k_sweep_max
-                && k_max < 2
-            {
-                return Err(bad_input("`k_sweep_max` must be >= 2"));
-            }
         }
-        MultivariateSpec::MultipleImputation { imputations_m, max_iters, .. } => {
-            if !(2..=50).contains(imputations_m) {
-                return Err(bad_input("`imputations_m` must be in 2..=50"));
-            }
-            if !(1..=100).contains(max_iters) {
-                return Err(bad_input("`max_iters` must be in 1..=100"));
-            }
-        }
+        MultivariateSpec::MultipleImputation { .. } => {}
         MultivariateSpec::Pca { retention_rule, .. } => {
             apply_enum_field(norm, "retention_rule", retention_rule, "PCA `retention_rule`")?;
         }

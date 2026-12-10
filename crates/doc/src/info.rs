@@ -59,6 +59,15 @@ pub struct InfoConstant {
     pub units: Option<String>,
 }
 
+/// Maximum number of structured constants allowed on a single [`InfoSheet`].
+pub const MAX_INFO_CONSTANTS: usize = 4_096;
+
+/// Maximum UTF-8 byte length allowed for [`InfoSheet::notes_markdown`].
+pub const MAX_INFO_NOTES_BYTES: usize = 1_048_576;
+
+/// Maximum UTF-8 byte length allowed for [`ConstantValue::Text`].
+pub const MAX_INFO_CONSTANT_TEXT_BYTES: usize = 65_536;
+
 impl InfoConstant {
     /// Construct a validated `InfoConstant`, rejecting empty names, strings exceeding [`crate::MAX_TITLE_BYTES`], or non-finite numbers.
     pub fn new(name: impl Into<String>, value: ConstantValue, units: Option<String>) -> Result<Self, DocError> {
@@ -67,7 +76,7 @@ impl InfoConstant {
         Ok(entry)
     }
 
-    /// Validate name, optional units title length, and finiteness of numeric constant values.
+    /// Validate name, optional units title length, text length, and finiteness of numeric constant values.
     pub fn validate(&self) -> Result<(), DocError> {
         if self.name.trim().is_empty() {
             return Err(DocError::EmptyIdentifier);
@@ -76,10 +85,14 @@ impl InfoConstant {
         if let Some(u) = &self.units {
             validate_title(u)?;
         }
-        if let ConstantValue::Number(v) = self.value
-            && !v.is_finite()
-        {
-            return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason: "info_constant.value" });
+        match &self.value {
+            ConstantValue::Number(v) if !v.is_finite() => {
+                return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason: "info_constant.value" });
+            }
+            ConstantValue::Text(s) if s.len() > MAX_INFO_CONSTANT_TEXT_BYTES => {
+                return Err(DocError::TitleTooLong { byte_len: s.len(), max: MAX_INFO_CONSTANT_TEXT_BYTES });
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -152,11 +165,25 @@ impl InfoSheet {
     pub fn validate(&self) -> Result<(), DocError> {
         self.id.validate_non_empty_bounded()?;
         validate_title(&self.title)?;
+        if self.linked_data_sheets.len() > crate::MAX_SHEETS_PER_PROJECT {
+            return Err(DocError::TooManySheets { count: self.linked_data_sheets.len(), max: crate::MAX_SHEETS_PER_PROJECT });
+        }
         for ds_id in &self.linked_data_sheets {
             ds_id.validate_non_empty_bounded()?;
         }
+        if self.constants.len() > MAX_INFO_CONSTANTS {
+            return Err(DocError::InvalidCellValue {
+                archetype: crate::TableKind::Column,
+                row: 0,
+                col: 0,
+                reason: "info sheet exceeds maximum constants count",
+            });
+        }
         for constant in &self.constants {
             constant.validate()?;
+        }
+        if self.notes_markdown.len() > MAX_INFO_NOTES_BYTES {
+            return Err(DocError::TitleTooLong { byte_len: self.notes_markdown.len(), max: MAX_INFO_NOTES_BYTES });
         }
         crate::ids::validate_floating_notes(&self.floating_notes)?;
         if let Some(origin) = &self.origin {
@@ -199,6 +226,14 @@ impl InfoSheet {
                 existing.units = new_units;
             }
         } else {
+            if self.constants.len() >= MAX_INFO_CONSTANTS {
+                return Err(DocError::InvalidCellValue {
+                    archetype: crate::TableKind::Column,
+                    row: 0,
+                    col: 0,
+                    reason: "info sheet exceeds maximum constants count",
+                });
+            }
             self.constants.push(entry);
         }
         Ok(())
@@ -245,24 +280,6 @@ impl InfoSheet {
             origin: raw.origin,
         }
     }
-
-    /// Deserialize an [`InfoSheet`] using `mode` to either strictly reject or normalize recoverable anomalies.
-    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = <RawInfoSheet as serde::Deserialize>::deserialize(deserializer)?;
-        let mut sheet = Self::from_raw(raw);
-        sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
-        Ok(sheet)
-    }
 }
 
-impl<'de> serde::Deserialize<'de> for InfoSheet {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
-    }
-}
+impl_validated_sheet_deserialize!(InfoSheet, RawInfoSheet);

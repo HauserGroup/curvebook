@@ -326,6 +326,17 @@ impl LayoutItem {
             Self::LiveGraph { id, .. } | Self::LiveTable { id, .. } | Self::TextCallout { id, .. } | Self::EmbeddedImage { id, .. } => id.as_str(),
         }
     }
+
+    /// Return the placement bounding rectangle on the layout page in typographic points.
+    #[must_use]
+    pub const fn bounds_pt(&self) -> RectPt {
+        match self {
+            Self::LiveGraph { bounds_pt, .. }
+            | Self::LiveTable { bounds_pt, .. }
+            | Self::TextCallout { bounds_pt, .. }
+            | Self::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
+        }
+    }
 }
 
 /// Maximum number of items allowed in a single [`LayoutSpec`] page layout.
@@ -420,35 +431,31 @@ impl LayoutSpec {
             return Some("spec.height");
         }
         for item in &self.items {
+            if !rect_is_finite(item.bounds_pt()) {
+                return Some(match item {
+                    LayoutItem::LiveGraph { .. } => "spec.items.live_graph.bounds_pt",
+                    LayoutItem::LiveTable { .. } => "spec.items.live_table.bounds_pt",
+                    LayoutItem::TextCallout { .. } => "spec.items.text_callout.bounds_pt",
+                    LayoutItem::EmbeddedImage { .. } => "spec.items.embedded_image.bounds_pt",
+                });
+            }
             match item {
-                LayoutItem::LiveGraph { bounds_pt, scale_percent, .. } => {
-                    if !rect_is_finite(*bounds_pt) {
-                        return Some("spec.items.live_graph.bounds_pt");
-                    }
+                LayoutItem::LiveGraph { scale_percent, .. } => {
                     if !scale_percent.is_finite() {
                         return Some("spec.items.live_graph.scale_percent");
                     }
                 }
-                LayoutItem::LiveTable { bounds_pt, style, .. } => {
-                    if !rect_is_finite(*bounds_pt) {
-                        return Some("spec.items.live_table.bounds_pt");
-                    }
+                LayoutItem::LiveTable { style, .. } => {
                     if let Some(field) = style.first_non_finite_float("spec.items.live_table.style") {
                         return Some(field);
                     }
                 }
-                LayoutItem::TextCallout { bounds_pt, font_size_pt, .. } => {
-                    if !rect_is_finite(*bounds_pt) {
-                        return Some("spec.items.text_callout.bounds_pt");
-                    }
+                LayoutItem::TextCallout { font_size_pt, .. } => {
                     if !font_size_pt.is_finite() {
                         return Some("spec.items.text_callout.font_size_pt");
                     }
                 }
-                LayoutItem::EmbeddedImage { bounds_pt, rotation_deg, crop, border, .. } => {
-                    if !rect_is_finite(*bounds_pt) {
-                        return Some("spec.items.embedded_image.bounds_pt");
-                    }
+                LayoutItem::EmbeddedImage { rotation_deg, crop, border, .. } => {
                     if !rotation_deg.is_finite() {
                         return Some("spec.items.embedded_image.rotation_deg");
                     }
@@ -474,40 +481,60 @@ impl LayoutSpec {
         if self.width <= 0.0 || self.height <= 0.0 {
             return Err(geom_err("layout width and height must be finite and > 0"));
         }
+        if !self.unit.to_points(self.width).is_finite() || !self.unit.to_points(self.height).is_finite() {
+            return Err(geom_err("layout page dimensions overflow typographic points"));
+        }
         if let Some((rows, cols)) = self.grid_template
             && (rows == 0 || cols == 0)
         {
             return Err(geom_err("layout grid_template rows and columns must be >= 1"));
         }
+        let max_selected_cols = crate::MAX_DATA_SETS.saturating_mul(crate::MAX_SUBCOLUMNS);
         for item in &self.items {
+            validate_title(item.id())?;
+            let bounds_pt = item.bounds_pt();
+            if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
+                return Err(geom_err("layout item bounds width and height must be finite and > 0"));
+            }
             match item {
-                LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, .. } => {
+                LayoutItem::LiveGraph { graph_sheet_id, scale_percent, badge_override, .. } => {
                     graph_sheet_id.validate_non_empty_bounded()?;
-                    if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
-                        return Err(geom_err("layout item bounds width and height must be finite and > 0"));
-                    }
                     if *scale_percent <= 0.0 {
                         return Err(geom_err("layout live_graph scale_percent must be finite and > 0"));
                     }
+                    if let Some(badge) = badge_override {
+                        validate_title(badge)?;
+                    }
                 }
-                LayoutItem::LiveTable { source_sheet_id, bounds_pt, style, .. } => {
+                LayoutItem::LiveTable { source_sheet_id, tab_id, selected_rows, selected_cols, style, .. } => {
                     source_sheet_id.validate_non_empty_bounded()?;
-                    if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
-                        return Err(geom_err("layout item bounds width and height must be finite and > 0"));
+                    if let Some(tid) = tab_id {
+                        validate_title(tid)?;
+                    }
+                    if let Some(rows) = selected_rows
+                        && rows.len() > crate::MAX_ROWS
+                    {
+                        return Err(DocError::TooManyRows { count: rows.len(), max: crate::MAX_ROWS });
+                    }
+                    if let Some(cols) = selected_cols
+                        && cols.len() > max_selected_cols
+                    {
+                        return Err(DocError::TooManyDataSets { count: cols.len(), max: max_selected_cols });
                     }
                     style.validate(crate::TableKind::Column)?;
                 }
-                LayoutItem::TextCallout { bounds_pt, font_size_pt, .. } => {
-                    if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
-                        return Err(geom_err("layout item bounds width and height must be finite and > 0"));
+                LayoutItem::TextCallout { markdown, font_size_pt, .. } => {
+                    if markdown.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES {
+                        return Err(DocError::TitleTooLong { byte_len: markdown.len(), max: crate::ids::MAX_FLOATING_NOTE_BODY_BYTES });
                     }
                     if *font_size_pt <= 0.0 {
                         return Err(geom_err("layout text_callout font_size_pt must be finite and > 0"));
                     }
                 }
-                LayoutItem::EmbeddedImage { bounds_pt, crop, border, .. } => {
-                    if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
-                        return Err(geom_err("layout item bounds width and height must be finite and > 0"));
+                LayoutItem::EmbeddedImage { asset_id, crop, border, badge_override, .. } => {
+                    validate_title(asset_id)?;
+                    if let Some(badge) = badge_override {
+                        validate_title(badge)?;
                     }
                     crop.validate(crate::TableKind::Column)?;
                     if let Some(b) = border {
@@ -668,27 +695,9 @@ impl LayoutSheet {
     pub(crate) fn from_raw(raw: RawLayoutSheet) -> Self {
         Self { id: raw.id, title: raw.title, spec: raw.spec, floating_notes: raw.floating_notes, color_tag: raw.color_tag, origin: raw.origin }
     }
-
-    /// Deserialize a [`LayoutSheet`] using `mode` to either strictly reject or normalize recoverable anomalies.
-    pub fn deserialize_with_mode<'de, D>(deserializer: D, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = <RawLayoutSheet as serde::Deserialize>::deserialize(deserializer)?;
-        let mut sheet = Self::from_raw(raw);
-        sheet.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
-        Ok(sheet)
-    }
 }
 
-impl<'de> serde::Deserialize<'de> for LayoutSheet {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        Self::deserialize_with_mode(deserializer, crate::error::ValidationMode::Strict, &mut Vec::new())
-    }
-}
+impl_validated_sheet_deserialize!(LayoutSheet, RawLayoutSheet);
 
 #[cfg(test)]
 mod tests {

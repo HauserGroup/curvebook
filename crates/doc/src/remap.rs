@@ -4,11 +4,11 @@
 //! Used both by external archive import sanitization and by project-merge collision renumbering
 //! so every `SheetId`-bearing field in the document model is handled in one canonical place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::analysis::{AnalysisKind, NormalizeAnchor, ParameterScope, TransformAnalysisSpec};
 use crate::graph::{GraphAnnotation, GraphSheet, GraphSpec};
-use crate::ids::{FloatingNote, HookSource, SheetId, extract_template_hooks};
+use crate::ids::{FloatingNote, HookSource, ParsedHookToken, SheetId, parse_hook_token_borrowed};
 use crate::layout::{LayoutItem, LayoutSheet, LayoutSpec};
 use crate::links::{DataSheet, LinkSource};
 use crate::project::ProjectDocument;
@@ -64,7 +64,7 @@ pub fn remap_document_sheet_references(doc: &mut ProjectDocument, remap: &BTreeM
             apply_sheet_remap(linked, remap);
         }
         remap_inline_hook_tokens(&mut info.notes_markdown, remap);
-        remap_floating_notes(&mut info.floating_notes, remap);
+        visit_floating_notes_mut(&mut info.floating_notes, |text| remap_inline_hook_tokens(text, remap));
     }
 
     for rs in &mut doc.result_sheets {
@@ -78,7 +78,7 @@ pub fn remap_document_sheet_references(doc: &mut ProjectDocument, remap: &BTreeM
         for cell_id in &mut rs.eliminated_outliers {
             apply_sheet_remap(&mut cell_id.sheet_id, remap);
         }
-        remap_floating_notes(&mut rs.floating_notes, remap);
+        visit_floating_notes_mut(&mut rs.floating_notes, |text| remap_inline_hook_tokens(text, remap));
     }
 
     for gs in &mut doc.graph_sheets {
@@ -96,34 +96,14 @@ pub fn remap_graph_spec_references(spec: &mut GraphSpec, remap: &BTreeMap<SheetI
         return;
     }
     apply_sheet_remap(&mut spec.primary_source_sheet_id, remap);
-    remap_inline_hook_tokens(&mut spec.title, remap);
-    for axis in [&mut spec.x_axis, &mut spec.y_axis].into_iter().chain(spec.y2_axis.as_mut()) {
-        remap_inline_hook_tokens(&mut axis.title, remap);
-        for tick in &mut axis.additional_ticks {
-            if let Some(ref mut label) = tick.label {
-                remap_inline_hook_tokens(label, remap);
-            }
-        }
-        for thr in &mut axis.thresholds {
-            if let Some(ref mut label) = thr.label {
-                remap_inline_hook_tokens(label, remap);
-            }
-        }
-    }
     for series in &mut spec.series {
         apply_sheet_remap(&mut series.source_sheet_id, remap);
         if let Some(ref mut ov) = series.regression_overlay {
             apply_sheet_remap(&mut ov.result_sheet_id, remap);
         }
-        if let Some(ref mut label) = series.legend_label {
-            remap_inline_hook_tokens(label, remap);
-        }
     }
     for cmp in &mut spec.comparisons {
         apply_sheet_remap(&mut cmp.result_sheet_id, remap);
-        if let crate::BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
-            remap_inline_hook_tokens(label, remap);
-        }
     }
     if let Some(ref mut cld) = spec.compact_letter_display {
         apply_sheet_remap(&mut cld.result_sheet_id, remap);
@@ -133,12 +113,13 @@ pub fn remap_graph_spec_references(spec: &mut GraphSpec, remap: &BTreeMap<SheetI
             GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
                 apply_sheet_remap(result_sheet_id, remap);
             }
-            GraphAnnotation::TextBox { markdown, .. } => {
-                remap_inline_hook_tokens(markdown, remap);
-            }
-            GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::Shape { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
+            GraphAnnotation::TextBox { .. }
+            | GraphAnnotation::LineOrArrow { .. }
+            | GraphAnnotation::Shape { .. }
+            | GraphAnnotation::EmbeddedImage { .. } => {}
         }
     }
+    visit_graph_spec_text_fields_mut(spec, |text| remap_inline_hook_tokens(text, remap));
 }
 
 /// Remap all internal [`SheetId`] references and inline template hook tokens inside a [`LayoutSpec`].
@@ -150,18 +131,14 @@ pub fn remap_layout_spec_references(spec: &mut LayoutSpec, remap: &BTreeMap<Shee
         match item {
             LayoutItem::LiveGraph { graph_sheet_id, .. } => apply_sheet_remap(graph_sheet_id, remap),
             LayoutItem::LiveTable { source_sheet_id, .. } => apply_sheet_remap(source_sheet_id, remap),
-            LayoutItem::TextCallout { markdown, .. } => remap_inline_hook_tokens(markdown, remap),
-            LayoutItem::EmbeddedImage { .. } => {}
+            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
         }
     }
+    visit_layout_spec_text_fields_mut(spec, |text| remap_inline_hook_tokens(text, remap));
 }
 
-/// Rewrite inline `{{info:<sheet>:<key>}}`, `{{result:<sheet>:[<ds>:]<key>}}`, and
-/// `{{scalar:<sheet>:<rest>}}` template hooks inside `text` according to `remap`.
-///
-/// Supports legacy sheet IDs containing `:` via longest-prefix matching against `remap`.
-pub fn remap_inline_hook_tokens(text: &mut String, remap: &BTreeMap<SheetId, SheetId>) {
-    if remap.is_empty() || !text.contains("{{") {
+fn rewrite_inline_hooks(text: &mut String, mut rewrite: impl FnMut(&str) -> Option<String>) {
+    if !text.contains("{{") {
         return;
     }
     let mut out = String::with_capacity(text.len());
@@ -176,7 +153,7 @@ pub fn remap_inline_hook_tokens(text: &mut String, remap: &BTreeMap<SheetId, She
             rest = "";
             break;
         };
-        if let Some(rewritten) = rewrite_hook_token(raw_inner, remap) {
+        if let Some(rewritten) = rewrite(raw_inner) {
             out.push_str(&rewritten);
             changed = true;
         } else {
@@ -189,6 +166,94 @@ pub fn remap_inline_hook_tokens(text: &mut String, remap: &BTreeMap<SheetId, She
     out.push_str(rest);
     if changed {
         *text = out;
+    }
+}
+
+/// Rewrite inline `{{info:<sheet>:<key>}}`, `{{result:<sheet>:[<ds>:]<key>}}`, and
+/// `{{scalar:<sheet>:<rest>}}` template hooks inside `text` according to `remap`.
+///
+/// Supports legacy sheet IDs containing `:` via longest-prefix matching against `remap`.
+pub fn remap_inline_hook_tokens(text: &mut String, remap: &BTreeMap<SheetId, SheetId>) {
+    if remap.is_empty() {
+        return;
+    }
+    rewrite_inline_hooks(text, |raw_inner| rewrite_hook_token(raw_inner, remap));
+}
+
+fn visit_analysis_kind_hooks_mut(kind: &mut AnalysisKind, mut f: impl FnMut(&mut HookSource)) {
+    match kind {
+        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(crate::SimulationMode::Column(col_sim)), .. }) => {
+            for hook in col_sim.hooked_means.iter_mut().flatten() {
+                f(hook);
+            }
+        }
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
+            if let NormalizeAnchor::Hooked(hook) = zero_anchor {
+                f(hook);
+            }
+            if let NormalizeAnchor::Hooked(hook) = hundred_anchor {
+                f(hook);
+            }
+        }
+        AnalysisKind::NonlinearRegression(fit) => {
+            for rule in &mut fit.parameter_rules {
+                if let ParameterScope::HookedConstant(hook) = &mut rule.scope {
+                    f(hook);
+                }
+            }
+            if let Some(dist) = &mut fit.plot_distribution {
+                for hook in dist.parameter_hooks.iter_mut().flatten() {
+                    f(hook);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visit_graph_spec_text_fields_mut(spec: &mut GraphSpec, mut f: impl FnMut(&mut String)) {
+    f(&mut spec.title);
+    for axis in [&mut spec.x_axis, &mut spec.y_axis].into_iter().chain(spec.y2_axis.as_mut()) {
+        f(&mut axis.title);
+        for tick in &mut axis.additional_ticks {
+            if let Some(ref mut label) = tick.label {
+                f(label);
+            }
+        }
+        for thr in &mut axis.thresholds {
+            if let Some(ref mut label) = thr.label {
+                f(label);
+            }
+        }
+    }
+    for series in &mut spec.series {
+        if let Some(ref mut label) = series.legend_label {
+            f(label);
+        }
+    }
+    for cmp in &mut spec.comparisons {
+        if let crate::BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
+            f(label);
+        }
+    }
+    for ann in &mut spec.annotations {
+        if let GraphAnnotation::TextBox { markdown, .. } = ann {
+            f(markdown);
+        }
+    }
+}
+
+fn visit_layout_spec_text_fields_mut(spec: &mut LayoutSpec, mut f: impl FnMut(&mut String)) {
+    for item in &mut spec.items {
+        if let LayoutItem::TextCallout { markdown, .. } = item {
+            f(markdown);
+        }
+    }
+}
+
+fn visit_floating_notes_mut(notes: &mut [FloatingNote], mut f: impl FnMut(&mut String)) {
+    for note in notes {
+        f(&mut note.body_markdown);
     }
 }
 
@@ -217,34 +282,10 @@ pub fn remap_analysis_kind_references(kind: &mut AnalysisKind, remap: &BTreeMap<
     if remap.is_empty() {
         return;
     }
+    visit_analysis_kind_hooks_mut(kind, |hook| remap_hook_source(hook, remap));
     match kind {
-        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(crate::SimulationMode::Column(col_sim)), .. }) => {
-            for hook in col_sim.hooked_means.iter_mut().flatten() {
-                remap_hook_source(hook, remap);
-            }
-        }
         AnalysisKind::PowerAnalysis(power) => {
             apply_opt_sheet_remap(&mut power.info_sheet_id, remap);
-        }
-        AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
-            if let NormalizeAnchor::Hooked(hook) = zero_anchor {
-                remap_hook_source(hook, remap);
-            }
-            if let NormalizeAnchor::Hooked(hook) = hundred_anchor {
-                remap_hook_source(hook, remap);
-            }
-        }
-        AnalysisKind::NonlinearRegression(fit) => {
-            for rule in &mut fit.parameter_rules {
-                if let ParameterScope::HookedConstant(hook) = &mut rule.scope {
-                    remap_hook_source(hook, remap);
-                }
-            }
-            if let Some(dist) = &mut fit.plot_distribution {
-                for hook in dist.parameter_hooks.iter_mut().flatten() {
-                    remap_hook_source(hook, remap);
-                }
-            }
         }
         AnalysisKind::MonteCarloSimulation(mc) => {
             apply_opt_sheet_remap(&mut mc.downstream_result_sheet_id, remap);
@@ -263,23 +304,17 @@ fn remap_data_sheet_references(ds: &mut DataSheet, remap: &BTreeMap<SheetId, She
             apply_sheet_remap(sheet_id, remap);
         }
     }
-    remap_floating_notes(&mut ds.floating_notes, remap);
+    visit_floating_notes_mut(&mut ds.floating_notes, |text| remap_inline_hook_tokens(text, remap));
 }
 
 fn remap_graph_sheet_references(gs: &mut GraphSheet, remap: &BTreeMap<SheetId, SheetId>) {
     remap_graph_spec_references(&mut gs.spec, remap);
-    remap_floating_notes(&mut gs.floating_notes, remap);
+    visit_floating_notes_mut(&mut gs.floating_notes, |text| remap_inline_hook_tokens(text, remap));
 }
 
 fn remap_layout_sheet_references(ls: &mut LayoutSheet, remap: &BTreeMap<SheetId, SheetId>) {
     remap_layout_spec_references(&mut ls.spec, remap);
-    remap_floating_notes(&mut ls.floating_notes, remap);
-}
-
-fn remap_floating_notes(notes: &mut [FloatingNote], remap: &BTreeMap<SheetId, SheetId>) {
-    for note in notes {
-        remap_inline_hook_tokens(&mut note.body_markdown, remap);
-    }
+    visit_floating_notes_mut(&mut ls.floating_notes, |text| remap_inline_hook_tokens(text, remap));
 }
 
 fn find_longest_remapped_prefix<'a>(after_kind: &'a str, remap: &'a BTreeMap<SheetId, SheetId>) -> Option<(&'a SheetId, &'a str)> {
@@ -294,21 +329,22 @@ fn find_longest_remapped_prefix<'a>(after_kind: &'a str, remap: &'a BTreeMap<She
         .map(|(_, new_id, rest)| (new_id, rest))
 }
 
+fn lookup_remap_str<'a>(sheet: &str, remap: &'a BTreeMap<SheetId, SheetId>) -> Option<&'a SheetId> {
+    remap.iter().find_map(|(old_id, new_id)| (old_id.as_str() == sheet).then_some(new_id))
+}
+
 fn rewrite_hook_token(raw_inner: &str, remap: &BTreeMap<SheetId, SheetId>) -> Option<String> {
-    let wrapped = format!("{{{{{raw_inner}}}}}");
-    if let Some(hook) = extract_template_hooks(&wrapped).into_iter().next() {
-        let rewritten = match hook {
-            HookSource::InfoConstant { info_sheet_id: Some(ref old_id), ref constant_name } => {
-                remap.get(old_id).map(|new_id| format!("{{{{info:{new_id}:{constant_name}}}}}"))
-            }
-            HookSource::ResultScalar { ref result_sheet_id, ref parameter_key, data_set_index } => remap.get(result_sheet_id).map(|new_id| {
+    if let Some(parsed) = parse_hook_token_borrowed(raw_inner) {
+        let rewritten = match parsed {
+            ParsedHookToken::InfoScoped { sheet, name } => lookup_remap_str(sheet, remap).map(|new_id| format!("{{{{info:{new_id}:{name}}}}}")),
+            ParsedHookToken::ResultScalar { sheet, data_set_index, param } => lookup_remap_str(sheet, remap).map(|new_id| {
                 if let Some(ds) = data_set_index {
-                    format!("{{{{result:{new_id}:{ds}:{parameter_key}}}}}")
+                    format!("{{{{result:{new_id}:{ds}:{param}}}}}")
                 } else {
-                    format!("{{{{result:{new_id}:{parameter_key}}}}}")
+                    format!("{{{{result:{new_id}:{param}}}}}")
                 }
             }),
-            _ => None,
+            ParsedHookToken::InfoUnscoped { .. } => None,
         };
         if rewritten.is_some() {
             return rewritten;
@@ -351,62 +387,54 @@ fn rewrite_hook_token(raw_inner: &str, remap: &BTreeMap<SheetId, SheetId>) -> Op
 }
 
 fn pin_unscoped_info_tokens(text: &mut String, default_info_id: &SheetId) {
-    if !text.contains("{{") {
-        return;
+    rewrite_inline_hooks(text, |raw_inner| match parse_hook_token_borrowed(raw_inner) {
+        Some(ParsedHookToken::InfoUnscoped { name }) => Some(format!("{{{{info:{default_info_id}:{name}}}}}")),
+        _ => None,
+    });
+}
+
+struct PairedInfoIndex<'a> {
+    info_ids: HashSet<&'a SheetId>,
+    ds_info: HashMap<&'a SheetId, Option<&'a SheetId>>,
+    rs_links: HashMap<&'a SheetId, (Option<&'a SheetId>, Option<&'a SheetId>)>,
+}
+
+impl<'a> PairedInfoIndex<'a> {
+    fn build(doc: &'a ProjectDocument) -> Self {
+        let info_ids: HashSet<&'a SheetId> = doc.info_sheets.iter().map(|i| &i.id).collect();
+        let ds_info: HashMap<&'a SheetId, Option<&'a SheetId>> = doc.data_sheets.iter().map(|ds| (&ds.id, ds.info_sheet_id.as_ref())).collect();
+        let rs_links: HashMap<&'a SheetId, (Option<&'a SheetId>, Option<&'a SheetId>)> = doc
+            .result_sheets
+            .iter()
+            .map(|rs| (&rs.id, (rs.analyzable_data.as_ref().and_then(|d| d.info_sheet_id.as_ref()), rs.analysis.source_sheet_id.as_ref())))
+            .collect();
+        Self { info_ids, ds_info, rs_links }
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    let mut changed = false;
-    while let Some((head, after_open)) = rest.split_once("{{") {
-        out.push_str(head);
-        let Some((inner, tail)) = after_open.split_once("}}") else {
-            out.push_str("{{");
-            out.push_str(after_open);
-            rest = "";
+
+    fn has_valid_info(&self, info_id: Option<&SheetId>) -> bool {
+        info_id.is_some_and(|iid| self.info_ids.contains(iid))
+    }
+
+    fn sheet_has_paired_info(&self, sheet_id: &'a SheetId) -> bool {
+        let mut cursor = sheet_id;
+        let mut seen: HashSet<&'a SheetId> = HashSet::new();
+        while seen.insert(cursor) {
+            if let Some(&opt_info) = self.ds_info.get(cursor) {
+                return self.has_valid_info(opt_info);
+            }
+            if let Some(&(derived_info, source_id)) = self.rs_links.get(cursor) {
+                if self.has_valid_info(derived_info) {
+                    return true;
+                }
+                if let Some(src) = source_id {
+                    cursor = src;
+                    continue;
+                }
+            }
             break;
-        };
-        let replacement = extract_template_hooks(&format!("{{{{{inner}}}}}")).into_iter().next().and_then(|hook| match hook {
-            HookSource::InfoConstant { info_sheet_id: None, constant_name } => Some(format!("{{{{info:{default_info_id}:{constant_name}}}}}")),
-            _ => None,
-        });
-        if let Some(tok) = replacement {
-            out.push_str(&tok);
-            changed = true;
-        } else {
-            out.push_str("{{");
-            out.push_str(inner);
-            out.push_str("}}");
         }
-        rest = tail;
+        false
     }
-    out.push_str(rest);
-    if changed {
-        *text = out;
-    }
-}
-
-fn pin_unscoped_info_notes(notes: &mut [FloatingNote], default_info_id: &SheetId) {
-    for note in notes {
-        pin_unscoped_info_tokens(&mut note.body_markdown, default_info_id);
-    }
-}
-
-fn sheet_has_paired_info(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
-    let mut cursor = sheet_id;
-    let mut seen = std::collections::HashSet::new();
-    while seen.insert(cursor.clone()) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return ds.info_sheet_id.as_ref().is_some_and(|iid| doc.info_sheet(iid).is_some());
-        }
-        if let Some(rs) = doc.result_sheet(cursor)
-            && let Some(src) = rs.analysis.source_sheet_id.as_ref()
-        {
-            cursor = src;
-            continue;
-        }
-        break;
-    }
-    false
 }
 
 /// Before merging `doc` into another project, pin unscoped `{{info:Name}}` tokens and hooks on
@@ -423,107 +451,47 @@ pub fn pin_unscoped_info_hooks_in_document(doc: &mut ProjectDocument) {
 /// [`SheetId`] preserving unresolved tokens across project merges).
 pub fn pin_unscoped_info_hooks_with_id(doc: &mut ProjectDocument, fallback_info_id: &SheetId) {
     let default_info_id = fallback_info_id.clone();
-    let ds_unpaired: std::collections::HashMap<SheetId, bool> =
-        doc.data_sheets.iter().map(|ds| (ds.id.clone(), !ds.info_sheet_id.as_ref().is_some_and(|iid| doc.info_sheet(iid).is_some()))).collect();
-    let rs_unpaired: std::collections::HashMap<SheetId, bool> = doc
-        .result_sheets
-        .iter()
-        .map(|rs| (rs.id.clone(), rs.analysis.source_sheet_id.as_ref().is_none_or(|src| !sheet_has_paired_info(doc, src))))
-        .collect();
-    let gs_unpaired: Vec<bool> = doc.graph_sheets.iter().map(|gs| !sheet_has_paired_info(doc, &gs.spec.primary_source_sheet_id)).collect();
+    let (ds_unpaired, rs_unpaired, gs_unpaired) = {
+        let index = PairedInfoIndex::build(doc);
+        let ds_flags: Vec<bool> = doc.data_sheets.iter().map(|ds| !index.has_valid_info(ds.info_sheet_id.as_ref())).collect();
+        let rs_flags: Vec<bool> = doc.result_sheets.iter().map(|rs| !index.sheet_has_paired_info(&rs.id)).collect();
+        let gs_flags: Vec<bool> = doc.graph_sheets.iter().map(|gs| !index.sheet_has_paired_info(&gs.spec.primary_source_sheet_id)).collect();
+        (ds_flags, rs_flags, gs_flags)
+    };
 
-    for ds in &mut doc.data_sheets {
-        if ds_unpaired.get(&ds.id).copied().unwrap_or(false) {
-            pin_unscoped_info_notes(&mut ds.floating_notes, &default_info_id);
+    for (ds, unpaired) in doc.data_sheets.iter_mut().zip(ds_unpaired) {
+        if unpaired {
+            visit_floating_notes_mut(&mut ds.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
         }
     }
     for info in &mut doc.info_sheets {
         pin_unscoped_info_tokens(&mut info.notes_markdown, &default_info_id);
-        pin_unscoped_info_notes(&mut info.floating_notes, &default_info_id);
+        visit_floating_notes_mut(&mut info.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
     }
-    for rs in &mut doc.result_sheets {
-        if rs_unpaired.get(&rs.id).copied().unwrap_or(true) {
-            pin_unscoped_info_notes(&mut rs.floating_notes, &default_info_id);
-            let pin_hook = |hook: &mut HookSource| {
+    for (rs, unpaired) in doc.result_sheets.iter_mut().zip(rs_unpaired) {
+        if unpaired {
+            visit_floating_notes_mut(&mut rs.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
+            if let Some(ref mut derived) = rs.analyzable_data {
+                visit_floating_notes_mut(&mut derived.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
+            }
+            visit_analysis_kind_hooks_mut(&mut rs.analysis.kind, |hook| {
                 if let HookSource::InfoConstant { info_sheet_id, .. } = hook
                     && info_sheet_id.is_none()
                 {
                     *info_sheet_id = Some(default_info_id.clone());
                 }
-            };
-            match &mut rs.analysis.kind {
-                AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }) => {
-                    if let NormalizeAnchor::Hooked(h) = zero_anchor {
-                        pin_hook(h);
-                    }
-                    if let NormalizeAnchor::Hooked(h) = hundred_anchor {
-                        pin_hook(h);
-                    }
-                }
-                AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
-                    simulation_mode: Some(crate::SimulationMode::Column(col_sim)), ..
-                }) => {
-                    for hook in col_sim.hooked_means.iter_mut().flatten() {
-                        pin_hook(hook);
-                    }
-                }
-                AnalysisKind::NonlinearRegression(fit) => {
-                    for rule in &mut fit.parameter_rules {
-                        if let ParameterScope::HookedConstant(h) = &mut rule.scope {
-                            pin_hook(h);
-                        }
-                    }
-                    if let Some(dist) = &mut fit.plot_distribution {
-                        for hook in dist.parameter_hooks.iter_mut().flatten() {
-                            pin_hook(hook);
-                        }
-                    }
-                }
-                _ => {}
-            }
+            });
         }
     }
     for (gs, unpaired) in doc.graph_sheets.iter_mut().zip(gs_unpaired) {
         if !unpaired {
             continue;
         }
-        pin_unscoped_info_tokens(&mut gs.spec.title, &default_info_id);
-        for axis in [&mut gs.spec.x_axis, &mut gs.spec.y_axis].into_iter().chain(gs.spec.y2_axis.as_mut()) {
-            pin_unscoped_info_tokens(&mut axis.title, &default_info_id);
-            for tick in &mut axis.additional_ticks {
-                if let Some(ref mut label) = tick.label {
-                    pin_unscoped_info_tokens(label, &default_info_id);
-                }
-            }
-            for thr in &mut axis.thresholds {
-                if let Some(ref mut label) = thr.label {
-                    pin_unscoped_info_tokens(label, &default_info_id);
-                }
-            }
-        }
-        for series in &mut gs.spec.series {
-            if let Some(ref mut label) = series.legend_label {
-                pin_unscoped_info_tokens(label, &default_info_id);
-            }
-        }
-        for cmp in &mut gs.spec.comparisons {
-            if let crate::BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
-                pin_unscoped_info_tokens(label, &default_info_id);
-            }
-        }
-        for ann in &mut gs.spec.annotations {
-            if let GraphAnnotation::TextBox { markdown, .. } = ann {
-                pin_unscoped_info_tokens(markdown, &default_info_id);
-            }
-        }
-        pin_unscoped_info_notes(&mut gs.floating_notes, &default_info_id);
+        visit_graph_spec_text_fields_mut(&mut gs.spec, |text| pin_unscoped_info_tokens(text, &default_info_id));
+        visit_floating_notes_mut(&mut gs.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
     }
     for ls in &mut doc.layout_sheets {
-        for item in &mut ls.spec.items {
-            if let LayoutItem::TextCallout { markdown, .. } = item {
-                pin_unscoped_info_tokens(markdown, &default_info_id);
-            }
-        }
-        pin_unscoped_info_notes(&mut ls.floating_notes, &default_info_id);
+        visit_layout_spec_text_fields_mut(&mut ls.spec, |text| pin_unscoped_info_tokens(text, &default_info_id));
+        visit_floating_notes_mut(&mut ls.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
     }
 }

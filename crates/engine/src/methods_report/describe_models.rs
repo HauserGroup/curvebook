@@ -380,7 +380,13 @@ pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds
         }
         m if m.is_pairwise_adjustment() => {
             runs.push(plain("pairwise log-rank comparisons used "));
-            runs.extend(describe_non_anova_multiplicity_runs(mult, "", "", None));
+            let mut mult_runs = describe_non_anova_multiplicity_runs(mult, "", "", None);
+            if let Some(TextRun::Plain(text)) = mult_runs.first_mut()
+                && let Some(stripped) = text.strip_prefix("Multiple comparisons used ")
+            {
+                *text = stripped.to_owned();
+            }
+            runs.extend(mult_runs);
         }
         _ => {
             runs.extend(multiplicity_adjustment_clause(

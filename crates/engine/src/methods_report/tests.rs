@@ -169,7 +169,7 @@ fn methods_report_outputs_stay_byte_identical() {
         }
     };
     let digest = dual_fnv1a(corpus.as_bytes());
-    assert_eq!(digest, (76_891, 3_277_134_052_274_549_202, 8_734_859_554_334_565_950));
+    assert_eq!(digest, (75_955, 6_294_243_958_368_486_052, 9_837_821_200_305_695_044));
 }
 
 #[test]

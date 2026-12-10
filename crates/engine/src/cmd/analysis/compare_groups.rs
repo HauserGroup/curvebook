@@ -34,7 +34,7 @@ pub(super) fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &Ana
             let count = if spec.selected_data_sets.is_empty() {
                 mv.variables.iter().filter(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label)).count()
             } else {
-                spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role != VariableRole::Categorical)).count()
+                spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(super::is_mv_numeric_var)).count()
             };
             if mr.paired && !count.is_multiple_of(2) {
                 return Err(bad_input(format!(
@@ -73,7 +73,7 @@ pub(super) fn validate_compare_groups_spec_semantics(spec: &AnalysisSpec) -> Res
             }
             validate_multiplicity_spec_semantics(&spec.multiplicity, false, false)
         }
-        AnalysisKind::Contingency(spec) => validate_contingency_nnt_indices(spec),
+        AnalysisKind::Contingency(spec) => validate_contingency_spec_semantics(spec),
         _ => Ok(()),
     }
 }
@@ -442,7 +442,6 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
                     _ => {}
                 }
             }
-            validate_two_group_spec_semantics(spec)?;
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             apply_enum_field(norm, "lognormal_mode", &mut spec.lognormal_mode, "`lognormal_mode`")?;
@@ -492,16 +491,24 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
     if let ContingencyMethod::CohenKappa { weighting } = &mut spec.method {
         apply_enum_field(norm, "weighting", weighting, "kappa `weighting`")?;
     }
-    if let Some(p0) = spec.null_proportion
-        && (p0 <= 0.0 || p0 >= 1.0)
-    {
-        return Err(bad_input("`null_proportion` must lie strictly in (0, 1)"));
-    }
     if let Some(ep_val) = norm.get("expected_proportions") {
         spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
     }
-    validate_contingency_nnt_indices(spec)?;
     Ok(())
+}
+
+fn validate_contingency_spec_semantics(spec: &ContingencySpec) -> Result<(), EngineError> {
+    if let Some(p0) = spec.null_proportion
+        && (!p0.is_finite() || p0 <= 0.0 || p0 >= 1.0)
+    {
+        return Err(bad_input("`null_proportion` must lie strictly in (0, 1)"));
+    }
+    if let Some(ref props) = spec.expected_proportions
+        && (props.is_empty() || props.iter().any(|p| !p.is_finite() || *p <= 0.0))
+    {
+        return Err(bad_input("`expected_proportions` must be a non-empty list of finite positive numbers"));
+    }
+    validate_contingency_nnt_indices(spec)
 }
 
 fn validate_contingency_nnt_indices(spec: &ContingencySpec) -> Result<(), EngineError> {
@@ -555,8 +562,6 @@ pub(super) fn apply_multiplicity_override(
                 mult.control_column = None;
                 mult.selected_pairs = None;
             }
-        } else if let Ok(parsed) = serde_json::from_value::<MultiplicitySpec>(m_val.clone()) {
-            *mult = parsed;
         } else if m_val.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("dunnett")) {
             if !allow_control_column {
                 return Err(bad_input("`Dunnett` is not supported for this analysis kind"));

@@ -1067,3 +1067,119 @@ fn set_excluded_batch_and_linked_region_box_and_sparse_helpers() -> TestRes {
     assert!(!empty.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(5, 5, 0))));
     Ok(())
 }
+
+#[test]
+fn doc_hardening_and_scoping_invariants_hold() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::remap::pin_unscoped_info_hooks_with_id;
+    use curvebook_doc::{
+        BlandAltmanSpec, BootstrapCiSpec, ConstantValue, ContingencyTable, DescriptiveSpec, FloatingNote, LayoutSpec, MultivariateSpec,
+        PartsOfWholeTable, PhysicalUnit, RectPt, ResultBootstrapDistribution, ResultCell, ResultTab, ResultTabKind, SummaryModeSupport,
+        SurvivalTable, TableKind, TwoGroupMethod, TwoGroupSpec, analysis_uses_xy_x, analyzed_column_indices, summary_mode_support,
+    };
+
+    // 1. PartsOfWholeTable::fractions_for_series rescales without overflowing f64::MAX.
+    let mut pow = PartsOfWholeTable::new(1, 2)?;
+    pow.data_sets[0].cells[0][0] = Cell::number(1e308);
+    pow.data_sets[0].cells[1][0] = Cell::number(1e308);
+    let fracs = pow.fractions_for_series(0)?;
+    assert_eq!(fracs.len(), 2);
+    assert!((fracs[0].fraction - 0.5).abs() < 1e-12);
+    assert!((fracs[1].fraction - 0.5).abs() < 1e-12);
+
+    // 2. ContingencyTable::count_at rejects 2^64 and SurvivalTable::cohort_observations rejects 2^63.
+    let mut cont = ContingencyTable::new(1, 1)?;
+    cont.data_sets[0].cells[0][0] = Cell::number(2.0_f64.powi(64));
+    assert!(cont.count_at(0, 0).is_err());
+
+    let mut surv = SurvivalTable::new(1, 1)?;
+    surv.times[0] = Cell::number(5.0);
+    surv.event_code = i64::MAX;
+    surv.cohorts[0].cells[0][0] = Cell::number(2.0_f64.powi(63));
+    assert!(surv.cohort_observations(0).is_err());
+
+    // 3. LayoutSpec::validate rejects to_points overflow and oversized callout markdown.
+    let layout = LayoutSpec { unit: PhysicalUnit::Inches, width: 1e307, ..LayoutSpec::default() };
+    assert!(layout.validate().is_err());
+
+    // 4. InfoSheet::validate rejects oversized notes_markdown and ConstantValue::Text.
+    let mut info = InfoSheet::new_preseeded("info-cap", "Info")?;
+    info.notes_markdown = "x".repeat(curvebook_doc::info::MAX_INFO_NOTES_BYTES + 1);
+    assert!(info.validate().is_err());
+    info.notes_markdown.clear();
+    assert!(info.set_constant("Huge", ConstantValue::Text("y".repeat(curvebook_doc::info::MAX_INFO_CONSTANT_TEXT_BYTES + 1)), None).is_err());
+
+    // 5. ResultSheet::validate rejects out-of-range p-values and invalid bootstrap distributions.
+    let mut rs = ResultSheet::new(AnalysisSpec::new("res-val", "data-1", AnalysisKind::DescriptiveStats(Default::default()))?)?;
+    rs.tabs.push(ResultTab {
+        id: String::from("t"),
+        title: String::from("T"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("P")],
+        row_labels: Vec::new(),
+        rows: vec![vec![ResultCell::PValue { raw: 1.5, formatted: String::from("1.5"), stars: String::new() }]],
+        footnotes: Vec::new(),
+    });
+    assert!(rs.validate().is_err());
+    rs.tabs.clear();
+    rs.bootstrap_distributions.push(ResultBootstrapDistribution {
+        metric: String::from("Diff"),
+        method: Default::default(),
+        estimate: 1.0,
+        lower: 2.0,
+        upper: 1.0,
+        bootstrap_se: 0.5,
+        confidence_percent: 95.0,
+        resamples: 1000,
+        seed: 42,
+        support_min: 0.0,
+        support_max: 3.0,
+        density_points: Vec::new(),
+    });
+    assert!(rs.validate().is_err());
+
+    // 6. SummaryModeSupport refuses normality_only DescriptiveStats and bootstrap_ci TwoGroupSpec.
+    let norm_kind = AnalysisKind::DescriptiveStats(DescriptiveSpec { normality_only: true, ..Default::default() });
+    assert!(summary_mode_support(&norm_kind, TableKind::Column, SubcolumnMode::MeanSdN).is_some_and(SummaryModeSupport::is_refused));
+    let boot_kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::UnpairedT,
+        bootstrap_ci: Some(BootstrapCiSpec::default()),
+        ..Default::default()
+    });
+    assert!(summary_mode_support(&boot_kind, TableKind::Column, SubcolumnMode::MeanSdN).is_some_and(SummaryModeSupport::is_refused));
+
+    // 7. analyzed_column_indices scopes OneSampleT to [0] and BlandAltman to [column_a, column_b].
+    let col_ds = DataSheet::new("c1", "Cols", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 3)?))?;
+    let one_sample = AnalysisSpec::new(
+        "r1",
+        "c1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, ..Default::default() }),
+    )?;
+    assert_eq!(analyzed_column_indices(&col_ds, &one_sample), vec![0]);
+    let ba = AnalysisSpec::new("r2", "c1", AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 3, ..Default::default() }))?;
+    assert_eq!(analyzed_column_indices(&col_ds, &ba), vec![1, 3]);
+    assert!(analysis_uses_xy_x(&AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })));
+
+    // 8. pin_unscoped_info_hooks_with_id honors analyzable_data.info_sheet_id and pins derived floating_notes.
+    let mut doc = ProjectDocument::new("PinDerived")?;
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Info 1")?)?;
+    doc.add_data_sheet(DataSheet::new("d1", "D1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?))?)?;
+    let mut derived = DataSheet::new("r-paired", "Derived", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?))?;
+    derived.info_sheet_id = Some(SheetId::new("info-1"));
+    let mut rs_paired = ResultSheet::new(AnalysisSpec::new("r-paired", "d1", AnalysisKind::DescriptiveStats(Default::default()))?)?;
+    rs_paired.floating_notes.push(FloatingNote::new("n1", RectPt::new(0.0, 0.0, 100.0, 40.0), "val={{info:Dose}}"));
+    rs_paired.analyzable_data = Some(derived);
+    doc.add_result_sheet(rs_paired)?;
+    let mut derived_unpaired =
+        DataSheet::new("r-unpaired", "Derived2", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?))?;
+    derived_unpaired.floating_notes.push(FloatingNote::new("n2", RectPt::new(0.0, 0.0, 100.0, 40.0), "val={{info:Dose}}"));
+    let mut rs_unpaired = ResultSheet::new(AnalysisSpec::new("r-unpaired", "d1", AnalysisKind::DescriptiveStats(Default::default()))?)?;
+    rs_unpaired.analyzable_data = Some(derived_unpaired);
+    doc.add_result_sheet(rs_unpaired)?;
+    pin_unscoped_info_hooks_with_id(&mut doc, &SheetId::new("fallback-info"));
+    assert_eq!(doc.result_sheet(&SheetId::new("r-paired")).unwrap().floating_notes[0].body_markdown, "val={{info:Dose}}");
+    assert_eq!(
+        doc.result_sheet(&SheetId::new("r-unpaired")).unwrap().analyzable_data.as_ref().unwrap().floating_notes[0].body_markdown,
+        "val={{info:fallback-info:Dose}}"
+    );
+    Ok(())
+}
