@@ -19,15 +19,35 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 | Key | Version read | Pages |
 |---|---|---|
+| Aguinis et al. 2013 | **OnlineFirst version**, *Organizational Research Methods*, published online 14 January 2013, paginated 1–32. The version of record is 16(2), 270–301; its pages differ, and locators here use the OnlineFirst pages. | 1–29 read (30–32 are references) |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
 | Krzywinski & Altman 2013b | *Nature Methods* 10(10), "Error bars" | 921–922 |
 | Krzywinski & Altman 2013c | *Nature Methods* 10(11), "Significance, *P* values and *t*-tests" | 1041–1042 |
+| Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 
 ---
+
+## Aguinis, Gottfredson & Joo (2013)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP3.12 | p. 3 | Choices about defining, identifying, and handling outliers change substantive conclusions, including the presence, direction, and size of an effect. | stated |
+| SP3.12 | p. 3 | A cited re-analysis: of 17 significant correlations in a study of 17 CEOs, only 1 stayed significant when each CEO was dropped in turn. | figure |
+| Open question 3 | pp. 5–11, Tables 1–3 | The review found 14 outlier definitions, 39 identification techniques, and 20 handling techniques, with inconsistent advice across sources. | figure |
+| SP3.11 | p. 5 | Published studies are often vague about which outliers they removed, how they found them, and why. | stated |
+| SP5.7 | p. 5; pp. 11–12 | Studies often define outliers one way and detect them with a technique that finds another kind; the identification technique should match the definition. | stated |
+| SP3.11 | pp. 11–12 | First overarching principle: describe every outlier choice in detail, with its rationale. | stated |
+| SP5.6, open question 3 | pp. 12–13, Figure 1 | Three kinds, handled in order: error outliers, interesting outliers, influential outliers. | stated |
+| SP5.6 | pp. 13–15 | Identification yields candidates; the cause must then be checked (for example against the original records) before a point is called an error. | stated |
+| SP3.11, open question 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
+| SP5.6 | p. 15; pp. 18–19 | Accurate but unusual (interesting) outliers should be studied rather than treated as harmful by default. | stated |
+| SP3.12 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
+| SP5.7 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
+| SP3.12, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
 
 ## Gelman & Hennig (2017)
 
@@ -112,6 +132,22 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP3.6 | p. 1042, Fig. 3b | At *n* = 5 and *t* = 1.98, the *t* distribution gives *P* = 0.119 and the normal 0.048; at *n* = 50, *P* = 0.054. | figure |
 | SP1.4 | p. 1042, Fig. 3b | At small *n*, *P* values from the *t* distribution vary greatly as *n* changes. | stated |
 | SP5.3 | p. 1042 | A 95 % CI is the range of reference values a test at *P* = 0.05 would not reject. | stated |
+
+## Rochon, Gondan & Kieser (2012)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 1 | Abstract, p. 1; pp. 1–2 | Simulation of the two-stage procedure: Shapiro–Wilk pretest, then Student's *t* test if it does not reject and Mann–Whitney *U* if it does. | stated |
+| Open question 1 | Table 1, p. 4 | Exponential data, *n* = 30: a *t* test run only on samples that passed the pretest had a Type I error rate of 10.8 % (pretest level 0.005) to 17.0 % (0.100), against 4.7 % without a pretest. | figure |
+| Open question 1 | Table 2, p. 5 | Pretesting the pooled residuals instead was worse, above 70 % in some settings (for example 70.9 % at *n* = 30, pretest level 0.100). | figure |
+| Open question 1 | Tables 3–4, pp. 7–8 | Over the whole two-stage procedure the overall Type I error rate stayed near 5 %, and power lay between that of the two tests. | figure |
+| SP5.5 | p. 8 | A sample is not normal because the pretest suggests it; the pretest only selects samples that appear normal. | stated |
+| SP4.3, open question 1 | pp. 9–10, Conclusions | Formally, pretesting for normality is incorrect and should be avoided; in practice it seems to do little harm and is mostly unnecessary. | stated |
+| SP4.3, SP5.5 | p. 10 | At large *n* the *t* test is robust; at small *n* Shapiro–Wilk lacks power to detect non-normality. If the *t* test is in doubt, use a nonparametric test unconditionally. | stated |
+| SP5.5 | p. 6; p. 9 | At large *n*, Shapiro–Wilk detects departures with nearly 100 % power. | stated |
+| SP5.5 ("flag trivial departures") | — | That such departures may be too small to matter for the analysis. | ours |
+| SP4.3 | pp. 9–10 | Support for normality should come from outside the data, such as earlier trials or pilot studies. | stated |
+| Open question 1 (variance pretest) | pp. 2–3 | Citing Zimmerman: choosing the pooled or separate-variance *t* test from the sample data keeps neither the significance level nor the power. | stated (secondary; Zimmerman not yet read) |
 
 ## Wasserstein, Schirm & Lazar (2019)
 

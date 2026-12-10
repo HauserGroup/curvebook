@@ -9,6 +9,14 @@ The Statistical Philosophy sets out how CurveBook should handle statistics: whic
 
 How requirements are implemented belongs in the roadmap. How results are drawn belongs in the figure spec, and how the interface behaves belongs in [`interface-design.md`](interface-design.md).
 
+**How this document is written.** These rules keep it short enough to read and to use:
+- **A paper becomes a foundation only if it adds an argument the principles rest on.** Every other source, including the Points of Significance columns, is cited in the requirements it supports.
+- **Each point is made once.** A foundation's "What it asks of CurveBook" points to the requirements it supports (for example "→ `SP3.10`") rather than restating them.
+- **Evidence lives in the sources file.** A requirement gives its rule, its strength, a short reason, and a source; the figures, worked examples, and locators behind it are in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md).
+- **A principle holds one idea.** When a principle gathers about ten requirements, check whether it holds two ideas and should be split.
+- **The skeleton reads as a summary.** The principle statements and requirement titles alone should give the gist on one page, in about five minutes.
+- **Per-method decisions go elsewhere.** Once a default is decided for a specific method (for example Welch's or Student's *t* test), it is recorded in a register of defaults (default, alternative, reason, source), not in this document's prose.
+
 ---
 
 ## 1. Vision
@@ -91,12 +99,10 @@ Their remedy is to analyse the comparison itself: look at the estimate of the di
 
 #### What it asks of CurveBook
 
-- **When the question is whether two effects differ, report the difference.** For example, in a two-way design the interaction, or a contrast of differences, answers the question; two separate pairwise *P* values do not.
-- **Show estimates with their uncertainty.** Graphs and result sheets lead with estimates and intervals, not significance categories. Exact *P* values and opt-in stars already point this way.
-- **CurveBook's own wording never infers a difference from a change in significance.** Generated text such as methods reports and checklist explanations must never say or imply "A was significant and B was not, so A and B differ".
-- **Significance-derived summaries carry this risk by construction.** Compact letter displays group means by pairwise significance, so two means can share no letter while neither differs significantly from a third. Significance brackets on graphs invite the same reading. Both are useful, but the Statistical Philosophy needs a position on how they are offered and labelled.
-
-The first three points are requirements `SP2.1`, `SP1.1`, and `SP2.2` in [§3](#3-principles-and-requirements); the fourth is open question 5.
+- Report the difference, not two significance levels; in a two-way design, the interaction or a contrast of differences → `SP2.1`.
+- Lead with estimates and their uncertainty → `SP1.1`, `SP5.4`.
+- Never infer a difference from a change in significance → `SP2.2`.
+- Significance-derived displays (letter displays, brackets) carry the same risk → open question 5.
 
 ### 2.3 The garden of forking paths (Gelman & Loken, 2013)
 
@@ -110,11 +116,11 @@ Their remedy is not to forbid exploration, which they call good practice, but to
 
 #### What it asks of CurveBook
 
-- **CurveBook never makes a data-dependent choice on the user's behalf.** A step that picks the test from a normality test, or removes outliers and then tests what is left, is exactly the "chosen given the data" procedure. This underlies `SP3.4` and `SP4.2`, and open questions 1 and 3.
-- **The user's choices are visible, not forbidden.** Choices made with the data in view are often reasonable; what matters is that the result and its methods report record them (`SP3.2`).
-- **Every comparison in a family is reported,** not only the ones that reached significance (`SP3.10`). Options that hide non-significant comparisons select what to show by its *P* value; on graphs, comparison brackets have such options today (`significant_only`, `hide_if_non_significant`, both off by default), and how brackets are drawn belongs in the figure spec.
-- **Records are neutral.** CurveBook's wording never implies that a user's choice was misconduct.
-- **Exploratory and pre-specified analyses differ.** Whether CurveBook lets a user mark an analysis as pre-specified, and says so in the methods report, is open question 10.
+- Never make a data-dependent choice on the user's behalf, such as picking the test from a normality test, or removing outliers and testing what is left → `SP3.4`, `SP4.2`, `SP4.3`; open questions 1 and 3.
+- Record the user's choices rather than forbid them → `SP3.2`, `SP3.11`.
+- Report every comparison in a family → `SP3.10`.
+- Record choices neutrally, never implying misconduct → §1.2.
+- Tell exploratory from pre-specified analyses → open question 10.
 
 ### 2.4 Beyond "*P* < 0.05" (Wasserstein, Schirm & Lazar, 2019)
 
@@ -130,12 +136,12 @@ They also argue that change must be gradual. Proposals that keep the familiar to
 
 #### What it asks of CurveBook
 
-- **The vision.** ATOM matches the vision's honesty about uncertainty, transparency, and respect for the scientist's judgement, and adds modesty (§1.2).
-- **Change sits beside the familiar.** Recommended methods are added alongside familiar ones rather than replacing them outright, which supports keeping familiar alternatives one step away (open question 1).
-- ***P* values are numbers.** A *P* value is shown as a number, never only as a threshold category (`SP5.4`).
-- **Intervals are read as a whole.** Explanations discuss both ends of an interval rather than only whether it includes the null value (`SP5.3`).
-- **The word "significant".** The editorial's recommendation to drop it is one position on open question 5.
-- **More than one view.** Reporting a *P* value alongside complements such as an S-value or a test against a minimal important effect is the first concrete form of virtue V5; equivalence testing and S-values already exist in CurveBook.
+- Accept uncertainty; be thoughtful, open, and modest → §1.2.
+- Add recommended methods beside familiar ones → open question 1.
+- Show *P* values as numbers → `SP5.4`.
+- Read an interval as a whole → `SP5.3`.
+- Whether to say "significant" → open question 5.
+- Complements to the *P* value, such as S-values and equivalence tests (both already in CurveBook) → virtue V5, deferred (§3).
 
 ---
 
@@ -143,7 +149,7 @@ They also argue that change must be gradual. Proposals that keep the familiar to
 
 Each principle (`SP1`, `SP2`, …) has a statement and a rationale tying it to the foundations. Under it, numbered requirements (`SP1.1`, …) are concrete and checkable, and cover only what CurveBook computes, reports, and chooses.
 - **Strength.** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
-- **Coverage of the virtues.** Virtues V5 (multiple perspectives) and V7 (stability) have no principle yet. They are deferred on purpose: V7 is open question 4, and V5 will be taken up when CurveBook's complements to the *P* value (for example S-values, equivalence tests, and Bayes factors) are discussed (§2.4).
+- **Coverage of the virtues.** Virtues V5 (multiple perspectives) and V7 (stability) have no principle yet. They are deferred on purpose: V7 has one requirement so far (`SP3.12`) and the wider question is open question 4, and V5 will be taken up when CurveBook's complements to the *P* value (for example S-values, equivalence tests, and Bayes factors) are discussed (§2.4).
 - **Audit.** Requirements have not yet been audited against the code; known gaps are listed in [§6](#6-deviations).
 
 ### 3.1 SP1 Results show their uncertainty
@@ -152,16 +158,16 @@ Each principle (`SP1`, `SP2`, …) has a statement and a rationale tying it to t
 **Rationale.** Virtues V1 and V4; Gelman and Stern (2006); Krzywinski and Altman (2013a).
 
 - **SP1.1 Every estimate carries its uncertainty.** Each estimate a result reports (a mean, difference, slope, fitted parameter, or effect size) MUST appear with its uncertainty (a confidence interval or standard error) and the number of observations it rests on, in the result sheet and in generated text. Where no uncertainty can be computed, the result MUST say so rather than show the estimate alone (Krzywinski & Altman, 2013a; Gelman & Stern, 2006). *Check: planned audit of result tabs per analysis.*
-- **SP1.2 Describing is not inferring.** Every spread quantity MUST be labelled as describing the data (SD, IQR, range) or as the precision of an estimate (SEM, confidence interval). Result labels and generated text MUST NOT use a bare "±" or "error" without naming which (Krzywinski & Altman, 2013a). In a survey of one journal's 2012 figures, 5 % of panels with error bars did not say which kind they showed (Krzywinski & Altman, 2013b). Graphs follow the figure spec's rule that error bars say what they are (`F4.5`, draft PR #313). *Check: review.*
+- **SP1.2 Describing is not inferring.** Every spread quantity MUST be labelled as describing the data (SD, IQR, range) or as the precision of an estimate (SEM, confidence interval). Result labels and generated text MUST NOT use a bare "±" or "error" without naming which (Krzywinski & Altman, 2013a). Graphs follow the figure spec's rule that error bars say what they are (`F4.5`, draft PR #313). *Check: review.*
 - **SP1.3 Shown precision matches known precision.** The default number of digits shown for an estimate SHOULD follow its uncertainty, so an estimate is not displayed as more exact than it is. Stored values, copies, and exports MUST keep full precision (`I6.10`). *Check: planned (`SPD1`); the rounding convention and its edge cases are open question 7.*
-- **SP1.4 Small samples are flagged.** When an estimate's uncertainty rests on very few observations, the result SHOULD say so, because the uncertainty estimate itself is then unstable: a 95 % confidence interval for a mean extends about four standard errors either side of it at *n* = 3, and about two once *n* exceeds 15 (Krzywinski & Altman, 2013b). *Check: planned; the threshold is open question 9.*
+- **SP1.4 Small samples are flagged.** When an estimate's uncertainty rests on very few observations, the result SHOULD say so, because the uncertainty estimate itself is then unstable (Krzywinski & Altman, 2013b). *Check: planned; the threshold is open question 9.*
 
 ### 3.2 SP2 Comparisons are reported directly
 
 **Statement.** When the question is whether results differ, CurveBook reports the difference itself.
 **Rationale.** Gelman and Stern (2006); Krzywinski and Altman (2013b).
 
-- **SP2.1 Report the comparison itself.** When the question is whether groups differ, the result MUST give the estimate of the difference with its confidence interval, and its *P* value where a test is run. How far error bars overlap MUST NOT be offered as evidence of a difference: whether two bars overlap says little about the *P* value. With 10 observations per group, SEM bars that just touch correspond to *P* ≈ 0.17, and 95 % confidence-interval bars can overlap by about half and still give *P* < 0.05 (Gelman & Stern, 2006; Krzywinski & Altman, 2013b). Graphs of the difference (for example, estimation plots) belong in the figure spec. *Check: review.*
+- **SP2.1 Report the comparison itself.** When the question is whether groups differ, the result MUST give the estimate of the difference with its confidence interval, and its *P* value where a test is run. How far error bars overlap MUST NOT be offered as evidence of a difference: whether two bars overlap says little about the *P* value (Gelman & Stern, 2006; Krzywinski & Altman, 2013b). Graphs of the difference (for example, estimation plots) belong in the figure spec. *Check: review.*
 - **SP2.2 Generated text never infers a difference indirectly.** Methods reports, checklist text, and other wording CurveBook generates MUST NOT conclude that groups differ because one comparison is significant and another is not, or because error bars do or do not overlap (Gelman & Stern, 2006; Krzywinski & Altman, 2013b). *Check: review of `methods_report` wording.*
 - **SP2.3 The comparison matches the design.** For paired or repeated measurements, the comparison reported MUST be the within-subject difference with its confidence interval, not a comparison computed as if the groups were independent, which ignores the pairing. Krzywinski and Altman (2013b) note that paired samples need their own kind of error bars; a source showing how much an unpaired comparison can hide is still needed. How pairs are drawn (for example, lines joining each pair) belongs in the figure spec. *Check: planned audit of paired analyses.*
 
@@ -175,11 +181,13 @@ Each principle (`SP1`, `SP2`, …) has a statement and a rationale tying it to t
 - **SP3.3 Defaults state their reason.** Each statistical default (test, correction, interval type, error bar) SHOULD have a stated reason in CurveBook's documentation, including where a familiar default is kept against current recommendations (virtues V1 and V2; open question 1). *Check: review.*
 - **SP3.4 CurveBook never chooses hypotheses from the data.** CurveBook MUST NOT derive a one-sided test's direction, or the comparisons a family of tests covers, from the observed data. Changing either after results are shown is a recorded change under `SP3.2` (virtue V3; `pitfalls.md` #10; Gelman & Loken, 2013). *Check: review.*
 - **SP3.5 Say what cannot be checked.** Results SHOULD list the assumptions the data cannot test, such as independence of observations and random or representative sampling, as informational checklist items alongside the assumptions CurveBook does test (Krzywinski & Altman, 2013a, on sampling, and 2013c, on independence; virtue V6). *Check: planned per-analysis checklist tests (`SPD2`).*
-- **SP3.6 The reference distribution is stated.** Where a result uses an approximation instead of the exact reference distribution (for example, a normal approximation in place of the *t* distribution), the result and its methods report MUST say so. The difference matters at small *n*: for a one-sample test with *n* = 5 and *t* = 1.98, the *t* distribution gives *P* = 0.119 and the normal approximation *P* = 0.048 (Krzywinski & Altman, 2013c). *Check: review.*
+- **SP3.6 The reference distribution is stated.** Where a result uses an approximation instead of the exact reference distribution (for example, a normal approximation in place of the *t* distribution), the result and its methods report MUST say so. The difference matters at small *n* (Krzywinski & Altman, 2013c). *Check: review.*
 - **SP3.7 A *P* value carries its assumptions.** Each test result SHOULD name the assumptions its *P* value rests on (for example, normality and equal variances), so that "if the model's assumptions hold" has a stated meaning for that result (Krzywinski & Altman, 2013c). *Check: review.*
 - **SP3.8 Missing data are counted.** A result MUST report how many observations it did not use and why, keeping values that were missing apart from values the user excluded, and stating how missing values were handled (for example, a whole subject dropped from a repeated-measures analysis, or kept in a mixed-effects model) (virtue V1). *Check: review.*
 - **SP3.9 Multiplicity is stated.** A result that reports several comparisons MUST state the size of the family, the correction applied (or that none was), and whether each *P* value and interval is adjusted or unadjusted, whatever the default correction turns out to be (virtue V1; open question 6). *Check: review.*
-- **SP3.10 Every comparison in a family is reported.** A result MUST report every comparison in the family it tested, whatever its *P* value; CurveBook MUST NOT offer a result view that lists only the comparisons that reached significance (Gelman & Loken, 2013). How graphs select comparisons to draw belongs in the figure spec. *Check: review.*
+- **SP3.10 Every comparison in a family is reported.** A result MUST report every comparison in the family it tested, whatever its *P* value; CurveBook MUST NOT offer a result view that lists only the comparisons that reached significance (Gelman & Loken, 2013). How graphs select comparisons to draw belongs in the figure spec; comparison brackets can hide non-significant comparisons today (`significant_only`, `hide_if_non_significant`, both off by default). *Check: review.*
+- **SP3.11 Exclusions record their reason.** When a user excludes a value, CurveBook SHOULD let them record why (for example, a recording error, or a case outside the population studied), and the methods report SHOULD state the reasons, not only how many exclusions have one (Aguinis et al., 2013). *Check: review; excluded cells already take a reason and a note, and the methods report counts how many have one.*
+- **SP3.12 Results are available with and without excluded values.** When values are excluded by hand or by an outlier rule, the result on all the data SHOULD be one step away, and the methods report SHOULD say whether the conclusion depends on the exclusion: outlier choices alone can change a study's conclusions (Aguinis et al., 2013; virtue V7). *Check: planned (`SPD4`).*
 
 ### 3.4 SP4 The scientist decides
 
@@ -200,6 +208,9 @@ Each principle (`SP1`, `SP2`, …) has a statement and a rationale tying it to t
 - **SP5.3 Intervals are described correctly.** CurveBook's own explanations (tooltips, guides, generated text) MUST state what a confidence interval means. A 95 % interval can be read as the set of values compatible with the data under the model: the values a test at the 0.05 level would not reject (Krzywinski & Altman, 2013c). Explanations MUST NOT suggest that an interval predicts where a replication's mean will fall: a 95 % interval captures the mean of a new sample less often than 95 % of the time (Krzywinski & Altman, 2013b). Explanations SHOULD discuss both ends of an interval rather than only whether it includes the null value, and SHOULD note that the interval is itself an estimate that depends on the model's assumptions (Wasserstein et al., 2019, their §3.3.2). *Check: review; the user guide already uses the compatibility reading.*
 - **SP5.4 *P* values are shown as numbers.** A result MUST show each *P* value as a number (for example *P* = 0.08), never only as a threshold category such as "*P* < 0.05" or "ns"; where a value is too small to show at the chosen precision, it is shown as a bound (for example *P* < 0.0001) (Wasserstein et al., 2019, their §2; `I6.10`). *Check: review; exact* P *values are already the default.*
 - **SP5.5 Assumption checks are described correctly.** An assumption check that finds no evidence of a violation MUST NOT be presented, in its wording or its status, as confirming the assumption: a sample is not normal because a normality test failed to reject, and the test only selects samples that look normal (Rochon et al., 2012). Explanations SHOULD note that such tests have little power at small *n* and flag trivial departures at large *n*. *Check: review (`SPD3`).*
+- **SP5.6 Flagged points are candidates.** CurveBook's wording MUST present a point flagged by an outlier method as a candidate that may be an error, an accurate but unusual value, or an influential point, never as a confirmed bad value; only checking its source can tell which (Aguinis et al., 2013). *Check: review.*
+- **SP5.7 Each outlier method says what it finds.** Each outlier method's explanation SHOULD state which kind of outlier it detects (for example, extreme values in one column, points far from a fitted curve, or points that move the estimates) and what it assumes, so that the method matches what the user means by an outlier (Aguinis et al., 2013). *Check: review.*
+
 ---
 
 ## 4. Where the rules live today
@@ -221,11 +232,11 @@ Until the Statistical Philosophy is adopted, these documents hold the binding ru
 
 These need a decision before the Statistical Philosophy becomes a reference.
 
-1. **Familiar or recommended defaults (V2 against V1 and V3).** Examples: Student's or Welch's *t* test as the unpaired default; ordinary or Welch's ANOVA; whether normality tests are offered as a step that picks the test, which Gelman and Loken's argument (§2.3) counts against. Rochon et al. (2012) measured the cost by simulation: with exponential data and *n* = 30, a *t* test run only on samples that passed a Shapiro–Wilk test rejected a true null hypothesis 10.8 % to 17.0 % of the time (depending on the pretest's level), against 4.7 % without the pretest. Over the whole two-stage procedure the overall error rate stayed near 5 % and power fell between that of the two tests, so the pretest is less dangerous than unnecessary. Choosing between pooled and Welch's *t* from a variance pretest is reported to fail in the same way (Zimmerman, cited by Rochon et al.; not yet read). Recommended methods are more likely to be adopted when they sit beside familiar ones (Wasserstein et al., 2019, their §5).
+1. **Familiar or recommended defaults (V2 against V1 and V3).** Examples: Student's or Welch's *t* test as the unpaired default; ordinary or Welch's ANOVA; whether normality tests are offered as a step that picks the test, which Gelman and Loken's argument (§2.3) counts against. Rochon et al. (2012) found that a normality pretest distorts the error rate of the *t* test run on the samples that pass it, while the two-stage procedure as a whole gains little: the pretest is less dangerous than unnecessary. Choosing between pooled and Welch's *t* from a variance pretest is reported to fail in the same way (Zimmerman, cited by Rochon et al.; not yet read). Recommended methods are more likely to be adopted when they sit beside familiar ones (Wasserstein et al., 2019, their §5).
 2. **Reporting or guiding (V6 against V1).** Whether a checklist item may say what a failed assumption does to *this* result (for example "the *P* value may be too small") without naming a replacement test.
-3. **Outlier tools (V1 and V7).** Whether outlier methods only flag points, with removal always a separate, visible, recorded act that the methods report states. Removing points and then testing what is left is a choice that depends on the data (Gelman & Loken, 2013).
+3. **Outlier tools (V1 and V7).** Whether outlier methods only flag points, with removal always a separate, visible, recorded act that the methods report states. Removing points and then testing what is left is a choice that depends on the data (Gelman & Loken, 2013). Aguinis et al. (2013) support flagging only: detection yields candidates, a point is removed only once its cause is established as an error, and results affected by influential points are reported with and without them (→ `SP3.11`, `SP3.12`, `SP5.6`).
 4. **Stability (V7).** Whether and how CurveBook shows a result under reasonable alternative choices.
-5. **Significance-derived displays (Gelman & Stern).** How compact letter displays and significance brackets are offered and labelled, and whether CurveBook's own text ever uses the word "significant". Wasserstein et al. (2019) recommend dropping the term entirely, asterisks included, but that is one position rather than a consensus (§2.4). A middle position: CurveBook's own generated text never says "significant", while stars, letter displays, and brackets stay available, opt-in, and labelled.
+5. **Significance-derived displays (Gelman & Stern).** How compact letter displays and significance brackets are offered and labelled (a letter display groups means by pairwise significance, so two means can share no letter while neither differs significantly from a third), and whether CurveBook's own text ever uses the word "significant". Wasserstein et al. (2019) recommend dropping the term entirely, asterisks included, but that is one position rather than a consensus (§2.4). A middle position: CurveBook's own generated text never says "significant", while stars, letter displays, and brackets stay available, opt-in, and labelled.
 6. **Multiplicity.** Whether a family of comparisons is corrected by default, which correction is the default, and why.
 7. **Rounding convention for `SP1.3`.** How many digits an estimate shows given its uncertainty (for example, rounding the estimate to the decimal place of the uncertainty's second significant digit), and which source the convention rests on. Two edge cases need an answer: rows in one result table whose uncertainties differ widely, which would otherwise show different numbers of digits and be hard to scan down a column; and estimates whose uncertainty is not a number, infinite, or cannot be estimated (for example, an ambiguous nonlinear fit), which need a fallback.
 8. **Default error bar.** Which uncertainty a mean is shown with by default; how bars are drawn and labelled belongs in the figure spec. Today graphs default to SD bars (`ErrorBarMetric::Sd` in `crates/doc/src/graph.rs`). SD bars describe how spread out the data are, but individual points are drawn by default, so they partly repeat what the points show. SEM bars are the shortest, and a common belief about what their overlap says about significance is wrong. 95 % confidence-interval bars show how precisely each mean is known, which matches `SP1.1` (Krzywinski & Altman, 2013b). This is an instance of open question 1.
@@ -243,11 +254,13 @@ Known gaps between a requirement and the code, one line each, to be specified wh
 | `SPD1` | SP1.3 | Digits shown are a fixed per-analysis setting, not derived from each estimate's uncertainty. |
 | `SPD2` | SP3.5 | No analysis's checklist states independence of observations or the sampling assumption, apart from a note on AUC standard errors. |
 | `SPD3` | SP5.5 | Normality checks for two groups, paired differences, and regression residuals show a `Pass` status when the test does not reject, although their text correctly says that a large *P* value does not prove normality (`crates/stats/src/two_group/sheet.rs`, `crates/stats/src/regression.rs`). |
+| `SPD4` | SP3.12 | Nonlinear regression's ROUT `Eliminate` option excludes flagged points and refits; the methods report says so, but no output was found showing the fit with all points for comparison (`crates/fit/src/result.rs`; not fully checked while curve fitting is pinned). |
 
 ---
 
 ## References
 
+- **Aguinis, H., Gottfredson, R. K. & Joo, H. (2013).** Best-practice recommendations for defining, identifying, and handling outliers. *Organizational Research Methods* **16**(2), 270–301. <https://doi.org/10.1177/1094428112470848>
 - **Gelman, A. & Hennig, C. (2017).** Beyond subjective and objective in statistics (with discussion). *Journal of the Royal Statistical Society: Series A (Statistics in Society)* **180**(4), 967–1033. <https://doi.org/10.1111/rssa.12276>
 - **Gelman, A. & Stern, H. (2006).** The difference between "significant" and "not significant" is not itself statistically significant. *The American Statistician* **60**(4), 328–331. <https://doi.org/10.1198/000313006X152649>
 - **Gelman, A. & Loken, E. (2013).** The garden of forking paths: Why multiple comparisons can be a problem, even when there is no "fishing expedition" or "p-hacking" and the research hypothesis was posited ahead of time. Unpublished manuscript, Department of Statistics, Columbia University, 14 November 2013. A shorter version was published as: Gelman, A. & Loken, E. (2014). The statistical crisis in science. *American Scientist* **102**(6), 460. <https://doi.org/10.1511/2014.111.460>
