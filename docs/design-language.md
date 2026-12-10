@@ -1,6 +1,6 @@
 # CurveBook Design Language (Visual Design)
 
-> **CurveBook design triad.** This spec governs how the desktop app **looks**: colour, surfaces, spacing, type, shape, controls, icons, motion, and figure colour. How the app **behaves** (keyboard, focus, dialogs, wording, messages, usability review) is in [`interface-design.md`](interface-design.md). How the **manual** is written is in [`documentation-design.md`](documentation-design.md). Shell regions, breakpoints, and per-surface layouts are in the [GUI layout spec](implementation/gui-layout-spec.md), which defers to this file for every visual rule.
+> **CurveBook design specs.** This spec governs how the desktop app **looks**: colour, surfaces, spacing, type, shape, controls, icons, motion, and figure colour. How **figures** look on paper (type sizes, strokes, markers, honest defaults, layout pages) is in [`figure-design.md`](figure-design.md). How the app **behaves** (keyboard, focus, dialogs, wording, messages, usability review) is in [`interface-design.md`](interface-design.md). How the **manual** is written is in [`documentation-design.md`](documentation-design.md). Shell regions, breakpoints, and per-surface layouts are in the [GUI layout spec](implementation/gui-layout-spec.md), which defers to this file for every visual rule.
 
 CurveBook is a workstation for scientific data, statistics, and figures. The interface stays quiet so the numbers, curves, and figures carry the visual weight.
 
@@ -276,14 +276,15 @@ Toolbar-band glyphs use **Material Symbols Rounded, filled, weight 500** (`IconW
 - **V9.1 Short and functional.** Hover, expand, and collapse transitions MUST take no longer than `150 ms` (`max_motion_sec`). *Check: `Tokens::apply_to_ctx` caps egui's `animation_time` at this value; review.*
 - **V9.2 Respect reduced motion.** When the operating system's reduce-motion setting is on, every transition MUST be immediate. *Check: review.*
 - **V9.3 Data never animates.** Grid edits, recomputed results, and redrawn charts MUST appear immediately, without animation. *Check: review.*
+- **V9.4 Nothing moves at rest.** Continuous motion draws the eye more strongly than colour or size, so anything that keeps moving outcompetes the content beside it (Wong, 2010). Only a running task's progress indicator MAY move continuously, and it stops when the task ends. Pulsing badges, looping hints, blinking carets, and animated empty states MUST NOT be used. When the reduce-motion setting is on, an indeterminate progress indicator MUST hold still (for example a static partial bar with a "Working…" label). *Check: review; the text caret's blink is off (`Tokens` visuals); reduce-motion for the progress indicator is `D19`.*
 
 ---
 
 ## 10. Figures and data colour
 
-Figures (`crates/chart`, `crates/palette`) are styled separately from the UI theme: a figure looks the same whichever theme the app is in (V3.4).
+Figures (`crates/chart`, `crates/palette`) are styled separately from the UI theme: a figure looks the same whichever theme the app is in (V3.4). The colour rules below apply to figures; everything else about how figures look (type sizes, strokes, markers, honest defaults, layout pages) is in [`figure-design.md`](figure-design.md).
 
-- **V10.1 Colour-vision-safe defaults.** The default categorical palette is Okabe–Ito (Okabe & Ito, 2008). Alternatives in `PaletteId::ALL` include Tol's Bright, Muted, High-Contrast, and Vibrant schemes (Tol, 2021), ColorBrewer `Set2` and `Dark2` (Brewer & Harrower, Apache-2.0), and Monochrome Print. Continuous data use Viridis, Plasma (Smith & van der Walt, 2015), Cividis (Nuñez, Anderton & Renslow, 2018), or Crameri scientific colormaps (Batlow, Lipari, Glasglow, Managua, Vik, Roma; Crameri, Shephard & Heron, 2020), with diverging maps for signed data. Rainbow and jet maps MUST NOT be offered as defaults. *Check: tests in `crates/palette`.*
+- **V10.1 Colour-vision-safe defaults.** The default categorical palette is Okabe–Ito (Okabe & Ito, 2008). Alternatives in `PaletteId::ALL` include Tol's Bright, Muted, High-Contrast, and Vibrant schemes (Tol, 2021), ColorBrewer `Set2` and `Dark2` (Brewer & Harrower, Apache-2.0), and Monochrome Print. Continuous data use Viridis, Plasma (Smith & van der Walt, 2015), Cividis (Nuñez, Anderton & Renslow, 2018), or Crameri scientific colour maps (Batlow, Lipari; Crameri, Shephard & Heron, 2020). Signed data use diverging maps: Diverging Blue-Red, Crameri's Bam and Berlin, or ColorBrewer PuOr, with the lightness, paper, and centring rules in [`figure-design.md` F4.10–F4.13](figure-design.md#4-honest-defaults). Rainbow and jet maps MUST NOT be offered as defaults. *Check: tests in `crates/palette`.*
 - **V10.2 Position over area.** Default graph types SHOULD encode the main comparison as position on a common scale (scatter, line, dot or strip plots, aligned small multiples), not as length without a common baseline, angle, area, or colour saturation (Cleveland & McGill, 1984). *Check: review.*
 - **V10.3 Ink for data.** Default figures MUST NOT add decorative backgrounds, 3-D effects, or heavy grids; points, error bars, fitted curves, and significance brackets carry the ink (Tufte, 1983). *Check: review.*
 - **V10.4 True minus.** Negative numbers in figure text (ticks, labels, annotations) use the minus sign `−` (U+2212). Editable cells and copied text keep the ASCII hyphen-minus so values paste back as numbers. *Check: review.*
@@ -329,6 +330,7 @@ Before a GUI change counts as done, look at the specimen, the three-platform ren
 - [ ] **Optical balance.** Single-line text aligns on a shared cap-height baseline across mixed rows (never box centres or per-string ink bounds, V4.11, V5.8); asymmetric glyphs are nudged `0.5–1 pt` toward visual mass and round controls overshoot squares slightly (V6.8); inline icons sit optically on the text baseline (V8.8); leading edges stay crisp rather than ragged (V4.11).
 - [ ] Padding, nested radii, alignment lines, and line length follow V4.10, V6.6, V4.11, and V5.9; nothing moves when a state changes (V4.12); lines and icons are crisp at `1.0×` (V6.7).
 - [ ] Secondary surfaces (empty states, Preferences, import warnings, rare error dialogs) match the main workspace's alignment rails, prose width, and spacing discipline (§1 *When the spec is silent*).
+- [ ] Nothing moves when the app is idle; only a running task's progress indicator animates, and it holds still under reduce-motion (V9.2, V9.4).
 
 The checklist covers appearance only. Passing it is not evidence that a person can complete a workflow ([pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)).
 
@@ -352,6 +354,7 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
 | `D18` | V7.7 | Toolbar band overflow/sizing needs a hard non-wrapping guarantee verified visually across narrow and wide viewports so the band never wraps onto an extra row. | `R31` toolbar polish |
+| `D19` | V9.2, V9.4 | The indeterminate progress bar on the busy card is drawn from egui's input clock and repaints about every `33 ms`, so it keeps sweeping when the reduce-motion setting is on; `Tokens::reduced_motion` only zeroes egui's `animation_time`. | Open: needs a roadmap item |
 
 ---
 
@@ -371,3 +374,4 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 - **Tufte, E. R. (1983).** *The Visual Display of Quantitative Information.* Graphics Press.
 - **W3C (2023).** *Web Content Accessibility Guidelines (WCAG) 2.2*, W3C Recommendation — SC 1.4.3, 1.4.6, 1.4.11, 2.4.7, 2.4.11, 2.5.7, 2.5.8; applied to desktop software per *Guidance on Applying WCAG 2.2 to Non-Web Information and Communications Technologies (WCAG2ICT)*. <https://www.w3.org/TR/WCAG22/> · <https://www.w3.org/TR/wcag2ict-22/>
 - **Wertheimer, M. (1923).** Untersuchungen zur Lehre von der Gestalt II. *Psychologische Forschung* **4**, 301–350. <https://doi.org/10.1007/BF00410640>
+- **Wong, B. (2010).** Points of view: Salience. *Nature Methods* **7**(10), 773. <https://doi.org/10.1038/nmeth1010-773>
