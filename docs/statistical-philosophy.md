@@ -9,6 +9,8 @@ The Statistical Philosophy sets out how CurveBook should handle statistics: whic
 
 How requirements are implemented belongs in the roadmap. How results are drawn belongs in the figure spec, and how the interface behaves belongs in [`interface-design.md`](interface-design.md).
 
+**Ideas beyond statistics.** A paper can suggest something worth adding to CurveBook even when it is not a statistical principle or requirement: a kind of figure, an interface behaviour, a new analysis, or a better workflow. Such an idea is not dropped because it falls outside these files. The triage reports it to the maintainer, who decides whether and where it goes (the roadmap, the figure spec, or `interface-design.md`).
+
 **How this document is written.** The Statistical Philosophy is three files, and each kind of content lives in exactly one of them:
 
 | File | Holds |
