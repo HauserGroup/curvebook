@@ -2,7 +2,7 @@
 //! (SD, SEM, 95% CI, range, IQR), fitted regression curves, survival step functions, segmented axes
 //! and pairwise significance brackets into device-independent figure geometry.
 //!
-//! Layer L2 domain crate. Governing spec: `docs/implementation/graphing-and-layouts.md` and `docs/evidence/graphing.md`.
+//! Layer L2 domain crate. Governing spec: `docs/implementation/graphing-and-layouts.md`.
 #![forbid(unsafe_code)]
 #![allow(clippy::indexing_slicing)] // Legacy dense layout/UI/lexer indexing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
 

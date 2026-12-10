@@ -9,8 +9,55 @@ use super::{
     pt_to_dev_px, push_rect_bytes, rect_is_finite, rect_to_logical,
 };
 
+const BITMAPINFOHEADER_BYTES: u32 = 40;
+
+struct DibGeometry {
+    x0: i32,
+    y0: i32,
+    cx_dest: i32,
+    cy_dest: i32,
+    cx_src: i32,
+    cy_src: i32,
+    cb_bits: u32,
+    dev_bounds: BoundsRect,
+    ppm: i32,
+}
+
+fn push_bitmap_info_header(payload: &mut Vec<u8>, dib: &DibGeometry) {
+    // BITMAPINFOHEADER (40 bytes): positive biHeight encodes bottom-up BGRA scanlines.
+    payload.extend_from_slice(&BITMAPINFOHEADER_BYTES.to_le_bytes()); // biSize
+    payload.extend_from_slice(&dib.cx_src.to_le_bytes()); // biWidth
+    payload.extend_from_slice(&dib.cy_src.to_le_bytes()); // biHeight (+ = bottom-up)
+    payload.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    payload.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    payload.extend_from_slice(&BI_RGB.to_le_bytes()); // biCompression
+    payload.extend_from_slice(&dib.cb_bits.to_le_bytes()); // biSizeImage
+    payload.extend_from_slice(&dib.ppm.to_le_bytes()); // biXPelsPerMeter
+    payload.extend_from_slice(&dib.ppm.to_le_bytes()); // biYPelsPerMeter
+    payload.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    payload.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+}
+
+fn push_bottom_up_dib_rows(
+    payload: &mut Vec<u8>,
+    image: &RasterImage,
+    expected_len: usize,
+    mut convert_px: impl FnMut([u8; 4]) -> [u8; 4],
+) -> Result<(), RenderError> {
+    let row_bytes = (image.width_px as usize) * 4;
+    for row in (0..image.height_px as usize).rev() {
+        let start = row * row_bytes;
+        let row_slice =
+            image.rgba.get(start..start + row_bytes).ok_or(RenderError::BufferSizeMismatch { expected: expected_len, actual: image.rgba.len() })?;
+        for &px in row_slice.as_chunks::<4>().0 {
+            payload.extend_from_slice(&convert_px(px));
+        }
+    }
+    Ok(())
+}
+
 impl EmfWriter {
-    pub(super) fn emit_stretch_dibits(&mut self, image: &RasterImage, dest_rect: RectPt) -> Result<(), RenderError> {
+    fn prepare_dib(&mut self, image: &RasterImage, dest_rect: RectPt) -> Result<(usize, DibGeometry), RenderError> {
         let rgba = image.validated_rgba("EMF")?;
         let expected_len = rgba.len();
         if !rect_is_finite(dest_rect) || dest_rect.width <= 0.0 || dest_rect.height <= 0.0 {
@@ -30,45 +77,39 @@ impl EmfWriter {
         dev_bounds.include_pt(pt_to_dev_px(dest_rect.x + dest_rect.width), pt_to_dev_px(dest_rect.y + dest_rect.height));
         self.bounds.include_rect(dev_bounds);
 
-        let off_bmi: u32 = 80;
-        let cb_bmi: u32 = 40;
-        let off_bits: u32 = off_bmi + cb_bmi;
         let ppm = ((f64::from(image.dpi) / 25.4) * 1000.0).round() as i32;
+        Ok((expected_len, DibGeometry { x0, y0, cx_dest, cy_dest, cx_src, cy_src, cb_bits, dev_bounds, ppm }))
+    }
+
+    pub(super) fn emit_stretch_dibits(&mut self, image: &RasterImage, dest_rect: RectPt) -> Result<(), RenderError> {
+        let (expected_len, dib) = self.prepare_dib(image, dest_rect)?;
+
+        let off_bmi: u32 = 80;
+        let off_bits: u32 = off_bmi + BITMAPINFOHEADER_BYTES;
 
         let payload_len = 72usize
-            .checked_add(40)
+            .checked_add(BITMAPINFOHEADER_BYTES as usize)
             .and_then(|n| n.checked_add(expected_len))
             .ok_or_else(|| RenderError::EncodingFailed { message: String::from("EMF DIB payload size overflow") })?;
         self.ensure_budget(8usize.saturating_add((payload_len + 3) & !3))?;
         let mut payload = Vec::with_capacity(payload_len);
-        push_rect_bytes(&mut payload, dev_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h));
-        payload.extend_from_slice(&x0.to_le_bytes()); // xDest
-        payload.extend_from_slice(&y0.to_le_bytes()); // yDest
+        push_rect_bytes(&mut payload, dib.dev_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h));
+        payload.extend_from_slice(&dib.x0.to_le_bytes()); // xDest
+        payload.extend_from_slice(&dib.y0.to_le_bytes()); // yDest
         payload.extend_from_slice(&0i32.to_le_bytes()); // xSrc
         payload.extend_from_slice(&0i32.to_le_bytes()); // ySrc
-        payload.extend_from_slice(&cx_src.to_le_bytes()); // cxSrc
-        payload.extend_from_slice(&cy_src.to_le_bytes()); // cySrc
+        payload.extend_from_slice(&dib.cx_src.to_le_bytes()); // cxSrc
+        payload.extend_from_slice(&dib.cy_src.to_le_bytes()); // cySrc
         payload.extend_from_slice(&off_bmi.to_le_bytes());
-        payload.extend_from_slice(&cb_bmi.to_le_bytes());
+        payload.extend_from_slice(&BITMAPINFOHEADER_BYTES.to_le_bytes());
         payload.extend_from_slice(&off_bits.to_le_bytes());
-        payload.extend_from_slice(&cb_bits.to_le_bytes());
+        payload.extend_from_slice(&dib.cb_bits.to_le_bytes());
         payload.extend_from_slice(&DIB_RGB_COLORS.to_le_bytes());
         payload.extend_from_slice(&SRCCOPY.to_le_bytes());
-        payload.extend_from_slice(&cx_dest.to_le_bytes());
-        payload.extend_from_slice(&cy_dest.to_le_bytes());
+        payload.extend_from_slice(&dib.cx_dest.to_le_bytes());
+        payload.extend_from_slice(&dib.cy_dest.to_le_bytes());
 
-        // BITMAPINFOHEADER (40 bytes): positive biHeight encodes bottom-up BGRA scanlines.
-        payload.extend_from_slice(&cb_bmi.to_le_bytes()); // biSize
-        payload.extend_from_slice(&cx_src.to_le_bytes()); // biWidth
-        payload.extend_from_slice(&cy_src.to_le_bytes()); // biHeight (+ = bottom-up)
-        payload.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-        payload.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-        payload.extend_from_slice(&BI_RGB.to_le_bytes()); // biCompression
-        payload.extend_from_slice(&cb_bits.to_le_bytes()); // biSizeImage
-        payload.extend_from_slice(&ppm.to_le_bytes()); // biXPelsPerMeter
-        payload.extend_from_slice(&ppm.to_le_bytes()); // biYPelsPerMeter
-        payload.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
-        payload.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+        push_bitmap_info_header(&mut payload, &dib);
 
         let opaque_bg = if self.bg_color.a == u8::MAX {
             self.bg_color
@@ -77,58 +118,31 @@ impl EmfWriter {
         } else {
             Rgba8::WHITE
         };
-        let row_bytes = (image.width_px as usize) * 4;
-        for row in (0..image.height_px as usize).rev() {
-            let start = row * row_bytes;
-            let row_slice = image
-                .rgba
-                .get(start..start + row_bytes)
-                .ok_or(RenderError::BufferSizeMismatch { expected: expected_len, actual: image.rgba.len() })?;
-            for &[r, g, b, a] in row_slice.as_chunks::<4>().0 {
-                let px = if a == u8::MAX { Rgba8::rgba(r, g, b, u8::MAX) } else { blend_over_bg(Rgba8::rgba(r, g, b, a), opaque_bg) };
-                payload.extend_from_slice(&[px.b, px.g, px.r, u8::MAX]);
-            }
-        }
+        push_bottom_up_dib_rows(&mut payload, image, expected_len, |[r, g, b, a]| {
+            let px = if a == u8::MAX { Rgba8::rgba(r, g, b, u8::MAX) } else { blend_over_bg(Rgba8::rgba(r, g, b, a), opaque_bg) };
+            [px.b, px.g, px.r, u8::MAX]
+        })?;
         self.emit_record(EMR_STRETCHDIBITS, &payload)
     }
 
     pub(super) fn emit_alpha_blend(&mut self, image: &RasterImage, dest_rect: RectPt) -> Result<(), RenderError> {
-        let rgba = image.validated_rgba("EMF")?;
-        let expected_len = rgba.len();
-        if !rect_is_finite(dest_rect) || dest_rect.width <= 0.0 || dest_rect.height <= 0.0 {
-            return Err(RenderError::InvalidTarget { message: String::from("EMF raster destination rectangle must be positive and finite") });
-        }
-
-        let [x0, y0, x1, y1] = rect_to_logical(dest_rect);
-        let cx_dest = x1.saturating_sub(x0).max(1);
-        let cy_dest = y1.saturating_sub(y0).max(1);
-        let cx_src = i32::try_from(image.width_px).map_err(|_| RenderError::InvalidTarget { message: String::from("raster width exceeds i32") })?;
-        let cy_src = i32::try_from(image.height_px).map_err(|_| RenderError::InvalidTarget { message: String::from("raster height exceeds i32") })?;
-        let cb_bits = u32::try_from(expected_len)
-            .map_err(|_| RenderError::InvalidTarget { message: String::from("raster byte size exceeds EMF 32-bit DIB") })?;
-
-        let mut dev_bounds = BoundsRect::empty();
-        dev_bounds.include_pt(pt_to_dev_px(dest_rect.x), pt_to_dev_px(dest_rect.y));
-        dev_bounds.include_pt(pt_to_dev_px(dest_rect.x + dest_rect.width), pt_to_dev_px(dest_rect.y + dest_rect.height));
-        self.bounds.include_rect(dev_bounds);
+        let (expected_len, dib) = self.prepare_dib(image, dest_rect)?;
 
         // MS-EMF §2.3.1.1 EMR_ALPHABLEND fixed header = 108 bytes (8-byte EMR header + 100-byte payload).
         let off_bmi: u32 = 108;
-        let cb_bmi: u32 = 40;
-        let off_bits: u32 = off_bmi + cb_bmi;
-        let ppm = ((f64::from(image.dpi) / 25.4) * 1000.0).round() as i32;
+        let off_bits: u32 = off_bmi + BITMAPINFOHEADER_BYTES;
 
         let payload_len = 100usize
-            .checked_add(40)
+            .checked_add(BITMAPINFOHEADER_BYTES as usize)
             .and_then(|n| n.checked_add(expected_len))
             .ok_or_else(|| RenderError::EncodingFailed { message: String::from("EMF AlphaBlend payload size overflow") })?;
         self.ensure_budget(8usize.saturating_add((payload_len + 3) & !3))?;
         let mut payload = Vec::with_capacity(payload_len);
-        push_rect_bytes(&mut payload, dev_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h));
-        payload.extend_from_slice(&x0.to_le_bytes()); // xDest
-        payload.extend_from_slice(&y0.to_le_bytes()); // yDest
-        payload.extend_from_slice(&cx_dest.to_le_bytes()); // cxDest
-        payload.extend_from_slice(&cy_dest.to_le_bytes()); // cyDest
+        push_rect_bytes(&mut payload, dib.dev_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h));
+        payload.extend_from_slice(&dib.x0.to_le_bytes()); // xDest
+        payload.extend_from_slice(&dib.y0.to_le_bytes()); // yDest
+        payload.extend_from_slice(&dib.cx_dest.to_le_bytes()); // cxDest
+        payload.extend_from_slice(&dib.cy_dest.to_le_bytes()); // cyDest
         payload.extend_from_slice(&BLENDFUNCTION_SRC_ALPHA.to_le_bytes()); // dwRop / BlendFunction
         payload.extend_from_slice(&0i32.to_le_bytes()); // xSrc
         payload.extend_from_slice(&0i32.to_le_bytes()); // ySrc
@@ -139,46 +153,27 @@ impl EmfWriter {
         payload.extend_from_slice(&0u32.to_le_bytes()); // crBkColorSrc
         payload.extend_from_slice(&DIB_RGB_COLORS.to_le_bytes()); // iUsageSrc
         payload.extend_from_slice(&off_bmi.to_le_bytes());
-        payload.extend_from_slice(&cb_bmi.to_le_bytes());
+        payload.extend_from_slice(&BITMAPINFOHEADER_BYTES.to_le_bytes());
         payload.extend_from_slice(&off_bits.to_le_bytes());
-        payload.extend_from_slice(&cb_bits.to_le_bytes());
-        payload.extend_from_slice(&cx_src.to_le_bytes());
-        payload.extend_from_slice(&cy_src.to_le_bytes());
+        payload.extend_from_slice(&dib.cb_bits.to_le_bytes());
+        payload.extend_from_slice(&dib.cx_src.to_le_bytes());
+        payload.extend_from_slice(&dib.cy_src.to_le_bytes());
 
-        // BITMAPINFOHEADER (40 bytes): positive biHeight encodes bottom-up premultiplied BGRA scanlines.
-        payload.extend_from_slice(&cb_bmi.to_le_bytes()); // biSize
-        payload.extend_from_slice(&cx_src.to_le_bytes()); // biWidth
-        payload.extend_from_slice(&cy_src.to_le_bytes()); // biHeight (+ = bottom-up)
-        payload.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-        payload.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-        payload.extend_from_slice(&BI_RGB.to_le_bytes()); // biCompression
-        payload.extend_from_slice(&cb_bits.to_le_bytes()); // biSizeImage
-        payload.extend_from_slice(&ppm.to_le_bytes()); // biXPelsPerMeter
-        payload.extend_from_slice(&ppm.to_le_bytes()); // biYPelsPerMeter
-        payload.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
-        payload.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+        push_bitmap_info_header(&mut payload, &dib);
 
-        let row_bytes = (image.width_px as usize) * 4;
-        for row in (0..image.height_px as usize).rev() {
-            let start = row * row_bytes;
-            let row_slice = image
-                .rgba
-                .get(start..start + row_bytes)
-                .ok_or(RenderError::BufferSizeMismatch { expected: expected_len, actual: image.rgba.len() })?;
-            for &[r, g, b, a] in row_slice.as_chunks::<4>().0 {
-                if a == 0 {
-                    payload.extend_from_slice(&[0, 0, 0, 0]);
-                } else if a == u8::MAX {
-                    payload.extend_from_slice(&[b, g, r, u8::MAX]);
-                } else {
-                    let alpha = u16::from(a);
-                    let pb = ((u16::from(b) * alpha + 127) / 255) as u8;
-                    let pg = ((u16::from(g) * alpha + 127) / 255) as u8;
-                    let pr = ((u16::from(r) * alpha + 127) / 255) as u8;
-                    payload.extend_from_slice(&[pb, pg, pr, a]);
-                }
+        push_bottom_up_dib_rows(&mut payload, image, expected_len, |[r, g, b, a]| {
+            if a == 0 {
+                [0, 0, 0, 0]
+            } else if a == u8::MAX {
+                [b, g, r, u8::MAX]
+            } else {
+                let alpha = u16::from(a);
+                let pb = ((u16::from(b) * alpha + 127) / 255) as u8;
+                let pg = ((u16::from(g) * alpha + 127) / 255) as u8;
+                let pr = ((u16::from(r) * alpha + 127) / 255) as u8;
+                [pb, pg, pr, a]
             }
-        }
+        })?;
         self.emit_record(EMR_ALPHABLEND, &payload)
     }
 
@@ -243,11 +238,15 @@ impl EmfWriter {
         self.ensure_budget(projected_dib_bytes)?;
 
         let mut baked = RasterImage::new(bw, bh, 96, Rgba8::TRANSPARENT)?;
-        let mut shifted = prim.clone();
-        shifted.bounds_pt.x -= aabb.x;
-        shifted.bounds_pt.y -= aabb.y;
-        shifted.clip = None;
-        crate::rasterizer::render_raster_image(&mut baked, &shifted, sx, sy, crate::rasterizer::ClipRectPx::from_canvas(bw, bh));
+        let shifted_bounds = RectPt::new(prim.bounds_pt.x - aabb.x, prim.bounds_pt.y - aabb.y, prim.bounds_pt.width, prim.bounds_pt.height);
+        crate::rasterizer::render_raster_image_with_bounds(
+            &mut baked,
+            prim,
+            shifted_bounds,
+            sx,
+            sy,
+            crate::rasterizer::ClipRectPx::from_canvas(bw, bh),
+        );
 
         let mut any_nonzero_alpha = false;
         let mut all_opaque = true;

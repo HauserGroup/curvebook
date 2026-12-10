@@ -1,6 +1,6 @@
 //! Publication `%PDF-1.4` / `%PDF-1.7` figure and page-layout writer for CurveBook.
 //!
-//! Layer L3 crate. Governing spec: `docs/implementation/graphing-and-layouts.md` (§6) and `docs/evidence/file-formats.md`.
+//! Layer L3 crate. Governing spec: `docs/implementation/graphing-and-layouts.md` (§6) and `docs/file-formats.md`.
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 

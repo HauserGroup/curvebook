@@ -14,7 +14,7 @@ use crate::error::FitError;
 use crate::library::estimate_x_at_ymid;
 use crate::types::DataPoint;
 
-pub(in crate::dsl) const INIT_STAT_NAMES: [&str; 21] = [
+const INIT_STAT_NAMES: [&str; 21] = [
     "YMIN",
     "YMAX",
     "XMIN",
@@ -265,7 +265,7 @@ pub(in crate::dsl) fn canonicalize_init_expr(
     }
 }
 
-pub(in crate::dsl) fn with_line(mut err: FitError, line_no: usize) -> FitError {
+fn with_line(mut err: FitError, line_no: usize) -> FitError {
     if let FitError::DslCompileError { line, .. } = &mut err
         && *line <= 1
     {

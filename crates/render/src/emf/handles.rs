@@ -83,7 +83,7 @@ impl EmfWriter {
         }
     }
 
-    pub(super) fn create_solid_brush(&mut self, color: Rgba8) -> Result<u32, RenderError> {
+    fn create_solid_brush(&mut self, color: Rgba8) -> Result<u32, RenderError> {
         let handle = self.handles.alloc()?;
         let mut payload = Vec::with_capacity(16);
         payload.extend_from_slice(&handle.to_le_bytes());
@@ -97,13 +97,17 @@ impl EmfWriter {
     pub(super) fn acquire_pen(&mut self, stroke: StrokePaint) -> Result<(u32, bool), RenderError> {
         let width_log = scale_logical(stroke.width_pt).max(1);
         let color = blend_over_bg(stroke.color, self.bg_color);
+        // Windows GDI `EMR_CREATEPEN` (`PS_SOLID`) forces round caps and joins for strokes wider
+        // than 1 device pixel, so thick solid strokes with flat/square caps or miter/bevel joins
+        // must use geometric `EMR_EXTCREATEPEN`. Keep `EMR_CREATEPEN` for narrow <=1pt Butt/Miter
+        // or Round/Round solid pens.
         let non_round_thick = stroke.width_pt > 1.0 && (stroke.cap != LineCap::Round || stroke.join != LineJoin::Round);
         let use_ext = stroke.dash != LineDashStyle::Solid || stroke.cap == LineCap::Square || stroke.join == LineJoin::Bevel || non_round_thick;
         let key = PenKey { colorref: colorref(color), width_log, use_ext, dash: stroke.dash, cap: stroke.cap, join: stroke.join };
         if let Some(&handle) = self.pen_cache.get(&key) {
             return Ok((handle, true));
         }
-        let handle = self.create_pen(stroke)?;
+        let handle = self.create_pen(key)?;
         if self.pen_cache.len() < MAX_CACHED_PENS {
             self.pen_cache.insert(key, handle);
             Ok((handle, true))
@@ -112,43 +116,35 @@ impl EmfWriter {
         }
     }
 
-    pub(super) fn create_pen(&mut self, stroke: StrokePaint) -> Result<u32, RenderError> {
+    fn create_pen(&mut self, key: PenKey) -> Result<u32, RenderError> {
         let handle = self.handles.alloc()?;
-        let width_log = scale_logical(stroke.width_pt).max(1);
-        let color = blend_over_bg(stroke.color, self.bg_color);
-        // Windows GDI `EMR_CREATEPEN` (`PS_SOLID`) forces round caps and joins for strokes wider
-        // than 1 device pixel, so thick solid strokes with flat/square caps or miter/bevel joins
-        // must use geometric `EMR_EXTCREATEPEN`. Keep `EMR_CREATEPEN` for narrow <=1pt Butt/Miter
-        // or Round/Round solid pens.
-        let non_round_thick = stroke.width_pt > 1.0 && (stroke.cap != LineCap::Round || stroke.join != LineJoin::Round);
-        let use_ext = stroke.dash != LineDashStyle::Solid || stroke.cap == LineCap::Square || stroke.join == LineJoin::Bevel || non_round_thick;
 
-        if !use_ext {
+        if !key.use_ext {
             let mut payload = Vec::with_capacity(20);
             payload.extend_from_slice(&handle.to_le_bytes());
             payload.extend_from_slice(&PS_SOLID.to_le_bytes());
-            payload.extend_from_slice(&width_log.to_le_bytes());
+            payload.extend_from_slice(&key.width_log.to_le_bytes());
             payload.extend_from_slice(&0i32.to_le_bytes());
-            payload.extend_from_slice(&colorref(color).to_le_bytes());
+            payload.extend_from_slice(&key.colorref.to_le_bytes());
             self.emit_record(EMR_CREATEPEN, &payload)?;
             return Ok(handle);
         }
 
-        let cap_bits = match stroke.cap {
+        let cap_bits = match key.cap {
             LineCap::Butt => PS_ENDCAP_FLAT,
             LineCap::Round => PS_ENDCAP_ROUND,
             LineCap::Square => PS_ENDCAP_SQUARE,
         };
-        let join_bits = match stroke.join {
+        let join_bits = match key.join {
             LineJoin::Miter => PS_JOIN_MITER,
             LineJoin::Round => PS_JOIN_ROUND,
             LineJoin::Bevel => PS_JOIN_BEVEL,
         };
-        let dash_mults = stroke.dash.dash_multipliers();
+        let dash_mults = key.dash.dash_multipliers();
         let style_bits = if dash_mults.is_empty() { PS_SOLID } else { PS_USERSTYLE };
         let pen_style = PS_GEOMETRIC | style_bits | cap_bits | join_bits;
 
-        let style_entries: Vec<u32> = dash_mults.iter().map(|m| ((m * f64::from(width_log)).round() as i64).max(1) as u32).collect();
+        let style_entries: Vec<u32> = dash_mults.iter().map(|m| ((m * f64::from(key.width_log)).round() as i64).max(1) as u32).collect();
         let n_entries = u32::try_from(style_entries.len()).unwrap_or(0);
 
         let mut payload = Vec::with_capacity(48 + style_entries.len().max(1) * 4);
@@ -159,9 +155,9 @@ impl EmfWriter {
         payload.extend_from_slice(&0u32.to_le_bytes()); // cbBits
         // EXTLOGPEN fields:
         payload.extend_from_slice(&pen_style.to_le_bytes());
-        payload.extend_from_slice(&(width_log as u32).to_le_bytes());
+        payload.extend_from_slice(&(key.width_log as u32).to_le_bytes());
         payload.extend_from_slice(&BS_SOLID.to_le_bytes());
-        payload.extend_from_slice(&colorref(color).to_le_bytes());
+        payload.extend_from_slice(&key.colorref.to_le_bytes());
         payload.extend_from_slice(&0u32.to_le_bytes()); // elpHatch
         payload.extend_from_slice(&n_entries.to_le_bytes());
         if style_entries.is_empty() {
@@ -198,7 +194,7 @@ impl EmfWriter {
         }
     }
 
-    pub(super) fn create_font(
+    fn create_font(
         &mut self,
         family: &str,
         size_pt: f64,

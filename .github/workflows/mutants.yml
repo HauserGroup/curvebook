@@ -1,0 +1,141 @@
+name: Weekly diff mutation testing
+
+on:
+  schedule:
+    # Sundays at 07:17 UTC
+    - cron: '17 7 * * 0'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Lookback window in days for numerical crate diffs (1-30)'
+        required: false
+        default: '7'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '5'
+
+jobs:
+  mutants:
+    name: Diff-scoped cargo-mutants (informational)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Compute numerical crate diff for lookback window
+        id: diff
+        env:
+          RAW_DAYS: ${{ inputs.days || '7' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$RAW_DAYS" =~ ^[0-9]+$ ]] || [ "$RAW_DAYS" -lt 1 ] || [ "$RAW_DAYS" -gt 30 ]; then
+            echo "::error::days must be an integer between 1 and 30 (got '$RAW_DAYS')"
+            exit 1
+          fi
+          BASE_SHA="$(git rev-list -n 1 --before="${RAW_DAYS} days ago" HEAD || true)"
+          if [ -z "$BASE_SHA" ]; then
+            echo "has_diff=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Weekly Mutation Testing"
+              echo ""
+              echo "No base commit found older than ${RAW_DAYS} days; skipping."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git diff "$BASE_SHA" HEAD -- \
+            crates/math/src \
+            crates/stats/src \
+            crates/fit/src \
+            crates/transform/src > "$RUNNER_TEMP/weekly.diff"
+          if [ ! -s "$RUNNER_TEMP/weekly.diff" ]; then
+            echo "has_diff=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Weekly Mutation Testing"
+              echo ""
+              echo "No changes in \`crates/{math,stats,fit,transform}/src\` over the last ${RAW_DAYS} days (base \`${BASE_SHA:0:8}\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "has_diff=true" >> "$GITHUB_OUTPUT"
+          echo "base_sha=${BASE_SHA:0:8}" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/ci-setup
+        if: steps.diff.outputs.has_diff == 'true'
+        with:
+          restore-cache: 'false'
+          save-cache: 'false'
+          install-gui-libs: 'false'
+          install-linker: 'true'
+
+      - name: Install cargo-mutants
+        if: steps.diff.outputs.has_diff == 'true'
+        timeout-minutes: 10
+        run: cargo install --locked cargo-mutants
+
+      - name: Run diff-scoped cargo-mutants
+        if: steps.diff.outputs.has_diff == 'true'
+        env:
+          BASE_SHA: ${{ steps.diff.outputs.base_sha }}
+          RAW_DAYS: ${{ inputs.days || '7' }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mutants-out"
+          set +e
+          cargo mutants \
+            --in-diff "$RUNNER_TEMP/weekly.diff" \
+            --no-shuffle \
+            --timeout 60 \
+            -j 2 \
+            -o "$RUNNER_TEMP/mutants-out"
+          status=$?
+          set -e
+          # Exit 0 = all caught, exit 2 = surviving mutants (informational), anything else = hard error.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+            exit "$status"
+          fi
+          OUT="$RUNNER_TEMP/mutants-out/mutants.out"
+          CAUGHT=$(wc -l < "$OUT/caught.txt" 2>/dev/null || echo 0)
+          MISSED=$(wc -l < "$OUT/missed.txt" 2>/dev/null || echo 0)
+          TIMEOUT=$(wc -l < "$OUT/timeout.txt" 2>/dev/null || echo 0)
+          UNVIABLE=$(wc -l < "$OUT/unviable.txt" 2>/dev/null || echo 0)
+          {
+            echo "## Weekly Diff Mutation Testing (last ${RAW_DAYS} days since \`${BASE_SHA}\`)"
+            echo ""
+            echo "| Outcome | Count |"
+            echo "|---|---:|"
+            echo "| Caught | ${CAUGHT} |"
+            echo "| Missed | ${MISSED} |"
+            echo "| Timeout | ${TIMEOUT} |"
+            echo "| Unviable | ${UNVIABLE} |"
+            if [ -s "$OUT/missed.txt" ]; then
+              echo ""
+              echo "### Surviving mutants (first 50)"
+              echo '```text'
+              head -n 50 "$OUT/missed.txt"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload cargo-mutants report
+        if: steps.diff.outputs.has_diff == 'true'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-weekly-report
+          path: ${{ runner.temp }}/mutants-out/mutants.out
+          if-no-files-found: ignore
+          retention-days: 14

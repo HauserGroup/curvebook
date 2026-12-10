@@ -8,7 +8,7 @@ If you have not installed `curvebook-cli` yet, see [Install CurveBook](../get-st
 
 ## Where `curvebook-cli` is installed {#install-locations}
 
-Every desktop installer includes `curvebook-cli`. The Homebrew cask on macOS symlinks `curvebook-cli` onto your `PATH` automatically; direct `.dmg`, `.msi`, and `.AppImage` installs do not.
+Every desktop installer includes `curvebook-cli`. The Homebrew cask on macOS symlinks `curvebook-cli` onto your `PATH` automatically, and `./install.sh` on Linux installs both binaries into `~/.local/bin` (add `~/.local/bin` to your `PATH` if it is not already present); direct `.dmg` and `.msi` installs do not modify `PATH`.
 
 - **macOS:** If you installed with Homebrew (`brew install --cask hausergroup/tap/curvebook`), `curvebook-cli` is already on your `PATH`. For direct `.dmg` installs, run `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`, or add its folder to your `PATH` in `~/.zshrc`:
 
@@ -17,11 +17,11 @@ Every desktop installer includes `curvebook-cli`. The Homebrew cask on macOS sym
   ```
 
 - **Windows:** The per-user installer places `curvebook-cli.exe` in `%LocalAppData%\Programs\CurveBook`. Administrators can install for all users with `msiexec` and `ALLUSERS=1`; uninstall any existing copy before you switch install scopes.
-- **Linux:** Extract the AppImage once, then run the bundled CLI. The extracted copy also works on systems without FUSE v2:
+- **Linux:** Unpack the release archive (`x86_64` or `aarch64`) and either run `./install.sh` (installs `curvebook` and `curvebook-cli` into `~/.local/bin` without `sudo`; pass `--prefix /usr/local` with `sudo` for a system-wide install) or run the binary straight from the unpacked directory:
 
   ```sh
-  ./curvebook-<version>-linux-x86_64.AppImage --appimage-extract
-  ./squashfs-root/usr/bin/curvebook-cli --version
+  tar -xzf curvebook-<version>-linux-x86_64.tar.gz
+  ./curvebook-<version>-linux-x86_64/bin/curvebook-cli --version
   ```
 
 - **FreeBSD:** The command-line-only x86_64 archive contains `bin/curvebook-cli` and the local MCP server, with no desktop app:

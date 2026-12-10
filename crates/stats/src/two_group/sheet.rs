@@ -1478,9 +1478,9 @@ fn resolve_mv_two_group_inputs(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoG
         if resp_non_num {
             non_numeric_response += 1;
         }
-        let tok = mv_cell_token(gc);
+        let tok = mv_ordered_level_token(gc);
         let num = rc.active_number();
-        match (tok, num) {
+        match (tok.as_deref(), num) {
             (Some(t), Some(y)) if t == levels[0] => vals_a.push(y),
             (Some(t), Some(y)) if t == levels[1] => vals_b.push(y),
             _ => {
@@ -1510,6 +1510,23 @@ fn resolve_mv_two_group_inputs(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoG
         ignored_non_numeric: ignored,
         accounting,
     }))
+}
+
+/// Format a non-excluded cell identically to `VariableColumn::ordered_levels()` so row
+/// membership matching never diverges on `-0.0` or near-integer numeric level codes.
+fn mv_ordered_level_token(cell: &curvebook_doc::Cell) -> Option<std::borrow::Cow<'_, str>> {
+    if cell.excluded {
+        return None;
+    }
+    match &cell.value {
+        curvebook_doc::CellValue::Empty => None,
+        curvebook_doc::CellValue::Text(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then_some(std::borrow::Cow::Borrowed(trimmed))
+        }
+        curvebook_doc::CellValue::Number(v) if v.is_finite() => Some(std::borrow::Cow::Owned(format!("{v}"))),
+        curvebook_doc::CellValue::Number(_) => None,
+    }
 }
 
 struct BlandAltmanExtractedPairs {

@@ -47,17 +47,11 @@ pub fn cholesky(a: &DenseMatrix) -> Result<Cholesky, MathError> {
     let mut max_abs = 0.0_f64;
     for i in 0..n {
         let diag = a.entry(i, i);
-        if !diag.is_finite() {
-            return Err(MathError::DomainError { name: "non_finite", value: diag });
-        }
         max_diag = max_diag.max(diag.abs());
         max_abs = max_abs.max(diag.abs());
         for j in (i + 1)..n {
             let aij = a.entry(i, j);
             let aji = a.entry(j, i);
-            if !aij.is_finite() || !aji.is_finite() {
-                return Err(MathError::DomainError { name: "non_finite", value: if aij.is_finite() { aji } else { aij } });
-            }
             max_abs = max_abs.max(aij.abs()).max(aji.abs());
         }
     }
@@ -327,5 +321,18 @@ mod tests {
         assert!((eig.eigenvalues[0] - (2.0 + std::f64::consts::SQRT_2)).abs() < 1e-14);
         assert!((eig.eigenvalues[1] - 2.0).abs() < 1e-14);
         assert!((eig.eigenvalues[2] - (2.0 - std::f64::consts::SQRT_2)).abs() < 1e-14);
+    }
+
+    #[test]
+    fn cholesky_and_sym_eigen_reject_one_sided_non_finite_and_asymmetric() {
+        let upper_nan = DenseMatrix::from_row_major(2, 2, vec![2.0, f64::NAN, 0.0, 2.0]).unwrap();
+        assert!(matches!(cholesky(&upper_nan), Err(MathError::DomainError { name: "matrix", .. })));
+
+        let lower_inf = DenseMatrix::from_row_major(2, 2, vec![2.0, 0.0, f64::INFINITY, 2.0]).unwrap();
+        assert!(matches!(cholesky(&lower_inf), Err(MathError::DomainError { name: "matrix", .. })));
+
+        let asym = DenseMatrix::from_row_major(2, 2, vec![2.0, 1.0, 0.0, 2.0]).unwrap();
+        assert!(matches!(cholesky(&asym), Err(MathError::DomainError { name: "symmetry", .. })));
+        assert!(matches!(sym_eigen(&asym), Err(MathError::DomainError { name: "symmetry", .. })));
     }
 }

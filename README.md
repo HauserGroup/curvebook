@@ -88,7 +88,7 @@ Get the latest installer at **[curvebook.org](https://curvebook.org/#downloads)*
 |---|---|---|
 | **macOS** (11+, Apple Silicon & Intel) | `curvebook-<version>-macos-universal.dmg` | Signed and notarized by Apple; drag **CurveBook** to **Applications**. |
 | **Windows** (10 & 11) | [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) | Recommended for automatic updates; standalone `.msi` installers are on GitHub Releases. |
-| **Linux** (`x86_64` & `aarch64`) | `curvebook-<version>-linux-x86_64.AppImage` | Mark executable (`chmod +x`) and launch (`aarch64` also available). |
+| **Linux** (`x86_64` & `aarch64`) | `curvebook-<version>-linux-x86_64.tar.gz` | Unpack with `tar -xzf` and run `./install.sh` (no `sudo` or FUSE needed), or run `./bin/curvebook` directly (`aarch64` also available). |
 
 Each desktop package includes `curvebook-cli`.
 
@@ -97,7 +97,7 @@ Each desktop package includes `curvebook-cli`.
 
 - **macOS via Homebrew:** `brew install --cask hausergroup/tap/curvebook` installs **CurveBook.app** and `curvebook-cli`.
 - **Verifying downloads:** Every release ships `SHA256SUMS.txt` and GitHub build attestations ([verification guide](https://curvebook.org/manual/latest/get-started.html#verifying-downloads)), plus third-party licence notices and an SBOM.
-- **Linux FUSE:** If the AppImage does not start, see [Troubleshooting: Linux FUSE](https://curvebook.org/manual/latest/troubleshooting.html#linux-fuse).
+- **Linux system-wide install & uninstall:** Run `sudo ./install.sh --prefix /usr/local` for a machine-wide install, or `~/.local/share/curvebook/uninstall.sh` to remove a user install without touching your projects or settings.
 - **FreeBSD:** A command-line preview (`…-freebsd-x86_64.tar.gz`) is available for scripting and MCP use.
 - **Known issues:** See the [FAQ](https://curvebook.org/faq.html) and [troubleshooting guide](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 

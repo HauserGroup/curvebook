@@ -15,7 +15,7 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, scale_pow2};
+use crate::linalg::matrix::{DenseMatrix, MAX_MATRIX_ELEMENTS, scale_pow2};
 use crate::linalg::svd::svd;
 use crate::sum::{NeumaierSum, sum_iter};
 
@@ -110,6 +110,12 @@ impl Default for PivotedQrWorkspace {
     }
 }
 
+/// Upper bound on per-dimension pre-allocation in [`PivotedQrWorkspace::with_capacity`].
+/// Larger factorizations still grow dynamically up to [`MAX_MATRIX_ELEMENTS`].
+const MAX_QR_WORKSPACE_PREALLOC_DIM: usize = 65_536;
+/// Upper bound on element pre-allocation in [`PivotedQrWorkspace::with_capacity`].
+const MAX_QR_WORKSPACE_PREALLOC_ELEMS: usize = 1 << 20;
+
 impl PivotedQrWorkspace {
     /// Create an empty reusable QR workspace.
     #[must_use]
@@ -120,22 +126,24 @@ impl PivotedQrWorkspace {
     /// Create a reusable QR workspace pre-sized for matrices up to `max_rows x max_cols`.
     #[must_use]
     pub fn with_capacity(max_rows: usize, max_cols: usize) -> Self {
-        let cap_elems = max_rows.saturating_mul(max_cols);
+        let r_cap = max_rows.min(MAX_QR_WORKSPACE_PREALLOC_DIM).min(MAX_MATRIX_ELEMENTS);
+        let c_cap = max_cols.min(MAX_QR_WORKSPACE_PREALLOC_DIM).min(MAX_MATRIX_ELEMENTS);
+        let cap_elems = max_rows.saturating_mul(max_cols).min(MAX_QR_WORKSPACE_PREALLOC_ELEMS).min(MAX_MATRIX_ELEMENTS);
         let factors = DenseMatrix::empty_with_capacity(cap_elems);
-        let k_cap = max_rows.min(max_cols);
+        let k_cap = r_cap.min(c_cap);
         Self {
             nrows: 0,
             ncols: 0,
             factors,
             taus: Vec::with_capacity(k_cap),
-            perm: Vec::with_capacity(max_cols),
+            perm: Vec::with_capacity(c_cap),
             rank: 0,
             default_tol: 0.0,
-            col_norms: Vec::with_capacity(max_cols),
-            orig_norms: Vec::with_capacity(max_cols),
-            trailing: HouseholderTrailingScratch::with_capacity(max_cols),
-            qtb: Vec::with_capacity(max_rows),
-            z_buf: Vec::with_capacity(max_cols),
+            col_norms: Vec::with_capacity(c_cap),
+            orig_norms: Vec::with_capacity(c_cap),
+            trailing: HouseholderTrailingScratch::with_capacity(c_cap),
+            qtb: Vec::with_capacity(r_cap),
+            z_buf: Vec::with_capacity(c_cap),
         }
     }
 
@@ -1372,6 +1380,22 @@ mod tests {
             for (&got, &exp) in out.iter().zip(expected.iter()) {
                 assert!((got - exp).abs() <= 1e-14, "got={got} vs exp={exp}");
             }
+        }
+    }
+
+    #[test]
+    fn pivoted_qr_workspace_with_capacity_clamps_extreme_dimensions() {
+        for (rows, cols) in [(usize::MAX, 1), (1, usize::MAX), (usize::MAX, usize::MAX)] {
+            let mut ws = super::PivotedQrWorkspace::with_capacity(rows, cols);
+            assert_eq!(ws.nrows(), 0);
+            assert_eq!(ws.ncols(), 0);
+            // Workspace remains usable after clamping hostile pre-allocation hints.
+            super::qr_col_pivoted_into(2, 2, &[1.0, 0.0, 0.0, 2.0], &mut ws).unwrap();
+            assert_eq!(ws.rank(), 2);
+            let mut out = Vec::new();
+            ws.solve_basic_into(&[3.0, 8.0], &mut out).unwrap();
+            assert!((out[0] - 3.0).abs() < 1e-14);
+            assert!((out[1] - 4.0).abs() < 1e-14);
         }
     }
 }

@@ -254,12 +254,19 @@ impl BoundsRect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActiveDcState {
     brush: u32,
     pen: u32,
     font: u32,
     text_color: Option<u32>,
+    polyfill_mode: u32,
+}
+
+impl Default for ActiveDcState {
+    fn default() -> Self {
+        Self { brush: 0, pen: 0, font: 0, text_color: None, polyfill_mode: POLYFILL_WINDING }
+    }
 }
 
 struct EmfWriter {
@@ -276,8 +283,6 @@ struct EmfWriter {
     saved_dc_states: Vec<ActiveDcState>,
     bounds: BoundsRect,
     clip_depth: usize,
-    polyfill_mode: u32,
-    saved_polyfill_modes: Vec<u32>,
     max_output_bytes: usize,
 }
 
@@ -307,8 +312,6 @@ impl EmfWriter {
             saved_dc_states: Vec::new(),
             bounds: BoundsRect::empty(),
             clip_depth: 0,
-            polyfill_mode: POLYFILL_WINDING,
-            saved_polyfill_modes: Vec::new(),
             max_output_bytes: MAX_EMF_OUTPUT_BYTES,
         };
         writer.patch_header(0, EMR_HEADER_BASE_BYTES as u32, 1, 1)?;
@@ -338,9 +341,9 @@ impl EmfWriter {
     }
 
     pub(super) fn set_polyfill_mode(&mut self, mode: u32) -> Result<(), RenderError> {
-        if self.polyfill_mode != mode {
+        if self.active_dc.polyfill_mode != mode {
             self.emit_u32_record(EMR_SETPOLYFILLMODE, &[mode])?;
-            self.polyfill_mode = mode;
+            self.active_dc.polyfill_mode = mode;
         }
         Ok(())
     }
@@ -349,7 +352,6 @@ impl EmfWriter {
         let logical_rect = if rect_is_finite(rect) { rect_to_logical(rect) } else { [0, 0, 0, 0] };
         self.emit_empty_record(EMR_SAVEDC)?;
         self.saved_dc_states.push(self.active_dc);
-        self.saved_polyfill_modes.push(self.polyfill_mode);
         self.emit_rect_record(EMR_INTERSECTCLIPRECT, logical_rect)?;
         self.clip_depth += 1;
         Ok(())
@@ -358,9 +360,6 @@ impl EmfWriter {
     fn pop_clip(&mut self) -> Result<(), RenderError> {
         if self.clip_depth > 0 {
             self.emit_i32_record(EMR_RESTOREDC, -1)?;
-            if let Some(restored_mode) = self.saved_polyfill_modes.pop() {
-                self.polyfill_mode = restored_mode;
-            }
             self.clip_depth -= 1;
             self.active_dc = self.saved_dc_states.pop().unwrap_or_default();
         }
