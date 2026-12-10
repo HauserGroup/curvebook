@@ -151,14 +151,11 @@ Each position says what CurveBook believes, what that means in the program, what
 - A non-significant result is never described as showing no effect; a significant one is never described as proof.
 - Results say what the data can't check: independence, whether replicates are independent samples, how the sample was drawn.
 - Digits follow precision. Where an interval rests on very few values, the result's details say so, together with the fact that significant effects from small samples tend to be overestimated. Because most lab results are small, this is a line in the details, not a note on every result (P10).
-- Planning a study reports more than power. For the assumed true effect, the power tool also gives the chance that a significant result has the wrong sign (Type S error) and how much a significant estimate overstates the true effect on average (the exaggeration ratio). For example, with 4 points per group and a true difference of 1 SD, power is under 20 %, and a significant result overstates the difference by more than twice on average.
-- The same design analysis can be run after the data are in, but only with an effect size taken from outside the study: the literature, earlier experiments, or a range of plausible values. CurveBook never computes power, Type S, or exaggeration from a result's own estimate; that adds nothing beyond the *P* value.
-- CurveBook does not shrink estimates to correct the exaggeration; that would need a prior (P9).
 
-**Costs.** Generated text is more hedged than some users would like. A design analysis needs a plausible effect size from outside the data, which is the hard part and is the user's to supply. Gelman & Carlin offer their calculation as a demonstration rather than for routine use, which is why CurveBook puts it in planning and not on every result.
+**Costs.** Generated text is more hedged than some users would like.
 
-**Grounds.** §1.2 ("Modest"); `SP1.3`, `SP1.4`, `SP3.4`, `SP5.2`; Benjamini et al. (2021); Cumming et al. (2007); Gelman & Carlin (2014), pp. 642–643 (design analysis, Type S and M, use after the data only with an external effect size) and p. 649 (an effect size taken from the same data adds nothing).
-**Today.** The power tool gives exact power, sample size, and minimum detectable effect for nine test families, but no Type S error or exaggeration ratio (roadmap `R26.15`). No "observed power" computed from a result was found. Gelman & Carlin (2014) is triaged into the Statistical Philosophy (`SP1.4`, `SP5.8`, `SPA16`).
+**Grounds.** §1.2 ("Modest"); `SP1.3`, `SP1.4`, `SP3.4`, `SP5.2`; Benjamini et al. (2021); Cumming et al. (2007); Gelman & Carlin (2014).
+**Today.** The small-sample line is planned (`SP1.4`); its threshold is open question 9.
 
 ### P8 Every result is a record
 
@@ -208,6 +205,20 @@ Each position says what CurveBook believes, what that means in the program, what
 **Grounds.** §1.2 ("Modest"); P5; [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12) (usability guidelines `U1`–`U12`).
 **Today.** CurveBook's notes and warnings have not been reviewed against this position.
 
+### P11 Plan with a design analysis, not only power
+
+**Position.** Power says how likely a study is to reach significance. CurveBook also says what a significant result from that design would be worth: how likely its sign is wrong, and how much it would overstate the effect.
+
+**In CurveBook.**
+- For the assumed true effect, the power tool gives, beside power, the chance that a significant result has the wrong sign (Type S error) and how much a significant estimate overstates the true effect on average (the exaggeration ratio). With 4 points per group and a true difference of 1 SD, for example, power is under 20 %, and a significant result overstates the difference by more than twice on average.
+- The same analysis can be run after the data are in, but only with an effect size from outside the study: the literature, earlier experiments, or a range of plausible values. CurveBook never computes power, Type S, or exaggeration from a result's own estimate; that adds nothing beyond the *P* value.
+- CurveBook does not shrink estimates to correct the exaggeration; that would need a prior (P9).
+
+**Costs.** A design analysis needs a plausible effect size from outside the data, which is the hard part and is the user's to supply. Gelman & Carlin offer their calculation as a demonstration rather than for routine use, which is why CurveBook puts it in planning and not on every result.
+
+**Grounds.** `SP5.8`, `SPA16`; Gelman & Carlin (2014), pp. 642–643 (design analysis; use after the data only with an external effect size) and p. 649 (an effect size from the same data adds nothing).
+**Today.** The power tool plans power, sample size, and minimum detectable effect; Type S and exaggeration are roadmap `R26.15`.
+
 ## 5. Where CurveBook stays familiar, on purpose
 
 Being opinionated doesn't mean refusing what users need for their papers. These stay, by choice:
@@ -224,7 +235,7 @@ What the positions add up to for a user going from an experiment to a figure:
 
 | Step | What CurveBook does | Positions |
 |---|---|---|
-| **Design** | Asks how the experiment was done: paired, blocked, repeated, replicates or independent samples, categorical or dose factor. | P3 |
+| **Design** | Asks how the experiment was done: paired, blocked, repeated, replicates or independent samples, categorical or dose factor; when planning, shows what a significant result from the design would be worth. | P3, P11 |
 | **Enter** | Keeps raw values; records every exclusion and transformation as the user's act. | P5, P8 |
 | **Look** | Shows the points first; flags unusual values as candidates, not errors. | P2, P5 |
 | **Analyse** | Runs the analysis the design implies, with recommended defaults and familiar alternatives named. | P3, P4, P6 |
