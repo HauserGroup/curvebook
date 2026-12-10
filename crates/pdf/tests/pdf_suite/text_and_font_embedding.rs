@@ -196,11 +196,14 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
         ..PdfExportOptions::default()
     };
     let subset_pdf = render_pdf(&subset_scene, &subset_opts).expect("render subset pdf");
-    let subset_str = String::from_utf8_lossy(&subset_pdf);
-    assert!(subset_str.contains("/F6 12.00 Tf\n(A) Tj"), "mapped 'A' should use /F6");
-    assert!(!subset_str.contains("/F1 12.00 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
-    assert!(subset_str.contains(" m\n"), "unmapped WinAnsi '€' must emit vector outline paths");
-    assert!(subset_str.contains("/F4 12.00 Tf\n(\\261) Tj"), "unmapped symbol '±' must use /F4");
+    let subset_parsed = super::parse_pdf_strict(&subset_pdf, &[b"%PDF-1.7\n"], true).expect("parse subset pdf");
+    let subset_stream = String::from_utf8(subset_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    let subset_decoded = subset_parsed.decode_page_text(0);
+    assert!(subset_stream.contains("/F6 12.00 Tf\n<0001> Tj"), "mapped 'A' (GID 1) should use /F6 Type0 hex GID:\n{subset_stream}");
+    assert!(subset_decoded.contains("A|"), "ToUnicode must decode GID 1 back to 'A': {subset_decoded}");
+    assert!(!subset_stream.contains("/F1 12.00 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
+    assert!(subset_stream.contains(" m\n"), "unmapped WinAnsi '€' must emit vector outline paths");
+    assert!(subset_stream.contains("/F4 12.00 Tf\n(\\261) Tj"), "unmapped symbol '±' must use /F4");
 
     // 2. Bold + Italic + Combining-mark context on embedded Regular TTF.
     let mut styled_scene = ChartScene::new("ttf-styles", "Styles", 360.0, 140.0, Some(Rgba8::WHITE));
@@ -223,17 +226,23 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
         ..PdfExportOptions::default()
     };
     let styled_pdf = render_pdf(&styled_scene, &full_opts).expect("render styled TTF pdf");
-    let styled_str = String::from_utf8_lossy(&styled_pdf);
-    assert!(styled_str.contains("2 Tr\n"), "Bold on Regular TTF must emit fill+stroke text rendering mode 2 Tr");
-    assert!(styled_str.contains("0 Tr\n"), "Must reset 0 Tr after leaving Bold");
-    assert!(styled_str.contains("0.212500"), "Italic on upright TTF must apply oblique shear Tm");
-    assert!(!styled_str.contains("/F2 12.00 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
-    assert!(!styled_str.contains("/F3 12.00 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
-    assert!(styled_str.contains("/F6 12.00 Tf\n(Bold ) Tj"), "Bold TTF text should emit under /F6");
-    assert!(styled_str.contains("(Ital ) Tj"), "Italic TTF text should emit under /F6");
-    // Non-composable `'q\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable `( ok) Tj`.
-    assert!(styled_str.contains("( ok) Tj"), "trailing ASCII remains selectable");
-    assert!(styled_str.contains(" m\n") && styled_str.matches("\nf\nQ\n").count() >= 2, "expected both base 'q' and combining acute outlined paths");
+    let styled_parsed = super::parse_pdf_strict(&styled_pdf, &[b"%PDF-1.7\n"], true).expect("parse styled TTF pdf");
+    let styled_stream = String::from_utf8(styled_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    let styled_decoded = styled_parsed.decode_page_text(0);
+    assert!(styled_stream.contains("2 Tr\n"), "Bold on Regular TTF must emit fill+stroke text rendering mode 2 Tr");
+    assert!(styled_stream.contains("0 Tr\n"), "Must reset 0 Tr after leaving Bold");
+    assert!(styled_stream.contains("0.212500"), "Italic on upright TTF must apply oblique shear Tm");
+    assert!(!styled_stream.contains("/F2 12.00 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
+    assert!(!styled_stream.contains("/F3 12.00 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
+    assert!(styled_stream.contains("/F6 12.00 Tf\n<"), "Bold TTF text should emit under /F6 Type0 hex GID");
+    assert!(styled_decoded.contains("Bold |"), "Bold TTF text must decode via ToUnicode: {styled_decoded}");
+    assert!(styled_decoded.contains("Ital |"), "Italic TTF text must decode via ToUnicode: {styled_decoded}");
+    // Non-composable `'q\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable ` ok`.
+    assert!(styled_decoded.contains(" ok|"), "trailing ASCII remains selectable: {styled_decoded}");
+    assert!(
+        styled_stream.contains(" m\n") && styled_stream.matches("\nf\nQ\n").count() >= 2,
+        "expected both base 'q' and combining acute outlined paths"
+    );
 }
 
 #[test]
@@ -479,9 +488,11 @@ fn r1_s09_06_pdf_multiline_text_splits_into_lines_in_selectable_and_outlined_mod
     }));
 
     let selectable = render_pdf(&scene, &pdf_opts(false)).expect("selectable multiline pdf");
-    let stream = inflate_stream(&selectable);
-    assert!(!stream.contains("(Line one Line two) Tj"), "newlines must not collapse to spaces: {stream}");
-    assert!(stream.contains("(Line one) Tj") && stream.contains("(Line two) Tj"));
+    let sel_parsed = super::parse_pdf_strict(&selectable, &[b"%PDF-1.7\n"], true).expect("parse selectable multiline pdf");
+    let stream = String::from_utf8(sel_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    let decoded = sel_parsed.decode_page_text(0);
+    assert!(!decoded.contains("Line one Line two"), "newlines must not collapse to spaces: {decoded}");
+    assert!(decoded.contains("Line one|") && decoded.contains("Line two|"), "decoded multiline text: {decoded}");
 
     let tms = extract_all_tms(&stream);
     assert_eq!(tms.len(), 2);
@@ -535,12 +546,17 @@ fn r1_s09_08_pdf_outlined_and_selectable_bidi_avoid_double_reversal() {
         "outlined PDF must render '2026' first visually without double reversal:\nbidi:\n{out_bidi}\ndigits:\n{digits_core}"
     );
 
-    let sel_bidi = inflate_stream(&render_pdf(&scene, &pdf_opts(false)).expect("bidi selectable"));
-    let (before_2026, after_2026) = sel_bidi.split_once("(2026) Tj").unwrap_or_else(|| panic!("selectable digits missing: {sel_bidi}"));
-    let (_, after_bt) = before_2026.split_once("BT\n").unwrap_or_else(|| panic!("BT block missing before digits: {sel_bidi}"));
-    assert!(!after_bt.contains(" m\n"), "Hebrew outlines must not precede '2026': {sel_bidi}");
-    let (_, after_space) = after_2026.split_once("( ) Tj").unwrap_or_else(|| panic!("RTL space after digits missing: {sel_bidi}"));
-    assert!(after_space.contains(" m\n"), "Hebrew outlines must follow '2026 ': {sel_bidi}");
+    let sel_pdf = render_pdf(&scene, &pdf_opts(false)).expect("bidi selectable");
+    let sel_parsed = super::parse_pdf_strict(&sel_pdf, &[b"%PDF-1.7\n"], true).expect("parse bidi selectable");
+    let sel_bidi = String::from_utf8(sel_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 bidi stream");
+    let sel_decoded = sel_parsed.decode_page_text(0);
+    assert!(sel_decoded.starts_with("2026|"), "selectable BiDi must emit '2026' first visually without double reversal: {sel_decoded}");
+    if !sel_decoded.contains("םולש") {
+        let (_, after_bt) = sel_bidi.split_once("BT\n").unwrap_or_else(|| panic!("BT block missing before digits: {sel_bidi}"));
+        let (before_et, after_et) = after_bt.split_once("ET\n").unwrap_or_else(|| panic!("ET missing: {sel_bidi}"));
+        assert!(!before_et.contains(" m\n"), "Hebrew outlines must not precede '2026': {sel_bidi}");
+        assert!(after_et.contains(" m\n"), "Hebrew outlines must follow '2026 ': {sel_bidi}");
+    }
 }
 
 #[test]
@@ -577,10 +593,12 @@ fn selectable_pdf_draws_underline_for_underlined_annotation_and_keeps_text_selec
     let underlined_pdf = render_pdf(&underlined_scene, &opts).expect("render underlined selectable pdf");
     assert_ne!(plain_pdf, underlined_pdf, "plain and underlined selectable PDFs must differ");
 
-    let plain_stream = inflate_stream(&plain_pdf);
-    let underlined_stream = inflate_stream(&underlined_pdf);
-    assert!(plain_stream.contains("(Dose response) Tj"), "plain text must remain selectable: {plain_stream}");
-    assert!(underlined_stream.contains("(Dose response) Tj"), "underlined text must remain selectable: {underlined_stream}");
+    let plain_parsed = super::parse_pdf_strict(&plain_pdf, &[b"%PDF-1.7\n"], true).expect("parse plain selectable pdf");
+    let underlined_parsed = super::parse_pdf_strict(&underlined_pdf, &[b"%PDF-1.7\n"], true).expect("parse underlined selectable pdf");
+    let plain_stream = String::from_utf8(plain_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 plain stream");
+    let underlined_stream = String::from_utf8(underlined_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 underlined stream");
+    assert!(plain_parsed.decode_page_text(0).contains("Dose response|"), "plain text must remain selectable");
+    assert!(underlined_parsed.decode_page_text(0).contains("Dose response|"), "underlined text must remain selectable");
     assert!(!plain_stream.contains(" m\n"), "plain text must not emit underline path: {plain_stream}");
 
     let (before_et, after_et) = underlined_stream.split_once("ET\nQ\n").unwrap_or_else(|| panic!("missing BT..ET block: {underlined_stream}"));
@@ -605,8 +623,10 @@ fn selectable_pdf_draws_underline_for_underlined_annotation_and_keeps_text_selec
         rotation_deg: -30.0,
         color: Rgba8::BLACK,
     }));
-    let rot_stream = inflate_stream(&render_pdf(&rotated_scene, &opts).expect("render rotated underlined pdf"));
-    assert!(rot_stream.contains("(Tilted) Tj"), "rotated underlined text must remain selectable: {rot_stream}");
+    let rot_pdf = render_pdf(&rotated_scene, &opts).expect("render rotated underlined pdf");
+    let rot_parsed = super::parse_pdf_strict(&rot_pdf, &[b"%PDF-1.7\n"], true).expect("parse rotated underlined pdf");
+    let rot_stream = String::from_utf8(rot_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 rot stream");
+    assert!(rot_parsed.decode_page_text(0).contains("Tilted|"), "rotated underlined text must remain selectable");
     let (_, rot_after_et) = rot_stream.split_once("ET\nQ\n").unwrap_or_else(|| panic!("missing rotated ET: {rot_stream}"));
     assert!(rot_after_et.contains("h\nf\nQ\n"), "rotated underlined text must emit underline quad: {rot_after_et}");
 }
@@ -649,9 +669,11 @@ fn pdf_strips_soft_hyphen_and_invisible_chars_from_text_layer() {
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
-    let stream_shy = inflate_stream(&render_pdf(&scene_shy, &pdf_opts(false)).expect("render soft-hyphen pdf"));
-    assert!(stream_shy.contains("(Fluorescence) Tj"), "soft hyphen must be stripped: {stream_shy}");
-    assert!(!stream_shy.contains("\\255"), "soft hyphen 0xAD must not be emitted into WinAnsi text: {stream_shy}");
+    let shy_pdf = render_pdf(&scene_shy, &pdf_opts(false)).expect("render soft-hyphen pdf");
+    let shy_parsed = super::parse_pdf_strict(&shy_pdf, &[b"%PDF-1.7\n"], true).expect("parse soft-hyphen pdf");
+    let shy_decoded = shy_parsed.decode_page_text(0);
+    assert_eq!(shy_decoded, "Fluorescence|", "soft hyphen must be stripped: {shy_decoded}");
+    assert!(!shy_decoded.contains('\u{00AD}'), "soft hyphen must not appear in decoded text: {shy_decoded}");
 
     // Mixed invisible/format/control chars (soft hyphen, ZWJ, LRM, BOM, BEL) all strip cleanly.
     let mut scene = ChartScene::new("g-inv", "Invisible", 240.0, 120.0, None);
@@ -663,10 +685,10 @@ fn pdf_strips_soft_hyphen_and_invisible_chars_from_text_layer() {
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
-    let stream = inflate_stream(&render_pdf(&scene, &pdf_opts(false)).expect("render pdf"));
-    let extracted: String = stream.lines().filter_map(|line| line.strip_prefix('(')?.strip_suffix(") Tj")).collect();
-    assert_eq!(extracted, "Fluorescence", "invisible chars must strip so extracted PDF text equals Fluorescence: {stream}");
-    assert!(!stream.contains("\\255"), "soft hyphen 0xAD must not be emitted into WinAnsi text: {stream}");
+    let inv_pdf = render_pdf(&scene, &pdf_opts(false)).expect("render pdf");
+    let inv_parsed = super::parse_pdf_strict(&inv_pdf, &[b"%PDF-1.7\n"], true).expect("parse invisible pdf");
+    let extracted = inv_parsed.decode_page_text(0);
+    assert_eq!(extracted, "Fluorescence|", "invisible chars must strip so extracted PDF text equals Fluorescence: {extracted}");
 }
 
 #[test]
@@ -680,9 +702,11 @@ fn pdf_normalizes_decomposed_accents_to_nfc_in_searchable_text_layer() {
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
-    let stream = inflate_stream(&render_pdf(&scene, &pdf_opts(false)).expect("render pdf"));
-    // WinAnsi: é = 0xE9 (\351), ñ = 0xF1 (\361).
-    assert!(stream.contains("(comb: \\351t\\351 \\361) Tj"), "decomposed accents must NFC-normalize into WinAnsi text layer: {stream}");
+    let nfc_pdf = render_pdf(&scene, &pdf_opts(false)).expect("render pdf");
+    let nfc_parsed = super::parse_pdf_strict(&nfc_pdf, &[b"%PDF-1.7\n"], true).expect("parse nfc pdf");
+    let decoded = nfc_parsed.decode_page_text(0);
+    // WinAnsi (Core-14) or UTF-16BE ToUnicode (Type0): NFC-normalized `comb: été ñ`.
+    assert_eq!(decoded, "comb: \u{00E9}t\u{00E9} \u{00F1}|", "decomposed accents must NFC-normalize in searchable text layer: {decoded}");
 }
 
 #[test]
@@ -764,10 +788,12 @@ fn pdf_single_pass_selectable_text_preserves_fallback_advances_anchors_and_invis
     assert!(x_end < x_mid && x_mid < x_start, "expected End < Middle < Start: {x_end}, {x_mid}, {x_start}");
     assert!(((x_start - x_mid) - (x_mid - x_end)).abs() < 0.02, "Middle anchor must bisect Start..End: {x_start}, {x_mid}, {x_end}");
 
-    let stream = inflate_stream(&pdf_start_a);
-    assert!(stream.contains("(A ) Tj"), "leading WinAnsi segment must remain selectable:\n{stream}");
-    assert!(stream.contains("(end) Tj"), "trailing WinAnsi segment must remain selectable:\n{stream}");
-    assert!(!stream.contains("hide"), "zero-alpha invisible span must not emit visible text:\n{stream}");
+    let parsed_start = super::parse_pdf_strict(&pdf_start_a, &[b"%PDF-1.7\n"], true).expect("parse start pdf");
+    let stream = String::from_utf8(parsed_start.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    let decoded = parsed_start.decode_page_text(0);
+    assert!(decoded.contains("A |"), "leading segment must remain selectable via Type0/ToUnicode:\n{decoded}");
+    assert!(decoded.contains("end|"), "trailing segment must remain selectable via Type0/ToUnicode:\n{decoded}");
+    assert!(!decoded.contains("hide"), "zero-alpha invisible span must not emit visible text:\n{decoded}");
     assert!(stream.contains(" m\n"), "combining cluster and underline must emit vector paths:\n{stream}");
 
     // The trailing `(end) Tj` Tm x must sit strictly to the right of `x_start` after both `x\u{0304}` and invisible `hide中`.

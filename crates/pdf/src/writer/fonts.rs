@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 use std::sync::OnceLock;
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark};
 use curvebook_text::{
@@ -97,6 +99,46 @@ impl EmbeddedTrueTypeFace<'_> {
 
     pub(super) const fn precompressed(&self) -> Option<&'static [u8]> {
         self.precompressed
+    }
+
+    /// Look up the TrueType glyph ID, advance width in ems, and 1000-unit PDF `/W` width for `ch`.
+    /// Returns `None` when `ch` is unmapped (`.notdef` / GID 0) in this face's Unicode `cmap`.
+    pub(super) fn lookup_unicode_glyph(&self, ch: char) -> Option<(u16, f64, u32)> {
+        let ttf = TrueTypeFont::parse(self.raw_bytes)?;
+        let gid = ttf.glyph_id(ch)?;
+        let adv_em = ttf.advance_em_for_gid(gid)?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let w_1000 = (adv_em * 1000.0).round().clamp_or_lo(0.0, 65_535.0) as u32;
+        Some((gid, adv_em, w_1000))
+    }
+
+    /// Default 1000-unit advance width (`/DW`) for CIDFontType2 (`.notdef` advance or `556` fallback).
+    pub(super) fn default_width_1000(&self) -> u32 {
+        TrueTypeFont::parse(self.raw_bytes).and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556, |adv_em| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            {
+                (adv_em * 1000.0).round().clamp_or_lo(0.0, 65_535.0) as u32
+            }
+        })
+    }
+}
+
+/// Per-face glyph usage recorded across pages for emitting `/W` and `/ToUnicode` (`R32.2`).
+#[derive(Default)]
+pub(super) struct EmbeddedFaceUsage {
+    /// Sorted map from TrueType GID -> `(width_1000, first_seen_unicode_scalar)`.
+    pub(super) gid_map: BTreeMap<u16, (u32, char)>,
+}
+
+impl EmbeddedFaceUsage {
+    pub(super) fn record(&mut self, gid: u16, width_1000: u32, ch: char) {
+        self.gid_map.entry(gid).or_insert((width_1000, ch));
+    }
+
+    pub(super) fn merge_from(&mut self, other: &Self) {
+        for (&gid, &entry) in &other.gid_map {
+            self.gid_map.entry(gid).or_insert(entry);
+        }
     }
 }
 
@@ -323,34 +365,108 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
     resolve_embedded_pdf_fonts_uncached(typography, max_raw_bytes)
 }
 
-/// Emit the 3 PDF objects for an embedded TrueType face (`Font`, `FontDescriptor`, `FontFile2`).
-///
-/// Kept self-contained so R32.2 can swap `/Subtype /TrueType` + `/WinAnsiEncoding` to
-/// `/Subtype /Type0` + `CIDFontType2` + `/ToUnicode` with minimal churn.
-pub(super) fn write_truetype_font_objects(
+/// Build the uncompressed Adobe `/ToUnicode` CMap stream (ISO 32000-1 §9.10.3) mapping every used
+/// 2-byte big-endian GID (`<GGGG>`) to its UTF-16BE Unicode scalar value(s) (`<UUUU>` / surrogate
+/// pair for non-BMP), chunked into `<= 100` entries per `beginbfchar` block.
+pub(super) fn build_tounicode_cmap(usage: &EmbeddedFaceUsage) -> String {
+    let mut cmap = String::with_capacity(512 + usage.gid_map.len() * 18);
+    cmap.push_str(
+        "/CIDInit /ProcSet findresource begin\n\
+         12 dict begin\n\
+         begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Adobe-Identity-UCS def\n\
+         /CMapType 2 def\n\
+         1 begincodespacerange\n\
+         <0000> <FFFF>\n\
+         endcodespacerange\n",
+    );
+    let entries: Vec<(u16, char)> = usage.gid_map.iter().map(|(&gid, &(_, ch))| (gid, ch)).collect();
+    for chunk in entries.chunks(100) {
+        let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
+        for &(gid, ch) in chunk {
+            let mut utf16 = [0u16; 2];
+            let units = ch.encode_utf16(&mut utf16);
+            let _ = write!(cmap, "<{gid:04X}> <");
+            for &u in units.iter() {
+                let _ = write!(cmap, "{u:04X}");
+            }
+            cmap.push_str(">\n");
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    cmap.push_str(
+        "endcmap\n\
+         CMapName currentdict /CMap defineresource pop\n\
+         end\n\
+         end\n",
+    );
+    cmap
+}
+
+fn format_cid_widths_array(usage: &EmbeddedFaceUsage) -> String {
+    let mut out = String::with_capacity(usage.gid_map.len() * 8 + 4);
+    let mut iter = usage.gid_map.iter().peekable();
+    let mut first_run = true;
+    while let Some((&start_gid, &(first_w, _))) = iter.next() {
+        if !first_run {
+            out.push(' ');
+        }
+        first_run = false;
+        let _ = write!(out, "{start_gid} [{first_w}");
+        let mut prev_gid = start_gid;
+        while let Some(&(&next_gid, &(next_w, _))) = iter.peek() {
+            if next_gid == prev_gid.saturating_add(1) {
+                let _ = write!(out, " {next_w}");
+                prev_gid = next_gid;
+                let _ = iter.next();
+            } else {
+                break;
+            }
+        }
+        out.push(']');
+    }
+    out
+}
+
+/// Object IDs for a composite Type0 / CIDFontType2 embedded TrueType face (`R32.2`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Type0FontObjIds {
+    pub(super) type0_id: usize,
+    pub(super) cid_id: usize,
+    pub(super) desc_id: usize,
+    pub(super) stream_id: usize,
+    pub(super) tounicode_id: usize,
+}
+
+/// Emit the 5 PDF objects for a whole-font composite `Type0` / `CIDFontType2` TrueType face
+/// (`Type0` Font, `CIDFontType2` descendant, `FontDescriptor`, compressed `FontFile2`, and
+/// compressed `ToUnicode` CMap).
+pub(super) fn write_type0_truetype_font_objects(
     pdf: &mut Vec<u8>,
     offsets: &mut [usize],
     face: &EmbeddedTrueTypeFace<'_>,
-    compressed_bytes: &[u8],
-    font_id: usize,
-    desc_id: usize,
-    stream_id: usize,
+    usage: &EmbeddedFaceUsage,
+    compressed_font_bytes: &[u8],
+    compressed_tounicode_bytes: &[u8],
+    ids: Type0FontObjIds,
 ) {
     let info = face.info();
     let ps_name = face.ps_name();
-    let mut widths = String::with_capacity(224 * 5);
-    for idx in 0..224usize {
-        if idx > 0 {
-            widths.push(' ');
-        }
-        let w = info.widths_1000.get(idx).copied().unwrap_or(556);
-        let _ = write!(widths, "{w}");
-    }
-    let font_dict = format!(
-        "<< /Type /Font /Subtype /TrueType /BaseFont /{} /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {} 0 R /Encoding /WinAnsiEncoding >>\n",
-        ps_name, widths, desc_id
+
+    let type0_dict = format!(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>\n",
+        ps_name, ids.cid_id, ids.tounicode_id
     );
-    write_pdf_obj(pdf, offsets, font_id, font_dict.as_bytes());
+    write_pdf_obj(pdf, offsets, ids.type0_id, type0_dict.as_bytes());
+
+    let default_w = face.default_width_1000();
+    let widths_str = format_cid_widths_array(usage);
+    let cid_dict = format!(
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /CIDToGIDMap /Identity /DW {} /W [{}] >>\n",
+        ps_name, ids.desc_id, default_w, widths_str
+    );
+    write_pdf_obj(pdf, offsets, ids.cid_id, cid_dict.as_bytes());
 
     let flags = if info.flags == 0 { 32 } else { info.flags };
     let [b0, b1, b2, b3] = info.bbox_1000;
@@ -358,12 +474,15 @@ pub(super) fn write_truetype_font_objects(
         if info.italic_angle.is_finite() && info.italic_angle.abs() >= 0.05 { format!("{:.2}", info.italic_angle) } else { String::from("0") };
     let desc_dict = format!(
         "<< /Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {} 0 R >>\n",
-        ps_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, stream_id
+        ps_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, ids.stream_id
     );
-    write_pdf_obj(pdf, offsets, desc_id, desc_dict.as_bytes());
+    write_pdf_obj(pdf, offsets, ids.desc_id, desc_dict.as_bytes());
 
-    let header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_bytes.len(), face.raw_bytes().len());
-    write_pdf_stream_obj(pdf, offsets, stream_id, &header, compressed_bytes);
+    let font_header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_font_bytes.len(), face.raw_bytes().len());
+    write_pdf_stream_obj(pdf, offsets, ids.stream_id, &font_header, compressed_font_bytes);
+
+    let cmap_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_tounicode_bytes.len());
+    write_pdf_stream_obj(pdf, offsets, ids.tounicode_id, &cmap_header, compressed_tounicode_bytes);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -408,8 +527,26 @@ impl PdfFontId {
     }
 }
 
+/// Encoded glyph payload for a selectable PDF text run (`R32.2`).
+pub(super) enum PdfTextEncoding {
+    /// Standard-14 Type1 single-byte string (WinAnsi or Symbol), emitted as `(...) Tj`.
+    SingleByte(Vec<u8>),
+    /// Composite Type0 `/Identity-H` 2-byte big-endian GIDs, emitted as `<GGGG...> Tj`,
+    /// carrying `(gid, width_1000, unicode_char)` for `/W` and `/ToUnicode`.
+    IdentityGids(Vec<(u16, u32, char)>),
+}
+
+impl PdfTextEncoding {
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::SingleByte(b) => b.is_empty(),
+            Self::IdentityGids(g) => g.is_empty(),
+        }
+    }
+}
+
 pub(super) enum SpanPdfSegment {
-    PdfText { font: PdfFontId, bytes: Vec<u8>, width_pt: f64 },
+    PdfText { font: PdfFontId, encoding: PdfTextEncoding, width_pt: f64 },
     Outlined(String),
 }
 
@@ -438,10 +575,12 @@ pub(super) fn split_span_into_pdf_segments(
             continue;
         }
         if ch == '\t' {
-            if let Some(face) = embedded_face.filter(|f| f.info().glyph_id(' ') != 0) {
-                let w = face.info().width_pt(' ', size_pt);
+            if let Some(face) = embedded_face
+                && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(' ')
+            {
+                let w = adv_em * size_pt;
                 for _ in 0..4 {
-                    push_pdf_segment_byte(&mut segments, face.canonical_font_id(), b' ', w);
+                    push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ' ', w);
                 }
             } else if !has_primary_face {
                 let w = size_pt * core14_advance_em(' ', span.weight, span.slope);
@@ -468,11 +607,11 @@ pub(super) fn split_span_into_pdf_segments(
             continue;
         }
 
-        if let Some(win_byte) = try_winansi_font_byte(ch)
-            && let Some(face) = embedded_face.filter(|f| f.info().glyph_id(ch) != 0)
+        if let Some(face) = embedded_face
+            && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(ch)
         {
-            let w = face.info().width_pt(ch, size_pt);
-            push_pdf_segment_byte(&mut segments, face.canonical_font_id(), win_byte, w);
+            let w = adv_em * size_pt;
+            push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ch, w);
         } else if let Some(sym_byte) = symbol_font_byte(ch) {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
@@ -488,18 +627,29 @@ pub(super) fn split_span_into_pdf_segments(
 }
 
 fn push_pdf_segment_byte(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, byte: u8, char_width_pt: f64) {
-    if let Some(SpanPdfSegment::PdfText { font: prev_font, bytes, width_pt }) = segments.last_mut()
+    if let Some(SpanPdfSegment::PdfText { font: prev_font, encoding: PdfTextEncoding::SingleByte(bytes), width_pt }) = segments.last_mut()
         && *prev_font == font
     {
         bytes.push(byte);
         *width_pt += char_width_pt;
     } else {
-        segments.push(SpanPdfSegment::PdfText { font, bytes: vec![byte], width_pt: char_width_pt });
+        segments.push(SpanPdfSegment::PdfText { font, encoding: PdfTextEncoding::SingleByte(vec![byte]), width_pt: char_width_pt });
+    }
+}
+
+fn push_pdf_segment_gid(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, gid: u16, w_1000: u32, ch: char, char_width_pt: f64) {
+    if let Some(SpanPdfSegment::PdfText { font: prev_font, encoding: PdfTextEncoding::IdentityGids(gids), width_pt }) = segments.last_mut()
+        && *prev_font == font
+    {
+        gids.push((gid, w_1000, ch));
+        *width_pt += char_width_pt;
+    } else {
+        segments.push(SpanPdfSegment::PdfText { font, encoding: PdfTextEncoding::IdentityGids(vec![(gid, w_1000, ch)]), width_pt: char_width_pt });
     }
 }
 
 pub(super) enum PreparedPdfSegment {
-    PdfText { font: PdfFontId, bytes: Vec<u8>, width_pt: f64 },
+    PdfText { font: PdfFontId, encoding: PdfTextEncoding, width_pt: f64 },
     Outlined { glyphs: Vec<PositionedGlyphOutline>, width_pt: f64 },
 }
 
@@ -528,10 +678,10 @@ pub(super) fn prepare_selectable_span<'a>(
     let mut segments = Vec::with_capacity(if color.a == 0 { 0 } else { raw_segs.len() });
     for seg in raw_segs {
         match seg {
-            SpanPdfSegment::PdfText { font, bytes, width_pt: seg_w } => {
+            SpanPdfSegment::PdfText { font, encoding, width_pt: seg_w } => {
                 width_pt += seg_w;
                 if color.a > 0 {
-                    segments.push(PreparedPdfSegment::PdfText { font, bytes, width_pt: seg_w });
+                    segments.push(PreparedPdfSegment::PdfText { font, encoding, width_pt: seg_w });
                 }
             }
             SpanPdfSegment::Outlined(slice) => {

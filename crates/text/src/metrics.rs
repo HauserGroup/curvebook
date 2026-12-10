@@ -69,12 +69,11 @@ pub const fn script_baseline_offset_pt(script: SpanScript, base_size_pt: f64) ->
     }
 }
 
-/// Single-switch seam (`R32.1` -> `R32.2`): when `false`, characters covered by the
-/// Core-14 Symbol table (Greek and mathematical operators) continue using Adobe Symbol
-/// advance widths so PDF Core-14 Symbol runs remain aligned until `R32.2` migrates Greek/math
-/// to the embedded export font. Flip to `true` in `R32.2` to use the active export font's
-/// `hmtx` widths for Symbol-range characters as well.
-pub const USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS: bool = false;
+/// Single-switch seam (`R32.1` -> `R32.2`): when `true`, characters covered by the
+/// Core-14 Symbol table (Greek and mathematical operators) read their advance widths from
+/// the active export font's `hmtx` table so scene compilation and every writer (including
+/// R32.2 Unicode `Type0` PDF fonts) share a single Greek/math width source.
+pub const USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS: bool = true;
 
 /// Returns whether Symbol-range (Greek/math) advance widths should be read from the active
 /// export font rather than the Core-14 Symbol table (`R32.1` -> `R32.2` seam).

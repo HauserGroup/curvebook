@@ -144,8 +144,10 @@ fn build_spike_s2_scenes() -> Vec<ChartScene> {
 }
 
 fn verify_document_objects(parsed: &ParsedPdf) {
+    let has_primary = curvebook_text::ExportTypography::global_default().has_primary_face();
     assert!(parsed.trailer.contains("/Root 1 0 R"));
-    assert!(parsed.trailer.contains("/Info 8 0 R"));
+    let info_id = if has_primary { 3usize } else { 8usize };
+    assert!(parsed.trailer.contains(&format!("/Info {info_id} 0 R")));
 
     let obj_text = |id: usize| String::from_utf8_lossy(parsed.objects.get(&id).map(Vec::as_slice).unwrap_or(&[])).into_owned();
     let catalog = obj_text(1);
@@ -155,17 +157,23 @@ fn verify_document_objects(parsed: &ParsedPdf) {
     let pages_obj = obj_text(2);
     assert!(pages_obj.contains("/Count 2"));
 
-    assert!(obj_text(3).contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding"));
-    assert!(obj_text(4).contains("/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding"));
-    assert!(obj_text(5).contains("/BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding"));
-    assert!(obj_text(6).contains("/BaseFont /Symbol >>"));
-    assert!(obj_text(7).contains("/BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding"));
+    let all_obj_text: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    if has_primary {
+        assert!(!all_obj_text.contains("/BaseFont /Helvetica"), "bundled Liberation Sans PDF must emit zero /Helvetica");
+        assert!(all_obj_text.contains("/Subtype /Type0") && all_obj_text.contains("/Subtype /CIDFontType2"));
+        assert!(all_obj_text.contains("/Encoding /Identity-H") && all_obj_text.contains("/ToUnicode "));
+    } else {
+        assert!(obj_text(3).contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding"));
+        assert!(obj_text(4).contains("/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding"));
+        assert!(obj_text(5).contains("/BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding"));
+        assert!(obj_text(6).contains("/BaseFont /Symbol >>"));
+        assert!(obj_text(7).contains("/BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding"));
+    }
 
-    let info = obj_text(8);
+    let info = obj_text(info_id);
     assert!(info.contains("/Title <FEFF"));
     assert!(info.contains("/Creator (CurveBook Spike S2)"));
 
-    let all_obj_text: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
     assert!(all_obj_text.contains("/Type /ExtGState /ca 0.298 /CA 0.298"));
     assert!(all_obj_text.contains("/Type /ExtGState /ca 0.706 /CA 0.706"));
     assert!(all_obj_text.contains("/Type /ExtGState /CA 1.000"));
@@ -175,23 +183,15 @@ fn verify_document_objects(parsed: &ParsedPdf) {
     assert!(all_obj_text.contains("/BleedBox [4.000 4.000 476.000 336.000]"));
 }
 
-fn verify_page1_geometry_and_text(page1_stream: &str) {
+fn verify_page1_geometry_and_text(page1_stream: &str, decoded_p1: &str) {
     // Ribbon first QuadTo: P0=(70, 220), P1=(180, 180), P2=(260, 120) in Y-down on H=340 ->
     // C1=(143.333, 193.333)->y_pdf=146.667, C2=(206.667, 160.000)->y_pdf=180.000, P2=(260.000, 220.000)
     let has_primary = curvebook_text::ExportTypography::global_default().has_primary_face();
     let (reg, bold, ital, bi) = if has_primary { ("/F6", "/F7", "/F8", "/F9") } else { ("/F1", "/F2", "/F3", "/F5") };
     let reg_12 = format!("{reg} 12.00 Tf");
     let reg_84 = format!("{reg} 8.40 Tf");
-    let bold_p = format!("{bold} 10.00 Tf\n(p < 0.0001) Tj");
-    let ital_k = format!("{ital} 10.00 Tf\n(K) Tj");
-    let bi_v = format!("{bi} 10.00 Tf\n(V) Tj");
-    let reg_sub = format!("-2.000 Ts\n{reg} 7.00 Tf\n(max) Tj");
 
-    let pm_needle = if has_primary { "\\261" } else { "(\\261) Tj" };
-    let mu_needle = if has_primary { "\\265" } else { "(m) Tj" };
-    let mul_needle = if has_primary { "\\327" } else { "(\\264) Tj" };
-    let deg_needle = if has_primary { "\\260" } else { "(\\260) Tj" };
-    let checks: &[(&str, &str)] = &[
+    let common_checks: &[(&str, &str)] = &[
         ("143.333 146.667 206.667 180.000 260.000 220.000 c", "exact quad-to-cubic elevation missing"),
         ("/GSa076 gs", "translucent ribbon ExtGState missing"),
         ("/GSs255 gs", "opaque stroke ExtGState reset missing"),
@@ -203,39 +203,57 @@ fn verify_page1_geometry_and_text(page1_stream: &str) {
         ("BT\n", "PDF text block open missing"),
         ("ET\n", "PDF text block close missing"),
         (reg_12.as_str(), "Regular 12pt Tf missing"),
-        ("(10) Tj", "base mantissa `10` missing"),
         ("4.200 Ts", "superscript baseline shift missing"),
-        ("/F4 8.40 Tf", "superscript Symbol switch for Unicode minus missing"),
-        ("(-) Tj", "Symbol minus sign missing"),
         (reg_84.as_str(), "superscript Regular 8.40pt Tf missing"),
-        ("(6) Tj", "superscript exponent `6` missing"),
         ("0.000 Ts", "baseline reset Ts missing"),
-        ("( mol\\267L) Tj", "WinAnsi middle-dot escape missing"),
         ("-2.200 Ts", "subscript baseline shift missing"),
-        ("(50) Tj", "subscript `50` missing"),
-        (pm_needle, "± (\\261) missing"),
-        (mu_needle, "µ missing"),
         ("0.707107 -0.707107 0.707107 0.707107 ", "45-degree rotation Tm missing"),
-        ("(a) Tj", "Symbol alpha missing"),
-        ("(b) Tj", "Symbol beta missing"),
-        ("(g) Tj", "Symbol gamma missing"),
-        ("(D) Tj", "Symbol Delta missing"),
-        ("(c) Tj", "Symbol chi missing"),
-        ("(\\262 \\267 ) Tj", "WinAnsi superscript-2 and middle-dot missing"),
-        ("(\\243) Tj", "Symbol <= missing"),
-        ("(\\263) Tj", "Symbol >= missing"),
-        (mul_needle, "multiply missing"),
-        ("(\\273) Tj", "Symbol approx missing"),
-        ("(\\245) Tj", "Symbol infinity missing"),
-        (deg_needle, "degree (\\260) missing"),
         ("0.000000 -1.000000 1.000000 0.000000 ", "90-degree rotation Tm missing"),
-        (bold_p.as_str(), "Bold p-value label missing"),
-        (ital_k.as_str(), "Italic K label missing"),
-        (bi_v.as_str(), "BoldItalic V label missing"),
-        (reg_sub.as_str(), "manual RichSpan subscript scale/rise missing"),
     ];
-    for &(needle, msg) in checks {
+    for &(needle, msg) in common_checks {
         assert!(page1_stream.contains(needle), "{msg}: expected `{needle}`");
+    }
+
+    if has_primary {
+        assert!(page1_stream.contains(&format!("{bold} 10.00 Tf")), "Bold Type0 Tf missing");
+        assert!(page1_stream.contains(&format!("{ital} 10.00 Tf")), "Italic Type0 Tf missing");
+        assert!(page1_stream.contains(&format!("{bi} 10.00 Tf")), "BoldItalic Type0 Tf missing");
+        assert!(page1_stream.contains(&format!("-2.000 Ts\n{reg} 7.00 Tf")), "manual RichSpan subscript scale/rise missing");
+        for expected in
+            ["10", "−", "6", "mol·L", "50", "±", "µ", "α", "β", "γ", "Δ", "χ", "²", "≤", "≥", "×", "≈", "∞", "°", "p < 0.0001", "K", "V", "max"]
+        {
+            assert!(decoded_p1.contains(expected), "ToUnicode decoded page 1 missing `{expected}`: {decoded_p1}");
+        }
+    } else {
+        let core14_checks: &[(&str, &str)] = &[
+            ("(10) Tj", "base mantissa `10` missing"),
+            ("/F4 8.40 Tf", "superscript Symbol switch for Unicode minus missing"),
+            ("(-) Tj", "Symbol minus sign missing"),
+            ("(6) Tj", "superscript exponent `6` missing"),
+            ("( mol\\267L) Tj", "WinAnsi middle-dot escape missing"),
+            ("(50) Tj", "subscript `50` missing"),
+            ("(\\261) Tj", "Symbol ± (\\261) missing"),
+            ("(m) Tj", "Symbol µ (m) missing"),
+            ("(a) Tj", "Symbol alpha missing"),
+            ("(b) Tj", "Symbol beta missing"),
+            ("(g) Tj", "Symbol gamma missing"),
+            ("(D) Tj", "Symbol Delta missing"),
+            ("(c) Tj", "Symbol chi missing"),
+            ("(\\262 \\267 ) Tj", "WinAnsi superscript-2 and middle-dot missing"),
+            ("(\\243) Tj", "Symbol <= missing"),
+            ("(\\263) Tj", "Symbol >= missing"),
+            ("(\\264) Tj", "Symbol multiply missing"),
+            ("(\\273) Tj", "Symbol approx missing"),
+            ("(\\245) Tj", "Symbol infinity missing"),
+            ("(\\260) Tj", "Symbol degree missing"),
+            ("/F2 10.00 Tf\n(p < 0.0001) Tj", "Bold Helvetica p-value label missing"),
+            ("/F3 10.00 Tf\n(K) Tj", "Italic Helvetica K label missing"),
+            ("/F5 10.00 Tf\n(V) Tj", "BoldOblique Helvetica V label missing"),
+            ("-2.000 Ts\n/F1 7.00 Tf\n(max) Tj", "manual RichSpan subscript scale/rise missing"),
+        ];
+        for &(needle, msg) in core14_checks {
+            assert!(page1_stream.contains(needle), "{msg}: expected `{needle}`");
+        }
     }
 }
 
@@ -267,11 +285,17 @@ fn spike_s2_selectable_vector_pdf_greek_super_sub_rotation_and_xref_fidelity() -
     let page1_stream = String::from_utf8(page_streams[0].2.clone()).map_err(|e| format!("UTF-8 stream 1: {e}"))?;
     let page2_stream = String::from_utf8(page_streams[1].2.clone()).map_err(|e| format!("UTF-8 stream 2: {e}"))?;
 
-    verify_page1_geometry_and_text(&page1_stream);
+    verify_page1_geometry_and_text(&page1_stream, &parsed.decode_page_text(0));
 
     assert!(page2_stream.contains("0.000000 1.000000 -1.000000 0.000000 "), "-90-degree rotation Tm missing");
-    assert!(page2_stream.contains("(ABGDEZHQIKLMNXOPRSTUFCYW) Tj"), "full uppercase Greek Symbol mapping mismatch");
-    assert!(page2_stream.contains("(abgdezhqiklmnxoprVstufcyw) Tj"), "full lowercase Greek Symbol mapping mismatch");
+    if curvebook_text::ExportTypography::global_default().has_primary_face() {
+        let decoded_p2 = parsed.decode_page_text(1);
+        assert!(decoded_p2.contains("ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"), "full uppercase Greek Type0 round-trip mismatch: {decoded_p2}");
+        assert!(decoded_p2.contains("αβγδεζηθικλμνξοπρςστυφχψω"), "full lowercase Greek Type0 round-trip mismatch: {decoded_p2}");
+    } else {
+        assert!(page2_stream.contains("(ABGDEZHQIKLMNXOPRSTUFCYW) Tj"), "full uppercase Greek Symbol mapping mismatch");
+        assert!(page2_stream.contains("(abgdezhqiklmnxoprVstufcyw) Tj"), "full lowercase Greek Symbol mapping mismatch");
+    }
 
     let uncompressed_opts = PdfExportOptions { compress_streams: false, ..opts };
     let pdf_raw = render_pdf_pages(&scenes, &uncompressed_opts).map_err(|e| format!("uncompressed multipage PDF: {e}"))?;

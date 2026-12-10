@@ -14,7 +14,8 @@ use curvebook_text::{
 };
 
 use super::fonts::{
-    EmbeddedPdfFonts, PdfFontId, PreparedPdfSegment, PreparedSpan, effective_span_font_size, prepare_selectable_span, write_pdf_bytes_literal,
+    EmbeddedPdfFonts, PdfFontId, PdfTextEncoding, PreparedPdfSegment, PreparedSpan, effective_span_font_size, prepare_selectable_span,
+    write_pdf_bytes_literal,
 };
 use super::images::PdfImageRegistry;
 use super::{
@@ -465,7 +466,7 @@ impl<'a> StreamCtx<'a, '_> {
 
         for seg in &prepared.segments {
             match seg {
-                PreparedPdfSegment::PdfText { font, bytes, width_pt } => {
+                PreparedPdfSegment::PdfText { font, encoding, width_pt } => {
                     let is_ttf = font.is_embedded_truetype();
                     let style = SpanPdfStyle {
                         color: span_color,
@@ -475,7 +476,7 @@ impl<'a> StreamCtx<'a, '_> {
                         italic_slant: is_ttf && want_italic_slant,
                     };
                     let seg_u_start = state.pen_u;
-                    self.emit_pdf_text_segment(*font, bytes, style, state)?;
+                    self.emit_pdf_text_segment(*font, encoding, style, state)?;
                     state.pen_u += *width_pt;
                     if !state.pen_u.is_finite() {
                         return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text pen position") });
@@ -496,13 +497,25 @@ impl<'a> StreamCtx<'a, '_> {
         Ok(())
     }
 
-    fn emit_pdf_text_segment(&mut self, font: PdfFontId, bytes: &[u8], style: SpanPdfStyle, state: &mut SelectableTextState) -> Result<(), PdfError> {
-        if bytes.is_empty() {
+    fn emit_pdf_text_segment(
+        &mut self,
+        font: PdfFontId,
+        encoding: &PdfTextEncoding,
+        style: SpanPdfStyle,
+        state: &mut SelectableTextState,
+    ) -> Result<(), PdfError> {
+        if encoding.is_empty() {
             return Ok(());
         }
         self.used.fonts.insert(font);
         if let Some(face_idx) = self.embedded_fonts.face_index_for_font_id(font) {
             self.used.embedded_faces.insert(face_idx);
+            if let PdfTextEncoding::IdentityGids(gids) = encoding {
+                let usage = self.used.embedded_face_usage.entry(face_idx).or_default();
+                for &(gid, w_1000, ch) in gids {
+                    usage.record(gid, w_1000, ch);
+                }
+            }
         }
         if state.in_text_block && style.color.a != state.active_alpha {
             self.close_selectable_block(state);
@@ -551,8 +564,19 @@ impl<'a> StreamCtx<'a, '_> {
             let _ = writeln!(self.buf, "/{} {size_pt:.2} Tf", font.tag());
             state.active_font = Some((font, size_key));
         }
-        write_pdf_bytes_literal(&mut self.buf, bytes);
-        self.buf.push_str(" Tj\n");
+        match encoding {
+            PdfTextEncoding::SingleByte(bytes) => {
+                write_pdf_bytes_literal(&mut self.buf, bytes);
+                self.buf.push_str(" Tj\n");
+            }
+            PdfTextEncoding::IdentityGids(gids) => {
+                self.buf.push('<');
+                for &(gid, _, _) in gids {
+                    let _ = write!(self.buf, "{gid:04X}");
+                }
+                self.buf.push_str("> Tj\n");
+            }
+        }
         Ok(())
     }
 

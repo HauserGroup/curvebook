@@ -1794,10 +1794,10 @@ mod export_typography_e2e {
 
         let narrow_str = String::from_utf8_lossy(&narrow_pdf.bytes);
         let wide_str = String::from_utf8_lossy(&wide_pdf.bytes);
-        assert!(narrow_str.contains("/Subtype /TrueType") && narrow_str.contains("/FontFile2"));
-        assert!(wide_str.contains("/Subtype /TrueType") && wide_str.contains("/FontFile2"));
-        assert!(narrow_str.contains("/Widths [220 "), "narrow PDF must embed 220-unit glyph widths");
-        assert!(wide_str.contains("/Widths [1600 "), "wide PDF must embed 1600-unit glyph widths");
+        assert!(narrow_str.contains("/Subtype /Type0") && narrow_str.contains("/Subtype /CIDFontType2") && narrow_str.contains("/FontFile2"));
+        assert!(wide_str.contains("/Subtype /Type0") && wide_str.contains("/Subtype /CIDFontType2") && wide_str.contains("/FontFile2"));
+        assert!(narrow_str.contains("/DW 220 /W [") && narrow_str.contains("[220"), "narrow PDF must embed 220-unit CID glyph widths");
+        assert!(wide_str.contains("/DW 1600 /W [") && wide_str.contains("[1600"), "wide PDF must embed 1600-unit CID glyph widths");
 
         // 3. Single-page nested layout export via `export_document_artifact` also embeds custom widths.
         let layout_only_req = ExportArtifactRequest {
@@ -1811,7 +1811,7 @@ mod export_typography_e2e {
         let layout_pdf = export_document_artifact(&doc, &layout_only_req, None, "layout.exportPdf").expect("layout pdf");
         let layout_str = String::from_utf8_lossy(&layout_pdf.bytes);
         assert_eq!(layout_pdf.page_count, 1);
-        assert!(layout_str.contains("/FontFile2") && layout_str.contains("/Widths [1600 "));
+        assert!(layout_str.contains("/FontFile2") && layout_str.contains("/DW 1600 /W ["));
     }
 
     #[test]
