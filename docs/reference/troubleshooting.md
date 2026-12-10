@@ -166,7 +166,7 @@ The window opens blank, closes immediately on launch, or shows an error at start
    - Windows blank window: On hybrid-GPU laptops, Windows defaults to the low-power integrated adapter; try `WGPU_POWER_PREF=high` to switch to the discrete adapter. If the window still opens blank under DirectX 12, try `WGPU_DX12_PRESENTATION_SYSTEM=Visual`:
 
      ```powershell
-     $env:WGPU_POWER_PREF = 'low'
+     $env:WGPU_POWER_PREF = 'high'
      $env:WGPU_DX12_PRESENTATION_SYSTEM = 'Visual'
      curvebook
      ```
