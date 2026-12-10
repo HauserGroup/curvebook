@@ -408,6 +408,7 @@ pub fn render_fit_modal(
         |ui, state, avail_w, avail_h, meta, intents| {
             let tab_ctx = FitTabCtx { result_sheet_id, doc, spec, nl, param_names: &param_names, locale_preset };
             let scroll_w = (avail_w - 18.0).max(160.0);
+            let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
             egui::ScrollArea::vertical()
                 .id_salt(("wave4_body_scroll", "dialog.nonlinear_fit", result_sheet_id.as_str(), state.active_tab.slug()))
                 .max_height(avail_h)
@@ -416,6 +417,7 @@ pub fn render_fit_modal(
                 .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
+                    saved_scroll.restore(ui);
                     ui.set_width(scroll_w);
                     ui.set_max_width(scroll_w);
                     match state.active_tab {
@@ -431,6 +433,7 @@ pub fn render_fit_modal(
                         FitModalTab::Output => render_fit_output_tab(ui, spec, nl, locale, state, tokens, meta, intents),
                     }
                 });
+            saved_scroll.restore(ui);
         },
         |ui, _footer_state, meta, intents| {
             let footer_spec = super::ui_kit::AnalysisParamFooterSpec {

@@ -77,8 +77,8 @@ pub(super) use modal_kit::{
 };
 
 pub(in crate::egui_shell) use surfaces::{
-    PROSE_MAX_WIDTH_PT, apply_platform_scroll_style, card_edge_color, float_edge_color, show_card_frame, show_elevated_frame, show_float_frame,
-    wrapped_prose,
+    PROSE_MAX_WIDTH_PT, apply_muted_scroll_visuals, apply_platform_scroll_style, card_edge_color, float_edge_color, show_card_frame,
+    show_elevated_frame, show_float_frame, wrapped_prose,
 };
 pub use surfaces::{
     card_surface_shapes, nested_corner_radius, paint_card_surface, paint_elevation_shadows, paint_focus_ring_snapped, paint_hline_snapped,

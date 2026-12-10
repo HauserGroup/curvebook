@@ -370,16 +370,19 @@ where
         header_extra(ui, meta, shared);
         ui.add_space(cfg.tokens.metrics.space_lg);
 
+        let saved_scroll = super::apply_muted_scroll_visuals(ui, cfg.tokens);
         egui::ScrollArea::vertical()
             .id_salt(cfg.scroll_id)
             .max_height(cfg.body_max_h)
             .auto_shrink([false, true])
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
+                saved_scroll.restore(ui);
                 ui.set_width(cfg.body_w);
                 ui.set_max_width(cfg.body_w);
                 body_fn(ui, meta, shared);
             });
+        saved_scroll.restore(ui);
 
         if cfg.footer_separator {
             ui.add_space(cfg.tokens.metrics.space_lg);

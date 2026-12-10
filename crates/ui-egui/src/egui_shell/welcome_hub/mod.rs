@@ -748,22 +748,12 @@ pub fn render_welcome_hub(
 }
 
 pub(super) fn show_welcome_scroll<R>(ui: &mut egui::Ui, id_salt: &str, tokens: &Tokens, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-    let saved_bg = ui.style().visuals.widgets.inactive.bg_fill;
-    let saved_fg_mode = ui.style().spacing.scroll.foreground_color;
-    {
-        let style = ui.style_mut();
-        style.spacing.scroll = tokens.platform_scroll_style();
-        style.spacing.scroll.foreground_color = false;
-        style.visuals.widgets.inactive.bg_fill =
-            if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
-    }
+    let saved = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
     let out = egui::ScrollArea::vertical().id_salt(id_salt).auto_shrink([false, false]).show(ui, |ui| {
-        ui.style_mut().visuals.widgets.inactive.bg_fill = saved_bg;
-        ui.style_mut().spacing.scroll.foreground_color = saved_fg_mode;
+        saved.restore(ui);
         add_contents(ui)
     });
-    ui.style_mut().visuals.widgets.inactive.bg_fill = saved_bg;
-    ui.style_mut().spacing.scroll.foreground_color = saved_fg_mode;
+    saved.restore(ui);
     Some(out.inner)
 }
 

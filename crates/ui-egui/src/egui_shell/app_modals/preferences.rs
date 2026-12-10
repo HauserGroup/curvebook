@@ -211,7 +211,7 @@ fn render_prefs_general(
                 compact: false,
             },
             |ui, meta| {
-                ui.horizontal_wrapped(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     for (wid, lbl, mode) in [
                         ("prefs.general.nav_separate", "5-Folder Project Tree", NavigatorNestingMode::SeparateFolders),
                         ("prefs.general.nav_nested", "Nested Data + Results", NavigatorNestingMode::NestedResultsUnderData),
@@ -260,7 +260,7 @@ fn render_prefs_appearance(
 ) {
     let PrefsTabCtx { app, locale, body_w: _, tokens } = ctx;
     let scale_pct = (f64::from(app.theme.ui_scale) * 100.0).clamp_or_lo(75.0, 300.0);
-    settings_card(ui, tokens, Some(tr(locale, "prefs.appearance.theme_heading")), |ui| {
+    settings_card(ui, tokens, Some(tr(locale, PreferencesCategory::Appearance.label_key())), |ui| {
         settings_row(
             ui,
             tokens,
@@ -273,7 +273,7 @@ fn render_prefs_appearance(
                 compact: false,
             },
             |ui, meta| {
-                ui.horizontal_wrapped(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     for (wid, lbl, mode) in [
                         ("prefs.appearance.theme.light", "Light", UiThemeMode::Light),
                         ("prefs.appearance.theme.dark", "Dark", UiThemeMode::Dark),
@@ -309,13 +309,27 @@ fn render_prefs_appearance(
                 compact: false,
             },
             |ui, meta| {
-                let cfg = ScrubUnitFieldConfig {
-                    step_per_pt: 2.0,
-                    decimals: 0,
-                    allow_unit_switch: false,
-                    ..ScrubUnitFieldConfig::new("prefs.appearance.ui_scale", tr(locale, "prefs.appearance.ui_scale"), 75.0, 300.0)
-                };
-                let out = render_scrub_unit_field(ui, scale_pct, &mut state.preferences.ui_scale_spinner, cfg, tokens, meta);
+                let scale_lbl = tr(locale, "prefs.appearance.ui_scale");
+                let out = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(110.0, tokens.metrics.min_hit_target_pt),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let cfg = ScrubUnitFieldConfig {
+                                step_per_pt: 2.0,
+                                decimals: 0,
+                                allow_unit_switch: false,
+                                ..ScrubUnitFieldConfig::new("prefs.appearance.ui_scale", "", 75.0, 300.0)
+                            };
+                            render_scrub_unit_field(ui, scale_pct, &mut state.preferences.ui_scale_spinner, cfg, tokens, meta)
+                        },
+                    )
+                    .inner;
+                let a11y_lbl = scale_lbl.to_owned();
+                out.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, true, a11y_lbl.clone()));
+                if let Some(entry) = meta.entries.iter_mut().rev().find(|e| e.widget_id == "prefs.appearance.ui_scale") {
+                    entry.label = scale_lbl.to_owned();
+                }
                 if let Some(pct) = out.committed_value {
                     let clamped = (pct / 100.0).clamp_or_lo(0.75, 3.0) as f32;
                     intents.push(UiIntent::SetUiScale(clamped));
@@ -336,7 +350,7 @@ fn render_prefs_appearance(
                 compact: false,
             },
             |ui, meta| {
-                ui.horizontal_wrapped(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     for (wid, lbl, filter) in [
                         ("prefs.appearance.cvd.normal", if locale.starts_with("zh") { "正常视觉" } else { "Normal" }, CanvasPreviewFilter::Normal),
                         ("prefs.appearance.cvd.protanopia", "Protanopia", CanvasPreviewFilter::Protanopia),

@@ -234,16 +234,17 @@ pub fn render_command_palette(
             let list_h = (ui.available_height() - footer_h).max(54.0);
             const PALETTE_ROW_H: f32 = 32.0;
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
-                super::ui_kit::apply_platform_scroll_style(ui, tokens);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
                     ui.colored_label(tokens.text_muted, "No matching sheets, analyses, or commands.");
                 } else {
+                    let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").auto_shrink([false, false]).show_rows(
                         ui,
                         PALETTE_ROW_H,
                         items.len(),
                         |ui, row_range| {
+                            saved_scroll.restore(ui);
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
                                 let y = ui.min_rect().top() + selected_index as f32 * PALETTE_ROW_H;
@@ -263,6 +264,7 @@ pub fn render_command_palette(
                             );
                         },
                     );
+                    saved_scroll.restore(ui);
                 }
             });
 

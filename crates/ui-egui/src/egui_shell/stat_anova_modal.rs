@@ -599,21 +599,35 @@ fn render_modal_header_and_banner(form: &mut FormCtx<'_>, locale: &str, banner: 
     let title = localized_modal_title(locale);
     let header_w = form.ui.available_width().max(120.0);
     form.horizontal(|row| {
-        let close_reserve = 28.0;
-        let title_w = (header_w - close_reserve).max(80.0);
+        row.ui.set_min_width(header_w);
         let tokens = row.tokens;
-        let meta = &mut *row.meta;
-        row.ui.allocate_ui(Vec2::new(title_w, 22.0), |ui| {
-            let mut sub = FormCtx::modal(ui, tokens, meta);
-            modal_clipped_text(&mut sub, "modal.title", "label", &title, 14.5, tokens.text_strong, false);
+        let close_side = tokens.metrics.min_hit_target_pt;
+        let title_w = (header_w - close_side - tokens.metrics.space_md).max(80.0);
+        let _ = row.clipped_label(super::ui_kit::ClippedLabelSpec {
+            widget_id: "modal.title",
+            role: "label",
+            text: &title,
+            max_w: title_w,
+            fixed_width: false,
+            min_h: close_side,
+            font: super::fonts::title_font_id(row.ui.ctx(), tokens),
+            color: tokens.text_strong,
+            z_layer: row.z_layer,
+            tooltip: None,
+            record_meta: false,
+            record_value: true,
+            skip_offscreen: false,
         });
-        let (_rect, resp) = row.ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-        let close_lbl = tr(locale, "btn.cancel");
-        let resp = paint_icon_button_named(row.ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-        row.record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
-        if resp.clicked() {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
+        let meta = &mut *row.meta;
+        row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (_rect, resp) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
+            let close_lbl = tr(locale, "btn.cancel");
+            let resp = paint_icon_button_named(ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+            FormCtx::modal(ui, tokens, meta).record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
+            if resp.clicked() {
+                intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+            }
+        });
     });
 
     form.ui.add_space(4.0);

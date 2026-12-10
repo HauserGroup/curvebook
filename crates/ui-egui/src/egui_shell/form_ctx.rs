@@ -739,16 +739,18 @@ impl<'a> FormCtx<'a> {
             if row.modal_seg_btn(&format!("{}.dec", spec.id_prefix), "-", false, &spec.enablement) {
                 delta = -1;
             }
-            let (val_rect, val_resp) = row.ui.allocate_exact_size(Vec2::new(val_w, 22.0), Sense::hover());
-            row.ui.painter().rect_filled(val_rect, CornerRadius::same(row.tokens.metrics.radius_sm), row.tokens.input_bg);
-            row.ui.painter().rect_stroke(
+            let (val_rect, val_resp) = row.ui.allocate_exact_size(Vec2::new(val_w, row_h), Sense::hover());
+            let val_border = if enabled { row.tokens.input_border } else { row.tokens.divider };
+            ui_kit::paint_rect_snapped(
+                row.ui.painter(),
                 val_rect,
-                CornerRadius::same(row.tokens.metrics.radius_sm),
-                Stroke::new(1.0, row.tokens.divider),
+                CornerRadius::same(row.tokens.metrics.radius_md),
+                row.tokens.input_bg,
+                Stroke::new(row.tokens.metrics.stroke_thin_pt, val_border),
                 StrokeKind::Inside,
             );
             let (galley, ellipsized) = ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - 6.0).max(16.0), true);
-            let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, val_rect.center().y - galley.size().y * 0.5);
+            let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, ui_kit::centered_singleline_text_y(val_rect, &galley));
             row.ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
             let val_name = format!("{}: {}", spec.label, spec.value_text);
             val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));
