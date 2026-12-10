@@ -612,6 +612,7 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/macos/smoke-test.sh --require-notarized dist/release",
         "./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH",
         "./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH -RequireSigned",
+        "'-Dmaven.javadoc.skip=true'",
         "max-parallel: 1",
         "environment: release",
         "name: macos-unsigned-binaries",
