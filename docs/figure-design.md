@@ -181,6 +181,13 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   *Check: planned engine tests (`FD2`) for each group alone and for a full copy: copied fields match the donor, other fields are unchanged, inheritance carries over, mixed profiles copy as explicit values, and target overrides are kept and counted.*
 - **F6.2 Size at final size.** Choosing a journal width preset and placing a graph at that width SHOULD need no rescaling of text. Preflight reports effective sizes after layout scaling (`F2.3`). *Check: `preflight_check_scene` on compiled layout pages (existing); default canvas size is `FD3`.*
 - **F6.3 Aligned panels.** Adjacent panels align their plot areas, not their outer boxes, and panel badges sit at the same offset from each panel's top-left corner. *Check: layout alignment tests (`layout.equalizeScaling`, baseline alignment); review.*
+- **F6.4 Consistent visual vocabulary.** Panels on one layout page SHOULD keep the same colour and marker for the same group or series label regardless of column order, so a reader learns the encoding once and reuses it across the page (Wong, 2010).
+  - **Scope and resolution.** A layout page resolves a `label → (colour, marker)` map in panel-reading order and applies it as a style layer at layout compilation time without mutating any underlying `GraphSpec`. Placing a graph on a second layout never changes the first layout or the standalone graph sheet, and saved projects keep their look (`F2.11`).
+  - **Matching and renames.** Series match by their resolved, trimmed label (`legend_label` if set, else the data-set column title; case-sensitive so gene or chemical symbols do not collide). Renaming a column or label re-binds that series on the next compile without mutating other panels.
+  - **Overrides.** Explicit per-series colour or marker overrides win over the layout map (`F2.7`) and can be reset to inherit (`F6.1`).
+  - **One categorical meaning per cue.** The same categorical colour/marker encoding SHOULD NOT carry two different variables on one layout page (mixed-family pages MAY still pair a categorical panel with a continuous heatmap or volcano plot).
+
+  *Check: planned layout and chart tests (`FD15`): the same group label in different column positions across two panels compiles with identical colour and marker, an explicit per-series override wins, renaming re-binds cleanly, and a second layout does not mutate the first.*
 
 ---
 
@@ -202,7 +209,7 @@ Before a new family or plot kind lands:
 |---|---|---|
 | `preflight_check_scene` (graph export, layout export, export dialogs, bottom banner) | No text below `5 pt` and no stroke below `0.25 pt` at final size, after layout scaling; raster export scale *planned* (`FD12`) | F2.3, F2.4, F6.2 |
 | Saved-project scene equivalence (*planned*, `FD1`) | Graphs from every family and a layout page saved by the previous release compile to the same scene before migration, after migration, and after save and reopen | F2.11 |
-| Style-copy, linked-axis, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F5.1, F2.10 |
+| Style-copy, linked-axis, visual-vocabulary, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD15`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F6.4, F5.1, F2.10 |
 | Palette tests (`crates/palette`) | Colour-vision-safe defaults and CVD simulation | F4.7, `V10.1` |
 | Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F3.5, F4.2, F4.3, F4.6 |
 | `cargo xtask design-tokens` over `crates/chart` (*planned*, `FD1`) | No raw size, stroke, or gap literals in graph-family modules, under a tracked ceiling that only goes down | F1.3, F2.1, F2.6 |
@@ -224,7 +231,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] Series can be told apart in grayscale (F4.7).
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
 - [ ] Areas and angles are proportional to the values they show (F5.1).
-- [ ] Repeated panels of one design share their axis ranges (F5.3).
+- [ ] Repeated panels of one design share their axis ranges, and the same group name keeps the same colour and marker across panels on the page (F5.3, F6.4).
 - [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
 - [ ] Building the graph used the same steps a scientist would expect from other desktop graphing tools (F1.7).
 
@@ -250,6 +257,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 | `FD12` | F2.3, F2.4 | `preflight_check_scene` reads only the compiled scene, so it includes layout scaling but not the raster export scale set by `width_px`, `height_px`, and `dpi` (PNG, TIFF, JPEG). | [`R24.5`](ROADMAP.md#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) |
 | `FD13` | F4.3 | XY drawing reads cells through `Cell::active_number`, which skips excluded cells, so points the user excluded are not drawn; only ROUT fit outliers have a distinct marker. Other families are not yet audited. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD14` | F4.6 | Nothing marks a custom bracket label (`BracketLabelMode::Custom`) as typed text in the inspector, methods report, or preflight. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
+| `FD15` | F6.4 | `GraphSpec::default_for_data_sheet` assigns colour and marker by column index (`palette.color_at(idx)`, `default_marker_shape(idx)`), and layouts have no `label → (colour, marker)` compile-time mapping, so the same group name in different column positions gets different colours and markers on one layout page. Prerequisite for shared layout legends ([`R24.2`](ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta)). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 
 ---
 
@@ -280,3 +288,4 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Weissgerber, T. L., Milic, N. M., Winham, S. J. & Garovic, V. D. (2015).** Beyond bar and line graphs: Time for a new data presentation paradigm. *PLOS Biology* **13**(4), e1002128. <https://doi.org/10.1371/journal.pbio.1002128>
 - **Wickham, H. (2010).** A layered grammar of graphics. *Journal of Computational and Graphical Statistics* **19**(1), 3–28. <https://doi.org/10.1198/jcgs.2009.07098>
 - **Wilkinson, L. (2005).** *The Grammar of Graphics* (2nd ed.). Springer.
+- **Wong, B. (2010).** Points of view: Color coding. *Nature Methods* **7**(8), 573. <https://doi.org/10.1038/nmeth0810-573>
