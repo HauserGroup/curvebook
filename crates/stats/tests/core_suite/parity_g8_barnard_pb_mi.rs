@@ -231,10 +231,17 @@ fn passing_bablok_regression_matches_scipy_kendall_root_and_ks_cusum() {
     }
 }
 
-/// False-positive rate of the 95% slope interval when the methods agree (beta = 1), against
-/// Passing & Bablok (1984), Table 1, for equal CVs under the paper's simulation model (p. 434).
+/// False-positive rates of the 95% intervals when the methods agree (alpha = 0, beta = 1) under the
+/// simulation model of Passing & Bablok (1984, p. 434), equal CVs.
+///
+/// - Slope: against the published rates in Passing & Bablok (1984), Table 1.
+/// - Intercept: no published rate exists for the 1983 interval (the median of `y - b x` at the slope
+///   interval's endpoints), and Dufey (2020, Table 2) calibrates a different, derived interval. This is
+///   a null-calibration check instead: the interval must not be anti-conservative (rate at most the
+///   nominal 0.05 plus three Monte Carlo standard errors, `sqrt(0.05 * 0.95 / 4000)`) and must not
+///   collapse towards always covering (rate at least 0.02). Seeded runs give 0.032-0.047.
 #[test]
-fn passing_bablok_regression_slope_ci_false_positive_rate_matches_published_table() {
+fn passing_bablok_regression_slope_and_intercept_ci_false_positive_rates() {
     let oracles = load_oracles();
     let case_id = "passing_bablok_false_positive_rate_equal_cvs";
     let case = oracles.case(case_id).unwrap();
@@ -243,21 +250,30 @@ fn passing_bablok_regression_slope_ci_false_positive_rate_matches_published_tabl
     let seed = u64::try_from(case.input_i64(&oracles.file, "seed").unwrap()).unwrap();
     let ranges = case.input_f64_vec(&oracles.file, "range_c").unwrap();
     let cvs = case.input_f64_vec(&oracles.file, "cv_percent").unwrap();
+    let intercept_upper = 0.05 + 3.0 * (0.05 * 0.95 / reps as f64).sqrt();
     let mut rng = DeterministicRng::from_seed(seed);
     for (&c, &cv_percent) in ranges.iter().zip(&cvs) {
         let cv = cv_percent / 100.0;
         let lo = 1.0 / c;
         let truth: Vec<f64> = (0..n).map(|i| lo + (1.0 - lo) * i as f64 / (n - 1) as f64).collect();
-        let mut rejections = 0usize;
+        let (mut slope_rejections, mut intercept_rejections) = (0usize, 0usize);
         for _ in 0..reps {
             let x: Vec<f64> = truth.iter().map(|&t| t + cv * t * rng.standard_normal()).collect();
             let y: Vec<f64> = truth.iter().map(|&t| t + cv * t * rng.standard_normal()).collect();
-            let (ci_lo, ci_hi) = passing_bablok_regression(&x, &y, ConfidenceLevel::DEFAULT_95).unwrap().slope_ci;
-            if !(ci_lo <= 1.0 && 1.0 <= ci_hi) {
-                rejections += 1;
+            let pb = passing_bablok_regression(&x, &y, ConfidenceLevel::DEFAULT_95).unwrap();
+            if !(pb.slope_ci.0 <= 1.0 && 1.0 <= pb.slope_ci.1) {
+                slope_rejections += 1;
+            }
+            if !(pb.intercept_ci.0 <= 0.0 && 0.0 <= pb.intercept_ci.1) {
+                intercept_rejections += 1;
             }
         }
-        oracles.assert_assertion(case_id, &format!("rate_c{c}_cv{cv_percent}"), rejections as f64 / reps as f64);
+        oracles.assert_assertion(case_id, &format!("rate_c{c}_cv{cv_percent}"), slope_rejections as f64 / reps as f64);
+        let intercept_rate = intercept_rejections as f64 / reps as f64;
+        assert!(
+            (0.02..=intercept_upper).contains(&intercept_rate),
+            "intercept interval false-positive rate {intercept_rate} outside [0.02, {intercept_upper}] for c = {c}, CV = {cv_percent}%"
+        );
     }
 }
 
