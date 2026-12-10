@@ -377,12 +377,16 @@ fn inflate_stream(pdf: &[u8]) -> String {
     let text = String::from_utf8_lossy(pdf);
     let mut all = String::new();
     let mut rest = text.as_ref();
-    while let Some((_, after)) = rest.split_once("stream\n") {
+    while let Some((before, after)) = rest.split_once("stream\n") {
         let Some((body, tail)) = after.split_once("\nendstream") else {
             break;
         };
-        all.push_str(body);
-        all.push('\n');
+        let header = before.rsplit_once(" obj\n").map_or(before, |(_, h)| h);
+        let is_non_page_stream = header.contains("/Length1 ") || header.contains("/Subtype /Image") || body.contains("begincmap");
+        if !is_non_page_stream {
+            all.push_str(body);
+            all.push('\n');
+        }
         rest = tail;
     }
     all

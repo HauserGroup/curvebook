@@ -591,7 +591,8 @@ fn pdf_selectable_invisible_midline_span_preserves_cursor_advance() {
     let opts = PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
     let bytes = render_pdf(&scene, &opts).expect("render pdf");
     let parsed = parse_pdf_strict(&bytes, b"%PDF-1.7\n").expect("strict pdf parse");
-    let stream = String::from_utf8(parsed.streams[0].2.clone()).expect("UTF-8 stream");
+    let page_streams = parsed.page_content_streams();
+    let stream = String::from_utf8(page_streams[0].2.clone()).expect("UTF-8 stream");
 
     assert!(!stream.contains("HIDDEN_GAP"), "0-alpha span must not emit literal text:\n{stream}");
     let (_, after_left) = stream.split_once("(Left) Tj").expect("Left literal");

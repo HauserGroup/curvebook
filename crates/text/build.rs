@@ -39,12 +39,14 @@ fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CURVEBOOK_FONTS_DIR");
     println!("cargo:rerun-if-env-changed=CURVEBOOK_FONTS_REQUIRED");
+    println!("cargo:rerun-if-env-changed=CURVEBOOK_UI_FONTS_REQUIRED");
 
     let out_dir = std::env::var_os("OUT_DIR").map(PathBuf::from).ok_or_else(|| String::from("OUT_DIR not set"))?;
     let dest = out_dir.join("bundled_fonts.rs");
 
     let bundled = std::env::var_os("CARGO_FEATURE_BUNDLED_FONTS").is_some();
     let required = std::env::var_os("CURVEBOOK_FONTS_REQUIRED").is_some_and(|v| v != "0" && !v.is_empty());
+    let ui_required = std::env::var_os("CURVEBOOK_UI_FONTS_REQUIRED").is_some_and(|v| v != "0" && !v.is_empty());
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     let Some(raw_dir) = std::env::var_os("CURVEBOOK_FONTS_DIR").filter(|v| !v.is_empty()) else {
@@ -109,11 +111,11 @@ fn main() -> Result<(), String> {
         if export_count == 0 {
             return Err(format!("CURVEBOOK_FONTS_REQUIRED=1 is set (target_os={target_os}), but EXPORT_FONTS is empty in {}", manifest.display()));
         }
-        if target_os == "linux" && ui_count == 0 {
-            return Err(format!("CURVEBOOK_FONTS_REQUIRED=1 is set on linux, but UI_FONTS is empty in {}", manifest.display()));
-        }
     } else if export_count == 0 {
         println!("cargo:warning=CURVEBOOK_FONTS_DIR is set with bundled-fonts enabled, but EXPORT_FONTS is empty ({})", manifest.display());
+    }
+    if ui_required && ui_count == 0 {
+        return Err(format!("CURVEBOOK_UI_FONTS_REQUIRED=1 is set (target_os={target_os}), but UI_FONTS is empty in {}", manifest.display()));
     }
 
     ui_rows.push_str("];\n");

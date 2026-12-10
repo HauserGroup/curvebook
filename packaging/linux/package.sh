@@ -109,6 +109,7 @@ stage_linux_ofl_fonts() {
     cp "$copyright" "$stage_dir/fonts/$fam/OFL.txt"
     export CURVEBOOK_FONTS_DIR="$stage_dir"
     export CURVEBOOK_FONTS_REQUIRED=1
+    export CURVEBOOK_UI_FONTS_REQUIRED=1
     echo "==> staged Linux SIL OFL UI face ($fam) at $CURVEBOOK_FONTS_DIR"
   elif [[ -n "${CURVEBOOK_FONTS_REQUIRED:-}" && "${CURVEBOOK_FONTS_REQUIRED}" != "0" ]]; then
     echo "error: CURVEBOOK_FONTS_REQUIRED=${CURVEBOOK_FONTS_REQUIRED} is set, but no installed SIL OFL UI face was found (install fonts-inter-variable, fonts-noto-core, or fonts-liberation, or set CURVEBOOK_FONTS_DIR)" >&2

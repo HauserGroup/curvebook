@@ -19,6 +19,24 @@ pub(crate) struct ParsedPdf {
     pub(crate) streams: Vec<(usize, String, Vec<u8>)>,
 }
 
+impl ParsedPdf {
+    /// Return only the page content streams referenced by `/Contents <id> 0 R` on `/Type /Page`
+    /// objects, excluding embedded `/FontFile2`, `/ToUnicode` CMap, and image XObject streams.
+    pub(crate) fn page_content_streams(&self) -> Vec<&(usize, String, Vec<u8>)> {
+        let mut content_ids = Vec::new();
+        for body in self.objects.values() {
+            let text = String::from_utf8_lossy(body);
+            if (text.contains("/Type /Page\n") || text.contains("/Type /Page ") || text.contains("/Type /Page/"))
+                && !text.contains("/Type /Pages")
+                && let Some(id) = extract_pdf_int(&text, "/Contents ")
+            {
+                content_ids.push(id);
+            }
+        }
+        content_ids.into_iter().filter_map(|id| self.streams.iter().find(|(obj_id, _, _)| *obj_id == id)).collect()
+    }
+}
+
 pub(crate) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }

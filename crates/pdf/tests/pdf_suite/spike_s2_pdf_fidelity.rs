@@ -178,6 +178,19 @@ fn verify_document_objects(parsed: &ParsedPdf) {
 fn verify_page1_geometry_and_text(page1_stream: &str) {
     // Ribbon first QuadTo: P0=(70, 220), P1=(180, 180), P2=(260, 120) in Y-down on H=340 ->
     // C1=(143.333, 193.333)->y_pdf=146.667, C2=(206.667, 160.000)->y_pdf=180.000, P2=(260.000, 220.000)
+    let has_primary = curvebook_text::ExportTypography::global_default().has_primary_face();
+    let (reg, bold, ital, bi) = if has_primary { ("/F6", "/F7", "/F8", "/F9") } else { ("/F1", "/F2", "/F3", "/F5") };
+    let reg_12 = format!("{reg} 12.00 Tf");
+    let reg_84 = format!("{reg} 8.40 Tf");
+    let bold_p = format!("{bold} 10.00 Tf\n(p < 0.0001) Tj");
+    let ital_k = format!("{ital} 10.00 Tf\n(K) Tj");
+    let bi_v = format!("{bi} 10.00 Tf\n(V) Tj");
+    let reg_sub = format!("-2.000 Ts\n{reg} 7.00 Tf\n(max) Tj");
+
+    let pm_needle = if has_primary { "\\261" } else { "(\\261) Tj" };
+    let mu_needle = if has_primary { "\\265" } else { "(m) Tj" };
+    let mul_needle = if has_primary { "\\327" } else { "(\\264) Tj" };
+    let deg_needle = if has_primary { "\\260" } else { "(\\260) Tj" };
     let checks: &[(&str, &str)] = &[
         ("143.333 146.667 206.667 180.000 260.000 220.000 c", "exact quad-to-cubic elevation missing"),
         ("/GSa076 gs", "translucent ribbon ExtGState missing"),
@@ -189,19 +202,19 @@ fn verify_page1_geometry_and_text(page1_stream: &str) {
         (" RG ", "sRGB stroke operator missing"),
         ("BT\n", "PDF text block open missing"),
         ("ET\n", "PDF text block close missing"),
-        ("/F1 12.00 Tf", "Helvetica 12pt Tf missing"),
+        (reg_12.as_str(), "Regular 12pt Tf missing"),
         ("(10) Tj", "base mantissa `10` missing"),
         ("4.200 Ts", "superscript baseline shift missing"),
         ("/F4 8.40 Tf", "superscript Symbol switch for Unicode minus missing"),
         ("(-) Tj", "Symbol minus sign missing"),
-        ("/F1 8.40 Tf", "superscript Helvetica 8.40pt Tf missing"),
+        (reg_84.as_str(), "superscript Regular 8.40pt Tf missing"),
         ("(6) Tj", "superscript exponent `6` missing"),
         ("0.000 Ts", "baseline reset Ts missing"),
         ("( mol\\267L) Tj", "WinAnsi middle-dot escape missing"),
         ("-2.200 Ts", "subscript baseline shift missing"),
         ("(50) Tj", "subscript `50` missing"),
-        ("(\\261) Tj", "Symbol ± (\\261) missing"),
-        ("(m) Tj", "Symbol µ (m) missing"),
+        (pm_needle, "± (\\261) missing"),
+        (mu_needle, "µ missing"),
         ("0.707107 -0.707107 0.707107 0.707107 ", "45-degree rotation Tm missing"),
         ("(a) Tj", "Symbol alpha missing"),
         ("(b) Tj", "Symbol beta missing"),
@@ -211,15 +224,15 @@ fn verify_page1_geometry_and_text(page1_stream: &str) {
         ("(\\262 \\267 ) Tj", "WinAnsi superscript-2 and middle-dot missing"),
         ("(\\243) Tj", "Symbol <= missing"),
         ("(\\263) Tj", "Symbol >= missing"),
-        ("(\\264) Tj", "Symbol multiply missing"),
+        (mul_needle, "multiply missing"),
         ("(\\273) Tj", "Symbol approx missing"),
         ("(\\245) Tj", "Symbol infinity missing"),
-        ("(\\260) Tj", "Symbol degree missing"),
+        (deg_needle, "degree (\\260) missing"),
         ("0.000000 -1.000000 1.000000 0.000000 ", "90-degree rotation Tm missing"),
-        ("/F2 10.00 Tf\n(p < 0.0001) Tj", "Bold Helvetica p-value label missing"),
-        ("/F3 10.00 Tf\n(K) Tj", "Italic Helvetica K label missing"),
-        ("/F5 10.00 Tf\n(V) Tj", "BoldOblique Helvetica V label missing"),
-        ("-2.000 Ts\n/F1 7.00 Tf\n(max) Tj", "manual RichSpan subscript scale/rise missing"),
+        (bold_p.as_str(), "Bold p-value label missing"),
+        (ital_k.as_str(), "Italic K label missing"),
+        (bi_v.as_str(), "BoldItalic V label missing"),
+        (reg_sub.as_str(), "manual RichSpan subscript scale/rise missing"),
     ];
     for &(needle, msg) in checks {
         assert!(page1_stream.contains(needle), "{msg}: expected `{needle}`");
@@ -249,9 +262,10 @@ fn spike_s2_selectable_vector_pdf_greek_super_sub_rotation_and_xref_fidelity() -
     let parsed = parse_and_verify_pdf(&pdf_a)?;
     verify_document_objects(&parsed);
 
-    assert_eq!(parsed.streams.len(), 2, "expected 2 compressed page streams");
-    let page1_stream = String::from_utf8(parsed.streams[0].2.clone()).map_err(|e| format!("UTF-8 stream 1: {e}"))?;
-    let page2_stream = String::from_utf8(parsed.streams[1].2.clone()).map_err(|e| format!("UTF-8 stream 2: {e}"))?;
+    let page_streams = parsed.page_content_streams();
+    assert_eq!(page_streams.len(), 2, "expected 2 compressed page streams");
+    let page1_stream = String::from_utf8(page_streams[0].2.clone()).map_err(|e| format!("UTF-8 stream 1: {e}"))?;
+    let page2_stream = String::from_utf8(page_streams[1].2.clone()).map_err(|e| format!("UTF-8 stream 2: {e}"))?;
 
     verify_page1_geometry_and_text(&page1_stream);
 
@@ -262,8 +276,10 @@ fn spike_s2_selectable_vector_pdf_greek_super_sub_rotation_and_xref_fidelity() -
     let uncompressed_opts = PdfExportOptions { compress_streams: false, ..opts };
     let pdf_raw = render_pdf_pages(&scenes, &uncompressed_opts).map_err(|e| format!("uncompressed multipage PDF: {e}"))?;
     let parsed_raw = parse_and_verify_pdf(&pdf_raw)?;
-    assert_eq!(parsed_raw.streams[0].2, parsed.streams[0].2);
-    assert_eq!(parsed_raw.streams[1].2, parsed.streams[1].2);
+    let raw_page_streams = parsed_raw.page_content_streams();
+    assert_eq!(raw_page_streams.len(), 2, "expected 2 uncompressed page streams");
+    assert_eq!(raw_page_streams[0].2, page_streams[0].2);
+    assert_eq!(raw_page_streams[1].2, page_streams[1].2);
 
     println!(
         "SPIKE_S2_METRICS: pages={}, total_objs={}, xref_entries={}, compressed_bytes={}, uncompressed_bytes={}, p1_stream_bytes={}, p2_stream_bytes={}, render_ms={:.3}",
@@ -272,8 +288,8 @@ fn spike_s2_selectable_vector_pdf_greek_super_sub_rotation_and_xref_fidelity() -
         parsed.xref_offsets.len(),
         pdf_a.len(),
         pdf_raw.len(),
-        parsed.streams[0].2.len(),
-        parsed.streams[1].2.len(),
+        page_streams[0].2.len(),
+        page_streams[1].2.len(),
         elapsed_ms
     );
     Ok(())
@@ -287,7 +303,8 @@ fn spike_s2_cmyk_and_grayscale_color_spaces() -> Result<(), String> {
     let cmyk_bytes = render_pdf_pages(&scenes, &cmyk_opts).map_err(|e| format!("CMYK PDF: {e}"))?;
     assert_eq!(cmyk_bytes, render_pdf_pages(&scenes, &cmyk_opts).map_err(|e| format!("CMYK det: {e}"))?);
     let cmyk_parsed = parse_and_verify_pdf(&cmyk_bytes)?;
-    let cmyk_stream = String::from_utf8(cmyk_parsed.streams[0].2.clone()).map_err(|e| format!("UTF-8 CMYK: {e}"))?;
+    let cmyk_pages = cmyk_parsed.page_content_streams();
+    let cmyk_stream = String::from_utf8(cmyk_pages[0].2.clone()).map_err(|e| format!("UTF-8 CMYK: {e}"))?;
     assert!(cmyk_stream.contains(" k\n"), "CMYK fill operator `k` missing");
     assert!(cmyk_stream.contains(" K "), "CMYK stroke operator `K` missing");
     assert!(!cmyk_stream.contains(" rg\n"), "CMYK stream must not emit sRGB `rg`");
@@ -298,7 +315,8 @@ fn spike_s2_cmyk_and_grayscale_color_spaces() -> Result<(), String> {
     let gray_bytes = render_pdf_pages(&scenes, &gray_opts).map_err(|e| format!("Grayscale PDF: {e}"))?;
     assert_eq!(gray_bytes, render_pdf_pages(&scenes, &gray_opts).map_err(|e| format!("Grayscale det: {e}"))?);
     let gray_parsed = parse_and_verify_pdf(&gray_bytes)?;
-    let gray_stream = String::from_utf8(gray_parsed.streams[0].2.clone()).map_err(|e| format!("UTF-8 Grayscale: {e}"))?;
+    let gray_pages = gray_parsed.page_content_streams();
+    let gray_stream = String::from_utf8(gray_pages[0].2.clone()).map_err(|e| format!("UTF-8 Grayscale: {e}"))?;
     assert!(gray_stream.contains(" g\n"), "Grayscale fill operator `g` missing");
     assert!(gray_stream.contains(" G "), "Grayscale stroke operator `G` missing");
     assert!(!gray_stream.contains(" rg\n"), "Grayscale stream must not emit sRGB `rg`");
@@ -317,8 +335,9 @@ fn spike_s2_outline_text_mode_emits_vector_paths_without_text_operators() -> Res
     assert_eq!(pdf_a, pdf_b, "outlined PDF must be deterministic");
 
     let parsed = parse_and_verify_pdf(&pdf_a)?;
-    let s1 = String::from_utf8(parsed.streams[0].2.clone()).map_err(|e| format!("UTF-8 s1: {e}"))?;
-    let s2 = String::from_utf8(parsed.streams[1].2.clone()).map_err(|e| format!("UTF-8 s2: {e}"))?;
+    let page_streams = parsed.page_content_streams();
+    let s1 = String::from_utf8(page_streams[0].2.clone()).map_err(|e| format!("UTF-8 s1: {e}"))?;
+    let s2 = String::from_utf8(page_streams[1].2.clone()).map_err(|e| format!("UTF-8 s2: {e}"))?;
 
     for s in [&s1, &s2] {
         assert!(!s.contains("\nBT\n") && !s.starts_with("BT\n"), "outline_text=true must not emit BT");
@@ -352,7 +371,8 @@ fn spike_s2_error_guards_and_unbalanced_clip_safety() -> Result<(), String> {
     }));
     let bytes = render_pdf(&unbal, &PdfExportOptions::default()).map_err(|e| format!("unbalanced clip: {e}"))?;
     let parsed = parse_and_verify_pdf(&bytes)?;
-    let stream = String::from_utf8(parsed.streams[0].2.clone()).map_err(|e| format!("UTF-8 stream: {e}"))?;
+    let page_streams = parsed.page_content_streams();
+    let stream = String::from_utf8(page_streams[0].2.clone()).map_err(|e| format!("UTF-8 stream: {e}"))?;
     let q_count = stream.lines().filter(|l| *l == "q").count();
     let big_q_count = stream.lines().filter(|l| *l == "Q").count();
     assert_eq!(q_count, big_q_count, "PDF q/Q graphics state stack must always balance");
