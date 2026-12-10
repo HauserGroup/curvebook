@@ -17,11 +17,31 @@ The [`Windows Store package`](../../.github/workflows/windows-store.yml) workflo
 
 ## Authenticode signing for standalone `.msi` (`R8.11`)
 
-Standalone `x64` and `arm64` `.msi` installers are built by [`packaging/windows/package.ps1`](../../packaging/windows/package.ps1) in [`.github/workflows/release.yml`](../../.github/workflows/release.yml) (signing steps are guarded against weekly scheduled runs). If/when CA-trusted Authenticode signing is added under [`R8.11`](../ROADMAP.md#r811-windows-authenticode-signing-after-beta):
+Standalone `x64` and `arm64` `.msi` installers are built by [`packaging/windows/package.ps1`](../../packaging/windows/package.ps1) and signed by [`packaging/windows/sign.ps1`](../../packaging/windows/sign.ps1) inside the approval-gated `windows-sign` job (`environment: release`) of [`.github/workflows/release.yml`](../../.github/workflows/release.yml). Signing steps are guarded against weekly scheduled runs and manual Alpha runs.
 
-- Store signing credentials (Azure Trusted Signing via OIDC or a hardware/cloud-held CA certificate — never a self-signed cert) in a protected GitHub `release` environment with required reviewers, never repository-wide secrets.
-- Sign `curvebook.exe`, `curvebook-cli.exe`, and each `.msi` (`x64`, `arm64`) with SHA-256 and RFC 3161 timestamps, verify every signature in CI (`signtool verify /pa` / `Get-AuthenticodeSignature`), and fail closed if credentials are missing on non-Alpha runs.
-- Verify publisher trust and SmartScreen / Smart App Control behaviour on clean Windows 11 machines ([`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), then update [`releasing.md`](releasing.md) and [`get-started.md`](../reference/get-started.md).
+`sign.ps1` supports three Authenticode backends (checked in order):
+
+1. **PFX certificate** (`WINDOWS_CERTIFICATE`, optional `WINDOWS_CERTIFICATE_PASSWORD`),
+2. **Azure Trusted Signing** (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_CERT_PROFILE`),
+3. **Certum Code Signing in the Cloud / SimplySign** (`CERTUM_EMAIL`, `CERTUM_TOTP_SECRET`, optional `CERTUM_CARD`, optional `CERTUM_ALIAS`), invoked through pinned `ebourg/jsign` (`--storetype CERTUMCLOUD`) with credentials passed via `env:` (never argv) and RFC 3161 timestamping (`http://time.certum.pl`, fallback `http://timestamp.digicert.com`).
+
+### Configuring Certum Cloud signing in GitHub Actions
+
+Store all signing credentials strictly inside **Settings → Environments → `release`** (with required reviewers enabled and deployment branches/tags restricted to `main` and `v*` — never as repository-wide secrets):
+
+| Kind | Name | Value |
+|---|---|---|
+| Environment secret | `CERTUM_EMAIL` | Certum SimplySign account email |
+| Environment secret | `CERTUM_TOTP_SECRET` | Base32 HMAC-SHA256 TOTP seed (or full `otpauth://...` URI) from the SimplySign pairing QR code — treat as a private key |
+| Environment secret *(optional)* | `CERTUM_CARD` | 16-digit virtual card number (only needed if the account holds multiple active cards) |
+| Environment secret *(optional)* | `CERTUM_ALIAS` | Certificate CN or SHA-1 fingerprint prefix (only needed if the card holds multiple certificates) |
+| Environment variable | `WINDOWS_SIGNING_ENABLED` | `true` (enforces fail-closed signing on non-Alpha releases) |
+
+Operational notes:
+
+- `windows-sign` sets `max-parallel: 1` because Certum accepts each 30-second TOTP code only once; `x64` and `arm64` therefore never authenticate concurrently. `package.ps1` shares a temporary Jsign OAuth token cache across the `.exe` and `.msi` signing calls within each architecture job and deletes that cache directory in `finally`.
+- Every signed `curvebook.exe`, `curvebook-cli.exe`, and `.msi` is verified immediately in `windows-sign` via both `signtool.exe verify /pa /v` and `Get-AuthenticodeSignature` (requiring `Status == Valid` and an RFC 3161 `TimeStamperCertificate`), and verified again after MSI installation on clean `windows-latest` / `windows-11-arm` VMs via `packaging/windows/smoke-test.ps1 -RequireSigned`.
+- Once the first signed release is verified on clean Windows 11 `x64`/`arm64` machines ([`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), update [`releasing.md`](releasing.md) and [`get-started.md`](../reference/get-started.md) to reflect signed `.msi` status.
 
 ## References
 
