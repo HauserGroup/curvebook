@@ -510,7 +510,10 @@ fn r2_s07_09_apply_style_from_selective_respects_individual_toggles() {
 
     // 1. Only palette enabled: frame/axes & error/legend remain unchanged.
     let mut only_palette = base_target();
-    only_palette.apply_style_from_selective(&donor, true, false, false);
+    let _ = only_palette.apply_style_from_selective(
+        &donor,
+        curvebook_doc::StyleCopyGroups { palette: true, frame_and_axes: false, error_bars_and_legend: false, marks_and_annotations: false },
+    );
     assert_eq!(only_palette.palette, PaletteId::PaulTolVibrant);
     assert_eq!(only_palette.frame_preset, FramePreset::OpenL);
     assert!((only_palette.x_axis.stroke_width_pt - 1.0).abs() < 1e-12);
@@ -519,7 +522,10 @@ fn r2_s07_09_apply_style_from_selective_respects_individual_toggles() {
 
     // 2. Only frame/axes enabled: palette & error/legend remain unchanged.
     let mut only_frame = base_target();
-    only_frame.apply_style_from_selective(&donor, false, true, false);
+    let _ = only_frame.apply_style_from_selective(
+        &donor,
+        curvebook_doc::StyleCopyGroups { palette: false, frame_and_axes: true, error_bars_and_legend: false, marks_and_annotations: false },
+    );
     assert_eq!(only_frame.palette, PaletteId::OkabeIto);
     assert_eq!(only_frame.frame_preset, FramePreset::PlainBoxed);
     assert_eq!(only_frame.canvas_size_pt, SizePt::new(320.0, 240.0));
@@ -529,7 +535,10 @@ fn r2_s07_09_apply_style_from_selective_respects_individual_toggles() {
 
     // 3. Only error bars / legend enabled: palette & frame/axes remain unchanged.
     let mut only_eb_legend = base_target();
-    only_eb_legend.apply_style_from_selective(&donor, false, false, true);
+    let _ = only_eb_legend.apply_style_from_selective(
+        &donor,
+        curvebook_doc::StyleCopyGroups { palette: false, frame_and_axes: false, error_bars_and_legend: true, marks_and_annotations: false },
+    );
     assert_eq!(only_eb_legend.palette, PaletteId::OkabeIto);
     assert_eq!(only_eb_legend.frame_preset, FramePreset::OpenL);
     assert!(only_eb_legend.legend.bordered);

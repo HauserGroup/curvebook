@@ -783,7 +783,7 @@ Registered commands: 130
 - **Menu:** `Change/Apply Style From`
 - **Summary:** Copy visual styling (palette, frame, axis styling, legend, and series appearances) from a donor graph.
 - **Beginner note:** Copies the visual style of another graph sheet onto this graph without changing its data.
-- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `sheet_id` (string|null), `target_sheet_ids` (array|null)
+- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `graph.create` — New Graph
 

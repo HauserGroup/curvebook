@@ -724,6 +724,8 @@ pub struct ApplyStyleFromState {
     pub clone_palette: bool,
     pub clone_frame_and_axes: bool,
     pub clone_error_bars_and_legend: bool,
+    #[serde(default)]
+    pub clone_marks_and_annotations: bool,
 }
 
 impl ApplyStyleFromState {
@@ -751,6 +753,7 @@ impl ApplyStyleFromState {
         self.clone_palette = true;
         self.clone_frame_and_axes = true;
         self.clone_error_bars_and_legend = true;
+        self.clone_marks_and_annotations = true;
 
         self.donor_candidates = if let [single] = self.target_graph_ids.as_slice() {
             self.target_candidates.iter().filter(|(id, _)| id != single).cloned().collect()
@@ -763,25 +766,58 @@ impl ApplyStyleFromState {
         self.donor_graph_id = self.donor_candidates.first().map(|(id, _)| id.clone());
     }
 
+    /// Return the currently toggled four-group copy switches (`F6.1`).
+    #[must_use]
+    pub const fn style_copy_groups(&self) -> curvebook_doc::StyleCopyGroups {
+        curvebook_doc::StyleCopyGroups {
+            palette: self.clone_palette,
+            frame_and_axes: self.clone_frame_and_axes,
+            error_bars_and_legend: self.clone_error_bars_and_legend,
+            marks_and_annotations: self.clone_marks_and_annotations,
+        }
+    }
+
     /// Preview the styled [`GraphSpec`] without mutating target data bindings.
     #[must_use]
     pub fn preview_applied_spec(&self, doc: &ProjectDocument) -> Option<GraphSpec> {
         let target = doc.graph_sheet(self.target_graph_id.as_ref()?)?;
         let donor = doc.graph_sheet(self.donor_graph_id.as_ref()?)?;
         let mut preview = target.spec.clone();
-        preview.apply_style_from(&donor.spec);
-        if !self.clone_palette {
-            preview.palette = target.spec.palette;
-        }
-        if !self.clone_frame_and_axes {
-            preview.frame_preset = target.spec.frame_preset;
-            preview.x_axis.stroke_width_pt = target.spec.x_axis.stroke_width_pt;
-            preview.y_axis.stroke_width_pt = target.spec.y_axis.stroke_width_pt;
-        }
-        if !self.clone_error_bars_and_legend {
-            preview.legend = target.spec.legend;
-        }
+        let _ = preview.apply_style_from_selective(&donor.spec, self.style_copy_groups());
         Some(preview)
+    }
+
+    /// Preview how many target series- and element-level overrides will be preserved across
+    /// the currently selected target graph(s) (`F6.1`).
+    #[must_use]
+    pub fn preview_preserved_override_count(&self, doc: &ProjectDocument) -> usize {
+        let Some(donor_id) = self.donor_graph_id.as_ref() else {
+            return 0;
+        };
+        let Some(donor) = doc.graph_sheet(donor_id) else {
+            return 0;
+        };
+        let groups = self.style_copy_groups();
+        let targets: Vec<&SheetId> = if !self.target_graph_ids.is_empty() {
+            self.target_graph_ids.iter().collect()
+        } else if let Some(tid) = self.target_graph_id.as_ref() {
+            vec![tid]
+        } else {
+            Vec::new()
+        };
+        let is_batch = targets.len() > 1;
+        let mut total: usize = 0;
+        for tid in targets {
+            if is_batch && tid == donor_id {
+                continue;
+            }
+            if let Some(target) = doc.graph_sheet(tid) {
+                let mut preview = target.spec.clone();
+                let outcome = preview.apply_style_from_selective(&donor.spec, groups);
+                total = total.saturating_add(outcome.preserved_override_count);
+            }
+        }
+        total
     }
 
     /// Emit `graph.applyStyleFrom` command intent.
@@ -793,6 +829,7 @@ impl ApplyStyleFromState {
             "clone_palette": self.clone_palette,
             "clone_frame_and_axes": self.clone_frame_and_axes,
             "clone_error_bars_and_legend": self.clone_error_bars_and_legend,
+            "clone_marks_and_annotations": self.clone_marks_and_annotations,
         });
         let obj = payload.as_object_mut()?;
         if self.target_graph_ids.len() > 1 {

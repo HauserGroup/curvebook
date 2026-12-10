@@ -5,6 +5,7 @@
 //! (`F2.7` defaults cascade: built-in profile -> project -> graph -> series -> element).
 
 use crate::error::DocError;
+use crate::graph::{DiagnosticPlotKind, GraphKind};
 
 /// Versioned figure-style profile governing built-in defaults and legacy drawing behaviour (`F2.11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -299,4 +300,127 @@ fn validate_positive_opt(field: &'static str, value: Option<f64>) -> Result<(), 
         return Err(DocError::InvalidGraphSpec { field, reason: "figure_style dimension must be finite and > 0" });
     }
     Ok(())
+}
+
+/// Concrete built-in default values for every [`FigureStyle`] role given a [`FigureStyleProfile`]
+/// and [`GraphKind`] (`F2.1`, `F2.11`, `F6.1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FigureStyleDefaults {
+    /// Graph title font size in PostScript points.
+    pub title_pt: f64,
+    /// Axis title font size in PostScript points.
+    pub axis_title_pt: f64,
+    /// Axis tick and category label font size in PostScript points.
+    pub tick_pt: f64,
+    /// Legend entry font size in PostScript points.
+    pub legend_pt: f64,
+    /// Annotation font size in PostScript points.
+    pub annotation_pt: f64,
+    /// Dense text font size in PostScript points.
+    pub dense_pt: f64,
+    /// Layout panel badge font size in PostScript points.
+    pub badge_pt: f64,
+    /// Axis spine and tick stroke width in PostScript points.
+    pub axis_pt: f64,
+    /// Axis tick mark length in PostScript points.
+    pub tick_length_pt: f64,
+    /// Error bar stroke width in PostScript points.
+    pub error_bar_pt: f64,
+    /// Error bar cap width in PostScript points.
+    pub error_cap_width_pt: f64,
+    /// Data line stroke width in PostScript points.
+    pub data_line_pt: f64,
+    /// Fitted curve stroke width in PostScript points.
+    pub fit_curve_pt: f64,
+    /// Reference line stroke width in PostScript points.
+    pub reference_pt: f64,
+    /// Gridline stroke width in PostScript points.
+    pub grid_pt: f64,
+    /// Arrow and loading-vector stroke width in PostScript points.
+    pub arrow_pt: f64,
+    /// Plain leader line stroke width in PostScript points.
+    pub leader_pt: f64,
+    /// Default marker diameter in PostScript points.
+    pub marker_diameter_pt: f64,
+    /// Default marker outline width in PostScript points.
+    pub marker_outline_pt: f64,
+    /// Extra-small spacing step in PostScript points.
+    pub spacing_xs_pt: f64,
+    /// Small spacing step in PostScript points.
+    pub spacing_sm_pt: f64,
+    /// Medium spacing step in PostScript points.
+    pub spacing_md_pt: f64,
+    /// Large spacing step in PostScript points.
+    pub spacing_lg_pt: f64,
+    /// Extra-large spacing step in PostScript points.
+    pub spacing_xl_pt: f64,
+}
+
+/// Canonical built-in `UnifiedV1` defaults shared across all graph families.
+pub const UNIFIED_V1_DEFAULTS: FigureStyleDefaults = FigureStyleDefaults {
+    title_pt: 12.0,
+    axis_title_pt: 10.0,
+    tick_pt: 8.5,
+    legend_pt: 8.5,
+    annotation_pt: 8.5,
+    dense_pt: 7.5,
+    badge_pt: 12.0,
+    axis_pt: 1.0,
+    tick_length_pt: 4.0,
+    error_bar_pt: 1.0,
+    error_cap_width_pt: 4.0,
+    data_line_pt: 1.0,
+    fit_curve_pt: 1.5,
+    reference_pt: 0.75,
+    grid_pt: 0.5,
+    arrow_pt: 1.0,
+    leader_pt: 0.5,
+    marker_diameter_pt: 5.0,
+    marker_outline_pt: 1.0,
+    spacing_xs_pt: 2.0,
+    spacing_sm_pt: 4.0,
+    spacing_md_pt: 6.0,
+    spacing_lg_pt: 8.0,
+    spacing_xl_pt: 12.0,
+};
+
+const LEGACY_V1_BASE_DEFAULTS: FigureStyleDefaults = FigureStyleDefaults { badge_pt: 11.5, arrow_pt: 1.25, leader_pt: 0.65, ..UNIFIED_V1_DEFAULTS };
+
+/// Resolve the built-in effective default values for `(profile, kind)` (`F2.11`, `F6.1`).
+///
+/// Mirrors `curvebook_chart::UNIFIED_V1_STYLE` and `curvebook_chart::legacy_figure_style_for_family`
+/// so cross-profile and cross-family style copying compares identical effective defaults.
+#[must_use]
+pub const fn figure_style_defaults(profile: FigureStyleProfile, kind: GraphKind) -> FigureStyleDefaults {
+    match profile {
+        FigureStyleProfile::UnifiedV1 => UNIFIED_V1_DEFAULTS,
+        FigureStyleProfile::LegacyV1 => match kind {
+            GraphKind::Xy => FigureStyleDefaults { data_line_pt: 1.5, ..LEGACY_V1_BASE_DEFAULTS },
+            GraphKind::PartsOfWhole => FigureStyleDefaults { tick_pt: 8.0, axis_pt: 0.9, data_line_pt: 0.9, ..LEGACY_V1_BASE_DEFAULTS },
+            GraphKind::Survival => FigureStyleDefaults { data_line_pt: 1.8, ..LEGACY_V1_BASE_DEFAULTS },
+            GraphKind::Histogram => FigureStyleDefaults { data_line_pt: 0.9, fit_curve_pt: 1.8, ..LEGACY_V1_BASE_DEFAULTS },
+            GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot) => FigureStyleDefaults { arrow_pt: 1.35, legend_pt: 7.5, ..LEGACY_V1_BASE_DEFAULTS },
+            GraphKind::Column
+            | GraphKind::Grouped
+            | GraphKind::Contingency
+            | GraphKind::MultipleVariables
+            | GraphKind::Diagnostic(
+                DiagnosticPlotKind::Dendrogram
+                | DiagnosticPlotKind::GapStatisticPlot
+                | DiagnosticPlotKind::RocCurve
+                | DiagnosticPlotKind::ForestPlot
+                | DiagnosticPlotKind::Heatmap
+                | DiagnosticPlotKind::ParameterCorrelationHeatmap
+                | DiagnosticPlotKind::Volcano
+                | DiagnosticPlotKind::BlandAltman
+                | DiagnosticPlotKind::ResidualPlot
+                | DiagnosticPlotKind::NormalQqPlot
+                | DiagnosticPlotKind::HomoscedasticityPlot
+                | DiagnosticPlotKind::ActualVsPredictedPlot
+                | DiagnosticPlotKind::ResidualVsRowPlot
+                | DiagnosticPlotKind::LognormalQqPlot
+                | DiagnosticPlotKind::EstimationPlot,
+            ) => LEGACY_V1_BASE_DEFAULTS,
+        },
+    }
 }

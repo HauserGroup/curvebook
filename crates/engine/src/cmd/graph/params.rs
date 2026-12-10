@@ -418,6 +418,12 @@ pub struct GraphApplyStyleFromParams {
     /// Copy error bar and legend settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_error_bars_and_legend: Option<bool>,
+    /// Copy marker geometry, data/fit/reference/arrow/leader strokes, annotation/dense type roles, and spacing scale.
+    ///
+    /// When omitted (`None`): defaults to `false` if any of the three legacy flags was explicitly set
+    /// (preserving older selective calls and journal replays), or `true` when all four flags are omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_marks_and_annotations: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

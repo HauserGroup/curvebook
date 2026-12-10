@@ -105,6 +105,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         ("apply_style.clone_palette", "Clone Palette & Swatches", asf.clone_palette),
         ("apply_style.clone_frame_and_axes", "Clone Frame & Axis Styling", asf.clone_frame_and_axes),
         ("apply_style.clone_error_bars_and_legend", "Clone Error Bars & Legend", asf.clone_error_bars_and_legend),
+        ("apply_style.clone_marks_and_annotations", tr(gctx.locale, "r13.apply_style.clone_marks_and_annotations"), asf.clone_marks_and_annotations),
     ] {
         let mut cur = val;
         let chk = ui.checkbox(&mut cur, lbl);
@@ -112,5 +113,15 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         if chk.changed() {
             gctx.intents.push(UiIntent::DialogWidgetClick { widget_id: (wid).into() });
         }
+    }
+
+    let preserved = asf.preview_preserved_override_count(gctx.app.document());
+    if preserved > 0 {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!("{} ({preserved})", tr(gctx.locale, "r13.apply_style.preserved_overrides")))
+                .small()
+                .color(gctx.tokens.text_muted),
+        );
     }
 }

@@ -367,3 +367,71 @@ impl From<ResolvedFigureStyle> for FigureTypography {
         style.typography()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::figure_style_defaults;
+
+    #[test]
+    fn doc_defaults_match_chart_resolved_style_for_all_families() {
+        let all_kinds = [
+            GraphKind::Xy,
+            GraphKind::Column,
+            GraphKind::Grouped,
+            GraphKind::Contingency,
+            GraphKind::PartsOfWhole,
+            GraphKind::Survival,
+            GraphKind::Histogram,
+            GraphKind::MultipleVariables,
+            GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram),
+            GraphKind::Diagnostic(DiagnosticPlotKind::GapStatisticPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve),
+            GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap),
+            GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap),
+            GraphKind::Diagnostic(DiagnosticPlotKind::Volcano),
+            GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman),
+            GraphKind::Diagnostic(DiagnosticPlotKind::ResidualPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::NormalQqPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::HomoscedasticityPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::ActualVsPredictedPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::ResidualVsRowPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::LognormalQqPlot),
+            GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot),
+        ];
+
+        for kind in all_kinds {
+            for (profile, chart) in
+                [(FigureStyleProfile::UnifiedV1, UNIFIED_V1_STYLE), (FigureStyleProfile::LegacyV1, legacy_figure_style_for_family(kind))]
+            {
+                let doc = figure_style_defaults(profile, kind);
+                assert_eq!(doc.title_pt, chart.title_pt);
+                assert_eq!(doc.axis_title_pt, chart.axis_title_pt);
+                assert_eq!(doc.tick_pt, chart.tick_pt);
+                assert_eq!(doc.legend_pt, chart.legend_pt);
+                assert_eq!(doc.annotation_pt, chart.annotation_pt);
+                assert_eq!(doc.dense_pt, chart.dense_pt);
+                assert_eq!(doc.badge_pt, chart.badge_pt);
+                assert_eq!(doc.axis_pt, chart.axis_pt);
+                assert_eq!(doc.tick_length_pt, chart.tick_length_pt);
+                assert_eq!(doc.error_bar_pt, chart.error_bar_pt);
+                assert_eq!(doc.error_cap_width_pt, chart.error_cap_width_pt);
+                assert_eq!(doc.data_line_pt, chart.data_line_pt);
+                assert_eq!(doc.fit_curve_pt, chart.fit_curve_pt);
+                assert_eq!(doc.reference_pt, chart.reference_pt);
+                assert_eq!(doc.grid_pt, chart.grid_pt);
+                assert_eq!(doc.arrow_pt, chart.arrow_pt);
+                assert_eq!(doc.leader_pt, chart.leader_pt);
+                assert_eq!(doc.marker_diameter_pt, chart.marker_diameter_pt);
+                assert_eq!(doc.marker_outline_pt, chart.marker_outline_pt);
+                assert_eq!(doc.spacing_xs_pt, chart.spacing_xs_pt);
+                assert_eq!(doc.spacing_sm_pt, chart.spacing_sm_pt);
+                assert_eq!(doc.spacing_md_pt, chart.spacing_md_pt);
+                assert_eq!(doc.spacing_lg_pt, chart.spacing_lg_pt);
+                assert_eq!(doc.spacing_xl_pt, chart.spacing_xl_pt);
+            }
+        }
+    }
+}

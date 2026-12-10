@@ -1037,9 +1037,13 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
 }
 
 pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyStyleFromParams) -> Result<CommandOutcome, EngineError> {
-    let clone_palette = params.clone_palette.unwrap_or(true);
-    let clone_frame_and_axes = params.clone_frame_and_axes.unwrap_or(true);
-    let clone_error_bars_and_legend = params.clone_error_bars_and_legend.unwrap_or(true);
+    let any_legacy_flag_set = params.clone_palette.is_some() || params.clone_frame_and_axes.is_some() || params.clone_error_bars_and_legend.is_some();
+    let groups = curvebook_doc::StyleCopyGroups {
+        palette: params.clone_palette.unwrap_or(true),
+        frame_and_axes: params.clone_frame_and_axes.unwrap_or(true),
+        error_bars_and_legend: params.clone_error_bars_and_legend.unwrap_or(true),
+        marks_and_annotations: params.clone_marks_and_annotations.unwrap_or(!any_legacy_flag_set),
+    };
     let donor_id = parse_sheet_id(&params.donor_sheet_id)?;
     let donor_spec = require_graph_sheet(ctx.session.document(), &donor_id)?.spec.clone();
 
@@ -1068,13 +1072,15 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
 
     let mut skipped_ids: Vec<String> = Vec::new();
     let mut validated_updates: Vec<(curvebook_doc::SheetId, GraphSpec)> = Vec::new();
+    let mut total_preserved_overrides: usize = 0;
     for tid in deduped {
         if has_batch && tid == donor_id {
             skipped_ids.push(tid.as_str().to_owned());
             continue;
         }
         let mut updated = require_graph_sheet(ctx.session.document(), &tid)?.spec.clone();
-        updated.apply_style_from_selective(&donor_spec, clone_palette, clone_frame_and_axes, clone_error_bars_and_legend);
+        let outcome = updated.apply_style_from_selective(&donor_spec, groups);
+        total_preserved_overrides = total_preserved_overrides.saturating_add(outcome.preserved_override_count);
         validate_graph_spec_in_doc(ctx.session.document(), &tid, &updated)?;
         validated_updates.push((tid, updated));
     }
@@ -1091,11 +1097,12 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
     let (primary_target_id, primary_source_sheet_id) =
         first_target.unwrap_or_else(|| (donor_id.as_str().to_owned(), donor_spec.primary_source_sheet_id.as_str().to_owned()));
     let mutated = !applied_ids.is_empty();
-    let msg = if let [only_id] = applied_ids.as_slice() {
+    let base_msg = if let [only_id] = applied_ids.as_slice() {
         format!("applied style from `{donor_id}` to `{only_id}`")
     } else {
         format!("applied style from `{donor_id}` to {} graph(s)", applied_ids.len())
     };
+    let msg = if total_preserved_overrides > 0 { format!("{base_msg} (kept {total_preserved_overrides} target override(s))") } else { base_msg };
     Ok(CommandOutcome {
         command_id: String::from("graph.applyStyleFrom"),
         mutated,
@@ -1106,9 +1113,11 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
             "skipped_sheet_ids": skipped_ids,
             "donor_sheet_id": donor_id.as_str(),
             "primary_source_sheet_id": primary_source_sheet_id,
-            "clone_palette": clone_palette,
-            "clone_frame_and_axes": clone_frame_and_axes,
-            "clone_error_bars_and_legend": clone_error_bars_and_legend,
+            "clone_palette": groups.palette,
+            "clone_frame_and_axes": groups.frame_and_axes,
+            "clone_error_bars_and_legend": groups.error_bars_and_legend,
+            "clone_marks_and_annotations": groups.marks_and_annotations,
+            "preserved_override_count": total_preserved_overrides,
         }),
         warnings: Vec::new(),
     })

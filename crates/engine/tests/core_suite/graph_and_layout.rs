@@ -2822,3 +2822,209 @@ fn graph_update_figure_style_single_batch_and_undo() {
     let out_noop = ok_cmd(&mut session, "graph.updateFigureStyle", json!({ "all_graphs": true }));
     assert!(!out_noop.mutated);
 }
+
+#[test]
+fn graph_apply_style_from_four_groups_isolation_and_full_copy() {
+    let ds = seed_two_group_col("d-4g");
+    let mut doc = ProjectDocument::new("FourGroups").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut donor = GraphSheet::new_uninitialized_for_data("g-donor", &ds).unwrap();
+    donor.spec.palette = PaletteId::PaulTolVibrant;
+    donor.spec.paper_fill = Some(Rgba8::rgba(245, 245, 245, 255));
+    donor.spec.canvas_size_pt = curvebook_doc::SizePt::new(300.0, 210.0);
+    donor.spec.frame_preset = FramePreset::PlainBoxed;
+    donor.spec.figure_style.type_roles.title_pt = Some(13.0);
+    donor.spec.figure_style.type_roles.tick_pt = Some(9.0);
+    donor.spec.figure_style.stroke_roles.axis_pt = Some(1.4);
+    donor.spec.figure_style.stroke_roles.grid_pt = Some(0.6);
+    donor.spec.legend.visible = false;
+    donor.spec.legend.bordered = true;
+    donor.spec.figure_style.type_roles.legend_pt = Some(7.0);
+    donor.spec.figure_style.stroke_roles.error_bar_pt = Some(1.3);
+    donor.spec.figure_style.marker_role.diameter_pt = Some(6.5);
+    donor.spec.figure_style.stroke_roles.data_line_pt = Some(1.6);
+    donor.spec.figure_style.stroke_roles.arrow_pt = Some(1.4);
+    donor.spec.figure_style.type_roles.annotation_pt = Some(9.5);
+    donor.spec.figure_style.spacing.md_pt = Some(8.0);
+    doc.add_graph_sheet(donor).unwrap();
+
+    for id in ["g-pal", "g-frame", "g-eb", "g-marks", "g-full"] {
+        doc.add_graph_sheet(GraphSheet::new_uninitialized_for_data(id, &ds).unwrap()).unwrap();
+    }
+    let mut session = Session::from_document(doc);
+
+    // 1. Palette only
+    ok_cmd(
+        &mut session,
+        "graph.applyStyleFrom",
+        json!({ "sheet_id": "g-pal", "donor_sheet_id": "g-donor", "clone_palette": true, "clone_frame_and_axes": false, "clone_error_bars_and_legend": false, "clone_marks_and_annotations": false }),
+    );
+    assert_eq!(gs(&session, "g-pal").spec.palette, PaletteId::PaulTolVibrant);
+    assert_eq!(gs(&session, "g-pal").spec.figure_style.type_roles.title_pt, None);
+    assert_eq!(gs(&session, "g-pal").spec.figure_style.marker_role.diameter_pt, None);
+
+    // 2. Frame & axes only
+    ok_cmd(
+        &mut session,
+        "graph.applyStyleFrom",
+        json!({ "sheet_id": "g-frame", "donor_sheet_id": "g-donor", "clone_palette": false, "clone_frame_and_axes": true, "clone_error_bars_and_legend": false, "clone_marks_and_annotations": false }),
+    );
+    let g_frame = &gs(&session, "g-frame").spec;
+    assert_eq!(g_frame.palette, PaletteId::OkabeIto);
+    assert_eq!(g_frame.figure_style.type_roles.title_pt, Some(13.0));
+    assert_eq!(g_frame.figure_style.type_roles.tick_pt, Some(9.0));
+    assert_eq!(g_frame.figure_style.stroke_roles.axis_pt, Some(1.4));
+    assert_eq!(g_frame.figure_style.type_roles.legend_pt, None);
+    assert_eq!(g_frame.figure_style.marker_role.diameter_pt, None);
+
+    // 3. Error bars & legend only
+    ok_cmd(
+        &mut session,
+        "graph.applyStyleFrom",
+        json!({ "sheet_id": "g-eb", "donor_sheet_id": "g-donor", "clone_palette": false, "clone_frame_and_axes": false, "clone_error_bars_and_legend": true, "clone_marks_and_annotations": false }),
+    );
+    let g_eb = &gs(&session, "g-eb").spec;
+    assert_eq!(g_eb.figure_style.type_roles.legend_pt, Some(7.0));
+    assert_eq!(g_eb.figure_style.stroke_roles.error_bar_pt, Some(1.3));
+    assert_eq!(g_eb.figure_style.type_roles.title_pt, None);
+    assert_eq!(g_eb.figure_style.marker_role.diameter_pt, None);
+
+    // 4. Marks & annotations only
+    ok_cmd(
+        &mut session,
+        "graph.applyStyleFrom",
+        json!({ "sheet_id": "g-marks", "donor_sheet_id": "g-donor", "clone_palette": false, "clone_frame_and_axes": false, "clone_error_bars_and_legend": false, "clone_marks_and_annotations": true }),
+    );
+    let g_marks = &gs(&session, "g-marks").spec;
+    assert_eq!(g_marks.palette, PaletteId::OkabeIto);
+    assert_eq!(g_marks.figure_style.type_roles.title_pt, None);
+    assert_eq!(g_marks.figure_style.type_roles.legend_pt, None);
+    assert_eq!(g_marks.figure_style.marker_role.diameter_pt, Some(6.5));
+    assert_eq!(g_marks.figure_style.stroke_roles.data_line_pt, Some(1.6));
+    assert_eq!(g_marks.figure_style.stroke_roles.arrow_pt, Some(1.4));
+    assert_eq!(g_marks.figure_style.type_roles.annotation_pt, Some(9.5));
+    assert_eq!(g_marks.figure_style.spacing.md_pt, Some(8.0));
+
+    // 5. Full copy (all flags omitted -> all 4 true)
+    let out_full = ok_cmd(&mut session, "graph.applyStyleFrom", json!({ "sheet_id": "g-full", "donor_sheet_id": "g-donor" }));
+    assert_eq!(out_full.payload["clone_marks_and_annotations"], json!(true));
+    let g_full = &gs(&session, "g-full").spec;
+    assert_eq!(g_full.palette, PaletteId::PaulTolVibrant);
+    assert_eq!(g_full.figure_style.type_roles.title_pt, Some(13.0));
+    assert_eq!(g_full.figure_style.type_roles.legend_pt, Some(7.0));
+    assert_eq!(g_full.figure_style.marker_role.diameter_pt, Some(6.5));
+    assert_eq!(g_full.figure_style.spacing.md_pt, Some(8.0));
+}
+
+#[test]
+fn graph_apply_style_from_inheritance_and_cross_family_materialisation() {
+    use curvebook_doc::{FigureStyle, FigureStyleProfile, PartsOfWholeTable};
+    let ds_col = seed_two_group_col("d-col");
+    let ds_xy = xy_sheet("d-xy", "XY", "X", &[1.0, 2.0, 3.0], &[("Y", &[2.0, 4.0, 6.0])]);
+    let ds_pow = DataSheet::new("d-pow", "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 3).unwrap())).unwrap();
+    let mut doc = ProjectDocument::new("InheritAndCrossFamily").unwrap();
+    doc.add_data_sheet(ds_col.clone()).unwrap();
+    doc.add_data_sheet(ds_xy.clone()).unwrap();
+    doc.add_data_sheet(ds_pow.clone()).unwrap();
+
+    // Same-profile inheritance carry-over: donor inherits (None), target had override (Some(14.0)) -> target becomes None.
+    let donor_u = GraphSheet::new_uninitialized_for_data("g-u-donor", &ds_col).unwrap();
+    let mut target_u = GraphSheet::new_uninitialized_for_data("g-u-target", &ds_col).unwrap();
+    target_u.spec.figure_style.type_roles.title_pt = Some(14.0);
+
+    // Mixed-profile: UnifiedV1 donor (arrow_pt=1.0, leader_pt=0.5) -> LegacyV1 XY target (arrow_pt=1.25, leader_pt=0.65, data_line_pt=1.5).
+    let mut target_leg_xy = GraphSheet::new_uninitialized_for_data("g-leg-xy", &ds_xy).unwrap();
+    target_leg_xy.spec.figure_style = FigureStyle::legacy_v1();
+
+    // Cross-family within LegacyV1: PartsOfWhole donor (tick_pt=8.0, axis_pt=0.9, data_line_pt=0.9) -> LegacyV1 XY target (tick_pt=8.5, axis_pt=1.0, data_line_pt=1.5).
+    let mut donor_leg_pow = GraphSheet::new_uninitialized_for_data("g-leg-pow", &ds_pow).unwrap();
+    donor_leg_pow.spec.figure_style = FigureStyle::legacy_v1();
+    let mut target_leg_xy2 = GraphSheet::new_uninitialized_for_data("g-leg-xy-2", &ds_xy).unwrap();
+    target_leg_xy2.spec.figure_style = FigureStyle::legacy_v1();
+
+    doc.add_graph_sheet(donor_u).unwrap();
+    doc.add_graph_sheet(target_u).unwrap();
+    doc.add_graph_sheet(target_leg_xy).unwrap();
+    doc.add_graph_sheet(donor_leg_pow).unwrap();
+    doc.add_graph_sheet(target_leg_xy2).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // 1. Inheritance carry-over when effective defaults match.
+    ok_cmd(&mut session, "graph.applyStyleFrom", json!({ "sheet_id": "g-u-target", "donor_sheet_id": "g-u-donor" }));
+    assert_eq!(gs(&session, "g-u-target").spec.figure_style.type_roles.title_pt, None);
+
+    // 2. Mixed-profile materialisation without changing target's profile.
+    ok_cmd(&mut session, "graph.applyStyleFrom", json!({ "sheet_id": "g-leg-xy", "donor_sheet_id": "g-u-donor" }));
+    let leg1 = &gs(&session, "g-leg-xy").spec.figure_style;
+    assert_eq!(leg1.profile, FigureStyleProfile::LegacyV1);
+    assert_eq!(leg1.stroke_roles.arrow_pt, Some(1.0));
+    assert_eq!(leg1.stroke_roles.leader_pt, Some(0.5));
+    assert_eq!(leg1.stroke_roles.data_line_pt, Some(1.0));
+    assert_eq!(leg1.type_roles.tick_pt, None); // both 8.5 -> stays inherited!
+
+    // 3. Cross-family LegacyV1 materialisation (PartsOfWhole -> XY).
+    ok_cmd(&mut session, "graph.applyStyleFrom", json!({ "sheet_id": "g-leg-xy-2", "donor_sheet_id": "g-leg-pow" }));
+    let leg2 = &gs(&session, "g-leg-xy-2").spec.figure_style;
+    assert_eq!(leg2.profile, FigureStyleProfile::LegacyV1);
+    assert_eq!(leg2.type_roles.tick_pt, Some(8.0));
+    assert_eq!(leg2.stroke_roles.axis_pt, Some(0.9));
+    assert_eq!(leg2.stroke_roles.data_line_pt, Some(0.9));
+    assert_eq!(leg2.type_roles.title_pt, None); // both 12.0 -> stays inherited!
+}
+
+#[test]
+fn graph_apply_style_from_journal_replay_and_preserved_overrides() {
+    let ds = seed_two_group_col("d-jr");
+    let mut doc = ProjectDocument::new("JournalAndOverrides").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut donor = GraphSheet::new_uninitialized_for_data("g-donor", &ds).unwrap();
+    donor.spec.palette = PaletteId::PaulTolVibrant;
+    donor.spec.frame_preset = FramePreset::PlainBoxed;
+    donor.spec.figure_style.marker_role.diameter_pt = Some(7.0);
+
+    let mut target_legacy_call = GraphSheet::new_uninitialized_for_data("g-legacy-call", &ds).unwrap();
+    target_legacy_call.spec.figure_style.marker_role.diameter_pt = Some(4.5);
+
+    let mut target_ov = GraphSheet::new_uninitialized_for_data("g-ov", &ds).unwrap();
+    // 1) Custom per-series fill color override (does not match OkabeIto swatch 0)
+    if let GraphicalDataObject::BarWithReplicates { fill_color, .. } = &mut target_ov.spec.series[0].gdo {
+        *fill_color = Rgba8::rgba(255, 0, 128, 255);
+    }
+    // 2) Per-series bar width override
+    target_ov.spec.series[0].bar_width_override_pt = Some(18.0);
+    // 3) Per-point override
+    target_ov.spec.point_overrides.push(curvebook_doc::PointStyleOverride {
+        series_index: 0,
+        point_index: 0,
+        size_pt: Some(9.0),
+        ..curvebook_doc::PointStyleOverride::default()
+    });
+
+    doc.add_graph_sheet(donor).unwrap();
+    doc.add_graph_sheet(target_legacy_call).unwrap();
+    doc.add_graph_sheet(target_ov).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // Older selective call omitting `clone_marks_and_annotations` -> defaults to false (journal replay safety).
+    let out_old = ok_cmd(
+        &mut session,
+        "graph.applyStyleFrom",
+        json!({ "sheet_id": "g-legacy-call", "donor_sheet_id": "g-donor", "clone_palette": false, "clone_frame_and_axes": true, "clone_error_bars_and_legend": false }),
+    );
+    assert_eq!(out_old.payload["clone_marks_and_annotations"], json!(false));
+    assert_eq!(gs(&session, "g-legacy-call").spec.frame_preset, FramePreset::PlainBoxed);
+    assert_eq!(gs(&session, "g-legacy-call").spec.figure_style.marker_role.diameter_pt, Some(4.5));
+
+    // Preserved target overrides: kept intact and counted.
+    let out_ov = ok_cmd(&mut session, "graph.applyStyleFrom", json!({ "sheet_id": "g-ov", "donor_sheet_id": "g-donor" }));
+    assert_eq!(out_ov.payload["preserved_override_count"], json!(3));
+    let ov_spec = &gs(&session, "g-ov").spec;
+    assert_eq!(ov_spec.palette, PaletteId::PaulTolVibrant);
+    assert!(
+        matches!(ov_spec.series[0].gdo, GraphicalDataObject::BarWithReplicates { fill_color, .. } if fill_color == Rgba8::rgba(255, 0, 128, 255))
+    );
+    assert_eq!(ov_spec.series[0].bar_width_override_pt, Some(18.0));
+    assert_eq!(ov_spec.point_overrides.len(), 1);
+}

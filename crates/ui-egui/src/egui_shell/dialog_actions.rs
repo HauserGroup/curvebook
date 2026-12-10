@@ -1257,6 +1257,11 @@ const DIALOG_BOOL_TOGGLES: &[DialogBoolToggle] = &[
         field: |a| &mut a.canvas_dialogs.apply_style.clone_error_bars_and_legend,
     },
     DialogBoolToggle {
+        group: DialogToggleGroup::ApplyStyle,
+        widget_id: "apply_style.clone_marks_and_annotations",
+        field: |a| &mut a.canvas_dialogs.apply_style.clone_marks_and_annotations,
+    },
+    DialogBoolToggle {
         group: DialogToggleGroup::EditParams,
         widget_id: "edit.two_group.graph_differences",
         field: |a| &mut a.canvas_dialogs.edit_params.graph_differences,
@@ -1568,6 +1573,9 @@ mod tests {
         let before_pal = app.canvas_dialogs.apply_style.clone_palette;
         assert!(apply_dialog_widget_click(&mut app, "apply_style.clone_palette").map_err(|e| e.to_string())?.is_some());
         assert_eq!(app.canvas_dialogs.apply_style.clone_palette, !before_pal);
+        let before_marks = app.canvas_dialogs.apply_style.clone_marks_and_annotations;
+        assert!(apply_dialog_widget_click(&mut app, "apply_style.clone_marks_and_annotations").map_err(|e| e.to_string())?.is_some());
+        assert_eq!(app.canvas_dialogs.apply_style.clone_marks_and_annotations, !before_marks);
 
         assert!(apply_dialog_widget_click(&mut app, "dead.legacy.widget_id").map_err(|e| e.to_string())?.is_none());
         app.canvas_dialogs.close_dialog();
