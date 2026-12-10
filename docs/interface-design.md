@@ -163,6 +163,18 @@ Visual accessibility (contrast, colour, focus visibility, target size) is in [`d
 - **I9.4 Announcements.** Results that arrive later (analysis finished, export done, save failed) MUST be announced through a live region without moving focus. *Check: review.*
 - **I9.5 Tables.** The data grid and results tables expose grid, row, and cell roles with row and column positions. *Check: review.*
 
+### 9.1 Known accessibility failure modes
+
+Check every UI pull request against these recurring `egui`/AccessKit failure modes (especially where `I9.1`–`I9.5` are review-checked):
+
+- **Unlabelled icon or custom-painted controls (`I9.2`):** Icon-only buttons, swatch pickers, and painted hit targets missing an explicit AccessKit label or tooltip matching visible intent.
+- **Visual-only state (`I9.3`):** Selected tabs, expanded disclosures, checked toggles, or disabled controls drawn differently without exposing their AccessKit state or `disabled_reason`.
+- **Broken modal focus lifecycle (`I2.3`, `I5.5`, `I9.1`):** Opening a modal without moving focus inside it, letting `Tab`/`Shift+Tab` escape behind the backdrop, or closing with `Escape` without restoring sensible focus.
+- **Truncated labels hiding full text (`I9.2`):** Ellipsized button/menu/header labels that omit full text from AccessKit.
+- **Silent async/status updates (`I9.4`):** Analysis completion, export results, or validation errors rendered only visually without updating the announced status/banner region.
+- **Table/grid navigation regressions (`I9.5`):** Data grid or results-table edits breaking grid/row/cell roles or keyboard cell traversal.
+- **Agent verification rule (`SHOULD`):** Whenever an agent takes `ui_screenshot` / `ui.screenshot` to verify a UI change, it **SHOULD** also read the AccessKit-backed `ui_inspect` / `ui.inspect` tree on the same state and check roles, labels, focus, and `disabled_reason` (remembering that `ui.inspect` and `ui.screenshot` are diagnostic aids alongside five-stage human-path `WorkflowRun` tests; see [pitfalls.md §6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)).
+
 ---
 
 ## 10. Why: cognitive load, information scent, and motor cost
@@ -211,7 +223,7 @@ The ratings across U1–U12 form CurveBook's usability profile; do not collapse 
 
 ### 11.2 Reviewing a change
 
-A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U12 and which `I` rules it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
+A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U12 and which `I` rules (including the §9.1 accessibility failure modes) it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
 
 ### 11.3 Key tasks for step counts (U9)
 
