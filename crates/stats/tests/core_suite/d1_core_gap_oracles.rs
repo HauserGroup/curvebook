@@ -335,6 +335,39 @@ fn compute_kmeans_validity_indices_matches_hand_derived_exact_fixtures() {
     }
 }
 
+/// Scatter-matrix and distance indices on Fisher's iris data against base R
+/// (`crates/stats/tests/reference/clustering_validity.R` section 5): `stats::manova` gives the SSCP
+/// matrices, Wilks' Lambda (Rubin = 1 / Lambda) and the Hotelling-Lawley trace (Friedman);
+/// `stats::cor` the point-biserial correlation; `cluster::silhouette` the mean silhouette
+/// (Charrad et al. 2014, J Stat Softw 61(6); Friedman & Rubin 1967; Milligan 1981).
+#[test]
+fn compute_kmeans_validity_indices_matches_base_r_manova_on_iris() {
+    let oracles = CaseFile::from_json_str("clustering_validity.json", include_str!("../oracles/clustering_validity.json")).unwrap();
+    for (case_id, k) in [("iris_species_k3_base_r", 3), ("iris_setosa_vs_rest_k2_base_r", 2)] {
+        let case = oracles.case(case_id).unwrap();
+        let pts = case.input_f64_matrix(&oracles.file, "x").unwrap();
+        let labels = case.input_usize_vec(&oracles.file, "labels").unwrap();
+        let dist = pairwise_distance_matrix(&pts, ClusterDistance::Euclidean).unwrap();
+        let v = compute_kmeans_validity_indices(&pts, &dist, &labels, k, &[]).unwrap();
+        oracles.assert_case(
+            case_id,
+            &[
+                ("trace_w", v.trace_w.unwrap().into()),
+                ("ball_hall", v.ball_hall.unwrap().into()),
+                ("calinski_harabasz", v.calinski_harabasz.unwrap().into()),
+                ("rubin", v.rubin.unwrap().into()),
+                ("friedman", v.friedman.unwrap().into()),
+                ("marriot", v.marriot.unwrap().into()),
+                ("ratkowsky", v.ratkowsky.unwrap().into()),
+                ("ptbiserial", v.ptbiserial.unwrap().into()),
+                ("mean_within_dist", v.mean_within_dist.unwrap().into()),
+                ("mean_between_dist", v.mean_between_dist.unwrap().into()),
+                ("silhouette", v.silhouette.unwrap().into()),
+            ],
+        );
+    }
+}
+
 /// All five indices depend only on the partition and on ratios of Euclidean distances, so they must
 /// not change when clusters are relabelled, points are reordered, or the data are uniformly scaled
 /// or translated.
