@@ -371,4 +371,30 @@ fn svg_export_typography_font_stack_and_selective_style_embedding() {
         fallbacks.iter().any(|ev| ev.source == FontFallbackSource::CleanroomStrokeOutline && ev.sample_chars.contains(&'∞')),
         "expected CleanroomStrokeOutline fallback for uncovered '∞', got: {fallbacks:?}"
     );
+
+    // 6. Editable font-embedded SVG (`embed_fonts: true`) records viewer-substitution fallbacks
+    //    for characters outside the embedded primary face (such as CJK), and none for covered ASCII.
+    let mut covered_fb: Vec<ExportFallbackEvent> = Vec::new();
+    let _ = render_svg_with_typography(&reg_scene, &embed_opts, &four_face_typo, Some(&mut covered_fb)).expect("render covered embedded svg");
+    assert!(covered_fb.is_empty(), "covered ASCII text must not emit embedded-SVG fallback warnings: {covered_fb:?}");
+
+    let mut cjk_scene = ChartScene::new("svg-cjk", "CJK", 240.0, 100.0, Some(Rgba8::WHITE));
+    cjk_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Dose 浓度 テスト"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 11.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut cjk_fb: Vec<ExportFallbackEvent> = Vec::new();
+    let cjk_svg = render_svg_with_typography(&cjk_scene, &embed_opts, &four_face_typo, Some(&mut cjk_fb)).expect("render cjk embedded svg");
+    validate_svg_structure(&cjk_svg).expect("valid cjk embedded svg");
+    let viewer_sub = cjk_fb
+        .iter()
+        .find(|ev| ev.source == FontFallbackSource::HostSystemFont { face_name: String::from("viewer-substituted") })
+        .expect("expected viewer-substituted fallback event for uncovered CJK characters in font-embedded SVG");
+    assert_eq!(viewer_sub.char_count, 5, "expected 5 uncovered CJK characters, got: {viewer_sub:?}");
+    assert!(viewer_sub.sample_chars.contains(&'浓') && viewer_sub.sample_chars.contains(&'度'));
+    assert!(!viewer_sub.sample_chars.contains(&'D') && !viewer_sub.sample_chars.contains(&' '));
 }

@@ -20,7 +20,7 @@ use crate::scene::{ChartError, ChartScene, ChartWarning};
 
 /// Compile a survival, contingency, or parts-of-whole graph sheet into `scene`.
 pub fn compile_survival_or_categorical_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
-    compile_survival_or_categorical_graph_with_typography(graph, doc, scene, ExportTypography::global_default())
+    compile_survival_or_categorical_graph_with_typography(graph, doc, scene, ExportTypography::bundled_only())
 }
 
 pub(crate) fn compile_survival_or_categorical_graph_with_typography(

@@ -16,7 +16,7 @@ use crate::survival_cat::{draw_empty_open_frame, draw_graph_annotations};
 
 /// Compile a multivariate or diagnostic graph sheet into vector primitives inside `scene`.
 pub fn compile_multivariate_or_diagnostic_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
-    compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, scene, ExportTypography::global_default())
+    compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, scene, ExportTypography::bundled_only())
 }
 
 pub(crate) fn compile_multivariate_or_diagnostic_graph_with_typography(

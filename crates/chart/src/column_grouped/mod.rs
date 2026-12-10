@@ -104,7 +104,7 @@ struct ConnectorAxes<'a> {
 
 /// Compile a column, grouped, or nested graph sheet into vector primitives inside `scene`.
 pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
-    compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::global_default())
+    compile_column_or_grouped_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
 pub(crate) fn compile_column_or_grouped_graph_with_typography(

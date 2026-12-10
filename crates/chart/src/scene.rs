@@ -509,7 +509,7 @@ pub(crate) fn text_primitive_bounds_pt(t: &PositionedText, typography: &ExportTy
 /// Inspect a compiled [`ChartScene`] for typography or stroke violations at print dimensions (`QOL-8`).
 #[must_use]
 pub fn preflight_check_scene(scene: &ChartScene) -> Vec<PreflightIssue> {
-    preflight_check_scene_with_typography(scene, ExportTypography::global_default())
+    preflight_check_scene_with_typography(scene, ExportTypography::bundled_only())
 }
 
 /// Inspect a compiled [`ChartScene`] for typography or stroke violations using `typography`.

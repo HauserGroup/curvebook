@@ -3,8 +3,8 @@ use std::fmt::Write;
 use curvebook_chart::{PointPt, PositionedText, TextAnchor};
 use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{
-    GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale, outline_rich_text_with_typography,
-    script_baseline_offset_pt, strip_invisible_chars,
+    FontFallbackSource, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale,
+    outline_rich_text_with_typography, record_fallback_event, script_baseline_offset_pt, strip_invisible_chars,
 };
 
 use super::format::{escape_xml, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar};
@@ -72,6 +72,22 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             }
             if span.color.unwrap_or(text.color).a > 0 {
                 ctx.record_style(span.weight, span.slope);
+                if ctx.options.embed_fonts
+                    && !ctx.options.outline_text
+                    && ctx.typography.has_primary_face()
+                    && let Some(fallbacks) = ctx.fallbacks.as_deref_mut()
+                    && let Some(face) = ctx.typography.primary_face_for_style(span.weight, span.slope)
+                {
+                    for ch in clean_text.chars() {
+                        if !ch.is_whitespace() && !ch.is_control() && face.glyph_id(ch).unwrap_or(0) == 0 {
+                            record_fallback_event(
+                                fallbacks,
+                                FontFallbackSource::HostSystemFont { face_name: String::from("viewer-substituted") },
+                                ch,
+                            );
+                        }
+                    }
+                }
             }
             let script_y_offset = script_baseline_offset_pt(span.script, text.font_size_pt);
             let target_y_offset = line_y + script_y_offset;

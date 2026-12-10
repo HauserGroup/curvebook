@@ -464,7 +464,7 @@ fn entry_status_text(entry: &FitSummaryEntry) -> Option<&str> {
 /// Measure the exact `(width_pt, height_pt)` of a fit-summary card at `font_size_pt`.
 #[must_use]
 pub fn measure_fit_summary_card(entries: &[FitSummaryEntry], font_size_pt: f64) -> (f64, f64) {
-    measure_fit_summary_card_with_typography(entries, font_size_pt, ExportTypography::global_default())
+    measure_fit_summary_card_with_typography(entries, font_size_pt, ExportTypography::bundled_only())
 }
 
 /// Measure the exact `(width_pt, height_pt)` of a fit-summary card at `font_size_pt` using `typography`.
@@ -622,7 +622,7 @@ pub fn evaluate_fit_summary_placement(
         legend_bottom_y_pt,
         right_gutter_offset_pt,
         spec,
-        ExportTypography::global_default(),
+        ExportTypography::bundled_only(),
     )
 }
 

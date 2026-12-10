@@ -341,6 +341,7 @@ jobs:
           reclaim-disk: 'true'
           install-gui-libs: 'true'
           install-nextest: 'true'
+          install-pdf-qa: 'true'
       - name: Stage pinned Liberation Sans 2.1.5 export fonts
         run: |
           set -euo pipefail

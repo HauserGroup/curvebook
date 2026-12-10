@@ -16,7 +16,7 @@ use crate::scene::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedTe
 
 /// Compile and append primitives for a `GraphAnnotation::ModelEquation` into `scene`.
 pub fn render_model_equation_annotation(scene: &mut ChartScene, doc: &ProjectDocument, params: &ModelEquationParams<'_>) {
-    render_model_equation_annotation_with_typography(scene, doc, params, ExportTypography::global_default());
+    render_model_equation_annotation_with_typography(scene, doc, params, ExportTypography::bundled_only());
 }
 
 /// Compile and append primitives for a `GraphAnnotation::ModelEquation` into `scene` using `typography`.
@@ -48,7 +48,7 @@ pub(crate) fn render_model_equation_annotation_with_typography(
 /// Uses the same Knuth Appendix G two-dimensional mathematical layout engine as
 /// [`render_model_equation_annotation`].
 pub fn render_tex_equation_box(scene: &mut ChartScene, bounds_pt: curvebook_doc::RectPt, tex: &str, font_size_pt: f64, bordered: bool) {
-    render_tex_equation_box_with_typography(scene, bounds_pt, tex, font_size_pt, bordered, ExportTypography::global_default());
+    render_tex_equation_box_with_typography(scene, bounds_pt, tex, font_size_pt, bordered, ExportTypography::bundled_only());
 }
 
 pub(crate) fn render_tex_equation_box_with_typography(
@@ -107,7 +107,7 @@ fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
 /// or laid-out equation runs anchored at `(bounds_pt.x, bounds_pt.y)`).
 #[must_use]
 pub fn resolve_model_equation_hit_bounds(scene: &ChartScene, bounds_pt: curvebook_doc::RectPt, font_size_pt: f64, bordered: bool) -> Option<RectPt> {
-    resolve_model_equation_hit_bounds_with_typography(scene, bounds_pt, font_size_pt, bordered, ExportTypography::global_default())
+    resolve_model_equation_hit_bounds_with_typography(scene, bounds_pt, font_size_pt, bordered, ExportTypography::bundled_only())
 }
 
 #[must_use]

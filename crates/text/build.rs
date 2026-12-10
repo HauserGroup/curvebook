@@ -47,11 +47,12 @@ fn main() -> Result<(), String> {
     let bundled = std::env::var_os("CARGO_FEATURE_BUNDLED_FONTS").is_some();
     let required = std::env::var_os("CURVEBOOK_FONTS_REQUIRED").is_some_and(|v| v != "0" && !v.is_empty());
     let ui_required = std::env::var_os("CURVEBOOK_UI_FONTS_REQUIRED").is_some_and(|v| v != "0" && !v.is_empty());
+    let any_required = required || ui_required;
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     let Some(raw_dir) = std::env::var_os("CURVEBOOK_FONTS_DIR").filter(|v| !v.is_empty()) else {
-        if required && bundled {
-            return Err(String::from("CURVEBOOK_FONTS_REQUIRED=1 is set, but CURVEBOOK_FONTS_DIR is unset"));
+        if any_required && bundled {
+            return Err(String::from("CURVEBOOK_FONTS_REQUIRED=1 or CURVEBOOK_UI_FONTS_REQUIRED=1 is set, but CURVEBOOK_FONTS_DIR is unset"));
         }
         return write_empty(&dest);
     };
@@ -65,7 +66,7 @@ fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed={}", manifest.display());
     let text = match std::fs::read_to_string(&manifest) {
         Ok(s) => s,
-        Err(e) if required => return Err(format!("read {}: {e}", manifest.display())),
+        Err(e) if any_required => return Err(format!("read {}: {e}", manifest.display())),
         Err(e) => {
             println!("cargo:warning=CURVEBOOK_FONTS_DIR manifest unreadable ({}): {e}", manifest.display());
             return write_empty(&dest);
@@ -84,7 +85,7 @@ fn main() -> Result<(), String> {
         };
         let font_path = dir.join("fonts").join(rel);
         if !font_path.is_file() {
-            if required {
+            if any_required {
                 return Err(format!("missing bundled font file {}", font_path.display()));
             }
             println!("cargo:warning=skipping missing bundled font face {}", font_path.display());

@@ -1638,7 +1638,19 @@ impl ExportTypography {
         GLOBAL.get_or_init(Self::from_bundled_export_fonts)
     }
 
-    fn from_bundled_export_fonts() -> Self {
+    /// Return the process-wide cached OS-free [`ExportTypography`] backed solely by compiled
+    /// [`EXPORT_FONTS`] and built-in clean-room stroke outlines (zero `CURVEBOOK_FONTS_DIR`
+    /// lookups and zero host OS font discovery).
+    ///
+    /// Pure compilation layers such as `curvebook-chart` use this constructor by default so scene
+    /// geometry remains strictly OS-free and deterministic across hosts.
+    #[must_use]
+    pub fn bundled_only() -> &'static Self {
+        static BUNDLED_ONLY: OnceLock<ExportTypography> = OnceLock::new();
+        BUNDLED_ONLY.get_or_init(Self::from_bundled_export_fonts_only)
+    }
+
+    fn load_bundled_primary_faces() -> (Vec<Arc<LoadedFontFace>>, [Option<usize>; 4]) {
         let mut primary_faces = Vec::new();
         if cfg!(feature = "bundled-fonts") {
             for &(name, bytes) in EXPORT_FONTS {
@@ -1648,12 +1660,28 @@ impl ExportTypography {
             }
         }
         let primary_slots = select_primary_slots(&primary_faces);
+        (primary_faces, primary_slots)
+    }
+
+    fn from_bundled_export_fonts() -> Self {
+        let (primary_faces, primary_slots) = Self::load_bundled_primary_faces();
         Self {
             primary_faces,
             primary_slots,
             is_custom_ttf: false,
             runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
             host_fonts: SystemFontSet::from_host_system(),
+        }
+    }
+
+    fn from_bundled_export_fonts_only() -> Self {
+        let (primary_faces, primary_slots) = Self::load_bundled_primary_faces();
+        Self {
+            primary_faces,
+            primary_slots,
+            is_custom_ttf: false,
+            runtime_dir_fonts: SystemFontSet::cleanroom_only(),
+            host_fonts: SystemFontSet::cleanroom_only(),
         }
     }
 

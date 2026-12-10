@@ -346,7 +346,7 @@ pub struct CompileOptions {
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] when required canvas dimensions or parameters are invalid.
 pub fn compile_graph(graph: &GraphSheet, doc: &ProjectDocument) -> Result<ChartScene, ChartError> {
-    compile_graph_with_typography(graph, doc, &CompileOptions::default(), ExportTypography::global_default())
+    compile_graph_with_typography(graph, doc, &CompileOptions::default(), ExportTypography::bundled_only())
 }
 
 /// Compile a single [`GraphSheet`] within `doc` into a resolution-independent [`ChartScene`]
@@ -355,7 +355,7 @@ pub fn compile_graph(graph: &GraphSheet, doc: &ProjectDocument) -> Result<ChartS
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] when required canvas dimensions or parameters are invalid.
 pub fn compile_graph_with_options(graph: &GraphSheet, doc: &ProjectDocument, options: &CompileOptions) -> Result<ChartScene, ChartError> {
-    compile_graph_with_typography(graph, doc, options, ExportTypography::global_default())
+    compile_graph_with_typography(graph, doc, options, ExportTypography::bundled_only())
 }
 
 /// Compile a single [`GraphSheet`] within `doc` into a resolution-independent [`ChartScene`]
@@ -422,7 +422,7 @@ pub fn compile_graph_with_typography(
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] when page dimensions are zero or non-finite.
 pub fn compile_layout(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<ChartScene, ChartError> {
-    compile_layout_with_typography(layout, doc, ExportTypography::global_default())
+    compile_layout_with_typography(layout, doc, ExportTypography::bundled_only())
 }
 
 /// Compile a multi-panel [`LayoutSheet`] within `doc` into a physical-page [`ChartScene`]

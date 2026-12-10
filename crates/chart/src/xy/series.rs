@@ -98,7 +98,7 @@ pub fn compile_xy_graph_with_options(
     options: &crate::CompileOptions,
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
-    compile_xy_graph_with_options_and_typography(graph, doc, options, scene, curvebook_text::ExportTypography::global_default())
+    compile_xy_graph_with_options_and_typography(graph, doc, options, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
 pub(crate) fn compile_xy_graph_with_options_and_typography(

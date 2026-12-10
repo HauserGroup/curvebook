@@ -85,7 +85,7 @@ pub fn compute_axis_ticks(axis: &ResolvedAxis, config: TickComputeConfig<'_>) ->
 /// Compute all major and minor ticks across all segments of `axis`, emitting capping warnings.
 #[must_use]
 pub fn compute_axis_ticks_with_warnings(axis: &ResolvedAxis, config: TickComputeConfig<'_>, warnings: &mut Vec<ChartWarning>) -> Vec<AxisTick> {
-    compute_axis_ticks_with_warnings_and_typography(axis, config, warnings, ExportTypography::global_default())
+    compute_axis_ticks_with_warnings_and_typography(axis, config, warnings, ExportTypography::bundled_only())
 }
 
 #[must_use]
@@ -160,7 +160,7 @@ pub(crate) fn compute_segment_tick_values_with_step(
 /// Compute major and minor ticks for a single [`ResolvedSegment`], recording tick capping warnings.
 #[must_use]
 pub fn compute_segment_ticks_with_warnings(seg: &ResolvedSegment, config: TickComputeConfig<'_>, warnings: &mut Vec<ChartWarning>) -> Vec<AxisTick> {
-    compute_segment_ticks_for_orientation(seg, true, config, warnings, ExportTypography::global_default())
+    compute_segment_ticks_for_orientation(seg, true, config, warnings, ExportTypography::bundled_only())
 }
 
 fn compute_segment_ticks_for_orientation(

@@ -333,14 +333,36 @@ fn custom_sfnt_typography_changes_tick_placement_and_annotation_wrapping_in_grap
         "expected nested layout panel to inherit custom font equation wrapping: narrow={l_narrow_eq_lines}, wide={l_wide_eq_lines}"
     );
 
-    // 3. Default entry points delegate identically to `ExportTypography::global_default()`.
+    // 3. Default entry points delegate identically to OS-free `ExportTypography::bundled_only()`.
     let g_default = compile_graph(&graph, &doc).expect("compile graph default");
-    let g_global =
-        compile_graph_with_typography(&graph, &doc, &CompileOptions::default(), ExportTypography::global_default()).expect("compile graph global");
-    assert_eq!(g_default.plot_rect_pt, g_global.plot_rect_pt);
-    assert_eq!(g_default.primitives.len(), g_global.primitives.len());
+    let g_bundled =
+        compile_graph_with_typography(&graph, &doc, &CompileOptions::default(), ExportTypography::bundled_only()).expect("compile graph bundled");
+    assert_eq!(g_default.plot_rect_pt, g_bundled.plot_rect_pt);
+    assert_eq!(g_default.primitives.len(), g_bundled.primitives.len());
 
     let l_default = compile_layout(&layout, &doc).expect("compile layout default");
-    let l_global = compile_layout_with_typography(&layout, &doc, ExportTypography::global_default()).expect("compile layout global");
-    assert_eq!(l_default.primitives.len(), l_global.primitives.len());
+    let l_bundled = compile_layout_with_typography(&layout, &doc, ExportTypography::bundled_only()).expect("compile layout bundled");
+    assert_eq!(l_default.primitives.len(), l_bundled.primitives.len());
+}
+
+#[test]
+fn bundled_only_typography_performs_no_host_or_runtime_fallback() {
+    use curvebook_text::{ExportFallbackEvent, FontFallbackSource, RichText, measure_text_pt_with_typography, outline_rich_text_with_typography};
+
+    let bundled = ExportTypography::bundled_only();
+    let cjk = RichText::plain("浓度 テスト");
+
+    let mut measure_fb: Vec<ExportFallbackEvent> = Vec::new();
+    let _ = measure_text_pt_with_typography(&cjk, 12.0, bundled, Some(&mut measure_fb));
+    assert!(
+        !measure_fb.iter().any(|ev| matches!(ev.source, FontFallbackSource::HostSystemFont { .. } | FontFallbackSource::RuntimeFontsDir { .. })),
+        "bundled_only() measurement must not consult host or runtime fonts: {measure_fb:?}"
+    );
+
+    let mut outline_fb: Vec<ExportFallbackEvent> = Vec::new();
+    let _ = outline_rich_text_with_typography(&cjk, 0.0, 0.0, 12.0, bundled, Some(&mut outline_fb));
+    assert!(
+        !outline_fb.iter().any(|ev| matches!(ev.source, FontFallbackSource::HostSystemFont { .. } | FontFallbackSource::RuntimeFontsDir { .. })),
+        "bundled_only() outlining must not consult host or runtime fonts: {outline_fb:?}"
+    );
 }

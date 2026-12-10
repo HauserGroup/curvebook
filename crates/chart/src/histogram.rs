@@ -383,7 +383,7 @@ fn emit_clipped_polyline(scene: &mut ChartScene, points: &[PointPt], stroke: Str
 
 /// Compile a [`curvebook_doc::GraphKind::Histogram`] sheet into vector primitives inside `scene`.
 pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
-    compile_histogram_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::global_default())
+    compile_histogram_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
 }
 
 pub(crate) fn compile_histogram_graph_with_typography(

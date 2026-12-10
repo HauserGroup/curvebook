@@ -365,7 +365,7 @@ pub(crate) struct LegendPlacement {
 /// Render a figure legend from `legend` and `entries` into `scene`.
 pub fn render_legend(legend: &LegendSpec, entries: &[LegendEntry], doc: &ProjectDocument, primary_id: Option<&SheetId>, scene: &mut ChartScene) {
     let info_id = resolve_paired_info_id(doc, primary_id);
-    let _ = render_legend_with_placement(legend, entries, doc, info_id, LegendPlacement::default(), scene, ExportTypography::global_default());
+    let _ = render_legend_with_placement(legend, entries, doc, info_id, LegendPlacement::default(), scene, ExportTypography::bundled_only());
 }
 
 fn auto_legend_origin(scene: &ChartScene, box_w: f64, placement: LegendPlacement) -> (f64, f64) {
@@ -629,7 +629,7 @@ fn rect_is_finite_nonneg(rect: RectPt) -> bool {
 pub fn render_annotations(annotations: &[GraphAnnotation], doc: &ProjectDocument, primary_id: Option<&SheetId>, scene: &mut ChartScene) {
     let info_id = resolve_paired_info_id(doc, primary_id);
     let mut budget = AnnotationBudget::default();
-    if let Err(err) = render_annotations_with_budget(annotations, doc, info_id, &mut budget, scene, ExportTypography::global_default()) {
+    if let Err(err) = render_annotations_with_budget(annotations, doc, info_id, &mut budget, scene, ExportTypography::bundled_only()) {
         scene.warnings.push(ChartWarning::new("embedded_table_budget_exceeded", err.to_string()));
     }
 }

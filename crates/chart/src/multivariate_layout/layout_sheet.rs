@@ -50,7 +50,7 @@ enum LayoutPaintOrder<'a> {
 
 /// Compile a multi-panel [`LayoutSheet`] into a unified physical-page [`ChartScene`].
 pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<ChartScene, ChartError> {
-    compile_layout_scene_with_typography(layout, doc, ExportTypography::global_default())
+    compile_layout_scene_with_typography(layout, doc, ExportTypography::bundled_only())
 }
 
 /// Compile a multi-panel [`LayoutSheet`] into a unified physical-page [`ChartScene`] using `typography`.
