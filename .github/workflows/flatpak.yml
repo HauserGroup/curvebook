@@ -137,7 +137,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           dbus-run-session -- flatpak run org.flatpak.Builder \
-            --user --sandbox --disable-rofiles-fuse --force-clean \
+            --user --disable-rofiles-fuse --force-clean \
             --default-branch=stable \
             --compose-url-policy=full \
             --mirror-screenshots-url=https://dl.flathub.org/media \
