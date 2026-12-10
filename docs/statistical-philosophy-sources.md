@@ -48,6 +48,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Piepho 2018 | Journal version, *Agronomy Journal* 110(2), forum article. Read in full apart from the reference list. To return to: p. 434 (no pairwise comparisons for a quantitative factor such as a dose, which calls for a regression; in a factorial design with an interaction, compare one factor's levels within each level of the other) for the register of defaults; p. 434 (letter displays stop helping beyond about ten groups) for the figure spec. | 431–434 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
 | Rothman 1990 | Journal version, *Epidemiology* 1(1), JSTOR copy. Read in full. | 43–46 |
+| Rouder et al. 2009 | Journal version, *Psychonomic Bulletin & Review* 16(2), "Bayesian *t* tests for accepting and rejecting the null hypothesis", <https://doi.org/10.3758/PBR.16.2.225>. Read in full apart from the reference list. Triaged 2026-12-10: already CurveBook's reference for its JZS Bayes factor (one-sample, paired, and pooled two-sample *t* tests), its methods-report sentence, and its oracle cases, which reproduce the paper's B01 = 1.56 example (t = 2.03, N = 80, r = 1). Its view that confidence intervals are for reporting, not inference (p. 227), differs from SP2; it is a reference for virtue V5 when that is taken up. To return to: pp. 226–227, Fig. 1 (a *P* value of .02 can favour the null against typical effects); p. 232, Table 1 (critical *t* values for given Bayes factors); p. 233, Fig. 5 (small true effects at large *n*). | 225–237 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for the figure spec. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
 | VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list. Triaged 2026-12-10: adds nothing new (sensitivity to unmeasured confounding in observational studies). To return to: Table 1, p. 4, if relative risks gain a sensitivity analysis; pp. 5–6 for open question 4. Unrelated to Vovk & Wang's e-values. | 1–7 |
@@ -428,6 +429,16 @@ An editorial in epidemiology: an argument, without data.
 | SP3.7 | p. 46 | The "penalty for peeking": the family's boundary is arbitrary, so a comparison of drugs A and B loses importance because a drug C was also studied, and would have kept it had C's data arrived later. | stated |
 | SP3.7 | — | SP3.7's expected count assumes every null hypothesis is true, a premise Rothman rejects; the requirement states that assumption rather than adopting it. | ours |
 
+## Rouder, Speckman, Sun, Morey & Iverson (2009)
+
+Derives the default (JZS) Bayes factor for one- and two-sample *t* tests and argues for it as a way to state evidence for the null hypothesis as well as against it.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP3.2 | p. 233 | The Cauchy prior scale *r* should be chosen before the analysis and without influence from the data; *r* = 1 is recommended as a benchmark, with smaller values when small effects are expected. | stated |
+| SP3.2 | p. 235 | The default settings suit generic situations and should not be used blindly; principled inference cannot be performed by rigid adherence to defaults. | stated |
+| SP3.2 (check) | — | CurveBook's default prior scale is *r* = √2/2, not the paper's *r* = 1; the code gives a later convention as its reason, and the methods report states *r* but not why it was chosen. | ours |
+
 ## Steegen, Tuerlinckx, Gelman & Vanpaemel (2016)
 
 The demonstration re-analyses a survey study in psychology, and uses *P* values and the 0.05 level only because that study did.
@@ -507,6 +518,8 @@ Ideas a triage reported that are not statistical principles or requirements ("Id
 | Experiments matched across groups (unit *k* of each group from the same run): link each experiment's means with lines and offer the paired analysis of unit means, since an unmatched nested analysis of matched runs is conservative | Lord et al. 2020, pp. 3–4, Fig. S1 D–E | Roadmap | Open |
 | A generated legend line stating the number of independent units and observations per unit, and how means, error bars, and tests were computed | Lord et al. 2020, p. 4 | Figure spec | Open |
 | Power planning for nested designs: the trade-off between more experiments and more cells per experiment | Lord et al. 2020, p. 2 | Roadmap | Open |
+| Test the JZS Bayes factor at large samples: the paper reports its integral as unstable above about 5,000 observations, and CurveBook's oracle cases stop at an effective *n* of 80 | Rouder et al. 2009, p. 233, Fig. 5 | Roadmap (test coverage) | Open |
+| State the reason for the default JZS prior scale (*r* = √2/2 rather than the paper's *r* = 1) in the analysis reference and the methods report, with a published source | Rouder et al. 2009, p. 233 | Register of defaults | Open |
 
 ---
 
