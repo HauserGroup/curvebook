@@ -188,6 +188,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   - **One categorical meaning per cue.** The same categorical colour/marker encoding SHOULD NOT carry two different variables on one layout page (mixed-family pages MAY still pair a categorical panel with a continuous heatmap or volcano plot).
 
   *Check: planned layout and chart tests (`FD15`): the same group label in different column positions across two panels compiles with identical colour and marker, an explicit per-series override wins, renaming re-binds cleanly, and a second layout does not mutate the first.*
+- **F6.5 Panel letters follow reading order.** Automatic panel letters on a layout page MUST follow reading order — rows top to bottom, left to right within a row — rather than the order panels were added. Panels whose vertical spans overlap (or whose top edges sit within a small row-band tolerance) belong to the same row, so a sub-point drag offset does not flip adjacent letters; exact ties break by stored order. Manual `badge_override` values are kept as set, and saved layouts keep stored-order automatic letters under `F2.11` until updated. *Check: planned layout tests (`FD16`): moving the third panel to the top-left labels the page `A, B, C` in reading order, a `0.5 pt` vertical offset between side-by-side panels does not swap `A` and `B`, and a manual `badge_override` wins.*
 
 ---
 
@@ -209,7 +210,7 @@ Before a new family or plot kind lands:
 |---|---|---|
 | `preflight_check_scene` (graph export, layout export, export dialogs, bottom banner) | No text below `5 pt` and no stroke below `0.25 pt` at final size, after layout scaling; raster export scale *planned* (`FD12`) | F2.3, F2.4, F6.2 |
 | Saved-project scene equivalence (*planned*, `FD1`) | Graphs from every family and a layout page saved by the previous release compile to the same scene before migration, after migration, and after save and reopen | F2.11 |
-| Style-copy, linked-axis, visual-vocabulary, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD15`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F6.4, F5.1, F2.10 |
+| Style-copy, linked-axis, visual-vocabulary, panel-order, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD15`, `FD16`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F6.4, F6.5, F5.1, F2.10 |
 | Palette tests (`crates/palette`) | Colour-vision-safe defaults and CVD simulation | F4.7, `V10.1` |
 | Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F3.5, F4.2, F4.3, F4.6 |
 | `cargo xtask design-tokens` over `crates/chart` (*planned*, `FD1`) | No raw size, stroke, or gap literals in graph-family modules, under a tracked ceiling that only goes down | F1.3, F2.1, F2.6 |
@@ -231,7 +232,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] Series can be told apart in grayscale (F4.7).
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
 - [ ] Areas and angles are proportional to the values they show (F5.1).
-- [ ] Repeated panels of one design share their axis ranges, and the same group name keeps the same colour and marker across panels on the page (F5.3, F6.4).
+- [ ] Repeated panels of one design share their axis ranges, the same group name keeps the same colour and marker across panels on the page, and panel letters follow reading order (F5.3, F6.4, F6.5).
 - [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
 - [ ] Building the graph used the same steps a scientist would expect from other desktop graphing tools (F1.7).
 
@@ -258,6 +259,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 | `FD13` | F4.3 | XY drawing reads cells through `Cell::active_number`, which skips excluded cells, so points the user excluded are not drawn; only ROUT fit outliers have a distinct marker. Other families are not yet audited. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD14` | F4.6 | Nothing marks a custom bracket label (`BracketLabelMode::Custom`) as typed text in the inspector, methods report, or preflight. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD15` | F6.4 | `GraphSpec::default_for_data_sheet` assigns colour and marker by column index (`palette.color_at(idx)`, `default_marker_shape(idx)`), and layouts have no `label → (colour, marker)` compile-time mapping, so the same group name in different column positions gets different colours and markers on one layout page. Prerequisite for shared layout legends ([`R24.2`](ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta)). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
+| `FD16` | F6.5 | `compile_layout_sheet` (`crates/chart/src/multivariate_layout/layout_sheet.rs`) assigns automatic panel letters in `layout.spec.items` stored order instead of reading order, so dragging a later panel to the top-left leaves the page mislettered (for example `c, a, b`). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 
 ---
 
