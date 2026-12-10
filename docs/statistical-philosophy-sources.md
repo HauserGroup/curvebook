@@ -23,6 +23,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Baguley 2009 | Journal version, *British Journal of Psychology* 100(3). Read in full apart from the reference list. Triaged 2026-12-10. To return to: pp. 605–607 (reliability and range-restriction corrections, Fig. 1), for the register of defaults if CurveBook ever offers corrected standardized effects; p. 612 (odds ratios over φ for categorical outcomes). | 603–617 |
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
+| Christopoulos 1998 | Journal version, *Trends in Pharmacological Sciences* 19(9), "Assessing the distribution of parameters in models of ligand–receptor interaction: to log or not to log", <https://doi.org/10.1016/S0165-6147(98)01240-1>. Read in full apart from the reference list. Triaged 2026-12-11. | 351–357 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Cumming et al. 2007 | Journal version, *Journal of Cell Biology* 177(1), feature article. Read in full apart from the reference list. To return to: p. 8 (rule 1, legends say what the bars are), p. 9 (rule 3, no error bars or *P* values on a single "representative" experiment), and pp. 9–11, Figs. 5–6 (overlap rules) for `figure-design.md`. | 7–11 |
 | Curran-Everett 2013 | Journal version, *Advances in Physiology Education* 37(3), "Explorations in statistics: the analysis of ratios and normalized data", <https://doi.org/10.1152/advan.00053.2013>. Read in full apart from the reference list; R companion script not read. Triaged 2026-12-10. | 213–219 |
@@ -130,6 +131,17 @@ Written for clinical trials: a confirmatory study is one with a pre-specified ke
 | SP8.4 | p. 344, §3 | Which tests form a family must be defined first: for example, comparisons with a control as one family and comparisons among the treatments as another, each adjusted separately. | stated |
 | SP8.4 | p. 344, §3 | Whatever the decision, state why and how the analyses were done, and which error rate is controlled. | stated |
 | §2.1 | p. 344, §3; p. 347, §6 | Data-driven analyses give exploratory results whether or not they are corrected; multiple test procedures cannot protect against the bias of data fishing. | stated |
+
+## Christopoulos (1998), parameter distributions in ligand–receptor models
+
+Monte Carlo simulation study (1,000 datasets per model) testing whether fitted parameters of four pharmacological models follow Gaussian or lognormal distributions. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.1 | p. 351; pp. 354–356, Fig. 5, Table 1 | Equilibrium dissociation constants (*K*<sub>G</sub>), allosteric cooperativity factors (α), operational efficacy (τ), and logistic Hill slopes (*n*<sub>H</sub>) are right-skewed on the linear scale and conform closely to normality after log transformation. | stated; figure |
+| SP6.1 | p. 351; p. 355, Table 1; p. 357 | Not every curve parameter should be logged: receptor density (*B*<sub>max</sub>) and monoexponential dissociation rate constants (*k*<sub>off</sub>, and 1/*k*<sub>off</sub>) already conform to a Gaussian distribution on the linear scale. | stated; figure |
+| SP6.1 | p. 357 | Asymptotic SEs from nonlinear regression and parametric tests at small *n* (4–6) are sensitive to non-Gaussian parameter distributions; for lognormal parameters, analyse on the log scale and report geometric means with back-transformed 95 % CIs. | stated |
+| SP7.3 | p. 356 | Increasing the simulation size from 1,000 to 10,000 caused normality tests (KS) to flag trivial departures as significant on every parameter distribution, logged or unlogged. | stated |
 
 ## Cole (2015), "Too many digits"
 
