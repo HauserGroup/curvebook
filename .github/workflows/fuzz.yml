@@ -1,0 +1,108 @@
+name: Weekly fuzzing
+
+on:
+  schedule:
+    # Sundays at 05:17 UTC
+    - cron: '17 5 * * 0'
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: 'Fuzz duration per target in seconds (30-600)'
+        required: false
+        default: '180'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+  CARGO_NET_RETRY: '5'
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - open_archive
+          - import_pzfx
+          - import_foreign_archive
+          - import_xlsx
+          - import_csv
+          - parse_xml
+          - fit_dsl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        timeout-minutes: 10
+        run: cargo install --locked cargo-fuzz
+
+      - name: Restore fuzz corpus
+        id: corpus-cache
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+
+      - name: Run cargo-fuzz target
+        env:
+          TARGET: ${{ matrix.target }}
+          RAW_DURATION: ${{ inputs.duration_seconds || '180' }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          if ! [[ "$RAW_DURATION" =~ ^[0-9]+$ ]] || [ "$RAW_DURATION" -lt 30 ] || [ "$RAW_DURATION" -gt 600 ]; then
+            echo "::error::duration_seconds must be an integer between 30 and 600 (got '$RAW_DURATION')"
+            exit 1
+          fi
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo fuzz run "$TARGET" -- \
+            -max_total_time="$RAW_DURATION" \
+            -timeout=5 \
+            -rss_limit_mb=2048
+
+      - name: Minimize fuzz corpus
+        if: success()
+        env:
+          TARGET: ${{ matrix.target }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cargo fuzz cmin "$TARGET" -- -timeout=5 -rss_limit_mb=2048
+
+      - name: Save minimized fuzz corpus
+        if: success()
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 14

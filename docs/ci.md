@@ -164,6 +164,14 @@ and performs no document mutation.
   - **Informational only:** sub-tolerance floating-point jitter is summarized per file (perturbed value count, max absolute error, max relative error, worst assertion) without failing the run.
   - For local verification without leaving float-jitter edits in the working tree, run `python3 crates/testkit/reference/check_oracle_drift.py --restore` (or `--check-only` to compare on-disk case files against `git show HEAD:<path>`).
 
+## Weekly fuzzing, coverage, and mutation testing
+
+Three non-blocking weekly (`schedule`, Sundays) and `workflow_dispatch` workflows complement `ci.yml` and `oracles.yml` without adding PR latency or writing multi-GB Rust build caches against the 10 GB cache cap:
+
+- [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs `cargo-fuzz` (libFuzzer on nightly) against the standalone `fuzz/` crate (excluded from the root workspace in `Cargo.toml`) for `open_archive`, `import_pzfx`, `import_foreign_archive` (`.prism` files via `FormatRegistry`), `import_xlsx`, `import_csv`, `parse_xml`, and `fit_dsl`, caching only minimized per-target corpora and failing with uploaded crash artifacts if any target panics, hangs (`-timeout=5`), or exceeds `-rss_limit_mb=2048`.
+- [`.github/workflows/coverage.yml`](../.github/workflows/coverage.yml) runs `cargo-llvm-cov` on the core headless crates (`math`, `stats`, `fit`, `transform`, `format`, `doc`, `engine`), publishing an informational crate summary to `$GITHUB_STEP_SUMMARY` and an HTML report artifact (14-day retention) with no percentage gate.
+- [`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) runs diff-scoped `cargo-mutants` (`--in-diff`) over the last 7 days of changes in `crates/{math,stats,fit,transform}/src`, publishing an informational caught/missed/timeout summary and artifact (14-day retention).
+
 ## Local verification policy
 
 1. **Use scoped checks while iterating.** Run the tests, lints, oracle assertions, and generated-file or policy checks affected by the change; for inner-loop iteration on foundational crates, `cargo xtask ci quick --direct` runs `policy`, Clippy, and tests for only the directly modified packages without expanding to transitive reverse dependents. Documentation and workflow edits normally need their corresponding checks, not a workspace rebuild.
