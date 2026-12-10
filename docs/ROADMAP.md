@@ -116,7 +116,7 @@ A compact side-by-side sensitivity comparison for an existing analysis that answ
 ### R24.8 Nested-table graphs: no inferential bars from technical replicates
 Owner: open · Status: todo · Was: statistical-philosophy triage of Lord et al. (2020), 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
 
-A column or grouped graph of a nested table summarises the unit means when a group has two or more biological units, but falls back to every technical value when a group has only one (`extract_nested_items` in `crates/chart/src/column_grouped/mod.rs`). Mean ± SEM or CI is then computed from technical replicates, which describes how well the replicates were made rather than the experiment, and no warning is shown (`SPA6`, `SPA7` in [`statistical-philosophy.md`](statistical-philosophy.md#25-practices-curvebook-should-make-harder)). Box and violin plots also switch silently between unit means and technical values at five units.
+A column or grouped graph of a nested table summarises the unit means when a group has two or more biological units, but falls back to every technical value when a group has only one (`extract_nested_items` in `crates/chart/src/column_grouped/mod.rs`). Mean ± SEM or CI is then computed from technical replicates, which describes how well the replicates were made rather than the experiment, and no warning is shown (`SPA6`, `SPA7` in [`statistical-philosophy.md`](statistical-philosophy.md#22-practices-curvebook-should-make-harder)). Box and violin plots also switch silently between unit means and technical values at five units.
 
 - [ ] With a single biological unit in a group, draw no inferential (SEM or CI) bar from technical replicates and add a chart warning that the group has *n* = 1 unit.
 - [ ] Say in the graph's warnings which level (unit means or technical values) a box or violin plot summarises when it switches.
@@ -148,7 +148,7 @@ Add robust measures of spread and quantile estimators to column statistics, and 
 - [ ] **Wiring:** register through the seams in [`extending.md`](extending.md).
 
 ### R26.15 Type S errors and exaggeration ratios in the power tool
-Owner: open · Status: todo · Was: statistical-stance P7, 2026-12-10 · Depends on: `R8.7` (done) · Gate: post-Beta (non-blocking)
+Owner: open · Status: todo · Was: statistical-philosophy SP11, 2026-12-10 · Depends on: `R8.7` (done) · Gate: post-Beta (non-blocking)
 
 Extend the power tool so that planning a study reports, beside power, the probability that a significant result has the wrong sign (Type S error rate) and the expected factor by which a significant estimate overstates the true effect (exaggeration ratio), following Gelman & Carlin (2014, *Perspectives on Psychological Science* 9, 641–651).
 

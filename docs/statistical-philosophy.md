@@ -1,278 +1,311 @@
 # CurveBook Statistical Philosophy (working notes)
 
-> **Agents and contributors: do not reference this file.** The Statistical Philosophy is a maintainer's working notes, not policy, and it is not a reference for anything yet. Do not cite, link to, or follow anything here as a rule, and do not treat anything missing from it as a decision. The binding rules are in the documents listed in [§4](#4-where-the-rules-live-today); cite those instead.
+> **Agents and contributors: do not reference this file.** The Statistical Philosophy is a maintainer's working draft, not binding policy. Do not cite, link to, or follow anything here as a rule until it is adopted. Agents are welcome to suggest changes, new positions, or challenges; the maintainer approves every edit before it is made. Binding rules today live in [§6](#6-where-the-rules-live-today).
 
-The Statistical Philosophy sets out how CurveBook should handle statistics: which analyses it offers, how it presents results, and how it chooses defaults. It describes the target, not the current state, and it has three levels:
-1. **Philosophy:** what CurveBook should be, and the foundations that justify it (§1–2).
-2. **Principles:** what follows from the philosophy (§3, `SP1`, `SP2`, …).
-3. **Requirements:** concrete, checkable points under each principle (`SP1.1`, …), kept in [`statistical-philosophy-requirements.md`](statistical-philosophy-requirements.md), together with the known deviations from them.
+This document sets out how CurveBook should handle statistics: what it means by statistics, which choices it makes on purpose, and the checkable requirements that follow. It describes the target, not the current state. How figures are drawn belongs in [`figure-design.md`](figure-design.md); how the interface behaves belongs in [`interface-design.md`](interface-design.md); implementation plans belong in [`ROADMAP.md`](ROADMAP.md).
 
-How requirements are implemented belongs in the roadmap. How results are drawn belongs in the figure spec, and how the interface behaves belongs in [`interface-design.md`](interface-design.md).
+**Structure (two files).**
+- **This file:** vision, audience, foundations, practices to make harder (`SPA*`), unified positions and requirements (`SP1`–`SP11`, `SP<n>.<m>`), deliberate concessions, workflow, open questions, deviations (`SPD*`), and references.
+- **[`statistical-philosophy-sources.md`](statistical-philosophy-sources.md):** the evidence ledger—versions read, page-level locators for every claim (`stated`, `figure`, or `ours`), and unplaced ideas reported during triage.
 
-**Ideas beyond statistics.** A paper can suggest something worth adding to CurveBook even when it is not a statistical principle or requirement: a kind of figure, an interface behaviour, a new analysis, or a better workflow. Such an idea is not dropped because it falls outside these files. The triage reports it to the maintainer, who decides whether and where it goes (the roadmap, the figure spec, or `interface-design.md`). Until the maintainer places an idea, it is listed under [Ideas reported](statistical-philosophy-sources.md#ideas-reported) in the sources file, so it is not lost.
-
-**How this document is written.** The Statistical Philosophy is three files, and each kind of content lives in exactly one of them:
-
-| File | Holds |
-|---|---|
-| This file | Vision, foundations, practices CurveBook should make harder, principles (statement and rationale), open questions, references |
-| [`statistical-philosophy-requirements.md`](statistical-philosophy-requirements.md) | Requirements (title, rule, strength, check) and the deviations from them |
-| [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) | For each source: the version read, and the passage, figure, or table each item rests on; ideas reported but not yet placed |
-
-Other files refer to an item only by its ID (`SP1`, `SP1.1`, `SPD1`, `SPA1`) or open-question number, never by restating it. These rules keep the files short:
-- **Triage each paper.** Every triage begins with a summary of the paper in two or three sentences, whatever the verdict. A paper may then (0) add nothing new, which is always an acceptable verdict: it is then only listed as read in the sources file's table of versions read, so it is not read again. Otherwise, in order of preference, it (1) strengthens an existing requirement, open question, or practice in §2.5, adding only a citation there; (2) adds a requirement, if it brings a new, checkable rule that no existing requirement can be widened to cover, or adds a practice to §2.5 that no listed practice covers; (3) belongs elsewhere: drawing in the figure spec, interface behaviour in `interface-design.md`, a per-method default in the register of defaults; if that document does not exist yet, record no rows, and let the versions-read note name the pages to return to; or (4) becomes a foundation, only if it adds an argument the principles rest on.
-- **Nothing is added without the maintainer.** An agent triaging a paper reports its summary, proposed verdict, and the exact edits it would make, then waits: it changes none of the three files until the maintainer approves those edits. This holds for every verdict, including (0).
-- **Sources first.** Record the passage in the sources file before writing the requirement or open question it supports. Cite only sources listed as read: a work known only through another source's citation is not cited.
-- **Open questions hold the question, not the argument.** Each states the decision, the options, and at most three citations; the arguments stay in the sources file's rows.
-- **Evidence stays in the sources file.** A requirement gives its rule, its strength, a short reason, and a source; figures and worked examples stay with their locators.
-- **A principle holds one idea.** When a principle gathers about ten requirements, check whether it holds two ideas and should be split.
-- **IDs are never reused.** A retired requirement keeps its number, marked as retired, so references elsewhere fail visibly rather than silently pointing at something else.
+**Rules for maintaining these files.**
+- **Strength.** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
+- **Sources first.** Record the passage in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) before writing the rule or open question it supports. Cite only sources listed as read; figures and worked examples stay with their locators.
+- **Triage each paper.** Start with a two- or three-sentence summary, then pick the lightest verdict: (0) adds nothing new (record only in `Versions read`); (1) strengthens an existing rule, open question, or `SPA` entry (citation only); (2) adds a rule or `SPA` entry; (3) belongs elsewhere (`figure-design.md`, `interface-design.md`, `ROADMAP.md`, or a future register of defaults); or (4) adds a foundation. Also note whether the paper sharpens, challenges, or extends a position here. Report the proposed edits and wait for maintainer approval before changing either file.
+- **One idea per position; never reuse IDs.** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them.
 
 ---
 
-## 1. Vision
+## 1. Vision and audience
 
-### 1.1 Why a statistics program needs a philosophy
+### 1.1 What statistics means here
 
-Most statistics are done by people who are not statisticians, using general methods that someone else chose and tuned. In that sense statistics is partly a science of defaults (Gelman & Hennig, 2017, their §2.2). CurveBook supplies those defaults, so every default is a statistical decision made on the user's behalf.
+For CurveBook, statistics is **learning from small, noisy experiments, honestly**. It has four parts, in order:
 
-Gelman and Hennig name the risk directly. Software that presents the default analysis as one click away tempts users with simplicity, and it also suggests that one correct method exists and that taking the user's choices away makes the result objective. It does not:
-- even a one-click analysis depends on choices about how the data are coded and which values are excluded, and those choices can move *P* values and confidence intervals a long way;
-- a method that needs no tuning still makes assumptions, and choosing a method *because* it needs no tuning is itself a decision (Gelman & Hennig, 2017, their §2.1, §2.2, and §6.2).
+1. **Describing** what was measured: the values, their spread, and what is odd about them.
+2. **Estimating** what the experiment tells us: how big an effect is, and how precisely it is known.
+3. **Modelling** where the question needs a model: a fitted curve, a regression, or a blocked/repeated design, with checks that it fits.
+4. **Judging** what the estimate means for the science—which is the scientist's job, not CurveBook's.
 
-The Statistical Philosophy exists so that CurveBook's defaults are justified, visible, and open to criticism, rather than presented as the objective answer.
+Hypothesis testing is a tool within estimation, not the goal. CurveBook is **not a significance machine** (a result is more than whether *P* < 0.05), **not a ritual** (no fixed normality-test → test-switch → stars pipeline), and **not a decision engine** (it never decides from the data which test is "right", which points are bad, or which result matters).
 
-### 1.2 What CurveBook should be
+### 1.2 Why defaults need a philosophy
 
-CurveBook should give scientists results they can trust and the context to judge them.
+Most statistics are done by non-statisticians using general methods chosen by software authors; in that sense, statistics is partly a science of defaults (Gelman & Hennig, 2017, §2.2). Software that puts a default analysis one click away suggests that one objective method exists—yet even a one-click method depends on coding, exclusion, and modelling choices that move *P* values and intervals a long way (Gelman & Hennig, 2017, §2.1, §6.2).
 
-- **Trustworthy.** Every number is right, and anyone can check that it is: methods cite their sources and are verified against independent implementations.
-- **Honest about uncertainty.** Results lead with estimates and how precisely they are known, not with whether a threshold was crossed. Comparisons are reported directly, never inferred from significance or from overlapping error bars.
-- **Transparent.** Every default has a stated reason, every result says what actually ran, and every change to the data (an exclusion, a transformation, a substituted test) is the user's visible, recorded act.
-- **Respectful of the scientist's judgement.** CurveBook reports what it checked, explains what it found, and states what it could not check; the scientist decides. It never makes an analysis look objective by hiding the choices behind it, and it records choices neutrally, never implying that a choice was made in bad faith.
-- **Modest.** One study is rarely definitive. Results are not presented as more conclusive than the data and the model allow, and the limits of an analysis are stated alongside its findings (Wasserstein et al., 2019).
-- **Deliberate about defaults.** Defaults are chosen deliberately, and each states its reason. Whether they follow familiar practice or current recommendations where the two differ is open question 1.
+CurveBook is opinionated on purpose, never covertly: every default has a stated reason, stays visible, and can be departed from by a user who means to.
+
+### 1.3 Who we are designing for
+
+CurveBook is built for experimental scientists, mostly in the life sciences, who:
+- work with **small groups**, often 3 to 10 per condition;
+- run **lab designs**: treatments and controls, dose series, time courses, technical and biological replicates, paired or blocked measurements;
+- need **figures and numbers for a paper**, under time pressure, for reviewers who expect familiar methods;
+- are **not statisticians**, and should not have to be to get an honest analysis.
+
+Advice written for large observational studies (most of the reform literature) is translated, not copied: what matters at *n* = 4 is different from what matters at *n* = 4,000.
 
 ---
 
 ## 2. Foundations
 
-### 2.1 Virtues, not "objectivity" (Gelman & Hennig, 2017)
+### 2.1 Four pillars
 
-#### The argument
+- **Virtues, not "objectivity" (Gelman & Hennig, 2017).** "Objective" and "subjective" are unhelpful labels whose pressure to *appear* objective leads researchers to hide decisions. Gelman and Hennig replace them with seven complementary virtues (their Table 1), which CurveBook reads as:
+  - **V1 Transparency:** stated reasons for defaults; results say what actually ran; recorded trail from raw data to result.
+  - **V2 Consensus:** methods cite sources; departures from familiar practice are stated and justified.
+  - **V3 Impartiality:** test directions and comparisons are chosen before seeing the data; open code and independent oracles.
+  - **V4 Correspondence to observable reality:** residuals, assumption diagnostics, goodness of fit; exact reproduction from saved projects.
+  - **V5 Multiple perspectives (deferred):** showing complementary quantities (e.g. *P* value alongside a Bayes factor or S-value) without declaring one the objective answer.
+  - **V6 Context dependence:** CurveBook does not know the scientist's aims, so it reports and explains rather than choosing (the basis of the diagnostics-only checklist).
+  - **V7 Investigation of stability (partially deferred):** seeing how a conclusion changes under reasonable alternatives (with/without exclusions today; broader scope is open question 4).
+  - *Core tension:* V2 (consensus) can favour familiar defaults, while V2 read through current literature with V1/V3 favours recommended defaults (open question 1).
+- **Compare estimates, not significance (Gelman & Stern, 2006).** A change from "significant" to "not significant" is often not itself significant (e.g. 25 ± 10 vs 10 ± 10 gives a difference of 15 ± 14). Report the difference and its uncertainty directly; shading or grouping by significance misleads, and CIs alone do not fix this if read only for whether they include zero.
+- **The garden of forking paths (Gelman & Loken, 2013).** A single analysis whose exclusions, coding, or comparisons depend on the data still inflates nominal *P* values, even without "fishing" or bad faith. Software must never make data-dependent choices on the user's behalf, should report every comparison in a family, and should record user choices neutrally. Multiplicity corrections cannot make a data-driven analysis confirmatory (Bender & Lange, 2001).
+- **Beyond "*P* < 0.05" (Wasserstein, Schirm & Lazar, 2019).** Accept uncertainty, and be thoughtful, open, and modest ("ATOM"): one study is rarely definitive, *P* values are continuous numbers, and tools added beside familiar ones are adopted faster than outright replacements. *Status:* this editorial is an influential voice, not ASA consensus; an ASA task force later reaffirmed that properly applied *P* values and significance tests remain legitimate tools (Benjamini et al., 2021).
 
-Gelman and Hennig argue that "objective" and "subjective" are unhelpful labels in statistics. They are used both to describe and to praise or condemn, and the pressure to *appear* objective leads researchers to hide decisions that cannot be made automatically. They propose replacing the two words with a set of virtues. Several relate to objectivity (transparency, consensus, impartiality, correspondence to observable reality), two relate to subjectivity (awareness of multiple perspectives and of context dependence), and one relates to both (investigation of stability). These virtues do not oppose each other, so an analysis can aim for all of them at once.
+### 2.2 Practices CurveBook should make harder
 
-Their position on probability is pluralist. They do not claim that one school (frequentist, subjectivist Bayesian, objectivist Bayesian, or falsificationist Bayesian) is correct. They ask instead that each analysis be transparent about which interpretation it uses (their §5).
-
-#### The seven virtues and what each means for CurveBook
-
-The virtue names and numbers follow Gelman and Hennig's Table 1. The right-hand column is CurveBook's reading, not theirs.
-
-| Virtue | In the paper | What it asks of CurveBook |
-|---|---|---|
-| **V1 Transparency** | Clear definitions; following agreed protocols; full communication of reasoning, procedures, assumptions, and limitations. | Every default has a stated reason. Results and methods reports say what actually ran, including fallbacks, exclusions, and settings. Data exclusions leave a visible, recorded trail from the raw data to the reported result. |
-| **V2 Consensus** | Accounting for existing knowledge; following generally accepted rules where possible and reasonable; giving rationales. | Methods cite their sources. Defaults follow generally accepted methods, and any departure from accepted practice is stated and justified. |
-| **V3 Impartiality** | Considering competing views; removing biases that could distort the intended interpretation; openness to criticism. | No analysis is shaped by the result the user hopes for: test directions and comparisons are chosen before the data are seen. Results can be checked independently (open code, independent oracles). |
-| **V4 Correspondence to observable reality** | Connecting concepts and models to observables; stating conditions for reproduction, testing, and falsification. | Models come with checks against the data (residuals, assumption diagnostics, goodness of fit). A saved project reproduces its results exactly. |
-| **V5 Awareness of multiple perspectives** | Different stakeholders hold different information and viewpoints. | Where reasonable methods disagree, CurveBook can show more than one (for example a *P* value alongside a Bayes factor) without presenting either as the objective answer. |
-| **V6 Awareness of context dependence** | Results depend on context and aims; honesty about the researcher's position and goals. | CurveBook cannot know the scientist's aims, so it reports and explains rather than choosing for them. This is the basis of the diagnostics-only checklist. |
-| **V7 Investigation of stability** | Consequences of alternative decisions and assumptions; variability and reproducibility of conclusions on new data. | Users can see how a conclusion changes under reasonable alternative choices (another test, with or without excluded points, another transformation). This is the least developed virtue in CurveBook today. |
-
-#### Practices the virtues warn against
-
-Gelman and Hennig list common problems in published work (their §6.2). Several are things software can make easier or harder; they open CurveBook's list of practices to make harder (§2.5, `SPA1`–`SPA5`).
-
-#### The tension the virtues expose
-
-The virtues can pull against each other, and Gelman and Hennig say so (their §3.4). For CurveBook the sharpest case is the choice of defaults:
-- **V2 (consensus)** can support *familiar* defaults: the methods scientists already know and reviewers expect.
-- **V2 read through current methods literature, with V3 and V1,** can support *recommended* defaults, even where they are less familiar.
-
-Error bars are a concrete example. SD, SEM, and confidence-interval bars are all common, none is intuitive, and readers often misjudge what each shows; yet Krzywinski and Altman (2013b) expect all three to stay in use because of convention.
-
-The virtues do not settle which reading wins. They require that whichever choice is made is stated, with its reason (V1).
-
-### 2.2 Compare estimates, not significance (Gelman & Stern, 2006)
-
-#### The argument
-
-Gelman and Stern point out an error separate from the familiar ones (that significance is not importance, and that any threshold is arbitrary). A change from "significant" to "not significant" is often not itself significant: large differences in significance levels can come from small, unremarkable differences in the underlying estimates.
-
-Their numerical example: two independent studies estimate effects of 25 ± 10 and 10 ± 10 (estimate ± standard error). The first is significant at the 1 % level and the second is not, so it is tempting to say the studies disagree. But the difference between them is 15 with a standard error of about 14, nowhere near significant. A third, much larger study estimating 2.5 ± 1.0 reaches the same significance level as the first, yet its estimate is far closer to the second's.
-
-Their remedy is to analyse the comparison itself: look at the estimate of the difference and its uncertainty, not at the difference between two significance levels. They also show that a graph shading each estimate by its significance level misleads, where a graph of estimates with their standard errors shows the real pattern (their Figure 2). And they note that confidence intervals alone do not fix the problem if readers still check only whether each interval includes zero (their §5).
-
-#### What it asks of CurveBook
-
-- Report the difference, not two significance levels; in a two-way design, the interaction or a contrast of differences → `SP2.1`.
-- Lead with estimates and their uncertainty → `SP1.1`, `SP5.4`.
-- Never infer a difference from a change in significance → `SP2.2`.
-- Significance-derived displays (letter displays, brackets) carry the same risk → open question 5.
-
-### 2.3 The garden of forking paths (Gelman & Loken, 2013)
-
-#### The argument
-
-Gelman and Loken show that an analysis can have a multiple-comparisons problem even when only one analysis is run. Every decision about which values to exclude, how to code a variable, which effect, interaction, or subgroup to report, and whether to combine groups could have gone differently had the data come out differently. No one needs to try test after test ("fishing"): each choice, made with the data in view, feels like the only reasonable one. But a *P* value describes what would happen under repeated samples analysed the same way, so when the analysis depends on the data, the nominal *P* value overstates the evidence.
-
-They separate four procedures (their §1.2): a single test fixed in advance; a test chosen in advance from several; a single test whose details were chosen given the data; and fishing through many tests to report the best. Their claim is that much published work is the third kind, and that its researchers sincerely believe it is the first. They stress that this implies no cheating or bad faith (their §4.1).
-
-Their remedy is not to forbid exploration, which they call good practice, but to be aware of the choices involved: analyse all relevant comparisons rather than the one that reached significance, separate exploratory from confirmatory analysis, and where possible follow an open-ended analysis with a pre-specified replication (their §4.3 and §4.4).
-
-Authors who otherwise favour correcting for multiplicity make the same point: a correction cannot make the result of a data-driven analysis confirmatory (Bender & Lange, 2001).
-
-#### What it asks of CurveBook
-
-- Never make a data-dependent choice on the user's behalf, such as picking the test from a normality test, or removing outliers and testing what is left → `SP3.3`, `SP4.2`, `SP4.3`; open questions 1 and 3.
-- Record the user's choices rather than forbid them → `SP6.1`, `SP6.3`.
-- Report every comparison in a family → `SP3.8`.
-- Record choices neutrally, never implying misconduct → §1.2.
-- Tell exploratory from pre-specified analyses → open question 10.
-
-### 2.4 Beyond "*P* < 0.05" (Wasserstein, Schirm & Lazar, 2019)
-
-#### The argument
-
-This editorial introduced a special issue of *The American Statistician* on statistical inference. It begins with what not to do: do not base conclusions only on whether a result was "statistically significant", do not believe an effect exists because it was significant or is absent because it was not, do not read a *P* value as the probability that chance produced the result or that the hypothesis is true, and do not judge scientific or practical importance by significance (their §1).
-
-The editors then go a step further than earlier guidance and recommend no longer using the term "statistically significant" at all, in words or as asterisks, and no longer splitting confidence intervals by whether they include the null value. *P* values themselves should stay, reported as continuous numbers and described in the context of the study (their §2). Their positive advice is summarised as "ATOM": accept uncertainty, and be thoughtful, open, and modest (their §3). Under "open" they quote Gelman and Hennig (2017) on the cost of pursuing only the appearance of objectivity.
-
-They also argue that change must be gradual. Proposals that keep the familiar tools while adding better ones (for example, reporting a *P* value alongside an S-value, a Bayes factor bound, or a test against a minimal important effect) are more likely to be adopted than proposals that replace them outright (their §3.2.3 and §5).
-
-**Status.** The editors present these ideas as their own distillation of the special issue, open to debate (their §1). The editorial is a strong voice in current methods literature, not a consensus position, so for CurveBook it informs virtue V2 rather than settling it. A task force appointed by the ASA's president answered it two years later: the editorial is not ASA policy, and *P* values and significance tests, properly applied and interpreted, should not be abandoned (Benjamini et al., 2021).
-
-#### What it asks of CurveBook
-
-- Accept uncertainty; be thoughtful, open, and modest → §1.2.
-- Add recommended methods beside familiar ones → open question 1.
-- Show *P* values as numbers → `SP5.4`.
-- Read an interval as a whole → `SP5.3`.
-- Whether to say "significant" → open question 5.
-- Complements to the *P* value, such as S-values and equivalence tests (both already in CurveBook) → virtue V5, deferred (§3).
-
-### 2.5 Practices CurveBook should make harder
-
-The papers behind these foundations describe practices that weaken published results. Some happen in software, so software can make them easier or harder; others happen before the data reach CurveBook, where it can at most say what it cannot see. Each entry names the practice, at most three sources, and how CurveBook makes it harder: by a requirement, by an open question, or by stating that the practice is outside its view. Entries describe practices, not motives (§1.2).
+Entries describe practices, not motives. Some can be constrained in software; others happen before data reach CurveBook, where it can at most state what it cannot see.
 
 | ID | Practice | Sources | How CurveBook makes it harder |
 |---|---|---|---|
-| `SPA1` | Presenting an analysis that depended on the data without saying that exploration and selection took place | Gelman & Hennig (2017); Gelman & Loken (2013) | Choices are recorded (`SP6.1`) and every comparison in a family is reported (`SP3.8`); marking analyses as pre-specified is open question 10 |
-| `SPA2` | Choosing a method because it needs no tuning, so that it seems objective | Gelman & Hennig (2017) | Defaults state their reason (`SP3.2`) |
-| `SPA3` | Choosing a method because it "makes no assumptions", when every method, nonparametric ones included, assumes something | Gelman & Hennig (2017); Delacre et al. (2017) | Each *P* value names its assumptions, rank tests included (`SP3.6`) |
-| `SPA4` | Using a standard method without considering whether it suits the situation | Gelman & Hennig (2017) | Results list what the data cannot check (`SP3.4`); guidance points to the design (`SP4.3`) |
-| `SPA5` | Departing from a standard method without saying why | Gelman & Hennig (2017) | Results say what ran (`SP3.1`); defaults state their reason (`SP3.2`) |
-| `SPA6` | Counting replicates (wells, aliquots, repeated readings) as independent samples | Cumming et al. (2007); Vaux (2012); Krzywinski & Altman (2014d) | In a nested table CurveBook knows which values are technical replicates, and its nested tests use the units as *n*; elsewhere it cannot tell, and results state the assumption (`SP3.4`) |
-| `SPA7` | Showing error bars or *P* values for a single "representative" experiment | Cumming et al. (2007); Vaux (2012); Lord et al. (2020) | Outside CurveBook's view; how such figures are drawn belongs in the figure spec |
+| `SPA1` | Presenting a data-dependent analysis without saying that exploration and selection took place | Gelman & Hennig (2017); Gelman & Loken (2013) | Choices are recorded (`SP5.1`) and every comparison in a family is reported (`SP8.4`); marking pre-specified analyses is open question 10 |
+| `SPA2` | Choosing a method because it needs no tuning, so it appears objective | Gelman & Hennig (2017) | Defaults state their reason (`SP4.1`) |
+| `SPA3` | Choosing a method because it "makes no assumptions", when every method—rank tests included—assumes something | Gelman & Hennig (2017); Delacre et al. (2017) | Each *P* value names its assumptions (`SP8.3`) |
+| `SPA4` | Using a standard method without considering whether it suits the design | Gelman & Hennig (2017) | Design questions lead (`SP3`); uncheckable assumptions are recorded (`SP8.3`) |
+| `SPA5` | Departing from a standard method without saying why | Gelman & Hennig (2017) | Results say what ran (`SP8.1`); defaults state their reason (`SP4.1`) |
+| `SPA6` | Counting technical replicates (wells, aliquots, repeated readings) as independent samples | Cumming et al. (2007); Vaux (2012); Krzywinski & Altman (2014d) | Nested tables and nested tests use biological units as *n*; elsewhere `SP8.3` states the independence assumption |
+| `SPA7` | Showing error bars or *P* values for a single "representative" experiment (*n* = 1) | Cumming et al. (2007); Vaux (2012); Lord et al. (2020) | Single-unit nested graphs warn / omit inferential bars (`R24.8`); outside CurveBook's view for flat tables |
 | `SPA8` | Repeating an experiment until *P* < 0.05 | Vaux (2012) | Outside CurveBook's view; open question 10 |
-| `SPA9` | Summarising small groups as bars of mean ± SEM, which hides the data and makes groups look more different | Cumming et al. (2007); Weissgerber et al. (2015) | Points are drawn by default; the default bar is open question 8 |
-| `SPA10` | Inferring a difference from overlapping error bars, or from one significant and one non-significant result | Gelman & Stern (2006); Krzywinski & Altman (2013b); Cumming et al. (2007) | `SP2.1`, `SP2.2` |
-| `SPA11` | Analysing paired, repeated, or blocked measurements as independent groups | Krzywinski & Altman (2014a, 2014d); Weissgerber et al. (2015) | `SP2.3` |
-| `SPA12` | Choosing the test from a preliminary test of the same data | Rochon et al. (2012); Delacre et al. (2017); Gelman & Loken (2013) | `SP4.2`, `SP4.3`; known gap `SPD5` |
-| `SPA13` | Removing outlying points before establishing that they are errors, then testing what is left | Aguinis et al. (2013); Gelman & Loken (2013) | `SP4.2`, `SP6.3`, `SP6.4`; open question 3 |
-| `SPA14` | Reporting only the comparisons that reached significance | Gelman & Loken (2013); Benjamini et al. (2021) | `SP3.8` |
-| `SPA15` | Reading a non-significant result as evidence of no effect, including through power computed afterwards | Gigerenzer (2018); Hoenig & Heisey (2001); Greenland et al. (2016) | `SP5.2`, `SP5.8` |
-| `SPA16` | Taking a significant estimate from a small study at face value, or using it as the effect size to plan the next study | Gelman & Carlin (2014) | `SP1.4`, `SP5.8` |
-| `SPA17` | Judging an effect by a "small", "medium", or "large" label for its standardized size, or comparing standardized effects across designs or populations as if they shared one scale | Baguley (2009) | `SP5.10` |
+| `SPA9` | Summarising small groups as bars of mean ± SEM, hiding the data and exaggerating separation | Cumming et al. (2007); Weissgerber et al. (2015) | Points are drawn by default (`SP2`; [`figure-design.md`](figure-design.md) `F4.1`); default bar is open question 8 |
+| `SPA10` | Inferring a difference from overlapping error bars, or from one significant and one non-significant result | Gelman & Stern (2006); Krzywinski & Altman (2013b); Cumming et al. (2007) | `SP1.4` |
+| `SPA11` | Analysing paired, repeated, or blocked measurements as independent groups | Krzywinski & Altman (2014a, 2014d); Weissgerber et al. (2015) | `SP3.1` |
+| `SPA12` | Choosing the test from a preliminary normality or variance test of the same data | Rochon et al. (2012); Delacre et al. (2017); Gelman & Loken (2013) | `SP3.2`, `SP3.4`; known gap `SPD5` |
+| `SPA13` | Removing outlying points before establishing that they are errors, then testing what is left | Aguinis et al. (2013); Gelman & Loken (2013) | `SP5.1`, `SP5.3`, `SP5.4`, `SP5.5`; open question 3 |
+| `SPA14` | Reporting only the comparisons that reached significance | Gelman & Loken (2013); Benjamini et al. (2021) | `SP8.4` |
+| `SPA15` | Reading a non-significant result as evidence of no effect, including through post-hoc power | Gigerenzer (2018); Hoenig & Heisey (2001); Greenland et al. (2016) | `SP7.2`, `SP11.1` |
+| `SPA16` | Taking a significant estimate from a small study at face value, or using it to plan the next study | Gelman & Carlin (2014) | `SP7.5`, `SP11.1` |
+| `SPA17` | Judging an effect by "small"/"medium"/"large" standardized labels, or comparing standardized effects across designs | Baguley (2009) | `SP1.3` |
+| `SPA18` | Normalising each group to the control mean (making control = 100 % with zero variance) and running a one-sample test against 100 %, dropping the control's own uncertainty | *Source needed before adoption* | Normalisation is a recorded act (`SP5.1`); design-matched comparison (original scale, ratio with control uncertainty, or paired log ratios per experiment) is offered (`SP3`, `SP10`) |
 
 ---
 
-## 3. Principles
+## 3. Positions and requirements (`SP1`–`SP11`)
 
-Each principle (`SP1`, `SP2`, …) has a statement and a rationale tying it to the foundations. Its requirements, with their strength and checks, are in [`statistical-philosophy-requirements.md`](statistical-philosophy-requirements.md).
-- **Coverage of the virtues.** Virtues V5 (multiple perspectives) and V7 (stability) have no principle yet. They are deferred on purpose: V7 has one requirement so far (`SP6.4`) and the wider question is open question 4, and V5 will be taken up when CurveBook's complements to the *P* value (for example S-values, equivalence tests, and Bayes factors) are discussed (§2.4).
+Each position states CurveBook's choice, its concrete requirements, its trade-off (**Costs**), and its current status (**Today**).
 
-### 3.1 SP1 Results show their uncertainty
+### SP1 Estimation first
 
-**Statement.** Every result is presented as an estimate with error, never as an exact value.
-**Rationale.** Virtues V1 and V4; Gelman and Stern (2006); Krzywinski and Altman (2013a).
+**Position.** Results lead with the effect—a difference, ratio, slope, or fitted parameter—with its confidence interval and *n*, in the units measured (or as a back-transformed ratio on the log scale for positive multiplicative data). Standardized effects come second, and the *P* value comes after as a number.
 
-Requirements: [in the requirements file](statistical-philosophy-requirements.md#sp1-results-show-their-uncertainty).
+- **SP1.1 Every estimate carries its uncertainty.** Each reported estimate (mean, difference, slope, fitted parameter, or effect size) MUST appear with its uncertainty (CI or SE) and *n* in both result sheets and generated text. Where no uncertainty can be computed, the result MUST say so rather than showing the estimate alone (Krzywinski & Altman, 2013a; Gelman & Stern, 2006; Baguley, 2009). *Check: planned audit (`SPD7`).*
+- **SP1.2 Describing is not inferring.** Every spread quantity MUST be labelled as describing the data (SD, IQR, range) or as the precision of an estimate (SEM, CI). Result labels and generated text MUST NOT use a bare "±" or "error" without naming which (Krzywinski & Altman, 2013a). Graphs follow [`figure-design.md`](figure-design.md) `F4.5`. *Check: review.*
+- **SP1.3 Raw units lead; standardized effects complement.** Where an effect can be stated in the data's units (difference, slope, or fold change with back-transformed asymmetric interval), that estimate SHOULD lead, with standardized effect sizes (*d*, *d*<sub>z</sub>, *g*, Cliff's delta, η²) after it. Every standardized effect MUST name what it is standardized by (e.g. pooled SD vs SD of differences, η² vs partial η²), and CurveBook MUST NOT label effect sizes "small", "medium", or "large" (Baguley, 2009). *Check: review.*
+- **SP1.4 Report the comparison itself.** When asking whether groups differ, results MUST report the estimated difference with its CI (and *P* value when tested). Error-bar overlap MUST NOT be offered as evidence of a difference, and generated text MUST NOT infer a difference because one comparison is significant and another is not (Gelman & Stern, 2006; Krzywinski & Altman, 2013b; Cumming et al., 2007). Estimation plots (Ho et al., 2019) belong in [`figure-design.md`](figure-design.md). *Check: review.*
+- **SP1.5 *P* values are shown as numbers.** Results MUST show each *P* value as a number (e.g. *P* = 0.08), never only as a threshold category ("*P* < 0.05", "ns"); values too small for the chosen precision appear as a bound (e.g. *P* < 0.0001), never as zero (Wasserstein et al., 2019, §2; Gigerenzer, 2018; Cole, 2015; `I6.10`). *Check: review; exact* P *values are already the default.*
+- **SP1.6 Shown precision matches known precision.** Displayed digits SHOULD follow an estimate's uncertainty so values are not shown as more exact than they are. Stored values, copies, and exports MUST keep full precision (`I6.10`; Cole, 2015). *Check: planned (`SPD1`; open question 7).*
 
-### 3.2 SP2 Comparisons are reported directly
+**Costs.** Readers looking for a quick "significant or not" read one line further; some reviewers expect the test statistic first or Cohen's labels.
+**Today.** Exact *P* values are default; two-group sheets lead with mean/median difference and CIs and avoid benchmark labels. Ratios are not yet presented as fold changes with back-transformed intervals; `SPD1` and `SPD7` remain open. Source still to read on variants of *d*: Lakens (2013).
 
-**Statement.** When the question is whether results differ, CurveBook reports the difference itself.
-**Rationale.** Gelman and Stern (2006); Krzywinski and Altman (2013b).
+### SP2 The data come first
 
-Requirements: [in the requirements file](statistical-philosophy-requirements.md#sp2-comparisons-are-reported-directly).
+**Position.** Graphs show the data, not just a summary. Summaries sit over the points, never in place of them.
 
-### 3.3 SP3 Every choice is visible
+- Graphs of groups draw every observation by default ([`figure-design.md`](figure-design.md) `F4.1`).
+- Proposed default summary (settling open question 8 with `SP1`): a 95 % CI over the points; at very small *n* (threshold in open question 9), the points alone with the mean or median marked and no error bar (Cumming et al., 2007; Weissgerber et al., 2015).
+- Nested data distinguish technical replicates from independent experiments (SuperPlot-style view; Lord et al., 2020) so true *n* is visible.
 
-**Statement.** Every choice that shapes a result is stated and justified.
-**Rationale.** Virtues V1 (transparency) and V3 (impartiality); Gelman and Hennig's warning against hiding decisions to appear objective (2017, their §2.1 and §6.2); Gelman and Loken (2013) on choices that depend on the data.
+**Costs.** Bar charts remain available for journals that expect them, but are not the default.
+**Today.** Points are drawn by default with SD bars (`ErrorBarMetric::Sd`); bars hiding points remain available.
 
-Requirements: [in the requirements file](statistical-philosophy-requirements.md#sp3-every-choice-is-visible).
+### SP3 The design decides the analysis
 
-### 3.4 SP4 The scientist decides
+**Position.** The analysis follows how the experiment was done, not what the data happened to look like. CurveBook asks about the design; it never picks a test from a pretest of the same data.
 
-**Statement.** CurveBook informs the scientist's judgement; it does not replace it.
-**Rationale.** Virtue V6 (context dependence): CurveBook cannot know the scientist's aims, so it cannot choose for them.
+- **SP3.1 The comparison matches the design.** For paired, repeated, or blocked measurements, the comparison MUST be estimated within subjects or blocks with its CI, never as independent groups; paired rank tests report the median of paired differences, not the difference of group medians (Krzywinski & Altman, 2013b, 2014a, 2014d; Cumming et al., 2007; Weissgerber et al., 2015). *Check: planned audit of paired analyses.*
+- **SP3.2 CurveBook never chooses hypotheses or tests from the data.** CurveBook MUST NOT derive a one-sided direction, test family, significance level, or test choice (e.g. parametric vs nonparametric, Student vs Welch) from observed data (virtues V3, V6; `pitfalls.md` #10; Gelman & Hennig, 2017; Gelman & Loken, 2013; Gigerenzer, 2018). *Check: review.*
+- **SP3.3 Report, don't prescribe.** Assumption checks MUST report what was tested and found, and explain it; they MUST NOT recommend switching tests, excluding data, or transforming (virtue V6; diagnostics-only checklist `R9.7`; open question 2). *Check: review.*
+- **SP3.4 Guidance points to the design, not the data.** Analysis guidance SHOULD base method choice on the study design and external knowledge (e.g. dose/time factors → curve or regression rather than all pairwise tests; Piepho, 2018), never on a preliminary normality or variance test of the same data (Rochon et al., 2012; Delacre et al., 2017; Gelman & Loken, 2013). *Check: review (`SPD5`).*
 
-Requirements: [in the requirements file](statistical-philosophy-requirements.md#sp4-the-scientist-decides).
+**Costs.** Setup asks a design question or two (kept pre-filled and skippable by `SP10`); users expecting a normality gate won't find one.
+**Today.** Assumption checks report without switching tests; `SPD5` flags a Student's *t* checklist item that marks variance homogeneity `Violated` from a variance pretest.
 
-### 3.5 SP5 Results are explained for what they are
+### SP4 Defaults follow current best practice; familiar methods stay beside them
 
-**Statement.** CurveBook's explanations say what each number means, and no more.
-**Rationale.** Virtue V1(a): clear and unambiguous definitions of concepts.
+**Position.** Where current methods literature and familiar practice disagree, the default follows the literature (settling open question 1), and the familiar method stays one choice away, named for what it assumes.
 
-Requirements: [in the requirements file](statistical-philosophy-requirements.md#sp5-results-are-explained-for-what-they-are).
+- **SP4.1 Defaults state their reason.** Every statistical default (test, correction, interval, error bar, α, prior scale) SHOULD have a stated reason in documentation; convention alone is a weak reason (virtues V1, V2; Delacre et al., 2017, 2019; Benjamini et al., 2021; Rouder et al., 2009).
+- Welch's *t* test and Welch's ANOVA are the proposed defaults for unpaired mean comparisons; Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances. Where Welch's ANOVA has known limits (small skewed groups under ~50; Delacre et al., 2019), the details note that limit honestly rather than pretending the default always holds.
+- **Saved results never shift silently.** Changing a default applies only to new analyses; a saved project reopens with the method it used and reports that method.
 
-### 3.6 SP6 The data's path can be retraced
+**Costs.** Numbers may differ slightly from older software; CurveBook provides a one-sentence rationale users can pass to reviewers (`SP10`).
+**Today.** Student's *t* test and ordinary ANOVA are still the defaults; heteroscedastic ANOVA currently reports Brown–Forsythe and Welch together.
 
-**Statement.** Anyone can follow a result back to the raw data: every value left out and every change made is counted, recorded, and explained.
-**Rationale.** Virtues V1 (transparency) and V7 (stability); Gelman and Hennig's list of undisclosed data-dependent choices (2017, their §6.2); Aguinis et al. (2013) on outlier handling.
+### SP5 Nothing happens to the data unless the user does it
 
-Requirements: [in the requirements file](statistical-philosophy-requirements.md#sp6-the-datas-path-can-be-retraced).
+**Position.** CurveBook flags, explains, and records. It never excludes a value, transforms data, or switches method on its own (settling open question 3: outlier tools flag only).
+
+- **SP5.1 Changes to the data are recorded acts.** Excluding values, transforming or normalising data, or substituting a test MUST be a visible user act recorded in the result and methods report so the path from raw data is retraced (virtue V1; Gelman & Hennig, 2017, §6.2). For control normalisation (`SPA18`), the record states what was divided by what and whether control variation remains in the test. *Check: review.*
+- **SP5.2 Missing data are counted.** Results MUST report exact *n* per group and how many observations were unused and why, separating missing values from user exclusions and stating how missingness was handled (e.g. listwise drop vs mixed model) (virtue V1; Percie du Sert et al., 2020). *Check: review.*
+- **SP5.3 Exclusions record their reason.** CurveBook SHOULD let users record why a value was excluded, and the methods report SHOULD state the reasons for each group—not only how many exclusions have one—and say so when there were none (Aguinis et al., 2013; Percie du Sert et al., 2020). *Check: review; cells already store reason and note.*
+- **SP5.4 Results are available with and without excluded values.** When values are excluded by hand or by an outlier rule, the all-data result SHOULD be one step away, and the methods report SHOULD say whether the conclusion changes (Aguinis et al., 2013; virtue V7). *Check: planned (`SPD4`).*
+- **SP5.5 Flagged points are candidates, and each method says what it finds.** Outlier wording MUST present flagged points as candidates (potential error, accurate unusual value, or influential point), never as confirmed bad values; each outlier method SHOULD state which kind of outlier it detects and what it assumes (Aguinis et al., 2013). *Check: review.*
+
+**Costs.** No one-click "clean my data"; automatic outlier-removal fitting workflows take an explicit step.
+**Today.** Excluded cells already take a reason; `SPD4` notes ROUT `Eliminate` in nonlinear regression does not yet show the all-points fit alongside it.
+
+### SP6 A fitted curve is a model, not a decoration
+
+**Position.** Fitting a curve is a claim about how the system behaves: every parameter carries an interval (`SP1.1`), residuals and fit diagnostics are part of the result (virtue V4), and comparing conditions compares fits rather than eyeballing curves.
+
+**Costs.** Fit results are longer than a bare list of best-fit values.
+**Today.** Curve fitting is pinned; this position governs it when work resumes.
+
+### SP7 One study is one study
+
+**Position.** Results are presented as evidence from one experiment, not settled facts. CurveBook states what each number means, what a result cannot show, and when small samples make estimates fragile.
+
+- **SP7.1 *P* values, q values, and intervals are described correctly.** Explanations MUST define a *P* value as the probability of a result at least as extreme if the null and model assumptions hold—never as the probability the null is true, the probability chance produced the result, or 1 − *P* as replication probability; q values MUST NOT be described as the false-positive probability of a single test (Krzywinski & Altman, 2013c, 2014b; Wasserstein et al., 2019; Gigerenzer, 2018). Confidence intervals MUST be described via compatibility / long-run coverage, never as a 95 % chance of containing the true value or capturing a replication mean, and explanations SHOULD discuss both ends (Krzywinski & Altman, 2013b, 2013c; Greenland et al., 2016; Wasserstein et al., 2019, §3.3.2). *Check: review; user guide already follows this.*
+- **SP7.2 Statistical significance is not importance or proof.** CurveBook MUST NOT present a significant result as proof or practical importance, or a non-significant result as unimportant or evidence of no effect (Gelman & Stern, 2006; Krzywinski & Altman, 2013c; Gigerenzer, 2018). *Check: review.*
+- **SP7.3 Assumption checks are described correctly.** A non-rejecting assumption test MUST NOT be presented (in wording or status) as confirming the assumption; explanations SHOULD note low power at small *n* and sensitivity to trivial departures at large *n* (Rochon et al., 2012). *Check: review (`SPD3`).*
+- **SP7.4 Letter displays say what the letters mean.** Any compact letter display MUST state, next to the letters or in the methods report, that means sharing at least one letter are not significantly different, naming the test and α. Wording MUST NOT imply that differing letter sets (`ab` vs `bc`) mean a difference or that a shared letter proves equality (Piepho, 2018). *Check: review (`SPD6`).*
+- **SP7.5 Small samples and unreachable significance are noted.** When an uncertainty rests on very few observations, the result's **details** (not an alert on every result, per `SP10`) SHOULD note that the uncertainty is unstable and significant small-sample estimates tend to overstate effects (Krzywinski & Altman, 2013b; Gelman & Carlin, 2014; open question 9). When a test's smallest attainable *P* value at its sample size (after multiplicity correction) exceeds α, the result SHOULD say significance could not be reached (Krzywinski & Altman, 2014c). *Check: planned.*
+
+**Costs.** Generated prose is more hedged than some users would like.
+**Today.** The small-sample line is planned (`SP7.5`; threshold is open question 9).
+
+### SP8 Every result is a record
+
+**Position.** Every result can be reproduced exactly from the saved project, and anyone can follow how it was produced.
+
+- **SP8.1 Results say what ran.** Results and methods reports MUST state the method that actually executed—including fallbacks, approximations, exclusions, corrections, and settings—and saved projects MUST reproduce their results exactly (virtue V1, V4; `pitfalls.md` #10; `AGENTS.md` `D1`). *Check: review.*
+- **SP8.2 The reference distribution is stated.** When an approximation replaces an exact reference distribution (e.g. normal in place of *t*), the result and methods report MUST say so (Krzywinski & Altman, 2013c). *Check: review.*
+- **SP8.3 Assumptions—checked and uncheckable—are recorded.** Each test result SHOULD record in its details and methods report (not as a repetitive result-sheet alert, per `SP10`) both the assumptions its *P* value rests on—including for rank tests, which compare medians only under equal shapes and do not fix unequal variances—and the assumptions the data cannot check: independence, representative sampling, and whether replicates capture the relevant variation (Krzywinski & Altman, 2013a, 2013c, 2014c; Delacre et al., 2017; Benjamini et al., 2021; Cumming et al., 2007). *Check: planned (`SPD2`).*
+- **SP8.4 Multiplicity is stated, and every comparison in a family is reported.** Multi-comparison results MUST state the family and its size, the correction (or none) and error rate controlled (per-comparison, FWER, or FDR), and whether each *P* value and interval is adjusted; FDR-adjusted values MUST be labelled q values (or FDR-adjusted), and unadjusted results SHOULD state the expected false-positive count under the universal null (Bender & Lange, 2001; Rothman, 1990; Krzywinski & Altman, 2014b; Gelman et al., 2009; open question 6). Results MUST report every comparison in the family and MUST NOT offer a result view hiding non-significant ones (Gelman & Loken, 2013). *Check: review.*
+
+**Costs.** None worth naming; this is the floor.
+**Today.** Several analyses already label q values; `SPD2` tracks uncheckable assumptions.
+
+### SP9 Frequentist, with Bayesian complements
+
+**Position.** CurveBook is a frequentist program. It does not fit Bayesian models or elicit priors, and offers Bayesian quantities only as deterministic complements to the *P* value—never as replacements.
+
+- No prior elicitation, posterior sampling, or Bayesian model fitting: users cannot be expected to defend custom priors, silent defaults would be hidden opinions (§1.2), and sampled output conflicts with `D1` deterministic verification.
+- A Bayesian complement is offered only if it uses a published default prior, has a closed-form or deterministic answer verifiable against an oracle, and answers a question the *P* value cannot (such as evidence for "no difference"). It MUST show its prior and be labelled as a complement.
+- Nested designs use REML mixed models, not Bayesian fitting. Partial pooling of treatment groups in place of multiplicity correction is out of scope: small lab designs with deliberately chosen treatments cannot estimate between-treatment variance reliably.
+
+**Costs.** Users wanting posteriors or informative priors need other software.
+**Today.** Two-group tests report a default JZS Bayes factor (`r = √2/2`) with a footnote citing its prior; BIC in regression is a model-selection criterion, not Bayesian inference.
+
+### SP10 Explain once, then get out of the way
+
+**Position.** CurveBook's users are capable scientists who know their experiments better than software does. CurveBook surfaces what they may want to act on—once and briefly—and otherwise stays quiet. When in doubt, it says nothing.
+
+- **Few notes, each worth reading.** A result-sheet note appears only when it could change what the user does. Universal caveats (small *n* under `SP7.5`, uncheckable assumptions under `SP8.3`) belong in the details drawer, documentation, or methods report—never as a banner on every result.
+- **Every note offers something.** One plain sentence naming what was noticed and what the user can do (e.g. *"The control's own variation isn't in this test. Comparing with the control directly would include it."*), with details one click away.
+- **Non-blocking and non-lecturing.** Notes never block or require confirmation, stay dismissed once dismissed, and treat user choices (Student's *t*, SD bars, stars) as deliberate—no "you should", no "be careful", no exclamation marks.
+- **Reasons on demand; quick setup.** "Why this default?" provides the rationale and a reviewer-ready sentence. Design questions (`SP3`) are pre-filled from the table, skippable, and remembered.
+
+**Costs.** Some things a statistician would mention go unsaid—the right trade, because a note shown on every result is read on none.
+**Today.** Existing notes and warnings have not yet been audited against `SP10` (grounds: [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12)).
+
+### SP11 Plan with a design analysis, not only power
+
+**Position.** Power says how likely a study is to reach significance. CurveBook also says what a significant result from that design would be worth: how likely its sign is wrong (Type S error), and how much it would overstate the effect (exaggeration ratio).
+
+- **SP11.1 Power describes a design, not a result.** CurveBook MUST NOT compute power, Type S error, or exaggeration from a result's own observed effect, nor present post-hoc power or detectable effect as evidence for the null (Greenland et al., 2016; Hoenig & Heisey, 2001). Power-tool explanations SHOULD state they are for planning and point finished studies to CIs or equivalence tests. Planning SHOULD also report Type S error rate and exaggeration ratio for a user-supplied external effect size (`R26.15`; Gelman & Carlin, 2014)—for example, at *n* = 4 per group and a true difference of 1 SD, power is under 20 % and significant estimates overstate the difference more than twofold on average. The same design analysis MAY be run post-data only with an effect size from outside the study. CurveBook does not shrink estimates to correct exaggeration (`SP9`). *Check: review (`SPD8`, `R26.15`).*
+
+**Costs.** Design analysis requires a plausible effect size from outside the data, which is the user's to supply. Gelman & Carlin offer it as a demonstration rather than for routine use, so CurveBook puts it in planning rather than on every result.
+**Today.** Power tools are prospective only (`SPD8` notes the ambiguous "Achieved power" label); Type S and exaggeration are planned in `R26.15`.
 
 ---
 
-## 4. Where the rules live today
+## 4. Deliberate concessions and end-to-end workflow
 
-Until the Statistical Philosophy is adopted, these documents hold the binding rules. Each already serves one or more of the virtues above.
+Being opinionated does not mean refusing what scientists need for papers. These stay by choice, each opt-in or clearly labelled, and never replacing the estimate:
+- ***P* values:** shown as exact numbers—a legitimate summary when properly interpreted (Benjamini et al., 2021).
+- **Significance stars, letter displays, and brackets:** available, off by default, labelled with test and α (`SP7.4`); CurveBook's own generated text never calls results "significant" (proposed answer to open question 5).
+- **Student's *t* test, ordinary ANOVA, SD and SEM bars:** one choice away, named for what they assume or show.
+- **Multiple-comparison corrections:** familiar methods available; default is open question 6.
 
-| Where | What it says | Virtues |
+| Step | What CurveBook does | Positions |
 |---|---|---|
-| [`AGENTS.md`](../AGENTS.md#1-hard-rules-must) `D1` | How statistics code is checked: every routine cites a source, defines its edge cases, and is tested against an independent oracle. This is about getting results right, not about which analyses to offer or how to present them. | V2, V3, V4 |
-| [`statistics-implementation.md`](implementation/statistics-implementation.md) | The developer guide for `crates/math` and `crates/stats`: which methods exist and what they cite. [Section 6](implementation/statistics-implementation.md#6-plain-language-analysis-checklists--verification-standard) holds the one real policy statement, a diagnostics-only checklist (`R9.7`). Each result reports its assumption checks, but never recommends switching tests, excluding data, or transforming. | V1, V4, V6 |
-| [`pitfalls.md` #10](pitfalls.md#10-methods-reports-stating-spec-intent-instead-of-the-executed-method) | The methods report describes the method that actually ran, including any fallback. One-sided tests use a direction chosen in advance, never the direction the data happened to show. | V1, V3 |
-| [`interface-design.md` I6.10](interface-design.md#6-micro-copy-and-labels) and [`file-formats.md`](file-formats.md) (`show_significance_stars`) | Exact *P* values by default; significance stars are opt-in. | Gelman & Stern |
-| [`interpreting-results.md`](reference/interpreting-results.md) | The user-facing guide: *P* values, confidence intervals, S-values, and equivalence testing (TOST) instead of reading a large *P* value as "no difference". | V1, Gelman & Stern |
-| [`verification.html`](verification.html) | The public page on how results are checked (NIST benchmarks, R oracles). | V1, V3 |
+| **Design** | Asks how the experiment was done (paired, blocked, repeated, replicates vs units, category vs dose), pre-filled and skippable; when planning, shows what a significant result from the design would be worth. | `SP3`, `SP10`, `SP11` |
+| **Enter** | Preserves raw values; records every exclusion and transformation as the user's act. | `SP5`, `SP8` |
+| **Look** | Draws points first; flags unusual values as candidates, not errors. | `SP2`, `SP5` |
+| **Analyse** | Runs the design-appropriate method with recommended defaults and labelled familiar alternatives. | `SP3`, `SP4`, `SP6` |
+| **Read** | Leads with effect and CI in raw units; explains *P* values accurately; keeps universal caveats in details. | `SP1`, `SP7`, `SP10` |
+| **Show** | Draws points with an honest summary; labels every bar and letter. | `SP2`, §4 |
+| **Report** | Generates a paste-ready methods report of what actually ran. | `SP8` |
 
 ---
 
 ## 5. Open questions
 
-These need a decision before the Statistical Philosophy becomes a reference. Each states the decision and the options; the arguments are in the sources file's rows.
+Numbers are stable across edits. Four have proposed answers above (pending maintainer adoption); six remain open.
 
-1. **Familiar or recommended defaults (V2 against V1 and V3).** Where familiar practice and current recommendations differ, which one a default follows, or whether both are shown. Examples: Student's or Welch's *t* test (Student's today); ordinary or Welch's ANOVA (ordinary today); *t* test or rank test; whether a normality test may pick the test (`SP4.3`). Sources: Delacre et al. (2017, 2019); Rochon et al. (2012); Krzywinski & Altman (2014c).
-2. **Reporting or guiding (V6 against V1).** Whether a checklist item may say what a failed assumption does to *this* result (for example "the *P* value may be too small") without naming a replacement test.
-3. **Outlier tools (V1 and V7).** Whether outlier methods only flag points, with removal always a separate, recorded act of the user that the methods report states, or may also remove them (→ `SP5.6`, `SP6.3`, `SP6.4`). Sources: Gelman & Loken (2013); Aguinis et al. (2013).
-4. **Stability (V7).** Whether and how CurveBook shows a result under reasonable alternative choices, and at what scope: with and without one choice (`SP6.4`), across alternatives the user declares, or across analysis choices. Source: Steegen et al. (2016).
-5. **Significance-derived displays (Gelman & Stern).** Whether stars, compact letter displays, and significance brackets are offered, and whether CurveBook's own text uses the word "significant". Options: drop the word and the displays; keep both; or keep the displays opt-in and labelled while generated text never says "significant". How letters are described is `SP5.9`. Sources: Wasserstein et al. (2019); Gigerenzer (2018); Ho et al. (2019).
-6. **Multiplicity.** Whether a family of comparisons is corrected by default, and with what. Today: no correction (`MultiplicityMethod::None` in `crates/doc/src/analysis/multiplicity.rs`). Options: no correction, every comparison labelled unadjusted (Gelman et al., 2009); family-wise control when a family supports one conclusion (Bender & Lange, 2001), which ties the default to open question 10; or false-discovery-rate control (Krzywinski & Altman, 2014b). CurveBook's common case is a handful of comparisons after an ANOVA. Considered and excluded: partially pooling the treatment estimates instead of correcting, because a handful of deliberately chosen treatments gives no usable estimate of the variance between them (statistical stance, P9).
-7. **Rounding convention for `SP1.3`.** How many digits an estimate shows given its uncertainty. Candidate: digits set by the standard error (Cole, 2015). Open points: *P* values just under 0.05; rows in one table whose uncertainties differ widely; estimates without a finite uncertainty.
-8. **Default error bar.** Which uncertainty a mean is shown with by default; how bars are drawn belongs in the figure spec. Today: SD bars (`ErrorBarMetric::Sd` in `crates/doc/src/graph.rs`), with the individual points drawn. Options: SD, SEM, or 95 % CI bars, or points alone for very small groups. An instance of open question 1. Sources: Krzywinski & Altman (2013b); Cumming et al. (2007); Weissgerber et al. (2015).
-9. **Small-sample threshold for `SP1.4`.** Below what *n* a result flags its uncertainty estimate as unstable, and which source the threshold rests on.
-10. **Pre-specified and exploratory analyses (Gelman & Loken).** Whether a user can mark an analysis as specified before the data were seen, and whether the methods report then says which analyses were pre-specified and which exploratory; one option is to report no *P* values for exploratory work (Gigerenzer, 2018). Pre-specifying does not make a result stable, so this is separate from open question 4 (Steegen et al., 2016).
+1. **Familiar or recommended defaults** *(proposed: recommended defaults, familiar one choice away — `SP4`)*. Covers Student vs Welch *t* / ANOVA, normality pretesting (`SP3.4`), and *t* vs rank tests. Sources: Delacre et al. (2017, 2019); Rochon et al. (2012); Krzywinski & Altman (2014c).
+2. **Reporting or guiding (V6 vs V1).** May a checklist item state what a failed assumption does to *this* result (e.g. "the *P* value may be too small") without naming a replacement test?
+3. **Outlier tools** *(proposed: flag only — `SP5`)*. Removal is always a separate, recorded user act. Sources: Gelman & Loken (2013); Aguinis et al. (2013).
+4. **Stability (V7).** Scope for showing sensitivity across alternatives: with/without one choice (`SP5.4`), user-declared alternatives, or analysis choices. Source: Steegen et al. (2016).
+5. **Significance-derived displays** *(proposed: opt-in and labelled; generated text never says "significant" — §4)*. Sources: Wasserstein et al. (2019); Gigerenzer (2018); Ho et al. (2019).
+6. **Multiplicity default.** Today: `MultiplicityMethod::None`. Options: unadjusted and labelled (Gelman et al., 2009); FWER when a family supports one conclusion (Bender & Lange, 2001, tied to open question 10); or FDR (Krzywinski & Altman, 2014b). Partial pooling is excluded (`SP9`).
+7. **Rounding convention for `SP1.6`.** Candidate: digits set by SE (Cole, 2015). Edge cases: *P* values just under 0.05; heterogeneous SEs in one table; non-finite uncertainty.
+8. **Default error bar** *(proposed: 95 % CI over points; points + mean/median mark only at very small n — `SP1`, `SP2`)*. Today: SD (`ErrorBarMetric::Sd`). Sources: Krzywinski & Altman (2013b); Cumming et al. (2007); Weissgerber et al. (2015).
+9. **Small-sample threshold for `SP7.5` / `SP2`.** Below what *n* an uncertainty is flagged as unstable (and error bars dropped), and on what source.
+10. **Pre-specified vs exploratory analyses.** Whether users can tag analyses as pre-specified, reflected in the methods report, and whether exploratory analyses suppress *P* values (Gigerenzer, 2018). Separate from stability (Steegen et al., 2016).
 
 ---
 
-## References
+## 6. Where the rules live today
+
+Until this philosophy is adopted, binding rules live here:
+
+| Where | What it says | Virtues |
+|---|---|---|
+| [`AGENTS.md`](../AGENTS.md#1-hard-rules-must) `D1` | Every routine cites a source, tests edge cases, and validates against an independent oracle. | V2, V3, V4 |
+| [`statistics-implementation.md`](implementation/statistics-implementation.md#6-plain-language-analysis-checklists--verification-standard) | Method inventory and diagnostics-only checklist (`R9.7`): reports checks, never prescribes switches or exclusions. | V1, V4, V6 |
+| [`pitfalls.md` #10](pitfalls.md#10-methods-reports-stating-spec-intent-instead-of-the-executed-method) | Methods reports describe what actually ran; one-sided directions are chosen in advance. | V1, V3 |
+| [`interface-design.md` I6.10](interface-design.md#6-micro-copy-and-labels) & [`file-formats.md`](file-formats.md) | Exact *P* values by default; significance stars are opt-in (`show_significance_stars`). | Gelman & Stern |
+| [`interpreting-results.md`](reference/interpreting-results.md) | User guide on *P* values, CIs, S-values, and equivalence testing (TOST). | V1, Gelman & Stern |
+| [`verification.html`](verification.html) | Public page on NIST benchmarks and R oracles. | V1, V3 |
+
+---
+
+## 7. Deviations
+
+Known gaps between requirements above and current code (not yet exhaustively audited):
+
+| ID | Requirement | Gap |
+|---|---|---|
+| `SPD1` | `SP1.6` | Displayed digits are a fixed per-analysis setting, not derived from each estimate's uncertainty. |
+| `SPD2` | `SP8.3` | No analysis checklist or details drawer lists uncheckable assumptions (independence, sampling), apart from a note on AUC standard errors. |
+| `SPD3` | `SP7.3` | Normality and two-group variance checks show a `Pass` status when they do not reject, even though their text notes non-rejection does not prove the assumption (`crates/stats/src/two_group/sheet.rs`, `crates/stats/src/regression.rs`). |
+| `SPD4` | `SP5.4` | Nonlinear regression's ROUT `Eliminate` option refits without flagged points and states so, but does not show the all-points fit alongside (`crates/fit/src/result.rs`; curve fitting is pinned). |
+| `SPD5` | `SP3.4` | Student's *t* checklist marks "Homogeneity of variances" `Violated` when an *F* or Levene test rejects, inviting data-driven test switching (`crates/stats/src/two_group/sheet.rs`). |
+| `SPD6` | `SP7.4` | No generated caption, legend, or methods-report sentence explains compact letter displays; the glossary defines them without naming test or α (`crates/chart/src/column_grouped/brackets_cld.rs`, `docs/reference/glossary.md`). |
+| `SPD7` | `SP1.1` | Paired two-group results show Cohen's *d*<sub>z</sub> without an interval (Hedges' *g*<sub>z</sub> has one); one-way ANOVA shows ω² and Cohen's *f* without intervals. |
+| `SPD8` | `SP11.1` | Power tools label the power at the rounded-up integer sample size "Achieved power", a phrase commonly used for post-hoc power. |
+
+---
+
+## 8. References
 
 - **Aguinis, H., Gottfredson, R. K. & Joo, H. (2013).** Best-practice recommendations for defining, identifying, and handling outliers. *Organizational Research Methods* **16**(2), 270–301. <https://doi.org/10.1177/1094428112470848>
 - **Baguley, T. (2009).** Standardized or simple effect size: What should be reported? *British Journal of Psychology* **100**, 603–617. <https://doi.org/10.1348/000712608X377117>
-- **Benjamini, Y., De Veaux, R. D., Efron, B., Evans, S., Glickman, M., Graubard, B. I., He, X., Meng, X.-L., Reid, N., Stigler, S. M., Vardeman, S. B., Wikle, C. K., Wright, T., Young, L. J. & Kafadar, K. (2021).** The ASA president's task force statement on statistical significance and replicability. *Annals of Applied Statistics* **15**(3), 1084–1085. <https://doi.org/10.1214/21-AOAS1501>
 - **Bender, R. & Lange, S. (2001).** Adjusting for multiple testing—when and how? *Journal of Clinical Epidemiology* **54**(4), 343–349. <https://doi.org/10.1016/S0895-4356(00)00314-0>
+- **Benjamini, Y., De Veaux, R. D., Efron, B., Evans, S., Glickman, M., Graubard, B. I., He, X., Meng, X.-L., Reid, N., Stigler, S. M., Vardeman, S. B., Wikle, C. K., Wright, T., Young, L. J. & Kafadar, K. (2021).** The ASA president's task force statement on statistical significance and replicability. *Annals of Applied Statistics* **15**(3), 1084–1085. <https://doi.org/10.1214/21-AOAS1501>
 - **Cole, T. J. (2015).** Too many digits: the presentation of numerical data. *Archives of Disease in Childhood* **100**(7), 608–609. <https://doi.org/10.1136/archdischild-2014-307149>
 - **Cumming, G., Fidler, F. & Vaux, D. L. (2007).** Error bars in experimental biology. *Journal of Cell Biology* **177**(1), 7–11. <https://doi.org/10.1083/jcb.200611141>
 - **Delacre, M., Lakens, D. & Leys, C. (2017).** Why psychologists should by default use Welch's *t*-test instead of Student's *t*-test. *International Review of Social Psychology* **30**(1), 92–101. <https://doi.org/10.5334/irsp.82>
 - **Delacre, M., Leys, C., Mora, Y. L. & Lakens, D. (2019).** Taking parametric assumptions seriously: arguments for the use of Welch's *F*-test instead of the classical *F*-test in one-way ANOVA. *International Review of Social Psychology* **32**(1), 13. <https://doi.org/10.5334/irsp.198>
 - **Gelman, A. & Carlin, J. (2014).** Beyond power calculations: assessing Type S (sign) and Type M (magnitude) errors. *Perspectives on Psychological Science* **9**(6), 641–651. <https://doi.org/10.1177/1745691614551642>
 - **Gelman, A. & Hennig, C. (2017).** Beyond subjective and objective in statistics (with discussion). *Journal of the Royal Statistical Society: Series A (Statistics in Society)* **180**(4), 967–1033. <https://doi.org/10.1111/rssa.12276>
-- **Gelman, A. & Stern, H. (2006).** The difference between "significant" and "not significant" is not itself statistically significant. *The American Statistician* **60**(4), 328–331. <https://doi.org/10.1198/000313006X152649>
-- **Gelman, A. & Loken, E. (2013).** The garden of forking paths: Why multiple comparisons can be a problem, even when there is no "fishing expedition" or "p-hacking" and the research hypothesis was posited ahead of time. Unpublished manuscript, Department of Statistics, Columbia University, 14 November 2013. A shorter version was published as: Gelman, A. & Loken, E. (2014). The statistical crisis in science. *American Scientist* **102**(6), 460. <https://doi.org/10.1511/2014.111.460>
 - **Gelman, A., Hill, J. & Yajima, M. (2009).** Why we (usually) don't have to worry about multiple comparisons. Preprint, arXiv:0907.2478v1, 13 July 2009. <https://arxiv.org/abs/0907.2478v1>. Published as: Gelman, A., Hill, J. & Yajima, M. (2012). *Journal of Research on Educational Effectiveness* **5**(2), 189–211. <https://doi.org/10.1080/19345747.2011.618213>
+- **Gelman, A. & Loken, E. (2013).** The garden of forking paths: Why multiple comparisons can be a problem, even when there is no "fishing expedition" or "p-hacking" and the research hypothesis was posited ahead of time. Unpublished manuscript, Department of Statistics, Columbia University, 14 November 2013. Shorter published version: Gelman, A. & Loken, E. (2014). *American Scientist* **102**(6), 460. <https://doi.org/10.1511/2014.111.460>
+- **Gelman, A. & Stern, H. (2006).** The difference between "significant" and "not significant" is not itself statistically significant. *The American Statistician* **60**(4), 328–331. <https://doi.org/10.1198/000313006X152649>
 - **Gigerenzer, G. (2018).** Statistical rituals: The replication delusion and how we got there. *Advances in Methods and Practices in Psychological Science* **1**(2), 198–218. <https://doi.org/10.1177/2515245918771329>
 - **Greenland, S., Senn, S. J., Rothman, K. J., Carlin, J. B., Poole, C., Goodman, S. N. & Altman, D. G. (2016).** Statistical tests, *P* values, confidence intervals, and power: a guide to misinterpretations. *European Journal of Epidemiology* **31**, 337–350. <https://doi.org/10.1007/s10654-016-0149-3>
 - **Ho, J., Tumkaya, T., Aryal, S., Choi, H. & Claridge-Chang, A. (2019).** Moving beyond *P* values: data analysis with estimation graphics. *Nature Methods* **16**, 565–566. <https://doi.org/10.1038/s41592-019-0470-3>
@@ -291,6 +324,6 @@ These need a decision before the Statistical Philosophy becomes a reference. Eac
 - **Rothman, K. J. (1990).** No adjustments are needed for multiple comparisons. *Epidemiology* **1**(1), 43–46. <https://pubmed.ncbi.nlm.nih.gov/2081237/>
 - **Rouder, J. N., Speckman, P. L., Sun, D., Morey, R. D. & Iverson, G. (2009).** Bayesian *t* tests for accepting and rejecting the null hypothesis. *Psychonomic Bulletin & Review* **16**(2), 225–237. <https://doi.org/10.3758/PBR.16.2.225>
 - **Steegen, S., Tuerlinckx, F., Gelman, A. & Vanpaemel, W. (2016).** Increasing transparency through a multiverse analysis. *Perspectives on Psychological Science* **11**(5), 702–712. <https://doi.org/10.1177/1745691616658637>
-- **Weissgerber, T. L., Milic, N. M., Winham, S. J. & Garovic, V. D. (2015).** Beyond bar and line graphs: time for a new data presentation paradigm. *PLoS Biology* **13**(4), e1002128. <https://doi.org/10.1371/journal.pbio.1002128>
 - **Vaux, D. L. (2012).** Know when your numbers are significant. *Nature* **492**, 180–181. <https://doi.org/10.1038/492180a>
 - **Wasserstein, R. L., Schirm, A. L. & Lazar, N. A. (2019).** Moving to a world beyond "*p* < 0.05". *The American Statistician* **73**(sup1), 1–19. <https://doi.org/10.1080/00031305.2019.1583913>
+- **Weissgerber, T. L., Milic, N. M., Winham, S. J. & Garovic, V. D. (2015).** Beyond bar and line graphs: time for a new data presentation paradigm. *PLoS Biology* **13**(4), e1002128. <https://doi.org/10.1371/journal.pbio.1002128>
