@@ -32,6 +32,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Gelman et al. 2009 | **Preprint**, arXiv:0907.2478v1, 13 July 2009, 30 pages. The version of record (*Journal of Research on Educational Effectiveness* 5(2), 189–211, 2012) was not read; its text and pages may differ, and locators here use the preprint pages. The caption of Fig. 4 is garbled in this version. To return to: pp. 8–12 (partial pooling) for the register of defaults, if estimates for many groups are taken up; p. 7 and Fig. 2 (errors of magnitude in noisy studies) for SP5. | 1–27 read (28–30 are references) |
 | Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. To return to: p. 213, step 3 (judging models by out-of-sample prediction), for curve fitting. | 198–218 |
 | Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
+| Ho et al. 2019 | Correspondence, *Nature Methods* 16, "Moving beyond *P* values: data analysis with estimation graphics", <https://doi.org/10.1038/s41592-019-0470-3>. Read in full; the supplementary notes were not read. Triaged 2026-12-10: CurveBook already draws the estimation plots it describes (Gardner–Altman and shared-control, paired, and multi-group layouts with bootstrap intervals). Its claim that bootstrapping makes the method robust (p. 566) is not qualified for very small groups. To return to: p. 565, Fig. 1 (from bar chart to estimation plot; difference axis aligned with the test group's mean). | 565–566 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
 | Krzywinski & Altman 2013b | *Nature Methods* 10(10), "Error bars" | 921–922 |
@@ -255,6 +256,17 @@ Most of the paper's 25 misreadings repeat points already cited to other sources 
 | SP5.8 | p. 345 | Power remains useful for designing studies, and for seeing why "significance" often fails to replicate even under ideal conditions (two studies at 80 % power both reach *P* ≤ 0.05 only 64 % of the time). | stated |
 | SP5.8 (check) | — | CurveBook's power tools are prospective only; none computes power from a result's observed effect. | ours |
 
+## Ho, Tumkaya, Aryal, Choi & Claridge-Chang (2019)
+
+A two-page letter proposing estimation plots for two-group and related designs.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP2.1 | p. 565, Fig. 1e | An estimation plot shows every observation and, on a difference axis aligned with the test group's mean, the mean difference with its 95 % CI and its resampled distribution. | stated |
+| SP2.1 | p. 566 | A *P* value conflates the size of an effect with its precision; the width of a CI measures the precision on its own. | stated |
+| Open question 5 | p. 565, Fig. 1a | A bar chart of means marked with an asterisk hides the observed values and shows only the test result, which draws attention away from how large the effect is. | stated |
+| SP2.1 (check) | — | CurveBook draws Gardner–Altman and shared-control, paired, and multi-group estimation plots with bootstrap intervals; it is a graph to choose, not the default for a comparison. | ours |
+
 ## Hoenig & Heisey (2001)
 
 | Used in | Locator | Claim | Kind |
@@ -475,6 +487,7 @@ Ideas a triage reported that are not statistical principles or requirements ("Id
 | A probability plot for contingency tables: column widths for one variable, stacked proportions for the other | López Puga et al. 2015a, Fig. 1, p. 277 | Figure spec | Open |
 | Expected counting error for count data (live and dead cells, colonies, cells per field): the binomial or Poisson SD shown beside the observed spread | Vaux 2012, glossary, p. 181 | Roadmap (descriptive output) | Open |
 | Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9 | `interface-design.md` | Open |
+| Offer the estimation plot as the suggested graph for a two-group, paired, or shared-control comparison, instead of leaving it in the graph gallery | Ho et al. 2019, p. 565, Fig. 1 | Figure spec | Open |
 
 ---
 
