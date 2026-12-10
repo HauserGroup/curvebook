@@ -213,7 +213,7 @@ Signing secrets (`APPLE_*`, `KEYCHAIN_PASSWORD`, and future Windows signing secr
 |---|---|---|
 | Required reviewers | Release maintainers | Prevents any unattended workflow run from materializing Apple signing credentials or minting release attestations. |
 | Deployment branches and tags | Selected branches and tags: `main` and `v*` | Server-side enforcement matching `packaging/verify-release-ref.sh` so unapproved branches can never access `release` environment secrets. |
-| Environment secrets | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` (and Windows signing secrets once enabled) | Keeps signing credentials scoped to the approval-gated `release` environment rather than repository-wide secrets. |
+| Environment secrets | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `KEYCHAIN_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, plus Windows signing secrets (`CERTUM_EMAIL`, `CERTUM_TOTP_SECRET`, optional `CERTUM_CARD`/`CERTUM_ALIAS`, or `AZURE_*` / `WINDOWS_CERTIFICATE*`) and `WINDOWS_SIGNING_ENABLED=true` | Keeps signing credentials scoped to the approval-gated `release` environment rather than repository-wide secrets. |
 
 An attestation names the source commit and ref a file was built from. If someone moves or deletes a release tag afterwards, the tag no longer matches what users can verify. These settings belong to the repository, not to the workflow, so maintainers configure them in GitHub. **Settings → Rules → Rulesets → New tag ruleset**:
 

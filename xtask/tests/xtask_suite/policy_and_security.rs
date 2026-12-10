@@ -209,12 +209,16 @@ fn fa_sec23_06_07_09_15_16_packaging_and_manifest_contracts_hold() -> Result<(),
     let macos_pkg = fs::read_to_string(root.join("packaging/macos/package.sh")).map_err(|e| e.to_string())?;
     assert!(macos_pkg.contains("$# -ge 2"), "macos/package.sh must check $# -ge 2 for --arch");
 
-    // FA-SEC23-09: sign.ps1 has RequireSigning and avoids `/p` argv exposure; package.ps1 validates MZ/PE and +build.
+    // FA-SEC23-09: sign.ps1 has RequireSigning and avoids `/p` / secret argv exposure; package.ps1 validates MZ/PE and +build.
     let win_sign = fs::read_to_string(root.join("packaging/windows/sign.ps1")).map_err(|e| e.to_string())?;
     assert!(win_sign.contains("$RequireSigning"), "sign.ps1 must support -RequireSigning");
     assert!(win_sign.contains("CURVEBOOK_REQUIRE_WINDOWS_SIGNING"));
     assert!(!win_sign.contains("'/p'"), "sign.ps1 must not expose PFX password via `/p` argv");
     assert!(win_sign.contains("'/sha1'"), "sign.ps1 must sign via cert store thumbprint");
+    assert!(win_sign.contains("'env:CURVEBOOK_JSIGN_STOREPASS'"), "sign.ps1 must pass Certum credentials to Jsign via env: rather than argv");
+    assert!(win_sign.contains("TimeStamperCertificate"), "sign.ps1 must verify RFC 3161 timestamping");
+    assert!(win_pkg.contains("'CERTUM_TOTP_SECRET'"), "package.ps1 must scrub CERTUM_TOTP_SECRET around cargo build and after signing");
+    assert!(win_pkg.contains("CURVEBOOK_JSIGN_CACHE_DIR"), "package.ps1 must confine and clean up Jsign's token cache");
     assert!(win_pkg.contains("($Version -split '[-+]')[0]"), "package.ps1 must strip both -prerelease and +build metadata");
     assert!(win_pkg.contains("0x4D") && win_pkg.contains("0x5A") && win_pkg.contains("0x50") && win_pkg.contains("0x45"));
 
