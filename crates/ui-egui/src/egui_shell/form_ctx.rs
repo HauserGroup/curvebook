@@ -566,6 +566,65 @@ impl<'a> FormCtx<'a> {
         );
     }
 
+    /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
+    /// disclosure inside modal dialogs, recording `FrameInspectMeta` with `expanded` and
+    /// `modified` state. Returns `true` when clicked.
+    pub fn modal_disclosure(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize) -> bool {
+        let m = self.tokens.metrics;
+        let width = self.ui.available_width().max(48.0);
+        let height = m.min_hit_target_pt;
+        let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+        let display_label: Cow<'_, str> =
+            if !open && modified_count > 0 { Cow::Owned(format!("{label} ({modified_count} modified)")) } else { Cow::Borrowed(label) };
+        let mut ellipsized = false;
+        if self.ui.is_rect_visible(rect) {
+            let high_contrast = matches!(self.tokens.mode, crate::theme::UiThemeMode::HighContrast);
+            let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
+            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
+            ui_kit::paint_rect_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), fill, stroke, StrokeKind::Inside);
+
+            let chev_cx = rect.left() + m.space_md;
+            let chev_cy = rect.center().y;
+            let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, self.tokens.text_muted);
+            if open {
+                let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
+                let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
+                let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            } else {
+                let p0 = Pos2::new(chev_cx - 2.0, chev_cy - 3.5);
+                let p1 = Pos2::new(chev_cx + 2.0, chev_cy);
+                let p2 = Pos2::new(chev_cx - 2.0, chev_cy + 3.5);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            }
+
+            let fg = self.tokens.text_strong;
+            let text_x = rect.left() + m.space_xl + m.space_xs;
+            let max_w = (rect.right() - text_x - m.space_sm).max(16.0);
+            let (galley, was_elided) =
+                ui_kit::elided_galley(self.ui.painter(), &display_label, FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+            ellipsized = was_elided;
+            self.ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+        }
+
+        let acc_lbl = display_label.to_string();
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, acc_lbl.clone()));
+        self.record_modal_ellipsized(
+            &resp,
+            widget_id,
+            "button",
+            &display_label,
+            None,
+            Some(json!({ "expanded": open, "modified": modified_count })),
+            true,
+            None,
+            ellipsized,
+        );
+        resp.clicked()
+    }
+
     /// Render a wrapped grid of self-recording modal radio options, returning the clicked item's value.
     pub fn radio_grid<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
         let mut picked = None;

@@ -1544,9 +1544,12 @@ mod tests {
         assert!(app.canvas_dialogs.open_edit_parameters(&doc, &fit_id));
         let snap_fit = inspect_dialog(&app);
         assert!(dialog_node(&snap_fit, "fit.tab.model").is_some());
-        assert!(dialog_node(&snap_fit, "fit.mv.x.2").is_some());
-        assert!(dialog_node(&snap_fit, "fit.mv.y.3").is_some());
-        assert!(dialog_node(&snap_fit, "fit.mv.group.1").is_some());
+        assert!(dialog_node(&snap_fit, "fit.mv.x.2").is_none(), "MV mapping grid should live on Data tab, not duplicated on Model");
+        app.canvas_dialogs.edit_params.active_tab = String::from("data");
+        let snap_fit_data = inspect_dialog(&app);
+        assert!(dialog_node(&snap_fit_data, "fit.mv.x.2").is_some());
+        assert!(dialog_node(&snap_fit_data, "fit.mv.y.3").is_some());
+        assert!(dialog_node(&snap_fit_data, "fit.mv.group.1").is_some());
         Ok(())
     }
 

@@ -248,6 +248,7 @@ pub struct AppModalsEguiState {
     pub export_dpi_spinner: ScrubUnitFieldState,
     pub export_emf_selected: bool,
     pub export_selected_gallery_scope: bool,
+    pub export_more_options_open: bool,
     pub print_copies_spinner: ScrubUnitFieldState,
     pub print_scale_spinner: ScrubUnitFieldState,
     pub print_bleed_spinner: ScrubUnitFieldState,
@@ -273,6 +274,7 @@ impl Default for AppModalsEguiState {
             export_dpi_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             export_emf_selected: false,
             export_selected_gallery_scope: false,
+            export_more_options_open: false,
             print_copies_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             print_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
             print_bleed_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
@@ -322,6 +324,7 @@ impl AppModalsEguiState {
         self.find_replace.status_message = None;
         self.export_emf_selected = false;
         self.export_selected_gallery_scope = false;
+        self.export_more_options_open = false;
         self.checkpoint_pending_restore_id = None;
         self.shell_action = None;
     }

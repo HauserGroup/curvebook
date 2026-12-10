@@ -107,6 +107,7 @@ pub struct AnovaModalEguiState {
     pub open_session_sheet_id: Option<String>,
     pub selected_pairs_filter: String,
     pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
+    pub more_post_hoc_open: bool,
 }
 
 impl Default for AnovaModalEguiState {
@@ -122,6 +123,7 @@ impl Default for AnovaModalEguiState {
             open_session_sheet_id: None,
             selected_pairs_filter: String::new(),
             selected_pairs_cache: None,
+            more_post_hoc_open: false,
         }
     }
 }
@@ -271,18 +273,21 @@ pub fn render_one_way_anova_modal(
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = false;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = false;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = false;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
 
@@ -478,6 +483,11 @@ fn sync_modal_state_from_app(
         state.show_method_reference = false;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = !is_create_mode
+            && matches!(
+                &spec.kind,
+                AnalysisKind::OneWayAnova(a) if is_non_default_secondary_post_hoc_method(a.multiplicity.method)
+            );
         if is_create_mode && let Some(saved) = &state.saved_default_spec {
             let applied = super::stats_modals::apply_saved_default_to_create_spec(app.document(), spec, saved);
             if applied != *spec {
@@ -1062,13 +1072,25 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
     modal_clipped_text(form, "edit.rm.block_info", "label", &info, 11.5, form.tokens.text_muted, true);
 }
 
+fn is_non_default_secondary_post_hoc_method(method: MultiplicityMethod) -> bool {
+    !matches!(
+        method,
+        MultiplicityMethod::None
+            | MultiplicityMethod::TukeyHsd
+            | MultiplicityMethod::Dunnett { .. }
+            | MultiplicityMethod::DunnRankSum
+            | MultiplicityMethod::HolmSidak
+            | MultiplicityMethod::GamesHowell
+            | MultiplicityMethod::BenjaminiHochbergFdr
+    )
+}
+
 fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let mult = &rc.anova.multiplicity;
     let gate = |m: MultiplicityMethod| r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, m);
 
     form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
-    render_multiplicity_dropdown(form, &rc, reml_active, "anova_tab3_mult", intents);
 
     let dunnett_method = MultiplicityMethod::Dunnett { control_column: rc.ep.control_column };
     if let Some((_, wid)) = form.radio_grid(
@@ -1089,28 +1111,51 @@ fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
     }
 
     form.ui.add_space(4.0);
-    let seg_methods: [(&str, &str, MultiplicityMethod); 14] = [
-        ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
-        ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
-        ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
-        ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
-        ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
+    let primary_seg_methods: [(&str, &str, MultiplicityMethod); 3] = [
         ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
-        ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
-        ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
-        ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
         ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
-        ("edit.post_hoc.none", "none", MultiplicityMethod::None),
         ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
-        ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
-        ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
     ];
-    if let Some(slug) = form.segmented_row(seg_methods.into_iter().map(|(wid, slug, m)| {
+    if let Some(slug) = form.segmented_row(primary_seg_methods.into_iter().map(|(wid, slug, m)| {
         SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
             .with_enablement(gate(m))
             .with_tooltip(multiplicity_hover_help(rc.locale, m))
     })) {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+    }
+
+    form.ui.add_space(4.0);
+    let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
+    if form.modal_disclosure(
+        "edit.post_hoc.more_toggle",
+        tr(rc.locale, "stat_params.post_hoc.more_methods"),
+        state.more_post_hoc_open,
+        secondary_modified,
+    ) {
+        state.more_post_hoc_open = !state.more_post_hoc_open;
+    }
+    if state.more_post_hoc_open {
+        form.ui.add_space(4.0);
+        let secondary_seg_methods: [(&str, &str, MultiplicityMethod); 11] = [
+            ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
+            ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
+            ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
+            ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
+            ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
+            ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
+            ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
+            ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
+            ("edit.post_hoc.none", "none", MultiplicityMethod::None),
+            ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
+            ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
+        ];
+        if let Some(slug) = form.segmented_row(secondary_seg_methods.into_iter().map(|(wid, slug, m)| {
+            SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
+                .with_enablement(gate(m))
+                .with_tooltip(multiplicity_hover_help(rc.locale, m))
+        })) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+        }
     }
 
     form.ui.add_space(6.0);
@@ -1301,39 +1346,14 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut 
 
     form.ui.add_space(6.0);
     form.section_title("ANOVA Options");
-    let gg_checked = !matches!(
-        rc.anova.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-    );
-    let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
-    let sph_en = r1b_sphericity_correction(rc.ep.paired_or_matched, reml_active);
-    enum AnovaOption {
-        EffectSizes,
-        GeisserGreenhouse,
+    if form.modal_checkbox(
+        "edit.compute_effect_sizes",
+        "Compute effect sizes (eta-squared / omega-squared)",
+        rc.anova.compute_effect_sizes,
+        &ControlEnablement::enabled(),
+    ) {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleEffectSizes));
     }
-    form.check_list(
-        [
-            CheckItem::new(
-                "edit.compute_effect_sizes",
-                "Compute effect sizes (eta-squared / omega-squared)",
-                rc.anova.compute_effect_sizes,
-                AnovaOption::EffectSizes,
-            ),
-            CheckItem::new(
-                "edit.sphericity.geisser_greenhouse",
-                "Greenhouse\u{2013}Geisser sphericity correction",
-                gg_checked,
-                AnovaOption::GeisserGreenhouse,
-            )
-            .with_enablement(sph_en),
-        ],
-        |opt| match opt {
-            AnovaOption::EffectSizes => intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleEffectSizes)),
-            AnovaOption::GeisserGreenhouse => {
-                intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
-            }
-        },
-    );
 
     form.ui.add_space(6.0);
     form.section_title("P-Value Display Formatting");

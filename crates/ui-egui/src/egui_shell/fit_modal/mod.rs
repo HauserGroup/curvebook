@@ -180,6 +180,8 @@ pub struct FitModalEguiState {
     pub constant_drafts: BTreeMap<String, String>,
     pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
+    pub output_advanced_open: bool,
+    pub weight_advanced_open: bool,
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
 }
 
@@ -197,6 +199,8 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.output_advanced_open = false;
+    state.weight_advanced_open = false;
     state.dose_response_x_scale_cache = None;
 }
 
@@ -411,13 +415,13 @@ pub fn render_fit_modal(
                     match state.active_tab {
                         FitModalTab::Data => render_fit_data_tab(ui, doc, spec, nl, tokens, meta, intents),
                         FitModalTab::Model => {
-                            render_fit_model_tab(ctx, ui, FitModelTabCtx { doc, spec, nl, param_names: &param_names }, state, tokens, meta, intents)
+                            render_fit_model_tab(ctx, ui, FitModelTabCtx { spec, nl, param_names: &param_names }, state, tokens, meta, intents)
                         }
                         FitModalTab::Compare => render_fit_compare_tab(ui, spec, nl, locale, tokens, meta, intents),
                         FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
-                        FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, tokens, meta, intents),
+                        FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, state, tokens, meta, intents),
                         FitModalTab::Output => render_fit_output_tab(ui, spec, nl, locale, state, tokens, meta, intents),
                     }
                 });

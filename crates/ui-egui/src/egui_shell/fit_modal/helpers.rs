@@ -135,7 +135,7 @@ pub(super) fn sync_fit_modal_state(
         state.model_search.clear();
         state.hook_search_draft.clear();
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
-        let applied_holder: Option<AnalysisSpec>;
+        let mut applied_holder: Option<AnalysisSpec> = None;
         let effective_nl = if is_create_mode
             && let Some(saved) = &state.saved_default_spec
             && matches!(saved.kind, AnalysisKind::NonlinearRegression(_))
@@ -153,6 +153,9 @@ pub(super) fn sync_fit_modal_state(
             nl
         };
         state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
+        let effective_spec = applied_holder.as_ref().unwrap_or(spec);
+        state.output_advanced_open = !is_create_mode && super::output::count_output_advanced_modifications(effective_spec, effective_nl) > 0;
+        state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(effective_nl) > 0;
         state.custom_equation_draft =
             effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
         state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format_localized_draft_f64(v, preset));

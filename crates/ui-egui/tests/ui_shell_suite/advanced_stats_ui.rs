@@ -104,6 +104,8 @@ fn cmh_analyze_picker_and_scheffe_anova_post_hoc_ui_flow() {
     driver2.run_settled();
     driver2.click_widget_id("edit.tab.multiple_comparisons").unwrap();
     driver2.run_settled();
+    driver2.click_widget_id("edit.post_hoc.more_toggle").unwrap();
+    driver2.run_settled();
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_some(), "Scheffe selector must render in ANOVA modal");
     driver2.click_widget_id("edit.post_hoc.scheffe").unwrap();
     driver2.click_widget_id("modal.ok").unwrap();

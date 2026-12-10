@@ -70,10 +70,8 @@ enum OutputToggle {
     ConfBands,
     PredBands,
     Interp,
-    Unstable,
     Normality,
     ResidualsTab,
-    CovTab,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +79,41 @@ enum FlagToggle {
     ShowSe,
     FlagsEnable,
     CreateSummaryGraph,
+    CovTab,
+}
+
+/// Count how many controls inside `fit_modal`'s `Output › Advanced` disclosure differ from defaults.
+#[must_use]
+pub(super) fn count_output_advanced_modifications(spec: &curvebook_doc::AnalysisSpec, nl: &NonlinearFitSpec) -> usize {
+    let mut count = 0;
+    if nl.flag_r_squared_below.is_some() {
+        count += 1;
+    }
+    if nl.effective_identifiability_mode().is_some() {
+        count += 1;
+    }
+    if nl.show_standard_errors.is_some() {
+        count += 1;
+    }
+    if nl.fit_flag_rules.as_ref().is_some_and(FitFlagRules::has_any_rule) {
+        count += 1;
+    }
+    if nl.create_summary_graph {
+        count += 1;
+    }
+    if nl.emit_covariance_tab {
+        count += 1;
+    }
+    if nl.output_significant_digits.is_some() {
+        count += 1;
+    }
+    if !matches!(spec.p_value_format, PValueFormat::FourDecimal) {
+        count += 1;
+    }
+    if spec.show_significance_stars {
+        count += 1;
+    }
+    count
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -122,7 +155,6 @@ pub(super) fn render_fit_output_tab(
 
     form.ui.add_space(6.0);
     form.section_title("Diagnostics, Interpolation & Output Tabs");
-    let unstable_checked = nl.effective_identifiability_mode() == Some(IdentifiabilityMode::IdentifyUnstableParameters);
     form.check_list(
         [
             CheckItem::new("fit.out.conf_bands", "Plot 95% confidence bands", nl.confidence_bands, OutputToggle::ConfBands)
@@ -130,66 +162,61 @@ pub(super) fn render_fit_output_tab(
             CheckItem::new("fit.out.pred_bands", "Plot 95% prediction bands", nl.prediction_bands, OutputToggle::PredBands)
                 .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
             CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
-            CheckItem::new("fit.out.unstable", "Identify unstable / ambiguous parameters", unstable_checked, OutputToggle::Unstable),
             CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
             CheckItem::new("fit.out.residuals_tab", "Emit Residuals diagnostics tab", nl.emit_residuals_tab, OutputToggle::ResidualsTab),
-            CheckItem::new("fit.out.cov_tab", "Emit Parameter Covariance Matrix tab", nl.emit_covariance_tab, OutputToggle::CovTab),
         ],
         |toggle| {
             edit_fit_draft(spec, intents, |fit| match toggle {
                 OutputToggle::ConfBands => fit.confidence_bands = !nl.confidence_bands,
                 OutputToggle::PredBands => fit.prediction_bands = !nl.prediction_bands,
                 OutputToggle::Interp => fit.interpolate_unknowns = !nl.interpolate_unknowns,
-                OutputToggle::Unstable => {
-                    let next_val = !unstable_checked;
-                    fit.identify_unstable_parameters = next_val;
-                    fit.identifiability_mode = if next_val {
-                        Some(IdentifiabilityMode::IdentifyUnstableParameters)
-                    } else if fit.identifiability_mode == Some(IdentifiabilityMode::IdentifyUnstableParameters) {
-                        None
-                    } else {
-                        fit.identifiability_mode
-                    };
-                }
                 OutputToggle::Normality => fit.normality_of_residuals = !nl.normality_of_residuals,
                 OutputToggle::ResidualsTab => fit.emit_residuals_tab = !nl.emit_residuals_tab,
-                OutputToggle::CovTab => fit.emit_covariance_tab = !nl.emit_covariance_tab,
             });
         },
     );
-    render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
 
     form.ui.add_space(6.0);
-    form.section_title("P-Value Display Formatting");
-    if let Some(slug) = form.segmented_row([
-        SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
-        SegmentItem::new("fit.out.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
-        SegmentItem::new("fit.out.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
-        SegmentItem::new("fit.out.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
-    ]) {
-        intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+    let adv_modified = count_output_advanced_modifications(spec, nl);
+    if form.modal_disclosure("fit.output.advanced_toggle", tr(locale, "inspector.advanced"), state.output_advanced_open, adv_modified) {
+        state.output_advanced_open = !state.output_advanced_open;
     }
-    let digits = match spec.p_value_format {
-        PValueFormat::FourDecimal => 4,
-        PValueFormat::Apa | PValueFormat::Nejm => 3,
-        PValueFormat::Custom { decimals, .. } => decimals,
-    };
-    let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
-    let step =
-        form.stepper_row(StepperRowSpec::new("fit.out.pvalue.digits", "Custom P-Value Decimal Digits", &digits.to_string()).with_enablement(r9_en));
-    if step < 0 {
-        intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: -1 }));
-    } else if step > 0 {
-        intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: 1 }));
-    }
-    form.ui.add_space(4.0);
-    if form.modal_checkbox(
-        "fit.out.pval.show_stars",
-        "Show significance stars (* / ns)",
-        spec.show_significance_stars,
-        &crate::ControlEnablement::enabled(),
-    ) {
-        intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
+    if state.output_advanced_open {
+        form.ui.add_space(4.0);
+        render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
+
+        form.ui.add_space(6.0);
+        form.section_title("P-Value Display Formatting");
+        if let Some(slug) = form.segmented_row([
+            SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
+            SegmentItem::new("fit.out.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
+            SegmentItem::new("fit.out.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
+            SegmentItem::new("fit.out.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
+        ]) {
+            intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+        }
+        let digits = match spec.p_value_format {
+            PValueFormat::FourDecimal => 4,
+            PValueFormat::Apa | PValueFormat::Nejm => 3,
+            PValueFormat::Custom { decimals, .. } => decimals,
+        };
+        let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
+        let step = form
+            .stepper_row(StepperRowSpec::new("fit.out.pvalue.digits", "Custom P-Value Decimal Digits", &digits.to_string()).with_enablement(r9_en));
+        if step < 0 {
+            intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: -1 }));
+        } else if step > 0 {
+            intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: 1 }));
+        }
+        form.ui.add_space(4.0);
+        if form.modal_checkbox(
+            "fit.out.pval.show_stars",
+            "Show significance stars (* / ns)",
+            spec.show_significance_stars,
+            &crate::ControlEnablement::enabled(),
+        ) {
+            intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
+        }
     }
 }
 
@@ -201,7 +228,6 @@ fn render_fit_identifiability_and_flags_controls(
     state: &mut FitModalEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    form.ui.add_space(4.0);
     form.modal_textbox_row(intents, "fit.diagnostics.r2.input", "Flag R² Below Threshold (0..1)", "e.g. 0.90", &mut state.r2_threshold_draft, 96.0);
     form.ui.add_space(4.0);
     form.section_title(tr(locale, "fit.ident.heading"));
@@ -235,6 +261,7 @@ fn render_fit_identifiability_and_flags_controls(
     let flags_enabled = nl.fit_flag_rules.as_ref().is_some_and(FitFlagRules::has_any_rule);
     form.check_list(
         [
+            CheckItem::new("fit.out.cov_tab", "Emit Parameter Covariance Matrix tab", nl.emit_covariance_tab, FlagToggle::CovTab),
             CheckItem::new("fit.out.show_se", tr(locale, "fit.out.show_se"), nl.should_show_standard_errors(), FlagToggle::ShowSe),
             CheckItem::new("fit.flags.enable", tr(locale, "fit.flags.enable"), flags_enabled, FlagToggle::FlagsEnable),
             CheckItem::new(
@@ -246,6 +273,7 @@ fn render_fit_identifiability_and_flags_controls(
         ],
         |toggle| {
             edit_fit_draft(spec, intents, |fit| match toggle {
+                FlagToggle::CovTab => fit.emit_covariance_tab = !nl.emit_covariance_tab,
                 FlagToggle::ShowSe => fit.show_standard_errors = Some(!nl.should_show_standard_errors()),
                 FlagToggle::FlagsEnable => {
                     fit.fit_flag_rules = if flags_enabled {

@@ -1076,9 +1076,10 @@ fn issue_76_one_way_anova_selected_pairs_human_workflow() -> TestRes {
     let res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&res_id)?;
 
-    // Open Cmd+T -> Multiple Comparisons -> choose Sidak + enable selected-pairs -> toggle pairs (0,1) + (0,3).
+    // Open Cmd+T -> Multiple Comparisons -> More methods -> choose Sidak + enable selected-pairs -> toggle pairs (0,1) + (0,3).
     run.open_cmd_t()?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.post_hoc.more_toggle")?;
     run.click("edit.post_hoc.sidak")?;
     run.click("edit.compare_selected_pairs")?;
     // Default seeded pair is (0, 1); add pair (0, 3) ("Ctrl vs. High") for a 2-pair planned family.

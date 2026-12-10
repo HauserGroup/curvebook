@@ -348,6 +348,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
                 "{fmt_wid} bg"
             );
         }
+        driver.click_widget_id("export.more_options_toggle")?;
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
@@ -359,6 +360,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         app.canvas_dialogs.open_export_figure(&layout_id);
         app.sync_views();
         let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
+        driver.click_widget_id("export.more_options_toggle")?;
         assert_eq!(driver.frame_meta().find_by_widget_id("export.fmt.emf").ok_or("layout EMF")?.command_id.as_deref(), Some("layout.exportEmf"));
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
@@ -1504,6 +1506,7 @@ fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> 
 
     driver.click_widget_id("fit.eq.mode.builtin")?;
     driver.click_widget_id("fit.tab.output")?;
+    driver.click_widget_id("fit.output.advanced_toggle")?;
     set_textbox(&mut driver, "fit.diagnostics.r2.input", "1.75")?;
     assert!(has_widget(&driver, "fit.alert.0"));
     driver.click_widget_id("modal.ok")?;
@@ -1992,6 +1995,7 @@ fn fa_sec18_20_fit_output_pvalue_controls_and_dead_state_removed() -> TestRes {
     open_edit_params_driver(&mut driver, &fit_id)?;
 
     driver.click_widget_id("fit.tab.output")?;
+    driver.click_widget_id("fit.output.advanced_toggle")?;
     let scroll_pt = widget_center(&driver, "fit.out.conf_bands")?;
     for _ in 0..8 {
         if has_widget(&driver, "fit.out.pvalue.digits.inc") {
@@ -2366,6 +2370,7 @@ fn capture_export_ok(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> Result
 fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() -> TestRes {
     // 1. GraphSheet exports: PDF (sRGB & CMYK), SVG, PNG, TIFF (Deflate/LZW/None), EMF, transparent_bg.
     let mut driver = make_export_driver("gs-exp")?;
+    driver.click_widget_id("export.more_options_toggle")?;
     for (clicks, expected_cmd, expected_params, check_close) in [
         (&["export.fmt.pdf"][..], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "srgb" }), true),
         (&["export.cs.cmyk"], "graph.exportPdf", json!({ "sheet_id": "gs-exp", "color_space": "cmyk" }), false),
@@ -2391,6 +2396,7 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
         ("graph.exportPng", true, json!({ "sheet_id": "gs-exp", "width_px": w, "height_px": h, "dpi": dpi }))
     );
 
+    driver.click_widget_id("export.fmt.tiff")?;
     for (wid, comp) in [("export.fmt.tiff_deflate", "deflate"), ("export.fmt.tiff_lzw", "lzw"), ("export.fmt.tiff_none", "none")] {
         driver.click_widget_id(wid)?;
         let (cmd, params, _) = capture_export_ok(&driver)?;
@@ -2409,7 +2415,7 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
     for (wid, expected_cmd, expect_bg) in [
         ("export.fmt.png", "graph.exportPng", true),
         ("export.fmt.svg", "graph.exportSvg", true),
-        ("export.fmt.tiff_deflate", "export.tiff", true),
+        ("export.fmt.tiff", "export.tiff", true),
         ("export.fmt.emf", "graph.exportEmf", false),
         ("export.fmt.pdf", "graph.exportPdf", false),
     ] {
@@ -2420,14 +2426,17 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
 
     // 2. LayoutSheet exports route via `export.{pdf,svg,png,tiff}` and `layout.exportEmf`.
     let mut ldrv = make_export_driver("ls-exp")?;
-    for (wid, expected_cmd) in [
-        ("export.fmt.pdf", "export.pdf"),
-        ("export.fmt.svg", "export.svg"),
-        ("export.fmt.png", "export.png"),
-        ("export.fmt.tiff_lzw", "export.tiff"),
-        ("export.fmt.emf", "layout.exportEmf"),
+    ldrv.click_widget_id("export.more_options_toggle")?;
+    for (clicks, expected_cmd) in [
+        (&["export.fmt.pdf"][..], "export.pdf"),
+        (&["export.fmt.svg"], "export.svg"),
+        (&["export.fmt.png"], "export.png"),
+        (&["export.fmt.tiff", "export.fmt.tiff_lzw"], "export.tiff"),
+        (&["export.fmt.emf"], "layout.exportEmf"),
     ] {
-        ldrv.click_widget_id(wid)?;
+        for wid in clicks {
+            ldrv.click_widget_id(wid)?;
+        }
         let (cmd, params, _) = capture_export_ok(&ldrv)?;
         assert_eq!(
             (cmd.as_str(), is_desktop_host_routed_command(&cmd), params.get("sheet_id").and_then(Value::as_str)),
@@ -2440,6 +2449,7 @@ fn export_figure_modal_queues_host_routed_commands_for_all_formats_and_sheets() 
 #[test]
 fn export_figure_modal_gates_unsupported_vector_dimensions_and_color_spaces() -> TestRes {
     let mut driver = make_export_driver("gs-exp")?;
+    driver.click_widget_id("export.more_options_toggle")?;
     let gating: [(&str, &[&str], &[&str]); 4] = [
         (
             "export.fmt.pdf",

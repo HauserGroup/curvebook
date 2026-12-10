@@ -1186,6 +1186,7 @@ fn neg_intent_error_fails_finish_even_after_later_success() -> TestRes {
     run.select_sheet(&fit_id)?;
     run.open_cmd_t()?;
     run.click("fit.tab.output")?;
+    run.click("fit.output.advanced_toggle")?;
     run.replace_textbox("fit.diagnostics.r2.input", "1.1")?;
     run.click("modal.ok")?;
     ensure(!run.intent_errors().is_empty(), "invalid R² commit must append to intent_errors")?;
@@ -1428,6 +1429,7 @@ fn r10_2_and_r10_16_parity_across_views_plus_textbox_ime_clipboard_dropdown_and_
     // EditAnalysisParameters -> Multiple Comparisons -> Bonferroni.
     h.open_cmd_t().expect("open edit params");
     h.click("edit.tab.multiple_comparisons").expect("mc tab");
+    h.click("edit.post_hoc.more_toggle").expect("more post-hoc methods");
     h.assert_parity_and_layout("multiple comparisons tab").expect("mc parity");
     h.click("edit.post_hoc.bonferroni").expect("Bonferroni");
     h.click("modal.ok").expect("confirm");

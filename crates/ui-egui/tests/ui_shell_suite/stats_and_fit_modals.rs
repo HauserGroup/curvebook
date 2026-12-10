@@ -801,7 +801,7 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
     assert!(
         matches!(&df.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules.is_empty())
     );
-    for wid in ["fit.eq.mode.builtin", "fit.tab.output"] {
+    for wid in ["fit.eq.mode.builtin", "fit.tab.output", "fit.output.advanced_toggle"] {
         df.click_widget_id(wid)?;
     }
     let sc = df.state().dialog_rect_pt.ok_or("rect")?.center();
@@ -3213,6 +3213,7 @@ fn w7_r36_r1b_complete_rm_reml_toggle_disables_sphericity_and_restricts_post_hoc
     }
 
     h.click("edit.tab.multiple_comparisons")?;
+    h.click("edit.post_hoc.more_toggle")?;
     h.assert_parity_and_layout("reml_mc_tab")?;
     for disallowed in ["edit.post_hoc.tukey", "edit.post_hoc.dunnett", "edit.post_hoc.games_howell", "edit.post_hoc.dunn"] {
         assert_disabled_tooltip_and_noop_click(&mut h, disallowed)?;
@@ -4022,7 +4023,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     });
     sp_driver.set_bleed_policy(TextBleedPolicy::AllowVerticalScrollClip);
     sp_driver.run_settled();
-    sp_driver.click_widget_id("edit.tab.options")?;
+    sp_driver.click_widget_id("edit.tab.repeated_measures")?;
     assert_widget_enabled(&sp_driver, "edit.sphericity.geisser_greenhouse", true)?;
     sp_driver.click_widget_id("edit.sphericity.geisser_greenhouse")?;
     assert!(sp_driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind).is_some_and(
@@ -4030,7 +4031,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     ));
     sp_driver.state_mut().app.canvas_dialogs.edit_params.paired_or_matched = false;
     sync_app_to_driver(&mut sp_driver);
-    assert_widget_enabled(&sp_driver, "edit.sphericity.geisser_greenhouse", false)
+    assert_widget_enabled(&sp_driver, "edit.tab.repeated_measures", false)
 }
 
 // ===========================================================================
@@ -4522,5 +4523,108 @@ fn edit_params_show_significance_stars_toggle() -> Result<(), Box<dyn std::error
             .collect();
         assert!(p_cells.iter().all(|s| s.is_empty()), "disabling show_significance_stars must clear stars: {p_cells:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_default_edit() -> TestRes {
+    // 1. Fit modal: Advanced disclosures start collapsed on default fit, auto-expand on non-default edit,
+    //    and display a modified count when manually collapsed.
+    let (xy_doc, xy_id) =
+        seed_xy_doc("Fit Disclosure", "xy-disc", "Dose", "X", &[-9.0, -8.0, -7.0, -6.0, -5.0], &[("Y", &[5.0, 12.0, 48.0, 86.0, 96.0])])?;
+    let mut fit_app = new_human_app(xy_doc);
+    let fit_rs_id = run_sheet_cmd(
+        &mut fit_app,
+        "analysis.run",
+        json!({ "source_sheet_id": xy_id.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
+    )?;
+    let snap = fit_app.document().clone();
+    assert!(fit_app.canvas_dialogs.open_edit_parameters(&snap, &fit_rs_id));
+    let mut fit_drv = make_sync_driver(fit_app, 1280.0, 800.0);
+
+    fit_drv.click_widget_id("fit.tab.output")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.unstable").is_none(), "duplicate fit.out.unstable must be removed");
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_none(), "Output Advanced must start collapsed");
+    fit_drv.click_widget_id("fit.output.advanced_toggle")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "expanding Output Advanced must reveal cov_tab");
+    fit_drv.click_widget_id("fit.out.cov_tab")?;
+    fit_drv.click_widget_id("fit.output.advanced_toggle")?;
+    let collapsed_out = fit_drv.frame_meta().find_by_widget_id("fit.output.advanced_toggle").ok_or("missing output toggle")?;
+    assert!(collapsed_out.label.contains("1 modified"), "expected modified badge on collapsed Output Advanced, got `{}`", collapsed_out.label);
+
+    fit_drv.click_widget_id("fit.tab.weight")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_none(), "Weight Advanced must start collapsed");
+    fit_drv.click_widget_id("fit.weight.advanced_toggle")?;
+    let wt_sc = fit_drv.state().dialog_rect_pt.ok_or("fit weight rect")?.center();
+    for _ in 0..6 {
+        if fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some() {
+            break;
+        }
+        fit_drv.wheel_at(wt_sc, egui::vec2(0.0, -180.0))?;
+    }
+    fit_drv.click_widget_id("fit.conv.strict")?;
+    fit_drv.click_widget_id("modal.ok")?;
+
+    // Re-open edited fit: both Output and Weight Advanced must auto-expand because non-default options are active.
+    let snap2 = fit_drv.state().app.document().clone();
+    assert!(fit_drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &fit_rs_id));
+    fit_drv.run_settled();
+    fit_drv.click_widget_id("fit.tab.output")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "Output Advanced must auto-expand on non-default edit");
+    fit_drv.click_widget_id("fit.tab.weight")?;
+    assert!(fit_drv.state().views.fit_modal.weight_advanced_open, "Weight Advanced must auto-expand on non-default edit");
+    let wt_sc2 = fit_drv.state().dialog_rect_pt.ok_or("fit weight rect 2")?.center();
+    for _ in 0..6 {
+        if fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some() {
+            break;
+        }
+        fit_drv.wheel_at(wt_sc2, egui::vec2(0.0, -180.0))?;
+    }
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some(), "Weight Advanced controls must render when auto-expanded");
+    fit_drv.click_widget_id("modal.cancel")?;
+
+    // 2. One-Way ANOVA modal: secondary post-hoc methods start collapsed, auto-expand when editing Scheffe,
+    //    and Options no longer duplicates Greenhouse-Geisser.
+    let mut anova_app = build_three_group_column_app();
+    let col_id = anova_app.document().data_sheets[0].id.clone();
+    let anova_rs_id = run_sheet_cmd(
+        &mut anova_app,
+        "analysis.run",
+        json!({ "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+    )?;
+    let snap_a = anova_app.document().clone();
+    assert!(anova_app.canvas_dialogs.open_edit_parameters(&snap_a, &anova_rs_id));
+    let mut anova_drv = make_sync_driver(anova_app, 1280.0, 800.0);
+    anova_drv.click_widget_id("edit.tab.options")?;
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.sphericity.geisser_greenhouse").is_none(), "Options must not duplicate GG");
+    anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.tukey").is_some());
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_none(), "More methods must start collapsed");
+    anova_drv.click_widget_id("edit.post_hoc.more_toggle")?;
+    anova_drv.click_widget_id("edit.post_hoc.scheffe")?;
+    anova_drv.click_widget_id("modal.ok")?;
+
+    let snap_a2 = anova_drv.state().app.document().clone();
+    assert!(anova_drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap_a2, &anova_rs_id));
+    anova_drv.run_settled();
+    anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_some(), "More methods must auto-expand for Scheffe");
+    anova_drv.click_widget_id("modal.cancel")?;
+
+    // 3. Export Figure modal: TIFF compression is conditional on TIFF selection, and More options starts collapsed.
+    let mut exp_app = build_three_group_column_app();
+    let exp_col_id = exp_app.document().data_sheets[0].id.clone();
+    let gid = run_sheet_cmd(&mut exp_app, "graph.create", json!({ "data_sheet_id": exp_col_id.as_str(), "kind": "column" }))?;
+    exp_app.canvas_dialogs.open_export_figure(&gid);
+    exp_app.sync_views();
+    let mut exp_drv = make_sync_driver(exp_app, 1280.0, 800.0);
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff").is_some());
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_none(), "TIFF compression must stay hidden until TIFF is selected");
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_none(), "More options must start collapsed");
+    exp_drv.click_widget_id("export.fmt.tiff")?;
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_some(), "selecting TIFF must reveal compression options");
+    exp_drv.click_widget_id("export.more_options_toggle")?;
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_some(), "expanding More options must reveal EMF");
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.cs.srgb").is_some(), "expanding More options must reveal Color Space");
     Ok(())
 }

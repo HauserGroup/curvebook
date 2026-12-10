@@ -296,6 +296,9 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.dunnett", "radio", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.more_toggle", "button", true, None);
+    driver.click_widget_id("edit.post_hoc.more_toggle")?;
+    driver.run_settled();
     assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "button", true, None);
     assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
     assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
