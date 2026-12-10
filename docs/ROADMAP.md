@@ -25,6 +25,7 @@ Active tracks grouped by horizon.
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Current focus |
 | **1.0 signing & desktop QA** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24`; Windows signing account for `R8.11` | **1.0 gate** |
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
+| **Robust estimation** | [`R26.13`](#r2613-trimmed-means-and-yuens-test), [`R26.14`](#r2614-robust-spread-and-quantiles) | Independent; `R26.13` reuses the bootstrap module (`R26.7`, done) | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
 | **CI & build infrastructure** | [`R0.28`](#r028-ci-pipeline-latency-trigger-hygiene--workflow-deduplication) | None | Ongoing (non-blocking) |
 | **Figure export typography** | [`R32.1`](#r321-one-export-font-in-every-release) → [`R32.2`](#r322-unicode-pdf-fonts-whole-faces) (Unicode PDF) → [`R32.3`](#r323-prove-identical-figure-exports-across-platforms) (cross-OS proof) → [`R32.4`](#r324-subset-embedded-pdf-fonts) (PDF subsets) | Chain in order | Post-Beta (non-blocking) |
@@ -110,6 +111,31 @@ A compact side-by-side sensitivity comparison for an existing analysis that answ
 - [ ] **Apples-to-apples headline extraction:** Define a typed summary schema that aligns comparable headline metrics (effect estimate/center, CI, *p*-value/decision, fit parameters/AICc) across heterogeneous result sheets without conflating incompatible statistics.
 - [ ] **Partial-failure resilience:** Handle branches that fail to converge, hit singular matrices, or collapse to zero variance when un-excluding points cleanly—displaying the intact baseline alongside a typed failure reason on the failing branch.
 - [ ] **Verification:** Add headless engine comparison tests (including partial-failure and zero-variance cases) and a desktop GUI test exercising the one-click entry point from an existing result sheet.
+
+### R26.13 Trimmed means and Yuen's test
+Owner: open · Status: todo · Was: statistical-philosophy review 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Add trimmed means as an estimator for comparing groups whose data are skewed or heavy-tailed, with Yuen's test and its interval as the two-group comparison. They are offered as options beside the existing methods; no default changes.
+
+- [ ] **Estimators:** trimmed mean (default 20 % trimmed from each end, user-settable below 50 %), Winsorized variance, and the trimmed mean's standard error (Tukey & McLaughlin, 1963) as column statistics.
+- [ ] **Two groups:** Yuen's test for unpaired groups with Welch-type degrees of freedom and a confidence interval for the difference in trimmed means (Yuen, 1974), and the paired comparison of trimmed means (Wilcox, *Introduction to Robust Estimation and Hypothesis Testing*, 4th ed., 2017). Offer a percentile-bootstrap interval for the difference through the existing bootstrap module.
+- [ ] **More than two groups:** heteroscedastic one-way ANOVA on trimmed means (Wilcox, 2017).
+- [ ] **Reporting:** the result and methods report state the trimming proportion and how many values were trimmed from each group, and say that trimmed population means are compared, not means.
+- [ ] **Edge cases (`D1`):** too few values left after trimming, zero Winsorized variance, ties, `NaN`/`±Inf`, empty groups; 0 % trimming must reproduce Welch's *t* test.
+- [ ] **Oracles:** `scipy.stats.trim_mean` and `scipy.stats.ttest_ind(trim=…)` (allowed Python tools) for the estimator and Yuen's test. For the paired and ANOVA versions, an R package such as `WRS2` may be added to `rproj.toml` as a black-box oracle only; it is GPL-licensed, so its code is never read or translated ([`clean-room.md`](clean-room.md)).
+- [ ] **Wiring:** register through the seams in [`extending.md`](extending.md) (analysis spec, engine command, schema, UI command, generated files).
+
+### R26.14 Robust spread and quantiles
+Owner: open · Status: todo · Was: statistical-philosophy review 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Add robust measures of spread and quantile estimators to column statistics, and a way to compare two groups across their whole distribution rather than at one summary. Offered as options; no default changes.
+
+- [ ] **Robust spread:** median absolute deviation, unscaled and scaled to estimate σ under normality (Hampel, 1974), and the *S*<sub>n</sub> and *Q*<sub>n</sub> estimators (Rousseeuw & Croux, 1993), labelled as describing the data, not the precision of an estimate.
+- [ ] **Quantiles:** the Harrell–Davis quantile estimator (Harrell & Davis, 1982) as an option for the median and quartiles, with a bootstrap interval through the existing bootstrap module.
+- [ ] **Comparing distributions:** a shift function giving the difference between two groups at each decile, with simultaneous intervals (Doksum, 1974), as a result table that a graph can later draw.
+- [ ] **Edge cases (`D1`):** `n` below each estimator's minimum, all-tied data (zero MAD), `NaN`/`±Inf`, empty columns.
+- [ ] **Oracles:** `scipy.stats.median_abs_deviation` and `scipy.stats.mstats.hdquantiles` (allowed Python tools); published values or an independent black-box implementation for *S*<sub>n</sub>, *Q*<sub>n</sub>, and the shift function.
+- [ ] **Wiring:** register through the seams in [`extending.md`](extending.md).
 
 ### R7.5 MCP 2.0 (2026-07-28) protocol readiness
 Owner: open · Status: todo · Was: MCP protocol review 2026-12-08 · Depends on: `R7.3` (done) · Gate: post-Beta (non-blocking)
