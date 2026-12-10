@@ -91,6 +91,7 @@ These rules follow the layered grammar of graphics (Wickham, 2010): defaults inh
 - **F3.3 Consistent tick labels.** All tick labels on one axis use the same number format and the same number of decimals; negative values use the true minus (`V10.4`). *Check: chart suite tick tests; review.*
 - **F3.4 Horizontal by default.** Text is horizontal except the Y-axis title (rotated `90°`) and category labels that would otherwise collide (`45°` or `90°`, chosen automatically). *Check: review.*
 - **F3.5 Nice ticks.** Linear tick steps are 1, 2, or 5 × 10ⁿ, autoranged axes end on a tick, and colliding tick labels are thinned rather than overlapped. *Check: chart suite tick tests (`nice_linear_step`, `crates/chart/src/scales/ticks.rs`).*
+- **F3.6 Contrast on coloured fills.** Text drawn on a coloured fill (such as heatmap cell values or on-bar and on-slice labels) MUST pick the higher-contrast ink (black or white) against that fill. *Check: `heatmap_grid.rs` (`contrast_ratio` check, existing); review.*
 
 ---
 
