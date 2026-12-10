@@ -18,14 +18,14 @@ pub(in crate::egui_shell::welcome_hub) fn render_right_pane(
     let locale = &app.locale;
     let mut schematic_rect = None;
     let show_auto_options = matches!(state.left_mode, WelcomeLeftMode::NewTableArchetype(_) | WelcomeLeftMode::SampleData);
-    egui::ScrollArea::vertical().id_salt("welcome_right_pane_scroll").auto_shrink([false, false]).show(ui, |ui| {
+    let _ = super::super::show_welcome_scroll(ui, "welcome_right_pane_scroll", tokens, |ui| {
         let preview_w = (ui.available_width() - 12.0).max(96.0);
         ui.set_max_width(preview_w);
         render_clipped_text_label(
             ui,
             "welcome.section.preview",
             tr(locale, "welcome.section.preview"),
-            FontId::proportional(tokens.metrics.font_ui_body_pt),
+            crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
             tokens.text_strong,
             z_layer,
             meta,
@@ -123,8 +123,8 @@ pub(in crate::egui_shell::welcome_hub) fn render_right_pane(
                 ui,
                 "welcome.section.options",
                 tr(locale, "welcome.section.options"),
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
+                crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+                tokens.text_strong,
                 z_layer,
                 meta,
             );

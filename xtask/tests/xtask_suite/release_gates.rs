@@ -1105,5 +1105,45 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
     let bad_flag = Command::new("sh").arg(archive_root.join("install.sh")).arg("--bogus").output().map_err(|e| format!("install.sh --bogus: {e}"))?;
     assert!(!bad_flag.status.success(), "unknown flag must fail closed");
 
+    assert_linux_install_escapes_special_desktop_chars(&archive_root, &fx.path, &home_space)?;
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn assert_linux_install_escapes_special_desktop_chars(archive_root: &Path, fx_path: &Path, home_space: &Path) -> Result<(), String> {
+    // Desktop Entry Spec v1.5 escaping for reserved characters ($, `, \, ", %, spaces) without awk -v mangling.
+    let special_prefix = fx_path.join("my $lab `b` \\b \"q\" 100%");
+    let special_in = Command::new("sh")
+        .arg(archive_root.join("install.sh"))
+        .args(["--prefix", special_prefix.to_str().ok_or("utf8")?])
+        .env("HOME", home_space)
+        .output()
+        .map_err(|e| format!("install.sh special prefix: {e}"))?;
+    assert!(
+        special_in.status.success(),
+        "install.sh special prefix failed:\n{}\n{}",
+        String::from_utf8_lossy(&special_in.stdout),
+        String::from_utf8_lossy(&special_in.stderr)
+    );
+    let special_desktop = special_prefix.join("share/applications/org.curvebook.CurveBook.desktop");
+    let special_text = fs::read_to_string(&special_desktop).map_err(|e| e.to_string())?;
+    assert!(
+        special_text.contains(r#"my \\$lab \\`b\\` \\\\b \\"q\\" 100%%/bin/curvebook" -- %F"#),
+        "expected Desktop Entry Spec v1.5 double-escaped Exec= in:\n{special_text}"
+    );
+    assert!(
+        special_text.contains(r#"my $lab `b` \\b "q" 100%/bin/curvebook"#),
+        "expected Desktop Entry string-escaped TryExec= without \\b mangling in:\n{special_text}"
+    );
+    assert!(!special_text.contains('\x08'), "awk must not interpret \\b in binary paths");
+    if let Ok(val) = Command::new("desktop-file-validate").arg(&special_desktop).output() {
+        assert!(
+            val.status.success(),
+            "desktop-file-validate rejected special-char desktop file:\n{}\n{}",
+            String::from_utf8_lossy(&val.stdout),
+            String::from_utf8_lossy(&val.stderr)
+        );
+    }
     Ok(())
 }

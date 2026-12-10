@@ -62,7 +62,7 @@ pub(crate) fn render_about_modal(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new("CurveBook").size(tokens.metrics.font_ui_title_pt).strong().color(tokens.text_strong));
+                ui.label(egui::RichText::new("CurveBook").font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
                 ui.label(egui::RichText::new(&version_short).small().color(tokens.text_muted));
             });
             if render_modal_close_x_button(ui, "dialog.about.close", close_lbl, tokens, meta) {
@@ -321,7 +321,7 @@ pub(super) fn render_cite_modal(
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
-            ui.heading(title);
+            ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
             if render_modal_close_x_button(ui, "dialog.cite.close", close_lbl, tokens, meta) {
                 clear_copy_flags(ctx);
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });

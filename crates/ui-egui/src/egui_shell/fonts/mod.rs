@@ -191,6 +191,17 @@ pub fn has_aligned_numeral_font(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY))).unwrap_or(false)
 }
 
+/// Dialog and panel title font (`type.title`, `15 pt` Semibold `wght 590`, or `15 pt` proportional
+/// fallback when no bold face was loaded; `V5.1`, `V5.4`).
+#[must_use]
+pub fn title_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
+    if has_bold_font(ctx) {
+        egui::FontId::new(tokens.metrics.font_ui_title_pt, egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)))
+    } else {
+        egui::FontId::proportional(tokens.metrics.font_ui_title_pt)
+    }
+}
+
 /// Section heading font per §10.2: `type.section` (`13 pt` bold) or `14 pt` regular fallback when no bold face was loaded.
 #[must_use]
 pub fn section_heading_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {

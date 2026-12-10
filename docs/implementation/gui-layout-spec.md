@@ -255,7 +255,7 @@ Non-destructive DAG nodes: `Transform Values / Concentrations` (standard/pharmac
 - **`ChangeDataAnalyzed`:** Retargets an analysis to another compatible `DataSheet` and/or dataset selection atomically.
 
 ### 8.8 Statistical, GLM, Survival, PCA & Clustering Parameter Modals
-- **Standard Anatomy:** Header with live **Resolved-Test Banner**, keyboard-navigable horizontal tabs (locked tabs show hover reason), progressive disclosure body with vector design schematics and declarative enablement predicates (`R1`–`R12`), and footer (`Method Reference`, `Save as Default`, `Cancel`, `Run`/`Update Analysis`).
+- **Standard Anatomy:** Header with live **Resolved-Test Banner**, keyboard-navigable horizontal tabs (locked tabs show hover reason), progressive disclosure body with vector design schematics and declarative enablement predicates (`R1`–`R12`), and footer (`Method Reference`, `Cancel`, `Run`/`Update Analysis`); method settings carry over through each modal's own defaults, not a per-analysis Save as Default.
 - **Multivariable `Data` Tab:** Prepended Tab 1 on `MultipleVariables` tables (`Available Variables` with role chips + cardinality-typed `Model Role Slots`).
 
 | Analysis Family | Domain Tabs | Conditional Enablement Predicates (`R1`–`R12`) |

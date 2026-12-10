@@ -1520,6 +1520,9 @@ mod tests {
         let local_admin_sid = "S-1-5-21-305700462-3032579219-2959144209-500";
         let local_admin_dir = "O:LAG:S-1-5-21-305700462-3032579219-2959144209-513D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)";
         assert_eq!(validate_windows_private_sddl(local_admin_dir, local_admin_sid, WindowsPrivateObjectKind::Directory), Ok(()));
+        let local_admin_token = "O:LAG:S-1-5-21-305700462-3032579219-2959144209-513D:P(A;;FA;;;LA)";
+        assert_eq!(validate_windows_private_sddl(local_admin_token, local_admin_sid, WindowsPrivateObjectKind::TokenFileCreated), Ok(()));
+        assert_eq!(validate_windows_private_sddl(local_admin_token, local_admin_sid, WindowsPrivateObjectKind::TokenFileRead), Ok(()));
     }
 
     #[test]

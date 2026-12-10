@@ -99,7 +99,7 @@ function Get-SfntNameVersions([string] $Path) {
     if (($recOff + 12) -gt ($nameOff + $nameLen)) {
       throw "truncated name record in $(Split-Path -Leaf $Path)"
     }
-    $pid = & $readU16 $recOff
+    $platformId = & $readU16 $recOff
     $nid = & $readU16 ($recOff + 6)
     if ($nid -ne 5) { continue }
     $length = & $readU16 ($recOff + 8)
@@ -108,7 +108,7 @@ function Get-SfntNameVersions([string] $Path) {
     if (($start + $length) -gt ($nameOff + $nameLen)) {
       throw "truncated name string in $(Split-Path -Leaf $Path)"
     }
-    $enc = if ($pid -eq 0 -or $pid -eq 3) {
+    $enc = if ($platformId -eq 0 -or $platformId -eq 3) {
       [System.Text.Encoding]::BigEndianUnicode
     } else {
       [System.Text.Encoding]::GetEncoding('ISO-8859-1')

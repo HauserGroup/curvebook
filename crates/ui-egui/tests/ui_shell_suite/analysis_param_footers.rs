@@ -149,7 +149,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     fit_create.sync_views();
     verify_footer_contract(
         fit_create,
-        FooterExpectation { dialog_name: "fit_modal", is_create_mode: true, has_save_default: true, has_method_ref: false },
+        FooterExpectation { dialog_name: "fit_modal", is_create_mode: true, has_save_default: false, has_method_ref: false },
     )?;
 
     let (mut fit_edit, xy_id) = seed_xy_app()?;
@@ -163,7 +163,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     fit_edit.sync_views();
     verify_footer_contract(
         fit_edit,
-        FooterExpectation { dialog_name: "fit_modal", is_create_mode: false, has_save_default: true, has_method_ref: false },
+        FooterExpectation { dialog_name: "fit_modal", is_create_mode: false, has_save_default: false, has_method_ref: false },
     )?;
 
     // 2. stat_anova_modal (One-Way ANOVA): create + edit
@@ -175,7 +175,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     anova_create.sync_views();
     verify_footer_contract(
         anova_create,
-        FooterExpectation { dialog_name: "stat_anova_modal", is_create_mode: true, has_save_default: true, has_method_ref: true },
+        FooterExpectation { dialog_name: "stat_anova_modal", is_create_mode: true, has_save_default: false, has_method_ref: true },
     )?;
 
     let (mut anova_edit, col_id) = seed_column_app()?;
@@ -189,7 +189,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     anova_edit.sync_views();
     verify_footer_contract(
         anova_edit,
-        FooterExpectation { dialog_name: "stat_anova_modal", is_create_mode: false, has_save_default: true, has_method_ref: true },
+        FooterExpectation { dialog_name: "stat_anova_modal", is_create_mode: false, has_save_default: false, has_method_ref: true },
     )?;
 
     // 3. stat_params (Two-Group t-test): create + edit
@@ -201,7 +201,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tg_create.sync_views();
     verify_footer_contract(
         tg_create,
-        FooterExpectation { dialog_name: "stat_params", is_create_mode: true, has_save_default: true, has_method_ref: true },
+        FooterExpectation { dialog_name: "stat_params", is_create_mode: true, has_save_default: false, has_method_ref: true },
     )?;
 
     let (mut tg_edit, col_id) = seed_column_app()?;
@@ -213,7 +213,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tg_edit.sync_views();
     verify_footer_contract(
         tg_edit,
-        FooterExpectation { dialog_name: "stat_params", is_create_mode: false, has_save_default: true, has_method_ref: true },
+        FooterExpectation { dialog_name: "stat_params", is_create_mode: false, has_save_default: false, has_method_ref: true },
     )?;
 
     // 4. transform_modals: standalone create + EditAnalysisParameters create + edit
@@ -304,20 +304,27 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     Ok(())
 }
 
-/// `R10.60`: `dialog.analysis.{save_default,saved_default,method_ref,run_analysis}` must be
-/// localized across all 17 locales, and the legacy `anova.*` footer keys must be retired.
+/// `R10.60`: `dialog.analysis.{method_ref,run_analysis}` must be localized across all 17 locales,
+/// and the legacy `anova.*` and removed Save as Default footer keys must be retired.
 #[test]
 fn dialog_analysis_footer_i18n_keys_cover_all_locales_and_retire_anova_keys() {
     use curvebook_ui_egui::i18n::{LOCALES, tr};
 
     assert_eq!(LOCALES.len(), 17, "expected 17 locales in i18n catalog");
-    for key in ["dialog.analysis.save_default", "dialog.analysis.saved_default", "dialog.analysis.method_ref", "dialog.analysis.run_analysis"] {
+    for key in ["dialog.analysis.method_ref", "dialog.analysis.run_analysis"] {
         for &loc in LOCALES {
             let val = tr(loc, key);
             assert!(!val.is_empty() && val != key, "missing translation for `{key}` in locale `{loc}` (got `{val}`)");
         }
     }
-    for retired in ["anova.save_default", "anova.saved_default", "anova.method_ref", "anova.run_analysis"] {
+    for retired in [
+        "anova.save_default",
+        "anova.saved_default",
+        "anova.method_ref",
+        "anova.run_analysis",
+        "dialog.analysis.save_default",
+        "dialog.analysis.saved_default",
+    ] {
         assert!(tr("en", retired).is_empty(), "legacy key `{retired}` should be retired from catalog.tsv");
     }
 }

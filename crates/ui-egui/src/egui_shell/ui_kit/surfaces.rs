@@ -290,9 +290,52 @@ pub fn nested_corner_radius(outer_radius_pt: u8, inset_pt: f32, tokens: &Tokens)
     CornerRadius::same(best)
 }
 
+/// Saved `egui::Style` scrollbar/widget fill fields for [`apply_muted_scroll_visuals`].
+#[derive(Clone, Copy)]
+pub(in crate::egui_shell) struct SavedScrollVisuals {
+    inactive_bg: Color32,
+    hovered_bg: Color32,
+    active_bg: Color32,
+    foreground_color: bool,
+}
+
+impl SavedScrollVisuals {
+    /// Restore `ui`'s resting widget fills and scroll color mode inside and after a `ScrollArea`.
+    pub(in crate::egui_shell) fn restore(self, ui: &mut Ui) {
+        let style = ui.style_mut();
+        style.visuals.widgets.inactive.bg_fill = self.inactive_bg;
+        style.visuals.widgets.hovered.bg_fill = self.hovered_bg;
+        style.visuals.widgets.active.bg_fill = self.active_bg;
+        style.spacing.scroll.foreground_color = self.foreground_color;
+    }
+}
+
 /// Apply platform-native thin scrollbar styling to `ui` (`V4.9`).
 pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
     ui.style_mut().spacing.scroll = tokens.platform_scroll_style();
+}
+
+/// Apply slim muted neutral scrollbar visuals (`V4.9`: `divider` at rest in Light/Dark, `border` in
+/// `HighContrast`, `text_muted` on hover/drag) before constructing a `ScrollArea`.
+///
+/// Call [`SavedScrollVisuals::restore`] at the top of the `ScrollArea`'s inner closure and again
+/// after the `ScrollArea` returns so inner widgets retain transparent resting visuals (`V3.6`).
+#[must_use]
+pub(in crate::egui_shell) fn apply_muted_scroll_visuals(ui: &mut Ui, tokens: &Tokens) -> SavedScrollVisuals {
+    let saved = SavedScrollVisuals {
+        inactive_bg: ui.style().visuals.widgets.inactive.bg_fill,
+        hovered_bg: ui.style().visuals.widgets.hovered.bg_fill,
+        active_bg: ui.style().visuals.widgets.active.bg_fill,
+        foreground_color: ui.style().spacing.scroll.foreground_color,
+    };
+    let style = ui.style_mut();
+    style.spacing.scroll = tokens.platform_scroll_style();
+    style.spacing.scroll.foreground_color = false;
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    style.visuals.widgets.inactive.bg_fill = if is_hc { tokens.border } else { tokens.divider };
+    style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
+    style.visuals.widgets.active.bg_fill = tokens.text_muted;
+    saved
 }
 
 /// Maximum readable prose wrap width in logical points (`design-language.md` §5 `V5.9`).

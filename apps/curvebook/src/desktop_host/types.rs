@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use curvebook_ui_egui::control_io::host_routing::{HostPrefFingerprint, capture_pref_fingerprint};
+use curvebook_ui_egui::dialogs_canvas::ExportFigureState;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::menus::{CuratedMenuNode, curated_menu_bar};
 use curvebook_ui_egui::theme::UiThemeMode;
@@ -21,12 +22,18 @@ use super::session::is_auth_handshake_line;
 pub struct DesktopPrefFingerprint {
     pub host: HostPrefFingerprint,
     pub compact_toolbar: bool,
+    /// Sticky Export Figure default; control-plane exports update it without a GUI intent.
+    pub export_figure_default: Option<ExportFigureState>,
 }
 
 /// Capture the current desktop preference fingerprint for `app`.
 #[must_use]
 pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
-    DesktopPrefFingerprint { host: capture_pref_fingerprint(app), compact_toolbar: app.compact_toolbar }
+    DesktopPrefFingerprint {
+        host: capture_pref_fingerprint(app),
+        compact_toolbar: app.compact_toolbar,
+        export_figure_default: app.saved_export_figure_default().cloned(),
+    }
 }
 
 pub(super) const BASE_LOGICAL_DPI: u16 = 72;

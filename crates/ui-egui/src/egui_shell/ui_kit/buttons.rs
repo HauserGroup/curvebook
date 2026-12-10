@@ -16,7 +16,7 @@ pub enum ButtonRole {
     Ghost,
     /// `button_bg` fill at rest; `1 pt` border in `HighContrast` (`control_stroke`).
     Secondary,
-    /// On/off toggle: transparent at rest in `Light`/`Dark` (`button_bg` + `1 pt` border in `HighContrast`), borderless `active_bg` fill in `Light`/`Dark` (`1 pt` accent outline in `HighContrast`).
+    /// On/off toggle: transparent at rest in `Light`/`Dark` (`button_bg` + `1 pt` border in `HighContrast`), `active_bg` fill + `1 pt` `accent` outline when selected across all themes (`V2.3`, `V7.4`).
     Toggle,
     /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline when selected.
     Picker,
@@ -143,8 +143,7 @@ pub(crate) fn role_colors(
                 }
             }
             ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
-            ButtonRole::Toggle => control_stroke(tokens, true, selected, hovered || pressed),
-            ButtonRole::Picker => {
+            ButtonRole::Toggle | ButtonRole::Picker => {
                 if selected {
                     Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
                 } else {

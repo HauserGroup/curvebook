@@ -708,13 +708,14 @@ fn wf18_human_enzyme_kinetics_global_vmax_diagnostics() -> TestRes {
     run.click("fit.con.rule.Vmax.shared")?;
     run.click("fit.tab.output")?;
     run.click("fit.out.normality")?;
-    run.click("fit.out.cov_tab")?;
     if !widget_value_bool(&run, "fit.out.residuals_tab")? {
         run.click("fit.out.residuals_tab")?;
     }
     if !widget_value_bool(&run, "fit.out.conf_bands")? {
         run.click("fit.out.conf_bands")?;
     }
+    run.click("fit.output.advanced_toggle")?;
+    run.click("fit.out.cov_tab")?;
     run.commit_modal_ok()?;
 
     {
@@ -854,9 +855,10 @@ fn r13_1_human_nonlinear_diagnostics_settings() -> TestRes {
     h.select_sheet(&fit_id)?;
     h.open_cmd_t()?;
     h.click("fit.tab.output")?;
-    h.click("fit.out.unstable")?;
-    let unstable_node = h.driver.frame_meta().find_by_widget_id("fit.out.unstable").ok_or("missing fit.out.unstable")?;
-    ensure(unstable_node.value == Some(serde_json::json!(true)), "unstable checkbox must toggle on")?;
+    h.click("fit.output.advanced_toggle")?;
+    h.click("fit.ident.unstable")?;
+    let unstable_node = h.driver.frame_meta().find_by_widget_id("fit.ident.unstable").ok_or("missing fit.ident.unstable")?;
+    ensure(unstable_node.value == Some(serde_json::json!(true)), "unstable identifiability mode must toggle on")?;
 
     h.replace_textbox("fit.diagnostics.r2.input", "1.1")?;
     h.click("modal.ok")?;

@@ -1,5 +1,6 @@
 //! Transpose table modal body.
 
+use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, TransformAnalysisSpec};
 use egui::{RichText, Ui};
 
@@ -27,9 +28,8 @@ pub(super) fn render_transpose_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
         meta,
         "edit.transform.transpose.swap_titles",
         "Swap row and column titles",
-        "Swap row and column titles",
         &mut swap_titles,
-        true,
+        &ControlEnablement::enabled(),
     );
     if chk.changed() {
         state.transpose_swap_titles = swap_titles;

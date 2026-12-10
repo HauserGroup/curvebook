@@ -1,5 +1,6 @@
 //! Prune Rows modal body.
 
+use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, AnalysisSpec, TransformAnalysisSpec};
 use egui::{RichText, Ui};
 
@@ -72,7 +73,7 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
 
     ui.add_space(4.0);
     let avg_chk =
-        modal_checkbox(ui, meta, "edit.transform.prune.average_window", "Average each K-row block", "Average each K-row block", &mut avg_win, true);
+        modal_checkbox(ui, meta, "edit.transform.prune.average_window", "Average each K-row block", &mut avg_win, &ControlEnablement::enabled());
     if avg_chk.changed() {
         state.prune_average_window = avg_win;
         push_prune(state.prune_every_k_rows.max(1), avg_win, &mut draft_spec, intents);
