@@ -571,6 +571,7 @@ impl<'a> FormCtx<'a> {
     /// `modified` state. Returns `true` when clicked.
     pub fn modal_disclosure(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize) -> bool {
         let m = self.tokens.metrics;
+        self.ui.add_space(m.space_xs);
         let width = self.ui.available_width().max(48.0);
         let height = m.min_hit_target_pt;
         let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
@@ -578,6 +579,7 @@ impl<'a> FormCtx<'a> {
             if !open && modified_count > 0 { Cow::Owned(format!("{label} ({modified_count} modified)")) } else { Cow::Borrowed(label) };
         let mut ellipsized = false;
         if self.ui.is_rect_visible(rect) {
+            ui_kit::paint_hline_snapped(self.ui.painter(), rect.left(), rect.right(), rect.top(), Stroke::new(m.stroke_thin_pt, self.tokens.divider));
             let high_contrast = matches!(self.tokens.mode, crate::theme::UiThemeMode::HighContrast);
             let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
@@ -712,6 +714,8 @@ impl<'a> FormCtx<'a> {
     pub fn stepper_row(&mut self, spec: StepperRowSpec<'_>) -> i8 {
         let enabled = spec.enablement.enabled;
         let mut delta: i8 = 0;
+        let avail_w = self.ui.available_width();
+        let row_h = self.tokens.metrics.min_hit_target_pt;
         self.horizontal(|row| {
             row.ui.spacing_mut().item_spacing.x = 4.0;
             let text_col = if enabled { row.tokens.text_strong } else { row.tokens.text_disabled };
@@ -719,11 +723,16 @@ impl<'a> FormCtx<'a> {
             let natural_galley = row.ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
             let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
             let controls_w = val_w + 72.0;
-            let lbl_w = (row.ui.available_width() - controls_w).max(60.0);
+            let gap = row.tokens.metrics.space_md;
+            let lbl_w = if avail_w >= 260.0 {
+                (avail_w - controls_w - gap).clamp_or_lo(80.0, 280.0)
+            } else {
+                (row.ui.available_width() - controls_w).max(60.0)
+            };
             let z_layer = row.z_layer;
             let tokens = row.tokens;
             let meta = &mut *row.meta;
-            row.ui.allocate_ui(Vec2::new(lbl_w, 22.0), |sub_ui| {
+            row.ui.allocate_ui_with_layout(Vec2::new(lbl_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |sub_ui| {
                 let _ = ui_kit::clipped_label(
                     sub_ui,
                     meta,
@@ -1164,10 +1173,12 @@ fn render_modal_seg_btn_inner(
     tooltip: Option<&str>,
 ) -> bool {
     let max_w = (ui.available_width() - 2.0).max(32.0);
-    let (_, clicked) = ui_kit::toggle_button(
+    let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
+    let (_, clicked) = ui_kit::button(
         ui,
         tokens,
         Some(meta),
+        role,
         ButtonSpec {
             widget_id,
             a11y_selectable: true,

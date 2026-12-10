@@ -127,96 +127,108 @@ pub(super) fn render_fit_output_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Confidence Intervals & Curve Bands");
-    if let Some(use_profile) = form.radio_grid(
-        [
-            RadioItem::new("fit.ci.profile", "Profile-likelihood asymmetrical CIs (recommended)", true)
-                .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ProfileLikelihood)),
-            RadioItem::new("fit.ci.wald", "Symmetric Wald-t intervals", false).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::SymmetricWald)),
-        ],
-        |&v| nl.profile_likelihood_ci == v,
-    ) {
-        edit_fit_draft(spec, intents, |fit| fit.profile_likelihood_ci = use_profile);
-    }
+    let m = tokens.metrics;
+    super::super::ui_kit::settings_card(ui, tokens, Some("Confidence Intervals & Curve Bands"), |ui| {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        if let Some(use_profile) = form.radio_grid(
+            [
+                RadioItem::new("fit.ci.profile", "Profile-likelihood asymmetrical CIs (recommended)", true)
+                    .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ProfileLikelihood)),
+                RadioItem::new("fit.ci.wald", "Symmetric Wald-t intervals", false)
+                    .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::SymmetricWald)),
+            ],
+            |&v| nl.profile_likelihood_ci == v,
+        ) {
+            edit_fit_draft(spec, intents, |fit| fit.profile_likelihood_ci = use_profile);
+        }
 
-    let conf_pct = spec.confidence_level.percent();
-    if let Some(pct) = form.radio_grid(
-        [
-            RadioItem::new("fit.conf.90", "90% CI", 90.0_f64).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
-            RadioItem::new("fit.conf.95", "95% CI", 95.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
-            RadioItem::new("fit.conf.99", "99% CI", 99.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
-        ],
-        |&p| (conf_pct - p).abs() < 0.05,
-    ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
-    {
-        intents.push(UiIntent::SetEditParamsConfidence { level });
-    }
+        let conf_pct = spec.confidence_level.percent();
+        if let Some(pct) = form.radio_grid(
+            [
+                RadioItem::new("fit.conf.90", "90% CI", 90.0_f64).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
+                RadioItem::new("fit.conf.95", "95% CI", 95.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
+                RadioItem::new("fit.conf.99", "99% CI", 99.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
+            ],
+            |&p| (conf_pct - p).abs() < 0.05,
+        ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+        {
+            intents.push(UiIntent::SetEditParamsConfidence { level });
+        }
+    });
 
-    form.ui.add_space(6.0);
-    form.section_title("Diagnostics, Interpolation & Output Tabs");
-    form.check_list(
-        [
-            CheckItem::new("fit.out.conf_bands", "Plot 95% confidence bands", nl.confidence_bands, OutputToggle::ConfBands)
-                .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ConfidenceBands)),
-            CheckItem::new("fit.out.pred_bands", "Plot 95% prediction bands", nl.prediction_bands, OutputToggle::PredBands)
-                .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
-            CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
-            CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
-            CheckItem::new("fit.out.residuals_tab", "Emit Residuals diagnostics tab", nl.emit_residuals_tab, OutputToggle::ResidualsTab),
-        ],
-        |toggle| {
-            edit_fit_draft(spec, intents, |fit| match toggle {
-                OutputToggle::ConfBands => fit.confidence_bands = !nl.confidence_bands,
-                OutputToggle::PredBands => fit.prediction_bands = !nl.prediction_bands,
-                OutputToggle::Interp => fit.interpolate_unknowns = !nl.interpolate_unknowns,
-                OutputToggle::Normality => fit.normality_of_residuals = !nl.normality_of_residuals,
-                OutputToggle::ResidualsTab => fit.emit_residuals_tab = !nl.emit_residuals_tab,
-            });
-        },
-    );
+    ui.add_space(m.space_md);
+    super::super::ui_kit::settings_card(ui, tokens, Some("Diagnostics, Interpolation & Output Tabs"), |ui| {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        form.check_list(
+            [
+                CheckItem::new("fit.out.conf_bands", "Plot 95% confidence bands", nl.confidence_bands, OutputToggle::ConfBands)
+                    .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ConfidenceBands)),
+                CheckItem::new("fit.out.pred_bands", "Plot 95% prediction bands", nl.prediction_bands, OutputToggle::PredBands)
+                    .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
+                CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
+                CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
+                CheckItem::new("fit.out.residuals_tab", "Emit Residuals diagnostics tab", nl.emit_residuals_tab, OutputToggle::ResidualsTab),
+            ],
+            |toggle| {
+                edit_fit_draft(spec, intents, |fit| match toggle {
+                    OutputToggle::ConfBands => fit.confidence_bands = !nl.confidence_bands,
+                    OutputToggle::PredBands => fit.prediction_bands = !nl.prediction_bands,
+                    OutputToggle::Interp => fit.interpolate_unknowns = !nl.interpolate_unknowns,
+                    OutputToggle::Normality => fit.normality_of_residuals = !nl.normality_of_residuals,
+                    OutputToggle::ResidualsTab => fit.emit_residuals_tab = !nl.emit_residuals_tab,
+                });
+            },
+        );
+    });
 
-    form.ui.add_space(6.0);
+    ui.add_space(m.space_md);
     let adv_modified = count_output_advanced_modifications(spec, nl);
-    if form.modal_disclosure("fit.output.advanced_toggle", tr(locale, "inspector.advanced"), state.output_advanced_open, adv_modified) {
-        state.output_advanced_open = !state.output_advanced_open;
+    {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        if form.modal_disclosure("fit.output.advanced_toggle", tr(locale, "inspector.advanced"), state.output_advanced_open, adv_modified) {
+            state.output_advanced_open = !state.output_advanced_open;
+        }
     }
     if state.output_advanced_open {
-        form.ui.add_space(4.0);
-        render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
+        ui.add_space(m.space_xs);
+        super::super::ui_kit::settings_card(ui, tokens, None, |ui| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
 
-        form.ui.add_space(6.0);
-        form.section_title("P-Value Display Formatting");
-        if let Some(slug) = form.segmented_row([
-            SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
-            SegmentItem::new("fit.out.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
-            SegmentItem::new("fit.out.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
-            SegmentItem::new("fit.out.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
-        ]) {
-            intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
-        }
-        let digits = match spec.p_value_format {
-            PValueFormat::FourDecimal => 4,
-            PValueFormat::Apa | PValueFormat::Nejm => 3,
-            PValueFormat::Custom { decimals, .. } => decimals,
-        };
-        let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
-        let step = form
-            .stepper_row(StepperRowSpec::new("fit.out.pvalue.digits", "Custom P-Value Decimal Digits", &digits.to_string()).with_enablement(r9_en));
-        if step < 0 {
-            intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: -1 }));
-        } else if step > 0 {
-            intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: 1 }));
-        }
-        form.ui.add_space(4.0);
-        if form.modal_checkbox(
-            "fit.out.pval.show_stars",
-            "Show significance stars (* / ns)",
-            spec.show_significance_stars,
-            &crate::ControlEnablement::enabled(),
-        ) {
-            intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
-        }
+            form.ui.add_space(m.space_sm);
+            form.section_title("P-Value Display Formatting");
+            if let Some(slug) = form.segmented_row([
+                SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
+                SegmentItem::new("fit.out.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
+                SegmentItem::new("fit.out.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
+                SegmentItem::new("fit.out.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
+            ]) {
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+            }
+            let digits = match spec.p_value_format {
+                PValueFormat::FourDecimal => 4,
+                PValueFormat::Apa | PValueFormat::Nejm => 3,
+                PValueFormat::Custom { decimals, .. } => decimals,
+            };
+            let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
+            let step = form.stepper_row(
+                StepperRowSpec::new("fit.out.pvalue.digits", "Custom P-Value Decimal Digits", &digits.to_string()).with_enablement(r9_en),
+            );
+            if step < 0 {
+                intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: -1 }));
+            } else if step > 0 {
+                intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: 1 }));
+            }
+            form.ui.add_space(m.space_xs);
+            if form.modal_checkbox(
+                "fit.out.pval.show_stars",
+                "Show significance stars (* / ns)",
+                spec.show_significance_stars,
+                &crate::ControlEnablement::enabled(),
+            ) {
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetShowSignificanceStars { show: !spec.show_significance_stars }));
+            }
+        });
     }
 }
 

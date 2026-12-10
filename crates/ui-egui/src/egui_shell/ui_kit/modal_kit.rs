@@ -391,7 +391,14 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    let modal_resp = egui::Modal::new(cfg.modal_id).backdrop_color(cfg.tokens.scrim).show(ctx, |ui| {
+    #[allow(clippy::cast_possible_truncation)]
+    let frame = egui::Frame::window(&ctx.global_style())
+        .fill(cfg.tokens.panel_bg)
+        .stroke(Stroke::new(cfg.tokens.metrics.stroke_thin_pt, super::float_edge_color(cfg.tokens)))
+        .shadow(cfg.tokens.elevation_modal.ambient)
+        .corner_radius(CornerRadius::same(cfg.tokens.metrics.radius_lg))
+        .inner_margin(egui::Margin::same(cfg.tokens.metrics.space_lg as i8));
+    let modal_resp = egui::Modal::new(cfg.modal_id).backdrop_color(cfg.tokens.scrim).frame(frame).show(ctx, |ui| {
         ui.set_min_width(cfg.inner_w);
         ui.set_max_width(cfg.inner_w);
         ui.set_max_height(cfg.max_h);
@@ -406,7 +413,7 @@ where
             .id_salt(cfg.scroll_id)
             .max_height(cfg.body_max_h)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_width(cfg.body_w);
                 ui.set_max_width(cfg.body_w);

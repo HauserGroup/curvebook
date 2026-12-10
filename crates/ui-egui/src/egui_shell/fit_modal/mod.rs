@@ -22,7 +22,7 @@ use crate::i18n::{LocalePreset, normalize_locale, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::form_ctx::{FormCtx, SegmentItem};
+use super::form_ctx::FormCtx;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
 use super::stats_modals::{Wave4ModalShell, show_wave4_modal};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -311,15 +311,21 @@ pub fn render_fit_modal(
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },
         |ui, state, meta, intents| {
-            let mut form = FormCtx::modal(ui, tokens, meta);
-            form.ui.add_space(4.0);
-            if let Some(tab) = form.segmented_row(
-                tabs.iter()
-                    .map(|&tab| SegmentItem::new(format!("fit.tab.{}", tab.slug()), tab.localized_label(locale), tab, state.active_tab == tab)),
-            ) {
+            ui.add_space(tokens.metrics.space_xs);
+            let tab_ids: Vec<String> = tabs.iter().map(|tab| format!("fit.tab.{}", tab.slug())).collect();
+            let tab_specs: Vec<super::ui_kit::ModalUnderlineTabSpec<'_>> = tabs
+                .iter()
+                .zip(tab_ids.iter())
+                .map(|(&tab, wid)| super::ui_kit::ModalUnderlineTabSpec::new(wid.as_str(), tab.localized_label(locale)))
+                .collect();
+            let current_idx = tabs.iter().position(|&t| t == state.active_tab).unwrap_or(0);
+            if let Some(next_idx) = super::ui_kit::modal_underline_tab_bar(ui, tokens, meta, &tab_specs, current_idx, ZLayer::ModalDialog)
+                && let Some(&tab) = tabs.get(next_idx)
+            {
                 state.active_tab = tab;
                 intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.slug().into() });
             }
+            let form = FormCtx::modal(ui, tokens, meta);
             if let Some(warn) = &log_x_warning {
                 form.ui.add_space(4.0);
                 egui::Frame::NONE
@@ -408,7 +414,7 @@ pub fn render_fit_modal(
                 .min_scrolled_height(avail_h)
                 .auto_shrink([false, false])
                 .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
                     ui.set_width(scroll_w);
                     ui.set_max_width(scroll_w);

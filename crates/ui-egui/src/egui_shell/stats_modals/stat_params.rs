@@ -688,15 +688,28 @@ pub fn render_stat_params_modal(
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },
         |ui, state, meta, intents| {
-            let mut form = FormCtx::modal(ui, tokens, meta);
-            form.ui.add_space(4.0);
-            if let Some(slug) = form.segmented_row(tabs.iter().map(|tab| {
-                let en = evaluate_edit_params_tab(ep, tab.slug);
-                SegmentItem::new(format!("edit.tab.{}", tab.slug), tab.label, tab.slug, state.active_tab == tab.slug).with_enablement(en)
-            })) {
-                state.active_tab = slug.to_owned();
-                intents.push(UiIntent::SetEditParamsActiveTab { tab: slug.into() });
+            ui.add_space(tokens.metrics.space_xs);
+            let tab_data: Vec<(String, &str, ControlEnablement)> =
+                tabs.iter().map(|tab| (format!("edit.tab.{}", tab.slug), tab.label, evaluate_edit_params_tab(ep, tab.slug))).collect();
+            let tab_specs: Vec<crate::egui_shell::ui_kit::ModalUnderlineTabSpec<'_>> = tab_data
+                .iter()
+                .map(|(wid, label, en)| crate::egui_shell::ui_kit::ModalUnderlineTabSpec {
+                    widget_id: wid.as_str(),
+                    label,
+                    tooltip: None,
+                    enabled: en.enabled,
+                    disabled_reason: en.disabled_reason.as_deref(),
+                })
+                .collect();
+            let current_idx = tabs.iter().position(|t| t.slug == state.active_tab).unwrap_or(0);
+            if let Some(next_idx) =
+                crate::egui_shell::ui_kit::modal_underline_tab_bar(ui, tokens, meta, &tab_specs, current_idx, crate::inspect::ZLayer::ModalDialog)
+                && let Some(tab) = tabs.get(next_idx)
+            {
+                state.active_tab = tab.slug.to_owned();
+                intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.slug.into() });
             }
+            let mut form = FormCtx::modal(ui, tokens, meta);
             if let Some(formula) = build_live_symbolic_formula(spec, doc) {
                 form.ui.add_space(4.0);
                 render_formula_bar(form.ui, form.tokens, form.meta, "edit.formula_bar", "Model Formula", &formula);

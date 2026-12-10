@@ -2,7 +2,7 @@
 
 use super::{
     CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Tokens, TooltipMode, TooltipSpec,
-    Ui, Value, Vec2, WidgetInfo, ZLayer, elided_galley, json, nested_corner_radius, paint_rect_snapped, record_visible_viewport,
+    Ui, Value, Vec2, WidgetInfo, ZLayer, elided_galley, json, nested_corner_radius, paint_hline_snapped, paint_rect_snapped, record_visible_viewport,
     show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control,
 };
 
@@ -219,6 +219,31 @@ pub struct UnderlineTabSpec<'a> {
     pub tooltip: Option<&'a str>,
 }
 
+/// Specification for one tab inside [`modal_underline_tab_bar`].
+pub struct ModalUnderlineTabSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+}
+
+impl<'a> ModalUnderlineTabSpec<'a> {
+    /// Construct an enabled modal underline tab with no tooltip or disabled reason.
+    #[must_use]
+    pub const fn new(widget_id: &'a str, label: &'a str) -> Self {
+        Self { widget_id, label, tooltip: None, enabled: true, disabled_reason: None }
+    }
+}
+
+struct UnderlineTabItem<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    tooltip: Option<&'a str>,
+    enabled: bool,
+    disabled_reason: Option<&'a str>,
+}
+
 /// Render borderless full-word underline panel tabs with a `2 pt` bottom accent indicator (`R20.2` / `R20.4`).
 pub fn underline_tab_bar(
     ui: &mut Ui,
@@ -228,13 +253,54 @@ pub fn underline_tab_bar(
     current: usize,
     z_layer: ZLayer,
 ) -> Option<usize> {
+    let items: Vec<UnderlineTabItem<'_>> = tabs
+        .iter()
+        .map(|tab| UnderlineTabItem { widget_id: tab.widget_id, label: tab.label, tooltip: tab.tooltip, enabled: true, disabled_reason: None })
+        .collect();
+    underline_tab_bar_inner(ui, tokens, meta, &items, current, z_layer, false, TooltipMode::Standard)
+}
+
+/// Render borderless full-word underline modal tabs with a `2 pt` bottom accent indicator,
+/// a `1 pt` `tokens.divider` bottom hairline, and per-tab enablement/disabled-reason tooltips.
+pub fn modal_underline_tab_bar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    tabs: &[ModalUnderlineTabSpec<'_>],
+    current: usize,
+    z_layer: ZLayer,
+) -> Option<usize> {
+    let items: Vec<UnderlineTabItem<'_>> = tabs
+        .iter()
+        .map(|tab| UnderlineTabItem {
+            widget_id: tab.widget_id,
+            label: tab.label,
+            tooltip: tab.tooltip,
+            enabled: tab.enabled,
+            disabled_reason: tab.disabled_reason,
+        })
+        .collect();
+    underline_tab_bar_inner(ui, tokens, meta, &items, current, z_layer, true, TooltipMode::ModalAlwaysOpen)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn underline_tab_bar_inner(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    tabs: &[UnderlineTabItem<'_>],
+    current: usize,
+    z_layer: ZLayer,
+    draw_bottom_hairline: bool,
+    tooltip_mode: TooltipMode,
+) -> Option<usize> {
     if tabs.is_empty() {
         return None;
     }
     let m = tokens.metrics;
     let mut clicked = None;
     let avail_w = ui.available_width().max(m.min_hit_target_pt);
-    let tab_h = m.min_toolbar_target_pt;
+    let tab_h = if draw_bottom_hairline { m.min_hit_target_pt } else { m.min_toolbar_target_pt };
     let gap = m.space_md;
     let total_gaps = gap * (tabs.len().saturating_sub(1) as f32);
     let measured: Vec<f32> = tabs
@@ -277,15 +343,35 @@ pub fn underline_tab_bar(
     }
 
     for row in rows {
+        if draw_bottom_hairline {
+            let row_min = ui.cursor().min;
+            paint_hline_snapped(
+                ui.painter(),
+                row_min.x,
+                row_min.x + avail_w,
+                row_min.y + tab_h - m.stroke_thin_pt * 0.5,
+                Stroke::new(m.stroke_thin_pt, tokens.divider),
+            );
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = used_gap;
             for idx in row {
                 let tab = &tabs[idx];
                 let sel = idx == current;
                 let w = tab_widths[idx];
-                let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), Sense::click());
-                let fg = if sel || resp.hovered() { tokens.text_strong } else { tokens.text_muted };
-                if !sel && resp.hovered() {
+                let sense = if tab.enabled { Sense::click() } else { Sense::hover() };
+                let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), sense);
+                if !tab.enabled {
+                    resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+                }
+                let fg = if !tab.enabled {
+                    tokens.text_disabled
+                } else if sel || resp.hovered() {
+                    tokens.text_strong
+                } else {
+                    tokens.text_muted
+                };
+                if tab.enabled && !sel && resp.hovered() {
                     paint_rect_snapped(
                         ui.painter(),
                         rect.shrink(m.space_xxs),
@@ -302,13 +388,17 @@ pub fn underline_tab_bar(
                     galley,
                     fg,
                 );
-                if sel {
+                if sel && tab.enabled {
                     let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
                     paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
                 }
                 let a11y_label = tab.label.to_owned();
-                resp.widget_info(move || WidgetInfo::selected(Role::Tab, true, sel, a11y_label.clone()));
-                if let Some(tip) = tab.tooltip {
+                let a11y_enabled = tab.enabled;
+                resp.widget_info(move || WidgetInfo::selected(Role::Tab, a11y_enabled, sel, a11y_label.clone()));
+                if !tab.enabled || draw_bottom_hairline {
+                    resp =
+                        show_resolved_tooltip(ui, tokens, resp, tab.enabled, tab.disabled_reason, ellipsized, tab.label, tab.tooltip, tooltip_mode);
+                } else if let Some(tip) = tab.tooltip {
                     resp = show_tooltip_for_control(&resp, tokens, tab.label, ellipsized, TooltipSpec::new(tab.label).with_summary(tip));
                 } else if ellipsized {
                     resp = show_tooltip_for_control(&resp, tokens, tab.label, true, TooltipSpec::new(tab.label));
@@ -323,14 +413,14 @@ pub fn underline_tab_bar(
                         label: tab.label,
                         command_id: None,
                         value: Some(json!({ "selected": sel })),
-                        enabled: true,
-                        disabled_reason: None,
+                        enabled: tab.enabled,
+                        disabled_reason: (!tab.enabled).then_some(tab.disabled_reason).flatten(),
                         z_layer,
                         ellipsized,
                         full_label: ellipsized.then_some(tab.label),
                     },
                 );
-                if resp.clicked() {
+                if tab.enabled && resp.clicked() {
                     clicked = Some(idx);
                 }
             }

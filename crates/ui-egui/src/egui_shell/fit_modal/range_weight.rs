@@ -145,134 +145,144 @@ pub(super) fn render_fit_weight_tab(
 ) {
     let spec = tab_ctx.spec;
     let nl = tab_ctx.nl;
-    let mut form = FormCtx::modal(ui, tokens, meta);
+    let m = tokens.metrics;
     let rout_active = matches!(nl.method, FitMethod::RoutOutlierElimination { .. });
 
-    form.section_title("Fitting Objective / Outlier Method");
-    if let Some(method) = form.radio_grid(
-        [
-            RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares),
-            RadioItem::new("fit.method.poisson", "Poisson Count Regression (Deviance)", FitMethod::PoissonDeviance),
-            RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy),
-            RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }),
-        ],
-        |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
-    ) {
-        edit_fit_draft(spec, intents, |fit| fit.method = method);
-    }
+    super::super::ui_kit::settings_card(ui, tokens, Some("Fitting Objective / Outlier Method"), |ui| {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        if let Some(method) = form.radio_grid(
+            [
+                RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares),
+                RadioItem::new("fit.method.poisson", "Poisson Count Regression (Deviance)", FitMethod::PoissonDeviance),
+                RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy),
+                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }),
+            ],
+            |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
+        ) {
+            edit_fit_draft(spec, intents, |fit| fit.method = method);
+        }
 
-    if rout_active {
-        form.ui.add_space(6.0);
-        render_fit_outlier_controls(&mut form, spec, nl, locale, intents);
-    }
-
-    form.ui.add_space(6.0);
-    form.section_title("Residual Weighting Scheme");
-    let wt_en = if matches!(nl.method, FitMethod::PoissonDeviance) {
-        ControlEnablement::disabled("Poisson deviance likelihood fixes intrinsic variance weights.")
-    } else {
-        ControlEnablement::enabled()
-    };
-    if let Some(w) = form.radio_grid(
-        [
-            RadioItem::new("fit.wt.none", "No weighting (equal SD everywhere)", WeightingScheme::None).with_enablement(wt_en.clone()),
-            RadioItem::new("fit.wt.rel_sq", "Relative 1/Y^2 (constant %CV)", WeightingScheme::RelativeSquare).with_enablement(wt_en.clone()),
-            RadioItem::new("fit.wt.rel", "Poisson-like 1/|Y|", WeightingScheme::Relative).with_enablement(wt_en.clone()),
-            RadioItem::new("fit.wt.inv_x2", "1/X^2", WeightingScheme::InverseX2).with_enablement(wt_en.clone()),
-            RadioItem::new("fit.wt.obs_sd", "By 1/SD^2 of Y replicates", WeightingScheme::ObservedSd).with_enablement(wt_en),
-        ],
-        |&w| nl.weighting == w,
-    ) {
-        edit_fit_draft(spec, intents, |fit| fit.weighting = w);
-    }
-
-    form.ui.add_space(6.0);
-    let adv_modified = count_weight_advanced_modifications(nl);
-    if form.modal_disclosure("fit.weight.advanced_toggle", tr(locale, "inspector.advanced"), state.weight_advanced_open, adv_modified) {
-        state.weight_advanced_open = !state.weight_advanced_open;
-    }
-    if state.weight_advanced_open {
-        if !rout_active {
-            form.ui.add_space(4.0);
+        if rout_active {
+            form.ui.add_space(m.space_sm);
             render_fit_outlier_controls(&mut form, spec, nl, locale, intents);
         }
+    });
 
-        let y_wt_en = if matches!(nl.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
-            && !matches!(nl.method, FitMethod::PoissonDeviance)
-        {
-            ControlEnablement::enabled()
+    ui.add_space(m.space_md);
+    super::super::ui_kit::settings_card(ui, tokens, Some("Residual Weighting Scheme"), |ui| {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        let wt_en = if matches!(nl.method, FitMethod::PoissonDeviance) {
+            ControlEnablement::disabled("Poisson deviance likelihood fixes intrinsic variance weights.")
         } else {
-            ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
+            ControlEnablement::enabled()
         };
-        form.ui.add_space(4.0);
-        form.section_title(tr(locale, "fit.wt.src.title"));
-        if let Some(src) = form.segmented_row([
-            SegmentItem::new(
-                "fit.wt.src.observed",
-                tr(locale, "fit.wt.src.observed"),
-                WeightingSource::ObservedY,
-                nl.weighting_source == WeightingSource::ObservedY,
-            )
-            .with_enablement(y_wt_en.clone()),
-            SegmentItem::new(
-                "fit.wt.src.predicted",
-                tr(locale, "fit.wt.src.predicted"),
-                WeightingSource::PredictedY,
-                nl.weighting_source == WeightingSource::PredictedY,
-            )
-            .with_enablement(y_wt_en),
-        ]) {
-            edit_fit_draft(spec, intents, |fit| fit.weighting_source = src);
+        if let Some(w) = form.radio_grid(
+            [
+                RadioItem::new("fit.wt.none", "No weighting (equal SD everywhere)", WeightingScheme::None).with_enablement(wt_en.clone()),
+                RadioItem::new("fit.wt.rel_sq", "Relative 1/Y^2 (constant %CV)", WeightingScheme::RelativeSquare).with_enablement(wt_en.clone()),
+                RadioItem::new("fit.wt.rel", "Poisson-like 1/|Y|", WeightingScheme::Relative).with_enablement(wt_en.clone()),
+                RadioItem::new("fit.wt.inv_x2", "1/X^2", WeightingScheme::InverseX2).with_enablement(wt_en.clone()),
+                RadioItem::new("fit.wt.obs_sd", "By 1/SD^2 of Y replicates", WeightingScheme::ObservedSd).with_enablement(wt_en),
+            ],
+            |&w| nl.weighting == w,
+        ) {
+            edit_fit_draft(spec, intents, |fit| fit.weighting = w);
         }
+    });
 
-        form.ui.add_space(6.0);
-        form.section_title(tr(locale, "fit.rep.title"));
-        if let Some(mode) = form.segmented_row([
-            SegmentItem::new(
-                "fit.rep.individual",
-                tr(locale, "fit.rep.individual"),
-                ReplicateFitMode::IndividualReplicates,
-                nl.replicate_fit_mode == ReplicateFitMode::IndividualReplicates,
-            ),
-            SegmentItem::new(
-                "fit.rep.row_means",
-                tr(locale, "fit.rep.row_means"),
-                ReplicateFitMode::RowMeansOnly,
-                nl.replicate_fit_mode == ReplicateFitMode::RowMeansOnly,
-            ),
-        ]) {
-            edit_fit_draft(spec, intents, |fit| fit.replicate_fit_mode = mode);
+    ui.add_space(m.space_md);
+    let adv_modified = count_weight_advanced_modifications(nl);
+    {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        if form.modal_disclosure("fit.weight.advanced_toggle", tr(locale, "inspector.advanced"), state.weight_advanced_open, adv_modified) {
+            state.weight_advanced_open = !state.weight_advanced_open;
         }
+    }
+    if state.weight_advanced_open {
+        ui.add_space(m.space_xs);
+        super::super::ui_kit::settings_card(ui, tokens, None, |ui| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            if !rout_active {
+                render_fit_outlier_controls(&mut form, spec, nl, locale, intents);
+                form.ui.add_space(m.space_sm);
+            }
 
-        form.ui.add_space(6.0);
-        form.section_title(tr(locale, "fit.conv.title"));
-        if let Some(strictness) = form.segmented_row([
-            SegmentItem::new(
-                "fit.conv.default",
-                tr(locale, "fit.conv.default"),
-                ConvergenceStrictness::Default,
-                nl.convergence_strictness == ConvergenceStrictness::Default,
-            ),
-            SegmentItem::new(
-                "fit.conv.quick",
-                tr(locale, "fit.conv.quick"),
-                ConvergenceStrictness::Quick,
-                nl.convergence_strictness == ConvergenceStrictness::Quick,
-            ),
-            SegmentItem::new(
-                "fit.conv.medium",
-                tr(locale, "fit.conv.medium"),
-                ConvergenceStrictness::Medium,
-                nl.convergence_strictness == ConvergenceStrictness::Medium,
-            ),
-            SegmentItem::new(
-                "fit.conv.strict",
-                tr(locale, "fit.conv.strict"),
-                ConvergenceStrictness::Strict,
-                nl.convergence_strictness == ConvergenceStrictness::Strict,
-            ),
-        ]) {
-            edit_fit_draft(spec, intents, |fit| fit.convergence_strictness = strictness);
-        }
+            let y_wt_en = if matches!(nl.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
+                && !matches!(nl.method, FitMethod::PoissonDeviance)
+            {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
+            };
+            form.section_title(tr(locale, "fit.wt.src.title"));
+            if let Some(src) = form.segmented_row([
+                SegmentItem::new(
+                    "fit.wt.src.observed",
+                    tr(locale, "fit.wt.src.observed"),
+                    WeightingSource::ObservedY,
+                    nl.weighting_source == WeightingSource::ObservedY,
+                )
+                .with_enablement(y_wt_en.clone()),
+                SegmentItem::new(
+                    "fit.wt.src.predicted",
+                    tr(locale, "fit.wt.src.predicted"),
+                    WeightingSource::PredictedY,
+                    nl.weighting_source == WeightingSource::PredictedY,
+                )
+                .with_enablement(y_wt_en),
+            ]) {
+                edit_fit_draft(spec, intents, |fit| fit.weighting_source = src);
+            }
+
+            form.ui.add_space(m.space_sm);
+            form.section_title(tr(locale, "fit.rep.title"));
+            if let Some(mode) = form.segmented_row([
+                SegmentItem::new(
+                    "fit.rep.individual",
+                    tr(locale, "fit.rep.individual"),
+                    ReplicateFitMode::IndividualReplicates,
+                    nl.replicate_fit_mode == ReplicateFitMode::IndividualReplicates,
+                ),
+                SegmentItem::new(
+                    "fit.rep.row_means",
+                    tr(locale, "fit.rep.row_means"),
+                    ReplicateFitMode::RowMeansOnly,
+                    nl.replicate_fit_mode == ReplicateFitMode::RowMeansOnly,
+                ),
+            ]) {
+                edit_fit_draft(spec, intents, |fit| fit.replicate_fit_mode = mode);
+            }
+
+            form.ui.add_space(m.space_sm);
+            form.section_title(tr(locale, "fit.conv.title"));
+            if let Some(strictness) = form.segmented_row([
+                SegmentItem::new(
+                    "fit.conv.default",
+                    tr(locale, "fit.conv.default"),
+                    ConvergenceStrictness::Default,
+                    nl.convergence_strictness == ConvergenceStrictness::Default,
+                ),
+                SegmentItem::new(
+                    "fit.conv.quick",
+                    tr(locale, "fit.conv.quick"),
+                    ConvergenceStrictness::Quick,
+                    nl.convergence_strictness == ConvergenceStrictness::Quick,
+                ),
+                SegmentItem::new(
+                    "fit.conv.medium",
+                    tr(locale, "fit.conv.medium"),
+                    ConvergenceStrictness::Medium,
+                    nl.convergence_strictness == ConvergenceStrictness::Medium,
+                ),
+                SegmentItem::new(
+                    "fit.conv.strict",
+                    tr(locale, "fit.conv.strict"),
+                    ConvergenceStrictness::Strict,
+                    nl.convergence_strictness == ConvergenceStrictness::Strict,
+                ),
+            ]) {
+                edit_fit_draft(spec, intents, |fit| fit.convergence_strictness = strictness);
+            }
+        });
     }
 }
