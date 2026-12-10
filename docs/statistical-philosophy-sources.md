@@ -25,7 +25,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Cumming et al. 2007 | Journal version, *Journal of Cell Biology* 177(1), feature article. Read in full apart from the reference list. To return to: p. 8 (rule 1, legends say what the bars are), p. 9 (rule 3, no error bars or *P* values on a single "representative" experiment), and pp. 9–11, Figs. 5–6 (overlap rules) for the figure spec. | 7–11 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
-| Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; the formulas (p. 4) skimmed; the supplement (worked example, choice of distributions) and the per-figure results not read closely. To return to: p. 9 (Brown–Forsythe's *F*\* is not recommended; Welch's *W* loses power when the group with the largest mean has the largest variance) and p. 10 (with skewed data and fewer than about 50 per group, Welch's *W* does not control the Type I error rate either; trimmed-means or rank tests instead) for the register of defaults. | 1–12 |
+| Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; formulas and per-figure results skimmed, supplement not read. To return to: pp. 9–10 (against Brown–Forsythe's *F*\*; when Welch's *W* loses power; small skewed samples) for the register of defaults. | 1–12 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
@@ -46,8 +46,8 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Rothman 1990 | Journal version, *Epidemiology* 1(1), JSTOR copy. Read in full. | 43–46 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for the figure spec. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
-| VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list; the supplement not read. Triaged 2026-12-10: adds nothing new. Its E-value is how strongly an unmeasured confounder would have to be tied to both treatment and outcome, on the risk ratio scale, to explain away an observational association; its points on not thresholding a continuous measure and on absence of evidence are covered by SP5.2 and SP5.4. To return to: Table 1, p. 4 (E-values for an estimate and its confidence limit), if the relative risk in contingency tables gains a sensitivity analysis, which is a roadmap question; and pp. 5–6 as input for open question 4. Not the same quantity as the e-values of Vovk & Wang 2021. | 1–7 |
-| Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8; §3–4, the rest of §5, §6–7, and the supplement not read. Triaged 2026-12-10: adds nothing new. An e-value is a bet against the null hypothesis whose expected value under the null is at most 1; e-values are easier to combine than *P* values (any average of e-values is an e-value), which gives simple multiple-testing procedures. Input for virtue V5 when complements to the *P* value are taken up: the "Bayes factor bound" among the complements Wasserstein et al. (2019) list is the Vovk–Sellke bound, which is an overoptimistic upper bound, not a valid e-value (p. 1738), so if CurveBook adds it, it is labelled as a bound. Its multiple-testing methods are research methods for many hypotheses, not CurveBook's common case (open question 6). Not the same quantity as VanderWeele & Ding's E-value. | 1736–1754 |
+| VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list. Triaged 2026-12-10: adds nothing new (sensitivity to unmeasured confounding in observational studies). To return to: Table 1, p. 4, if relative risks gain a sensitivity analysis; pp. 5–6 for open question 4. Unrelated to Vovk & Wang's e-values. | 1–7 |
+| Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8. Triaged 2026-12-10: adds nothing new (e-values as bets against the null). To return to: p. 1738 for virtue V5: the Bayes factor bound in Wasserstein et al. (2019) is an upper bound, not a valid e-value, and would be labelled as one. Unrelated to VanderWeele & Ding's E-value. | 1736–1754 |
 | Weissgerber et al. 2015 | Journal version, *PLoS Biology* 13(4), e1002128, perspective, open access (CC BY), paginated 1–10. Read in full apart from the reference list; the supplements (review methods and tables, templates) not read. To return to: Figs. 1–3, pp. 2–4 (one bar graph, many data sets; paired data drawn as lines) for the figure spec; Box 1, pp. 5–6 (show medians when a rank test is used) for the register of defaults. | 1–10 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 
@@ -82,8 +82,6 @@ A two-page statement by a task force the ASA president appointed in 2019, writte
 | SP3.4 | — | Applied to CurveBook: whether the replicates behind an uncertainty capture the variation the question is about (for example technical against biological replicates) is something the data cannot show. | ours |
 | SP3.2 | p. 1085 | Where a threshold is needed for a decision, it should be defined explicitly from the study's goals and the consequences of wrong decisions; conventions vary by discipline and purpose. | stated |
 | SP3.2 | — | A default significance level is a default like any other and needs a stated reason. | ours |
-| SP5.2 | p. 1085 | *P* values and significance assess results against sampling variation and are not necessarily measures of practical significance. | stated (already covered; not cited) |
-| §2.3, SP3.8 | p. 1085 | Selective reporting, even highlighting a few persuasive results among those reported, distorts the evidence; adjusting for multiplicity can help in some settings. | stated (already covered; not cited) |
 
 ## Bender & Lange (2001)
 
@@ -127,7 +125,7 @@ Written for cell biologists, with eight rules for drawing and reading error bars
 | SP3.4 | — | CurveBook cannot tell replicates from independent samples in a data table, so this is an assumption the data cannot check. | ours |
 | SP2.1 | pp. 9–11, Figs. 5–6 | What an overlap of error bars implies about *P* depends on the kind of bar and on *n*: for independent means with *n* ≥ 10, 95 % CI bars overlapping by half an arm give *P* ≈ 0.05, but at *n* = 3 the rules differ. | stated; figure |
 | SP2.3 | p. 11, Fig. 7 | For repeated measurements of the same group, error bars on each mean say nothing about differences within the group; those need the paired differences and their own interval. | stated |
-| Open question 8, SP1.4 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
+| Open question 8 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
 | Open question 8 | p. 10, rule 5 | A 95 % CI means the same at every *n*; SE bars must be doubled at *n* ≥ 10 and multiplied by about 4 at *n* = 3 to approximate it. | stated |
 
 ## Delacre, Lakens & Leys (2017)
@@ -148,7 +146,6 @@ A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; c
 | SP4.3 | p. 93 | The *F* ratio test (and Bartlett's) are valid only under normality and break down with slight departures from it; they are not recommended as variance checks. | stated (cites Rakotomalala, 2008) |
 | SP3.6 | p. 93; note 6, p. 99 | Rank tests assume the two distributions are the same, so unequal variances alone can lead them to reject; the Mann–Whitney test is not a remedy for unequal variances. | stated (cites Zimmerman, 2000, and others; not read) |
 | SP3.2 | p. 99 | Convention is a weak reason for keeping Student's test as the default. | stated |
-| SP3.1 | p. 99 | Researchers should state which *t* test they used. | stated |
 
 ## Delacre, Leys, Mora & Lakens (2019)
 
@@ -159,7 +156,6 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 | Open question 1 | pp. 2–3 | Normality and equal variances are rarely met: treatments change a distribution's shape and spread, pre-existing groups differ in spread, and bounded measures are skewed. | stated |
 | Open question 1 | p. 3; p. 5 | With more than two groups, the classical *F* test is too liberal under unequal variances even when group sizes are equal; with unequal sizes it is too conservative or too liberal depending on whether the larger group has the larger or the smaller variance. Larger samples do not fix this. | stated (secondary for the reviews cited) |
 | Open question 1 | pp. 6–7, Figs. 2–6; p. 9 | In the simulations, Welch's *W* kept the Type I error rate near the nominal level under unequal variances, and lost little or no power when variances were equal; they recommend *W* instead of *F* by default. | stated; figure |
-| SP4.3 | p. 9 | One reason given: tests of equal variances often fail to detect unequal variances that are present. | stated (already cited to Delacre et al., 2017) |
 | Open question 1 | p. 10 | With skewed data and small groups (fewer than about 50 per group for up to four groups), *W* does not control the Type I error rate either; they then recommend trimmed-means or nonparametric tests unless the distributions are believed to be close to symmetric with light tails. | stated |
 | Open question 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
 | Open question 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
@@ -235,7 +231,6 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | SP5.1 | pp. 204–205 | In the surveys reviewed, 20 % of psychologists teaching statistics, 39 % of other academic psychologists, and 66 % of students read 1 − *P* as the probability of a successful replication. | figure |
 | SP5.1, SP5.2 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
 | SP5 rationale | p. 212 | In every study reviewed, 56 %–80 % of statistics instructors and 74 %–97 % of other academic psychologists held at least one of these misreadings. | figure |
-| SP5.8 (context) | pp. 210, 212 | Median power to detect a medium-sized effect in psychology is around 50 % or below, unchanged since the 1960s. | figure |
 | Open question 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
 | Open question 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
 | Virtue V5 (deferred) | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
@@ -293,6 +288,7 @@ Most of the paper's 25 misreadings repeat points already cited to other sources 
 | SP2.3 | p. 922 | Related (paired) samples need other kinds of error bars, deferred to a later column. | stated |
 | SP2.3 | — | An unpaired comparison of paired data can hide a clear effect. | **no source yet** |
 | Open question 8 | pp. 921–922 | SD bars show the spread of the data; SEM bars the uncertainty of the mean; CI bars are more intuitive. | stated |
+| Open question 8 | — | CurveBook draws the individual points by default, so SD bars partly repeat what the points already show. | ours |
 
 ## Krzywinski & Altman (2013c), "Significance, *P* values and *t*-tests"
 
@@ -357,8 +353,6 @@ The column calls η² = SSB/(SSB + SSW) "the coefficient of variation (also call
 | SP2.3 | p. 700, Fig. 2 | Blocking assigns every treatment to each block (for example, aliquots of one culture), so differences between blocks shift all treatments equally and can be removed from the error; the paired *t* test is blocking on one subject. | stated |
 | SP2.3 | p. 700, Figs. 3–4 | Example: the same values gave *F* = 3.1, *P* = 0.08 analysed as completely randomised, and *F* = 5.5, *P* = 0.024 with the culture as a block; without blocking, about twice the sample size would be needed for the same power. | figure |
 | SP2.3 | p. 700 | Blocking does not always help: estimating the block effect costs degrees of freedom (here from 15 to 10), so blocks that explain little variation can lose power. | stated |
-| SP3.4 | p. 700, Fig. 2c | Technical repeats within a block are averaged, not counted as replicates. | stated (already cited to Cumming et al., 2007; not cited) |
-| SP3.6 | p. 699 | ANOVA has the *t* test's assumptions: independent, randomly selected samples from roughly normal distributions with equal variances not changed by the treatments. | stated (already covered; not cited) |
 | SP2.3 | — | CurveBook's repeated-measures one-way ANOVA partitions subjects × treatments as a randomised block, so a blocked design can be analysed as one; whether its guidance says so was not checked. | ours |
 
 ## Piepho (2018), letter displays
@@ -370,7 +364,7 @@ A short forum article from agronomy, by the author of the algorithm CurveBook us
 | SP5.9 | pp. 431–432, Figs. 1–2 | Letters are derived from a lines display: each letter is a line joining means that do not differ significantly, so two means sharing any one letter are not significantly different. | stated |
 | SP5.9 | Table 2, p. 432; pp. 432–433 | Common captions ("different letters indicate significant differences") are inaccurate: they suggest that means differ when their sets of letters differ, but means with letters `ab` and `bc` share `b` and do not differ significantly. | stated |
 | SP5.9 | p. 432 | Suggested caption: means followed by a common letter are not significantly different by the named test at the named level; or, means sharing no letter are significantly different by that test at that level. | stated |
-| SP5.9, SP5.2 | p. 433 | A shared letter does not show that the means are equal: a non-significant comparison is inconclusive, and equal means for every pair sharing a letter would contradict the differences found. | stated |
+| SP5.9 | p. 433 | A shared letter does not show that the means are equal: a non-significant comparison is inconclusive, and equal means for every pair sharing a letter would contradict the differences found. | stated |
 | SP5.9 | p. 433 | The meaning of the letters is the same however complex the model they come from (unbalanced designs, mixed models). | stated |
 | `SPD6` | — | No caption or methods-report sentence stating what CurveBook's letters mean was found; the glossary's wording is correct but names neither the test nor the level. | ours (search not exhaustive) |
 
@@ -415,10 +409,10 @@ The demonstration re-analyses a survey study in psychology, and uses *P* values 
 | Open question 4 | pp. 706–707, Figure 1 | Across 120 and 210 combinations of reasonable choices, *P* values for two outcomes spread across the whole range from 0 to 1 (7 of 120 and 8 % of 210 significant), and for four outcomes about half the combinations were significant. | figure |
 | Open question 4 | p. 707, Figure 2 | Laying out results by choice showed which choices drove the variation (here mainly how relationship status and fertility were coded). | figure |
 | Open question 10 | p. 709 | Preregistration and blind analysis fix the choices in advance but do not remove their arbitrariness: the result is still one combination of choices, and its robustness to the others stays hidden. | stated |
-| Open question 4, SP4 | p. 709 | Deciding which alternatives are reasonable takes judgment about the design and the question; a multiverse should include all plausible alternatives, not only the most plausible. | stated |
+| Open question 4 | p. 709 | Deciding which alternatives are reasonable takes judgment about the design and the question; a multiverse should include all plausible alternatives, not only the most plausible. | stated |
 | Open question 4, open question 5 | p. 709 | Nothing about a multiverse analysis depends on *P* values; it works equally with effect sizes, confidence intervals, or Bayesian quantities. | stated |
-| Open question 4, SP4.1 | p. 710 | A multiverse analysis is not a formal test, produces no single summary of the evidence, and implies no threshold for declaring an effect robustly significant. | stated |
-| Open question 4, open question 1, SP4.2 | p. 710 | The same reasoning applies to modelling choices (the "model multiverse"): parametric or non-parametric approach, equal variances, normal or *t* errors, which predictors to include. | stated |
+| Open question 4 | p. 710 | A multiverse analysis is not a formal test, produces no single summary of the evidence, and implies no threshold for declaring an effect robustly significant. | stated |
+| Open question 4, open question 1 | p. 710 | The same reasoning applies to modelling choices (the "model multiverse"): parametric or non-parametric approach, equal variances, normal or *t* errors, which predictors to include. | stated |
 | Open question 4 | — | Three possible scopes for CurveBook: with and without one choice (as `SP6.4` already asks); across alternatives the user declares (exclusion rules, normalisation, transforms); and across analysis choices. The user names the alternatives; CurveBook does not invent them. | ours |
 | Open question 4 | — | A stability view shows estimates and intervals across the alternatives rather than *P* values, in keeping with SP1, SP2, and open question 5. | ours |
 | Open question 1, SP4.2 | — | Showing the familiar test beside its alternative is an honest replacement for choosing a test from a normality check (Rochon et al., 2012). | ours |
@@ -432,7 +426,7 @@ A perspective resting on a systematic review of 703 papers in physiology journal
 |---|---|---|---|
 | Open question 8 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
 | Open question 8 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
-| Open question 8, SP1.4 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
+| Open question 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
 | Open question 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
 | SP2.3 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
 | SP2.3 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
@@ -447,7 +441,6 @@ A perspective resting on a systematic review of 703 papers in physiology journal
 | SP5.4 | §2, p. 2 | Report *P* values as continuous quantities (for example *P* = 0.08), described in context. | stated |
 | SP5.4 (bound for tiny values) | — | A value too small to show is given as a bound. | ours |
 | §1.2, §2.4 | §3, p. 2 | ATOM: accept uncertainty; be thoughtful, open, and modest. | stated |
-| SP1.1 | §3.1, p. 3 | Accompany every point estimate with a measure of its uncertainty. | stated |
 | §2.4, V5 | §3.2.3, pp. 4–5 | Complements to the *P* value: S-values, second-generation *P* values, the Bayes factor bound, the false positive risk, and others. | stated |
 | §2.4 | §3.3.1, p. 5 | The editorial quotes Gelman and Hennig (2017) on the cost of pursuing only the appearance of objectivity. | stated |
 | SP5.3 | §3.3.2, p. 6 | Discuss both ends of an interval, ignore whether it contains the null, and remember the interval is itself an estimate resting on assumptions. | stated |
