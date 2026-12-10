@@ -183,7 +183,7 @@ User-facing verification steps live only in the [Get Started verification sectio
    gh attestation verify <file> --repo HauserGroup/curvebook \
      --signer-workflow HauserGroup/curvebook/.github/workflows/release.yml
    ```
-   To verify the CycloneDX SBOM attestation bound to a release package (`.dmg`, `.msi`, `.AppImage`, `.tar.gz`):
+   To verify the CycloneDX SBOM attestation bound to a release package (`.dmg`, `.msi`, `.tar.gz`, `.mcpb`):
    ```sh
    gh attestation verify <package-file> --repo HauserGroup/curvebook \
      --predicate-type https://cyclonedx.org/bom \
