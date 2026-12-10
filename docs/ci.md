@@ -56,7 +56,7 @@ finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
 `timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls
 fail fast instead of hitting the 40-minute job limit. The setup action also installs `clang` and `lld` on Linux for faster
 linking. Later test failures therefore do not discard the completed build cache.
-Only the build job writes that shared debug cache (`ci-build`), and the
+Only the build job writes that shared debug cache (`ci-build`, on `main` pushes), and the
 parallel `release-performance` job reads and (on `main`) writes a separate
 `ci-release` cache so release benchmarks compile independently of `build`.
 Native correctness and performance jobs download the exact archive produced for
@@ -69,9 +69,9 @@ full test archives reclaim unused preinstalled runner SDK directories beforehand
 so cold-cache compilations and multi-gigabyte archive extractions do not exhaust
 runner disk space. Uploaded archives are removed before the build cache is
 saved, avoiding a second cached copy. Artifacts are retained for two days, and
-`prune-caches` on `main` prunes superseded `ci-build`, `ci-release`, and Windows
-Store (`msix-*`) caches plus stale PR caches to stay under GitHub's 10 GB cache
-cap.
+`prune-caches` on `main` prunes superseded `ci-build`, `ci-release`, release
+platform (`linux`/`windows`/`macos`/`freebsd`), `renders`, and Windows Store
+(`msix-*`) caches plus stale PR caches to stay under GitHub's 10 GB cache cap.
 
 The hosted correctness job fetches the locked workspace dependencies for audit
 tests that call Cargo metadata offline, including dependencies for other targets.
