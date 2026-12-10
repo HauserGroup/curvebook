@@ -426,12 +426,10 @@ pub fn render_fit_modal(
                     }
                 });
         },
-        |ui, footer_state, meta, intents| {
+        |ui, _footer_state, meta, intents| {
             let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
                 locale,
                 is_create_mode: is_create,
-                show_save_default: true,
-                saved_as_default: footer_state.method_saved_as_default,
                 show_method_reference: false,
                 method_reference_open: false,
                 ok_enablement: commit_en.clone(),
@@ -441,11 +439,6 @@ pub fn render_fit_modal(
                 super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
                 super::ui_kit::AnalysisParamFooterAction::Cancel => {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-                super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
-                    footer_state.saved_default_spec = Some(spec.clone());
-                    footer_state.method_saved_as_default = true;
-                    intents.push(UiIntent::SaveEditParamsAsDefault);
                 }
                 super::ui_kit::AnalysisParamFooterAction::Apply => {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });

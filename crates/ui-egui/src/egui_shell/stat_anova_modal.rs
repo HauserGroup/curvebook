@@ -400,7 +400,7 @@ pub fn render_one_way_anova_modal(
                         form.ui.add_space(6.0);
                         render_modal_footer(
                             &mut form,
-                            ModalFooterCtx { locale, spec, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
+                            ModalFooterCtx { locale, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
                             state,
                             intents,
                         );
@@ -1508,7 +1508,6 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
 
 struct ModalFooterCtx<'a> {
     locale: &'a str,
-    spec: &'a AnalysisSpec,
     is_create_mode: bool,
     ok_enablement: &'a ControlEnablement,
     apply_enablement: &'a ControlEnablement,
@@ -1520,8 +1519,6 @@ fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &m
     let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
         locale: fc.locale,
         is_create_mode: fc.is_create_mode,
-        show_save_default: true,
-        saved_as_default: state.method_saved_as_default,
         show_method_reference: true,
         method_reference_open: state.show_method_reference,
         ok_enablement: fc.ok_enablement.clone(),
@@ -1531,11 +1528,6 @@ fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &m
         super::ui_kit::AnalysisParamFooterAction::None => {}
         super::ui_kit::AnalysisParamFooterAction::Cancel => {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
-        super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
-            state.saved_default_spec = Some(fc.spec.clone());
-            state.method_saved_as_default = true;
-            intents.push(UiIntent::SaveEditParamsAsDefault);
         }
         super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
             state.show_method_reference = !state.show_method_reference;

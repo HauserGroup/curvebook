@@ -568,8 +568,6 @@ pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectM
 pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
     pub locale: &'a str,
     pub is_create_mode: bool,
-    pub show_save_default: bool,
-    pub saved_as_default: bool,
     pub show_method_reference: bool,
     pub method_reference_open: bool,
     pub ok_enablement: ControlEnablement,
@@ -581,7 +579,6 @@ pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
 pub(in crate::egui_shell) enum AnalysisParamFooterAction {
     None,
     Cancel,
-    SaveDefault,
     ToggleMethodReference,
     Apply,
     Commit,
@@ -634,11 +631,11 @@ fn render_analysis_footer_button(
 /// Render the unified analysis parameter dialog footer (`R10.45`, `R10.60`, `I5.1`).
 ///
 /// Canonical left-to-right order (`I5.1`):
-/// `[Save as Default] · [Method Reference]        Cancel · [Apply] · Primary`
+/// `[Method Reference]        Cancel · [Apply] · Primary`
 ///
 /// - Create mode (`is_create_mode == true`): Primary = **Run Analysis**, Apply omitted.
 /// - Edit mode (`is_create_mode == false`): Apply (**Apply**) + Primary (**OK**).
-/// - Wide (`>= 640 pt`): leading `[Save as Default] · [Method Reference]`, trailing `Cancel · [Apply] · Primary`.
+/// - Wide (`>= 640 pt`): leading `[Method Reference]`, trailing `Cancel · [Apply] · Primary`.
 /// - Compact (`< 640 pt`): `horizontal_wrapped` in the exact same order.
 pub(in crate::egui_shell) fn render_analysis_param_footer(
     ui: &mut Ui,
@@ -648,8 +645,6 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
 ) -> AnalysisParamFooterAction {
     let enabled = ControlEnablement::enabled();
     let cancel_lbl = tr(spec.locale, "btn.cancel");
-    let save_lbl = tr(spec.locale, if spec.saved_as_default { "dialog.analysis.saved_default" } else { "dialog.analysis.save_default" });
-    let save_tip = "Saves analysis method, test options, confidence level, and P-value formatting as the default for new future analyses (does not store dataset selections or custom titles).";
     let method_ref_lbl = tr(spec.locale, "dialog.analysis.method_ref");
     let apply_lbl = tr(spec.locale, "btn.apply");
     let primary_lbl = tr(spec.locale, if spec.is_create_mode { "dialog.analysis.run_analysis" } else { "btn.ok" });
@@ -666,30 +661,12 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
     if !spec.is_create_mode {
         needed_w += measure_btn(apply_lbl, false) + gap;
     }
-    if spec.show_save_default {
-        needed_w += measure_btn(save_lbl, false) + gap;
-    }
     if spec.show_method_reference {
         needed_w += measure_btn(method_ref_lbl, false) + gap;
     }
     let avail_w = ui.available_width();
     if avail_w < 640.0 || needed_w + 16.0 > avail_w {
         ui.horizontal_wrapped(|ui| {
-            if spec.show_save_default
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.button.save_default",
-                    save_lbl,
-                    Some(save_tip),
-                    false,
-                    spec.saved_as_default,
-                    &enabled,
-                )
-            {
-                action = AnalysisParamFooterAction::SaveDefault;
-            }
             if spec.show_method_reference
                 && render_analysis_footer_button(
                     ui,
@@ -719,21 +696,6 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
         });
     } else {
         ui.horizontal(|ui| {
-            if spec.show_save_default
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.button.save_default",
-                    save_lbl,
-                    Some(save_tip),
-                    false,
-                    spec.saved_as_default,
-                    &enabled,
-                )
-            {
-                action = AnalysisParamFooterAction::SaveDefault;
-            }
             if spec.show_method_reference
                 && render_analysis_footer_button(
                     ui,

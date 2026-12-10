@@ -755,8 +755,6 @@ pub fn render_stat_params_modal(
             let footer_spec = crate::egui_shell::ui_kit::AnalysisParamFooterSpec {
                 locale,
                 is_create_mode,
-                show_save_default: true,
-                saved_as_default: state.method_saved_as_default,
                 show_method_reference: true,
                 method_reference_open: state.show_method_reference,
                 ok_enablement: ok_en,
@@ -766,13 +764,6 @@ pub fn render_stat_params_modal(
                 crate::egui_shell::ui_kit::AnalysisParamFooterAction::None => {}
                 crate::egui_shell::ui_kit::AnalysisParamFooterAction::Cancel => {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::SaveDefault => {
-                    let key = super::saved_default_kind_key(&spec.kind);
-                    state.saved_defaults.retain(|d| super::saved_default_kind_key(&d.kind) != key);
-                    state.saved_defaults.push(spec.clone());
-                    state.method_saved_as_default = true;
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("__save_edit_params_default") });
                 }
                 crate::egui_shell::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
                     state.show_method_reference = !state.show_method_reference;

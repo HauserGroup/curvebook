@@ -1426,41 +1426,25 @@ fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes 
     anova.id = SheetId::new("unsaved-anova-06");
     open_create_analysis(&mut driver, anova);
     driver.click_widget_id("edit.tab.multiple_comparisons")?;
-    driver.click_widget_id("dialog.button.save_default")?;
-    assert!(driver.state().views.anova_modal.method_saved_as_default && driver.state().views.anova_modal.saved_default_spec.is_some());
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
     driver.click_widget_id("edit.tab.experimental_design")?;
     driver.click_widget_id("edit.assume_gaussian")?;
-    assert!(!driver.state().views.anova_modal.method_saved_as_default);
     driver.click_widget_id("edit.tab.diagnostics")?;
     assert!(has_widget(&driver, "edit.diag.qq_plot"));
     driver.click_widget_id("modal.cancel")?;
 
     open_edit_params_driver(&mut driver, &fit_id)?;
-    driver.click_widget_id("dialog.button.save_default")?;
-    assert!(driver.state().views.fit_modal.method_saved_as_default);
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
     driver.click_widget_id("fit.tab.weight")?;
     driver.click_widget_id("fit.wt.rel_sq")?;
-    assert!(!driver.state().views.fit_modal.method_saved_as_default);
     driver.click_widget_id("modal.cancel")?;
 
-    for (idx, save_and_diverge) in [(1, true), (2, false)] {
-        let mut tg =
-            AnalysisSpec::new("TTest", col_id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
-        tg.id = SheetId::new(format!("unsaved-tg-{idx}"));
-        open_create_analysis(&mut driver, tg);
-        if save_and_diverge {
-            driver.click_widget_id("edit.tg.welch_t")?;
-            driver.click_widget_id("dialog.button.save_default")?;
-            assert!(driver.state().views.stats_modals.method_saved_as_default);
-            driver.click_widget_id("edit.tg.unpaired_t")?;
-            assert!(!driver.state().views.stats_modals.method_saved_as_default);
-            driver.click_widget_id("modal.cancel")?;
-        } else {
-            assert!(
-                matches!(driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::TwoGroupComparison(t)) if t.method == TwoGroupMethod::WelchT)
-            );
-        }
-    }
+    let mut tg = AnalysisSpec::new("TTest", col_id.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
+    tg.id = SheetId::new("unsaved-tg-1");
+    open_create_analysis(&mut driver, tg);
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
+    driver.click_widget_id("edit.tg.welch_t")?;
+    driver.click_widget_id("modal.cancel")?;
     Ok(())
 }
 

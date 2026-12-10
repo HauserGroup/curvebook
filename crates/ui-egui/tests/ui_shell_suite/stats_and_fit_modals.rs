@@ -363,8 +363,7 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
         matches!(&driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::GeneralizedLinearModel(g)) if g.predictor_columns.contains(&4) && g.family == GlmFamily::Logistic)
     );
     driver.click_widget_id("dialog.button.method_ref")?;
-    driver.click_widget_id("dialog.button.save_default")?;
-    assert!(driver.state().views.stats_modals.method_saved_as_default);
+    assert!(driver.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
     driver.click_widget_id("modal.cancel")?;
 
     let snap = driver.state().app.document().clone();
@@ -1282,7 +1281,6 @@ fn aud_10_stat_params_locale_cancel_cox_multirow_and_mi_regressions() -> BoxRes 
 
 #[test]
 fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
-    use crate::common::sync_app_to_driver;
     use crate::helpers::{make_commit_driver, seed_mv_app, seed_xy_app};
     use curvebook_doc::{ContingencyMethod, ContingencySpec, KappaWeighting, ResultStatus, SplineLowessMethod, SplineLowessSpec};
     use curvebook_ui_egui::egui_shell::UiIntent;
@@ -1313,17 +1311,10 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
 
     let (mut adef, sdef) = seed_mv_app(3, 6);
     adef.execute_command("analysis.run", json!({ "sheet_id": "rpca", "source_sheet_id": sdef.as_str(), "kind": "pca" }))?;
-    adef.execute_command("analysis.run", json!({ "sheet_id": "rcor", "source_sheet_id": sdef.as_str(), "kind": "correlation_matrix" }))?;
     assert!(adef.canvas_dialogs.open_edit_parameters(&adef.document().clone(), &SheetId::new("rpca")));
     let mut ddef = make_commit_driver(adef);
-    for wid in ["dialog.button.save_default", "modal.cancel"] {
-        ddef.click_widget_id(wid)?;
-    }
-    let dsnap = ddef.state().app.document().clone();
-    assert!(ddef.state_mut().app.canvas_dialogs.open_edit_parameters(&dsnap, &SheetId::new("rcor")));
-    sync_app_to_driver(&mut ddef);
-    ddef.click_widget_id("dialog.button.save_default")?;
-    assert_eq!(ddef.state().app.egui_views.stats_modals.saved_defaults.len(), 2);
+    assert!(ddef.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
+    ddef.click_widget_id("modal.cancel")?;
 
     let (mut asp, ssp) = seed_xy_app(&[0.0, 1.0, 2.0, 3.0, 4.0], &[0.0, 1.0, 4.0, 9.0, 16.0]);
     let spsp = AnalysisSpec::new(
@@ -2356,8 +2347,7 @@ fn verify_anova_unequal_and_reml(metrics: ViewportMetrics) -> Result<(), Box<dyn
     assert!(u_drv.state().views.anova_modal.show_method_reference);
     u_drv.click_widget_id("dialog.button.method_ref")?;
     assert!(!u_drv.state().views.anova_modal.show_method_reference);
-    u_drv.click_widget_id("dialog.button.save_default")?;
-    assert!(u_drv.state().views.anova_modal.method_saved_as_default);
+    assert!(u_drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
 
     u_drv.click_widget_id("edit.tab.multiple_comparisons")?;
     assert_eq!(u_drv.state().views.anova_modal.active_tab, AnovaModalTab::MultipleComparisons);
@@ -4402,7 +4392,8 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
         .map_err(|e| e.to_string())?;
     app.sync_views();
 
-    // 1. Open create TwoGroupComparison on col-a, choose WelchT + save default -> button relabels cleanly.
+    // 1. Open create TwoGroupComparison on col-a, choose WelchT; Save as Default button is retired so
+    //    subsequent analyses start from clean built-in defaults without leaking across cohorts.
     let mut tg_a = AnalysisSpec::new("Cohort A Stats", col_a.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     tg_a.id = SheetId::new("pending-tg-a");
     tg_a.selected_data_sets = vec![0, 1];
@@ -4412,16 +4403,10 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     let mut drv = make_sync_driver(app, 1120.0, 760.0);
     drv.run_settled();
     drv.click_widget_id("edit.tg.welch_t")?;
-    assert_eq!(
-        drv.frame_meta().find_by_widget_id("dialog.button.save_default").ok_or("missing save_default")?.label,
-        "Save as Default for Future Analyses"
-    );
-    drv.click_widget_id("dialog.button.save_default")?;
-    assert_eq!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").ok_or("missing saved_default")?.label, "Saved for Future Analyses ✓");
-    assert!(drv.state().views.stats_modals.method_saved_as_default);
+    assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none(), "Save as Default footer button must be removed");
     drv.click_widget_id("modal.cancel")?;
 
-    // 2. Open create on col-b with distinct selected_data_sets and custom_title -> only method defaults apply.
+    // 2. Open create on col-b with distinct selected_data_sets and custom_title -> clean built-in UnpairedT default.
     let mut tg_b = AnalysisSpec::new("Cohort B Stats", col_b.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     tg_b.id = SheetId::new("pending-tg-b");
     tg_b.selected_data_sets = vec![1, 3];
@@ -4430,17 +4415,15 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     drv.state_mut().app.canvas_dialogs.open_edit_parameters_for_create(&snap_b, tg_b, None);
     sync_app_to_driver(&mut drv);
     let draft_b = drv.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("missing draft_b")?;
-    assert_eq!(draft_b.source_sheet_id.as_ref(), Some(&col_b), "source_sheet_id must NOT leak from saved default");
-    assert_eq!(draft_b.selected_data_sets, vec![1, 3], "selected_data_sets must NOT leak from saved default");
-    assert_eq!(draft_b.custom_title.as_deref(), Some("Cohort B Custom"), "custom_title must NOT leak from saved default");
-    assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::WelchT));
+    assert_eq!(draft_b.source_sheet_id.as_ref(), Some(&col_b));
+    assert_eq!(draft_b.selected_data_sets, vec![1, 3]);
+    assert_eq!(draft_b.custom_title.as_deref(), Some("Cohort B Custom"));
+    assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::UnpairedT));
     drv.click_widget_id("modal.cancel")?;
 
-    // 3. Edit an existing ResultSheet (UnpairedT != saved WelchT) -> button is NOT marked saved until clicked in edit mode.
+    // 3. Edit an existing ResultSheet -> no Save as Default button rendered in edit mode either.
     open_edit_params_driver(&mut drv, &SheetId::new("res-a"))?;
-    assert!(!drv.state().views.stats_modals.method_saved_as_default, "existing UnpairedT does not match saved WelchT default");
-    drv.click_widget_id("dialog.button.save_default")?;
-    assert!(drv.state().views.stats_modals.method_saved_as_default);
+    assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
     Ok(())
 }
 
