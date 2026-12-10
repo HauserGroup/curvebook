@@ -127,7 +127,7 @@ impl<'a> EmbeddedPdfFonts<'a> {
     }
 }
 
-struct CachedGlobalPdfFace {
+struct CachedBundledPdfFace {
     raw_bytes: &'static [u8],
     info: TrueTypeFontInfo,
     ps_name: String,
@@ -137,17 +137,17 @@ struct CachedGlobalPdfFace {
     compressed: Vec<u8>,
 }
 
-struct CachedGlobalPdfFonts {
-    faces: Vec<CachedGlobalPdfFace>,
+struct CachedBundledPdfFonts {
+    faces: Vec<CachedBundledPdfFace>,
     slot_face: [Option<usize>; 4],
 }
 
-fn cached_global_pdf_fonts() -> &'static CachedGlobalPdfFonts {
-    static CACHED: OnceLock<CachedGlobalPdfFonts> = OnceLock::new();
+fn cached_bundled_pdf_faces() -> &'static CachedBundledPdfFonts {
+    static CACHED: OnceLock<CachedBundledPdfFonts> = OnceLock::new();
     CACHED.get_or_init(|| {
-        let typography = ExportTypography::global_default();
+        let typography = ExportTypography::bundled_only();
         let Ok(resolved) = resolve_embedded_pdf_fonts_uncached(typography, MAX_PDF_OUTPUT_BYTES) else {
-            return CachedGlobalPdfFonts { faces: Vec::new(), slot_face: [None; 4] };
+            return CachedBundledPdfFonts { faces: Vec::new(), slot_face: [None; 4] };
         };
         let mut faces = Vec::with_capacity(resolved.faces.len());
         let mut slot_remap: Vec<Option<usize>> = Vec::with_capacity(resolved.faces.len());
@@ -157,7 +157,7 @@ fn cached_global_pdf_fonts() -> &'static CachedGlobalPdfFonts {
                 continue;
             };
             let new_idx = faces.len();
-            faces.push(CachedGlobalPdfFace {
+            faces.push(CachedBundledPdfFace {
                 raw_bytes: face.raw_bytes,
                 info: face.info,
                 ps_name: face.ps_name,
@@ -172,7 +172,7 @@ fn cached_global_pdf_fonts() -> &'static CachedGlobalPdfFonts {
         for (dst, src) in slot_face.iter_mut().zip(resolved.slot_face.iter()) {
             *dst = src.and_then(|old_idx| slot_remap.get(old_idx).copied().flatten());
         }
-        CachedGlobalPdfFonts { faces, slot_face }
+        CachedBundledPdfFonts { faces, slot_face }
     })
 }
 
@@ -303,8 +303,8 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
     if !typography.has_primary_face() {
         return Ok(EmbeddedPdfFonts::empty());
     }
-    if std::ptr::eq(typography, ExportTypography::global_default()) {
-        let cached = cached_global_pdf_fonts();
+    if typography.uses_bundled_export_faces() {
+        let cached = cached_bundled_pdf_faces();
         let faces = cached
             .faces
             .iter()
@@ -425,6 +425,7 @@ pub(super) fn split_span_into_pdf_segments(
     span: &RichSpan,
     base_font_size_pt: f64,
     embedded_face: Option<&EmbeddedTrueTypeFace<'_>>,
+    has_primary_face: bool,
 ) -> Vec<SpanPdfSegment> {
     let size_pt = effective_span_font_size(base_font_size_pt, span);
     let core14_font = PdfFontId::from_style(span.weight, span.slope);
@@ -437,13 +438,18 @@ pub(super) fn split_span_into_pdf_segments(
             continue;
         }
         if ch == '\t' {
-            let (space_font, w) = if let Some(face) = embedded_face.filter(|f| f.info().glyph_id(' ') != 0) {
-                (face.canonical_font_id(), face.info().width_pt(' ', size_pt))
+            if let Some(face) = embedded_face.filter(|f| f.info().glyph_id(' ') != 0) {
+                let w = face.info().width_pt(' ', size_pt);
+                for _ in 0..4 {
+                    push_pdf_segment_byte(&mut segments, face.canonical_font_id(), b' ', w);
+                }
+            } else if !has_primary_face {
+                let w = size_pt * core14_advance_em(' ', span.weight, span.slope);
+                for _ in 0..4 {
+                    push_pdf_segment_byte(&mut segments, core14_font, b' ', w);
+                }
             } else {
-                (core14_font, size_pt * core14_advance_em(' ', span.weight, span.slope))
-            };
-            for _ in 0..4 {
-                push_pdf_segment_byte(&mut segments, space_font, b' ', w);
+                push_outlined_text(&mut segments, "    ");
             }
             continue;
         }
@@ -470,7 +476,7 @@ pub(super) fn split_span_into_pdf_segments(
         } else if let Some(sym_byte) = symbol_font_byte(ch) {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
-        } else if let Some(win_byte) = try_winansi_font_byte(ch) {
+        } else if !has_primary_face && let Some(win_byte) = try_winansi_font_byte(ch) {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, core14_font, win_byte, w);
         } else {
@@ -517,7 +523,7 @@ pub(super) fn prepare_selectable_span<'a>(
         return PreparedSpan { span, color, width_pt: 0.0, segments: Vec::new() };
     }
     let embedded_face = embedded_fonts.face_for_style(span.weight, span.slope);
-    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_face);
+    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_face, typography.has_primary_face());
     let mut width_pt = 0.0_f64;
     let mut segments = Vec::with_capacity(if color.a == 0 { 0 } else { raw_segs.len() });
     for seg in raw_segs {

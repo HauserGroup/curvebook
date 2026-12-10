@@ -951,3 +951,61 @@ fn pdf_synthetic_custom_width_font_compile_draw_parity() {
     assert!(stream.contains("88.000 60.000 Tm\n"), "End anchor Tm tx must equal 100 - 12 = 88.000:\n{stream}");
     assert!(stream.contains("94.000 40.000 Tm\n"), "Middle anchor Tm tx must equal 100 - 6 = 94.000:\n{stream}");
 }
+
+#[test]
+fn pdf_missing_winansi_char_uses_runtime_fallback_parity_not_helvetica() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{EXPORT_FONTS, ExportFallbackEvent, ExportTypography, FontFallbackSource, SystemFontSet, measure_text_pt_with_typography};
+
+    // Custom --ttf-font covers 'A' (900/1000 em) and 'B' (300/1000 em), but lacks '€' (U+20AC).
+    let primary_bytes = build_synthetic_sfnt("PrimaryNoEuro", "PrimaryNoEuro-Regular", &[(0x0041, 900), (0x0042, 300)], false, false);
+    // Runtime fallback SFNT covers '€' (U+20AC) with a wide 1200/1000 em advance (Helvetica is 556/1000 em).
+    let fallback_bytes = build_synthetic_sfnt("EuroFallback", "EuroFallback-Regular", &[(0x20AC, 1200)], false, false);
+    let runtime_fb = SystemFontSet::from_sfnt_bytes(&[("EuroFallback.ttf", &fallback_bytes)]);
+    let typo = ExportTypography::with_custom_ttf(&primary_bytes)
+        .expect("valid custom primary sfnt")
+        .with_fallbacks(runtime_fb, SystemFontSet::cleanroom_only());
+
+    // Verify uses_bundled_export_faces() semantics (Finding #3).
+    assert!(!typo.uses_bundled_export_faces(), "custom TTF typography must not claim bundled export faces");
+    assert!(!ExportTypography::from_export_faces(&[]).uses_bundled_export_faces());
+    assert_eq!(ExportTypography::bundled_only().uses_bundled_export_faces(), !EXPORT_FONTS.is_empty());
+
+    // "A€B" at 10pt: 9.0 + 12.0 + 3.0 = 24.0pt (distinct from Helvetica's 5.56pt for '€').
+    let measured = measure_text_pt_with_typography(&RichText::plain("A€B"), 10.0, &typo, None);
+    assert!((measured.width_pt - 24.0).abs() < 1e-9, "expected 24.0pt measured width, got {}", measured.width_pt);
+
+    let mut scene = ChartScene::new("pdf-euro-fb", "Euro Fallback Parity", 240.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A€B"),
+        anchor_pt: PointPt::new(100.0, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let pdf = render_pdf_with_typography(&scene, &opts, &typo, Some(&mut fallbacks)).expect("render euro fallback pdf");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse euro fallback pdf");
+    let page_dict =
+        parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Type /Page ")).expect("page object");
+    let stream = parsed
+        .streams
+        .iter()
+        .find(|(_, dict, _)| !dict.contains("/Length1 "))
+        .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 stream"))
+        .expect("page stream");
+
+    // End anchor at x=100 with 24.0pt width places 'A' at x = 100 - 24 = 76.000,
+    // outlined '€' (12.0pt wide) at x = 85.000..97.000, and 'B' at x = 97.000.
+    assert!(stream.contains("76.000 60.000 Tm\n"), "'A' must start at 100 - 24 = 76.000:\n{stream}");
+    assert!(stream.contains("97.000 60.000 Tm\n"), "'B' must start at 76 + 9 + 12 = 97.000:\n{stream}");
+    assert!(!stream.contains("/F1 "), "must not fall back to unembedded Core-14 Helvetica (/F1) for '€':\n{stream}");
+    assert!(!page_dict.contains("/F1 "), "page /Resources must not reference unembedded Core-14 Helvetica (/F1):\n{page_dict}");
+    assert!(
+        fallbacks.iter().any(|ev| matches!(&ev.source, FontFallbackSource::RuntimeFontsDir { .. }) && ev.sample_chars.contains(&'€')),
+        "expected RuntimeFontsDir fallback event for '€', got: {fallbacks:?}"
+    );
+}

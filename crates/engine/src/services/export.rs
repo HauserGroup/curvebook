@@ -1168,7 +1168,14 @@ fn append_fallback_warnings(warnings: &mut Vec<ChartWarning>, fallbacks: &[Expor
             ),
             FontFallbackSource::HostSystemFont { face_name } => (
                 "font_fallback_host_system",
-                format!("export font did not cover {} character(s){sample_clause}; fell back to host system font '{face_name}'", event.char_count),
+                if face_name == "viewer-substituted" {
+                    format!(
+                        "embedded SVG font faces did not cover {} character(s){sample_clause}; viewers may substitute a system font (use outline_text for portable glyph shapes)",
+                        event.char_count
+                    )
+                } else {
+                    format!("export font did not cover {} character(s){sample_clause}; fell back to host system font '{face_name}'", event.char_count)
+                },
             ),
             FontFallbackSource::CleanroomStrokeOutline => (
                 "font_fallback_cleanroom_outline",

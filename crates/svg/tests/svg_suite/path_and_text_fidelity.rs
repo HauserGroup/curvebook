@@ -398,3 +398,47 @@ fn svg_export_typography_font_stack_and_selective_style_embedding() {
     assert!(viewer_sub.sample_chars.contains(&'浓') && viewer_sub.sample_chars.contains(&'度'));
     assert!(!viewer_sub.sample_chars.contains(&'D') && !viewer_sub.sample_chars.contains(&' '));
 }
+
+#[test]
+fn svg_embed_fonts_records_fallback_when_face_disallows_embedding() {
+    use curvebook_svg::render_svg_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, build_minimal_truetype_font};
+
+    // Build a valid synthetic SFNT covering ASCII "ABC" whose OS/2 fsType = 0x0002 (Restricted License embedding).
+    let mut restricted = build_minimal_truetype_font();
+    let num_tables = u16::from_be_bytes([restricted[4], restricted[5]]) as usize;
+    let mut patched_os2 = false;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &restricted[rec..rec + 4] == b"OS/2" {
+            let off = u32::from_be_bytes([restricted[rec + 8], restricted[rec + 9], restricted[rec + 10], restricted[rec + 11]]) as usize;
+            restricted[off + 8] = 0x00;
+            restricted[off + 9] = 0x02;
+            patched_os2 = true;
+        }
+    }
+    assert!(patched_os2, "minimal SFNT fixture must include an OS/2 table");
+
+    let restricted_typo = ExportTypography::from_export_faces(&[("Restricted-Regular.ttf", &restricted)]).without_fallbacks();
+    let mut scene = ChartScene::new("svg-restricted", "Restricted Face", 200.0, 80.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("ABC"),
+        anchor_pt: PointPt::new(20.0, 40.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 11.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let embed_opts = SvgExportOptions { embed_fonts: true, outline_text: false, ..SvgExportOptions::default() };
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let svg = render_svg_with_typography(&scene, &embed_opts, &restricted_typo, Some(&mut fallbacks)).expect("render svg");
+    validate_svg_structure(&svg).expect("valid svg");
+    assert!(!svg.contains("@font-face"), "restricted OS/2 fsType=0x0002 face must not emit @font-face:\n{svg}");
+    let viewer_sub = fallbacks
+        .iter()
+        .find(|ev| ev.source == FontFallbackSource::HostSystemFont { face_name: String::from("viewer-substituted") })
+        .expect("expected viewer-substituted fallback event when face is skipped due to embedding restrictions");
+    assert_eq!(viewer_sub.char_count, 3, "all 3 visible characters in 'ABC' must record viewer substitution: {viewer_sub:?}");
+    assert!(viewer_sub.sample_chars.contains(&'A') && viewer_sub.sample_chars.contains(&'B') && viewer_sub.sample_chars.contains(&'C'));
+}

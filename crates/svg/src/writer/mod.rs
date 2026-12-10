@@ -175,6 +175,7 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) fallbacks: Option<&'a mut Vec<ExportFallbackEvent>>,
     pub(super) editable_font_family: String,
     pub(super) used_styles: [bool; 4],
+    pub(super) embeddable_slots: [bool; 4],
     pub(super) prec: usize,
     pub(super) style_prec: usize,
     pub(super) opacity_prec: usize,
@@ -201,12 +202,14 @@ impl<'a> SvgRenderCtx<'a> {
         estimated_body_bytes: usize,
     ) -> Self {
         let prec = usize::from(options.precision.min(MAX_PRECISION));
+        let embeddable_slots = compute_embeddable_svg_slots(options, typography);
         Self {
             options,
             typography,
             fallbacks,
             editable_font_family,
             used_styles: [false; 4],
+            embeddable_slots,
             prec,
             style_prec: prec.max(3),
             opacity_prec: prec.max(3),
@@ -228,6 +231,10 @@ impl<'a> SvgRenderCtx<'a> {
         if let Some(slot) = self.used_styles.get_mut(idx) {
             *slot = true;
         }
+    }
+
+    pub(super) fn is_style_embeddable(&self, weight: SpanWeight, slope: SpanSlope) -> bool {
+        self.embeddable_slots.get(svg_style_slot_index(weight, slope)).copied().unwrap_or(false)
     }
 
     pub(super) fn check_output_budget(&self, additional_bytes: usize) -> Result<(), SvgError> {
@@ -491,6 +498,28 @@ fn editable_font_family_for_typography(typography: &ExportTypography) -> String 
     String::from(EXPORT_FONT_FAMILY)
 }
 
+fn embeddable_primary_face_bytes<'a>(typography: &'a ExportTypography, weight: SpanWeight, slope: SpanSlope, family: &str) -> Option<&'a [u8]> {
+    let (bytes, sfnt_offset) = typography.primary_face_bytes(weight, slope)?;
+    if sfnt_offset != 0 || !face_allows_svg_embedding(family, bytes) {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn compute_embeddable_svg_slots(options: &SvgExportOptions, typography: &ExportTypography) -> [bool; 4] {
+    if !options.embed_fonts || options.outline_text || !typography.has_primary_face() {
+        return [false; 4];
+    }
+    let family = if typography.is_custom_ttf() { custom_ttf_family_name(typography) } else { String::from(EXPORT_EMBEDDED_FAMILY_NAME) };
+    let mut slots = [false; 4];
+    for (idx, &(weight, slope, _, _)) in SVG_STYLE_SLOTS.iter().enumerate() {
+        if let Some(slot) = slots.get_mut(idx) {
+            *slot = embeddable_primary_face_bytes(typography, weight, slope, &family).is_some();
+        }
+    }
+    slots
+}
+
 fn collect_used_embedded_svg_faces<'a>(typography: &'a ExportTypography, used_styles: [bool; 4]) -> Vec<EmbeddedSvgFontFace<'a>> {
     if !typography.has_primary_face() {
         return Vec::new();
@@ -501,12 +530,9 @@ fn collect_used_embedded_svg_faces<'a>(typography: &'a ExportTypography, used_st
         if !used_styles.get(idx).copied().unwrap_or(false) {
             continue;
         }
-        let Some((bytes, sfnt_offset)) = typography.primary_face_bytes(weight, slope) else {
+        let Some(bytes) = embeddable_primary_face_bytes(typography, weight, slope, &family) else {
             continue;
         };
-        if sfnt_offset != 0 || !face_allows_svg_embedding(&family, bytes) {
-            continue;
-        }
         if out.iter().any(|existing| std::ptr::eq(existing.bytes, bytes) || existing.bytes == bytes) {
             continue;
         }

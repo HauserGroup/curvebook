@@ -364,7 +364,7 @@ jobs:
         run: |
           set -euo pipefail
           env -u CURVEBOOK_FONTS_DIR -u CURVEBOOK_FONTS_REQUIRED \
-            cargo nextest run --locked --profile ci --no-fail-fast \
+            cargo nextest run --profile ci --no-fail-fast \
             --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
 
   release-performance:

@@ -1619,6 +1619,7 @@ pub struct ExportTypography {
     primary_faces: Vec<Arc<LoadedFontFace>>,
     primary_slots: [Option<usize>; 4],
     is_custom_ttf: bool,
+    uses_bundled_export_faces: bool,
     runtime_dir_fonts: SystemFontSet,
     host_fonts: SystemFontSet,
 }
@@ -1665,10 +1666,12 @@ impl ExportTypography {
 
     fn from_bundled_export_fonts() -> Self {
         let (primary_faces, primary_slots) = Self::load_bundled_primary_faces();
+        let uses_bundled_export_faces = !primary_faces.is_empty();
         Self {
             primary_faces,
             primary_slots,
             is_custom_ttf: false,
+            uses_bundled_export_faces,
             runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
             host_fonts: SystemFontSet::from_host_system(),
         }
@@ -1676,10 +1679,12 @@ impl ExportTypography {
 
     fn from_bundled_export_fonts_only() -> Self {
         let (primary_faces, primary_slots) = Self::load_bundled_primary_faces();
+        let uses_bundled_export_faces = !primary_faces.is_empty();
         Self {
             primary_faces,
             primary_slots,
             is_custom_ttf: false,
+            uses_bundled_export_faces,
             runtime_dir_fonts: SystemFontSet::cleanroom_only(),
             host_fonts: SystemFontSet::cleanroom_only(),
         }
@@ -1710,6 +1715,7 @@ impl ExportTypography {
             primary_faces: vec![face],
             primary_slots: [Some(0); 4],
             is_custom_ttf: true,
+            uses_bundled_export_faces: false,
             runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
             host_fonts: SystemFontSet::from_host_system(),
         })
@@ -1732,6 +1738,7 @@ impl ExportTypography {
             primary_faces,
             primary_slots,
             is_custom_ttf: false,
+            uses_bundled_export_faces: false,
             runtime_dir_fonts: SystemFontSet::from_runtime_env_dir(),
             host_fonts: SystemFontSet::from_host_system(),
         }
@@ -1758,6 +1765,14 @@ impl ExportTypography {
     #[must_use]
     pub fn has_primary_face(&self) -> bool {
         !self.primary_faces.is_empty()
+    }
+
+    /// Returns `true` iff the primary export faces came directly from the static compiled
+    /// [`EXPORT_FONTS`] table (true for both [`Self::bundled_only`] and [`Self::global_default`]
+    /// when bundled faces are compiled in; false for custom `--ttf-font` or [`Self::from_export_faces`]).
+    #[must_use]
+    pub const fn uses_bundled_export_faces(&self) -> bool {
+        self.uses_bundled_export_faces
     }
 
     /// Returns `true` when constructed via [`Self::with_custom_ttf`].

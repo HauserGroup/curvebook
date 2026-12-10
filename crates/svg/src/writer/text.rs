@@ -72,19 +72,24 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             }
             if span.color.unwrap_or(text.color).a > 0 {
                 ctx.record_style(span.weight, span.slope);
-                if ctx.options.embed_fonts
-                    && !ctx.options.outline_text
-                    && ctx.typography.has_primary_face()
-                    && let Some(fallbacks) = ctx.fallbacks.as_deref_mut()
-                    && let Some(face) = ctx.typography.primary_face_for_style(span.weight, span.slope)
-                {
-                    for ch in clean_text.chars() {
-                        if !ch.is_whitespace() && !ch.is_control() && face.glyph_id(ch).unwrap_or(0) == 0 {
-                            record_fallback_event(
-                                fallbacks,
-                                FontFallbackSource::HostSystemFont { face_name: String::from("viewer-substituted") },
-                                ch,
-                            );
+                if ctx.options.embed_fonts && !ctx.options.outline_text && ctx.typography.has_primary_face() {
+                    let embedded_face = if ctx.is_style_embeddable(span.weight, span.slope) {
+                        ctx.typography.primary_face_for_style(span.weight, span.slope)
+                    } else {
+                        None
+                    };
+                    if let Some(fallbacks) = ctx.fallbacks.as_deref_mut() {
+                        for ch in clean_text.chars() {
+                            if !ch.is_whitespace()
+                                && !ch.is_control()
+                                && embedded_face.as_ref().is_none_or(|face| face.glyph_id(ch).unwrap_or(0) == 0)
+                            {
+                                record_fallback_event(
+                                    fallbacks,
+                                    FontFallbackSource::HostSystemFont { face_name: String::from("viewer-substituted") },
+                                    ch,
+                                );
+                            }
                         }
                     }
                 }
