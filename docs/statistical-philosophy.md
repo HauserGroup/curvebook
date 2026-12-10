@@ -58,8 +58,8 @@ Advice written for large observational studies (most of the reform literature) i
   - **V4 Correspondence to observable reality:** residuals, assumption diagnostics, goodness of fit; exact reproduction from saved projects.
   - **V5 Multiple perspectives (deferred):** showing complementary quantities (e.g. *P* value alongside a Bayes factor or S-value) without declaring one the objective answer.
   - **V6 Context dependence:** CurveBook does not know the scientist's aims, so it reports and explains rather than choosing (the basis of the diagnostics-only checklist).
-  - **V7 Investigation of stability (partially deferred):** seeing how a conclusion changes under reasonable alternatives (with/without exclusions today; broader scope is open question 4).
-  - *Core tension:* V2 (consensus) can favour familiar defaults, while V2 read through current literature with V1/V3 favours recommended defaults (open question 1).
+  - **V7 Investigation of stability:** seeing how a conclusion changes under focused one-step alternatives (with/without exclusions under `SP5.4` or one user-chosen alternative under `R26.12`).
+  - *Core tension:* V2 (consensus) can favour familiar defaults, while V2 read through current literature with V1/V3 favours recommended defaults (resolved in `SP4`).
 - **Compare estimates, not significance (Gelman & Stern, 2006).** A change from "significant" to "not significant" is often not itself significant (e.g. 25 ± 10 vs 10 ± 10 gives a difference of 15 ± 14). Report the difference and its uncertainty directly; shading or grouping by significance misleads, and CIs alone do not fix this if read only for whether they include zero.
 - **The garden of forking paths (Gelman & Loken, 2013).** A single analysis whose exclusions, coding, or comparisons depend on the data still inflates nominal *P* values, even without "fishing" or bad faith. Software must never make data-dependent choices on the user's behalf, should report every comparison in a family, and should record user choices neutrally. Multiplicity corrections cannot make a data-driven analysis confirmatory (Bender & Lange, 2001).
 - **Beyond "*P* < 0.05" (Wasserstein, Schirm & Lazar, 2019).** Accept uncertainty, and be thoughtful, open, and modest ("ATOM"): one study is rarely definitive, *P* values are continuous numbers, and tools added beside familiar ones are adopted faster than outright replacements. *Status:* this editorial is an influential voice, not ASA consensus; an ASA task force later reaffirmed that properly applied *P* values and significance tests remain legitimate tools (Benjamini et al., 2021).
@@ -70,19 +70,19 @@ Entries describe practices, not motives. Some can be constrained in software; ot
 
 | ID | Practice | Sources | How CurveBook makes it harder |
 |---|---|---|---|
-| `SPA1` | Presenting a data-dependent analysis without saying that exploration and selection took place | Gelman & Hennig (2017); Gelman & Loken (2013) | Choices are recorded (`SP5.1`) and every comparison in a family is reported (`SP8.4`); marking pre-specified analyses is open question 10 |
+| `SPA1` | Presenting a data-dependent analysis without saying that exploration and selection took place | Gelman & Hennig (2017); Gelman & Loken (2013) | Choices are recorded (`SP5.1`), every comparison in a family is reported (`SP8.4`), and analyses can be tagged Pre-specified or Exploratory (`SP8.5`) |
 | `SPA2` | Choosing a method because it needs no tuning, so it appears objective | Gelman & Hennig (2017) | Defaults state their reason (`SP4.1`) |
 | `SPA3` | Choosing a method because it "makes no assumptions", when every method—rank tests included—assumes something | Gelman & Hennig (2017); Delacre et al. (2017) | Each *P* value names its assumptions (`SP8.3`) |
 | `SPA4` | Using a standard method without considering whether it suits the design | Gelman & Hennig (2017) | Design questions lead (`SP3`); uncheckable assumptions are recorded (`SP8.3`) |
 | `SPA5` | Departing from a standard method without saying why | Gelman & Hennig (2017) | Results say what ran (`SP8.1`); defaults state their reason (`SP4.1`) |
 | `SPA6` | Counting technical replicates (wells, aliquots, repeated readings) as independent samples | Cumming et al. (2007); Vaux (2012); Lazic et al. (2018) | Nested tables and nested tests use biological units as *n*; elsewhere `SP8.3` states the independence assumption |
 | `SPA7` | Showing error bars or *P* values for a single "representative" experiment (*n* = 1) | Cumming et al. (2007); Vaux (2012); Lord et al. (2020) | Single-unit nested graphs warn / omit inferential bars (`R24.8`); outside CurveBook's view for flat tables |
-| `SPA8` | Repeating an experiment until *P* < 0.05 | Vaux (2012) | Outside CurveBook's view; open question 10 |
-| `SPA9` | Summarising small groups as bars of mean ± SEM, hiding the data and exaggerating separation | Cumming et al. (2007); Weissgerber et al. (2015) | Points are drawn by default (`SP2`; [`figure-design.md`](figure-design.md) `F4.1`); default bar is open question 8 |
+| `SPA8` | Repeating an experiment until *P* < 0.05 | Vaux (2012) | Outside CurveBook's view; optional Pre-specified/Exploratory tag (`SP8.5`) |
+| `SPA9` | Summarising small groups as bars of mean ± SEM, hiding the data and exaggerating separation | Cumming et al. (2007); Weissgerber et al. (2015) | Points + 95 % CI by default; at *n* ≤ 3, points + mean/median mark only (`SP2`; [`figure-design.md`](figure-design.md) `F4.1`) |
 | `SPA10` | Inferring a difference from overlapping error bars, or from one significant and one non-significant result | Gelman & Stern (2006); Krzywinski & Altman (2013b); Cumming et al. (2007) | `SP1.4` |
 | `SPA11` | Analysing paired, repeated, or blocked measurements as independent groups | Krzywinski & Altman (2014a, 2014d); Weissgerber et al. (2015) | `SP3.1` |
 | `SPA12` | Choosing the test from a preliminary normality or variance test of the same data | Rochon et al. (2012); Delacre et al. (2017); Gelman & Loken (2013) | `SP3.2`, `SP3.4`; known gap `SPD5` |
-| `SPA13` | Removing outlying points before establishing that they are errors, then testing what is left | Aguinis et al. (2013); Gelman & Loken (2013) | `SP5.1`, `SP5.3`, `SP5.4`, `SP5.5`; open question 3 |
+| `SPA13` | Removing outlying points before establishing that they are errors, then testing what is left | Aguinis et al. (2013); Gelman & Loken (2013) | Outlier tools flag only (`SP5`); removal is a separate recorded act (`SP5.1`, `SP5.3`, `SP5.4`, `SP5.5`) |
 | `SPA14` | Reporting only the comparisons that reached significance | Gelman & Loken (2013); Benjamini et al. (2021) | `SP8.4` |
 | `SPA15` | Reading a non-significant result as evidence of no effect, including through post-hoc power | Gigerenzer (2018); Hoenig & Heisey (2001); Greenland et al. (2016) | `SP7.2`, `SP11.1` |
 | `SPA16` | Taking a significant estimate from a small study at face value, or using it to plan the next study | Gelman & Carlin (2014) | `SP7.5`, `SP11.1` |
@@ -106,7 +106,7 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 - **SP1.3 Raw units lead; standardized effects complement.** Where an effect can be stated in the data's units (difference, slope, or fold change with back-transformed asymmetric interval), that estimate SHOULD lead, with standardized effect sizes (*d*, *d*<sub>z</sub>, *g*, Cliff's delta, η²) after it. Every standardized effect MUST name what it is standardized by (e.g. pooled SD vs SD of differences, η² vs partial η²), and CurveBook MUST NOT label effect sizes "small", "medium", or "large" (Baguley, 2009). *Check: review.*
 - **SP1.4 Report the comparison itself.** When asking whether groups differ, results MUST report the estimated difference with its CI (and *P* value when tested). Error-bar overlap MUST NOT be offered as evidence of a difference, and generated text MUST NOT infer a difference because one comparison is significant and another is not (Gelman & Stern, 2006; Krzywinski & Altman, 2013b; Cumming et al., 2007). Estimation plots (Ho et al., 2019) belong in [`figure-design.md`](figure-design.md). *Check: review.*
 - **SP1.5 *P* values are shown as numbers.** Results MUST show each *P* value as a number (e.g. *P* = 0.08), never only as a threshold category ("*P* < 0.05", "ns"); values too small for the chosen precision appear as a bound (e.g. *P* < 0.0001), never as zero (Wasserstein et al., 2019, §2; Gigerenzer, 2018; Cole, 2015; `I6.10`). *Check: review; exact* P *values are already the default.*
-- **SP1.6 Shown precision matches known precision.** Displayed digits SHOULD follow an estimate's uncertainty so values are not shown as more exact than they are. Stored values, copies, and exports MUST keep full precision (`I6.10`; Cole, 2015). *Check: planned (`SPD1`; open question 7).*
+- **SP1.6 Shown precision matches known precision.** Displayed digits SHOULD follow an estimate's uncertainty (SE-driven rounding, Cole, 2015): each estimate gets enough decimal places for its SE to show 2 significant digits, with its CI matching the estimate's decimal places (fallback: 3 significant digits when SE is unavailable). *P* values show 3 decimal places in `[0.001, 0.10)` (so `0.046` never rounds to `0.05`), 2 decimal places at `≥ 0.10`, and `< 0.0001` below `0.0001`. Stored values, copies, and exports MUST keep full precision (`I6.10`; Cole, 2015). *Check: planned (`SPD1`).*
 
 **Costs.** Readers looking for a quick "significant or not" read one line further; some reviewers expect the test statistic first or Cohen's labels.
 **Today.** Exact *P* values are default; two-group sheets lead with mean/median difference and CIs and avoid benchmark labels. Ratios are not yet presented as fold changes with back-transformed intervals; `SPD1` and `SPD7` remain open. Source still to read on variants of *d*: Lakens (2013).
@@ -116,7 +116,7 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 **Position.** Graphs show the data, not just a summary. Summaries sit over the points, never in place of them.
 
 - Graphs of groups draw every observation by default ([`figure-design.md`](figure-design.md) `F4.1`).
-- Proposed default summary (settling open question 8 with `SP1`): a 95 % CI over the points; at very small *n* (threshold in open question 9), the points alone with the mean or median marked and no error bar (Cumming et al., 2007; Weissgerber et al., 2015).
+- Default summary: a 95 % CI over the points; at *n* ≤ 3, the points alone with the mean or median marked and no error bar (Cumming et al., 2007; Krzywinski & Altman, 2013b; Weissgerber et al., 2015).
 - Nested data distinguish technical replicates from independent experiments (SuperPlot-style view; Lord et al., 2020) so true *n* is visible.
 
 **Costs.** Bar charts remain available for journals that expect them, but are not the default.
@@ -128,7 +128,7 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 
 - **SP3.1 The comparison matches the design.** For paired, repeated, or blocked measurements, the comparison MUST be estimated within subjects or blocks with its CI, never as independent groups; paired rank tests report the median of paired differences, not the difference of group medians (Krzywinski & Altman, 2013b, 2014a, 2014d; Cumming et al., 2007; Weissgerber et al., 2015). *Check: planned audit of paired analyses.*
 - **SP3.2 CurveBook never chooses hypotheses or tests from the data.** CurveBook MUST NOT derive a one-sided direction, test family, significance level, equivalence bounds, or test choice (e.g. parametric vs nonparametric, Student vs Welch) from observed data (virtues V3, V6; `pitfalls.md` #10; Gelman & Hennig, 2017; Gelman & Loken, 2013; Gigerenzer, 2018; Lakens et al., 2018). *Check: review.*
-- **SP3.3 Report, don't prescribe.** Assumption checks MUST report what was tested and found, and explain it; they MUST NOT recommend switching tests, excluding data, or transforming (virtue V6; diagnostics-only checklist `R9.7`; open question 2). *Check: review.*
+- **SP3.3 Report, don't prescribe.** Assumption checks MUST report what was tested and found, and MAY state the concrete statistical consequence for this result (e.g. "*P* values may be too small" or "intervals may be too narrow"); they MUST NOT recommend or name a replacement test, exclusion, or transformation (virtue V6; diagnostics-only checklist `R9.7`). *Check: review.*
 - **SP3.4 Guidance points to the design, not the data.** Analysis guidance SHOULD base method choice on the study design and external knowledge (e.g. dose/time factors → curve or regression rather than all pairwise tests, Piepho, 2018; covariate adjustment → ANCOVA rather than dividing by the covariate, Curran-Everett, 2013), never on a preliminary normality or variance test of the same data (Rochon et al., 2012; Delacre et al., 2017; Gelman & Loken, 2013). *Check: review (`SPD5`).*
 - **SP3.5 Equivalence bounds come from the question.** An equivalence test MUST use bounds the user set, and the result and methods report MUST state them with their units and, where the user gave one, their reason (e.g. a noticeable difference, minimal clinically important difference, or the effect an earlier study could detect). CurveBook MUST NOT fill in bounds as a default, and SHOULD NOT suggest them from fixed "small", "medium", or "large" effect sizes (Lakens et al., 2018). *Check: review (`SPD9`).*
 
@@ -137,10 +137,10 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 
 ### SP4 Defaults follow current best practice; familiar methods stay beside them
 
-**Position.** Where current methods literature and familiar practice disagree, the default follows the literature (settling open question 1), and the familiar method stays one choice away, named for what it assumes.
+**Position.** Where current methods literature and familiar practice disagree, the default follows the literature, and the familiar method stays one choice away, named for what it assumes.
 
 - **SP4.1 Defaults state their reason.** Every statistical default (test, correction, interval, error bar, α, prior scale) SHOULD have a stated reason in documentation; convention alone is a weak reason (virtues V1, V2; Delacre et al., 2017, 2019; Benjamini et al., 2021; Rouder et al., 2009).
-- Welch's *t* test and Welch's ANOVA are the proposed defaults for unpaired mean comparisons; Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances. Where Welch's ANOVA has known limits (small skewed groups under ~50; Delacre et al., 2019), the details note that limit honestly rather than pretending the default always holds.
+- Welch's *t* test and Welch's ANOVA are the defaults for unpaired mean comparisons; Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances. Where Welch's ANOVA has known limits (small skewed groups under ~50; Delacre et al., 2019), the details note that limit honestly rather than pretending the default always holds.
 - **Saved results never shift silently.** Changing a default applies only to new analyses; a saved project reopens with the method it used and reports that method.
 
 **Costs.** Numbers may differ slightly from older software; CurveBook provides a one-sentence rationale users can pass to reviewers (`SP10`).
@@ -148,12 +148,12 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 
 ### SP5 Nothing happens to the data unless the user does it
 
-**Position.** CurveBook flags, explains, and records. It never excludes a value, transforms data, or switches method on its own (settling open question 3: outlier tools flag only).
+**Position.** CurveBook flags, explains, and records. It never excludes a value, transforms data, or switches method on its own (outlier tools flag only).
 
 - **SP5.1 Changes to the data are recorded acts.** Excluding values, transforming or normalising data, or substituting a test MUST be a visible user act recorded in the result and methods report so the path from raw data is retraced (virtue V1; Gelman & Hennig, 2017, §6.2). For control normalisation (`SPA18`), the record states what was divided by what and whether control variation remains in the test. *Check: review.*
 - **SP5.2 Missing data are counted.** Results MUST report exact *n* per group and how many observations were unused and why, separating missing values from user exclusions and stating how missingness was handled (e.g. listwise drop vs mixed model) (virtue V1; Percie du Sert et al., 2020). *Check: review.*
 - **SP5.3 Exclusions record their reason.** CurveBook SHOULD let users record why a value was excluded, and the methods report SHOULD state the reasons for each group—not only how many exclusions have one—and say so when there were none (Aguinis et al., 2013; Percie du Sert et al., 2020). *Check: review; cells already store reason and note.*
-- **SP5.4 Results are available with and without excluded values.** When values are excluded by hand or by an outlier rule, the all-data result SHOULD be one step away, and the methods report SHOULD say whether the conclusion changes (Aguinis et al., 2013; virtue V7). *Check: planned (`SPD4`).*
+- **SP5.4 Results are available with and without excluded values.** When values are excluded by hand or by an outlier rule, the all-data result SHOULD be one step away, and the methods report SHOULD say whether the conclusion changes (Aguinis et al., 2013; virtue V7). Broader stability checks stay focused on one-step sensitivity comparisons (e.g. toggling exclusions or one user-chosen alternative under `R26.12`, showing estimates and intervals; Steegen et al., 2016); full combinatorial multiverses are out of scope. *Check: planned (`SPD4`, `R26.12`).*
 - **SP5.5 Flagged points are candidates, and each method says what it finds.** Outlier wording MUST present flagged points as candidates (potential error, accurate unusual value, or influential point), never as confirmed bad values; each outlier method SHOULD state which kind of outlier it detects and what it assumes (Aguinis et al., 2013). *Check: review.*
 
 **Costs.** No one-click "clean my data"; automatic outlier-removal fitting workflows take an explicit step.
@@ -174,10 +174,10 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 - **SP7.2 Statistical significance is not importance or proof.** CurveBook MUST NOT present a significant result as proof or practical importance, or a non-significant result as unimportant or evidence of no effect (Gelman & Stern, 2006; Krzywinski & Altman, 2013c; Gigerenzer, 2018). *Check: review.*
 - **SP7.3 Assumption checks are described correctly.** A non-rejecting assumption test MUST NOT be presented (in wording or status) as confirming the assumption; explanations SHOULD note low power at small *n* and sensitivity to trivial departures at large *n* (Rochon et al., 2012). *Check: review (`SPD3`).*
 - **SP7.4 Letter displays say what the letters mean.** Any compact letter display MUST state, next to the letters or in the methods report, that means sharing at least one letter are not significantly different, naming the test and α. Wording MUST NOT imply that differing letter sets (`ab` vs `bc`) mean a difference or that a shared letter proves equality (Piepho, 2018). *Check: review (`SPD6`).*
-- **SP7.5 Small samples and unreachable significance are noted.** When an uncertainty rests on very few observations, the result's **details** (not an alert on every result, per `SP10`) SHOULD note that the uncertainty is unstable and significant small-sample estimates tend to overstate effects (Krzywinski & Altman, 2013b; Gelman & Carlin, 2014; open question 9). When a test's smallest attainable *P* value at its sample size (after multiplicity correction) exceeds α, the result SHOULD say significance could not be reached (Krzywinski & Altman, 2014c). *Check: planned.*
+- **SP7.5 Small samples and unreachable significance are noted.** When an uncertainty rests on *n* ≤ 5 observations, the result's **details** (not an alert on every result, per `SP10`) SHOULD note that the uncertainty is unstable and significant small-sample estimates tend to overstate effects (Krzywinski & Altman, 2013b; Gelman & Carlin, 2014). When a test's smallest attainable *P* value at its sample size (after multiplicity correction) exceeds α, the result SHOULD say significance could not be reached (Krzywinski & Altman, 2014c). *Check: planned.*
 
 **Costs.** Generated prose is more hedged than some users would like.
-**Today.** The small-sample line is planned (`SP7.5`; threshold is open question 9).
+**Today.** The small-sample details line (`n ≤ 5`) is planned (`SP7.5`).
 
 ### SP8 Every result is a record
 
@@ -186,7 +186,8 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 - **SP8.1 Results say what ran.** Results and methods reports MUST state the method that actually executed—including fallbacks, approximations, exclusions, corrections, and settings—and saved projects MUST reproduce their results exactly (virtue V1, V4; `pitfalls.md` #10; `AGENTS.md` `D1`). *Check: review.*
 - **SP8.2 The reference distribution is stated.** When an approximation replaces an exact reference distribution (e.g. normal in place of *t*), the result and methods report MUST say so (Krzywinski & Altman, 2013c). *Check: review.*
 - **SP8.3 Assumptions—checked and uncheckable—are recorded.** Each test result SHOULD record in its details and methods report (not as a repetitive result-sheet alert, per `SP10`) both the assumptions its *P* value rests on—including for rank tests, which compare medians only under equal shapes and do not fix unequal variances—and the assumptions the data cannot check: independence (whether each experimental unit was randomised and treated on its own, and could not influence the others), representative sampling, and whether replicates capture the relevant variation (Krzywinski & Altman, 2013a, 2013c, 2014c; Delacre et al., 2017; Benjamini et al., 2021; Cumming et al., 2007; Lazic et al., 2018). *Check: planned (`SPD2`).*
-- **SP8.4 Multiplicity is stated, and every comparison in a family is reported.** Multi-comparison results MUST state the family and its size, the correction (or none) and error rate controlled (per-comparison, FWER, or FDR), and whether each *P* value and interval is adjusted; FDR-adjusted values MUST be labelled q values (or FDR-adjusted), and unadjusted results SHOULD state the expected false-positive count under the universal null (Bender & Lange, 2001; Rothman, 1990; Krzywinski & Altman, 2014b; Gelman et al., 2009; open question 6). Results MUST report every comparison in the family and MUST NOT offer a result view hiding non-significant ones (Gelman & Loken, 2013). *Check: review.*
+- **SP8.4 Multiplicity is stated, and every comparison in a family is reported.** Post-hoc families default to family-wise error control (Games–Howell for Welch ANOVA, Tukey all-pairs / Dunnett vs-control for ordinary ANOVA, Holm for general families), with unadjusted (`None`, clearly labelled) and FDR (`q` values) one choice away. Multi-comparison results MUST state the family and its size, the correction (or none) and error rate controlled (per-comparison, FWER, or FDR), and whether each *P* value and interval is adjusted; FDR-adjusted values MUST be labelled q values (or FDR-adjusted), and unadjusted results SHOULD state the expected false-positive count under the universal null (Bender & Lange, 2001; Rothman, 1990; Krzywinski & Altman, 2014b; Gelman et al., 2009). Results MUST report every comparison in the family and MUST NOT offer a result view hiding non-significant ones (Gelman & Loken, 2013). *Check: review.*
+- **SP8.5 Optional pre-specified / exploratory tag.** Users MAY tag an analysis as Pre-specified or Exploratory (unset by default); when set, the tag flows into the result and methods report. Exploratory analyses still show exact *P* values, clearly labelled as exploratory (Gelman & Loken, 2013; Gigerenzer, 2018; Steegen et al., 2016). *Check: planned.*
 
 **Costs.** None worth naming; this is the floor.
 **Today.** Several analyses already label q values; `SPD2` tracks uncheckable assumptions.
@@ -229,9 +230,9 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 
 Being opinionated does not mean refusing what scientists need for papers. These stay by choice, each opt-in or clearly labelled, and never replacing the estimate:
 - ***P* values:** shown as exact numbers—a legitimate summary when properly interpreted (Benjamini et al., 2021).
-- **Significance stars, letter displays, and brackets:** available, off by default, labelled with test and α (`SP7.4`); CurveBook's own generated text never calls results "significant" (proposed answer to open question 5).
+- **Significance stars, letter displays, and brackets:** available, off by default, labelled with test and α (`SP7.4`); CurveBook's own generated text never calls results "significant".
 - **Student's *t* test, ordinary ANOVA, SD and SEM bars:** one choice away, named for what they assume or show.
-- **Multiple-comparison corrections:** familiar methods available; default is open question 6.
+- **Multiple-comparison corrections:** FWER defaults for post-hoc families (`SP8.4`); unadjusted (labelled) and FDR (*q* values) one choice away.
 
 | Step | What CurveBook does | Positions |
 |---|---|---|
@@ -245,20 +246,22 @@ Being opinionated does not mean refusing what scientists need for papers. These 
 
 ---
 
-## 5. Open questions
+## 5. Resolved design decisions (1–10)
 
-Numbers are stable across edits. Four have proposed answers above (pending maintainer adoption); six remain open.
+All ten open questions from the initial draft are now resolved (numbering preserved for [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) locators). Remaining pre-adoption work: triage remaining papers (including a published source for `SPA18` and Lakens, 2013 on variants of *d*).
 
-1. **Familiar or recommended defaults** *(proposed: recommended defaults, familiar one choice away — `SP4`)*. Covers Student vs Welch *t* / ANOVA, normality pretesting (`SP3.4`), and *t* vs rank tests. Sources: Delacre et al. (2017, 2019); Rochon et al. (2012); Krzywinski & Altman (2014c).
-2. **Reporting or guiding (V6 vs V1).** May a checklist item state what a failed assumption does to *this* result (e.g. "the *P* value may be too small") without naming a replacement test?
-3. **Outlier tools** *(proposed: flag only — `SP5`)*. Removal is always a separate, recorded user act. Sources: Gelman & Loken (2013); Aguinis et al. (2013).
-4. **Stability (V7).** Scope for showing sensitivity across alternatives: with/without one choice (`SP5.4`), user-declared alternatives, or analysis choices. Source: Steegen et al. (2016).
-5. **Significance-derived displays** *(proposed: opt-in and labelled; generated text never says "significant" — §4)*. Sources: Wasserstein et al. (2019); Gigerenzer (2018); Ho et al. (2019).
-6. **Multiplicity default.** Today: `MultiplicityMethod::None`. Options: unadjusted and labelled (Gelman et al., 2009); FWER when a family supports one conclusion (Bender & Lange, 2001, tied to open question 10); or FDR (Krzywinski & Altman, 2014b). Partial pooling is excluded (`SP9`).
-7. **Rounding convention for `SP1.6`.** Candidate: digits set by SE (Cole, 2015). Edge cases: *P* values just under 0.05; heterogeneous SEs in one table; non-finite uncertainty.
-8. **Default error bar** *(proposed: 95 % CI over points; points + mean/median mark only at very small n — `SP1`, `SP2`)*. Today: SD (`ErrorBarMetric::Sd`). Sources: Krzywinski & Altman (2013b); Cumming et al. (2007); Weissgerber et al. (2015).
-9. **Small-sample threshold for `SP7.5` / `SP2`.** Below what *n* an uncertainty is flagged as unstable (and error bars dropped), and on what source.
-10. **Pre-specified vs exploratory analyses.** Whether users can tag analyses as pre-specified, reflected in the methods report, and whether exploratory analyses suppress *P* values (Gigerenzer, 2018). Separate from stability (Steegen et al., 2016).
+| # | Question | Decision | Where |
+|---|---|---|---|
+| 1 | Familiar or recommended defaults | Recommended by default (Welch's *t* & Welch's ANOVA); familiar one click away and labelled | `SP4` |
+| 2 | Reporting or guiding on failed assumptions | State the concrete statistical consequence for this result without naming a replacement test | `SP3.3` |
+| 3 | Outlier tools | Flag only; removal is always a separate, recorded user act | `SP5` |
+| 4 | Stability (V7) scope | Focused one-step sensitivity comparisons (exclusions under `SP5.4` or one user-chosen alternative under `R26.12`), showing estimates and intervals; no full combinatorial multiverses | `SP5.4` |
+| 5 | Significance-derived displays | Opt-in and labelled; CurveBook's own generated prose never says "significant" | §4, `SP7.4` |
+| 6 | Multiplicity default | FWER by default for post-hoc families (Games–Howell, Tukey/Dunnett, Holm); unadjusted (labelled) and FDR one click away | `SP8.4` |
+| 7 | Rounding convention (`SP1.6`) | SE-driven (2 sig digits on SE; CI matches estimate; fallback 3 sig digits); *P* values 3 decimals in `[0.001, 0.10)`, 2 decimals ≥ 0.10, `< 0.0001` below | `SP1.6` |
+| 8 | Default error bar | 95 % CI over points; at *n* ≤ 3, points + mean/median mark only (no error bar) | `SP2` |
+| 9 | Small-sample threshold | Drop error bars at *n* ≤ 3; note unstable uncertainty in details at *n* ≤ 5 | `SP2`, `SP7.5` |
+| 10 | Pre-specified vs exploratory | Optional tag (unset by default) carried into the methods report; still show exact *P* values for exploratory work, clearly labelled | `SP8.5` |
 
 ---
 
