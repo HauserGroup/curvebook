@@ -158,6 +158,7 @@ Extend the power tool so that planning a study reports, beside power, the probab
 - [ ] **Edge cases (`D1`):** *D* = 0 (exaggeration undefined: report it as such), *D* < 0 (by symmetry), power near α, very large df, `NaN`/`±Inf`, *s* ≤ 0.
 - [ ] **Oracles:** the published values (*D* = 2.8, *s* = 1: power 0.80, Type S 1.2 × 10⁻⁶, exaggeration 1.12; *D* = 2, *s* = 8.1: power 0.06, Type S 0.24; Gelman & Carlin, pp. 643 and 646, normal case), and an independent `scipy` numerical integration for finite df. The paper's R function is a simulation and is not used as an oracle or translated.
 - [ ] **Reporting:** results and the methods report name the assumed effect and its source as entered by the user; the generated sentence is of the form "if the true difference is …, a significant result would have the wrong sign with probability … and would overstate the difference by about … on average".
+- [ ] **Graph:** beside the existing power curve, offer a companion graph of the Type S rate and the exaggeration ratio against power (or against sample size) for the assumed effect, after Gelman & Carlin's Fig. 2 (p. 644), with a reference line at an exaggeration of 1. Mark the planned design on both curves.
 - [ ] **Wiring:** extend the existing power analysis spec, engine command, schema, and desktop dialog through the seams in [`extending.md`](extending.md); regenerate derived files.
 
 ### R7.5 MCP 2.0 (2026-07-28) protocol readiness

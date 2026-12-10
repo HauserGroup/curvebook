@@ -20,7 +20,7 @@ For CurveBook, statistics is **learning from small, noisy experiments, honestly*
 Testing a hypothesis is a tool within estimation, not the goal of the analysis. A *P* value is one summary of how compatible the data are with a model; it is not a verdict, and it is never the whole result.
 
 **What statistics is not, here:**
-- **Not a significance machine.** CurveBook doesn't exist to tell a user whether they "got significance".
+- **Not a significance machine.** A result is more than whether *P* fell below 0.05.
 - **Not a ritual.** No fixed sequence (normality test, then a test chosen from it, then stars) runs because that's how it is usually done.
 - **Not a decision engine.** CurveBook doesn't decide which test was "right" from the data, which points were bad, or which result matters.
 
@@ -36,14 +36,14 @@ That audience shapes every position below. Advice written for large observationa
 
 ## 3. A trap CurveBook must catch: normalising to the control
 
-> **⚠ Warning.** "Percent of control" is one of the most common ways lab data are analysed wrongly, and it is a **design and transformation problem, not an effect-size one**. It is exactly what P3 (the design decides the analysis) and P5 (nothing happens to the data unless the user does it) exist to catch.
+> **⚠ Warning.** "Percent of control" is one of the most common sources of overconfident results in lab data, and it is a **design and transformation problem, not an effect-size one**. It is exactly what P3 (the design decides the analysis) and P5 (nothing happens to the data unless the user does it) exist to catch.
 
 **The trap.** Each value is divided by the control's mean, so the control becomes exactly 100 %, and the treated groups are then tested against 100 % (often with a one-sample test). That treats the control as known without error: its own variation disappears from the analysis, the interval is too narrow, and the *P* value too small. With the small groups typical in the lab, the control mean is itself one of the least certain numbers in the experiment.
 
 **What CurveBook should do.**
 - **Ask, don't assume (P3).** When data are normalised to a control, the analysis follows the design: compare treated with control on the original scale, or as a ratio with the control's uncertainty included, or, when each independent experiment has its own control, as paired ratios across experiments (log scale, one value per experiment).
 - **Record the transformation (P5).** Normalisation is the user's recorded act; the result and methods report say what was divided by what, and whether the control's variation is still in the analysis.
-- **Flag the pattern.** A one-sample test against 100 % (or 1, or 0 on a log scale) on data normalised to a control mean is flagged in the result, explaining that the control's uncertainty has been dropped.
+- **Offer the better comparison.** When a one-sample test against 100 % (or 1, or 0 on a log scale) runs on data normalised to a control mean, the result carries one note in the spirit of P10: the control's own variation isn't in this test, and here is the comparison that includes it.
 
 **Today.** The Normalize transform can scale a series to the replicate mean of its first row, which is how users produce "percent of control". Nothing found yet flags the one-sample-against-100 % pattern.
 
@@ -93,7 +93,7 @@ Each position says what CurveBook believes, what that means in the program, what
 - A dose or time factor leads to a model (a curve or a regression), not to all pairwise comparisons.
 - No analysis switches test because a normality or variance test rejected.
 
-**Costs.** Users answer a question or two before they see a result. Some will be surprised that CurveBook doesn't "check normality first" the way they were taught.
+**Costs.** Users answer a question or two before they see a result (kept quick by P10). Users used to checking normality first won't find that step; the reason is one click away.
 
 **Grounds.** §2.3; `SP2.3`, `SP3.3`, `SP4.2`, `SP4.3`; Piepho (2018) on quantitative factors; Krzywinski & Altman (2014d) on blocking.
 **Today.** Assumption checks report; they don't switch tests. `SPD5` notes a checklist item that invites choosing the test from a variance test.
@@ -105,6 +105,7 @@ Each position says what CurveBook believes, what that means in the program, what
 **In CurveBook.**
 - Welch's *t* test and Welch's ANOVA are the defaults for unpaired comparisons of means; Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances.
 - Each default's reason is written down where users can read it.
+- Changing a default never changes a saved result. A project analysed under an earlier default reopens with the method it used, and its methods report names that method; the new default applies to new analyses.
 - Where the recommended method has known limits (Welch's tests with skewed data in small groups), the result says so rather than pretending the recommendation always holds.
 
 **Costs.** Results may differ slightly from what a user's previous software gave. Some reviewers will ask why it isn't Student's test; CurveBook should give users the sentence to answer that.
@@ -149,7 +150,7 @@ Each position says what CurveBook believes, what that means in the program, what
 **In CurveBook.**
 - A non-significant result is never described as showing no effect; a significant one is never described as proof.
 - Results say what the data can't check: independence, whether replicates are independent samples, how the sample was drawn.
-- Digits follow precision; small samples are flagged. The flag also says that significant effects from small samples tend to be overestimated.
+- Digits follow precision. Where an interval rests on very few values, the result's details say so, together with the fact that significant effects from small samples tend to be overestimated. Because most lab results are small, this is a line in the details, not a note on every result (P10).
 - Planning a study reports more than power. For the assumed true effect, the power tool also gives the chance that a significant result has the wrong sign (Type S error) and how much a significant estimate overstates the true effect on average (the exaggeration ratio). For example, with 4 points per group and a true difference of 1 SD, power is under 20 %, and a significant result overstates the difference by more than twice on average.
 - The same design analysis can be run after the data are in, but only with an effect size taken from outside the study: the literature, earlier experiments, or a range of plausible values. CurveBook never computes power, Type S, or exaggeration from a result's own estimate; that adds nothing beyond the *P* value.
 - CurveBook does not shrink estimates to correct the exaggeration; that would need a prior (P9).
@@ -190,6 +191,23 @@ Each position says what CurveBook believes, what that means in the program, what
 **Grounds.** Virtue V5 (§2.1, deferred); §2.4 on complements to the *P* value; `AGENTS.md` `D1`.
 **Today.** Two-group tests report a default (JZS) Bayes factor, with its Cauchy prior scale and its sources in a footnote. No document yet says why it is there; this position is that reason. Regression and model comparison report the Bayesian information criterion, which is a model-selection criterion, not a Bayesian analysis.
 
+### P10 Explain once, then get out of the way
+
+**Position.** CurveBook's users are capable scientists who know their experiments better than any software does. CurveBook tells them what it noticed that they may want to know, once and briefly, and then lets them work. When in doubt, it says nothing.
+
+**In CurveBook.**
+- **Few notes, each worth reading.** A note appears only when it could change what the user does. Something that would apply to almost every result is not a note; it belongs in the documentation or the methods report.
+- **Every note offers something.** One plain sentence: what CurveBook noticed and what the user can do with it, for example "The control's own variation isn't in this test. Comparing with the control directly would include it." Details are one click away.
+- **Notes never get in the way.** They don't block, delay, or ask for confirmation, and once dismissed for an analysis they don't come back.
+- **The user's choices are taken as deliberate.** Choosing Student's *t* test, SD bars, or stars brings no explanation of the alternative. No "you should", no "be careful", no exclamation marks.
+- **Reasons are available, not pushed.** Where a default may surprise someone, a short "Why this default?" gives the reason and a sentence the user can pass to a reviewer.
+- **Questions are quick.** The design questions of P3 are pre-filled from the table, can be skipped, and are remembered for the next analysis.
+
+**Costs.** Some things a statistician would point out go unsaid. That is the right trade: a note seen on every result is read on none.
+
+**Grounds.** §1.2 ("Modest"); P5; [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12) (usability guidelines `U1`–`U12`).
+**Today.** CurveBook's notes and warnings have not been reviewed against this position.
+
 ## 5. Where CurveBook stays familiar, on purpose
 
 Being opinionated doesn't mean refusing what users need for their papers. These stay, by choice:
@@ -210,7 +228,7 @@ What the positions add up to for a user going from an experiment to a figure:
 | **Enter** | Keeps raw values; records every exclusion and transformation as the user's act. | P5, P8 |
 | **Look** | Shows the points first; flags unusual values as candidates, not errors. | P2, P5 |
 | **Analyse** | Runs the analysis the design implies, with recommended defaults and familiar alternatives named. | P3, P4, P6 |
-| **Read** | Leads with the effect and its interval; explains the *P* value correctly; says what the data can't check. | P1, P7 |
+| **Read** | Leads with the effect and its interval; explains the *P* value correctly; says what the data can't check, briefly. | P1, P7, P10 |
 | **Show** | Draws points with an honest summary; labels every bar and letter. | P2, §5 |
 | **Report** | Writes a methods report of what actually ran, ready to paste. | P8 |
 
