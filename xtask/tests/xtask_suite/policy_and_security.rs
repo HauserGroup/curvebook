@@ -457,18 +457,25 @@ fn r2_s13_02_release_workflow_freebsd_and_all_jobs_avoid_script_injection() {
 fn r2_s13_03_release_workflow_enforces_semver_parity_and_draft_guard() {
     let root = workspace_root().unwrap();
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    let check_draft = fs::read_to_string(root.join("packaging/check-draft-binding.sh")).unwrap();
     assert!(release.contains("Validate release version parity"));
     assert!(release.contains("disagrees with Cargo.toml version"));
     assert!(!release.contains("if gh release view \"$tag\""), "release.yml must not mask gh release view errors");
     assert!(!release.contains("releases/tags/"), "release.yml must not query /releases/tags/ (404s on draft releases)");
+    assert!(!check_draft.contains("if gh release view \"$tag\""), "check-draft-binding.sh must not mask gh release view errors");
+    assert!(!check_draft.contains("releases/tags/"), "check-draft-binding.sh must not query /releases/tags/ (404s on draft releases)");
     assert_eq!(
-        release.matches("gh api --paginate \"repos/${GITHUB_REPOSITORY}/releases\"").count(),
+        release.matches("./packaging/check-draft-binding.sh").count(),
         2,
-        "release.yml must query paginated repo releases before attestation and before upload"
+        "release.yml must invoke ./packaging/check-draft-binding.sh before attestation and before upload"
     );
-    assert_eq!(release.matches("select(.tag_name == $tag)").count(), 2, "release.yml must filter paginated releases by exact tag_name in both gates");
-    assert_eq!(release.matches("expected at most 1 GitHub Release for tag").count(), 2, "release.yml must reject >1 matching releases in both gates");
-    assert!(release.contains("refusing to overwrite already-published release"));
+    assert!(
+        check_draft.contains("gh api --paginate \"repos/${GITHUB_REPOSITORY}/releases\""),
+        "check-draft-binding.sh must query paginated repo releases"
+    );
+    assert!(check_draft.contains("select(.tag_name == $tag)"), "check-draft-binding.sh must filter paginated releases by exact tag_name");
+    assert!(check_draft.contains("expected at most 1 GitHub Release for tag"), "check-draft-binding.sh must reject >1 matching releases");
+    assert!(check_draft.contains("refusing to overwrite already-published release"));
 }
 
 #[test]
@@ -696,6 +703,24 @@ fn windows_gui_smoke_invocations_capture_exit_code_and_streams() -> Result<(), S
     assert!(!has_bare_gui_exe_call("& (Join-Path $Stage 'curvebook-cli.exe') --version"));
 
     let root = workspace_root()?;
+    let helper_rel = "packaging/windows/invoke-gui-exe.ps1";
+    let helper_text = fs::read_to_string(root.join(helper_rel)).map_err(|e| format!("read {helper_rel}: {e}"))?;
+    assert!(helper_text.contains("function Invoke-GuiExe"), "{helper_rel} must define Invoke-GuiExe helper");
+    for required in [
+        "Start-Process",
+        "-Wait",
+        "-PassThru",
+        "-NoNewWindow",
+        "-RedirectStandardOutput",
+        "-RedirectStandardError",
+        "$outFile",
+        "$errFile",
+        "$proc.ExitCode -ne 0",
+        "Remove-Item",
+        "finally",
+    ] {
+        assert!(helper_text.contains(required), "{helper_rel} missing `{required}` for GUI exit-code/stream capture");
+    }
     for rel in ["packaging/windows/smoke-test.ps1", "packaging/windows/package.ps1", ".github/workflows/windows-store.yml"] {
         let text = fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
         for (idx, line) in text.lines().enumerate() {
@@ -709,27 +734,9 @@ fn windows_gui_smoke_invocations_capture_exit_code_and_streams() -> Result<(), S
                 idx + 1
             );
         }
-        for required in [
-            "Start-Process",
-            "-Wait",
-            "-PassThru",
-            "-NoNewWindow",
-            "-RedirectStandardOutput",
-            "-RedirectStandardError",
-            "$outFile",
-            "$errFile",
-            "$proc.ExitCode -ne 0",
-            "CURVEBOOK_NO_PREFS",
-            "Remove-Item",
-            "finally",
-            "^CurveBook\\s+\\S+",
-        ] {
+        for required in ["invoke-gui-exe.ps1", "Invoke-GuiExe", "CURVEBOOK_NO_PREFS", "^CurveBook\\s+\\S+"] {
             assert!(text.contains(required), "{rel} missing `{required}` for GUI exit-code/stream capture");
         }
-    }
-    for rel in ["packaging/windows/smoke-test.ps1", "packaging/windows/package.ps1"] {
-        let text = fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
-        assert!(text.contains("function Invoke-GuiExe"), "{rel} must define Invoke-GuiExe helper");
     }
     Ok(())
 }
@@ -781,18 +788,19 @@ fn release_publish_draft_gate_fails_closed_on_api_errors_and_handles_paginated_d
 
     let root = workspace_root()?;
     let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).map_err(|e| format!("read release.yml: {e}"))?;
-    let pre_attest_script = extract_workflow_step_run(&release_yml, "Refuse to modify an already-published or mismatched-commit release")?;
+    assert!(
+        release_yml.contains("./packaging/check-draft-binding.sh >/dev/null"),
+        "release.yml pre-attest gate must invoke ./packaging/check-draft-binding.sh"
+    );
     let create_or_update_script = extract_workflow_step_run(&release_yml, "Create or update draft GitHub Release")?;
+    assert!(
+        create_or_update_script.contains("./packaging/check-draft-binding.sh"),
+        "Create or update draft GitHub Release step must invoke ./packaging/check-draft-binding.sh"
+    );
 
     let fx = TempDirGuard::new("release-draft-gate")?;
-    let script_path = fx.path.join("pre-attest.sh");
     let update_script_path = fx.path.join("create-or-update.sh");
-    fs::write(&script_path, &pre_attest_script).map_err(|e| e.to_string())?;
     fs::write(&update_script_path, &create_or_update_script).map_err(|e| e.to_string())?;
-    for path in [&script_path, &update_script_path] {
-        let syntax = Command::new("bash").arg("-n").arg(path).output().map_err(|e| e.to_string())?;
-        assert!(syntax.status.success(), "bash -n {} failed: {}", path.display(), String::from_utf8_lossy(&syntax.stderr));
-    }
 
     let origin_dir = fx.path.join("origin.git");
     let repo_dir = fx.path.join("repo");
@@ -801,11 +809,18 @@ fn release_publish_draft_gate_fails_closed_on_api_errors_and_handles_paginated_d
     fs::create_dir_all(repo_dir.join("packaging")).map_err(|e| e.to_string())?;
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
 
+    let script_path = repo_dir.join("packaging/check-draft-binding.sh");
     let verify_dst = repo_dir.join("packaging/verify-draft-binding.sh");
-    fs::copy(root.join("packaging/verify-draft-binding.sh"), &verify_dst).map_err(|e| e.to_string())?;
-    let mut vperms = fs::metadata(&verify_dst).map_err(|e| e.to_string())?.permissions();
-    vperms.set_mode(0o755);
-    fs::set_permissions(&verify_dst, vperms).map_err(|e| e.to_string())?;
+    for (src, dst) in [("packaging/check-draft-binding.sh", &script_path), ("packaging/verify-draft-binding.sh", &verify_dst)] {
+        fs::copy(root.join(src), dst).map_err(|e| e.to_string())?;
+        let mut perms = fs::metadata(dst).map_err(|e| e.to_string())?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(dst, perms).map_err(|e| e.to_string())?;
+    }
+    for path in [&script_path, &verify_dst, &update_script_path] {
+        let syntax = Command::new("bash").arg("-n").arg(path).output().map_err(|e| e.to_string())?;
+        assert!(syntax.status.success(), "bash -n {} failed: {}", path.display(), String::from_utf8_lossy(&syntax.stderr));
+    }
 
     let run_git = |cwd: &Path, args: &[&str]| -> Result<String, String> {
         let out = Command::new("git")
@@ -851,6 +866,7 @@ fn release_publish_draft_gate_fails_closed_on_api_errors_and_handles_paginated_d
             .arg(&script_path)
             .current_dir(&repo_dir)
             .env("PATH", &path_env)
+            .env("GH_TOKEN", "test-token")
             .env("GITHUB_REPOSITORY", "curvebook/curvebook")
             .env("RELEASE_TAG", "v0.1.0-beta.4")
             .env("EXPECTED_SHA", expected_sha)

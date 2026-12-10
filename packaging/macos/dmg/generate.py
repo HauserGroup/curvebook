@@ -27,6 +27,11 @@ import tempfile
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+MACOS_DIR = os.path.abspath(os.path.join(HERE, ".."))
+if MACOS_DIR not in sys.path:
+    sys.path.insert(0, MACOS_DIR)
+from _icon_util import detect_visible_bbox, pack_icns, render_icns_sizes, render_svg_to_png
+
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Keep in sync with packaging/macos/package.sh (volume name) and README.md (layout).
@@ -43,48 +48,6 @@ ICONS = {
 FIXED_DATE = datetime.datetime(2026, 11, 28, tzinfo=datetime.timezone.utc)
 MAC_EPOCH = datetime.datetime(1904, 1, 1, tzinfo=datetime.timezone.utc)
 
-ICNS_SPECS = [
-    (b"icp4", 16),
-    (b"ic11", 32),
-    (b"icp5", 32),
-    (b"ic12", 64),
-    (b"ic07", 128),
-    (b"ic13", 256),
-    (b"ic08", 256),
-    (b"ic14", 512),
-    (b"ic09", 512),
-    (b"ic10", 1024),
-]
-
-
-def render_svg_to_png(svg_path: str, width: int, height: int, out_png: str) -> None:
-    if shutil.which("inkscape"):
-        env = os.environ.copy()
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(out_png)) as cfg:
-            env["HOME"] = cfg
-            env["XDG_CONFIG_HOME"] = cfg
-            env["XDG_CACHE_HOME"] = cfg
-            subprocess.run(
-                [
-                    "inkscape",
-                    svg_path,
-                    "--export-type=png",
-                    f"--export-width={width}",
-                    f"--export-height={height}",
-                    f"--export-filename={out_png}",
-                ],
-                check=True,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-    elif shutil.which("resvg"):
-        subprocess.run(["resvg", "-w", str(width), "-h", str(height), svg_path, out_png], check=True)
-    elif shutil.which("rsvg-convert"):
-        subprocess.run(["rsvg-convert", "-w", str(width), "-h", str(height), svg_path, "-o", out_png], check=True)
-    else:
-        sys.exit("error: need inkscape, resvg, or rsvg-convert to render SVG artwork")
-
 
 def read_rgb_bytes(png_path: str, width: int, height: int) -> bytes:
     raw = subprocess.check_output(["magick", png_path, "-alpha", "off", "-depth", "8", "RGB:-"])
@@ -95,14 +58,34 @@ def read_rgb_bytes(png_path: str, width: int, height: int) -> bytes:
 
 
 def horizontal_predict_rgb(rgb: bytes, width: int, height: int) -> bytes:
-    """Apply TIFF Predictor=2 (horizontal differencing) for 8-bit 3-channel RGB rows."""
+    """Apply TIFF Predictor=2 (horizontal differencing) for 8-bit 3-channel RGB rows.
+
+    Uses lane-masked big-integer subtraction (16-bit lanes with borrow guard 0x0100)
+    to difference even and odd bytes in C instead of a 4M-iteration Python byte loop.
+    """
     stride = width * 3
+    if stride <= 3:
+        return rgb
+    n = stride - 3
+    pad_len = n + (n & 1)
+    pairs = pad_len // 2
+    guard = int.from_bytes(b"\x01\x00" * pairs, "big")
+    low_mask = int.from_bytes(b"\x00\xff" * pairs, "big")
     out = bytearray(len(rgb))
     for row in range(height):
         base = row * stride
         out[base : base + 3] = rgb[base : base + 3]
-        for i in range(3, stride):
-            out[base + i] = (rgb[base + i] - rgb[base + i - 3]) & 0xFF
+        cur = rgb[base + 3 : base + stride]
+        prev = rgb[base : base + stride - 3]
+        if n & 1:
+            cur += b"\x00"
+            prev += b"\x00"
+        cur_i = int.from_bytes(cur, "big")
+        prev_i = int.from_bytes(prev, "big")
+        lo = (((cur_i & low_mask) | guard) - (prev_i & low_mask)) & low_mask
+        hi = ((((cur_i >> 8) & low_mask) | guard) - ((prev_i >> 8) & low_mask)) & low_mask
+        diff = ((hi << 8) | lo).to_bytes(pad_len, "big")
+        out[base + 3 : base + stride] = diff[:n]
     return bytes(out)
 
 
@@ -205,13 +188,7 @@ def build_volume_icon_icns(svg_path: str, out_icns: str) -> None:
         render_svg_to_png(svg_path, 1024, 1024, chassis)
 
         # Trim source seven-pane logo to exact visible bounds and composite onto the white top deck (y=100..802, center=451).
-        bbox_out = subprocess.check_output(
-            ["magick", source_png, "-alpha", "extract", "-threshold", "5%", "-format", "%@", "info:"],
-            text=True,
-        ).strip()
-        wh, x_s, y_s = bbox_out.split("+")
-        bw, bh = (int(v) for v in wh.split("x"))
-        bx, by = int(x_s), int(y_s)
+        bw, bh, bx, by = detect_visible_bbox(source_png)
 
         art_w = 684
         art_h = round(art_w * (bh / bw))
@@ -247,23 +224,8 @@ def build_volume_icon_icns(svg_path: str, out_icns: str) -> None:
             check=True,
         )
 
-        png_by_size: dict[int, bytes] = {}
-        for sz in sorted({s for _, s in ICNS_SPECS}):
-            out_sz = os.path.join(tmp, f"vol-{sz}.png")
-            if sz == 1024:
-                shutil.copyfile(clean, out_sz)
-            else:
-                subprocess.run(
-                    ["magick", clean, "-filter", "Lanczos", "-resize", f"{sz}x{sz}", "-strip", f"PNG32:{out_sz}"],
-                    check=True,
-                )
-            with open(out_sz, "rb") as fh:
-                png_by_size[sz] = fh.read()
-
-        chunks = [tag + struct.pack(">I", 8 + len(png_by_size[sz])) + png_by_size[sz] for tag, sz in ICNS_SPECS]
-        body = b"".join(chunks)
-        with open(out_icns, "wb") as fh:
-            fh.write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
+        png_by_size = render_icns_sizes(clean, tmp, prefix="vol")
+        pack_icns(png_by_size, out_icns)
 
 
 def build_background_alias(volume: str) -> bytes:

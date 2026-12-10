@@ -158,6 +158,7 @@ try {
       throw "JSIGN_JAR is not set or does not exist ('$jsignJar'); required for Certum Cloud signing"
     }
     $seed = Resolve-CertumTotpSeed $env:CERTUM_TOTP_SECRET
+    if ($env:GITHUB_ACTIONS) { Write-Output "::add-mask::$seed" }
     $cacheDir = if (-not [string]::IsNullOrWhiteSpace($env:CURVEBOOK_JSIGN_CACHE_DIR)) {
       $env:CURVEBOOK_JSIGN_CACHE_DIR
     } else {

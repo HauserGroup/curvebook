@@ -38,28 +38,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.release_tag || github.sha }}
           persist-credentials: false
       - name: Install Flatpak and metadata lint tools
         timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          apt_opts=(
-            -o Acquire::Retries=5
-            -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30
-            -o Dpkg::Use-Pty=0
-          )
-          pkgs=(flatpak desktop-file-utils appstream)
-          for attempt in 1 2 3 4; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
-              break
-            fi
-            if [ "$attempt" -eq 4 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
+        run: ./packaging/linux/flatpak/apt-install.sh flatpak desktop-file-utils appstream
       - name: Install org.flatpak.Builder (for flatpak-builder-lint)
         timeout-minutes: 5
         run: |
@@ -92,28 +75,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.release_tag || github.sha }}
           persist-credentials: false
       - name: Install Flatpak and D-Bus session tools
         timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          apt_opts=(
-            -o Acquire::Retries=5
-            -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30
-            -o Dpkg::Use-Pty=0
-          )
-          pkgs=(flatpak dbus-daemon)
-          for attempt in 1 2 3 4; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
-              break
-            fi
-            if [ "$attempt" -eq 4 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
+        run: ./packaging/linux/flatpak/apt-install.sh flatpak dbus-daemon
       - name: Install Freedesktop 25.08 runtime, SDK, and Rust extension
         timeout-minutes: 10
         run: |
@@ -131,6 +97,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 packaging/linux/flatpak/generate-cargo-sources.py
+      - name: Cache Flatpak builder downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder/downloads
+          key: flatpak-downloads-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            flatpak-downloads-${{ runner.os }}-
       - name: Build Flatpak into local OSTree repo
         timeout-minutes: 40
         run: |
@@ -165,9 +138,22 @@ jobs:
         timeout-minutes: 2
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-          SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          if [ -n "${RELEASE_TAG:-}" ]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "error: invalid release_tag '$RELEASE_TAG' (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+              exit 1
+            fi
+            git fetch --no-tags --depth=1 origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            tag_sha="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+            if [ "$tag_sha" != "$head_sha" ]; then
+              echo "error: refs/tags/${RELEASE_TAG} resolves to ${tag_sha}, expected HEAD ${head_sha}" >&2
+              exit 1
+            fi
+          fi
+          export SOURCE_SHA="$head_sha"
           out="dist/flathub-submission"
           mkdir -p "$out"
           cp packaging/linux/flatpak/cargo-sources.json "$out/cargo-sources.json"

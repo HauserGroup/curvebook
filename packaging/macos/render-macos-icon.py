@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import os
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from _icon_util import detect_visible_bbox, pack_icns, render_icns_sizes, render_svg_to_png
+
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 ICON_DIR = os.path.join(ROOT, "assets", "app-icon")
 SOURCE_PNG = os.path.join(ICON_DIR, "source", "approved-seven-pane.png")
@@ -28,20 +31,6 @@ CANVAS = 1024.0
 INSET = 100.0
 TILE = CANVAS - 2.0 * INSET  # 824.0
 ART_WIDTH_FRAC = 0.90  # Curve fills the pure-white squircle boldly while clearing macOS's glass rim.
-
-# Standard macOS ICNS PNG payload tags (10 sizes: 16..1024 px including Retina).
-ICNS_SPECS = [
-    (b"icp4", 16),
-    (b"ic11", 32),
-    (b"icp5", 32),
-    (b"ic12", 64),
-    (b"ic07", 128),
-    (b"ic13", 256),
-    (b"ic08", 256),
-    (b"ic14", 512),
-    (b"ic09", 512),
-    (b"ic10", 1024),
-]
 
 
 def apple_squircle_svg_path(x: float, y: float, s: float) -> str:
@@ -75,47 +64,6 @@ def apple_squircle_svg_path(x: float, y: float, s: float) -> str:
     )
 
 
-def render_svg_to_png(svg_path: str, width: int, height: int, out_png: str) -> None:
-    if shutil.which("resvg"):
-        subprocess.run(["resvg", "-w", str(width), "-h", str(height), svg_path, out_png], check=True)
-    elif shutil.which("rsvg-convert"):
-        subprocess.run(["rsvg-convert", "-w", str(width), "-h", str(height), svg_path, "-o", out_png], check=True)
-    elif shutil.which("inkscape"):
-        env = os.environ.copy()
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(out_png)) as cfg:
-            env["HOME"] = cfg
-            env["XDG_CONFIG_HOME"] = cfg
-            env["XDG_CACHE_HOME"] = cfg
-            subprocess.run(
-                [
-                    "inkscape",
-                    svg_path,
-                    "--export-type=png",
-                    f"--export-width={width}",
-                    f"--export-height={height}",
-                    f"--export-filename={out_png}",
-                ],
-                check=True,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-    else:
-        sys.exit("error: need resvg, rsvg-convert, or inkscape to render SVG icons")
-
-
-def pack_icns(png_by_size: dict[int, bytes], out_path: str) -> None:
-    """Pack clean PNG chunks into an Apple ICNS container."""
-    chunks: list[bytes] = []
-    for tag, sz in ICNS_SPECS:
-        payload = png_by_size[sz]
-        chunks.append(tag + struct.pack(">I", 8 + len(payload)) + payload)
-    body = b"".join(chunks)
-    header = b"icns" + struct.pack(">I", 8 + len(body))
-    with open(out_path, "wb") as fh:
-        fh.write(header + body)
-
-
 def build_macos_app_icon(out_512: str, out_icns: str) -> None:
     if not shutil.which("magick"):
         sys.exit("error: ImageMagick 7 (magick) is required")
@@ -126,14 +74,7 @@ def build_macos_app_icon(out_512: str, out_icns: str) -> None:
     os.makedirs(target_dir, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="macos-icon-", dir=target_dir) as tmp:
         # Compute exact visible bounding box (alpha > 5%) of approved-seven-pane.png.
-        bbox_out = subprocess.check_output(
-            ["magick", SOURCE_PNG, "-alpha", "extract", "-threshold", "5%", "-format", "%@", "info:"],
-            text=True,
-        ).strip()
-        # Format: WxH+X+Y
-        wh, x_s, y_s = bbox_out.split("+")
-        bw_s, bh_s = wh.split("x")
-        bw, bh, bx, by = int(bw_s), int(bh_s), int(x_s), int(y_s)
+        bw, bh, bx, by = detect_visible_bbox(SOURCE_PNG)
 
         trimmed = os.path.join(tmp, "trimmed.png")
         subprocess.run(
@@ -189,19 +130,7 @@ def build_macos_app_icon(out_512: str, out_icns: str) -> None:
         )
 
         # Generate crisp Lanczos downsamples for every macOS ICNS representation + 512px runtime icon.
-        sizes = sorted({sz for _, sz in ICNS_SPECS})
-        png_by_size: dict[int, bytes] = {}
-        for sz in sizes:
-            out_sz = os.path.join(tmp, f"icon-{sz}.png")
-            if sz == 1024:
-                shutil.copyfile(master_clean, out_sz)
-            else:
-                subprocess.run(
-                    ["magick", master_clean, "-filter", "Lanczos", "-resize", f"{sz}x{sz}", "-strip", f"PNG32:{out_sz}"],
-                    check=True,
-                )
-            with open(out_sz, "rb") as fh:
-                png_by_size[sz] = fh.read()
+        png_by_size = render_icns_sizes(master_clean, tmp, prefix="icon")
 
         with open(out_512, "wb") as fh:
             fh.write(png_by_size[512])

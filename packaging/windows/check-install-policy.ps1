@@ -107,6 +107,12 @@ try {
       }
     }
   }
+  Set-SessionProperty $session 'Installed' ''
+  $restoreConditions = @{}
+  foreach ($actionName in @('CurveBookRestoreMachineFolder', 'CurveBookRestoreUserFolder')) {
+    $row = @(Read-Rows $database ('SELECT `Condition` FROM `InstallExecuteSequence` WHERE `Action` = ''{0}''' -f $actionName) 1)[0]
+    $restoreConditions[$actionName] = $row[0]
+  }
   foreach ($scope in @('', '2', '1')) {
     foreach ($explicit in @('', 'F:\Chosen exact app')) {
       Set-SessionProperty $session 'ALLUSERS' $scope
@@ -114,8 +120,7 @@ try {
       Set-SessionProperty $session 'CURVEBOOK_USER_DIR' 'D:\Existing user app'
       Set-SessionProperty $session 'CURVEBOOK_MACHINE_DIR' 'E:\Existing machine app'
       $action = if ($scope -eq '1') { 'CurveBookRestoreMachineFolder' } else { 'CurveBookRestoreUserFolder' }
-      $restore = @(Read-Rows $database ('SELECT `Condition` FROM `InstallExecuteSequence` WHERE `Action` = ''{0}''' -f $action) 1)[0]
-      $selected = $session.EvaluateCondition($restore[0]) -eq 1
+      $selected = $session.EvaluateCondition($restoreConditions[$action]) -eq 1
       if ($selected -eq [bool]$explicit) { throw "$action must run only when no folder was supplied." }
       if ($selected -and $session.DoAction($action) -ne 1) { throw 'Remembered-folder property action failed.' }
       $expected = if ($explicit) { $explicit } elseif ($scope -eq '1') { 'E:\Existing machine app' } else { 'D:\Existing user app' }
@@ -145,6 +150,7 @@ try {
   }
   $machineRoot = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
   $machineFolder = (Join-Path $machineRoot $policy.name) + '\'
+  Set-SessionProperty $session 'Installed' ''
   foreach ($scope in @('1', '')) {
     Set-SessionProperty $session 'ALLUSERS' $scope
     Set-SessionProperty $session 'INSTALLFOLDER' ''

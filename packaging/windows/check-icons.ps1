@@ -80,7 +80,7 @@ for ($i = 0; $i -lt $count; $i++) {
   }
 
   $off = [int]$offset
-  $isPng = ($size -ge 24)
+  $isPng = ($size -ge 33)
   if ($isPng) {
     for ($k = 0; $k -lt 8; $k++) {
       if ($bytes[$off + $k] -ne $pngSig[$k]) {
@@ -91,9 +91,10 @@ for ($i = 0; $i -lt $count; $i++) {
   }
 
   if ($isPng) {
-    $isIhdr = ($bytes[$off + 12] -eq 73 -and $bytes[$off + 13] -eq 72 -and $bytes[$off + 14] -eq 68 -and $bytes[$off + 15] -eq 82)
+    $ihdrLen = Read-UInt32BE $bytes ($off + 8)
+    $isIhdr = ($ihdrLen -eq 13 -and $bytes[$off + 12] -eq 73 -and $bytes[$off + 13] -eq 72 -and $bytes[$off + 14] -eq 68 -and $bytes[$off + 15] -eq 82)
     if (-not $isIhdr) {
-      throw "Invalid ICO '$Path' frame ${i}: PNG payload missing leading IHDR chunk"
+      throw "Invalid ICO '$Path' frame ${i}: PNG payload missing valid 13-byte IHDR chunk (got length $ihdrLen)"
     }
     $pngW = Read-UInt32BE $bytes ($off + 16)
     $pngH = Read-UInt32BE $bytes ($off + 20)
@@ -113,13 +114,16 @@ for ($i = 0; $i -lt $count; $i++) {
     if ($biSize -notin @(12, 40, 52, 56, 108, 124)) {
       throw "Invalid ICO '$Path' frame ${i}: unexpected DIB header size $biSize"
     }
+    if ($size -lt $biSize) {
+      throw "Invalid ICO '$Path' frame ${i}: DIB payload truncated ($size bytes < biSize $biSize)"
+    }
     if ($biSize -eq 12) {
       $dibW = Read-UInt16LE $bytes ($off + 4)
       $dibH = Read-UInt16LE $bytes ($off + 6)
     }
     else {
       $dibW = Read-Int32LE $bytes ($off + 4)
-      $dibH = [Math]::Abs((Read-Int32LE $bytes ($off + 8)))
+      $dibH = [Math]::Abs([long](Read-Int32LE $bytes ($off + 8)))
     }
     if ($dibW -ne $entryW -or $dibH -ne (2 * $entryH)) {
       throw "Invalid ICO '$Path' frame ${i}: directory declares ${entryW}x${entryH}, DIB header has ${dibW}x${dibH} (expected ${entryW}x$(2 * $entryH))"

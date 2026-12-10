@@ -21,6 +21,8 @@
   <key>CFBundleShortVersionString</key>
   <string>@SHORT_VERSION@</string>
   <key>CFBundleVersion</key>
+  <string>@SHORT_VERSION@</string>
+  <key>CurveBookVersion</key>
   <string>@VERSION@</string>
   <key>CurveBookBuildSHA</key>
   <string>@BUILD_SHA@</string>

@@ -2,7 +2,7 @@
 //! §Verified NIST StRD corpus).
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -21,6 +21,8 @@ const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const NIST_STRD_BASE_URL: &str = "https://www.itl.nist.gov/div898/strd";
 const MANIFEST_FILENAME: &str = "sha256sums.txt";
 const MAX_CORPUS_FILES: usize = 512;
+const MAX_CORPUS_DEPTH: usize = 8;
+const MAX_CORPUS_ENTRIES: usize = 2048;
 
 /// NIST StRD benchmark suite category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,13 +197,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let nist_root = root.join("corpus").join("nist-strd");
     if opts.fetch {
         let FetchSummary { reused, downloaded } = fetch_nist_strd(&nist_root)?;
-        println!(
-            "corpus: recorded {} NIST StRD .dat files in {} ({reused} already verified, {downloaded} downloaded)",
-            reused + downloaded,
-            nist_root.display()
-        );
-    }
-    if nist_root.exists() {
+        let total = reused + downloaded;
+        println!("corpus: recorded {total} NIST StRD .dat files in {} ({reused} already verified, {downloaded} downloaded)", nist_root.display());
+        println!("corpus: verified {total} cached NIST StRD .dat file(s) in {}", nist_root.display());
+    } else if nist_root.exists() {
         let verified = verify_corpus_dir(&nist_root)?;
         println!("corpus: verified {verified} cached NIST StRD .dat file(s) in {}", nist_root.display());
     } else {
@@ -298,7 +297,12 @@ fn validate_dat_text(rel_path: &str, text: &str) -> Result<(), String> {
     Err(format!("{rel_path}: file did not match any NIST StRD ASCII suite format"))
 }
 
-fn verify_manifest_file(nist_root: &Path, manifest_path: &Path, enforce_pinned: bool, verified_paths: &mut BTreeSet<String>) -> Result<(), String> {
+fn verify_manifest_file(
+    nist_root: &Path,
+    manifest_path: &Path,
+    enforce_pinned: bool,
+    verified_entries: &mut BTreeMap<String, (usize, String)>,
+) -> Result<String, String> {
     let manifest_bytes = read_non_symlink_regular_bytes(manifest_path, MAX_MANIFEST_BYTES, "corpus manifest")?;
     let manifest_text = String::from_utf8(manifest_bytes).map_err(|_| format!("read {}: invalid UTF-8", manifest_path.display()))?;
     for (idx, raw_line) in manifest_text.lines().enumerate() {
@@ -309,7 +313,7 @@ fn verify_manifest_file(nist_root: &Path, manifest_path: &Path, enforce_pinned: 
         let line_no = idx + 1;
         let loc = format!("{}:{line_no}", manifest_path.display());
         let parts: Vec<&str> = line.split_whitespace().collect();
-        let (rel_path, text) = match parts.as_slice() {
+        let (rel_path, text, verified_meta) = match parts.as_slice() {
             [sha_hex, size_tok, rel] => {
                 let _full = validate_manifest_rel_path(nist_root, rel, &loc)?;
                 if enforce_pinned {
@@ -326,7 +330,7 @@ fn verify_manifest_file(nist_root: &Path, manifest_path: &Path, enforce_pinned: 
                 }
                 let entry = CorpusManifestEntry { relative_path: rel, expected_bytes, sha256_hex: sha_hex };
                 let loaded = load_verified_corpus_file(nist_root, entry).map_err(|e| format!("{loc} ({rel}): {e}"))?;
-                ((*rel).to_owned(), loaded)
+                ((*rel).to_owned(), loaded, (expected_bytes, sha_hex.to_ascii_lowercase()))
             }
             [sha_hex, rel] => {
                 let clean_rel = rel.strip_prefix('*').unwrap_or(rel);
@@ -339,14 +343,14 @@ fn verify_manifest_file(nist_root: &Path, manifest_path: &Path, enforce_pinned: 
                     return Err(format!("{clean_rel}: unexpected `.dat` file is not in `PINNED_NIST_STRD_CORPUS`"));
                 }
                 let bytes = read_non_symlink_regular_bytes(&full_path, MAX_STRD_BYTES, clean_rel)?;
+                let verified_len = bytes.len();
                 if let Some(spec) = pinned {
                     verify_blob(&bytes, spec.manifest.expected_bytes, sha_hex).map_err(|e| format!("{loc} ({clean_rel}): {e}"))?;
                 } else {
-                    let meta_len = bytes.len();
-                    verify_blob(&bytes, meta_len, sha_hex).map_err(|e| format!("{loc} ({clean_rel}): {e}"))?;
+                    verify_blob(&bytes, verified_len, sha_hex).map_err(|e| format!("{loc} ({clean_rel}): {e}"))?;
                 }
                 let loaded = String::from_utf8(bytes).map_err(|_| format!("{clean_rel}: invalid UTF-8"))?;
-                (clean_rel.to_owned(), loaded)
+                (clean_rel.to_owned(), loaded, (verified_len, sha_hex.to_ascii_lowercase()))
             }
             _ => {
                 return Err(format!("{loc}: malformed manifest line `{line}`"));
@@ -354,49 +358,68 @@ fn verify_manifest_file(nist_root: &Path, manifest_path: &Path, enforce_pinned: 
         };
         if rel_path.ends_with(".dat") {
             validate_dat_text(&rel_path, &text)?;
-            verified_paths.insert(rel_path);
+            verified_entries.insert(rel_path, verified_meta);
         }
     }
-    Ok(())
+    Ok(manifest_text)
 }
 
-fn collect_dat_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_dat_files(root: &Path, current: &Path, depth: usize, visited: &mut usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth > MAX_CORPUS_DEPTH {
+        return Err(format!("corpus directory {} exceeds max recursion depth {MAX_CORPUS_DEPTH}", root.display()));
+    }
     let entries = fs::read_dir(current).map_err(|e| format!("read_dir {}: {e}", current.display()))?;
     for entry_res in entries {
-        if out.len() >= MAX_CORPUS_FILES {
-            return Err(format!("corpus directory {} exceeds {MAX_CORPUS_FILES} files", root.display()));
+        *visited += 1;
+        if *visited > MAX_CORPUS_ENTRIES {
+            return Err(format!("corpus directory {} exceeds {MAX_CORPUS_ENTRIES} total entries", root.display()));
         }
         let entry = entry_res.map_err(|e| format!("dir entry in {}: {e}", current.display()))?;
         let path = entry.path();
         let file_type = entry.file_type().map_err(|e| format!("stat {}: {e}", path.display()))?;
+        if file_type.is_symlink() {
+            return Err(format!("corpus directory {} must not contain symlink `{}`", root.display(), path.display()));
+        }
         if file_type.is_dir() {
-            collect_dat_files(root, &path, out)?;
+            collect_dat_files(root, &path, depth + 1, visited, out)?;
         } else if file_type.is_file() && path.extension().and_then(|s| s.to_str()) == Some("dat") {
+            if out.len() >= MAX_CORPUS_FILES {
+                return Err(format!("corpus directory {} exceeds {MAX_CORPUS_FILES} files", root.display()));
+            }
             out.push(path);
         }
     }
     Ok(())
 }
 
-fn should_verify_pinned_catalog(nist_root: &Path, manifest_path: &Path, verified_paths: &BTreeSet<String>) -> bool {
-    if nist_root.file_name().and_then(|s| s.to_str()) == Some("nist-strd") || verified_paths.len() >= PINNED_NIST_STRD_CORPUS.len() {
+fn should_verify_pinned_catalog(nist_root: &Path, manifest_text: Option<&str>, verified_entries: &BTreeMap<String, (usize, String)>) -> bool {
+    if nist_root.file_name().and_then(|s| s.to_str()) == Some("nist-strd") || verified_entries.len() >= PINNED_NIST_STRD_CORPUS.len() {
         return true;
     }
-    if let Ok(bytes) = read_non_symlink_regular_bytes(manifest_path, MAX_MANIFEST_BYTES, "corpus manifest")
-        && let Ok(text) = String::from_utf8(bytes)
-    {
+    if let Some(text) = manifest_text {
         return text.contains("NIST StRD SHA-256") || PINNED_NIST_STRD_CORPUS.iter().any(|spec| text.contains(spec.manifest.sha256_hex));
     }
     false
 }
 
-fn verify_pinned_catalog_entries(nist_root: &Path, verified_paths: &BTreeSet<String>) -> Result<(), String> {
+fn verify_pinned_catalog_entries(nist_root: &Path, verified_entries: &BTreeMap<String, (usize, String)>) -> Result<(), String> {
     for spec in PINNED_NIST_STRD_CORPUS {
         let rel = spec.manifest.relative_path;
-        if !verified_paths.contains(rel) {
+        let Some((actual_bytes, actual_sha)) = verified_entries.get(rel) else {
             return Err(format!("pinned NIST StRD file missing from {}: {rel}", nist_root.display()));
+        };
+        if *actual_bytes != spec.manifest.expected_bytes {
+            return Err(format!(
+                "pinned NIST StRD check failed for {rel}: size mismatch (expected {}, got {actual_bytes})",
+                spec.manifest.expected_bytes
+            ));
         }
-        load_verified_corpus_file(nist_root, spec.manifest).map_err(|e| format!("pinned NIST StRD check failed for {rel}: {e}"))?;
+        if actual_sha != spec.manifest.sha256_hex {
+            return Err(format!(
+                "pinned NIST StRD check failed for {rel}: SHA-256 mismatch (expected {}, got {actual_sha})",
+                spec.manifest.sha256_hex
+            ));
+        }
     }
     Ok(())
 }
@@ -407,24 +430,36 @@ fn pinned_spec_for_rel(rel_path: &str) -> Option<&'static PinnedStrdSpec> {
 
 /// Verify all manifest entries and `.dat` files present under `nist_root`.
 pub fn verify_corpus_dir(nist_root: &Path) -> Result<usize, String> {
-    if !nist_root.exists() {
-        return Ok(0);
+    match fs::symlink_metadata(nist_root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err(format!("corpus root `{}` must be a regular non-symlink directory", nist_root.display()));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(format!("inspect corpus root {}: {err}", nist_root.display())),
     }
-    let mut verified_paths = BTreeSet::new();
+    let mut verified_entries = BTreeMap::new();
     let manifest_path = nist_root.join(MANIFEST_FILENAME);
     let enforce_pinned = nist_root.file_name().and_then(|s| s.to_str()) == Some("nist-strd");
-    if manifest_path.is_file() {
-        verify_manifest_file(nist_root, &manifest_path, enforce_pinned, &mut verified_paths)?;
-    }
+    let manifest_text = match fs::symlink_metadata(&manifest_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!("corpus manifest `{}` must not be a symlink", manifest_path.display()));
+        }
+        Ok(meta) if meta.file_type().is_file() => Some(verify_manifest_file(nist_root, &manifest_path, enforce_pinned, &mut verified_entries)?),
+        Ok(_) => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("inspect corpus manifest {}: {err}", manifest_path.display())),
+    };
 
     let mut dat_files = Vec::new();
-    collect_dat_files(nist_root, nist_root, &mut dat_files)?;
+    let mut visited_entries = 0_usize;
+    collect_dat_files(nist_root, nist_root, 0, &mut visited_entries, &mut dat_files)?;
     dat_files.sort();
 
     for full_path in dat_files {
         let rel =
             full_path.strip_prefix(nist_root).map_err(|e| format!("strip_prefix {}: {e}", full_path.display()))?.to_string_lossy().replace('\\', "/");
-        if verified_paths.contains(&rel) {
+        if verified_entries.contains_key(&rel) {
             continue;
         }
         let Some(spec) = pinned_spec_for_rel(&rel) else {
@@ -434,19 +469,19 @@ pub fn verify_corpus_dir(nist_root: &Path) -> Result<usize, String> {
         verify_blob(&bytes, spec.manifest.expected_bytes, spec.manifest.sha256_hex).map_err(|e| format!("{rel}: {e}"))?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{rel}: corpus .dat file is not valid UTF-8"))?;
         validate_dat_text(&rel, &text)?;
-        verified_paths.insert(rel);
+        verified_entries.insert(rel, (spec.manifest.expected_bytes, spec.manifest.sha256_hex.to_owned()));
     }
 
-    if should_verify_pinned_catalog(nist_root, &manifest_path, &verified_paths) {
-        for rel in &verified_paths {
+    if should_verify_pinned_catalog(nist_root, manifest_text.as_deref(), &verified_entries) {
+        for rel in verified_entries.keys() {
             if pinned_spec_for_rel(rel).is_none() {
                 return Err(format!("{rel}: unexpected `.dat` file is not in `PINNED_NIST_STRD_CORPUS`"));
             }
         }
-        verify_pinned_catalog_entries(nist_root, &verified_paths)?;
+        verify_pinned_catalog_entries(nist_root, &verified_entries)?;
     }
 
-    Ok(verified_paths.len())
+    Ok(verified_entries.len())
 }
 
 fn verify_candidate_dat(item: StrdDatasetSpec, bytes: &[u8]) -> Result<(), String> {
@@ -477,6 +512,17 @@ fn commit_verified_download(tmp_dest: &Path, dest: &Path, item: StrdDatasetSpec)
     fs::rename(tmp_dest, dest).map_err(|e| format!("rename {} -> {}: {e}", tmp_dest.display(), dest.display()))
 }
 
+fn prepare_temp_download_path(tmp_dest: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(tmp_dest) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            Err(format!("staged download path `{}` must not be an existing symlink or non-regular file", tmp_dest.display()))
+        }
+        Ok(_) => fs::remove_file(tmp_dest).map_err(|e| format!("remove stale staged file {}: {e}", tmp_dest.display())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("inspect staged download path {}: {err}", tmp_dest.display())),
+    }
+}
+
 fn fetch_single_dataset(item: StrdDatasetSpec, dest: &Path, max_filesize: &str) -> Result<(), String> {
     let rel = item.relative_path();
     let tmp_dest = dest.with_extension("dat.part");
@@ -484,6 +530,7 @@ fn fetch_single_dataset(item: StrdDatasetSpec, dest: &Path, max_filesize: &str) 
     let mut last_err = format!("{rel}: no candidate download URLs configured");
 
     for url in item.candidate_urls() {
+        prepare_temp_download_path(&tmp_dest)?;
         println!("+ curl -fsSL {url}");
         let out = ProcessCommand::new("curl")
             .args([
@@ -826,6 +873,39 @@ Data:  y   x
         fs::write(nist_dir.join(MANIFEST_FILENAME), two_col).unwrap();
         let err = verify_corpus_dir(&nist_dir).unwrap_err();
         assert!(err.contains("size mismatch"), "expected pinned size mismatch, got {err}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_symlinks_and_excessive_depth_in_corpus_and_staged_downloads() {
+        use std::os::unix::fs::symlink;
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let base = std::env::temp_dir().join(format!("cb-xtask-symlink-depth-{}-{stamp}", std::process::id()));
+        let target = base.join("real.txt");
+        let staged = base.join("NumAcc1.dat.part");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(&target, b"real").unwrap();
+        symlink(&target, &staged).unwrap();
+
+        let err = super::prepare_temp_download_path(&staged).unwrap_err();
+        assert!(err.contains("symlink"), "expected symlink error, got {err}");
+
+        let symlink_root = base.join("link-root");
+        symlink(&base, &symlink_root).unwrap();
+        let root_err = verify_corpus_dir(&symlink_root).unwrap_err();
+        assert!(root_err.contains("regular non-symlink directory"), "unexpected root error: {root_err}");
+
+        let deep_root = base.join("deep-corpus");
+        let mut cursor = deep_root.clone();
+        for i in 0..=super::MAX_CORPUS_DEPTH + 1 {
+            cursor.push(format!("d{i}"));
+        }
+        fs::create_dir_all(&cursor).unwrap();
+        let depth_err = verify_corpus_dir(&deep_root).unwrap_err();
+        assert!(depth_err.contains("max recursion depth"), "unexpected depth error: {depth_err}");
 
         let _ = fs::remove_dir_all(&base);
     }

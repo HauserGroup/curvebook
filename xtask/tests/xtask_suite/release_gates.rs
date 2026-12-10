@@ -542,7 +542,7 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
     assert!(!win_pkg.contains("i686-pc-windows-msvc") && !win_pkg.contains("portable"));
     assert!(!read("packaging/windows/test-install-policy.ps1").contains("'x86'"));
     let policy_wxi = read("packaging/windows/install-policy.wxi");
-    assert!(!policy_wxi.contains("$(sys.BUILDARCH) = x86") && policy_wxi.contains("[%ProgramW6432]"));
+    assert!(!policy_wxi.contains("$(sys.BUILDARCH) = x86") && policy_wxi.contains("[ProgramFiles64Folder]CurveBook\\"));
     assert!(!read("packaging/windows/check-install-policy.ps1").contains("VersionNT64"));
     let policy_json = read("packaging/windows/install-policy.json");
     for guid in ["570875D8-A8A5-4335-8646-C8CE385B27BD", "30074268-38AD-4435-82B7-E2E8948273F9", "5BFAC2A4-683C-40C9-B561-298D76308811"] {
@@ -602,7 +602,7 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/macos/package.sh --arch universal --require-signing",
         "./packaging/macos/verify.sh --arch universal --require-notarized",
         "./packaging/verify-release-ref.sh",
-        "./packaging/verify-draft-binding.sh",
+        "./packaging/check-draft-binding.sh",
         "macos-sign:",
         "windows-sign:",
         "smoke-linux:",
@@ -641,16 +641,21 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     assert!(!fs::read_to_string(root.join("Cargo.toml")).unwrap().contains("cargo-cyclonedx"));
     assert!(!fs::read_to_string(root.join("Cargo.lock")).unwrap().contains("name = \"cargo-cyclonedx\""));
 
+    let check_draft_sh = fs::read_to_string(root.join("packaging/check-draft-binding.sh")).unwrap();
+    assert!(
+        check_draft_sh.contains("./packaging/verify-draft-binding.sh"),
+        "packaging/check-draft-binding.sh must invoke ./packaging/verify-draft-binding.sh"
+    );
     let attest_pos = release_yml.find("actions/attest-build-provenance@").expect("release.yml must invoke actions/attest-build-provenance");
     let upload_pos = release_yml.find("gh release upload").expect("release.yml must invoke gh release upload");
-    let binding_positions: Vec<usize> = release_yml.match_indices("./packaging/verify-draft-binding.sh").map(|(idx, _)| idx).collect();
+    let binding_positions: Vec<usize> = release_yml.match_indices("./packaging/check-draft-binding.sh").map(|(idx, _)| idx).collect();
     assert!(
         binding_positions.iter().any(|&pos| pos < attest_pos),
-        "release.yml must invoke ./packaging/verify-draft-binding.sh before actions/attest-build-provenance"
+        "release.yml must invoke ./packaging/check-draft-binding.sh before actions/attest-build-provenance"
     );
     assert!(
         binding_positions.iter().any(|&pos| pos > attest_pos && pos < upload_pos),
-        "release.yml must re-run ./packaging/verify-draft-binding.sh between attestation and gh release upload"
+        "release.yml must re-run ./packaging/check-draft-binding.sh between attestation and gh release upload"
     );
     assert!(release_yml.contains("--target \"$EXPECTED_SHA\""), "gh release create must bind new draft releases to --target \"$EXPECTED_SHA\"");
 }

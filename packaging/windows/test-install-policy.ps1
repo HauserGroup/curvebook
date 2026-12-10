@@ -28,7 +28,7 @@ foreach ($arch in $Architectures) {
     [void](New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($destination)))
     Set-Content -LiteralPath $destination -Encoding Ascii -Value 'NON-EXECUTABLE MSI METADATA TEST FIXTURE'
   }
-  foreach ($folder in @('docs','notices')) {
+  foreach ($folder in @('docs')) {
     $path = Join-Path $stage $folder
     [void](New-Item -ItemType Directory -Force -Path $path)
     Set-Content -LiteralPath (Join-Path $path "$folder-fixture.txt") -Value 'Metadata test fixture.'

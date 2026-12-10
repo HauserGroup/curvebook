@@ -94,7 +94,3 @@ copy_font_licences() {
     cp "$ofl" "$dest/OFL-$family.txt"
   done
 }
-
-sha256() {
-  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
-}
