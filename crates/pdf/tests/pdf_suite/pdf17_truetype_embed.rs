@@ -1309,6 +1309,11 @@ fn r32_2_fractional_w_advances_match_pdf_placement_without_drift() {
             s.contains("/Subtype /CIDFontType2").then(|| s.into_owned())
         })
         .expect("CIDFontType2 dict");
+    // ISO 32000-1 Table 117 requires /DW to be an integer (no decimal point), while /W may be fractional.
+    let dw_val_str = cid_dict.split_once("/DW ").expect("/DW entry").1.split_once(" /W ").expect("end of /DW").0.trim();
+    assert!(!dw_val_str.contains('.'), "ISO 32000-1 Table 117 requires integer /DW without decimal point, got {dw_val_str:?} in:\n{cid_dict}");
+    let _dw_int: i64 = dw_val_str.parse().expect("/DW must parse as integer");
+
     let w_section = cid_dict.split_once("/W [").expect("/W array").1.split_once("] >>").expect("end of /W").0;
     // Format is "1 [500.488]"
     let w_val_str = w_section.split_once('[').expect("w open").1.split_once(']').expect("w close").0.trim();
@@ -1329,5 +1334,52 @@ fn r32_2_fractional_w_advances_match_pdf_placement_without_drift() {
     assert!(
         (viewer_painted_width_pt - pdf_cursor_width_pt).abs() < 0.01,
         "PDF /W painted width ({viewer_painted_width_pt:.4} pt) drifted from cursor/anchor width ({pdf_cursor_width_pt:.4} pt)"
+    );
+}
+
+#[test]
+fn r32_2_missing_greek_uses_runtime_fallback_parity_not_symbol() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, SystemFontSet, measure_text_pt_with_typography};
+
+    // Custom --ttf-font covers 'A' (900/1000 em), but lacks Greek 'α' (U+03B1).
+    let primary_bytes = build_synthetic_sfnt("PrimaryNoGreek", "PrimaryNoGreek-Regular", &[(0x0041, 900)], false, false);
+    // Runtime fallback SFNT covers 'α' (U+03B1) with a wide 1100/1000 em advance (Standard-14 Symbol is 631/1000 em).
+    let fallback_bytes = build_synthetic_sfnt("GreekFallback", "GreekFallback-Regular", &[(0x03B1, 1100)], false, false);
+    let runtime_fb = SystemFontSet::from_sfnt_bytes(&[("GreekFallback.ttf", &fallback_bytes)]);
+    let typo =
+        ExportTypography::with_custom_ttf(&primary_bytes).expect("valid primary sfnt").with_fallbacks(runtime_fb, SystemFontSet::cleanroom_only());
+
+    // "Aα" at 10pt: 9.0 + 11.0 = 20.0pt (distinct from Symbol's 6.31pt for 'α').
+    let measured = measure_text_pt_with_typography(&RichText::plain("Aα"), 10.0, &typo, None);
+    assert!((measured.width_pt - 20.0).abs() < 1e-9, "expected 20.0pt measured width, got {}", measured.width_pt);
+
+    let mut scene = ChartScene::new("pdf-greek-fb", "Greek Fallback Parity", 240.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Aα"),
+        anchor_pt: PointPt::new(100.0, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let pdf = render_pdf_with_typography(&scene, &opts, &typo, Some(&mut fallbacks)).expect("render greek fallback pdf");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse greek fallback pdf");
+    let page_dict =
+        parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Type /Page ")).expect("page object");
+    let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+
+    // End anchor at x=100 with 20.0pt width places 'A' at x = 100 - 20 = 80.000,
+    // followed by outlined 'α' (11.0pt wide) without dropping to Standard-14 Symbol (/F4).
+    assert!(stream.contains("80.000 60.000 Tm\n"), "'A' must start at 100 - 20 = 80.000:\n{stream}");
+    assert!(stream.contains(" m\n"), "uncovered 'α' must emit vector outline paths:\n{stream}");
+    assert!(!stream.contains("/F4 "), "must not fall back to unembedded Standard-14 Symbol (/F4) for 'α':\n{stream}");
+    assert!(!page_dict.contains("/F4 "), "page /Resources must not reference unembedded Standard-14 Symbol (/F4):\n{page_dict}");
+    assert!(
+        fallbacks.iter().any(|ev| matches!(&ev.source, FontFallbackSource::RuntimeFontsDir { .. }) && ev.sample_chars.contains(&'α')),
+        "expected RuntimeFontsDir fallback event for 'α', got: {fallbacks:?}"
     );
 }

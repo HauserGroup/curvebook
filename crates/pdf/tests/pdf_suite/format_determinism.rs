@@ -225,7 +225,10 @@ fn pdf17_exports_are_byte_identical_across_core14_embedded_ttf_and_outlined_mode
                     assert!(parsed.objects_text.contains("/ToUnicode "));
                     assert!(parsed.objects_text.contains("/FontDescriptor"));
                     assert_eq!(parsed.fontfile2_streams.as_slice(), std::slice::from_ref(&minimal_ttf));
-                    assert!(stream.contains("/F6 ") && stream.contains("/F4 "), "expected /F6 Type0 TTF + /F4 Symbol in `{cfg_name}`");
+                    assert!(
+                        stream.contains("/F6 ") && !stream.contains("/F4 ") && stream.contains(" m\n"),
+                        "expected /F6 Type0 TTF + outlined fallback without /F4 Symbol in `{cfg_name}`"
+                    );
                 }
                 "core14" => {
                     if BUNDLED_FONTS.is_empty() {

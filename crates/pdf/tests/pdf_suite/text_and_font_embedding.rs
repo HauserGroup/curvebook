@@ -179,7 +179,7 @@ fn inflate_first_flate_page_or_raw(pdf: &[u8]) -> String {
 
 #[test]
 fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
-    // 1. Subset TTF lacking `€` and `±`: `'A'` uses `/F6`, `€` outlines via typography fallback (not `/F1`), `±` uses `/F4`.
+    // 1. Subset TTF lacking `€` and `±`: `'A'` uses `/F6`, `€` and `±` outline via typography fallback (not `/F1` or `/F4`).
     let mut subset_scene = ChartScene::new("ttf-cmap", "Cmap Fallback", 320.0, 140.0, Some(Rgba8::WHITE));
     subset_scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain("A € ±"),
@@ -202,8 +202,8 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
     assert!(subset_stream.contains("/F6 12.00 Tf\n<0001> Tj"), "mapped 'A' (GID 1) should use /F6 Type0 hex GID:\n{subset_stream}");
     assert!(subset_decoded.contains("A|"), "ToUnicode must decode GID 1 back to 'A': {subset_decoded}");
     assert!(!subset_stream.contains("/F1 12.00 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
-    assert!(subset_stream.contains(" m\n"), "unmapped WinAnsi '€' must emit vector outline paths");
-    assert!(subset_stream.contains("/F4 12.00 Tf\n(\\261) Tj"), "unmapped symbol '±' must use /F4");
+    assert!(!subset_stream.contains("/F4 12.00 Tf"), "unmapped symbol '±' must outline via typography fallback instead of unembedded /F4");
+    assert!(subset_stream.contains(" m\n"), "unmapped '€' and '±' must emit vector outline paths");
 
     // 2. Bold + Italic + Combining-mark context on embedded Regular TTF.
     let mut styled_scene = ChartScene::new("ttf-styles", "Styles", 360.0, 140.0, Some(Rgba8::WHITE));

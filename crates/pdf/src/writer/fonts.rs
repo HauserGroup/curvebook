@@ -519,12 +519,12 @@ pub(super) fn write_type0_truetype_font_objects(
     );
     write_pdf_obj(pdf, offsets, ids.type0_id, type0_dict.as_bytes());
 
-    let mut default_w_str = String::with_capacity(12);
-    format_pdf_width_1000(&mut default_w_str, face.default_width_1000());
+    let default_w = face.default_width_1000();
+    let default_w_int = if default_w.is_finite() { default_w.round() as i64 } else { 1000 };
     let widths_str = format_cid_widths_array(usage);
     let cid_dict = format!(
         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /CIDToGIDMap {} 0 R /DW {} /W [{}] >>\n",
-        ps_name, ids.desc_id, ids.cid_to_gid_id, default_w_str, widths_str
+        ps_name, ids.desc_id, ids.cid_to_gid_id, default_w_int, widths_str
     );
     write_pdf_obj(pdf, offsets, ids.cid_id, cid_dict.as_bytes());
 
@@ -675,7 +675,7 @@ pub(super) fn split_span_into_pdf_segments(
         {
             let w = adv_em * size_pt;
             push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ch, w);
-        } else if let Some(sym_byte) = symbol_font_byte(ch) {
+        } else if !has_primary_face && let Some(sym_byte) = symbol_font_byte(ch) {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
         } else if !has_primary_face && let Some(win_byte) = try_winansi_font_byte(ch) {
