@@ -73,36 +73,51 @@ where
 
             // Header strip
             ui.horizontal(|ui| {
+                ui.set_min_width(inner_w);
                 let close_side = tokens.metrics.min_hit_target_pt;
                 let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
-                ui.allocate_ui(Vec2::new(title_w, close_side), |ui| {
-                    let _ = crate::egui_shell::ui_kit::clipped_label(
+                let _ = crate::egui_shell::ui_kit::clipped_label(
+                    ui,
+                    meta,
+                    crate::egui_shell::ui_kit::ClippedLabelSpec {
+                        widget_id: "modal.title",
+                        role: "label",
+                        text: cfg.title,
+                        max_w: title_w,
+                        fixed_width: false,
+                        min_h: close_side,
+                        font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
+                        color: tokens.text_strong,
+                        z_layer: ZLayer::ModalDialog,
+                        tooltip: None,
+                        record_meta: true,
+                        record_value: true,
+                        skip_offscreen: false,
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
+                    let close_lbl = tr(tokens.locale, "btn.cancel");
+                    let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+                    record_widget(
                         ui,
                         meta,
-                        crate::egui_shell::ui_kit::ClippedLabelSpec {
-                            widget_id: "modal.title",
-                            role: "label",
-                            text: cfg.title,
-                            max_w: ui.available_width().max(24.0),
-                            fixed_width: false,
-                            min_h: 18.0,
-                            font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
-                            color: tokens.text_strong,
-                            z_layer: ZLayer::ModalDialog,
-                            tooltip: None,
-                            record_meta: true,
-                            record_value: true,
-                            skip_offscreen: false,
-                        },
+                        &close_resp,
+                        "modal.close",
+                        "button",
+                        close_lbl,
+                        None,
+                        None,
+                        true,
+                        None,
+                        ZLayer::ModalDialog,
+                        false,
+                        None,
                     );
+                    if close_resp.clicked() {
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                    }
                 });
-                let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
-                let close_lbl = tr(tokens.locale, "btn.cancel");
-                let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-                record_widget(ui, meta, &close_resp, "modal.close", "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
-                if close_resp.clicked() {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
             });
 
             if let Some(banner_text) = cfg.subtitle_or_banner
