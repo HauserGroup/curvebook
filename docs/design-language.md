@@ -1,6 +1,6 @@
 # CurveBook Design Language (Visual Design)
 
-> **CurveBook design triad.** This spec governs how the desktop app **looks**: colour, surfaces, spacing, type, shape, controls, icons, motion, and figure colour. How the app **behaves** (keyboard, focus, dialogs, wording, messages, usability review) is in [`interface-design.md`](interface-design.md). How the **manual** is written is in [`documentation-design.md`](documentation-design.md). Shell regions, breakpoints, and per-surface layouts are in the [GUI layout spec](implementation/gui-layout-spec.md), which defers to this file for every visual rule.
+> **CurveBook design specs.** This spec governs how the desktop app **looks**: colour, surfaces, spacing, type, shape, controls, icons, motion, and figure colour. How **figures** look on paper (type sizes, strokes, markers, honest defaults, layout pages) is in [`figure-design.md`](figure-design.md). How the app **behaves** (keyboard, focus, dialogs, wording, messages, usability review) is in [`interface-design.md`](interface-design.md). How the **manual** is written is in [`documentation-design.md`](documentation-design.md). Shell regions, breakpoints, and per-surface layouts are in the [GUI layout spec](implementation/gui-layout-spec.md), which defers to this file for every visual rule.
 
 CurveBook is a workstation for scientific data, statistics, and figures. The interface stays quiet so the numbers, curves, and figures carry the visual weight.
 

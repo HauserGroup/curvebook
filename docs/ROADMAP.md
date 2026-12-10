@@ -29,7 +29,7 @@ Active tracks grouped by horizon.
 | **CI & build infrastructure** | [`R0.28`](#r028-ci-pipeline-latency-trigger-hygiene--workflow-deduplication) | None | Ongoing (non-blocking) |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
-| **Figure style consistency** | [`R24.4`](#r244-shared-figure-style-across-graph-families) (shared figure style, [`figure-design.md`](figure-design.md) `FD1`–`FD14`) | Decisions in [`figure-design.md` §11](figure-design.md#11-open-decisions) | Post-Beta (non-blocking) |
+| **Figure style consistency** | [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) → [`R24.5`](#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) · [`R24.6`](#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) · [`R24.7`](#r247-direct-series-labels-advisory-warnings--figure-reference-renders) ([`figure-design.md`](figure-design.md) `FD1`–`FD14`) | Decisions in [`figure-design.md` §11](figure-design.md#11-open-decisions) before `R24.4` | Post-Beta (non-blocking) |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`–`v0.1.0-beta.3`) are complete; Microsoft Store (`R8.9`) and MCP Registry / Claude Desktop `.mcpb` setup (`R14.5`) are live. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), and a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)).
@@ -154,10 +154,10 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 - [ ] Write clean-room functional specifications for remaining un-specced Series 02–06 statistical/graphing workflows (including contingency `1/OR` + Row/Col/Total % sub-tables + $N > 1{,}000{,}000$ automatic Fisher-to-Chi-square fallback, and linear regression `ReplicateFitMode`).
 - [ ] Complete the full visual parity audit beyond the 13-frame pilot across desktop surfaces (`egui 0.37`), recording neutral clean-room findings and triaging any actionable regressions into follow-up items.
 
-### R24.4 Shared figure style across graph families
+### R24.4 Shared figure style, legacy migration & style copy
 Owner: open · Status: todo · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: maintainer answers to [`figure-design.md` §11](figure-design.md#11-open-decisions) · Gate: post-Beta (non-blocking)
 
-Give every graph family one shared figure style so sizes, strokes, markers, and spacing match across XY, column, grouped, survival, histogram, multivariate, and diagnostic plots, and close deviations `FD1`–`FD14` in [`figure-design.md`](figure-design.md). Unify on the values most families already use (`F1.6`) before changing the overall look.
+Give every graph family one shared figure style so sizes, strokes, markers, and spacing match across XY, column, grouped, survival, histogram, multivariate, and diagnostic plots (`FD1`–`FD3`). Unify on the values most families already use (`F1.6`) before changing the overall look.
 
 - [ ] Record the answers to the four [`figure-design.md` §11](figure-design.md#11-open-decisions) decisions (default canvas size, text under layout scaling, parts-of-whole default, default graph titles) as rules in `figure-design.md`.
 - [ ] Add one figure-style type (type, stroke, marker, and spacing roles from `figure-design.md` §2) shared by `curvebook-doc` and `curvebook-chart`, fold `FigureTypography` into it, and store it on `GraphSpec` per [`file-formats.md`](file-formats.md). Capture the `legacy` profile from today's per-family literals before removing them, apply the stored-value migration rules, and add **Update to current figure style** (`F2.11`). Prove it with a scene-equivalence test over graphs from every family and a layout page saved by the previous release: before migration, after migration, and after save and reopen.
@@ -165,18 +165,36 @@ Give every graph family one shared figure style so sizes, strokes, markers, and 
 - [ ] Make `graph.applyStyleFrom` and its dialog copy the figure style in the four groups of `F6.1` (adding the marks-and-annotations group): carry inheritance over, write explicit values when profiles differ, keep and count target overrides, test each group alone and a full copy, and regenerate `docs/commands.md` and schemas (closes `FD2`).
 - [ ] Apply the default-canvas decision (closes `FD3`).
 - [ ] With maintainer approval for the `xtask` change, extend `cargo xtask design-tokens` to scan `crates/chart` with a ceiling that only goes down (`F2.1`).
+- [ ] **Verification:** chart-suite tests that two graph families compiled with the same figure style produce identical text sizes and stroke widths for shared roles, and an engine test that `graph.applyStyleFrom` copies every style field.
+
+### R24.5 Shared guides, position adjustments, raster snapping & export preflight
+Owner: open · Status: todo · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) · Gate: post-Beta (non-blocking)
+
+Remove duplicated guide and placement plumbing in `crates/chart`, snap orthogonal raster strokes cleanly in `crates/render`, and account for raster export scale in preflight (`FD8`, `FD9`, `FD10`, `FD12`).
+
+- [ ] Retire the duplicate `survival_cat::shared::draw_legend_entries` adapter and right-gutter margin logic so every family calls `scales::render_legend_with_placement` and the single `draw_colorbar` directly, and share tick/axis-chrome drawing as well as tick values (closes `FD8`).
+- [ ] Move side-by-side, stacked, and beeswarm placement (including estimation-plot `compute_beeswarm_x_offsets`) into one position-adjustment module used by every family (closes `FD9`).
+- [ ] Snap straight horizontal and vertical strokes to whole device pixels in raster exports (PNG, TIFF, JPEG) and `curvebook-render` (`F2.10`), coordinating fill edges on filled-and-stroked bars/boxes, with raster tests for an integer width (`1 pt` at `72 dpi`) and a fractional width (`1 pt` at `300 dpi`, drawn `4 px`) that each cover whole pixels with no partially covered edge pixels, and a diagonal line that stays anti-aliased (closes `FD10`).
+- [ ] Include the raster export scale (`min(scale_x, scale_y)` from `width_px`, `height_px`, and `dpi` for PNG, TIFF, and JPEG) in `preflight_check_scene` (`F2.3`), with a test that a `360 pt` scene exported `750 px` wide at `300 dpi` reports an `8.5 pt` label as `4.25 pt` and a non-uniform vertical squash is also caught (closes `FD12`).
+
+### R24.6 Axis link groups, bubble mapping, excluded points & bracket provenance
+Owner: open · Status: todo · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) · Gate: post-Beta (non-blocking)
+
+Implement the honest-default and integrity rules that touch data mapping, linked axes, exclusions, and custom bracket labels (`FD5`, `FD6`, `FD13`, `FD14`).
+
 - [ ] Implement the `F5.1` bubble mapping (positive, negative, zero, missing or excluded, minimum size) as one function used by marks and the size guide, with a chart test for each case (closes `FD5`; coordinate the size guide with `R24.1`).
-- [ ] Add axis link groups per `F5.3` (matching transform and breaks, group-wide manual limits, opt-out, recompute on data change), on by default for graphs created with `one_per_data_set`, with tests that a new observation in one panel extends every member and that mismatched axes are refused (closes `FD6`).
-- [ ] Add direct series labels at line ends for graphs with two to four line or curve series, falling back to the legend when labels would collide (closes `FD7`).
-- [ ] Draw all legends and colour bars through one shared renderer, with families supplying entries only, and share tick drawing as well as tick values (closes `FD8`).
-- [ ] Move side-by-side, stacked, and beeswarm placement into one position-adjustment module used by every family (closes `FD9`).
-- [ ] Snap straight horizontal and vertical strokes to whole device pixels in PNG and TIFF export (`F2.10`), with raster tests for an integer width (`1 pt` at `72 dpi`) and a fractional width (`1 pt` at `300 dpi`, drawn `4 px`) that each cover whole pixels with no partially covered edge pixels, and a diagonal line that stays anti-aliased (closes `FD10`).
-- [ ] Include the PNG and TIFF export scale in preflight (`F2.3`), with a test that a `360 pt` scene exported `750 px` wide at `300 dpi` reports an `8.5 pt` label as `4.25 pt` (closes `FD12`).
+- [ ] Add axis link groups per `F5.3` (matching transform and breaks, group-wide manual limits, opt-out, recompute on data change, and post-join edit/delete/duplicate lifecycle), on by default for graphs created with `one_per_data_set`, with tests that a new observation in one panel extends every member and that mismatched axes are refused (closes `FD6`).
 - [ ] Draw excluded points as distinct marks that stay out of summaries, error bars, and fits (`F4.3`), audit every graph family for how it treats exclusions, and test it (closes `FD13`).
-- [ ] Mark custom bracket labels as typed text in the inspector, methods report, and export preflight (`F4.6`) (closes `FD14`).
+- [ ] Mark custom bracket labels (`BracketLabelMode::Custom`) as typed text in the inspector, methods report, and export preflight (`F4.6`) (closes `FD14`).
+
+### R24.7 Direct series labels, advisory warnings & figure reference renders
+Owner: open · Status: todo · Was: figure design review 2026-12-10 ([`figure-design.md`](figure-design.md)) · Depends on: [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) · Gate: post-Beta (non-blocking)
+
+Add direct line-end series labelling, dismissible advisory design warnings, and canonical single-column reference renders for visual review (`FD4`, `FD7`, `FD11`).
+
+- [ ] Add direct series labels at line ends for graphs with two to four line or curve series, falling back to the legend when labels would collide (closes `FD7`).
 - [ ] Add the four advisory `ChartWarning` checks (too many encodings, overplotting, alphabetical ordering, angle encodings), shown apart from error warnings and dismissible per graph (closes `FD11`).
-- [ ] Add one reference render per graph family at single-column width, regenerated by an existing command, for review (closes `FD4`).
-- [ ] **Verification:** chart-suite tests that two graph families compiled with the same figure style produce identical text sizes and stroke widths for shared roles, an engine test that `graph.applyStyleFrom` copies every style field, and preflight clean on every reference render.
+- [ ] Add one canonical reference render per graph family at single-column width, regenerated by an existing command, and verify preflight is clean on every reference render (closes `FD4`).
 
 ### Flow cytometry standard files (nice to have at some point)
 
