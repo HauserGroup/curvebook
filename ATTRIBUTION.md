@@ -272,7 +272,7 @@ The website search Worker for `search.curvebook.org` (`R12.18`) vendors one unmo
 
 ## Liberation Sans (`2.1.5`)
 
-Every CurveBook release build stages **Liberation Sans** version `2.1.5` (Regular, Bold, Italic, and Bold Italic) from `CURVEBOOK_FONTS_DIR` in the `export` role for reproducible figure layout and exports. Font binaries are never committed to this repository; release packages ship the full SIL Open Font License 1.1 text alongside the application as `OFL-Liberation-Sans.txt`:
+Every CurveBook release build stages **Liberation Sans** version `2.1.5` (Regular, Bold, Italic, and Bold Italic) from `CURVEBOOK_FONTS_DIR` in the `export` role for reproducible figure layout and exports. Font binaries are never committed to this repository; release packages ship the full SIL Open Font License 1.1 text alongside the application as `OFL-LiberationSans.txt`:
 
 - **Author / Project:** Red Hat, Inc. / Liberation Fonts project
 - **Source:** `https://github.com/liberationfonts/liberation-fonts` (release `2.1.5`)

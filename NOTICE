@@ -12,7 +12,7 @@ Release builds stage SIL Open Font License 1.1 (`OFL-1.1`) font faces from `$CUR
 at build time and ship their license texts alongside the release packages as `OFL-<family>.txt`.
 In particular, every release build embeds Liberation Sans 2.1.5 (Regular, Bold, Italic, Bold Italic;
 Red Hat, Inc. / Liberation Fonts project, https://github.com/liberationfonts/liberation-fonts,
-SIL Open Font License 1.1; shipped with `OFL-Liberation-Sans.txt`) as the figure export font.
+SIL Open Font License 1.1; shipped with `OFL-LiberationSans.txt`) as the figure export font.
 Source builds without `CURVEBOOK_FONTS_DIR` embed none of them.
 
 ## Attributed Source Code
