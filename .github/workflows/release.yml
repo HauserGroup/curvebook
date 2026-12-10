@@ -812,7 +812,8 @@ jobs:
             $mvnBin = Join-Path $mvnDir "apache-maven-$mvnVer\bin"
             $mvnCmd = Get-Command (Join-Path $mvnBin 'mvn.cmd') -ErrorAction Stop
           }
-          & $mvnCmd.Source -f .tools/jsign-src/pom.xml -B -DskipTests -Dmaven.javadoc.skip=true -pl jsign -am package
+          $mvnArgs = @('-f', '.tools/jsign-src/pom.xml', '-B', '-DskipTests', '-Dmaven.javadoc.skip=true', '-pl', 'jsign', '-am', 'package')
+          & $mvnCmd.Source @mvnArgs
           if ($LASTEXITCODE -ne 0) { throw "Jsign Maven build failed with exit code $LASTEXITCODE" }
           $builtJar = Get-ChildItem -Path .tools/jsign-src/jsign/target -Filter 'jsign-*.jar' -File |
             Where-Object { $_.Name -notmatch '-(javadoc|sources)\.jar$' -and $_.Name -notmatch '_proguard_base\.jar$' } |
