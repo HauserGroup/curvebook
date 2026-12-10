@@ -25,13 +25,13 @@ pub use export::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, DEFAULT_EXPORT_DPI, DEFAULT_PREVIEW_DPI, DocumentExportFormat,
     DocxExportRequest, EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, ExportedArtifact,
     MAX_FONT_FILE_BYTES, MAX_RASTER_DPI, MIN_RASTER_DPI, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE, PptxExportRequest,
-    RasterMetadata, RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, export_docx_artifact, export_pptx_artifact,
-    find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, load_validated_ttf_font, load_validated_ttf_font_bytes,
-    ooxml_vector_format_str, parse_csv_delimiter_opt, parse_docx_methods_scope, parse_dpi, parse_dpi_opt, parse_dpi_str, parse_ooxml_vector_format,
-    parse_pdf_color_space, parse_pdf_version, parse_pptx_slide_size, parse_tiff_compression, pdf_color_space_str, pdf_version_str,
-    pptx_slide_size_str, resolve_csv_export_target, resolve_json_target_by_name_or_id, resolve_preview_sheet_id, resolve_strict_raster_target,
-    resolve_tabular_sheet_by_name_or_id, resolve_tidy_flag, resolve_visual_sheet_by_name_or_id, tiff_compression_str, validate_dpi,
-    validate_ttf_font_bytes,
+    RasterMetadata, RasterSizingPolicy, compile_visual_scene_for_sheet, compile_visual_scene_for_sheet_with_typography, export_document_artifact,
+    export_document_artifact_with_typography, export_docx_artifact, export_pptx_artifact, find_sheet_id_by_name, format_import_or_archive_warning,
+    format_pzfx_export_warning, load_validated_ttf_font, load_validated_ttf_font_bytes, ooxml_vector_format_str, parse_csv_delimiter_opt,
+    parse_docx_methods_scope, parse_dpi, parse_dpi_opt, parse_dpi_str, parse_ooxml_vector_format, parse_pdf_color_space, parse_pdf_version,
+    parse_pptx_slide_size, parse_tiff_compression, pdf_color_space_str, pdf_version_str, pptx_slide_size_str, resolve_csv_export_target,
+    resolve_json_target_by_name_or_id, resolve_preview_sheet_id, resolve_strict_raster_target, resolve_tabular_sheet_by_name_or_id,
+    resolve_tidy_flag, resolve_visual_sheet_by_name_or_id, tiff_compression_str, validate_dpi, validate_ttf_font_bytes,
 };
 pub use fit_diagnostics::compare_result_vs_horizontal_line;
 pub use formats::{
