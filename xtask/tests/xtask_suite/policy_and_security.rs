@@ -216,6 +216,8 @@ fn fa_sec23_06_07_09_15_16_packaging_and_manifest_contracts_hold() -> Result<(),
     assert!(!win_sign.contains("'/p'"), "sign.ps1 must not expose PFX password via `/p` argv");
     assert!(win_sign.contains("'/sha1'"), "sign.ps1 must sign via cert store thumbprint");
     assert!(win_sign.contains("'env:CURVEBOOK_JSIGN_STOREPASS'"), "sign.ps1 must pass Certum credentials to Jsign via env: rather than argv");
+    assert!(win_sign.contains("::add-mask::$seed"), "sign.ps1 must mask the normalized Certum TOTP seed in CI logs (CB-623)");
+    assert!(win_sign.contains("::add-mask::$storePassValue"), "sign.ps1 must mask the combined Certum email|seed string in CI logs (CB-623)");
     assert!(win_sign.contains("TimeStamperCertificate"), "sign.ps1 must verify RFC 3161 timestamping");
     assert!(win_pkg.contains("'CERTUM_TOTP_SECRET'"), "package.ps1 must scrub CERTUM_TOTP_SECRET around cargo build and after signing");
     assert!(win_pkg.contains("CURVEBOOK_JSIGN_CACHE_DIR"), "package.ps1 must confine and clean up Jsign's token cache");
