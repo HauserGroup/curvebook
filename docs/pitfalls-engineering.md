@@ -284,7 +284,7 @@ A killed process runs no destructors, so helpers and lock files tied to a guard 
 
 **Smoke-test the finished package, not the build tree.**
 A binary that works in `target/` can fail once renamed, relocated, or shipped without its companion binary.
-*In CurveBook:* `packaging/macos/verify.sh` and `packaging/linux/apprun-test.sh` exist for this; when packaging adds or renames a binary, run the packaged executables (including `curvebook-cli`) from the output before publishing.
+*In CurveBook:* `packaging/macos/verify.sh` and `packaging/linux/smoke-test.sh` exist for this; when packaging adds or renames a binary, run the packaged executables (including `curvebook-cli`) from the output before publishing.
 
 **Choose the GPU backends you can use; do not start every backend the library offers.**
 Starting a backend can load a faulty driver that crashes natively before any panic hook or log runs, and default adapter choice can pick a GPU that is not driving the display.

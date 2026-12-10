@@ -125,7 +125,7 @@ This installs **CurveBook.app** into **Applications** and makes the `curvebook-c
 |---|---|---|
 | **Mac** (macOS 11 or later, Apple Silicon or Intel) | `curvebook-<version>-macos-universal.dmg` | Open the disk image and drag **CurveBook** into **Applications**. The app is signed and notarized by Apple. |
 | **Windows 10 or 11** | [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) | Signed by Microsoft — installs and opens without Windows security warnings. |
-| **Linux** (x86_64 or ARM64) | `curvebook-<version>-linux-x86_64.AppImage` or `…-linux-aarch64.AppImage` | Mark the file as executable (right-click › Properties, or `chmod +x`), then double-click it. |
+| **Linux** (x86_64 or ARM64) | `curvebook-<version>-linux-x86_64.tar.gz` or `…-linux-aarch64.tar.gz` | Unpack with `tar -xzf` and run `./install.sh` (installs into `~/.local` with menu icon and `curvebook-cli`, no `sudo` or FUSE needed), or run `./bin/curvebook` directly. |
 
 `<version>` is the release number shown at the top of the release page. Each installer includes both the desktop app and the `curvebook-cli` command-line tool.
 
@@ -134,7 +134,7 @@ This installs **CurveBook.app** into **Applications** and makes the `curvebook-c
 
 - **Standalone Windows `.msi` installers** (`curvebook-<version>-windows-x64.msi` and `…-windows-arm64.msi` on GitHub Releases) cannot be code-signed. Windows Defender SmartScreen warns about them (*"Windows protected your PC"* — click **More info**, then **Run anyway**), and Windows 11 Smart App Control blocks them completely. Use the [Microsoft Store](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ) unless you specifically need an unsigned `.msi`.
 - **Verify the download:** every release includes `SHA256SUMS.txt` and GitHub build attestations, so you can confirm that the file is genuine and complete. The [install guide](https://curvebook.org/manual/latest/get-started.html#verifying-downloads) walks you through it. We especially recommend this if you use an unsigned Windows `.msi`.
-- **Linux FUSE:** if the AppImage does not start, see [Troubleshooting: Linux FUSE](https://curvebook.org/manual/latest/troubleshooting.html#linux-fuse).
+- **Linux system-wide install & uninstall:** run `sudo ./install.sh --prefix /usr/local` for a machine-wide install, or run `~/.local/share/curvebook/uninstall.sh` to remove a user install without touching your projects or settings.
 - **FreeBSD:** a command-line-only preview (`…-freebsd-x86_64.tar.gz`) is available for scripting and AI-assistant use. It has no desktop app.
 - **Licences and software inventory:** each release includes third-party licence notices and a software bill of materials (SBOM).
 

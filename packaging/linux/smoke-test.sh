@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Clean-VM smoke test for a built Linux AppImage: extract, launch the desktop
-# executable with --headless-once in an isolated HOME, verify curvebook-cli,
-# and optionally check AppRun --help and non-weak GLIBC symbol ceilings.
+# Clean-VM smoke test for a built Linux release tarball: extract, launch the
+# desktop executable (--headless-once) and curvebook-cli directly in an isolated
+# HOME, verify non-weak GLIBC symbol ceilings when requested, and exercise
+# install.sh + installed launch + uninstall.sh.
 #
-# Usage: packaging/linux/smoke-test.sh [--check-glibc] [--check-help] [--skip-headless] <release-dir|path/to/CurveBook.AppImage>
+# Usage: packaging/linux/smoke-test.sh [--check-glibc] [--check-help] [--skip-headless] <release-dir|path/to/curvebook-linux.tar.gz>
 set -euo pipefail
 
 CHECK_GLIBC=0
@@ -13,7 +14,7 @@ SKIP_HEADLESS=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h | --help)
-      sed -n '2,6p' "$0"
+      sed -n '2,7p' "$0"
       exit 0
       ;;
     --check-glibc)
@@ -34,7 +35,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -*)
       echo "error: unknown option: $1" >&2
-      echo "usage: $0 [--check-glibc] [--check-help] [--skip-headless] <release-dir|path/to/CurveBook.AppImage>" >&2
+      echo "usage: $0 [--check-glibc] [--check-help] [--skip-headless] <release-dir|path/to/curvebook-linux.tar.gz>" >&2
       exit 1
       ;;
     *)
@@ -44,7 +45,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $# -ne 1 ]]; then
-  echo "usage: $0 [--check-glibc] [--check-help] [--skip-headless] <release-dir|path/to/CurveBook.AppImage>" >&2
+  echo "usage: $0 [--check-glibc] [--check-help] [--skip-headless] <release-dir|path/to/curvebook-linux.tar.gz>" >&2
   exit 1
 fi
 
@@ -56,47 +57,57 @@ esac
 
 if [[ -d "$TARGET" ]]; then
   shopt -s nullglob
-  matches=("$TARGET"/curvebook-*-linux-"$ARCH".AppImage)
+  matches=("$TARGET"/curvebook-*-linux-"$ARCH".tar.gz)
   shopt -u nullglob
   if [[ ${#matches[@]} -ne 1 ]]; then
-    echo "error: expected 1 curvebook-*-linux-$ARCH.AppImage in $TARGET, found ${#matches[@]}" >&2
+    echo "error: expected 1 curvebook-*-linux-$ARCH.tar.gz in $TARGET, found ${#matches[@]}" >&2
     exit 1
   fi
-  APPIMAGE="${matches[0]}"
+  ARCHIVE="${matches[0]}"
 else
-  APPIMAGE="$TARGET"
+  ARCHIVE="$TARGET"
 fi
 
-[[ -f "$APPIMAGE" ]] || { echo "error: AppImage not found: $APPIMAGE" >&2; exit 1; }
+[[ -f "$ARCHIVE" ]] || { echo "error: Linux tarball not found: $ARCHIVE" >&2; exit 1; }
 
-APPIMAGE_ABS="$(cd "$(dirname "$APPIMAGE")" && pwd)/$(basename "$APPIMAGE")"
+ARCHIVE_ABS="$(cd "$(dirname "$ARCHIVE")" && pwd)/$(basename "$ARCHIVE")"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-mkdir -p "$WORK/home" "$WORK/config" "$WORK/data"
-cp "$APPIMAGE_ABS" "$WORK/CurveBook.AppImage"
-chmod +x "$WORK/CurveBook.AppImage"
+mkdir -p "$WORK/extract" "$WORK/home" "$WORK/config" "$WORK/data"
+echo "==> extracting $ARCHIVE"
+tar -xzf "$ARCHIVE_ABS" -C "$WORK/extract"
 
-echo "==> extracting $APPIMAGE"
-(cd "$WORK" && ./CurveBook.AppImage --appimage-extract >/dev/null)
+shopt -s nullglob
+roots=("$WORK/extract"/curvebook-*-linux-*)
+shopt -u nullglob
+if [[ ${#roots[@]} -ne 1 || ! -d "${roots[0]}" ]]; then
+  echo "error: expected 1 top-level curvebook-*-linux-* directory in $ARCHIVE, found ${#roots[@]}" >&2
+  exit 1
+fi
+ROOT_DIR="${roots[0]}"
 
-APPRUN="$WORK/squashfs-root/AppRun"
-CLI_BIN="$WORK/squashfs-root/usr/bin/curvebook-cli"
-[[ -x "$APPRUN" ]] || { echo "error: extracted AppRun missing or not executable: $APPRUN" >&2; exit 1; }
-[[ -x "$CLI_BIN" ]] || { echo "error: bundled curvebook-cli missing or not executable: $CLI_BIN" >&2; exit 1; }
+GUI_BIN="$ROOT_DIR/bin/curvebook"
+CLI_BIN="$ROOT_DIR/bin/curvebook-cli"
+INSTALL_SH="$ROOT_DIR/install.sh"
+UNINSTALL_SH="$ROOT_DIR/uninstall.sh"
+[[ -x "$GUI_BIN" ]] || { echo "error: extracted curvebook missing or not executable: $GUI_BIN" >&2; exit 1; }
+[[ -x "$CLI_BIN" ]] || { echo "error: extracted curvebook-cli missing or not executable: $CLI_BIN" >&2; exit 1; }
+[[ -x "$INSTALL_SH" ]] || { echo "error: extracted install.sh missing or not executable: $INSTALL_SH" >&2; exit 1; }
+[[ -x "$UNINSTALL_SH" ]] || { echo "error: extracted uninstall.sh missing or not executable: $UNINSTALL_SH" >&2; exit 1; }
 
-echo "==> smoke-testing desktop executable (AppRun --version)"
-"$APPRUN" --version
+echo "==> smoke-testing extracted desktop executable (curvebook --version)"
+"$GUI_BIN" --version
 if [[ "$CHECK_HELP" -eq 1 ]]; then
-  "$APPRUN" --help >/dev/null
+  "$GUI_BIN" --help >/dev/null
 fi
 if [[ "$SKIP_HEADLESS" -eq 0 ]]; then
-  echo "==> smoke-testing desktop executable (AppRun --headless-once)"
+  echo "==> smoke-testing extracted desktop executable (curvebook --headless-once)"
   HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/config" XDG_DATA_HOME="$WORK/data" \
-    "$APPRUN" --headless-once
+    "$GUI_BIN" --headless-once
 fi
 
-echo "==> smoke-testing bundled curvebook-cli"
+echo "==> smoke-testing extracted curvebook-cli"
 "$CLI_BIN" --version
 "$CLI_BIN" --help >/dev/null
 
@@ -131,8 +142,53 @@ if [[ "$CHECK_GLIBC" -eq 1 ]]; then
     fi
   }
 
-  check_max_glibc "$WORK/squashfs-root/usr/bin/curvebook"
+  check_max_glibc "$GUI_BIN"
   check_max_glibc "$CLI_BIN"
 fi
 
-echo "==> Linux AppImage smoke test passed"
+echo "==> smoke-testing install.sh and uninstall.sh in isolated HOME"
+INSTALL_HOME="$WORK/install-home"
+INSTALL_CONFIG="$WORK/install-config"
+mkdir -p "$INSTALL_HOME" "$INSTALL_CONFIG/curvebook"
+printf '{"theme":"light"}\n' >"$INSTALL_CONFIG/curvebook/preferences.json"
+
+HOME="$INSTALL_HOME" XDG_DATA_HOME="$INSTALL_HOME/.local/share" XDG_CONFIG_HOME="$INSTALL_CONFIG" \
+  "$INSTALL_SH"
+
+INSTALLED_GUI="$INSTALL_HOME/.local/bin/curvebook"
+INSTALLED_CLI="$INSTALL_HOME/.local/bin/curvebook-cli"
+INSTALLED_DESKTOP="$INSTALL_HOME/.local/share/applications/org.curvebook.CurveBook.desktop"
+INSTALLED_UNINSTALL="$INSTALL_HOME/.local/share/curvebook/uninstall.sh"
+[[ -x "$INSTALLED_GUI" ]] || { echo "error: install.sh did not install $INSTALLED_GUI" >&2; exit 1; }
+[[ -x "$INSTALLED_CLI" ]] || { echo "error: install.sh did not install $INSTALLED_CLI" >&2; exit 1; }
+[[ -f "$INSTALLED_DESKTOP" ]] || { echo "error: install.sh did not install $INSTALLED_DESKTOP" >&2; exit 1; }
+[[ -x "$INSTALLED_UNINSTALL" ]] || { echo "error: install.sh did not install $INSTALLED_UNINSTALL" >&2; exit 1; }
+grep -Fq "Exec=$INSTALLED_GUI -- %F" "$INSTALLED_DESKTOP" || {
+  echo "error: installed desktop entry did not rewrite Exec= to $INSTALLED_GUI" >&2
+  exit 1
+}
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "$INSTALLED_DESKTOP"
+fi
+
+"$INSTALLED_GUI" --version
+"$INSTALLED_CLI" --version
+if [[ "$SKIP_HEADLESS" -eq 0 ]]; then
+  HOME="$INSTALL_HOME" XDG_CONFIG_HOME="$INSTALL_CONFIG" XDG_DATA_HOME="$INSTALL_HOME/.local/share" \
+    "$INSTALLED_GUI" --headless-once
+fi
+
+HOME="$INSTALL_HOME" XDG_DATA_HOME="$INSTALL_HOME/.local/share" XDG_CONFIG_HOME="$INSTALL_CONFIG" \
+  "$INSTALLED_UNINSTALL"
+for removed in "$INSTALLED_GUI" "$INSTALLED_CLI" "$INSTALLED_DESKTOP" "$INSTALLED_UNINSTALL" "$INSTALL_HOME/.local/share/doc/curvebook"; do
+  if [[ -e "$removed" ]]; then
+    echo "error: uninstall.sh left behind $removed" >&2
+    exit 1
+  fi
+done
+[[ -f "$INSTALL_CONFIG/curvebook/preferences.json" ]] || {
+  echo "error: uninstall.sh removed user config $INSTALL_CONFIG/curvebook/preferences.json" >&2
+  exit 1
+}
+
+echo "==> Linux tarball smoke test passed"

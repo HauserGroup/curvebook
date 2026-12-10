@@ -85,9 +85,9 @@ Before tagging or publishing a release, verify both source invariants and packag
      sh packaging/macos/verify.sh --arch universal --require-notarized
      ```
      On local developer builds without Apple credentials, omit `--require-signing` and `--require-notarized` for ad-hoc verification (`cargo xtask bundle` also checks `Info.plist` + ad-hoc codesign).
-   - **Linux:** Verify `.AppImage` startup / AppRun execution before upload:
+   - **Linux:** Verify the `.tar.gz` archive, GLIBC symbol ceiling, and isolated `install.sh` / `uninstall.sh` flow before upload:
      ```sh
-     sh packaging/linux/apprun-test.sh
+     bash packaging/linux/smoke-test.sh --skip-headless --check-help --check-glibc dist/release
      ```
    - **Windows:** Verify Windows `.ico` completeness (`cargo xtask ico` if regenerating) and WiX v5 installer policy (`x64` and `arm64`):
      ```powershell
@@ -111,10 +111,10 @@ Beta releases ship one installer format per OS and one file per architecture (de
 | :--- | :--- | :--- | :--- |
 | **macOS** | `curvebook-<version>-macos-universal.dmg` | `packaging/macos/package.sh`, `Info.plist.in`, `entitlements.plist` | Universal `arm64` + `x86_64` DMG containing `CurveBook.app` (with `curvebook-cli` inside `Contents/MacOS/`). Signed with Developer ID + hardened runtime, notarized, and stapled (`R8.10`; non-Alpha runs fail closed if credentials are missing). Separate CLI `.zip` dropped (`R0.28`). |
 | **Windows (`x64`, `arm64`)** | `curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi` | `packaging/windows/package.ps1`, `curvebook.wxs`, `install-policy.wxi`, [`INSTALLATION.md`](../../packaging/windows/INSTALLATION.md) | Dual-scope WiX v5 MSI (`PerUser` default, optional `PerMachine`) with static MSVC CRT bundling `curvebook.exe` + `curvebook-cli.exe`. Ships **unsigned** for Beta until `R8.11`. `x86` and `-portable.zip` dropped (`R0.28`). |
-| **Linux (`x86_64`, `aarch64`)** | `curvebook-<version>-linux-x86_64.AppImage`, `curvebook-<version>-linux-aarch64.AppImage`, `curvebook-<version>-linux-x86_64-cli.tar.gz`, `curvebook-<version>-linux-aarch64-cli.tar.gz` | `packaging/linux/package.sh`, `apprun-test.sh`, `.github/workflows/flatpak.yml` | Self-contained AppImage bundling `curvebook`, `curvebook-cli`, `.desktop`, AppStream metadata, MIME associations, and icons, plus standalone CLI tarballs for headless Linux servers. Manual Flathub Flatpak submission files are staged via `.github/workflows/flatpak.yml` (`packaging/linux/flatpak/org.curvebook.CurveBook.yml`). `.AppImage.zsync`, `.deb`, `.rpm`, and OCI dropped (`R0.28`). |
+| **Linux (`x86_64`, `aarch64`)** | `curvebook-<version>-linux-x86_64.tar.gz`, `curvebook-<version>-linux-aarch64.tar.gz` | `packaging/linux/package.sh`, `install.sh`, `uninstall.sh`, `smoke-test.sh`, `.github/workflows/flatpak.yml` | Self-contained desktop + CLI archive bundling `bin/{curvebook,curvebook-cli}`, `.desktop`, AppStream metadata, MIME associations, hicolor icons, OFL font notices, and zero-root `install.sh`/`uninstall.sh` (no FUSE required). Manual Flathub Flatpak submission files are staged via `.github/workflows/flatpak.yml` (`packaging/linux/flatpak/org.curvebook.CurveBook.yml`). `.AppImage`, `.AppImage.zsync`, `.deb`, `.rpm`, and OCI are not in the `R0.28` Beta release set. |
 | **FreeBSD (`x86_64`)** | `curvebook-<version>-freebsd-x86_64.tar.gz` | `packaging/freebsd/package.sh` | Tier 2 CLI-only tarball (`curvebook-cli` + MCP; no desktop GUI) built on FreeBSD VM and scanned on Ubuntu host. |
 | **MCP Bundles (`.mcpb`)** | `curvebook-<version>-{macos-universal,windows-x64,windows-arm64,linux-x86_64,linux-aarch64}.mcpb` | `packaging/mcpb/package.py`, `packaging/mcpb/render-server-json.py` | Platform-specific MCP bundles wrapping `curvebook-cli` for MCP client registries. |
-| **Compliance, SBOM & Checksums** | `curvebook-<version>.cdx.json`, `THIRD-PARTY-LICENSES.html`, `SHA256SUMS.txt` | `packaging/sbom.sh` (`cargo-cyclonedx`), `cargo xtask licenses`, `sha256sum`, `actions/attest-build-provenance`, `actions/attest` | `curvebook-<version>.cdx.json` is a deterministic, path-normalized CycloneDX 1.5 JSON SBOM covering `curvebook` and `curvebook-cli` across all Cargo targets (`R14.2`, CI-only tool, never a workspace dependency). Every asset in the Beta set receives a keyless GitHub Sigstore build provenance attestation, the platform packages (macOS `.dmg`, Windows `.msi`, Linux `.AppImage` and `-cli.tar.gz`, FreeBSD `.tar.gz`, and `.mcpb` bundles) also receive a CycloneDX SBOM attestation (`https://cyclonedx.org/bom`), and all files are verified by `release-scan --expect-beta-set`. |
+| **Compliance, SBOM & Checksums** | `curvebook-<version>.cdx.json`, `THIRD-PARTY-LICENSES.html`, `SHA256SUMS.txt` | `packaging/sbom.sh` (`cargo-cyclonedx`), `cargo xtask licenses`, `sha256sum`, `actions/attest-build-provenance`, `actions/attest` | `curvebook-<version>.cdx.json` is a deterministic, path-normalized CycloneDX 1.5 JSON SBOM covering `curvebook` and `curvebook-cli` across all Cargo targets (`R14.2`, CI-only tool, never a workspace dependency). Every asset in the Beta set receives a keyless GitHub Sigstore build provenance attestation, the platform packages (macOS `.dmg`, Windows `.msi`, Linux `.tar.gz`, FreeBSD `.tar.gz`, and `.mcpb` bundles) also receive a CycloneDX SBOM attestation (`https://cyclonedx.org/bom`), and all files are verified by `release-scan --expect-beta-set`. |
 
 ### Release Notes Template
 
@@ -152,7 +152,7 @@ Use this template when editing a drafted GitHub Release (`v<version>`) before pu
 
 - **macOS (`curvebook-<version>-macos-universal.dmg`):** Developer ID signed and notarized (`CurveBook.app` bundles `curvebook-cli` inside `Contents/MacOS/`).
 - **Windows (`curvebook-<version>-windows-x64.msi`, `curvebook-<version>-windows-arm64.msi`):** Ships **unsigned** until Windows code signing is available; verify `SHA256SUMS.txt` and the GitHub Sigstore attestation before running.
-- **Linux (`curvebook-<version>-linux-x86_64.AppImage`, `curvebook-<version>-linux-aarch64.AppImage`):** Self-contained desktop + CLI downloads; verify via `SHA256SUMS.txt` and `gh attestation verify`.
+- **Linux (`curvebook-<version>-linux-x86_64.tar.gz`, `curvebook-<version>-linux-aarch64.tar.gz`):** Self-contained desktop + CLI archives with zero-root `install.sh`/`uninstall.sh`; verify via `SHA256SUMS.txt` and `gh attestation verify`.
 - **FreeBSD (`curvebook-<version>-freebsd-x86_64.tar.gz`):** Tier 2 CLI-only archive (`curvebook-cli` + MCP; no desktop GUI); verify via `SHA256SUMS.txt` and `gh attestation verify`.
 - **Notices, SBOM & Checksums:** `curvebook-<version>.cdx.json` (CycloneDX 1.5 SBOM), `THIRD-PARTY-LICENSES.html`, and `SHA256SUMS.txt`.
 ```
@@ -202,7 +202,7 @@ User-facing verification steps live only in the [Get Started verification sectio
 
 ### Why Linux and FreeBSD Downloads Have No Separate Signature File
 
-Neither the AppImage runtime nor FreeBSD checks a signature when you run a downloaded file, so a signature only helps people who check it by hand. The release attestation already gives that check. It ties each file to the release workflow, uses no long-lived signing key that could leak, and records every signature in a public log.
+Neither plain Linux tarballs nor FreeBSD archives enforce an OS package signature on unpack, so a detached signature only helps people who check it by hand. The release attestation already gives that check. It ties each file to the release workflow, uses no long-lived signing key that could leak, and records every signature in a public log.
 
 A separate GPG or Minisign signature would only add protection if its key were kept off GitHub. Kept as a GitHub secret, it can be used by anyone who can run the release workflow, which is the same group that can produce an attestation. An offline key would need manual signing on every release and its own key management, and would add one more file per download. We will revisit this if a downstream packager needs a signing key, if an update channel that checks signatures is added, or if releases move off GitHub. This decision is recorded under `R8.10` in the [roadmap](../ROADMAP.md).
 
@@ -271,7 +271,7 @@ gh api repos/HauserGroup/curvebook/rulesets --jq '.[] | select(.target == "tag")
      mcp-publisher publish
      ```
   3. Confirm the live listing at `https://registry.modelcontextprotocol.io/v0.1/servers?search=curvebook` and remove the untracked local `server.json` (or keep only the template in `packaging/mcpb/server.json.in`).
-- **Linux specifics:** `packaging/linux/package.sh` builds `.AppImage` (`x86_64`, `aarch64`) embedding `.desktop`, AppStream metainfo, hicolor icons, and MIME definitions (`org.curvebook.CurveBook`), verified via `desktop-file-validate`, `appstreamcli validate`, and `packaging/linux/apprun-test.sh`.
+- **Linux specifics:** `packaging/linux/package.sh` builds self-contained `.tar.gz` archives (`x86_64`, `aarch64`) containing `bin/{curvebook,curvebook-cli}`, `.desktop`, AppStream metainfo, hicolor icons, MIME definitions (`org.curvebook.CurveBook`), OFL font notices, and zero-root `install.sh`/`uninstall.sh` scripts, verified via `desktop-file-validate`, `appstreamcli validate`, and `packaging/linux/smoke-test.sh`.
 - **Windows specifics:** WiX v5 dual-scope MSI supports unprivileged per-user installation by default and elevated per-machine deployment ([packaging/windows/INSTALLATION.md](../../packaging/windows/INSTALLATION.md)) on `x64` and `arm64`, linking the static CRT to avoid external redistributable prompts.
 - **Windows signing and Store distribution:** [`windows-signing.md`](windows-signing.md) explains why Beta `.msi` downloads ship unsigned until `R8.11`, self-signing for trusted test machines without Azure, and the unsigned x64 MSIX route built by the separate **Windows Store package** workflow (`R8.9`).
 

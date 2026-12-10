@@ -188,13 +188,14 @@ fn fa_sec23_06_07_09_15_16_packaging_and_manifest_contracts_hold() -> Result<(),
     assert!(bundle_rs.contains("THIRD-PARTY-LICENSES.html"), "bundle.rs missing THIRD-PARTY-LICENSES.html");
     assert!(bundle_rs.contains("\"--locked\""), "bundle.rs must pass --locked to cargo build");
 
-    // FA-SEC23-07: linux package.sh verifies APPIMAGETOOL_SHA256 unconditionally & curl uses --proto-redir '=https'.
+    // FA-SEC23-07: linux package.sh performs zero external network downloads (no appimagetool/curl) and bundles install/uninstall scripts.
     let linux_pkg = fs::read_to_string(root.join("packaging/linux/package.sh")).map_err(|e| e.to_string())?;
-    assert!(linux_pkg.contains("--proto-redir '=https'"));
-    let verify_line = linux_pkg.find("verify_sha256 \"$APPIMAGETOOL_SHA256\" \"$TOOL\"").ok_or("missing APPIMAGETOOL verify_sha256")?;
-    let if_start = linux_pkg.find("if [[ -z \"$TOOL\" ]]").ok_or("missing TOOL download guard")?;
-    let if_block_end = linux_pkg.get(if_start..).and_then(|s| s.find("\nfi\n")).ok_or("missing fi for TOOL download")? + if_start;
-    assert!(verify_line > if_block_end, "APPIMAGETOOL SHA256 verification must run unconditionally outside `if [[ -z \"$TOOL\" ]]`");
+    assert!(!linux_pkg.contains("curl "), "packaging/linux/package.sh must not download external tools over the network");
+    assert!(!linux_pkg.contains("appimagetool"), "packaging/linux/package.sh must not reference retired appimagetool");
+    assert!(
+        linux_pkg.contains("install.sh") && linux_pkg.contains("uninstall.sh"),
+        "packaging/linux/package.sh must stage install.sh and uninstall.sh"
+    );
 
     assert!(!root.join("packaging/macos/import-cert.sh").exists(), "orphaned packaging/macos/import-cert.sh must stay deleted (CB-315 / CB-354)");
     let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).map_err(|e| e.to_string())?;
@@ -534,10 +535,7 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
     let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
     assert!(!release.contains("nfpm"), "nfpm must be removed from release.yml under R0.28");
     let linux_pkg = fs::read_to_string(root.join("packaging/linux/package.sh")).unwrap();
-    assert!(linux_pkg.contains("ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"));
-    assert!(linux_pkg.contains("f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"));
-    assert!(linux_pkg.contains("2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"));
-    assert!(linux_pkg.contains("00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"));
+    assert!(!linux_pkg.contains("curl ") && !linux_pkg.contains("https://"), "linux package.sh must perform zero external network downloads");
 }
 
 #[test]
