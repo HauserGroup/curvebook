@@ -22,6 +22,11 @@ getrandom = { version = "0.4", default-features = false }
 serde_json = { workspace = true }
 subtle = { workspace = true, optional = true }
 
+# Safe wrappers over the Win32 security API, used to read control-token ACLs in-process instead of
+# starting PowerShell (`private_fs::query_windows_sddl`).
+[target.'cfg(windows)'.dependencies]
+windows-permissions = "0.2.4"
+
 [[test]]
 name = "platform_suite"
 required-features = ["confined-fs"]
