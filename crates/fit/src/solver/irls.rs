@@ -480,7 +480,80 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
     Ok(last_out)
 }
 
+/// Canonical observation order by `(ds_local_idx, x0, y, sqrt_weight)` so unsorted inputs follow
+/// the exact same QR/sum floating-point path as sorted inputs (`CB-320`). Returns `None` when
+/// `obs` is already canonically ordered (zero allocation on the common path).
+fn canonical_obs_order(obs: &[ObsRecord]) -> Option<Vec<usize>> {
+    let cmp_rec = |a: &ObsRecord, b: &ObsRecord| {
+        a.ds_local_idx
+            .cmp(&b.ds_local_idx)
+            .then_with(|| a.point.x0().total_cmp(&b.point.x0()))
+            .then_with(|| a.point.y.total_cmp(&b.point.y))
+            .then_with(|| a.sqrt_weight.total_cmp(&b.sqrt_weight))
+    };
+    let already_ordered = obs.windows(2).all(|w| match w {
+        [a, b] => cmp_rec(a, b) != std::cmp::Ordering::Greater,
+        _ => true,
+    });
+    if already_ordered {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..obs.len()).collect();
+    order.sort_by(|&a, &b| match (obs.get(a), obs.get(b)) {
+        (Some(ra), Some(rb)) => cmp_rec(ra, rb),
+        _ => a.cmp(&b),
+    });
+    Some(order)
+}
+
+/// Scatter row-indexed fields of `out` (`weighted_res`, `y_hat`, `j_mat`) from canonical order
+/// back to the caller's original observation indices.
+fn unpermute_lm_output(out: &mut LmRunOutput, order: &[usize]) -> Result<(), FitError> {
+    let n = order.len();
+    let mut orig_res = vec![0.0_f64; n];
+    let mut orig_yhat = vec![0.0_f64; n];
+    for (k, &orig) in order.iter().enumerate() {
+        if let (Some(dst), Some(&val)) = (orig_res.get_mut(orig), out.weighted_res.get(k)) {
+            *dst = val;
+        }
+        if let (Some(dst), Some(&val)) = (orig_yhat.get_mut(orig), out.y_hat.get(k)) {
+            *dst = val;
+        }
+    }
+    let ncols = out.j_mat.ncols();
+    let mut orig_j = DenseMatrix::zeros(n, ncols)?;
+    for (k, &orig) in order.iter().enumerate() {
+        for c in 0..ncols {
+            if let (Some(dst), Some(val)) = (orig_j.get_mut(orig, c), out.j_mat.get(k, c)) {
+                *dst = val;
+            }
+        }
+    }
+    out.weighted_res = orig_res;
+    out.y_hat = orig_yhat;
+    out.j_mat = orig_j;
+    Ok(())
+}
+
 pub(in crate::solver) fn fit_cauchy_irls(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &[ObsRecord],
+    init_theta: &[f64],
+    config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
+) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
+    if let Some(order) = canonical_obs_order(obs) {
+        let canon_obs: Vec<ObsRecord> = order.iter().filter_map(|&idx| obs.get(idx).cloned()).collect();
+        let mut out = fit_cauchy_irls_ordered(model, layout, &canon_obs, init_theta, config, cancelled)?;
+        unpermute_lm_output(&mut out, &order)?;
+        return Ok(out);
+    }
+    fit_cauchy_irls_ordered(model, layout, obs, init_theta, config, cancelled)
+}
+
+fn fit_cauchy_irls_ordered(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
     obs: &[ObsRecord],
@@ -551,7 +624,30 @@ pub(in crate::solver) fn fit_cauchy_predicted_y_irls(
 ) -> Result<LmRunOutput, FitError> {
     check_fit_abort(cancelled)?;
     reset_observations_unweighted(obs)?;
-    let mut last_out = fit_cauchy_irls(model, layout, obs, init_theta, config, cancelled)?;
+    if let Some(order) = canonical_obs_order(obs) {
+        let mut canon_obs: Vec<ObsRecord> = order.iter().filter_map(|&idx| obs.get(idx).cloned()).collect();
+        let mut out = fit_cauchy_predicted_y_irls_ordered(model, layout, &mut canon_obs, init_theta, config, cancelled)?;
+        for (k, &orig) in order.iter().enumerate() {
+            if let (Some(dst), Some(src)) = (obs.get_mut(orig), canon_obs.get(k)) {
+                *dst = src.clone();
+            }
+        }
+        unpermute_lm_output(&mut out, &order)?;
+        return Ok(out);
+    }
+    fit_cauchy_predicted_y_irls_ordered(model, layout, obs, init_theta, config, cancelled)
+}
+
+fn fit_cauchy_predicted_y_irls_ordered(
+    model: &dyn ParametricModel,
+    layout: &ParameterLayout,
+    obs: &mut [ObsRecord],
+    init_theta: &[f64],
+    config: &SolverConfig,
+    cancelled: Option<&AtomicBool>,
+) -> Result<LmRunOutput, FitError> {
+    check_fit_abort(cancelled)?;
+    let mut last_out = fit_cauchy_irls_ordered(model, layout, obs, init_theta, config, cancelled)?;
     if matches!(last_out.status, FitStatus::Diverged | FitStatus::BadInitialValues) {
         return Ok(last_out);
     }
