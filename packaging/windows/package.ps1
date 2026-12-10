@@ -48,8 +48,6 @@ if (-not $env:CURVEBOOK_BUILD_DATE) { $env:CURVEBOOK_BUILD_DATE = (Get-Date).ToU
 Write-Output "CurveBook $Version for Windows $Arch ($Target)"
 
 $signingSecretVars = @(
-  'CURVEBOOK_FONTS_DIR',
-  'CURVEBOOK_FONTS_REQUIRED',
   'WINDOWS_CERTIFICATE',
   'WINDOWS_CERTIFICATE_PASSWORD',
   'AZURE_TENANT_ID',
@@ -65,7 +63,34 @@ $signingSecretVars = @(
   'CURVEBOOK_JSIGN_STOREPASS'
 )
 
+function Stage-ExportFonts {
+  if ($env:CURVEBOOK_FONTS_DIR) {
+    $manifest = Join-Path $env:CURVEBOOK_FONTS_DIR 'fonts\manifest.txt'
+    if (-not (Test-Path -LiteralPath $manifest)) {
+      throw "CURVEBOOK_FONTS_DIR ($env:CURVEBOOK_FONTS_DIR) missing fonts\manifest.txt"
+    }
+  } else {
+    $stageDir = Join-Path $TargetDir 'export-fonts-stage'
+    $saved = @{}
+    foreach ($varName in $signingSecretVars) {
+      $saved[$varName] = [Environment]::GetEnvironmentVariable($varName)
+      [Environment]::SetEnvironmentVariable($varName, $null)
+    }
+    try {
+      & (Join-Path $Root 'packaging\fonts\stage-export-fonts.ps1') -StageDir $stageDir
+    }
+    finally {
+      foreach ($varName in $signingSecretVars) {
+        [Environment]::SetEnvironmentVariable($varName, $saved[$varName])
+      }
+    }
+    $env:CURVEBOOK_FONTS_DIR = $stageDir
+  }
+  $env:CURVEBOOK_FONTS_REQUIRED = '1'
+}
+
 if (-not $SkipBuild) {
+  Stage-ExportFonts
   $flagVar = 'CARGO_TARGET_' + ($Target.ToUpper() -replace '-', '_') + '_RUSTFLAGS'
   [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+crt-static')
   $env:CURVEBOOK_REQUIRE_WINRES = '1'
@@ -144,6 +169,14 @@ try {
   }
   if (Test-Path (Join-Path $Root 'licenses')) {
     Copy-Item -Recurse (Join-Path $Root 'licenses') $Docs
+  }
+  Stage-ExportFonts
+  $fontsRoot = Join-Path $env:CURVEBOOK_FONTS_DIR 'fonts'
+  if (Test-Path -LiteralPath $fontsRoot) {
+    foreach ($ofl in Get-ChildItem -Path (Join-Path $fontsRoot '*\OFL.txt') -File -ErrorAction SilentlyContinue) {
+      $family = Split-Path -Leaf (Split-Path -Parent $ofl.FullName)
+      Copy-Item -Force -LiteralPath $ofl.FullName -Destination (Join-Path $Docs "OFL-$family.txt")
+    }
   }
 
   function New-InstallerArt([string] $IconPng, [string] $BannerOut, [string] $DialogOut) {
