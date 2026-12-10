@@ -13,11 +13,11 @@ use curvebook_math::dist::{
 use curvebook_math::special::{beta, digamma, erf, erfc, gamma, reg_beta, reg_gamma_p, reg_gamma_q, with_math_work_budget};
 
 use crate::dsl::ast::{BinaryKind, BuiltinFn, CompiledProgram, OpCode, UnaryKind};
+use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedBudgetGuard};
 use crate::dsl::limits::MAX_VM_STEPS;
 use crate::dsl::special::{
-    bessel_i0_counted, bessel_i1_counted, bessel_in_counted, bessel_j0, bessel_j1, bessel_jn_counted, bessel_k0, bessel_k1, bessel_kn_counted,
-    bessel_y0, bessel_y1, bessel_yn_counted, binomial_upper_tail, confluent_u_counted, factorial_f64, hyp1f1_counted, hyp2f1_counted, ln_gamma_abs,
-    parse_bessel_order,
+    binomial_upper_tail, dsl_bessel_i, dsl_bessel_j, dsl_bessel_k, dsl_bessel_y, dsl_confluent_u, dsl_hyp1f1, dsl_hyp2f1, factorial_f64,
+    ln_gamma_abs, parse_bessel_order,
 };
 
 pub(in crate::dsl) trait CurveTransformHost {
@@ -37,153 +37,48 @@ struct VmScratch {
     stack: Vec<f64>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ExplicitFitBudgetState {
-    used_vm_ops: usize,
-    max_vm_ops: usize,
-    report_max_vm_ops: usize,
-    exceeded: bool,
-}
-
 thread_local! {
     static VM_SCRATCH: RefCell<VmScratch> = RefCell::new(VmScratch {
         locals: Vec::with_capacity(16),
         stack: Vec::with_capacity(32),
     });
-    static ACTIVE_EXPLICIT_BUDGET: RefCell<Option<ExplicitFitBudgetState>> = const { RefCell::new(None) };
+    static ACTIVE_EXPLICIT_BUDGET: RefCell<Option<BudgetState<1>>> = const { RefCell::new(None) };
     static EXPLICIT_BUDGET_CAP_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
 }
 
+const EXPLICIT_BUDGET: ScopedBudget<1> = ScopedBudget::new(&ACTIVE_EXPLICIT_BUDGET, &EXPLICIT_BUDGET_CAP_OVERRIDE);
+
 /// RAII scope bounding total explicit DSL VM operations across a single nonlinear fit execution.
 pub(crate) struct ExplicitFitBudgetGuard {
-    prev: Option<ExplicitFitBudgetState>,
-    clamped_to_parent: bool,
-}
-
-impl Drop for ExplicitFitBudgetGuard {
-    fn drop(&mut self) {
-        let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
-            if let Ok(mut cell) = slot.try_borrow_mut() {
-                let child = *cell;
-                *cell = match (self.prev, child) {
-                    (Some(mut parent), Some(c)) => {
-                        parent.used_vm_ops = parent.used_vm_ops.saturating_add(c.used_vm_ops);
-                        let child_exceeded_parent = c.exceeded && self.clamped_to_parent;
-                        if parent.exceeded || child_exceeded_parent || parent.used_vm_ops > parent.max_vm_ops {
-                            parent.exceeded = true;
-                        }
-                        Some(parent)
-                    }
-                    (prev, _) => prev,
-                };
-            }
-        });
-    }
+    _inner: ScopedBudgetGuard<1>,
 }
 
 /// RAII test hook capping the per-fit explicit DSL VM budget on the current thread.
 #[doc(hidden)]
 pub struct ExplicitFitBudgetOverrideGuard {
-    prev: Option<usize>,
-}
-
-impl Drop for ExplicitFitBudgetOverrideGuard {
-    fn drop(&mut self) {
-        let _ = EXPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-            if let Ok(mut cell) = slot.try_borrow_mut() {
-                *cell = self.prev;
-            }
-        });
-    }
+    _inner: BudgetOverrideGuard,
 }
 
 /// Temporarily cap the fit-wide explicit DSL VM budget on the current thread (intended for tests).
 #[doc(hidden)]
 pub fn enter_explicit_fit_budget_override(limit: usize) -> ExplicitFitBudgetOverrideGuard {
-    let mut prev = None;
-    let _ = EXPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = cell.replace(limit);
-        }
-    });
-    ExplicitFitBudgetOverrideGuard { prev }
+    ExplicitFitBudgetOverrideGuard { _inner: EXPLICIT_BUDGET.enter_override(limit) }
 }
 
 pub(crate) fn enter_explicit_fit_budget(limit: usize) -> ExplicitFitBudgetGuard {
-    let mut effective_limit = limit;
-    let _ = EXPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(cap) = *cell
-        {
-            effective_limit = effective_limit.min(cap);
-        }
-    });
-    let mut prev = None;
-    let mut clamped_to_parent = false;
-    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = *cell;
-            let (max_vm_ops, report_max_vm_ops, exceeded) = if let Some(parent) = prev {
-                let parent_remaining = if parent.exceeded { 0 } else { parent.max_vm_ops.saturating_sub(parent.used_vm_ops) };
-                if parent.exceeded || effective_limit >= parent_remaining {
-                    clamped_to_parent = true;
-                    (parent_remaining, parent.report_max_vm_ops, parent.exceeded)
-                } else {
-                    (effective_limit, effective_limit, false)
-                }
-            } else {
-                (effective_limit, effective_limit, false)
-            };
-            *cell = Some(ExplicitFitBudgetState { used_vm_ops: 0, max_vm_ops, report_max_vm_ops, exceeded });
-        }
-    });
-    ExplicitFitBudgetGuard { prev, clamped_to_parent }
+    ExplicitFitBudgetGuard { _inner: EXPLICIT_BUDGET.enter(limit) }
 }
 
 pub(crate) fn explicit_fit_budget_exceeded() -> Option<usize> {
-    let mut out = None;
-    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(state) = *cell
-            && state.exceeded
-        {
-            out = Some(state.report_max_vm_ops);
-        }
-    });
-    out
+    EXPLICIT_BUDGET.exceeded()
 }
 
 pub(in crate::dsl) fn explicit_fit_remaining_budget() -> Option<usize> {
-    let mut out = None;
-    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(state) = *cell
-        {
-            out = Some(if state.exceeded { 0 } else { state.max_vm_ops.saturating_sub(state.used_vm_ops) });
-        }
-    });
-    out
+    EXPLICIT_BUDGET.remaining().map(|[rem]| rem)
 }
 
 pub(in crate::dsl) fn consume_explicit_fit_vm_ops(ops: usize) -> bool {
-    let mut allowed = true;
-    let _ = ACTIVE_EXPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut()
-            && let Some(state) = cell.as_mut()
-        {
-            if state.exceeded {
-                allowed = false;
-            } else {
-                let next_vm_ops = state.used_vm_ops.saturating_add(ops);
-                state.used_vm_ops = next_vm_ops;
-                if next_vm_ops > state.max_vm_ops {
-                    state.exceeded = true;
-                    allowed = false;
-                }
-            }
-        }
-    });
-    allowed
+    EXPLICIT_BUDGET.consume([ops])
 }
 
 pub(in crate::dsl) fn eval_bytecode_counted(
@@ -645,40 +540,28 @@ pub(in crate::dsl) fn eval_builtin_counted(bf: BuiltinFn, a: &[f64], max_work: u
 }
 
 fn eval_special_or_dist_builtin(bf: BuiltinFn, a: &[f64], max_work: usize) -> (Option<f64>, usize) {
+    let (res, work, exceeded) = with_math_work_budget(max_work, || eval_simple_special_or_dist(bf, a));
+    if exceeded { (None, max_work.saturating_add(1)) } else { (res, work.max(1)) }
+}
+
+fn eval_bessel_or_hypergeom(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
     match bf {
-        BuiltinFn::BesselJn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_jn_counted(n, a[1], max_work)
-        }
-        BuiltinFn::BesselYn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_yn_counted(n, a[1], max_work)
-        }
-        BuiltinFn::BesselI0 => bessel_i0_counted(a[0], max_work),
-        BuiltinFn::BesselI1 => bessel_i1_counted(a[0], max_work),
-        BuiltinFn::BesselIn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_in_counted(n, a[1], max_work)
-        }
-        BuiltinFn::BesselKn => {
-            let Some(n) = parse_bessel_order(a[0]) else {
-                return (None, 1);
-            };
-            bessel_kn_counted(n, a[1], max_work)
-        }
-        BuiltinFn::Hyp1F1 => hyp1f1_counted(a[0], a[1], a[2], max_work),
-        BuiltinFn::Hyp2F1 => hyp2f1_counted(a[0], a[1], a[2], a[3], max_work),
-        BuiltinFn::ConfluentU => confluent_u_counted(a[0], a[1], a[2], max_work),
-        other => {
-            let (res, work, exceeded) = with_math_work_budget(max_work, || eval_simple_special_or_dist(other, a));
-            if exceeded { (None, max_work.saturating_add(1)) } else { (res, work.max(1)) }
-        }
+        BuiltinFn::BesselJ0 => dsl_bessel_j(0, a[0]),
+        BuiltinFn::BesselJ1 => dsl_bessel_j(1, a[0]),
+        BuiltinFn::BesselJn => dsl_bessel_j(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselY0 => dsl_bessel_y(0, a[0]),
+        BuiltinFn::BesselY1 => dsl_bessel_y(1, a[0]),
+        BuiltinFn::BesselYn => dsl_bessel_y(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselI0 => dsl_bessel_i(0, a[0]),
+        BuiltinFn::BesselI1 => dsl_bessel_i(1, a[0]),
+        BuiltinFn::BesselIn => dsl_bessel_i(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::BesselK0 => dsl_bessel_k(0, a[0]),
+        BuiltinFn::BesselK1 => dsl_bessel_k(1, a[0]),
+        BuiltinFn::BesselKn => dsl_bessel_k(parse_bessel_order(a[0])?, a[1]),
+        BuiltinFn::Hyp1F1 => dsl_hyp1f1(a[0], a[1], a[2]),
+        BuiltinFn::Hyp2F1 => dsl_hyp2f1(a[0], a[1], a[2], a[3]),
+        BuiltinFn::ConfluentU => dsl_confluent_u(a[0], a[1], a[2]),
+        _ => None,
     }
 }
 
@@ -732,62 +615,11 @@ fn eval_simple_special_or_dist(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
         BuiltinFn::LnGamma => ln_gamma_abs(a[0])?,
         BuiltinFn::Beta => beta(a[0], a[1]).ok()?,
         BuiltinFn::Digamma => digamma(a[0]).ok()?,
-        BuiltinFn::BesselJ0 => bessel_j0(a[0]),
-        BuiltinFn::BesselJ1 => bessel_j1(a[0]),
-        BuiltinFn::BesselY0 => bessel_y0(a[0])?,
-        BuiltinFn::BesselY1 => bessel_y1(a[0])?,
-        BuiltinFn::BesselK0 => bessel_k0(a[0])?,
-        BuiltinFn::BesselK1 => bessel_k1(a[0])?,
-        _ => return None,
+        other => eval_bessel_or_hypergeom(other, a)?,
     };
     Some(val)
 }
 
 fn unreachable_is_defined(x: f64) -> f64 {
     if x.is_finite() { 1.0 } else { 0.0 }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_explicit_fit_budget_guards_propagate_usage_without_resetting() {
-        let _outer = enter_explicit_fit_budget(100);
-        assert_eq!(explicit_fit_remaining_budget(), Some(100));
-
-        {
-            let _child1 = enter_explicit_fit_budget(1_000);
-            assert_eq!(explicit_fit_remaining_budget(), Some(100));
-            assert!(consume_explicit_fit_vm_ops(45));
-            assert_eq!(explicit_fit_remaining_budget(), Some(55));
-        }
-        assert_eq!(explicit_fit_remaining_budget(), Some(55));
-        assert_eq!(explicit_fit_budget_exceeded(), None);
-
-        {
-            let _tight_child = enter_explicit_fit_budget(20);
-            assert_eq!(explicit_fit_remaining_budget(), Some(20));
-            assert!(!consume_explicit_fit_vm_ops(25));
-            assert_eq!(explicit_fit_budget_exceeded(), Some(20));
-        }
-        assert_eq!(explicit_fit_remaining_budget(), Some(30));
-        assert_eq!(explicit_fit_budget_exceeded(), None);
-
-        {
-            let _child3 = enter_explicit_fit_budget(1_000);
-            assert_eq!(explicit_fit_remaining_budget(), Some(30));
-            assert!(!consume_explicit_fit_vm_ops(35));
-            assert_eq!(explicit_fit_budget_exceeded(), Some(100));
-        }
-        assert_eq!(explicit_fit_remaining_budget(), Some(0));
-        assert_eq!(explicit_fit_budget_exceeded(), Some(100));
-
-        {
-            let _child4 = enter_explicit_fit_budget(1_000);
-            assert_eq!(explicit_fit_remaining_budget(), Some(0));
-            assert_eq!(explicit_fit_budget_exceeded(), Some(100));
-            assert!(!consume_explicit_fit_vm_ops(1));
-        }
-    }
 }

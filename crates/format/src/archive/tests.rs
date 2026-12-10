@@ -513,9 +513,9 @@ fn v10_estimation_volcano_and_bootstrap_distributions_roundtrip_and_migration() 
     };
     doc.add_graph_sheet(gs).unwrap();
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     let bytes = super::save_project_bytes(&doc).unwrap();
     let reopened = super::open_project_bytes(&bytes).unwrap();
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.graph_sheets[0].spec.estimation, doc.graph_sheets[0].spec.estimation);
     assert_eq!(reopened.graph_sheets[0].spec.volcano, doc.graph_sheets[0].spec.volcano);
     assert_eq!(reopened.result_sheets[0].bootstrap_distributions, doc.result_sheets[0].bootstrap_distributions);
@@ -534,7 +534,7 @@ fn v10_estimation_volcano_and_bootstrap_distributions_roundtrip_and_migration() 
     let mig_doc: ProjectDocument = serde_json::from_value(migrated).unwrap();
     assert!(mig_doc.graph_sheets[0].spec.estimation.paired_lines);
 
-    // Forward version v11 must be rejected cleanly.
+    // Forward version (`CURRENT_SCHEMA_VERSION + 1`) must be rejected cleanly.
     let future_val = serde_json::json!({ "schema_version": CURRENT_SCHEMA_VERSION + 1 });
     assert!(super::migration::migrate_document_json(future_val, CURRENT_SCHEMA_VERSION + 1).is_err());
 }
@@ -545,7 +545,6 @@ fn schema_v10_extract_role_bindings_roundtrip_v9_migration_and_v11_refusal() {
         AnalysisKind, AnalysisSpec, ExtractColumnRef, ExtractRoleBindings, MultipleVariablesTable, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
     let mut doc = ProjectDocument::new("V10 Extract Roles").unwrap();
     let mv = MultipleVariablesTable::new(4, 2).unwrap();
     doc.add_data_sheet(DataSheet::new("mv-1", "Long Data", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
@@ -577,7 +576,7 @@ fn schema_v10_extract_role_bindings_roundtrip_v9_migration_and_v11_refusal() {
 
     let bytes = super::save_project_bytes(&doc).unwrap();
     let reopened = super::open_project_bytes(&bytes).unwrap();
-    assert_eq!(reopened.schema_version, 11);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(
         reopened.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
@@ -593,24 +592,26 @@ fn schema_v10_extract_role_bindings_roundtrip_v9_migration_and_v11_refusal() {
         })
     );
 
-    // v9 -> v10 -> v11 migration leaves SelectAndTransform.roles as None.
+    // v9 -> CURRENT_SCHEMA_VERSION migration leaves SelectAndTransform.roles as None.
     let mut v9_val = serde_json::to_value(&doc).unwrap();
     v9_val["schema_version"] = serde_json::json!(9);
     v9_val["result_sheets"][0]["analysis"]["kind"]["Transform"]["SelectAndTransform"].as_object_mut().unwrap().remove("roles");
     let migrated_v9 = super::migration::migrate_document_json(v9_val, 9).unwrap();
     let mig_v9_doc: ProjectDocument = serde_json::from_value(migrated_v9).unwrap();
-    assert_eq!(mig_v9_doc.schema_version, 11);
+    assert_eq!(mig_v9_doc.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(matches!(
         &mig_v9_doc.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: None, .. })
     ));
 
-    // v12 must be rejected with UnsupportedSchemaVersion.
-    let mut v12_val = serde_json::to_value(&doc).unwrap();
-    v12_val["schema_version"] = serde_json::json!(12);
+    // Forward version (`CURRENT_SCHEMA_VERSION + 1`) must be rejected with UnsupportedSchemaVersion.
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&doc).unwrap();
+    future_val["schema_version"] = serde_json::json!(future_ver);
     assert!(matches!(
-        super::migration::migrate_document_json(v12_val, 12),
-        Err(crate::error::FormatError::UnsupportedSchemaVersion { version: 12, max_supported: 11 })
+        super::migration::migrate_document_json(future_val, future_ver),
+        Err(crate::error::FormatError::UnsupportedSchemaVersion { version, max_supported })
+            if version == future_ver && max_supported == CURRENT_SCHEMA_VERSION
     ));
 }
 
@@ -806,4 +807,301 @@ fn overwrite_preflight_streams_large_padded_document_and_accepts_just_below_limi
     ensure_existing_archive_not_newer_bytes(&ok_zip).unwrap();
     let reopened = open_project_bytes(&ok_zip).unwrap();
     assert_eq!(reopened, doc);
+}
+
+#[test]
+fn concurrent_unpacked_project_saves_serialize_cleanly_without_torn_state() {
+    use std::sync::{Arc, Barrier};
+
+    let root = std::env::temp_dir().join(format!("cb-unpacked-concurrent-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let proj_dir = Arc::new(root.join("shared.curvebook.d"));
+
+    // Build 6 distinct valid documents with different titles and sheet sets so staging,
+    // `.curvebook.tx/` markers, renames, and stale-CSV pruning all actively contend.
+    let docs: Vec<ProjectDocument> = (0_usize..6)
+        .map(|i| {
+            let mut d = ProjectDocument::new(format!("Writer {i}")).unwrap();
+            d.add_data_sheet(test_col_sheet(&format!("sheet_{i}_a"), &format!("Col {i}A"), (i + 1) as f64)).unwrap();
+            if i % 2 == 0 {
+                d.add_data_sheet(test_col_sheet(&format!("sheet_{i}_b"), &format!("Col {i}B"), (i + 10) as f64)).unwrap();
+            }
+            d
+        })
+        .collect();
+    save_project_unpacked_dir(&docs[0], &proj_dir).unwrap();
+
+    let barrier = Arc::new(Barrier::new(docs.len()));
+    let mut handles = Vec::new();
+    for doc in &docs {
+        let doc = doc.clone();
+        let dir = Arc::clone(&proj_dir);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            for _ in 0..4 {
+                save_project_unpacked_dir(&doc, &dir)?;
+            }
+            Ok::<(), crate::FormatError>(())
+        }));
+    }
+
+    for h in handles {
+        h.join().expect("writer thread must not panic").expect("concurrent unpacked save must serialize cleanly");
+    }
+    assert!(!proj_dir.join(UNPACKED_TX_DIR).exists(), "no stale .curvebook.tx directory may remain");
+    let (reopened, warnings, fp) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&proj_dir).unwrap();
+    assert!(warnings.is_empty());
+    assert!(fp.is_some());
+    assert!(docs.iter().any(|candidate| candidate == &reopened), "reopened unpacked dir must match one complete writer snapshot");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_pass_open_fingerprints_match_on_disk_for_packed_and_unpacked() {
+    use curvebook_platform::{ConfinedDir, FileFingerprint, WorkdirGuard};
+
+    let root = std::env::temp_dir().join(format!("cb-single-pass-open-fp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mut doc = ProjectDocument::new("Single Pass FP").unwrap();
+    doc.add_data_sheet(test_col_sheet("sheet-a", "A", 7.25)).unwrap();
+
+    // 1. Packed archive: open_project_file_with_warnings_and_fingerprint matches FileFingerprint::capture and WorkdirGuard read.
+    let packed_path = root.join("study.curvebook");
+    super::save_project_file(&packed_path, &doc).unwrap();
+    let (opened_packed, packed_warnings, packed_fp) = super::open_project_file_with_warnings_and_fingerprint(&packed_path).unwrap();
+    assert_eq!(opened_packed, doc);
+    assert!(packed_warnings.is_empty());
+    assert_eq!(Some(packed_fp.clone()), FileFingerprint::capture(&packed_path).unwrap());
+
+    let wg = WorkdirGuard::new(&root).unwrap();
+    let (wg_bytes, wg_fp) = wg.read_regular_file_bytes_with_fingerprint("study.curvebook", super::MAX_ARCHIVE_FILE_BYTES).unwrap();
+    assert_eq!(wg_fp, packed_fp);
+    assert_eq!(super::open_project_bytes(&wg_bytes).unwrap(), doc);
+
+    // 2. Unpacked directory: ambient and confined single-pass open fingerprints agree and track manifest + document + CSV bytes.
+    let unpacked_dir = root.join("study.curvebook.d");
+    save_project_unpacked_dir(&doc, &unpacked_dir).unwrap();
+    let (opened_unpacked, unpacked_warnings, unpacked_fp) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&unpacked_dir).unwrap();
+    assert_eq!(opened_unpacked, doc);
+    assert!(unpacked_warnings.is_empty());
+    let fp_ambient = unpacked_fp.expect("unpacked open must return fingerprint");
+
+    let confined = ConfinedDir::open_ambient(&unpacked_dir).unwrap();
+    let (opened_confined, _, fp_confined) = super::open_project_unpacked_dir_in_with_warnings_and_fingerprint(&confined).unwrap();
+    assert_eq!(opened_confined, doc);
+    assert_eq!(fp_confined, Some(fp_ambient.clone()));
+
+    let expected_len = std::fs::metadata(unpacked_dir.join(MANIFEST_PATH)).unwrap().len()
+        + std::fs::metadata(unpacked_dir.join(DOCUMENT_PATH)).unwrap().len()
+        + std::fs::metadata(unpacked_dir.join("sheets/sheet-a.csv")).unwrap().len();
+    assert_eq!(fp_ambient.len, expected_len);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn test_png_image_asset(seed: u8) -> curvebook_doc::ProjectImageAsset {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    let mut img = RgbaImage::new(16, 16);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = Rgba([seed.wrapping_add((x * 13) as u8), seed.wrapping_add((y * 17) as u8), ((x ^ y) as u8).wrapping_mul(11), 255]);
+    }
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png).unwrap();
+    crate::ingest_image_asset(&png_bytes).unwrap()
+}
+
+fn assert_delta_tx_layout(dir: &std::path::Path, asset_rel: &str) {
+    let tx_next = dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR);
+    let tx_prev = dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_PREV_DIR);
+
+    // Unchanged multi-byte asset and unchanged sheet must NOT be duplicated into `.curvebook.tx/`.
+    assert!(!tx_next.join(asset_rel).exists(), "unchanged asset must not be copied into tx/next");
+    assert!(!tx_prev.join(asset_rel).exists(), "unchanged asset must not be copied into tx/prev");
+    assert!(!tx_next.join("sheets/sheet-unchanged.csv").exists(), "unchanged sheet must not be copied into tx/next");
+    assert!(!tx_prev.join("sheets/sheet-unchanged.csv").exists(), "unchanged sheet must not be copied into tx/prev");
+
+    // Modified/added/deleted entries must be recorded precisely in their delta snapshots.
+    assert!(tx_next.join(MANIFEST_PATH).is_file());
+    assert!(tx_prev.join(MANIFEST_PATH).is_file());
+    assert!(tx_next.join(DOCUMENT_PATH).is_file());
+    assert!(tx_prev.join(DOCUMENT_PATH).is_file());
+    assert!(tx_next.join("sheets/sheet-modified.csv").is_file());
+    assert!(tx_prev.join("sheets/sheet-modified.csv").is_file());
+    assert!(tx_next.join("sheets/sheet-added.csv").is_file());
+    assert!(!tx_prev.join("sheets/sheet-added.csv").exists());
+    assert!(!tx_next.join("sheets/sheet-deleted.csv").exists());
+    assert!(tx_prev.join("sheets/sheet-deleted.csv").is_file());
+}
+
+#[test]
+fn unpacked_incremental_delta_overlay_skips_unchanged_assets_and_preserves_recovery_and_fingerprint_parity() {
+    let dir = std::env::temp_dir().join(format!("cb-unpacked-delta-overlay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let png_asset = test_png_image_asset(7);
+    let asset_rel = format!("assets/{}.{}", png_asset.asset_id, png_asset.media_type.extension());
+
+    let mut doc_v1 = ProjectDocument::new("Delta Gen 1").unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-unchanged", "Keep", 11.0)).unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-modified", "Edit", 22.0)).unwrap();
+    doc_v1.add_data_sheet(test_col_sheet("sheet-deleted", "Drop", 33.0)).unwrap();
+    doc_v1.image_assets.push(png_asset.clone());
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+
+    // No-op re-save must succeed without leaving any tx directory.
+    save_project_unpacked_dir(&doc_v1, &dir).unwrap();
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+
+    // Build v2 keeping the PNG asset and `sheet-unchanged` untouched, modifying `sheet-modified`,
+    // removing `sheet-deleted`, and adding `sheet-added`.
+    let mut doc_v2 = ProjectDocument::new("Delta Gen 2").unwrap();
+    doc_v2.add_data_sheet(test_col_sheet("sheet-unchanged", "Keep", 11.0)).unwrap();
+    doc_v2.add_data_sheet(test_col_sheet("sheet-modified", "Edit", 99.5)).unwrap();
+    doc_v2.add_data_sheet(test_col_sheet("sheet-added", "New", 44.0)).unwrap();
+    doc_v2.image_assets.push(png_asset);
+
+    // Simulate crash after committing `document.json` + changed/added CSVs, before `manifest.json`.
+    let err = save_project_unpacked_dir_driven(&doc_v2, &dir, |rel| {
+        if rel == MANIFEST_PATH { MidCommitDirective::SimulateCrash } else { MidCommitDirective::Proceed }
+    })
+    .unwrap_err();
+    assert!(matches!(err, crate::FormatError::Io(_)));
+    assert_delta_tx_layout(&dir, &asset_rel);
+
+    // Mid-tx overlay open must recover exact `doc_v2` and produce a valid single-pass fingerprint.
+    assert!(is_unpacked_project_dir(&dir));
+    let (reopened_mid, warnings_mid, fp_mid) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&dir).unwrap();
+    assert_eq!(reopened_mid, doc_v2);
+    assert!(warnings_mid.is_empty());
+    let fp_mid = fp_mid.expect("mid-tx overlay open must compute combined fingerprint");
+
+    // Corrupting `tx/next/document.json` must fall back through delta `tx/prev` + untouched `root`
+    // and reconstruct exact `doc_v1` (including deleted sheet + untouched asset).
+    let tx_next_doc = dir.join(UNPACKED_TX_DIR).join(UNPACKED_TX_NEXT_DIR).join(DOCUMENT_PATH);
+    let saved_next_doc = std::fs::read(&tx_next_doc).unwrap();
+    std::fs::write(&tx_next_doc, b"{corrupt").unwrap();
+    let (reopened_prev, warnings_prev, fp_prev) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&dir).unwrap();
+    assert_eq!(reopened_prev, doc_v1);
+    assert!(warnings_prev.is_empty());
+    assert!(fp_prev.is_some());
+    std::fs::write(&tx_next_doc, saved_next_doc).unwrap();
+
+    // Re-saving `doc_v2` reconciles the pending delta tx cleanly, prunes `sheet-deleted.csv`,
+    // and produces content-identical fingerprint (`len` + `sha256`) to the mid-tx overlay open.
+    save_project_unpacked_dir(&doc_v2, &dir).unwrap();
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    assert!(!dir.join("sheets/sheet-deleted.csv").exists());
+    assert!(dir.join("sheets/sheet-added.csv").is_file());
+    assert!(dir.join(&asset_rel).is_file());
+
+    let (reopened_after, warnings_after, fp_after) = super::open_project_unpacked_dir_with_warnings_and_fingerprint(&dir).unwrap();
+    assert_eq!(reopened_after, doc_v2);
+    assert!(warnings_after.is_empty());
+    let fp_after = fp_after.expect("post-reconcile open must compute combined fingerprint");
+    assert_eq!(fp_after.len, fp_mid.len);
+    assert_eq!(fp_after.sha256, fp_mid.sha256);
+
+    // Mid-commit rollback on a subsequent delta save must cleanly restore `doc_v2`.
+    let mut doc_v3 = doc_v2.clone();
+    doc_v3.title = String::from("Delta Gen 3");
+    doc_v3.add_data_sheet(test_col_sheet("sheet-rollback", "Rollback", 55.0)).unwrap();
+    let rollback_err = save_project_unpacked_dir_with_hook(&doc_v3, &dir, |rel| {
+        if rel == MANIFEST_PATH { Err(std::io::Error::other("simulated disk failure")) } else { Ok(()) }
+    })
+    .unwrap_err();
+    assert!(matches!(rollback_err, crate::FormatError::Io(_)));
+    assert!(!dir.join(UNPACKED_TX_DIR).exists());
+    assert!(!dir.join("sheets/sheet-rollback.csv").exists());
+    assert_eq!(open_project_unpacked_dir(&dir).unwrap(), doc_v2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_project_bytes_borrows_assets_with_precomputed_crc_and_enforces_strict_checkpoints() {
+    use std::borrow::Cow;
+
+    use super::ArchiveKind;
+    use super::io::build_archive_entries;
+    use super::validation::validate_checkpoints_strict;
+    use super::{native_archive_zip_limits, open_project_bytes, save_project_bytes};
+    use crate::zip::ZipWriter;
+
+    let png_asset = test_png_image_asset(42);
+    let mut snapshot_doc = ProjectDocument::new("Checkpoint Baseline").unwrap();
+    snapshot_doc.add_data_sheet(test_col_sheet("sheet-base", "Base", 3.5)).unwrap();
+    let snapshot_json = serde_json::to_string(&snapshot_doc).unwrap();
+
+    let mut doc = snapshot_doc.clone();
+    doc.title = String::from("Borrowed Asset Save");
+    doc.image_assets.push(png_asset);
+    doc.checkpoints.push(curvebook_doc::NamedCheckpoint {
+        id: String::from("cp-1"),
+        name: String::from("Baseline"),
+        note: String::from("Before edit"),
+        created_utc: String::from("2026-12-09T12:00:00Z"),
+        snapshot_json: snapshot_json.clone(),
+    });
+
+    // Verify `build_archive_entries` borrows image asset bytes directly (zero clone) and carries precomputed CRCs.
+    let entries = build_archive_entries(&doc, ArchiveKind::Project).unwrap();
+    let asset_entry = entries.iter().find(|entry| entry.path.starts_with("assets/")).expect("asset entry must exist");
+    assert!(matches!(asset_entry.bytes, Cow::Borrowed(_)), "image asset entry must borrow without cloning");
+    assert!(
+        std::ptr::eq(asset_entry.bytes.as_ptr(), doc.image_assets[0].bytes.as_ptr()),
+        "borrowed asset slice must point directly into doc.image_assets[0].bytes"
+    );
+    assert_eq!(asset_entry.crc32, Some(crc32fast::hash(&doc.image_assets[0].bytes)));
+    for entry in &entries {
+        if entry.path != MANIFEST_PATH {
+            assert_eq!(entry.crc32, Some(crc32fast::hash(entry.bytes.as_ref())), "entry `{}` CRC must match payload", entry.path);
+        }
+    }
+
+    // Verify `save_project_bytes` matches standard owned `ZipWriter` byte-for-byte and round-trips cleanly.
+    let mut reference_writer = ZipWriter::with_limits(native_archive_zip_limits());
+    for entry in &entries {
+        reference_writer.add_file(&entry.path, entry.bytes.as_ref().to_vec()).unwrap();
+    }
+    let reference_zip = reference_writer.finish().unwrap();
+    let saved_zip = save_project_bytes(&doc).unwrap();
+    assert_eq!(saved_zip, reference_zip, "zero-clone precomputed-CRC save_project_bytes must be byte-identical");
+    assert_eq!(open_project_bytes(&saved_zip).unwrap(), doc);
+
+    // Verify read-only `validate_checkpoints_strict` and `save_project_bytes` strictly reject invalid checkpoints.
+    assert!(validate_checkpoints_strict(&doc.checkpoints).is_ok());
+
+    let mut dup_doc = doc.clone();
+    dup_doc.checkpoints.push(doc.checkpoints[0].clone());
+    assert!(matches!(validate_checkpoints_strict(&dup_doc.checkpoints), Err(crate::FormatError::Json(_))));
+    assert!(matches!(save_project_bytes(&dup_doc), Err(crate::FormatError::Json(_))));
+
+    let mut long_id_doc = doc.clone();
+    long_id_doc.checkpoints[0].id = "x".repeat(curvebook_doc::error::MAX_SHEET_ID_BYTES + 1);
+    assert!(matches!(
+        validate_checkpoints_strict(&long_id_doc.checkpoints),
+        Err(crate::FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { .. }))
+    ));
+    assert!(matches!(save_project_bytes(&long_id_doc), Err(crate::FormatError::Doc(curvebook_doc::DocError::InvalidIdentifier { .. }))));
+
+    let mut empty_id_doc = doc.clone();
+    empty_id_doc.checkpoints[0].id = String::from("   ");
+    assert!(matches!(validate_checkpoints_strict(&empty_id_doc.checkpoints), Err(crate::FormatError::Doc(curvebook_doc::DocError::EmptyIdentifier))));
+
+    let mut nested_doc = doc.clone();
+    nested_doc.checkpoints[0].snapshot_json = serde_json::to_string(&doc).unwrap();
+    assert!(matches!(validate_checkpoints_strict(&nested_doc.checkpoints), Err(crate::FormatError::Json(_))));
+    assert!(matches!(save_project_bytes(&nested_doc), Err(crate::FormatError::Json(_))));
+
+    let mut corrupt_cp_doc = doc.clone();
+    corrupt_cp_doc.checkpoints[0].snapshot_json = String::from("{not-valid-json");
+    assert!(validate_checkpoints_strict(&corrupt_cp_doc.checkpoints).is_err());
+    assert!(save_project_bytes(&corrupt_cp_doc).is_err());
 }

@@ -259,6 +259,64 @@ pub fn resolve_data_sheet<'a>(doc: &'a ProjectDocument, id: &curvebook_doc::Shee
 }
 
 /// Resolve a [`curvebook_doc::DataSheet`] for `id`, checking top-level `data_sheets` first, then
+/// an [`curvebook_doc::ResultStatus::UpToDate`] non-imported
+/// [`curvebook_doc::ResultSheet::analyzable_data`], and walking upstream `analysis.source_sheet_id`
+/// links iteratively with cycle protection only when `analyzable_data` is `None`.
+///
+/// When `warnings` is `Some`, appends deduplicated `"failed_result_sheet"` or
+/// `"pending_analysis_result"` warnings if resolution stops at a `Failed` or `Dirty` result sheet.
+/// Returns `None` if `id` (or any intermediate result sheet along the chain) is
+/// [`curvebook_doc::ResultStatus::Dirty`], [`curvebook_doc::ResultStatus::Failed`],
+/// or an imported snapshot (`res.provenance.is_imported()` or `Imported`/`ImportedStale`),
+/// or if a dependency cycle is encountered (`GAP-01-03` / `R19.5`).
+#[must_use]
+pub fn resolve_data_sheet_or_upstream_with_warnings<'a>(
+    doc: &'a ProjectDocument,
+    id: &curvebook_doc::SheetId,
+    mut warnings: Option<&mut Vec<ChartWarning>>,
+) -> Option<&'a curvebook_doc::DataSheet> {
+    let mut visited = std::collections::HashSet::new();
+    let mut cursor = id;
+    while visited.insert(cursor) {
+        if let Some(ds) = doc.data_sheet(cursor) {
+            return Some(ds);
+        }
+        let res = doc.result_sheet(cursor)?;
+        if res.provenance.is_imported() {
+            return None;
+        }
+        match &res.status {
+            curvebook_doc::ResultStatus::UpToDate => {}
+            curvebook_doc::ResultStatus::Failed { .. } => {
+                if let Some(warn_list) = warnings.as_deref_mut() {
+                    let msg = format!("result sheet '{}' failed; omitted stale analysis results", res.id);
+                    if !warn_list.iter().any(|w| w.code == "failed_result_sheet" && w.message == msg) {
+                        warn_list.push(ChartWarning::new("failed_result_sheet", msg));
+                    }
+                }
+                return None;
+            }
+            curvebook_doc::ResultStatus::Dirty => {
+                if let Some(warn_list) = warnings.as_deref_mut() {
+                    let msg = format!("result sheet '{}' is pending recalculation; omitted stale analysis results", res.id);
+                    if !warn_list.iter().any(|w| w.code == "pending_analysis_result" && w.message == msg) {
+                        warn_list.push(ChartWarning::new("pending_analysis_result", msg));
+                    }
+                }
+                return None;
+            }
+            curvebook_doc::ResultStatus::Imported | curvebook_doc::ResultStatus::ImportedStale => return None,
+        }
+        if let Some(analyzable) = res.analyzable_data.as_ref() {
+            return Some(analyzable);
+        }
+        let next = res.analysis.source_sheet_id.as_ref()?;
+        cursor = next;
+    }
+    None
+}
+
+/// Resolve a [`curvebook_doc::DataSheet`] for `id`, checking top-level `data_sheets` first, then
 /// an [`curvebook_doc::ResultStatus::UpToDate`] [`curvebook_doc::ResultSheet::analyzable_data`],
 /// and walking upstream `analysis.source_sheet_id` links iteratively with cycle protection only
 /// when `analyzable_data` is `None`.
@@ -268,23 +326,7 @@ pub fn resolve_data_sheet<'a>(doc: &'a ProjectDocument, id: &curvebook_doc::Shee
 /// or an imported snapshot, or if a dependency cycle is encountered (`GAP-01-03` / `R19.5`).
 #[must_use]
 pub fn resolve_data_sheet_or_upstream<'a>(doc: &'a ProjectDocument, id: &curvebook_doc::SheetId) -> Option<&'a curvebook_doc::DataSheet> {
-    let mut visited = std::collections::HashSet::new();
-    let mut cursor = id;
-    while visited.insert(cursor) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return Some(ds);
-        }
-        let res = doc.result_sheet(cursor)?;
-        if !res.is_computed_up_to_date() {
-            return None;
-        }
-        if let Some(analyzable) = res.analyzable_data.as_ref() {
-            return Some(analyzable);
-        }
-        let next = res.analysis.source_sheet_id.as_ref()?;
-        cursor = next;
-    }
-    None
+    resolve_data_sheet_or_upstream_with_warnings(doc, id, None)
 }
 
 /// Explicit opt-in compilation options for [`compile_graph_with_options`] (`R20.5`).

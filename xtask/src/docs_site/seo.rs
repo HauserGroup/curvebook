@@ -1,5 +1,6 @@
 //! Search-engine and social metadata for the GitHub Pages site (`R12.8`, `R12.10`):
-//! `sitemap.xml`, `llms.txt`, `llms-full.txt`, canonical links, Open Graph tags, and custom-domain helpers.
+//! `sitemap.xml`, `llms.txt`, `llms-full.txt`, `agents.md`, `skill.md`,
+//! `.well-known/mcp/server-card.json`, canonical links, Open Graph tags, and custom-domain helpers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -7,9 +8,8 @@ use std::time::Duration;
 
 use curvebook_platform::write_atomic;
 
-use super::llms::{build_llms_full_txt, build_llms_txt};
-use crate::pages_site::parse_minor_dir_version;
-use crate::scan_util::{is_real_dir, is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, walk_html_open_tags, walk_rel_files};
+use super::llms::{MCP_SERVER_CARD_REL_PATH, build_agents_md, build_llms_full_txt, build_llms_txt, build_mcp_server_card_json, build_skill_md};
+use crate::scan_util::{is_real_dir, is_regular_file, parse_html_tag_attributes, walk_html_open_tags, walk_rel_files};
 
 pub use crate::pages_site::{CUSTOM_DOMAIN, LANDING_PAGES, SITE_BASE_URL};
 
@@ -74,10 +74,10 @@ pub fn build_sitemap_for_manual_pages(root: &Path, snapshot_sub: &str, manual_re
         } else {
             git_dates.get(&format!("docs/{rel}")).or(head_date.as_ref())
         };
-        if let Some(date) = lastmod {
-            out.push_str(&format!("  <url><loc>{}</loc><lastmod>{date}</lastmod></url>\n", published_url(rel)));
-        } else {
-            out.push_str(&format!("  <url><loc>{}</loc></url>\n", published_url(rel)));
+        let url = published_url(rel);
+        match lastmod {
+            Some(date) => out.push_str(&format!("  <url><loc>{url}</loc><lastmod>{date}</lastmod></url>\n")),
+            None => out.push_str(&format!("  <url><loc>{url}</loc></url>\n")),
         }
     }
     out.push_str("</urlset>\n");
@@ -144,8 +144,13 @@ pub fn build_sitemap_with_manual(root: &Path, manual_dir: Option<&Path>) -> Resu
                 return Err(format!("{}: symlinked {label} is forbidden in sitemap", p.display()));
             }
         }
-        let snapshot_sub =
-            if is_real_dir(&latest) && is_regular_file(&latest_m) { Some(String::from("latest")) } else { newest_snapshot_dir(&manual_root)? };
+        let snapshot_sub = if is_real_dir(&latest) && is_regular_file(&latest_m) {
+            Some(String::from("latest"))
+        } else if is_real_dir(&manual_root) {
+            super::verify::collect_snapshot_dirs(&manual_root, Some(" in sitemap"))?.pop().map(|(_, n)| n)
+        } else {
+            None
+        };
         if let Some(snapshot) = snapshot_sub {
             let (snap_root, mut snap_pages) = (manual_root.join(&snapshot), Vec::new());
             walk_rel_files(&snap_root, &snap_root, &|_| false, &|p| p.extension().is_some_and(|e| e == "html"), &mut snap_pages)?;
@@ -158,12 +163,12 @@ pub fn build_sitemap_with_manual(root: &Path, manual_dir: Option<&Path>) -> Resu
     build_sitemap_for_manual_pages(root, "latest", &[])
 }
 
-pub fn write_sitemap_into(root: &Path, manual_dir: Option<&Path>, out_dir: &Path) -> Result<usize, String> {
+pub fn write_sitemap_into(root: &Path, manual_dir: Option<&Path>, out_dir: &Path) -> Result<String, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     let xml = build_sitemap_with_manual(root, manual_dir)?;
     let path = out_dir.join("sitemap.xml");
     write_atomic(&path, xml.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
-    Ok(xml.matches("<url>").count())
+    Ok(xml)
 }
 
 pub fn write_not_found_page(root: &Path) -> Result<(), String> {
@@ -171,14 +176,41 @@ pub fn write_not_found_page(root: &Path) -> Result<(), String> {
     write_atomic(&root.join(NOT_FOUND_REL_PATH), html.as_bytes()).map_err(|e| format!("write {NOT_FOUND_REL_PATH}: {e}"))
 }
 
+#[cfg(test)]
 pub fn check_search_metadata_with_manual(root: &Path, manual_dir: Option<&Path>) -> Result<(), String> {
+    check_search_metadata_with_built(root, manual_dir, None)
+}
+
+pub(crate) fn check_search_metadata_with_built(
+    root: &Path,
+    manual_dir: Option<&Path>,
+    prebuilt: Option<&super::BuiltManualFiles>,
+) -> Result<(), String> {
     validate_site_config(SITE_BASE_URL, CUSTOM_DOMAIN)?;
     let generated_root =
         manual_dir.map(Path::to_path_buf).unwrap_or_else(|| crate::pages_site::default_manual_dir(root)).join(crate::pages_site::MANUAL_ROOT_SUBDIR);
+    let owned;
+    let files = match prebuilt {
+        Some(p) => p,
+        None => {
+            owned = super::BuiltManualFiles {
+                sitemap: build_sitemap_with_manual(root, manual_dir)?,
+                llms_txt: build_llms_txt(root)?,
+                llms_full: build_llms_full_txt(root)?,
+                agents_md: build_agents_md(root)?,
+                skill_md: build_skill_md(root)?,
+                mcp_server_card: build_mcp_server_card_json(root)?,
+            };
+            &owned
+        }
+    };
     for (name, expected, reason) in [
-        ("sitemap.xml", build_sitemap_with_manual(root, manual_dir)?, "is out of date with the published pages"),
-        ("llms.txt", build_llms_txt(root)?, "is out of date"),
-        ("llms-full.txt", build_llms_full_txt(root)?, "is out of date"),
+        ("sitemap.xml", files.sitemap.as_str(), "is out of date with the published pages"),
+        ("llms.txt", files.llms_txt.as_str(), "is out of date"),
+        ("llms-full.txt", files.llms_full.as_str(), "is out of date"),
+        ("agents.md", files.agents_md.as_str(), "is out of date"),
+        ("skill.md", files.skill_md.as_str(), "is out of date"),
+        (MCP_SERVER_CARD_REL_PATH, files.mcp_server_card.as_str(), "is out of date"),
     ] {
         let path = generated_root.join(name);
         let actual = std::fs::read_to_string(&path)
@@ -225,10 +257,8 @@ fn extract_seo_tags(page: &str, html: &str) -> Result<(Vec<String>, BTreeMap<Str
         } else if tag_lower == "meta" {
             let (mut key, mut content) = (None, None);
             for (k, v) in parse_html_tag_attributes(trimmed) {
-                if k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name") {
-                    if key.is_none() {
-                        key = Some(v.to_ascii_lowercase());
-                    }
+                if (k.eq_ignore_ascii_case("property") || k.eq_ignore_ascii_case("name")) && key.is_none() {
+                    key = Some(v.to_ascii_lowercase());
                 } else if k.eq_ignore_ascii_case("content") && content.replace(v).is_some() {
                     return Err(format!("docs/{page}: duplicate `content` attribute on `<meta>`"));
                 }
@@ -247,67 +277,39 @@ fn extract_seo_tags(page: &str, html: &str) -> Result<(Vec<String>, BTreeMap<Str
 }
 
 fn check_landing_page_social_meta(root: &Path, page: &str, expected_url: &str, metas: &BTreeMap<String, String>) -> Result<(), String> {
+    let meta_s = |k: &str| metas.get(k).map(String::as_str).unwrap_or("");
     for req in ["og:type", "og:title", "og:description", "og:url", "og:image", "og:image:alt", "og:image:width", "og:image:height", "twitter:card"] {
-        if metas.get(req).is_none_or(|v| v.trim().is_empty()) {
+        if meta_s(req).trim().is_empty() {
             return Err(format!("docs/{page}: missing or empty `<meta>` tag for `{req}`"));
         }
     }
     for dim in ["og:image:width", "og:image:height"] {
-        let raw = metas.get(dim).map(String::as_str).unwrap_or("");
-        if !raw.trim().parse::<u32>().is_ok_and(|n| n > 0) {
-            return Err(format!("docs/{page}: `{dim}` must be a positive integer, found `{raw}`"));
+        if !meta_s(dim).trim().parse::<u32>().is_ok_and(|n| n > 0) {
+            return Err(format!("docs/{page}: `{dim}` must be a positive integer, found `{}`", meta_s(dim)));
         }
     }
-    let actual_url = metas.get("og:url").map(String::as_str).unwrap_or("");
-    if actual_url != expected_url {
-        return Err(format!("docs/{page}: `og:url` is `{actual_url}`, expected `{expected_url}`"));
+    if meta_s("og:url") != expected_url {
+        return Err(format!("docs/{page}: `og:url` is `{}`, expected `{expected_url}`", meta_s("og:url")));
     }
-    let og_image = metas.get("og:image").map(String::as_str).unwrap_or("");
-    let Some(rel_img) = og_image.strip_prefix(SITE_BASE_URL) else {
-        return Err(format!("docs/{page}: `og:image` `{og_image}` must start with `{SITE_BASE_URL}`"));
-    };
+    let og_image = meta_s("og:image");
+    let rel_img =
+        og_image.strip_prefix(SITE_BASE_URL).ok_or_else(|| format!("docs/{page}: `og:image` `{og_image}` must start with `{SITE_BASE_URL}`"))?;
     let img_path = root.join("docs").join(rel_img);
     if !rel_img.starts_with("images/") || rel_img.split('/').any(|s| s.is_empty() || s == "..") || !is_regular_file(&img_path) {
         return Err(format!("docs/{page}: `og:image` `{og_image}` must point to an existing file under `docs/images/`"));
     }
-    // The declared dimensions must describe the actual image, or link previews crop or reject it (`R0.36`).
-    if rel_img.to_ascii_lowercase().ends_with(".png") {
-        let bytes = std::fs::read(&img_path).map_err(|e| format!("docs/{page}: read `docs/{rel_img}`: {e}"))?;
-        let (width, height) = crate::ico::png_dimensions(&bytes).map_err(|e| format!("docs/{page}: `og:image` `docs/{rel_img}`: {e}"))?;
-        for (dim, actual) in [("og:image:width", width), ("og:image:height", height)] {
-            let declared = metas.get(dim).map(String::as_str).unwrap_or("").trim();
-            if declared != actual.to_string() {
-                return Err(format!("docs/{page}: `{dim}` is `{declared}` but `docs/{rel_img}` is {width}x{height}"));
-            }
-        }
-    } else {
+    if !rel_img.to_ascii_lowercase().ends_with(".png") {
         return Err(format!("docs/{page}: `og:image` `docs/{rel_img}` must be a PNG so its declared dimensions can be checked"));
     }
-    Ok(())
-}
-
-fn newest_snapshot_dir(manual_dir: &Path) -> Result<Option<String>, String> {
-    if !is_real_dir(manual_dir) {
-        return Ok(None);
-    }
-    let mut best: Option<((u64, u64), String)> = None;
-    for path in read_dir_paths_sorted(manual_dir)? {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(ver) = parse_minor_dir_version(&name) {
-            let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-            if meta.file_type().is_symlink() {
-                return Err(format!("{}: symlinked snapshot directory is forbidden in sitemap", path.display()));
-            }
-            let manifest = path.join("manifest.json");
-            if std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err(format!("{}: symlinked `manifest.json` is forbidden in sitemap", manifest.display()));
-            }
-            if meta.file_type().is_dir() && is_regular_file(&manifest) && best.as_ref().is_none_or(|(b, _)| ver > *b) {
-                best = Some((ver, name));
-            }
+    let bytes = std::fs::read(&img_path).map_err(|e| format!("docs/{page}: read `docs/{rel_img}`: {e}"))?;
+    let (width, height) = crate::ico::png_dimensions(&bytes).map_err(|e| format!("docs/{page}: `og:image` `docs/{rel_img}`: {e}"))?;
+    for (dim, actual) in [("og:image:width", width), ("og:image:height", height)] {
+        let declared = meta_s(dim).trim();
+        if declared != actual.to_string() {
+            return Err(format!("docs/{page}: `{dim}` is `{declared}` but `docs/{rel_img}` is {width}x{height}"));
         }
     }
-    Ok(best.map(|(_, name)| name))
+    Ok(())
 }
 
 #[cfg(test)]

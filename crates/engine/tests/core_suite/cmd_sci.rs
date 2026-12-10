@@ -177,12 +177,16 @@ fn test_4pl_fit_graph_overlay_styling_and_all_exports() {
     assert!(scene.width_pt > 0.0 && scene.height_pt > 0.0);
 
     let (svg_path, pdf_path, png_path, tiff_path) = (dir.child("g.svg"), dir.child("g.pdf"), dir.child("g.png"), dir.child("g.tiff"));
-    let svg_out = ok_cmd(&mut session, "export.svg", json!({ "sheet_id": "g-4pl", "path": svg_path.to_string_lossy() }));
+    let svg_out = ok_cmd(&mut session, "export.svg", json!({ "sheet_id": "g-4pl", "path": svg_path.to_string_lossy(), "return_bytes": true }));
     let svg_str = svg_out.payload["svg"].as_str().unwrap();
     assert!(svg_str.contains("<svg") && curvebook_svg::validate_svg_structure(svg_str).is_ok());
     assert!(std::fs::read_to_string(&svg_path).unwrap().contains("<svg"));
 
-    let pdf_out = ok_cmd(&mut session, "export.pdf", json!({ "sheet_id": "g-4pl", "color_space": "cmyk", "path": pdf_path.to_string_lossy() }));
+    let pdf_out = ok_cmd(
+        &mut session,
+        "export.pdf",
+        json!({ "sheet_id": "g-4pl", "color_space": "cmyk", "path": pdf_path.to_string_lossy(), "return_bytes": true }),
+    );
     assert!(pdf_out.payload["byte_len"].as_u64().unwrap() > 100 && pdf_out.payload["base64"].as_str().unwrap().len() > 100);
     assert!(std::fs::read(&pdf_path).unwrap().starts_with(b"%PDF-"));
     // AUD-02-21: export.pdf grayscale & rejecting both sheet_id and sheet_ids.

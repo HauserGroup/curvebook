@@ -32,21 +32,6 @@ pub fn rotated_ellipse_path(cx: f64, cy: f64, rx: f64, ry: f64, angle_rad: f64) 
     }
 }
 
-/// Construct a closed polygon path from `pts`.
-#[must_use]
-pub(crate) fn polygon_path(pts: &[PointPt]) -> Path2D {
-    let Some(&first) = pts.first() else {
-        return Path2D::new();
-    };
-    let mut commands = Vec::with_capacity(pts.len() + 1);
-    commands.push(PathCmd::MoveTo(first));
-    for &p in pts.iter().skip(1) {
-        commands.push(PathCmd::LineTo(p));
-    }
-    commands.push(PathCmd::Close);
-    Path2D { commands }
-}
-
 /// Return the axis-aligned intersection of `a` and `b` (clamped to non-negative width/height).
 #[must_use]
 pub(crate) fn intersect_rects(a: RectPt, b: RectPt) -> RectPt {
@@ -66,18 +51,18 @@ pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Pa
     match shape {
         MarkerShape::Circle => ellipse_path(RectPt::new(c.x - r, c.y - r, 2.0 * r, 2.0 * r)),
         MarkerShape::Square => Path2D::rect(RectPt::new(c.x - r, c.y - r, 2.0 * r, 2.0 * r)),
-        MarkerShape::TriangleUp => polygon_path(&[
+        MarkerShape::TriangleUp => Path2D::polygon(&[
             PointPt::new(c.x, c.y - r),
             PointPt::new(c.x + 0.866_025 * r, c.y + 0.5 * r),
             PointPt::new(c.x - 0.866_025 * r, c.y + 0.5 * r),
         ]),
-        MarkerShape::TriangleDown => polygon_path(&[
+        MarkerShape::TriangleDown => Path2D::polygon(&[
             PointPt::new(c.x, c.y + r),
             PointPt::new(c.x + 0.866_025 * r, c.y - 0.5 * r),
             PointPt::new(c.x - 0.866_025 * r, c.y - 0.5 * r),
         ]),
         MarkerShape::Diamond => {
-            polygon_path(&[PointPt::new(c.x, c.y - r), PointPt::new(c.x + r, c.y), PointPt::new(c.x, c.y + r), PointPt::new(c.x - r, c.y)])
+            Path2D::polygon(&[PointPt::new(c.x, c.y - r), PointPt::new(c.x + r, c.y), PointPt::new(c.x, c.y + r), PointPt::new(c.x - r, c.y)])
         }
         MarkerShape::Hexagon => {
             let mut pts = Vec::with_capacity(6);
@@ -85,7 +70,7 @@ pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Pa
                 let ang = (i as f64) * std::f64::consts::FRAC_PI_3 - std::f64::consts::FRAC_PI_6;
                 pts.push(PointPt::new(c.x + r * ang.cos(), c.y + r * ang.sin()));
             }
-            polygon_path(&pts)
+            Path2D::polygon(&pts)
         }
         MarkerShape::Star => {
             let mut pts = Vec::with_capacity(10);
@@ -94,7 +79,7 @@ pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Pa
                 let rad = if i % 2 == 0 { r } else { r * 0.42 };
                 pts.push(PointPt::new(c.x + rad * ang.cos(), c.y + rad * ang.sin()));
             }
-            polygon_path(&pts)
+            Path2D::polygon(&pts)
         }
         MarkerShape::Cross => {
             let d = r * 0.72;

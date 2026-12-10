@@ -10,7 +10,6 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use read_fonts::{CollectionRef, FontData, FontRead, FontRef, TTCHeader};
@@ -21,8 +20,8 @@ use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, material
 use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, parse_markup, reorder_visual_bidi};
 use crate::metrics::{
     SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, infer_base_direction, infer_text_direction,
-    inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, reorder_rich_text_bidi_with_direction, rich_contains_rtl,
-    script_baseline_offset_pt, split_rich_text_lines,
+    inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id, reorder_rich_text_bidi_with_direction,
+    rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
 };
 
 const BASE_UI_DPI: f64 = 96.0;
@@ -248,12 +247,6 @@ enum FontSourceTier {
 
 type AsciiGlyphLut = [Option<(u16, f64)>; 128];
 
-static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_cache_id() -> u64 {
-    NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 struct LoadedFontFace {
     face_uid: u64,
     name: String,
@@ -293,7 +286,7 @@ impl LoadedFontFace {
             Some(index) => FontRef::from_index(slice, index).ok()?,
             None => FontRef::new(slice).ok()?,
         };
-        Some(TrueTypeFont::from_font_ref_with_header(font_ref, self.header))
+        Some(TrueTypeFont::from_font_ref_with_header(font_ref, self.header, self.face_uid))
     }
 
     fn lookup_char(&self, ch: char) -> Option<(u16, f64)> {
@@ -322,7 +315,7 @@ impl LoadedFontFace {
     }
 }
 
-type OutlineCacheKey = (u64, usize, u16);
+type OutlineCacheKey = (u64, u16);
 
 #[derive(Debug, Default)]
 struct OutlineCache {
@@ -357,6 +350,27 @@ thread_local! {
     static UNIT_OUTLINE_CACHE: RefCell<OutlineCache> = RefCell::new(OutlineCache::default());
 }
 
+pub(crate) fn cached_unit_em_outline_for_ttf(ttf: &TrueTypeFont<'_>, gid: u16) -> Option<Arc<[GlyphOutlineCmd]>> {
+    let font_uid = ttf.cache_id();
+    if font_uid != 0 {
+        let key = (font_uid, gid);
+        if let Some(hit) = UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().get(key)) {
+            return hit;
+        }
+        let unit = outline_ttf_glyph_unit_em_by_gid(ttf, gid);
+        UNIT_OUTLINE_CACHE.with(|cell| {
+            cell.borrow_mut().insert(key, unit.clone());
+        });
+        return unit;
+    }
+    outline_ttf_glyph_unit_em_by_gid(ttf, gid)
+}
+
+#[cfg(test)]
+pub(crate) fn unit_outline_cache_contains(font_uid: u64, gid: u16) -> bool {
+    UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().entries.contains_key(&(font_uid, gid)))
+}
+
 /// System/environment SFNT font collection implementing [`TextMeasurer`] without bundled font binaries.
 ///
 /// Discovers fonts in priority order:
@@ -368,7 +382,6 @@ thread_local! {
 pub struct SystemFontSet {
     faces: Vec<Arc<LoadedFontFace>>,
     orders: [Vec<usize>; 16],
-    cache_id: u64,
 }
 
 impl Default for SystemFontSet {
@@ -441,13 +454,12 @@ impl SystemFontSet {
     #[must_use]
     pub const fn cleanroom_only() -> Self {
         const EMPTY: [Vec<usize>; 16] = [const { Vec::new() }; 16];
-        Self { faces: Vec::new(), orders: EMPTY, cache_id: 0 }
+        Self { faces: Vec::new(), orders: EMPTY }
     }
 
     fn from_loaded(faces: Vec<Arc<LoadedFontFace>>) -> Self {
         let orders = build_face_order_table(&faces);
-        let cache_id = if faces.is_empty() { 0 } else { next_cache_id() };
-        Self { faces, orders, cache_id }
+        Self { faces, orders }
     }
 
     /// Total number of loaded SFNT font faces.
@@ -499,9 +511,9 @@ impl SystemFontSet {
         self.shape_internal(style, text, dpi, direction, true)
     }
 
-    fn cached_unit_em_outline(&self, face_idx: usize, gid: u16, face: &LoadedFontFace) -> Option<Arc<[GlyphOutlineCmd]>> {
-        if self.cache_id != 0 {
-            let key = (self.cache_id, face_idx, gid);
+    fn cached_unit_em_outline(gid: u16, face: &LoadedFontFace) -> Option<Arc<[GlyphOutlineCmd]>> {
+        if face.face_uid != 0 {
+            let key = (face.face_uid, gid);
             if let Some(hit) = UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().get(key)) {
                 return hit;
             }
@@ -537,7 +549,7 @@ impl SystemFontSet {
             let Some((gid, face_adv_em)) = face.lookup_char(ch) else {
                 continue;
             };
-            let Some(unit_cmds) = self.cached_unit_em_outline(idx, gid, face) else {
+            let Some(unit_cmds) = Self::cached_unit_em_outline(gid, face) else {
                 continue;
             };
             if visible && unit_cmds.is_empty() {
@@ -1076,7 +1088,7 @@ fn build_loaded_face(
     let face_name = if sfnt_offset == 0 { name.to_owned() } else { format!("{name}@{sfnt_offset}") };
     let header = ttf.header();
     Some(Arc::new(LoadedFontFace {
-        face_uid: next_cache_id(),
+        face_uid: next_font_cache_id(),
         name: face_name,
         bytes: bytes.clone(),
         sfnt_offset,

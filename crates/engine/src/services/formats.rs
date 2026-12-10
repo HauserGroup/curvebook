@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     AnalysisKind, ErrorCode, GraphSheet, ImportedSnapshotSpec, MAX_TITLE_BYTES, MultiplicityMethod, ProjectDocument, ResultProvenance, ResultSheet,
-    ResultStatus, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_project_cells, validate_sheet_cells,
+    ResultStatus, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, truncate_utf8_to_bytes, validate_project_cells,
+    validate_sheet_cells,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_format::registry::{Exporter, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer};
@@ -21,7 +22,7 @@ use curvebook_format::{
 use curvebook_format::{is_unpacked_project_dir, open_project_unpacked_dir_with_warnings_and_bytes};
 use curvebook_platform::PlatformError;
 
-use crate::{EngineError, dag};
+use crate::{EngineError, ExternalPathPolicy, dag};
 
 const MAX_DISAGREEMENT_WARNINGS_PER_ANALYSIS: usize = 16;
 
@@ -172,6 +173,46 @@ pub fn resolve_open_importer<'a>(
     }
 }
 
+/// Resolve an [`Importer`] from `registry` using an explicit format keyword or path matching while
+/// probing directory/unpacked-project state strictly through `policy`.
+///
+/// When `allow_txt_as_csv` is `true`, `.txt` files fall back to the registered `"csv"` importer.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations,
+/// [`ErrorCode::UnsupportedFormat`] if no registered importer matches, or [`ErrorCode::BadInput`]
+/// if `raw_path` is invalid or lacks a recognizable extension.
+pub fn resolve_open_importer_with_policy<'a>(
+    policy: &ExternalPathPolicy,
+    registry: &'a FormatRegistry,
+    explicit: Option<&str>,
+    raw_path: &str,
+    allow_txt_as_csv: bool,
+) -> Result<&'a dyn Importer, EngineError> {
+    if let Some(fmt) = explicit {
+        if fmt.trim().trim_start_matches('.').eq_ignore_ascii_case("pzf") {
+            return Err(EngineError::from(binary_pzf_unsupported_error()));
+        }
+        return registry
+            .importer_by_format(fmt)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported open format '{fmt}'")));
+    }
+    let is_unpacked_dir = policy.is_unpacked_project_dir(raw_path)?;
+    let is_dir = if is_unpacked_dir { false } else { policy.is_dir(raw_path)? };
+    let path = Path::new(raw_path);
+    if let Some(found) = registry.importer_for_path_with_dir_state(path, is_unpacked_dir, is_dir) {
+        return Ok(found);
+    }
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("pzf") => Err(EngineError::from(binary_pzf_unsupported_error())),
+        Some("txt") if allow_txt_as_csv => {
+            registry.importer_by_format("csv").ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV importer unavailable"))
+        }
+        None | Some("") => Err(EngineError::with_code(ErrorCode::BadInput, "cannot infer file format without extension; specify \"format\"")),
+        Some(other) => Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported file extension '.{other}'"))),
+    }
+}
+
 /// Resolve a project save [`Exporter`] (`curvebook`, `curvebook.d`, or `cbtemplate`) from `registry`.
 ///
 /// # Errors
@@ -203,6 +244,46 @@ pub fn resolve_project_save_exporter<'a>(registry: &'a FormatRegistry, explicit:
     registry.exporter_by_format("curvebook").ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "curvebook exporter unavailable"))
 }
 
+/// Resolve a project save [`Exporter`] (`curvebook`, `curvebook.d`, or `cbtemplate`) from
+/// `registry`, probing directory/unpacked-project state strictly through `policy`.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations,
+/// [`ErrorCode::UnsupportedFormat`] if an explicit format is unsupported, or [`ErrorCode::BadInput`]
+/// if `raw_path` is an existing non-project directory or invalid path.
+pub fn resolve_project_save_exporter_with_policy<'a>(
+    policy: &ExternalPathPolicy,
+    registry: &'a FormatRegistry,
+    explicit: Option<&str>,
+    raw_path: &str,
+) -> Result<&'a dyn Exporter, EngineError> {
+    if let Some(fmt) = explicit {
+        if !matches!(fmt, "curvebook" | "curvebook.d" | "cbtemplate") {
+            return Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
+        }
+        return registry
+            .exporter_by_format(fmt)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
+    }
+    let is_unpacked_dir = policy.is_unpacked_project_dir(raw_path)?;
+    let is_dir = if is_unpacked_dir { true } else { policy.is_dir(raw_path)? };
+    let path = Path::new(raw_path);
+    let allow_unpacked = has_unpacked_dir_suffix(path) || is_unpacked_dir;
+    if !allow_unpacked && is_dir {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("save_file target `{}` is a directory without a `.curvebook.d` suffix", path.display()),
+        ));
+    }
+    if let Some(found) = registry.exporter_for_path_with_dir_state(path, is_unpacked_dir, is_dir)
+        && matches!(found.descriptor().id, "curvebook" | "curvebook.d" | "cbtemplate")
+        && (found.descriptor().id != "curvebook.d" || allow_unpacked)
+    {
+        return Ok(found);
+    }
+    registry.exporter_by_format("curvebook").ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "curvebook exporter unavailable"))
+}
+
 fn read_regular_file_for_import(path: &Path, limit: usize) -> Result<Vec<u8>, EngineError> {
     curvebook_platform::fs::read_regular_file_bytes(path, limit).map_err(|err| match err {
         PlatformError::InvalidPath { reason } => EngineError::with_code(ErrorCode::BadInput, format!("invalid file `{}`: {reason}", path.display())),
@@ -225,6 +306,39 @@ pub fn import_registered_path(
         return Ok((payload, None));
     }
     let raw_bytes = read_regular_file_for_import(resolved_path, importer.max_input_bytes())?;
+    let payload = importer.import_bytes(&raw_bytes, import_opts)?;
+    Ok((payload, Some(raw_bytes)))
+}
+
+/// Dispatch an [`Importer`] against `raw_path` strictly through `policy`, returning the decoded
+/// [`ImportPayload`] plus optional buffered bytes for non-directory formats.
+///
+/// Under [`ExternalPathPolicy::Workdir`], all regular-file reads and unpacked `.curvebook.d/`
+/// directory opens execute through the anchored `cap-std` directory handle (`CB-308`).
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations, or on invalid
+/// regular files, oversized files, or decode failures.
+pub fn import_registered_path_with_policy(
+    policy: &ExternalPathPolicy,
+    importer: &dyn Importer,
+    raw_path: &str,
+    import_opts: &ImportOptions,
+) -> Result<(ImportPayload, Option<Vec<u8>>), EngineError> {
+    if importer.descriptor().id == "curvebook.d" {
+        return match policy {
+            ExternalPathPolicy::Unconstrained => {
+                let payload = importer.import_path(Path::new(raw_path), import_opts)?;
+                Ok((payload, None))
+            }
+            ExternalPathPolicy::Workdir(_) | ExternalPathPolicy::RejectExternal => {
+                let (doc, warnings, _) = policy.open_unpacked_project_via_policy(raw_path)?;
+                let import_warnings = warnings.into_iter().map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, "project", msg)).collect();
+                Ok((ImportPayload::Report(ImportReport::new(doc, import_warnings)), None))
+            }
+        };
+    }
+    let raw_bytes = policy.read_binary_file(raw_path, "file", importer.max_input_bytes())?;
     let payload = importer.import_bytes(&raw_bytes, import_opts)?;
     Ok((payload, Some(raw_bytes)))
 }
@@ -306,6 +420,36 @@ pub fn load_project_from_path_with_xlsx_options(
     Ok((loaded, bytes.len()))
 }
 
+/// Load a [`ProjectDocument`] from a regular file or unpacked `.curvebook.d` directory strictly
+/// through `policy`, optionally passing explicit [`XlsxImportOptions`] for `.xlsx` workbooks.
+///
+/// Under [`ExternalPathPolicy::Workdir`], all directory probes, unpacked directory opens, and file
+/// reads execute through the anchored `cap-std` handle without ambient `std::fs` lookups (`CB-308`).
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations, or if reading,
+/// regular-file validation, size caps, or format decoding fail, or if a delimited CSV/TSV file is
+/// passed with `allow_delimited == false`.
+pub fn load_project_with_policy(
+    policy: &ExternalPathPolicy,
+    raw_path: &str,
+    allow_delimited: bool,
+    xlsx_options: Option<&XlsxImportOptions>,
+) -> Result<(LoadedProject, usize), EngineError> {
+    if policy.is_unpacked_project_path(raw_path)? {
+        let (mut doc, mut warnings, total_bytes) = policy.open_unpacked_project_via_policy(raw_path)?;
+        warnings.extend(normalize_loaded_document(&mut doc));
+        return Ok((LoadedProject { doc, format_tag: "curvebook.d", warnings }, total_bytes));
+    }
+    let path_hint = Path::new(raw_path);
+    let limit = FormatRegistry::default_registry()
+        .importer_for_path_with_dir_state(path_hint, false, false)
+        .map_or(MAX_ARCHIVE_FILE_BYTES, Importer::max_input_bytes);
+    let bytes = policy.read_binary_file(raw_path, "file", limit)?;
+    let loaded = load_project_from_bytes_with_xlsx_options(path_hint, &bytes, allow_delimited, xlsx_options)?;
+    Ok((loaded, bytes.len()))
+}
+
 /// Load a [`ProjectDocument`] from archive, template, `.xlsx`, `.prism`, `.pzfx`, JSON, or
 /// optionally CSV/TSV bytes via [`FormatRegistry`].
 ///
@@ -345,7 +489,7 @@ pub fn load_project_from_bytes_with_xlsx_options(
     xlsx_options: Option<&XlsxImportOptions>,
 ) -> Result<LoadedProject, EngineError> {
     let registry = FormatRegistry::default_registry();
-    if let Some(importer) = registry.importer_for_path(path_hint) {
+    if let Some(importer) = registry.importer_for_path_with_dir_state(path_hint, false, false) {
         let desc = importer.descriptor();
         return import_with_registered_adapter(importer, desc.id, desc.kind, path_hint, bytes, allow_delimited, xlsx_options);
     }
@@ -424,17 +568,6 @@ fn load_native_archive(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
     Ok(LoadedProject { doc, format_tag, warnings })
 }
 
-fn truncate_utf8_max_bytes(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw.get(..end).unwrap_or("")
-}
-
 fn format_warning_pair(recomputed: f64, cached: f64) -> (String, String) {
     for sig_figs in [4_usize, 6, 9, 12] {
         let rec_str = curvebook_math::format_sig_figs_trimmed(recomputed, sig_figs);
@@ -461,13 +594,13 @@ fn failure_message_for_status(status: &ResultStatus) -> String {
 
 fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisRef, warnings: &mut Vec<ImportWarning>) {
     let fail_msg = failure_message_for_status(&rs.status);
-    let kind_label = truncate_utf8_max_bytes(&pref.fallback.original_kind_label, MAX_TITLE_BYTES).to_owned();
+    let kind_label = truncate_utf8_to_bytes(&pref.fallback.original_kind_label, MAX_TITLE_BYTES).to_owned();
     let snapshot_kind = AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: kind_label.clone() });
     rs.analysis.auto_title = snapshot_kind.derive_auto_title();
     rs.analysis.kind = snapshot_kind;
     rs.analysis.selected_data_sets.clear();
     let raw_reason = format!("recomputation failed ({fail_msg}); preserved cached result");
-    let reason = truncate_utf8_max_bytes(&raw_reason, MAX_TITLE_BYTES).to_owned();
+    let reason = truncate_utf8_to_bytes(&raw_reason, MAX_TITLE_BYTES).to_owned();
     let canonical_format = ".prism".trim_start_matches('.').to_owned();
     rs.provenance = ResultProvenance::Imported { source_format: canonical_format, original_kind_label: kind_label, reason };
     rs.status = ResultStatus::Imported;

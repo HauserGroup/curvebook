@@ -640,15 +640,11 @@ fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnn
     }
     let mut updated = gs.spec.annotations.clone();
     match updated.get_mut(ann_idx) {
-        Some(
-            GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
-            | GraphAnnotation::TextBox { bounds_pt, .. }
-            | GraphAnnotation::Shape { bounds_pt, .. },
-        ) => {
+        Some(GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } | GraphAnnotation::Shape { bounds_pt, .. }) => {
             *bounds_pt = bounds;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
         }
-        Some(GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
+        Some(GraphAnnotation::TextBox { bounds_pt, .. } | GraphAnnotation::ModelEquation { bounds_pt, .. }) => {
             bounds_pt.x = bounds.x;
             bounds_pt.y = bounds.y;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
@@ -657,15 +653,11 @@ fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnn
     }
 }
 
-pub(super) fn commit_graph_remove_annotation(gs: &GraphSheet, ann_idx: usize, state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
+pub(super) fn commit_graph_remove_annotation(gs: &GraphSheet, ann_idx: usize, _state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
     if ann_idx >= gs.spec.annotations.len() {
         return;
     }
-    let mut next_annots = gs.spec.annotations.clone();
-    next_annots.remove(ann_idx);
-    state.selected_graph_annotation = None;
-    state.image_gesture = None;
-    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": next_annots } }));
+    intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: gs.id.clone(), removed_idx: ann_idx });
 }
 
 fn commit_graph_line_update(gs: &GraphSheet, ann_idx: usize, next_start: (f64, f64), next_end: (f64, f64), intents: &mut PendingUiIntents) {

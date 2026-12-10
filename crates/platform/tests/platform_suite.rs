@@ -373,3 +373,206 @@ fn workdir_guard_blocks_ancestor_swap_before_temp_creation_and_before_rename() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn path_write_lock_serializes_symlinked_ancestors_allows_nested_children_and_evicts() {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use curvebook_platform::{AtomicWriteGuard, ConfinedDir, acquire_path_write_lock, write_atomic_guarded};
+
+    let root = fresh_test_dir("path-write-lock").expect("create temp root");
+    let real_dir = root.join("real");
+    fs::create_dir_all(&real_dir).expect("mkdir real");
+    let alias_dir = root.join("alias");
+
+    // 1. Pre-creation lock through symlinked ancestor serializes against canonical path (CB-269).
+    if create_dir_symlink(&real_dir, &alias_dir).expect("create dir symlink") {
+        let alias_target = alias_dir.join("new_project.curvebook");
+        let real_target = real_dir.join("new_project.curvebook");
+
+        let guard_pre = acquire_path_write_lock(&alias_target).expect("pre-creation lock via alias");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (acquired_tx, acquired_rx) = mpsc::channel();
+        let real_bg = real_target.clone();
+        let waiter = std::thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            let _g = acquire_path_write_lock(&real_bg).expect("second thread acquires after release");
+            acquired_tx.send(()).unwrap();
+        });
+        entered_rx.recv().unwrap();
+        assert!(acquired_rx.recv_timeout(Duration::from_millis(60)).is_err(), "canonical path must block while pre-creation alias lock is held");
+        drop(guard_pre);
+        acquired_rx.recv_timeout(Duration::from_secs(5)).expect("waiter must acquire promptly after release");
+        waiter.join().unwrap();
+
+        // Write through alias, then confirm post-creation lock still serializes alias vs canonical.
+        let _ = write_atomic_guarded(&alias_target, b"post-create", &AtomicWriteGuard::default()).expect("write via alias");
+        let guard_post = acquire_path_write_lock(&real_target).expect("post-creation lock via canonical");
+        let (done_tx, done_rx) = mpsc::channel();
+        let alias_bg = alias_target.clone();
+        let waiter2 = std::thread::spawn(move || {
+            let _g = acquire_path_write_lock(&alias_bg).expect("alias lock after canonical release");
+            done_tx.send(()).unwrap();
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(60)).is_err(), "alias path must block while post-creation canonical lock is held");
+        drop(guard_post);
+        done_rx.recv_timeout(Duration::from_secs(5)).expect("alias waiter must acquire after release");
+        waiter2.join().unwrap();
+    }
+
+    // 2. Unstriped KeyedLockTable allows holding parent dir lock while atomically writing child files (CB-307 / CB-268).
+    let unpacked_dir = root.join("study.curvebook.d");
+    fs::create_dir_all(unpacked_dir.join(".curvebook.tx")).expect("mkdir unpacked");
+    {
+        let _dir_lock = acquire_path_write_lock(&unpacked_dir).expect("acquire unpacked root lock");
+        // Same-thread re-entry on identical path fails cleanly instead of hanging.
+        assert!(matches!(acquire_path_write_lock(&unpacked_dir), Err(PlatformError::Io { .. })));
+        let _ = write_atomic_guarded(&unpacked_dir.join(".curvebook.tx/COMMITTING"), b"tx", &AtomicWriteGuard::default())
+            .expect("nested tx marker write must not self-deadlock");
+        let confined = ConfinedDir::open_ambient(&unpacked_dir).expect("open confined unpacked dir");
+        let _ = confined
+            .write_atomic_guarded(std::path::Path::new("manifest.json"), b"{}", &AtomicWriteGuard::default())
+            .expect("nested ConfinedDir child write must not self-deadlock");
+    }
+
+    // 3. Repeated distinct paths succeed cleanly without leaks, and empty path is rejected.
+    assert!(matches!(acquire_path_write_lock(std::path::Path::new("")), Err(PlatformError::InvalidPath { .. })));
+    let many_dir = Arc::new(root.join("many"));
+    fs::create_dir_all(&*many_dir).expect("mkdir many");
+    for i in 0_usize..100 {
+        let p = many_dir.join(format!("item-{i}.bin"));
+        let _g = acquire_path_write_lock(&p).expect("acquire distinct path lock");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn private_secret_dir_and_file_harden_intermediate_ancestors_and_confined_staging() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use std::sync::{Arc, Barrier};
+
+    use curvebook_platform::{control_token_file_path, ensure_private_secret_dir, read_private_secret_file, write_private_secret_file};
+
+    let root = fresh_test_dir("private-secret-hardening").expect("create temp root");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("chmod root 0700");
+
+    // 1. Intermediate symlink and permissive ancestor directories are refused.
+    let target_real = root.join("real_dir");
+    fs::create_dir(&target_real).expect("mkdir real_dir");
+    fs::set_permissions(&target_real, fs::Permissions::from_mode(0o700)).expect("chmod real_dir");
+    let link_ancestor = root.join("link_ancestor");
+    assert!(create_dir_symlink(&target_real, &link_ancestor).expect("create symlink"));
+    assert!(matches!(ensure_private_secret_dir(&link_ancestor.join("tokens")), Err(PlatformError::InvalidPath { .. })));
+    assert!(!target_real.join("tokens").exists());
+
+    let permissive_ancestor = root.join("permissive_ancestor");
+    fs::create_dir(&permissive_ancestor).expect("mkdir permissive");
+    fs::set_permissions(&permissive_ancestor, fs::Permissions::from_mode(0o777)).expect("chmod 0777");
+    assert!(matches!(ensure_private_secret_dir(&permissive_ancestor.join("tokens")), Err(PlatformError::InvalidPath { .. })));
+    assert!(!permissive_ancestor.join("tokens").exists());
+
+    // 1b. User-owned 0o775 existing ancestor (standard Linux UPG umask 0002) succeeds,
+    // creating the missing child strictly as 0o700.
+    let upg_ancestor = root.join("upg_ancestor");
+    fs::create_dir(&upg_ancestor).expect("mkdir upg_ancestor");
+    fs::set_permissions(&upg_ancestor, fs::Permissions::from_mode(0o775)).expect("chmod 0775");
+    let upg_tokens = upg_ancestor.join("tokens");
+    ensure_private_secret_dir(&upg_tokens).expect("0775 user-owned existing ancestor must succeed");
+    assert_eq!(fs::symlink_metadata(&upg_tokens).expect("lstat upg tokens").mode() & 0o777, 0o700);
+
+    // 2. Concurrent callers racing `AlreadyExists` all verify and succeed with 0o700 dirs.
+    let raced_dir = Arc::new(root.join("raced").join("a").join("b"));
+    let barrier = Arc::new(Barrier::new(6));
+    let mut handles = Vec::new();
+    for _ in 0..6 {
+        let d = Arc::clone(&raced_dir);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            ensure_private_secret_dir(&d)
+        }));
+    }
+    for h in handles {
+        h.join().unwrap().expect("raced ensure_private_secret_dir must succeed");
+    }
+    for sub in [root.join("raced"), root.join("raced/a"), root.join("raced/a/b")] {
+        assert_eq!(fs::symlink_metadata(&sub).expect("lstat").mode() & 0o777, 0o700);
+    }
+
+    // 3. Confined staging writes 0o600 token cleanly without temp leftovers and refuses symlink target.
+    let token_path = control_token_file_path(&raced_dir, 4321);
+    write_private_secret_file(&token_path, b"confined-secret-token").expect("write token");
+    assert_eq!(fs::symlink_metadata(&token_path).expect("lstat token").mode() & 0o777, 0o600);
+    assert_eq!(read_private_secret_file(&token_path, 128).expect("read token"), Some(b"confined-secret-token".to_vec()));
+    let entries: Vec<String> = fs::read_dir(&*raced_dir).expect("readdir").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(entries, vec![String::from("control-4321.token")]);
+
+    let symlink_token = control_token_file_path(&raced_dir, 4322);
+    assert!(create_file_symlink(&token_path, &symlink_token).expect("create file symlink"));
+    assert!(matches!(write_private_secret_file(&symlink_token, b"overwrite-attempt"), Err(PlatformError::InvalidPath { .. })));
+    assert_eq!(read_private_secret_file(&token_path, 128).expect("original untouched"), Some(b"confined-secret-token".to_vec()));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn confined_dir_open_regular_file_append_creates_private_file_and_refuses_symlinks_and_non_regular() {
+    use curvebook_platform::ConfinedDir;
+    use std::io::Write as _;
+    use std::path::Path;
+
+    let root = fresh_test_dir("confined-append").expect("create temp root");
+    let log_dir = root.join("logs");
+    let outside = root.join("outside");
+    fs::create_dir_all(&log_dir).expect("mkdir logs");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let victim = outside.join("victim.txt");
+    fs::write(&victim, b"DO_NOT_TOUCH").expect("write victim");
+    let sub_dir = log_dir.join("dir_target");
+    fs::create_dir_all(&sub_dir).expect("mkdir dir_target");
+
+    let confined = ConfinedDir::open_ambient(&log_dir).expect("open confined logs");
+
+    // 1. Creates new file with private 0o600 permissions on Unix and appends cleanly.
+    {
+        let mut f = confined.open_regular_file_append(Path::new("startup.log")).expect("create append target");
+        writeln!(f, "line-1").expect("write line 1");
+    }
+    {
+        let mut f = confined.open_regular_file_append(Path::new("startup.log")).expect("reopen append target");
+        writeln!(f, "line-2").expect("write line 2");
+    }
+    assert_eq!(fs::read_to_string(log_dir.join("startup.log")).expect("read log"), "line-1\nline-2\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::symlink_metadata(log_dir.join("startup.log")).expect("lstat startup.log").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "newly created append file must be 0o600, got {mode:04o}");
+    }
+
+    // 2. Refuses directory, escaping paths, symlinks, and Unix FIFOs.
+    assert!(matches!(confined.open_regular_file_append(Path::new("dir_target")), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(confined.open_regular_file_append(Path::new("../outside/victim.txt")), Err(PlatformError::PathEscape { .. })));
+
+    let sym_log = log_dir.join("sym.log");
+    if create_file_symlink(&victim, &sym_log).expect("create file symlink") {
+        let err = confined.open_regular_file_append(Path::new("sym.log")).expect_err("symlink append must fail");
+        assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for symlink, got {err:?}");
+        assert_eq!(fs::read(&victim).expect("victim untouched"), b"DO_NOT_TOUCH");
+    }
+
+    #[cfg(unix)]
+    {
+        let fifo_path = log_dir.join("pipe.log");
+        let status = std::process::Command::new("mkfifo").arg(&fifo_path).status().expect("spawn mkfifo");
+        assert!(status.success(), "mkfifo failed");
+        let err = confined.open_regular_file_append(Path::new("pipe.log")).expect_err("FIFO append must fail");
+        assert!(matches!(err, PlatformError::InvalidPath { .. }), "expected InvalidPath for FIFO, got {err:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

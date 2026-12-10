@@ -70,7 +70,7 @@ use curvebook_doc::{
     AnalysisSpec, Cell, CellValue, ChecklistStatus, CovariateProfile, CoxTieMethod, CurveSamplePoint, DataSheet, FittedCurveOverlay, FormulaTerm,
     ModelFormulaSpec, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord,
     RegressionCiMethod, ResultCell, ResultSheet, ResultTabKind, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus,
-    TableArchetype, VariableColumn, VariableRole,
+    TableArchetype, VariableRole,
 };
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf, norm_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
@@ -89,8 +89,9 @@ use crate::cox_ext::{
 };
 use crate::error::StatsError;
 use crate::formula_design::{
-    CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_CATEGORICAL_LEVELS, collect_formula_columns, compile_formula_design,
-    remap_formula_columns, validate_formula_predictor_columns,
+    AssembledMvPredictors, CategoricalCoding, FormulaPredictorColumn, OwnedFormulaPred, RetainedMvPred, assemble_mv_owned_predictors,
+    build_level_index_map, collect_formula_columns, compile_formula_design, extract_mv_pred_cell, remap_formula_columns,
+    resolve_mv_categorical_levels, validate_formula_predictor_columns,
 };
 use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, adjust_sidak};
 
@@ -3209,93 +3210,16 @@ fn cell_has_entry(cell: Option<&Cell>) -> bool {
     cell.is_some_and(|c| !c.is_empty() || c.excluded)
 }
 
-enum RetainedCoxPred {
-    Categorical(String),
-    Numeric(f64),
-}
-
 struct RetainedCoxRow {
     row_num: usize,
     time: f64,
     event: bool,
-    preds: Vec<Option<RetainedCoxPred>>,
+    preds: Vec<Option<RetainedMvPred>>,
 }
 
-type CoxCatLevels = Vec<Option<Vec<String>>>;
-
-fn resolve_cox_cat_levels(
-    mv: &MultipleVariablesTable,
-    predictor_columns: &[usize],
-    required_mask: &[bool],
-    is_cat: &[bool],
-    retained_rows: &[RetainedCoxRow],
-    reference_levels: &[(usize, String)],
-) -> Result<CoxCatLevels, StatsError> {
-    let mut cat_levels = Vec::with_capacity(predictor_columns.len());
-    for (pos, &pc) in predictor_columns.iter().enumerate() {
-        let pv = &mv.variables[pc];
-        if !is_cat[pos] || !required_mask[pos] {
-            cat_levels.push(None);
-            continue;
-        }
-        let cells: Vec<Cell> = retained_rows
-            .iter()
-            .filter_map(|row| match row.preds.get(pos).and_then(Option::as_ref) {
-                Some(RetainedCoxPred::Categorical(tok)) => Some(Cell::text(tok.as_str())),
-                _ => None,
-            })
-            .collect();
-        let retained_col = VariableColumn {
-            title: pv.title.clone(),
-            role: pv.role,
-            role_inferred: pv.role_inferred,
-            source: pv.source.clone(),
-            level_order: pv.level_order.clone(),
-            cells,
-            display_decimals: pv.display_decimals,
-        };
-        let mut lvls: Vec<String> =
-            retained_col.ordered_levels_with(&pv.level_order).into_iter().filter(|s| s.included_count > 0).map(|s| s.level).collect();
-        if lvls.len() > MAX_FORMULA_CATEGORICAL_LEVELS {
-            return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: lvls.len() as f64 });
-        }
-        let explicit_ref = reference_levels.iter().rev().find(|(idx, _)| *idx == pc).map(|(_, l)| l.clone());
-        let ref_lvl = match explicit_ref {
-            Some(req) => {
-                if !lvls.iter().any(|existing| existing == &req) {
-                    return Err(StatsError::InvalidParameter { name: "reference_levels", value: pc as f64 });
-                }
-                Some(req)
-            }
-            None => lvls.first().cloned(),
-        };
-        if let Some(rl) = ref_lvl {
-            lvls.retain(|l| l != &rl);
-            let mut ordered = Vec::with_capacity(lvls.len() + 1);
-            ordered.push(rl);
-            ordered.extend(lvls);
-            cat_levels.push(Some(ordered));
-        } else {
-            cat_levels.push(None);
-        }
-    }
-    Ok(cat_levels)
-}
-
-enum OwnedCoxFormulaPred {
-    Continuous { name: String, values: Vec<f64> },
-    Categorical { name: String, levels: Vec<String>, level_indices: Vec<usize> },
-}
-
-impl OwnedCoxFormulaPred {
-    fn as_col(&self) -> FormulaPredictorColumn<'_> {
-        match self {
-            Self::Continuous { name, values } => FormulaPredictorColumn::Continuous { name: name.as_str(), values: values.as_slice() },
-            Self::Categorical { name, levels, level_indices } => {
-                FormulaPredictorColumn::Categorical { name: name.as_str(), levels: levels.as_slice(), level_indices: level_indices.as_slice() }
-            }
-        }
-    }
+enum CoxProfilePredValue {
+    Continuous([f64; 1]),
+    Categorical([usize; 1]),
 }
 
 fn compile_cox_profiles(
@@ -3307,7 +3231,13 @@ fn compile_cox_profiles(
     primary_local: &ModelFormulaSpec,
     profiles: &[CovariateProfile],
 ) -> Result<Vec<(String, Vec<f64>)>, StatsError> {
+    if profiles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let level_maps: Vec<Option<std::collections::HashMap<&str, usize>>> =
+        cat_levels.iter().map(|opt| opt.as_deref().map(build_level_index_map)).collect();
     let mut out = Vec::with_capacity(profiles.len());
+    let mut col_vals: Vec<CoxProfilePredValue> = Vec::with_capacity(pred_cols.len());
     for (p_idx, prof) in profiles.iter().enumerate() {
         let mut assigned_num: Vec<Option<f64>> = vec![None; pred_cols.len()];
         for &(col_idx, val) in &prof.numeric_values {
@@ -3336,37 +3266,45 @@ fn compile_cox_profiles(
             if !required_mask[pos] {
                 return Err(StatsError::InvalidParameter { name: "covariate_profile_column", value: *col_idx as f64 });
             }
-            let Some(levels) = &cat_levels[pos] else {
+            let Some(level_map) = &level_maps[pos] else {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "categorical covariate profile entry must target a categorical predictor column",
                 });
             };
-            let lvl_idx = levels
-                .iter()
-                .position(|l| l == lbl)
+            let lvl_idx = level_map
+                .get(lbl.as_str())
+                .copied()
                 .ok_or(StatsError::InvalidParameter { name: "covariate_profile_level", value: *col_idx as f64 })?;
             assigned_cat[pos] = Some(lvl_idx);
         }
 
-        let mut owned = Vec::with_capacity(pred_cols.len());
-        for (pos, &pc) in pred_cols.iter().enumerate() {
-            let title = mv.variables[pc].title.clone();
+        col_vals.clear();
+        for pos in 0..pred_cols.len() {
             if !required_mask[pos] {
-                owned.push(OwnedCoxFormulaPred::Continuous { name: title, values: vec![0.0] });
-                continue;
-            }
-            if let Some(levels) = &cat_levels[pos] {
-                let lvl_idx = assigned_cat[pos].unwrap_or(0);
-                owned.push(OwnedCoxFormulaPred::Categorical { name: title, levels: levels.clone(), level_indices: vec![lvl_idx] });
+                col_vals.push(CoxProfilePredValue::Continuous([0.0]));
+            } else if cat_levels[pos].is_some() {
+                col_vals.push(CoxProfilePredValue::Categorical([assigned_cat[pos].unwrap_or(0)]));
             } else {
                 let val = assigned_num[pos].unwrap_or(cont_means[pos]);
                 if !val.is_finite() {
                     return Err(StatsError::InvalidParameter { name: "covariate_profile_value", value: val });
                 }
-                owned.push(OwnedCoxFormulaPred::Continuous { name: title, values: vec![val] });
+                col_vals.push(CoxProfilePredValue::Continuous([val]));
             }
         }
-        let refs: Vec<FormulaPredictorColumn<'_>> = owned.iter().map(OwnedCoxFormulaPred::as_col).collect();
+
+        let mut refs: Vec<FormulaPredictorColumn<'_>> = Vec::with_capacity(pred_cols.len());
+        for (pos, &pc) in pred_cols.iter().enumerate() {
+            let title = mv.variables[pc].title.as_str();
+            let col_ref = match (&col_vals[pos], cat_levels[pos].as_deref()) {
+                (CoxProfilePredValue::Categorical(idx), Some(levels)) => {
+                    FormulaPredictorColumn::Categorical { name: title, levels, level_indices: idx.as_slice() }
+                }
+                (CoxProfilePredValue::Continuous(val), _) => FormulaPredictorColumn::Continuous { name: title, values: val.as_slice() },
+                (CoxProfilePredValue::Categorical(_), None) => FormulaPredictorColumn::Continuous { name: title, values: &[0.0] },
+            };
+            refs.push(col_ref);
+        }
         let compiled = compile_formula_design(&refs, primary_local, CategoricalCoding::ReferenceFirst)?;
         let p = compiled.matrix.ncols();
         let x_vec: Vec<f64> = (0..p).map(|j| compiled.matrix.get(0, j).unwrap_or(0.0)).collect();
@@ -3464,26 +3402,11 @@ fn collect_cox_complete_rows(
                     row_preds.push(None);
                     continue;
                 }
-                let Some(cell) = mv.variables[pc].cells.get(r) else {
+                let Some(pred) = mv.variables[pc].cells.get(r).and_then(|cell| extract_mv_pred_cell(cell, is_cat[pos])) else {
                     ok = false;
                     break;
                 };
-                if cell.excluded {
-                    ok = false;
-                    break;
-                }
-                if is_cat[pos] {
-                    let Some(tok) = mv_survival_token(cell) else {
-                        ok = false;
-                        break;
-                    };
-                    row_preds.push(Some(RetainedCoxPred::Categorical(tok)));
-                } else if let Some(xv) = cell.active_number() {
-                    row_preds.push(Some(RetainedCoxPred::Numeric(xv)));
-                } else {
-                    ok = false;
-                    break;
-                }
+                row_preds.push(Some(pred));
             }
             if ok {
                 retained_rows.push(RetainedCoxRow { row_num: r + 1, time: t, event: matches!(status, SurvivalStatus::Event), preds: row_preds });
@@ -3507,50 +3430,6 @@ fn collect_cox_complete_rows(
     }
     accounting.ignored_non_numeric_cells = time_non_num + status_non_num + pred_non_num.iter().sum::<usize>();
     Ok(CoxCollectedRows { retained_rows, accounting, ignored_non_numeric })
-}
-
-fn assemble_cox_owned_predictors(
-    mv: &MultipleVariablesTable,
-    pred_cols: &[usize],
-    required_mask: &[bool],
-    cat_levels: &[Option<Vec<String>>],
-    retained_rows: &[RetainedCoxRow],
-) -> (Vec<OwnedCoxFormulaPred>, Vec<f64>) {
-    let n_obs = retained_rows.len();
-    let mut owned_preds = Vec::with_capacity(pred_cols.len());
-    let mut cont_means = vec![0.0_f64; pred_cols.len()];
-    for (pos, &pc) in pred_cols.iter().enumerate() {
-        let title = mv.variables[pc].title.clone();
-        if !required_mask[pos] {
-            owned_preds.push(OwnedCoxFormulaPred::Continuous { name: title, values: vec![0.0; n_obs] });
-            continue;
-        }
-        if let Some(levels) = &cat_levels[pos] {
-            let mut lidx = Vec::with_capacity(n_obs);
-            for row in retained_rows {
-                let tok = match row.preds[pos].as_ref() {
-                    Some(RetainedCoxPred::Categorical(s)) => s.as_str(),
-                    _ => "",
-                };
-                lidx.push(levels.iter().position(|l| l == tok).unwrap_or(0));
-            }
-            owned_preds.push(OwnedCoxFormulaPred::Categorical { name: title, levels: levels.clone(), level_indices: lidx });
-        } else {
-            let mut vals = Vec::with_capacity(n_obs);
-            let mut sum = 0.0_f64;
-            for row in retained_rows {
-                let v = match row.preds[pos].as_ref() {
-                    Some(RetainedCoxPred::Numeric(x)) => *x,
-                    _ => 0.0,
-                };
-                sum += v;
-                vals.push(v);
-            }
-            cont_means[pos] = sum / (n_obs as f64);
-            owned_preds.push(OwnedCoxFormulaPred::Continuous { name: title, values: vals });
-        }
-    }
-    (owned_preds, cont_means)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3642,7 +3521,8 @@ fn build_cox_design_subjects(
 
     // Derive observed categorical levels and reference levels strictly from complete-case retained rows
     // so incomplete/excluded rows never introduce all-zero phantom dummy columns.
-    let cat_levels = resolve_cox_cat_levels(mv, &pred_cols, &required_mask, &is_cat, &retained_rows, reference_levels)?;
+    let cat_levels =
+        resolve_mv_categorical_levels(mv, &pred_cols, &required_mask, &is_cat, reference_levels, &retained_rows, |row| row.preds.as_slice())?;
     for (pos, lvl_opt) in cat_levels.iter().enumerate() {
         if required_mask[pos] && is_cat[pos] && !retained_rows.is_empty() && lvl_opt.as_ref().is_none_or(|l| l.len() < 2) {
             return Err(StatsError::ZeroVariance { context: "Cox PH predictor has fewer than 2 levels after complete-case filtering" });
@@ -3654,8 +3534,9 @@ fn build_cox_design_subjects(
         return Err(StatsError::InsufficientSampleSize { context: "Cox PH regression", required: 3, actual: 0 });
     }
 
-    let (owned_preds, cont_means) = assemble_cox_owned_predictors(mv, &pred_cols, &required_mask, &cat_levels, &retained_rows);
-    let pred_refs: Vec<FormulaPredictorColumn<'_>> = owned_preds.iter().map(OwnedCoxFormulaPred::as_col).collect();
+    let AssembledMvPredictors { owned_preds, cont_means, .. } =
+        assemble_mv_owned_predictors(mv, &pred_cols, &required_mask, &cat_levels, &retained_rows, |row| row.preds.as_slice());
+    let pred_refs: Vec<FormulaPredictorColumn<'_>> = owned_preds.iter().map(OwnedFormulaPred::as_col).collect();
     let compiled = compile_formula_design(&pred_refs, &primary_local, CategoricalCoding::ReferenceFirst)?;
     let p_cols = compiled.matrix.ncols();
     if p_cols == 0 {
@@ -3852,6 +3733,7 @@ fn collect_mv_km_for_status(
     status_col: usize,
     group_cols: &[usize],
     levels: &[String],
+    level_index: &std::collections::HashMap<&str, usize>,
     multi_status: bool,
     active_end: Option<usize>,
     event_code: Option<f64>,
@@ -3907,8 +3789,13 @@ fn collect_mv_km_for_status(
                     omitted_rows.push((r, (row_has_excl, row_has_non_num, true)));
                     continue;
                 };
-                let key = if toks.len() == 1 { toks[0].clone() } else { toks.join(" / ") };
-                if let Some(pos) = levels.iter().position(|lvl| lvl == &key) {
+                let pos_opt = if toks.len() == 1 {
+                    level_index.get(toks[0].as_str()).copied()
+                } else {
+                    let key = toks.join(" / ");
+                    level_index.get(key.as_str()).copied()
+                };
+                if let Some(pos) = pos_opt {
                     buckets[pos].push(SurvivalObservation { row: r, time: t, status });
                 } else {
                     omitted_rows.push((r, (row_has_excl, row_has_non_num, false)));
@@ -4073,6 +3960,7 @@ fn extract_mv_km_cohorts(
     if !group_cols.is_empty() && levels.is_empty() {
         return Err(StatsError::EmptyInput);
     }
+    let level_index = build_level_index_map(&levels);
 
     let multi_status = status_cols.len() > 1;
     let mut all_cohorts: Vec<(usize, String, Vec<SurvivalObservation>)> = Vec::new();
@@ -4119,6 +4007,7 @@ fn extract_mv_km_cohorts(
             status_col,
             &group_cols,
             &levels,
+            &level_index,
             multi_status,
             union_active_end,
             event_code,

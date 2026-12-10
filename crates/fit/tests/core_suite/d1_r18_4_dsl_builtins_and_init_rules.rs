@@ -244,17 +244,24 @@ fn aud_03_17_18_19_44_45_47_special_fn_oracles_is_defined_and_variadics() {
     assert_case_exprs(&mpmath, "special_fn_eval_oracles");
     assert_eq!(eval_dsl("Y = hyp1f1(-1, 2, 2)", &[0.0]), Some(0.0));
     assert_eq!(eval_dsl("Y = hyp2f1(-1, 2, 1, 0.5)", &[0.0]), Some(0.0));
+    // Unified curvebook-math 106-bit Laguerre recurrence (DLMF §13.3.1) and exact binomial reduction
+    // (DLMF §15.4.6) resolve these former f64 cancellation cases accurately at the IEEE-754 inputs:
+    //   M(-2, 1, 2 - sqrt(2)) = 1 - 2x + x^2/2 = 1.3671617315323846e-16 (exact rational at x_f64)
+    //   2F1(-20, 1; 1; 0.99)  = (1 - 0.99)^20  = 1.0000000000000177e-40 (exact rational at 0.99_f64)
+    assert_approx_eq(eval_dsl("Y = hyp1f1(-2, 1, 2 - sqrt(2))", &[0.0]).unwrap(), 1.367_161_731_532_384_6e-16, 0.0, 1e-13, "hyp1f1(-2,1,2-sqrt(2))");
+    assert_approx_eq(eval_dsl("Y = hyp2f1(-20, 1, 1, 0.99)", &[0.0]).unwrap(), (1.0 - 0.99_f64).powi(20), 0.0, 1e-13, "hyp2f1(-20,1,1,0.99)");
     assert_eval_none(&[
         "Y = hyp1f1(1e-321, 1000, 3000)",
         "Y = hyp2f1(1e-170, 1e-170, 1e-300, 0.5)",
-        "Y = hyp1f1(-2, 1, 2 - sqrt(2))",
-        "Y = hyp2f1(-20, 1, 1, 0.99)",
         "Y = besselk(2000, 800)",
         "Y = lngamma(0)",
         "Y = lngamma(-1)",
         "Y = lngamma(-5)",
-        "Y = is_defined(besseli(100000, 66000))",
+        "Y = is_defined(besseljn(100000, 100000))",
     ]);
+    // Work-budget exhaustion across chained besseli evaluations cannot be swallowed by is_defined.
+    let besseli_chain = format!("s = 0\n{}Y = is_defined(s)", "s = s + besseli(1000, 1000)\n".repeat(400));
+    assert_eq!(eval_dsl(&besseli_chain, &[0.0]), None, "chained besseli budget exhaustion must abort even inside is_defined");
     assert_dsl_compile_err("Y = min(1)");
     assert_dsl_compile_err("Y = max(1)");
 
@@ -323,15 +330,19 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
 fn t2a2_special_fn_precision_cancellation_and_domain_oracles() {
     let mpmath = load_dsl_mpmath();
     let r452 = load_dsl_r452();
-    // T2A2-1: hyp1f1/hyp2f1 series must reject >1e4 cancellation noise (e.g. 7.3e-5 error cases),
-    // instead of admitting 4-6 digit corrupted outputs under the old 1e12 limit.
-    assert_eval_none(&[
-        "Y = hyp1f1(-25.5, 3, 45)",
-        "Y = hyp1f1(-25.5, 3, 25)",
-        "Y = hyp1f1(-22.5, 3, 25)",
-        "Y = hyp2f1(-20.5, 20, 3, 0.5)",
-        "Y = hyp2f1(-20.5, 10, 3, 0.5)",
-    ]);
+    // T2A2-1: With curvebook-math's 106-bit double-double Tricomi/contiguous engines (DLMF §13.11.1,
+    // §15.5.11), former >1e4 f64-cancellation cases now evaluate accurately (120-digit Decimal series
+    // oracles for exact binary dyadic inputs).
+    for (expr, expected) in [
+        ("Y = hyp1f1(-25.5, 3, 45)", -6.454_717_120_562_991e5),
+        ("Y = hyp1f1(-25.5, 3, 25)", -3.953_588_855_926_772_5e1),
+        ("Y = hyp1f1(-22.5, 3, 25)", 4.963_264_212_380_668e1),
+        ("Y = hyp2f1(-20.5, 20, 3, 0.5)", -4.584_316_606_583_067e-4),
+        ("Y = hyp2f1(-20.5, 10, 3, 0.5)", -1.780_999_779_968_715_2e-5),
+    ] {
+        let got = eval_dsl(expr, &[0.0]).unwrap_or_else(|| panic!("expected accurate value for `{expr}`"));
+        assert_approx_eq(got, expected, 0.0, 1e-11, expr);
+    }
     assert_case_exprs(&mpmath, "hyp_negative_a_oracles");
 
     // T2A2-2: 2F1(a, b; c; z) covers full documented z < 1 via 1/z (DLMF §15.8.2), Pfaff, and 1 - z (DLMF §15.8.4/§15.8.10).

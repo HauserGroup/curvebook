@@ -381,23 +381,18 @@ impl Drop for ControlClientSlotGuard {
 struct HeadlessClientRequest {
     line: String,
     conn_authenticated: bool,
-    evicted: Option<Arc<AtomicBool>>,
     reply_tx: std::sync::mpsc::Sender<HeadlessClientReply>,
 }
 
 struct HeadlessClientReply {
     response_json: String,
     conn_authenticated: bool,
-    token_verified_on_frame: bool,
-    auth_failed_on_frame: bool,
     quit: bool,
 }
 
 struct AuthenticatedLineOutcome {
     response_json: String,
     action: ControlLoopAction,
-    token_verified_on_frame: bool,
-    auth_failed_on_frame: bool,
 }
 
 struct ListenerBlockingGuard<'a>(&'a TcpListener);
@@ -424,24 +419,15 @@ where
     std::thread::scope(|scope| {
         let accept_shutdown = Arc::clone(&shutdown);
         let accept_pool = pool.clone();
-        scope.spawn(move || run_headless_accept_loop(scope, listener, req_tx, accept_shutdown, accept_pool));
+        scope.spawn(move || run_headless_accept_loop(scope, listener, auth, req_tx, accept_shutdown, accept_pool));
 
         while !shutdown.load(Ordering::Acquire) {
             match req_rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(req) => {
-                    if req.evicted.as_deref().is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                        continue;
-                    }
                     let mut conn_auth = req.conn_authenticated;
                     let outcome = handle_authenticated_control_line_outcome(app, &req.line, auth, &mut conn_auth, &mut handler);
                     let quit = outcome.action == ControlLoopAction::Quit;
-                    let _ = req.reply_tx.send(HeadlessClientReply {
-                        response_json: outcome.response_json,
-                        conn_authenticated: conn_auth,
-                        token_verified_on_frame: outcome.token_verified_on_frame,
-                        auth_failed_on_frame: outcome.auth_failed_on_frame,
-                        quit,
-                    });
+                    let _ = req.reply_tx.send(HeadlessClientReply { response_json: outcome.response_json, conn_authenticated: conn_auth, quit });
                     if quit {
                         shutdown.store(true, Ordering::Release);
                         break;
@@ -459,6 +445,7 @@ where
 fn run_headless_accept_loop<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     listener: &'scope TcpListener,
+    auth: &'scope ControlAuth,
     req_tx: std::sync::mpsc::SyncSender<HeadlessClientRequest>,
     shutdown: Arc<AtomicBool>,
     pool: ControlClientPool,
@@ -478,7 +465,7 @@ fn run_headless_accept_loop<'scope>(
                     let client_tx = req_tx.clone();
                     let client_shutdown = Arc::clone(&shutdown);
                     scope.spawn(move || {
-                        if let Err(err) = serve_headless_tcp_client(stream, slot, &client_tx, &client_shutdown) {
+                        if let Err(err) = serve_headless_tcp_client(stream, slot, auth, &client_tx, &client_shutdown) {
                             eprintln!("control connection closed after error: {err}");
                         }
                     });
@@ -582,11 +569,84 @@ pub fn recv_control_reply_bounded<T>(
     }
 }
 
+/// Maximum wall-clock wait for an authenticated control request to enter the inbound queue
+/// while the consumer queue is saturated (separate from waiting for long-running replies).
+const AUTHENTICATED_SEND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+enum PreAuthFrameVerdict {
+    Unauthorized(String),
+    AuthHandshakeOk(String),
+    InlineTokenCommandOk,
+}
+
+fn evaluate_pre_auth_line(trimmed: &str, auth: &ControlAuth) -> PreAuthFrameVerdict {
+    let Ok(raw) = serde_json::from_str::<Value>(trimmed) else {
+        return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+            Value::String(String::new()),
+            "authentication required",
+        )));
+    };
+    let Some(obj) = raw.as_object() else {
+        return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+            Value::String(String::new()),
+            "authentication required",
+        )));
+    };
+    let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
+    let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+    if raw_method == Some("auth") {
+        let valid = extract_auth_handshake_token(obj).is_some_and(|tok| auth.verify(tok));
+        if valid {
+            return PreAuthFrameVerdict::AuthHandshakeOk(serialize_response(&ControlResponse::ok(id, json!({ "authenticated": true }))));
+        }
+        return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+            id,
+            "invalid or missing control authentication token",
+        )));
+    }
+    if let Err(reason) = authorize_request_envelope(obj, auth, false) {
+        return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(id, reason)));
+    }
+    PreAuthFrameVerdict::InlineTokenCommandOk
+}
+
+fn write_busy_headless_control_error<W: Write>(writer: &mut W) {
+    let busy = ControlResponse::err(
+        Value::String(String::new()),
+        format!("control server busy: maximum concurrent clients ({MAX_AUTHENTICATED_CONTROL_CLIENTS}) reached"),
+    );
+    let _ = write_control_line(writer, &serialize_response(&busy));
+}
+
+fn record_pre_auth_failure(
+    pre_auth_failures: &mut usize,
+    shutdown: &AtomicBool,
+    evicted: &AtomicBool,
+    pre_auth_deadline: std::time::Instant,
+) -> bool {
+    *pre_auth_failures = pre_auth_failures.saturating_add(1);
+    if *pre_auth_failures >= MAX_PRE_AUTH_FAILURES || std::time::Instant::now() >= pre_auth_deadline {
+        return true;
+    }
+    sleep_auth_failure_delay(shutdown, Some(evicted), pre_auth_deadline);
+    false
+}
+
 fn send_headless_request_authenticated(
+    req_tx: &std::sync::mpsc::SyncSender<HeadlessClientRequest>,
+    msg: HeadlessClientRequest,
+    shutdown: &AtomicBool,
+) -> bool {
+    send_headless_request_authenticated_with_deadline(req_tx, msg, shutdown, AUTHENTICATED_SEND_DEADLINE)
+}
+
+fn send_headless_request_authenticated_with_deadline(
     req_tx: &std::sync::mpsc::SyncSender<HeadlessClientRequest>,
     mut msg: HeadlessClientRequest,
     shutdown: &AtomicBool,
+    send_timeout: std::time::Duration,
 ) -> bool {
+    let send_deadline = std::time::Instant::now() + send_timeout;
     loop {
         if shutdown.load(Ordering::Acquire) {
             return false;
@@ -595,7 +655,11 @@ fn send_headless_request_authenticated(
             Ok(()) => return true,
             Err(std::sync::mpsc::TrySendError::Full(returned)) => {
                 msg = returned;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                let remaining = send_deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5).min(remaining));
             }
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
         }
@@ -605,6 +669,7 @@ fn send_headless_request_authenticated(
 fn serve_headless_tcp_client(
     mut stream: std::net::TcpStream,
     mut slot: ControlClientSlotGuard,
+    auth: &ControlAuth,
     req_tx: &std::sync::mpsc::SyncSender<HeadlessClientRequest>,
     shutdown: &AtomicBool,
 ) -> io::Result<()> {
@@ -622,12 +687,12 @@ fn serve_headless_tcp_client(
     let mut pre_auth_empty_lines: usize = 0;
 
     loop {
-        let promoted = slot.is_authenticated();
-        if !promoted && (slot.is_evicted() || Instant::now() >= pre_auth_deadline) {
+        let is_authed = conn_authenticated || slot.is_authenticated();
+        if !is_authed && (slot.is_evicted() || Instant::now() >= pre_auth_deadline) {
             return Ok(());
         }
-        let line_cap = if conn_authenticated || promoted { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
-        let (idle_timeout, line_deadline, hard_deadline, evicted_flag) = if promoted {
+        let line_cap = if is_authed { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let (idle_timeout, line_deadline, hard_deadline, evicted_flag) = if is_authed {
             (CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_LINE_READ_DEADLINE, None, None)
         } else {
             let remaining = pre_auth_deadline.saturating_duration_since(Instant::now());
@@ -659,19 +724,15 @@ fn serve_headless_tcp_client(
             Err(err) => {
                 let resp = ControlResponse::err(Value::String(String::new()), format!("control line is not valid UTF-8: {err}"));
                 write_control_line(&mut stream, &serialize_response(&resp))?;
-                if !promoted {
-                    pre_auth_failures = pre_auth_failures.saturating_add(1);
-                    if pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
-                        return Ok(());
-                    }
-                    sleep_auth_failure_delay(shutdown, Some(slot.evicted_flag().as_ref()), pre_auth_deadline);
+                if !is_authed && record_pre_auth_failure(&mut pre_auth_failures, shutdown, slot.evicted_flag().as_ref(), pre_auth_deadline) {
+                    return Ok(());
                 }
                 continue;
             }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            if !promoted {
+            if !is_authed {
                 pre_auth_empty_lines = pre_auth_empty_lines.saturating_add(1);
                 if pre_auth_empty_lines >= MAX_PRE_AUTH_EMPTY_LINES || Instant::now() >= pre_auth_deadline {
                     return Ok(());
@@ -684,32 +745,44 @@ fn serve_headless_tcp_client(
             stream.flush()?;
             return Ok(());
         }
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let is_authed = conn_authenticated || promoted;
-        let evicted_for_req = (!is_authed).then(|| Arc::clone(slot.evicted_flag()));
-        let msg = HeadlessClientRequest { line: trimmed.to_owned(), conn_authenticated, evicted: evicted_for_req, reply_tx };
-        if is_authed {
-            if !send_headless_request_authenticated(req_tx, msg, shutdown) {
-                return Ok(());
-            }
-        } else {
-            match req_tx.try_send(msg) {
-                Ok(()) => {}
-                Err(mpsc::TrySendError::Full(_)) => {
-                    let busy = ControlResponse::err(
-                        Value::String(String::new()),
-                        format!("control server busy: request queue capacity ({CONTROL_REQUEST_QUEUE_CAPACITY}) reached"),
-                    );
-                    let _ = write_control_line(&mut stream, &serialize_response(&busy));
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    return Ok(());
+        if !is_authed {
+            match evaluate_pre_auth_line(trimmed, auth) {
+                PreAuthFrameVerdict::Unauthorized(response_json) => {
+                    write_control_line(&mut stream, &response_json)?;
+                    if record_pre_auth_failure(&mut pre_auth_failures, shutdown, slot.evicted_flag().as_ref(), pre_auth_deadline) {
+                        return Ok(());
+                    }
+                    continue;
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+                PreAuthFrameVerdict::AuthHandshakeOk(response_json) => {
+                    if shutdown.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    if !slot.promote_to_authenticated() {
+                        write_busy_headless_control_error(&mut stream);
+                        return Ok(());
+                    }
+                    conn_authenticated = true;
+                    write_control_line(&mut stream, &response_json)?;
+                    continue;
+                }
+                PreAuthFrameVerdict::InlineTokenCommandOk => {
+                    if shutdown.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    if !slot.promote_to_authenticated() {
+                        write_busy_headless_control_error(&mut stream);
+                        return Ok(());
+                    }
+                }
             }
         }
-        let reply_evicted = (!is_authed).then(|| slot.evicted_flag().as_ref());
-        let reply_deadline = (!is_authed).then_some(pre_auth_deadline);
-        let Some(reply) = recv_control_reply_bounded(&reply_rx, shutdown, reply_evicted, reply_deadline) else {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let msg = HeadlessClientRequest { line: trimmed.to_owned(), conn_authenticated, reply_tx };
+        if !send_headless_request_authenticated(req_tx, msg, shutdown) {
+            return Ok(());
+        }
+        let Some(reply) = recv_control_reply_bounded(&reply_rx, shutdown, None, None) else {
             return Ok(());
         };
         conn_authenticated = reply.conn_authenticated;
@@ -717,22 +790,7 @@ fn serve_headless_tcp_client(
             let _ = write_control_line(&mut stream, &reply.response_json);
             return Ok(());
         }
-        if reply.token_verified_on_frame && !slot.is_authenticated() && !slot.promote_to_authenticated() {
-            let busy = ControlResponse::err(
-                Value::String(String::new()),
-                format!("control server busy: maximum concurrent clients ({MAX_AUTHENTICATED_CONTROL_CLIENTS}) reached"),
-            );
-            let _ = write_control_line(&mut stream, &serialize_response(&busy));
-            return Ok(());
-        }
         write_control_line(&mut stream, &reply.response_json)?;
-        if !slot.is_authenticated() && reply.auth_failed_on_frame {
-            pre_auth_failures = pre_auth_failures.saturating_add(1);
-            if pre_auth_failures >= MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
-                return Ok(());
-            }
-            sleep_auth_failure_delay(shutdown, Some(slot.evicted_flag().as_ref()), pre_auth_deadline);
-        }
     }
 }
 
@@ -1032,8 +1090,6 @@ where
         Err(payload) => AuthenticatedLineOutcome {
             response_json: serialize_response(&panic_control_response(best_effort_id, &*payload)),
             action: ControlLoopAction::Continue,
-            token_verified_on_frame: false,
-            auth_failed_on_frame: false,
         },
     }
 }
@@ -1051,33 +1107,21 @@ where
     let raw: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(err) => {
-            let unauth = !*connection_authenticated;
             let resp = if *connection_authenticated {
                 ControlResponse::err(Value::String(String::new()), format!("invalid control JSON: {err}"))
             } else {
                 unauthorized_control_response(Value::String(String::new()), "authentication required")
             };
-            return AuthenticatedLineOutcome {
-                response_json: serialize_response(&resp),
-                action: ControlLoopAction::Continue,
-                token_verified_on_frame: false,
-                auth_failed_on_frame: unauth,
-            };
+            return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
         }
     };
     let Some(obj) = raw.as_object() else {
-        let unauth = !*connection_authenticated;
         let resp = if *connection_authenticated {
             ControlResponse::err(Value::String(String::new()), "control request must be a JSON object")
         } else {
             unauthorized_control_response(Value::String(String::new()), "authentication required")
         };
-        return AuthenticatedLineOutcome {
-            response_json: serialize_response(&resp),
-            action: ControlLoopAction::Continue,
-            token_verified_on_frame: false,
-            auth_failed_on_frame: unauth,
-        };
+        return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
     };
 
     let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
@@ -1091,38 +1135,25 @@ where
         } else {
             unauthorized_control_response(id, "invalid or missing control authentication token")
         };
-        return AuthenticatedLineOutcome {
-            response_json: serialize_response(&resp),
-            action: ControlLoopAction::Continue,
-            token_verified_on_frame: valid,
-            auth_failed_on_frame: !valid,
-        };
+        return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
     }
 
     if let Err(reason) = authorize_request_envelope(obj, auth, *connection_authenticated) {
         return AuthenticatedLineOutcome {
             response_json: serialize_response(&unauthorized_control_response(id, reason)),
             action: ControlLoopAction::Continue,
-            token_verified_on_frame: false,
-            auth_failed_on_frame: !*connection_authenticated,
         };
     }
 
-    let token_verified_on_frame = obj.get("token").is_some();
     let Some(method) = raw_method.filter(|s| !s.is_empty()) else {
         let resp = ControlResponse::err(id, "missing non-empty 'method' or 'op' field");
-        return AuthenticatedLineOutcome {
-            response_json: serialize_response(&resp),
-            action: ControlLoopAction::Continue,
-            token_verified_on_frame,
-            auth_failed_on_frame: false,
-        };
+        return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
     };
 
     let params = host_routing::normalize_control_request_params(method, obj);
     let req = ControlRequest { id, method: method.to_owned(), params };
     let (response, action) = handler(app, req);
-    AuthenticatedLineOutcome { response_json: serialize_response(&response), action, token_verified_on_frame, auth_failed_on_frame: false }
+    AuthenticatedLineOutcome { response_json: serialize_response(&response), action }
 }
 
 fn extract_auth_handshake_token(obj: &Map<String, Value>) -> Option<&str> {
@@ -1284,7 +1315,7 @@ fn read_bounded_control_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Write};
+    use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
@@ -1477,6 +1508,178 @@ mod tests {
 
         drop(flood_conns);
         server.join().map_err(|_| "headless server panicked")??;
+        Ok(())
+    }
+
+    fn connect_headless_rw(addr: SocketAddr) -> io::Result<(BufReader<TcpStream>, BufWriter<TcpStream>)> {
+        let conn = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        conn.set_read_timeout(Some(Duration::from_secs(2)))?;
+        conn.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let r = BufReader::new(conn.try_clone()?);
+        Ok((r, BufWriter::new(conn)))
+    }
+
+    fn send_headless_json(w: &mut BufWriter<TcpStream>, r: &mut BufReader<TcpStream>, req: &Value) -> io::Result<Value> {
+        w.write_all(req.to_string().as_bytes())?;
+        w.write_all(b"\n")?;
+        w.flush()?;
+        let mut line = String::new();
+        r.read_line(&mut line)?;
+        serde_json::from_str(&line).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+    }
+
+    fn assert_tcp_eof(r: &mut BufReader<TcpStream>) -> Result<(), Box<dyn std::error::Error>> {
+        let mut extra = String::new();
+        match r.read_line(&mut extra) {
+            Ok(0) => Ok(()),
+            Err(err) if matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof) => Ok(()),
+            Ok(n) => Err(format!("expected closed socket after busy rejection, got {n} bytes: {extra:?}").into()),
+            Err(err) => Err(Box::new(err)),
+        }
+    }
+
+    #[test]
+    fn headless_pre_auth_slot_cap_rejects_inline_token_mutation_and_quit_before_dispatch() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{MAX_AUTHENTICATED_CONTROL_CLIENTS, dispatch_request};
+
+        let listener = match bind_control_tcp_listener(SocketAddr::from(([127, 0, 0, 1], 0))) {
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return Ok(()),
+            other => other?,
+        };
+        let addr = listener.local_addr()?;
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+            Ok(probe) => {
+                drop(probe);
+                let _ = listener.accept();
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::TimedOut) => return Ok(()),
+            Err(err) => return Err(Box::new(err)),
+        }
+
+        let auth = ControlAuth::from_token("headless-slot-cap-preauth-secret")?;
+        let server_auth = auth.clone();
+        let handler_calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = Arc::clone(&handler_calls);
+        let server = std::thread::spawn(move || -> io::Result<usize> {
+            let mut app = UiApp::new();
+            serve_control_listener_with_handler(&mut app, &listener, &server_auth, move |ui, req| {
+                calls_bg.fetch_add(1, Ordering::AcqRel);
+                dispatch_request(ui, req)
+            })?;
+            Ok(app.document().data_sheets.len())
+        });
+
+        let tok = auth.as_str().to_owned();
+        // Fill 31 authenticated slots via socket-thread `"auth"` handshakes.
+        let mut held = Vec::with_capacity(MAX_AUTHENTICATED_CONTROL_CLIENTS);
+        for i in 0..(MAX_AUTHENTICATED_CONTROL_CLIENTS - 1) {
+            let (mut r, mut w) = connect_headless_rw(addr)?;
+            let resp = send_headless_json(&mut w, &mut r, &json!({"id": format!("a-{i}"), "method": "auth", "params": {"token": tok}}))?;
+            assert_eq!(resp["ok"], json!(true));
+            held.push((r, w));
+        }
+
+        // Pre-admit 4 clients while 1 authenticated slot remains free; synchronize each with a bad probe
+        // so all 4 are guaranteed inside `serve_headless_tcp_client` before slot 32 promotes.
+        let (mut r32, mut w32) = connect_headless_rw(addr)?;
+        let (mut r_bad, mut w_bad) = connect_headless_rw(addr)?;
+        let (mut r_mut, mut w_mut) = connect_headless_rw(addr)?;
+        let (mut r_quit, mut w_quit) = connect_headless_rw(addr)?;
+        for (r, w) in [(&mut r_bad, &mut w_bad), (&mut r_mut, &mut w_mut), (&mut r_quit, &mut w_quit)] {
+            let probe = send_headless_json(w, r, &json!({"id": "probe", "method": "ping", "token": "wrong"}))?;
+            assert_eq!(probe.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+        }
+
+        // Promote client 32 -> all 32 authenticated slots are now occupied; consumer handler still untouched.
+        let auth32 = send_headless_json(&mut w32, &mut r32, &json!({"id": "a-31", "method": "auth", "params": {"token": tok}}))?;
+        assert_eq!(auth32["ok"], json!(true));
+        assert_eq!(handler_calls.load(Ordering::Acquire), 0, "pre-auth handshakes and failures must not touch consumer queue");
+
+        // 1. Bad inline token while 32 slots are full returns unauthorized (never leaks busy slot state).
+        let bad_resp = send_headless_json(
+            &mut w_bad,
+            &mut r_bad,
+            &json!({"id": "bad-full", "method": "sheet.createData", "token": "still-wrong", "params": {"sheet_id": "bad-s"}}),
+        )?;
+        assert_eq!(bad_resp["ok"], json!(false));
+        assert_eq!(bad_resp.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+
+        // 2. Valid inline token on a mutating command while 32 slots are full returns busy + closes without dispatch.
+        let mut_resp = send_headless_json(
+            &mut w_mut,
+            &mut r_mut,
+            &json!({"id": "mut-33", "method": "sheet.createData", "token": tok, "params": {"sheet_id": "blocked-s", "title": "Blocked"}}),
+        )?;
+        assert_eq!(mut_resp["ok"], json!(false));
+        assert!(mut_resp["error"].as_str().is_some_and(|m| m.contains("busy")));
+        assert_tcp_eof(&mut r_mut)?;
+
+        // 3. Valid inline token on `app.quit` while 32 slots are full returns busy + closes without stopping server.
+        let quit_resp = send_headless_json(&mut w_quit, &mut r_quit, &json!({"id": "quit-33", "method": "app.quit", "token": tok}))?;
+        assert_eq!(quit_resp["ok"], json!(false));
+        assert!(quit_resp["error"].as_str().is_some_and(|m| m.contains("busy")));
+        assert_tcp_eof(&mut r_quit)?;
+        assert_eq!(handler_calls.load(Ordering::Acquire), 0, "rejected inline-token frames must never execute on consumer");
+
+        // Server is still alive: slot 32 responds to ping.
+        let alive = send_headless_json(&mut w32, &mut r32, &json!({"id": "alive", "method": "ping"}))?;
+        assert_eq!(alive["ok"], json!(true));
+
+        // Release slot 32 and verify an inline-token connection keeps `conn_authenticated = false` on subsequent frames.
+        drop((r32, w32));
+        std::thread::sleep(Duration::from_millis(60));
+        let (mut r_in, mut w_in) = connect_headless_rw(addr)?;
+        let in1 = send_headless_json(&mut w_in, &mut r_in, &json!({"id": "in-1", "method": "ping", "token": tok}))?;
+        assert_eq!(in1["ok"], json!(true));
+        let in2 = send_headless_json(&mut w_in, &mut r_in, &json!({"id": "in-2", "method": "ping"}))?;
+        assert_eq!(in2["ok"], json!(false));
+        assert_eq!(in2.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+        let bye = send_headless_json(&mut w_in, &mut r_in, &json!({"id": "in-quit", "method": "app.quit", "token": tok}))?;
+        assert_eq!(bye.pointer("/result/quit"), Some(&json!(true)));
+
+        drop((r_bad, w_bad, r_mut, w_mut, r_quit, w_quit, r_in, w_in, held));
+        let sheet_count = server.join().map_err(|_| "headless server panicked")??;
+        assert_eq!(sheet_count, 0, "blocked inline-token sheet.createData must never mutate UiApp");
+        Ok(())
+    }
+
+    #[test]
+    fn headless_authenticated_send_respects_deadline_when_queue_saturated() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{HeadlessClientRequest, send_headless_request_authenticated_with_deadline};
+
+        let (req_tx, req_rx) = mpsc::sync_channel::<HeadlessClientRequest>(1);
+        let shutdown = AtomicBool::new(false);
+        let (tx0, _rx0) = mpsc::channel();
+        req_tx.try_send(HeadlessClientRequest { line: String::from("{}"), conn_authenticated: true, reply_tx: tx0 })?;
+
+        let (tx1, _rx1) = mpsc::channel();
+        let start = Instant::now();
+        let sent = send_headless_request_authenticated_with_deadline(
+            &req_tx,
+            HeadlessClientRequest { line: String::from("{\"id\":1}"), conn_authenticated: true, reply_tx: tx1 },
+            &shutdown,
+            Duration::from_millis(60),
+        );
+        let elapsed = start.elapsed();
+        assert!(!sent, "saturated queue must time out at send deadline");
+        assert!(elapsed >= Duration::from_millis(45) && elapsed < Duration::from_millis(500), "unexpected send timeout elapsed {elapsed:?}");
+
+        // When the consumer drains one slot before the deadline, send succeeds cleanly.
+        let drainer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = req_rx.recv();
+            req_rx.recv_timeout(Duration::from_millis(500)).ok().map(|r| r.line)
+        });
+        let (tx2, _rx2) = mpsc::channel();
+        let delivered = send_headless_request_authenticated_with_deadline(
+            &req_tx,
+            HeadlessClientRequest { line: String::from("{\"id\":2}"), conn_authenticated: true, reply_tx: tx2 },
+            &shutdown,
+            Duration::from_millis(300),
+        );
+        assert!(delivered, "draining one queue slot before send deadline must allow delivery");
+        let received = drainer.join().map_err(|_| "drainer panicked")?;
+        assert_eq!(received.as_deref(), Some("{\"id\":2}"));
         Ok(())
     }
 }

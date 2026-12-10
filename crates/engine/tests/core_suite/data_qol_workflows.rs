@@ -1052,3 +1052,101 @@ fn tidy_long_warns_and_notes_skipped_rows_and_plate_column_splits_multi_dilution
     assert_eq!(col.active_column_values(1), vec![50.0, 51.0]);
     assert_eq!(col.active_column_values(2), vec![90.0, 91.0]);
 }
+
+#[test]
+fn batch_clear_exclude_audit_and_sparse_linked_region_guards_scale_linearly() {
+    use curvebook_doc::{
+        Cell, DataSheet, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, MultipleVariablesTable,
+        SheetCellRange, VariableRole, VariableSource,
+    };
+
+    const ROWS: usize = 2_000;
+    let mut mv = MultipleVariablesTable::new(3, ROWS).unwrap();
+    mv.variables[0].title = String::from("InputA");
+    mv.variables[1].title = String::from("InputB");
+    mv.variables[2].title = String::from("CalcSum");
+    mv.variables[2].source = VariableSource::Calculated { formula: String::from("[InputA] + [InputB]") };
+    for r in 0..ROWS {
+        mv.variables[0].cells[r] = Cell::number(r as f64);
+        mv.variables[1].cells[r] = Cell::number((r * 2) as f64);
+    }
+    mv.variables[0].refresh_inferred_role();
+    mv.variables[1].refresh_inferred_role();
+
+    let mut sheet = DataSheet::new("mv-large", "Large MV", TableArchetype::MultipleVariables(mv)).unwrap();
+    // Attach a sparse linked region owning the last 500 rows of column 0.
+    let owned_coords: Vec<CellCoord> = (1_500..ROWS).map(|r| CellCoord::new(r, 0, 0)).collect();
+    sheet
+        .add_linked_region(LinkedDataRegion {
+            id: String::from("lnk-sparse"),
+            spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+            target_range: SheetCellRange::new(CellCoord::new(1_500, 0, 0), CellCoord::new(ROWS - 1, 0, 0)),
+            provenance_summary: String::from("sparse linked block"),
+            owned_cells: Some(owned_coords),
+        })
+        .unwrap();
+
+    let mut s = session_with("Batch Scale", vec![sheet]);
+
+    // 1. Sparse linked-region guards reject range & coord-list overlaps without mutating any cells.
+    let excl_conflict = err_cmd(
+        &mut s,
+        "table.excludeCells",
+        json!({ "sheet_id": "mv-large", "row_start": 1400, "row_end": 1600, "col_start": 0, "col_end": 0, "excluded": true }),
+    );
+    assert_eq!(excl_conflict.code, ErrorCode::Conflict);
+    assert_eq!(ds(&s, "mv-large").excluded_cell_count(), 0);
+
+    let clear_conflict =
+        err_cmd(&mut s, "table.clearCells", json!({ "sheet_id": "mv-large", "cells": [{ "row": 10, "col": 0 }, { "row": 1999, "col": 0 }] }));
+    assert_eq!(clear_conflict.code, ErrorCode::Conflict);
+    assert_eq!(cell_num(&s, "mv-large", 10, 0, 0), Some(10.0));
+
+    // 2. Batch exclusion with reason on 1,200 non-linked cells + indexed exclusion audit report.
+    let excl_out = ok_cmd(
+        &mut s,
+        "table.excludeCellsWithReason",
+        json!({
+            "sheet_id": "mv-large",
+            "range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1199, "col": 0 } },
+            "reason_tag": "qc_flag",
+            "note": "batch audit",
+            "timestamp_utc": "unix:500"
+        }),
+    );
+    assert_eq!(excl_out.payload["count"], 1_200);
+    assert_eq!(ds(&s, "mv-large").exclusion_notes.len(), 1_200);
+
+    let report = ok_cmd(&mut s, "table.exclusionAuditReport", json!({ "sheet_id": "mv-large" }));
+    assert_eq!(report.payload["total_excluded"], 1_200);
+    assert_eq!(report.payload["annotated_count"], 1_200);
+    assert_eq!(report.payload["unannotated_count"], 0);
+
+    // 3. Batch un-exclude of rows 0..=599 prunes exactly 600 notes in one pass.
+    let unexcl = ok_cmd(
+        &mut s,
+        "table.excludeCells",
+        json!({ "sheet_id": "mv-large", "row_start": 0, "row_end": 599, "col_start": 0, "col_end": 0, "excluded": false }),
+    );
+    assert_eq!(unexcl.payload["updated_count"], 600);
+    assert_eq!(ds(&s, "mv-large").exclusion_notes.len(), 600);
+    assert_eq!(ds(&s, "mv-large").excluded_cell_count(), 600);
+
+    // 4. Range clear on rows 600..=1199 clears values AND remaining 600 exclusion notes in one batch.
+    let range_clear =
+        ok_cmd(&mut s, "table.clearCells", json!({ "sheet_id": "mv-large", "row_start": 600, "row_end": 1199, "col_start": 0, "col_end": 0 }));
+    assert_eq!(range_clear.payload["cleared_count"], 600);
+    assert_eq!(ds(&s, "mv-large").exclusion_notes.len(), 0);
+    assert_eq!(cell_num(&s, "mv-large", 600, 0, 0), None);
+    assert_eq!(cell_num(&s, "mv-large", 1200, 0, 0), Some(1200.0));
+
+    // 5. Full-sheet clear with `unlink: true, region_id: "lnk-sparse"` clears all editable MV columns
+    //    (skipping calculated column 2) and refreshes MV roles cleanly.
+    let clear_all = ok_cmd(&mut s, "table.clearCells", json!({ "sheet_id": "mv-large", "all": true, "unlink": true, "region_id": "lnk-sparse" }));
+    assert_eq!(clear_all.payload["cleared_count"], ROWS * 2);
+    assert!(ds(&s, "mv-large").linked_regions.is_empty());
+    let TableArchetype::MultipleVariables(ref mv_after) = ds(&s, "mv-large").archetype else { panic!("expected MV") };
+    assert!(mv_after.variables[0].cells.iter().all(|c| c.is_empty() && !c.excluded));
+    assert!(mv_after.variables[1].cells.iter().all(|c| c.is_empty() && !c.excluded));
+    assert_eq!(mv_after.variables[0].role, VariableRole::Continuous);
+}

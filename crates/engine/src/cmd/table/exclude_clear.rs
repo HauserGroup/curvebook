@@ -1,6 +1,6 @@
 //! Cell exclusion, exclusion audit reporting, and cell-clearing table commands.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, DataSheet, SheetCellRange, SheetId, TableArchetype, VariableSource, XColumnMode, validate_title,
@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 
 use super::cells::{ensure_mv_columns_editable, mutate_data_sheet_and_recalc, validate_cell_range_bounds};
 use super::schema::{
-    CellRangeInput, CoordInput, FlatCoordInput, ensure_coord_outside_linked_regions, ensure_coord_outside_linked_regions_except,
-    ensure_coords_outside_linked_regions, linked_region_conflict_error,
+    CellRangeInput, CoordInput, FlatCoordInput, ensure_cell_box_outside_linked_regions_except, ensure_coord_outside_linked_regions,
+    ensure_coord_outside_linked_regions_except, ensure_coords_outside_linked_regions, ensure_coords_outside_linked_regions_except,
+    linked_region_conflict_error,
 };
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, column_subcolumn_count, parse_sheet_id, require_data_sheet, x_subcolumn_count};
+use crate::cmd::helpers::{bad_input, column_subcolumn_count, current_utc_timestamp, parse_sheet_id, require_data_sheet, x_subcolumn_count};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -117,21 +118,11 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
                     }
                 }
             } else {
-                for r in range.start.row..=range.end.row {
-                    for c in range.start.col..=range.end.col {
-                        for s in range.start.subcol..=range.end.subcol {
-                            ensure_coord_outside_linked_regions(ds, CellCoord::new(r, c, s), action)?;
-                        }
-                    }
-                }
-                for r in range.start.row..=range.end.row {
-                    for c in range.start.col..=range.end.col {
-                        for s in range.start.subcol..=range.end.subcol {
-                            ds.set_excluded(CellCoord::new(r, c, s), excluded)?;
-                            updated = updated.saturating_add(1);
-                        }
-                    }
-                }
+                ensure_cell_box_outside_linked_regions_except(ds, range, action, None)?;
+                let coords = (range.start.row..=range.end.row).flat_map(|r| {
+                    (range.start.col..=range.end.col).flat_map(move |c| (range.start.subcol..=range.end.subcol).map(move |s| CellCoord::new(r, c, s)))
+                });
+                updated = ds.set_excluded_batch(coords, excluded)?;
             }
         } else if let Some(coords) = p.cells {
             if target_x {
@@ -147,10 +138,7 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
             } else {
                 let resolved: Vec<CellCoord> = coords.iter().map(|item| item.coord.resolve()).collect::<Result<_, _>>()?;
                 ensure_coords_outside_linked_regions(ds, resolved.iter().copied(), action)?;
-                for coord in resolved {
-                    ds.set_excluded(coord, excluded)?;
-                    updated = updated.saturating_add(1);
-                }
+                updated = ds.set_excluded_batch(resolved, excluded)?;
             }
         } else if target_x {
             let row = p.bounds.row.ok_or_else(|| bad_input("missing required X cell `row`"))?;
@@ -224,11 +212,6 @@ pub struct ExcludeCellsWithReasonParams {
     pub coord: CoordInput,
 }
 
-fn current_utc_timestamp() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |dur| dur.as_secs());
-    format!("unix:{secs}")
-}
-
 fn expand_exclusion_range(range: SheetCellRange, arch: &TableArchetype) -> Result<Vec<CellCoord>, EngineError> {
     let max_row = arch.row_count();
     let max_col = arch.column_count();
@@ -296,8 +279,8 @@ pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsW
         ensure_coords_outside_linked_regions(ds, coords.iter().copied(), "exclude")?;
         let mut notes_by_coord: BTreeMap<CellCoord, CellExclusionNote> =
             std::mem::take(&mut ds.exclusion_notes).into_iter().map(|entry| (entry.coord, entry)).collect();
+        ds.set_excluded_batch(coords.iter().copied(), true)?;
         for &coord in &coords {
-            ds.set_excluded(coord, true)?;
             notes_by_coord.insert(
                 coord,
                 CellExclusionNote { coord, reason_tag: p.reason_tag.clone(), note: note.clone(), timestamp_utc: timestamp_utc.clone() },
@@ -378,6 +361,7 @@ fn collect_sheet_exclusions(ds: &DataSheet, entries: &mut Vec<Value>, annotated_
         _ => {}
     }
 
+    let notes_by_coord: HashMap<CellCoord, &CellExclusionNote> = ds.exclusion_notes.iter().map(|note| (note.coord, note)).collect();
     let rows = ds.archetype.row_count();
     let cols = ds.archetype.column_count();
     for row in 0..rows {
@@ -388,7 +372,7 @@ fn collect_sheet_exclusions(ds: &DataSheet, entries: &mut Vec<Value>, annotated_
                 if !ds.archetype.data_cell(coord).is_some_and(|cell| cell.excluded) {
                     continue;
                 }
-                let note_opt = ds.exclusion_note(coord);
+                let note_opt = notes_by_coord.get(&coord).copied();
                 if note_opt.is_some() {
                     *annotated_count += 1;
                 }
@@ -475,8 +459,8 @@ fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, 
     let rows = ds.archetype.row_count();
     let cols = ds.archetype.column_count();
     let mut cleared = 0usize;
-    for r in 0..rows {
-        if clear_x && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
+    if clear_x && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
+        for r in 0..rows {
             if let TableArchetype::Xy(xy) = &mut ds.archetype
                 && matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })
             {
@@ -494,22 +478,27 @@ fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, 
                 }
             }
         }
-        for c in 0..cols {
-            let is_calc_mv = matches!(
+    }
+    let editable_cols: Vec<(usize, usize)> = (0..cols)
+        .filter(|&c| {
+            !matches!(
                 &ds.archetype,
                 TableArchetype::MultipleVariables(mv)
                     if mv.variables.get(c).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }))
-            );
-            if is_calc_mv {
-                continue;
-            }
-            let subcols = column_subcolumn_count(&ds.archetype, c);
+            )
+        })
+        .map(|c| (c, column_subcolumn_count(&ds.archetype, c)))
+        .collect();
+    let total_cells = rows.saturating_mul(editable_cols.iter().fold(0usize, |acc, &(_, s)| acc.saturating_add(s)));
+    let mut edits = Vec::with_capacity(total_cells);
+    for r in 0..rows {
+        for &(c, subcols) in &editable_cols {
             for s in 0..subcols {
-                ds.set_cell(CellCoord::new(r, c, s), Cell::empty())?;
-                cleared = cleared.saturating_add(1);
+                edits.push((CellCoord::new(r, c, s), Cell::empty()));
             }
         }
     }
+    cleared = cleared.saturating_add(ds.set_cells_batch(edits)?);
     Ok(cleared)
 }
 
@@ -528,44 +517,29 @@ pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result
         }
         let check_remaining_links = !unlink || target_region_id.is_some();
         let skip_region_id = if unlink { target_region_id } else { None };
-        let mut cleared = 0usize;
-        if p.all.unwrap_or(false) {
+        let cleared = if p.all.unwrap_or(false) {
             if check_remaining_links && let Some(region) = ds.linked_regions.iter().find(|r| skip_region_id != Some(r.id.as_str())) {
                 return Err(linked_region_conflict_error(&ds.id, region, "clear", None));
             }
-            cleared = clear_all_cells_in_sheet(ds, p.clear_x.unwrap_or(false))?;
+            clear_all_cells_in_sheet(ds, p.clear_x.unwrap_or(false))?
         } else if let Some(range) = range_opt {
             validate_cell_range_bounds(ds, range, false)?;
             ensure_mv_columns_editable(ds, range.start.col..=range.end.col)?;
             if check_remaining_links {
-                for r in range.start.row..=range.end.row {
-                    for c in range.start.col..=range.end.col {
-                        for s in range.start.subcol..=range.end.subcol {
-                            ensure_coord_outside_linked_regions_except(ds, CellCoord::new(r, c, s), "clear", skip_region_id)?;
-                        }
-                    }
-                }
+                ensure_cell_box_outside_linked_regions_except(ds, range, "clear", skip_region_id)?;
             }
-            for r in range.start.row..=range.end.row {
-                for c in range.start.col..=range.end.col {
-                    for s in range.start.subcol..=range.end.subcol {
-                        ds.set_cell(CellCoord::new(r, c, s), Cell::empty())?;
-                        cleared = cleared.saturating_add(1);
-                    }
-                }
-            }
+            let edits = (range.start.row..=range.end.row).flat_map(|r| {
+                (range.start.col..=range.end.col)
+                    .flat_map(move |c| (range.start.subcol..=range.end.subcol).map(move |s| (CellCoord::new(r, c, s), Cell::empty())))
+            });
+            ds.set_cells_batch(edits)?
         } else if let Some(coords) = p.cells {
             let resolved: Vec<CellCoord> = coords.iter().map(CoordInput::resolve).collect::<Result<_, _>>()?;
             ensure_mv_columns_editable(ds, resolved.iter().map(|c| c.col))?;
             if check_remaining_links {
-                for coord in resolved.iter().copied() {
-                    ensure_coord_outside_linked_regions_except(ds, coord, "clear", skip_region_id)?;
-                }
+                ensure_coords_outside_linked_regions_except(ds, resolved.iter().copied(), "clear", skip_region_id)?;
             }
-            for coord in resolved {
-                ds.set_cell(coord, Cell::empty())?;
-                cleared = cleared.saturating_add(1);
-            }
+            ds.set_cells_batch(resolved.into_iter().map(|coord| (coord, Cell::empty())))?
         } else {
             let coord = CoordInput { coord: p.coord, row: p.bounds.row, col: p.bounds.col, subcol: p.bounds.subcol }.resolve()?;
             ensure_mv_columns_editable(ds, std::iter::once(coord.col))?;
@@ -573,8 +547,8 @@ pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result
                 ensure_coord_outside_linked_regions_except(ds, coord, "clear", skip_region_id)?;
             }
             ds.set_cell(coord, Cell::empty())?;
-            cleared = 1;
-        }
+            1
+        };
 
         if unlink {
             match target_region_id {

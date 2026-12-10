@@ -15,6 +15,9 @@ use super::{ExternalLinkRefreshContext, LinkRefreshWarning, LinkRefreshWarningKi
 use crate::{EngineError, ExternalPathPolicy};
 
 fn clear_cell_range(target: &mut DataSheet, range: SheetCellRange) {
+    if target.frozen {
+        return;
+    }
     let row_count = target.archetype.row_count();
     let col_count = target.archetype.column_count();
     if row_count == 0 || col_count == 0 {
@@ -36,24 +39,27 @@ fn clear_cell_range(target: &mut DataSheet, range: SheetCellRange) {
     let max_col = raw_max_col.min(col_count - 1);
     let end_sub_at_max = if raw_max_col > max_col { None } else { Some(raw_end_sub) };
 
+    let mut edits = Vec::new();
     for r in min_row..=max_row {
         for c in min_col..=max_col {
             let s_start = if c == min_col { if min_col == raw_max_col { start_sub.min(raw_end_sub) } else { start_sub } } else { 0 };
             let s_end = if c == max_col { if min_col == raw_max_col { Some(start_sub.max(raw_end_sub)) } else { end_sub_at_max } } else { None };
             let mut s = s_start;
             while s_end.is_none_or(|end_s| s <= end_s) {
-                if target.archetype.data_cell(CellCoord::new(r, c, s)).is_none() {
+                let coord = CellCoord::new(r, c, s);
+                if target.archetype.data_cell(coord).is_none() {
                     break;
                 }
-                if target.set_cell(CellCoord::new(r, c, s), Cell::empty()).is_err() {
-                    break;
-                }
+                edits.push((coord, Cell::empty()));
                 let Some(next_s) = s.checked_add(1) else {
                     break;
                 };
                 s = next_s;
             }
         }
+    }
+    if !edits.is_empty() {
+        let _ = target.set_cells_batch(edits);
     }
 }
 
@@ -141,11 +147,14 @@ fn subcolumn_count_for_col(arch: &TableArchetype, col: usize) -> usize {
 }
 
 fn clear_linked_region_cells(target: &mut DataSheet, region: &LinkedDataRegion) {
+    if target.frozen {
+        return;
+    }
     if let Some(coords) = &region.owned_cells {
-        for &coord in coords {
-            if target.archetype.data_cell(coord).is_some() {
-                let _ = target.set_cell(coord, Cell::empty());
-            }
+        let edits: Vec<(CellCoord, Cell)> =
+            coords.iter().copied().filter(|&coord| target.archetype.data_cell(coord).is_some()).map(|coord| (coord, Cell::empty())).collect();
+        if !edits.is_empty() {
+            let _ = target.set_cells_batch(edits);
         }
     } else {
         clear_cell_range(target, region.target_range);
@@ -153,7 +162,7 @@ fn clear_linked_region_cells(target: &mut DataSheet, region: &LinkedDataRegion) 
 }
 
 fn owns_coord_indexed(region: &LinkedDataRegion, owned_set: Option<&HashSet<CellCoord>>, coord: CellCoord) -> bool {
-    owned_set.map_or_else(|| region.owns_coord(coord), |set| set.contains(&coord))
+    region.owns_coord_with_set(coord, owned_set)
 }
 
 fn check_expansion_coord(
@@ -210,14 +219,9 @@ fn find_link_expansion_conflict(
     new_owned_cells: Option<&[CellCoord]>,
     staged_arch: &TableArchetype,
 ) -> Option<String> {
-    let old_owned: Option<HashSet<CellCoord>> = old_region.owned_cells.as_ref().map(|v| v.iter().copied().collect());
-    let other_regions: Vec<(&LinkedDataRegion, Option<HashSet<CellCoord>>)> = before
-        .linked_regions
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| *idx != reg_idx)
-        .map(|(_, region)| (region, region.owned_cells.as_ref().map(|v| v.iter().copied().collect())))
-        .collect();
+    let old_owned: Option<HashSet<CellCoord>> = old_region.owned_cells_set();
+    let other_regions: Vec<(&LinkedDataRegion, Option<HashSet<CellCoord>>)> =
+        before.linked_regions.iter().enumerate().filter(|(idx, _)| *idx != reg_idx).map(|(_, region)| (region, region.owned_cells_set())).collect();
     if let Some(coords) = new_owned_cells {
         for &coord in coords {
             if let Some(msg) = check_expansion_coord(before, old_region, old_owned.as_ref(), &other_regions, coord) {

@@ -24,6 +24,53 @@ function Invoke-Native([string] $What, [scriptblock] $Block) {
   if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
 
+function Invoke-GuiExe {
+  param(
+    [Parameter(Mandatory = $true)] [string] $FilePath,
+    [Parameter(Mandatory = $true)] [string[]] $ArgumentList,
+    [Parameter(Mandatory = $true)] [string] $Label,
+    [string] $ExpectedStdoutPattern = ''
+  )
+  $id = [Guid]::NewGuid().ToString('N')
+  $outFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-gui-$id.stdout.log"
+  $errFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-gui-$id.stderr.log"
+  $proc = $null
+  try {
+    Write-Output "==> $Label"
+    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -Wait -PassThru -NoNewWindow `
+      -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $stdout = if (Test-Path -LiteralPath $outFile) { [string](Get-Content -LiteralPath $outFile -Raw) } else { '' }
+    $stderr = if (Test-Path -LiteralPath $errFile) { [string](Get-Content -LiteralPath $errFile -Raw) } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+      Write-Output $stdout.TrimEnd()
+    }
+    if ($null -eq $proc -or $null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+      if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+        Write-Output "==> $Label stderr"
+        Write-Output $stderr.TrimEnd()
+      }
+      $code = if ($null -eq $proc -or $null -eq $proc.ExitCode) { 'unknown' } else { $proc.ExitCode }
+      throw "$Label failed with exit code $code"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+      Write-Output "==> $Label stderr"
+      Write-Output $stderr.TrimEnd()
+    }
+    if (-not [string]::IsNullOrEmpty($ExpectedStdoutPattern) -and $stdout -notmatch $ExpectedStdoutPattern) {
+      throw "$Label produced unexpected stdout: '$($stdout.Trim())'"
+    }
+  } finally {
+    if ($null -ne $proc) {
+      $proc.Dispose()
+    }
+    foreach ($f in @($outFile, $errFile)) {
+      if (Test-Path -LiteralPath $f) {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+
 $Version = $env:CURVEBOOK_VERSION
 if (-not $Version) {
   $inPkg = $false
@@ -186,10 +233,12 @@ foreach ($varName in $signingSecretVars) {
 $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
   Invoke-Native 'curvebook-cli --version' { & (Join-Path $Stage 'curvebook-cli.exe') --version }
+  $guiExe = Join-Path $Stage 'curvebook.exe'
+  Invoke-GuiExe -FilePath $guiExe -ArgumentList @('--version') -Label 'curvebook --version' -ExpectedStdoutPattern '^CurveBook\s+\S+'
   $savedNoPrefs = [Environment]::GetEnvironmentVariable('CURVEBOOK_NO_PREFS')
   try {
     $env:CURVEBOOK_NO_PREFS = '1'
-    Invoke-Native 'curvebook --headless-once' { & (Join-Path $Stage 'curvebook.exe') --headless-once }
+    Invoke-GuiExe -FilePath $guiExe -ArgumentList @('--headless-once') -Label 'curvebook --headless-once'
   }
   finally {
     [Environment]::SetEnvironmentVariable('CURVEBOOK_NO_PREFS', $savedNoPrefs)

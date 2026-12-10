@@ -147,7 +147,7 @@ pub(super) fn check_pcr_target_leakage(col: usize, blocked: bool) -> Result<(), 
 }
 
 /// Toggle `col` inside a sorted `Vec<usize>`, returning `true` if inserted or `false` if removed.
-pub(super) fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
+pub(crate) fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
     if let Some(pos) = cols.iter().position(|&c| c == col) {
         cols.remove(pos);
         false
@@ -155,6 +155,106 @@ pub(super) fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
         cols.push(col);
         cols.sort_unstable();
         true
+    }
+}
+
+/// Shared multivariate, PCA/PCR, and correlation dialog options embedded via `#[serde(flatten)]`
+/// into both [`super::AnalyzeDialogState`] and [`EditAnalysisParametersState`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MvCorrelationOptions {
+    #[serde(default)]
+    pub pca_predictors: Vec<usize>,
+    #[serde(default)]
+    pub pcr_outcome_column: Option<usize>,
+    #[serde(default = "default_true_flag")]
+    pub correlation_all_pairs: bool,
+    #[serde(default)]
+    pub correlation_heatmap: bool,
+    #[serde(default)]
+    pub pca_biplot: bool,
+    #[serde(default)]
+    pub clustering_dendrogram: bool,
+    #[serde(default)]
+    pub curve_calculus_create_graph: bool,
+}
+
+impl Default for MvCorrelationOptions {
+    fn default() -> Self {
+        Self {
+            pca_predictors: Vec::new(),
+            pcr_outcome_column: None,
+            correlation_all_pairs: true,
+            correlation_heatmap: false,
+            pca_biplot: false,
+            clustering_dendrogram: false,
+            curve_calculus_create_graph: false,
+        }
+    }
+}
+
+impl MvCorrelationOptions {
+    /// Toggle correlation all-pairs mode (turning it off clears heatmap generation).
+    pub fn set_correlation_all_pairs(&mut self, all_pairs: bool) {
+        self.correlation_all_pairs = all_pairs;
+        if !all_pairs {
+            self.correlation_heatmap = false;
+        }
+    }
+
+    /// Toggle correlation heatmap generation (requires all-pairs mode).
+    pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.correlation_all_pairs {
+            return Err(String::from("Create correlation heatmap is disabled in X vs every Y mode."));
+        }
+        self.correlation_heatmap = enabled;
+        Ok(())
+    }
+
+    /// Toggle `col` in `pca_predictors`, clearing any overlapping `pcr_outcome_column`.
+    pub fn toggle_pca_predictor(&mut self, col: usize) -> bool {
+        let inserted = toggle_sorted_col(&mut self.pca_predictors, col);
+        if inserted && self.pcr_outcome_column == Some(col) {
+            self.pcr_outcome_column = None;
+        }
+        inserted
+    }
+
+    /// Clear `pcr_outcome_column` if it overlaps `pca_predictors` or `extra_selected`, returning the cleared column.
+    pub fn clear_overlapping_pcr_outcome(&mut self, extra_selected: &[usize]) -> Option<usize> {
+        let outcome = self.pcr_outcome_column?;
+        if self.pca_predictors.contains(&outcome) || extra_selected.contains(&outcome) {
+            self.pcr_outcome_column = None;
+            return Some(outcome);
+        }
+        None
+    }
+
+    /// Select or toggle off `col` as the disjoint PCR outcome column with predictor leakage guard.
+    pub fn select_pcr_outcome(&mut self, col: usize, extra_blocked: bool) -> Result<Option<usize>, String> {
+        check_pcr_target_leakage(col, self.pca_predictors.contains(&col) || extra_blocked)?;
+        self.pcr_outcome_column = if self.pcr_outcome_column == Some(col) { None } else { Some(col) };
+        Ok(self.pcr_outcome_column)
+    }
+
+    /// Clear selected PCA predictors and PCR outcome column.
+    pub fn clear_pca_selection(&mut self) {
+        self.pca_predictors.clear();
+        self.pcr_outcome_column = None;
+    }
+
+    /// Populate PCA predictors and PCR outcome from a saved `AnalysisSpec`.
+    pub fn sync_from_pca(&mut self, predictors: &[usize], outcome: Option<usize>) {
+        self.pca_predictors = predictors.to_vec();
+        self.pcr_outcome_column = outcome;
+    }
+
+    /// Copy companion auto-graph option flags from another dialog state.
+    pub fn copy_graph_flags_from(&mut self, other: &Self) {
+        self.correlation_all_pairs = other.correlation_all_pairs;
+        self.correlation_heatmap = other.correlation_heatmap;
+        self.pca_biplot = other.pca_biplot;
+        self.clustering_dendrogram = other.clustering_dendrogram;
+        self.curve_calculus_create_graph = other.curve_calculus_create_graph;
     }
 }
 
@@ -196,16 +296,8 @@ pub struct EditAnalysisParametersState {
     pub compare_against_control: bool,
     #[serde(default)]
     pub control_column: usize,
-    #[serde(default = "default_true_flag")]
-    pub correlation_all_pairs: bool,
-    #[serde(default)]
-    pub correlation_heatmap: bool,
-    #[serde(default)]
-    pub pca_biplot: bool,
-    #[serde(default)]
-    pub clustering_dendrogram: bool,
-    #[serde(default)]
-    pub curve_calculus_create_graph: bool,
+    #[serde(flatten)]
+    pub mv_corr: MvCorrelationOptions,
     #[serde(default)]
     pub contingency_odds_ratio_checked: bool,
     #[serde(default)]
@@ -224,10 +316,6 @@ pub struct EditAnalysisParametersState {
     pub graph_ranks: bool,
     #[serde(default)]
     pub welch_correction: bool,
-    #[serde(default)]
-    pub pca_predictors: Vec<usize>,
-    #[serde(default)]
-    pub pcr_outcome_column: Option<usize>,
     #[serde(default)]
     pub role_filter: VariableRoleFilter,
     #[serde(flatten)]
@@ -292,11 +380,7 @@ impl Default for EditAnalysisParametersState {
             paired_or_matched: false,
             compare_against_control: false,
             control_column: 0,
-            correlation_all_pairs: true,
-            correlation_heatmap: false,
-            pca_biplot: false,
-            clustering_dendrogram: false,
-            curve_calculus_create_graph: false,
+            mv_corr: MvCorrelationOptions::default(),
             contingency_odds_ratio_checked: false,
             contingency_relative_risk_checked: false,
             contingency_or_ci_method: String::from("Baptista-Pike"),
@@ -306,8 +390,6 @@ impl Default for EditAnalysisParametersState {
             graph_differences: false,
             graph_ranks: false,
             welch_correction: false,
-            pca_predictors: Vec::new(),
-            pcr_outcome_column: None,
             role_filter: VariableRoleFilter::All,
             two_group_memory: TwoGroupSubmethodMemory::default(),
             saved_one_way_param_unpaired: default_one_way_param_unpaired(),
@@ -523,21 +605,18 @@ impl EditAnalysisParametersState {
 
     /// Toggle a MV predictor column for PCA/PCR while maintaining disjoint PCR outcome selection.
     pub fn toggle_pca_predictor(&mut self, col: usize) {
-        if toggle_sorted_col(&mut self.pca_predictors, col) && self.pcr_outcome_column == Some(col) {
-            self.pcr_outcome_column = None;
-        }
+        self.mv_corr.toggle_pca_predictor(col);
         if let Some(spec) = &mut self.draft {
-            spec.selected_data_sets.clone_from(&self.pca_predictors);
+            spec.selected_data_sets.clone_from(&self.mv_corr.pca_predictors);
             if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &mut spec.kind {
-                *pcr_outcome_column = self.pcr_outcome_column;
+                *pcr_outcome_column = self.mv_corr.pcr_outcome_column;
             }
         }
     }
 
     /// Select (or toggle off) the disjoint PCR outcome column with R10 predictor leakage guard.
     pub fn select_pcr_outcome(&mut self, col: usize) -> Result<(), String> {
-        check_pcr_target_leakage(col, self.pca_predictors.contains(&col))?;
-        let next = if self.pcr_outcome_column == Some(col) { None } else { Some(col) };
+        let next = self.mv_corr.select_pcr_outcome(col, false)?;
         self.set_draft_pcr_outcome(next);
         Ok(())
     }
@@ -569,8 +648,7 @@ impl EditAnalysisParametersState {
         self.pending_extract = pending_extract;
         self.control_column = spec.selected_data_sets.first().copied().unwrap_or(0);
         if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &spec.kind {
-            self.pca_predictors.clone_from(&spec.selected_data_sets);
-            self.pcr_outcome_column = *pcr_outcome_column;
+            self.mv_corr.sync_from_pca(&spec.selected_data_sets, *pcr_outcome_column);
         }
         self.draft = Some(spec);
         self.sync_rule_flags_from_kind();
@@ -676,8 +754,8 @@ impl EditAnalysisParametersState {
                 self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
             }
             AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) => {
-                self.pca_predictors = self.draft.as_ref().map(|d| d.selected_data_sets.clone()).unwrap_or_default();
-                self.pcr_outcome_column = *pcr_outcome_column;
+                let preds = self.draft.as_ref().map(|d| d.selected_data_sets.as_slice()).unwrap_or(&[]);
+                self.mv_corr.sync_from_pca(preds, *pcr_outcome_column);
             }
             _ => {}
         }
@@ -966,30 +1044,46 @@ impl EditAnalysisParametersState {
 
     /// Toggle correlation all-pairs mode (turning it off clears heatmap generation).
     pub fn set_correlation_all_pairs(&mut self, all_pairs: bool) {
-        self.correlation_all_pairs = all_pairs;
-        if !all_pairs {
-            self.correlation_heatmap = false;
-        }
+        self.mv_corr.set_correlation_all_pairs(all_pairs);
     }
 
     /// Toggle correlation heatmap generation (requires all-pairs mode).
     pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled && !self.correlation_all_pairs {
-            return Err(String::from("Create correlation heatmap is disabled in X vs every Y mode."));
-        }
-        self.correlation_heatmap = enabled;
-        Ok(())
+        self.mv_corr.set_correlation_heatmap(enabled)
     }
 
-    /// Set multiplicity method on ANOVA / Nested / Kaplan-Meier drafts with R1b/R2 gating.
-    pub fn set_multiplicity_method(&mut self, method: MultiplicityMethod) -> Result<(), String> {
-        let draft_reml = self.draft.as_ref().is_some_and(draft_forces_reml_mode);
-        let gate = crate::modal_predicates::r1b_post_hoc_option_enabled(self.assume_gaussian, draft_reml, method);
+    fn apply_multiplicity_method(&mut self, reml_active: bool, method: MultiplicityMethod) -> Result<(), String> {
+        if matches!(self.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::MultipleRowTTests(_))) {
+            if !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(method) {
+                return Err(format!("Multiple-row t-tests only support raw-p multiplicity adjustments (not `{method:?}`)."));
+            }
+            self.update_draft_kind(|updated| match updated {
+                AnalysisKind::MultipleRowTTests(mr) => {
+                    mr.multiplicity.method = method;
+                    true
+                }
+                _ => false,
+            });
+            return Ok(());
+        }
+        let gate = crate::modal_predicates::r1b_post_hoc_option_enabled(self.assume_gaussian, reml_active, method);
         if !gate.enabled {
             return Err(gate.disabled_reason.unwrap_or_else(|| String::from("Post-hoc method is disabled.")));
         }
         self.set_anova_multiplicity(method);
         Ok(())
+    }
+
+    /// Set multiplicity method on ANOVA / Nested / Kaplan-Meier / Multiple-row t-test drafts with R1b/R2 gating.
+    pub fn set_multiplicity_method(&mut self, method: MultiplicityMethod) -> Result<(), String> {
+        let draft_reml = self.draft.as_ref().is_some_and(draft_forces_reml_mode);
+        self.apply_multiplicity_method(draft_reml, method)
+    }
+
+    /// Set multiplicity method using document-aware REML detection (`is_reml_mixed_effects_active`).
+    pub fn set_multiplicity_method_for_doc(&mut self, doc: &ProjectDocument, method: MultiplicityMethod) -> Result<(), String> {
+        let reml_active = crate::modal_predicates::is_reml_mixed_effects_active(self, doc);
+        self.apply_multiplicity_method(reml_active, method)
     }
 
     fn set_anova_multiplicity(&mut self, method: MultiplicityMethod) {
@@ -1011,13 +1105,85 @@ impl EditAnalysisParametersState {
         }
     }
 
-    /// Update one-way ANOVA method while preserving sub-method memory and syncing rule flags.
+    /// Update one-way ANOVA method while preserving sub-method memory, syncing compatible post-hoc
+    /// multiplicity (`DunnRankSum` <-> parametric post-hoc), and refreshing rule flags.
     pub fn set_one_way_method(&mut self, method: OneWayMethod) {
-        self.mutate_kind_remembering_submethods(|_, kind| {
+        let wants_nonparam = matches!(method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
+        self.mutate_kind_remembering_submethods(|this, kind| {
             if let AnalysisKind::OneWayAnova(a) = kind {
                 a.method = method;
+                if wants_nonparam && !matches!(a.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
+                    this.saved_one_way_param_posthoc = a.multiplicity.method;
+                    a.multiplicity.method = MultiplicityMethod::DunnRankSum;
+                } else if !wants_nonparam && a.multiplicity.method == MultiplicityMethod::DunnRankSum {
+                    a.multiplicity.method =
+                        if a.multiplicity.selected_pairs.is_some() { MultiplicityMethod::Sidak } else { this.saved_one_way_param_posthoc };
+                }
             }
         });
+    }
+
+    /// Validate source-table constraints and switch the one-way ANOVA draft by canonical method slug.
+    pub fn set_one_way_method_named(&mut self, doc: &ProjectDocument, method_name: &str) -> Result<(), String> {
+        let src = self.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+        let norm = method_name.trim().to_ascii_lowercase();
+        let wants_nonparam = matches!(norm.as_str(), "kruskal" | "kruskal_wallis" | "friedman");
+        let wants_paired = matches!(norm.as_str(), "rm" | "repeated_measures" | "lognormal_rm" | "lognormal_repeated_measures" | "friedman");
+        let wants_lognormal =
+            matches!(norm.as_str(), "lognormal_ordinary" | "lognormal_welch" | "lognormal_welch_bf" | "lognormal_rm" | "lognormal_repeated_measures");
+        if wants_nonparam {
+            let g = crate::modal_predicates::r2_assume_gaussian_allowed(doc, src);
+            if !g.enabled {
+                return Err(g.disabled_reason.unwrap_or_else(|| String::from("Nonparametric tests unavailable")));
+            }
+        }
+        if wants_lognormal {
+            let lg = crate::modal_predicates::r2_one_way_lognormal_allowed(true, doc, src);
+            if !lg.enabled {
+                return Err(lg.disabled_reason.unwrap_or_else(|| String::from("Lognormal ANOVA unavailable")));
+            }
+        }
+        if wants_paired {
+            let p = crate::modal_predicates::r1_paired_or_matched_allowed(doc, src);
+            if !p.enabled {
+                return Err(p.disabled_reason.unwrap_or_else(|| String::from("Repeated measures unavailable")));
+            }
+        }
+        let saved_gg = self.saved_rm_geisser_greenhouse;
+        let next_method = match norm.as_str() {
+            "ordinary" | "ordinary_anova" | "anova" => OneWayMethod::OrdinaryAnova,
+            "welch" | "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
+            "kruskal" | "kruskal_wallis" => OneWayMethod::KruskalWallis,
+            "friedman" => OneWayMethod::Friedman,
+            "rm" | "repeated_measures" => OneWayMethod::RepeatedMeasures { geisser_greenhouse: saved_gg },
+            "lognormal_ordinary" => OneWayMethod::LognormalOrdinary,
+            "lognormal_welch" | "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
+            "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
+            other => return Err(format!("unknown one-way ANOVA method `{other}`")),
+        };
+        self.set_one_way_method(next_method);
+        Ok(())
+    }
+
+    /// Toggle Geisser-Greenhouse sphericity correction with document-aware REML gating.
+    pub fn toggle_geisser_greenhouse_for_doc(&mut self, doc: &ProjectDocument) -> Result<(), String> {
+        let reml_active = crate::modal_predicates::is_reml_mixed_effects_active(self, doc);
+        let gate = crate::modal_predicates::r1b_sphericity_correction(self.paired_or_matched, reml_active);
+        if !gate.enabled {
+            return Err(gate.disabled_reason.unwrap_or_else(|| String::from("Sphericity control is disabled.")));
+        }
+        let cur = self.draft.as_ref().is_none_or(|d| {
+            !matches!(
+                d.kind,
+                AnalysisKind::OneWayAnova(ref a)
+                    if matches!(
+                        a.method,
+                        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }
+                            | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
+                    )
+            )
+        });
+        self.set_geisser_greenhouse(!cur)
     }
 
     /// Set Geisser-Greenhouse sphericity correction on repeated-measures one-way ANOVA.
@@ -1157,7 +1323,7 @@ impl EditAnalysisParametersState {
     }
 
     pub(super) fn set_draft_pcr_outcome(&mut self, outcome: Option<usize>) {
-        self.pcr_outcome_column = outcome;
+        self.mv_corr.pcr_outcome_column = outcome;
         if let Some(spec) = &mut self.draft {
             if let Some(col) = outcome {
                 spec.selected_data_sets.retain(|&c| c != col);
@@ -1235,18 +1401,18 @@ impl EditAnalysisParametersState {
                 map.insert(String::from("title"), json!(title));
             }
             if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
-                map.insert(String::from("pcr_outcome_column"), json!(self.pcr_outcome_column));
+                map.insert(String::from("pcr_outcome_column"), json!(self.mv_corr.pcr_outcome_column));
             }
             return Some(ToolCommandIntent::new("analysis.run", payload));
         }
         map.insert(String::from("sheet_id"), json!(self.result_sheet_id.as_ref()?.as_str()));
         map.insert(String::from("title"), json!(spec.custom_title));
         if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
-            map.insert(String::from("correlation_all_pairs"), json!(self.correlation_all_pairs));
-            map.insert(String::from("correlation_heatmap"), json!(self.correlation_heatmap));
+            map.insert(String::from("correlation_all_pairs"), json!(self.mv_corr.correlation_all_pairs));
+            map.insert(String::from("correlation_heatmap"), json!(self.mv_corr.correlation_heatmap));
         }
         if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
-            map.insert(String::from("pcr_outcome_column"), json!(self.pcr_outcome_column));
+            map.insert(String::from("pcr_outcome_column"), json!(self.mv_corr.pcr_outcome_column));
         }
         Some(ToolCommandIntent::new("analysis.updateParams", payload))
     }
@@ -1264,16 +1430,18 @@ impl EditAnalysisParametersState {
             && let (Some(id), Some(spec)) = (&self.result_sheet_id, &self.draft)
         {
             let linked_kind = match &spec.kind {
-                AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. }) if self.correlation_heatmap && self.correlation_all_pairs => {
+                AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })
+                    if self.mv_corr.correlation_heatmap && self.mv_corr.correlation_all_pairs =>
+                {
                     Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))
                 }
-                AnalysisKind::Multivariate(MultivariateSpec::Pca { .. }) if self.pca_biplot => {
+                AnalysisKind::Multivariate(MultivariateSpec::Pca { .. }) if self.mv_corr.pca_biplot => {
                     Some(GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot))
                 }
-                AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. }) if self.clustering_dendrogram => {
+                AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. }) if self.mv_corr.clustering_dendrogram => {
                     Some(GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram))
                 }
-                AnalysisKind::CurveCalculus(_) if self.curve_calculus_create_graph => Some(GraphKind::Xy),
+                AnalysisKind::CurveCalculus(_) if self.mv_corr.curve_calculus_create_graph => Some(GraphKind::Xy),
                 _ => None,
             };
             if let Some(kind) = linked_kind {

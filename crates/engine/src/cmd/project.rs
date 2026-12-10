@@ -3,11 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::{
     DocError, ErrorCode, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NamedCheckpoint,
-    ProjectDocument, SheetId, SheetOrigin, validate_project_cells, validate_title,
+    ProjectDocument, SheetId, SheetOrigin, truncate_utf8_to_bytes, validate_project_cells, validate_title,
 };
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{
@@ -19,8 +18,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cmd::helpers::{bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, sync_info_linked_data_sheets};
-use crate::cmd::{Caller, CommandSpec, Ctx};
+use crate::cmd::helpers::{
+    bad_input, bad_input_ptr, check_mcp_inline_return_budget, current_utc_timestamp, decode_base64_capped, encode_base64, parse_sheet_id,
+    sync_info_linked_data_sheets,
+};
+use crate::cmd::{CommandSpec, Ctx};
 use crate::services::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
     format_import_or_archive_warning, format_pzfx_export_warning, normalize_loaded_document,
@@ -98,13 +100,6 @@ pub(super) fn recalculate_dirty_with_links(
     Ok(summary)
 }
 
-/// Format current system wall-clock time as `"unix:<seconds>"`.
-#[must_use]
-pub(super) fn current_utc_timestamp() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0_u64, |dur| dur.as_secs());
-    format!("unix:{secs}")
-}
-
 /// Validate an optional caller-supplied merge timestamp (`unix:<seconds>` or ISO-8601 UTC),
 /// defaulting to [`current_utc_timestamp`] when omitted.
 pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, EngineError> {
@@ -127,17 +122,6 @@ pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, En
     }
 }
 
-fn truncate_utf8_max_bytes(raw: &str, max_bytes: usize) -> &str {
-    if raw.len() <= max_bytes {
-        return raw;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw.get(..end).unwrap_or("")
-}
-
 /// Extract a sanitized basename-only `source_label` from an optional path (stripping both `/` and `\`
 /// directories and control characters, never leaking full paths, and capping to [`MAX_TITLE_BYTES`]).
 #[must_use]
@@ -151,7 +135,7 @@ pub(super) fn extract_source_label(path: Option<&str>, fallback: &str) -> String
         })
         .filter(|s| !s.is_empty() && s != "." && s != "..");
     let chosen = candidate.unwrap_or_else(|| fallback.to_owned());
-    let clipped = truncate_utf8_max_bytes(&chosen, MAX_TITLE_BYTES).trim().to_owned();
+    let clipped = truncate_utf8_to_bytes(&chosen, MAX_TITLE_BYTES).trim().to_owned();
     if clipped.is_empty() { fallback.to_owned() } else { clipped }
 }
 
@@ -583,19 +567,19 @@ pub struct OpenProjectParams {
 
 pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) -> Result<CommandOutcome, EngineError> {
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
-    let (mut loaded, mut open_warnings, used_unpacked, opened_path) = if let Some(ref path) = parsed.path {
+    let (mut loaded, mut open_warnings, used_unpacked, opened_path, opened_fingerprint) = if let Some(ref path) = parsed.path {
         if path.trim().is_empty() {
             return Err(bad_input("project.open `path` must not be empty"));
         }
-        let (doc, warnings, use_unpacked, resolved) = ctx.session.path_policy.open_project_via_policy(path, explicit_unpacked)?;
-        (doc, warnings, use_unpacked, Some(resolved))
+        let opened = ctx.session.path_policy.open_project_via_policy(path, explicit_unpacked)?;
+        (opened.doc, opened.warnings, opened.used_unpacked, Some(opened.resolved_path), opened.fingerprint)
     } else if explicit_unpacked {
         return Err(bad_input("project.open with `unpacked: true` requires `path`")
             .with_remediation("Provide a directory path in `path` when opening an unpacked project."));
     } else if let Some(ref b64) = parsed.bytes_base64 {
         let bytes = decode_base64_capped(b64, MAX_ARCHIVE_FILE_BYTES, "/bytes_base64")?;
         let (doc, warnings) = open_project_bytes_with_warnings(&bytes)?;
-        (doc, warnings, false, None)
+        (doc, warnings, false, None, None)
     } else {
         return Err(bad_input("project.open requires `path` or `bytes_base64`").with_remediation("Pass either `path` or `bytes_base64`."));
     };
@@ -604,7 +588,7 @@ pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) ->
     let opened_from_path = opened_path.is_some();
     ctx.session.doc = loaded;
     ctx.session.clear_authorized_external_link_paths();
-    ctx.session.set_file_path(opened_path, opened_from_path);
+    ctx.session.set_file_path_with_fingerprint(opened_path, opened_fingerprint, opened_from_path);
     Ok(CommandOutcome::mutated(
         "project.open",
         "opened project",
@@ -730,28 +714,6 @@ pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) 
     Ok(outcome)
 }
 
-/// Maximum raw archive/export byte size allowed for inline `return_bytes: true` responses from
-/// `Caller::Mcp` (`6 MiB` raw -> `~8 MiB` base64), checked before base64 encoding.
-const MAX_MCP_INLINE_RETURN_BYTES: usize = 6 * 1024 * 1024;
-
-fn check_mcp_inline_return_budget(caller: Caller, return_bytes: bool, command_id: &str, raw_bytes_len: usize) -> Result<(), EngineError> {
-    if return_bytes && caller == Caller::Mcp && raw_bytes_len > MAX_MCP_INLINE_RETURN_BYTES {
-        return Err(EngineError::with_code(
-            ErrorCode::ResourceLimit,
-            format!(
-                "`{command_id}` inline `return_bytes` payload ({raw_bytes_len} raw bytes) exceeds maximum MCP inline budget of {MAX_MCP_INLINE_RETURN_BYTES} bytes"
-            ),
-        )
-        .with_remediation("Pass a guarded `path` with `return_bytes: false` to avoid oversized inline payloads.")
-        .with_details(json!({
-            "command_id": command_id,
-            "bytes_len": raw_bytes_len,
-            "max_inline_bytes": MAX_MCP_INLINE_RETURN_BYTES,
-        })));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveProjectParams {
@@ -775,19 +737,32 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
         return Err(bad_input("project.save with `unpacked: true` requires `path`")
             .with_remediation("Provide a target directory `path` when saving unpacked format."));
     }
+    if let Some(ref path) = parsed.path
+        && path.trim().is_empty()
+    {
+        return Err(bad_input("project.save `path` must not be empty"));
+    }
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let allow_overwrite = parsed.overwrite.unwrap_or(false);
 
+    let pre_serialized = if return_bytes || parsed.path.is_none() {
+        let bytes = save_project_bytes(&ctx.session.doc)?;
+        check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes.len())?;
+        Some(bytes)
+    } else {
+        None
+    };
+
     let (used_unpacked, archive_bytes, saved_path, saved_fingerprint) = if let Some(ref path) = parsed.path {
-        if path.trim().is_empty() {
-            return Err(bad_input("project.save `path` must not be empty"));
-        }
         let guard = ctx.session.write_guard_context(allow_overwrite);
         let (use_unpacked, bytes, resolved, fp) =
-            ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, return_bytes, &guard)?;
+            ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
         (use_unpacked, bytes, Some(resolved), fp)
     } else {
-        let bytes = save_project_bytes(&ctx.session.doc)?;
+        let bytes = match pre_serialized {
+            Some(bytes) => bytes,
+            None => save_project_bytes(&ctx.session.doc)?,
+        };
         (false, bytes, None, None)
     };
 
@@ -797,7 +772,6 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
     }
 
     let bytes_len = archive_bytes.len();
-    check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes_len)?;
     let encoded = if return_bytes { Some(encode_base64(&archive_bytes)) } else { None };
     Ok(CommandOutcome::read_only(
         "project.save",

@@ -13,7 +13,29 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::{Value, json};
 
-use crate::{EngineError, ErrorCode, ExternalPathPolicy, Session};
+use crate::{Caller, EngineError, ErrorCode, ExternalPathPolicy, Session};
+
+/// Maximum raw archive/export byte size allowed for inline `return_bytes: true` responses from
+/// `Caller::Mcp` (`6 MiB` raw -> `~8 MiB` base64), checked before base64 encoding or disk writes.
+pub const MAX_MCP_INLINE_RETURN_BYTES: usize = 6 * 1024 * 1024;
+
+pub(crate) fn check_mcp_inline_return_budget(caller: Caller, return_bytes: bool, command_id: &str, raw_bytes_len: usize) -> Result<(), EngineError> {
+    if return_bytes && caller == Caller::Mcp && raw_bytes_len > MAX_MCP_INLINE_RETURN_BYTES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!(
+                "`{command_id}` inline `return_bytes` payload ({raw_bytes_len} raw bytes) exceeds maximum MCP inline budget of {MAX_MCP_INLINE_RETURN_BYTES} bytes"
+            ),
+        )
+        .with_remediation("Pass a guarded `path` with `return_bytes: false` to avoid oversized inline payloads.")
+        .with_details(json!({
+            "command_id": command_id,
+            "bytes_len": raw_bytes_len,
+            "max_inline_bytes": MAX_MCP_INLINE_RETURN_BYTES,
+        })));
+    }
+    Ok(())
+}
 
 #[must_use]
 pub(super) fn always_enabled(_session: &Session) -> bool {
@@ -411,8 +433,12 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, EngineError> {
     decode_base64_capped(input, MAX_ARCHIVE_FILE_BYTES, "/bytes_base64")
 }
 
-/// Parse a named color (`black`, `white`, `transparent`, `red`, `blue`, `green`, `orange`, `purple`)
-/// or hex color (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`).
+/// Parse a named color (`black`, `white`, `transparent`, `red`, `blue`, `green`, `orange`,
+/// `purple`, `teal`, `gray`/`grey`) or hex color (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, or
+/// bare 6/8-digit `RRGGBB`/`RRGGBBAA`).
+///
+/// Short 3- and 4-digit hex forms require a leading `#` so bare words such as `"bad"` or `"dead"`
+/// are rejected rather than interpreted as shorthand hex colors.
 ///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::BadInput`] if `raw` is malformed.
@@ -427,17 +453,74 @@ pub fn parse_color_string(raw: &str) -> Result<Rgba8, EngineError> {
         "green" => return Ok(Rgba8::rgb(44, 160, 44)),
         "orange" => return Ok(Rgba8::rgb(255, 127, 14)),
         "purple" => return Ok(Rgba8::rgb(148, 103, 189)),
+        "teal" => return Ok(Rgba8::rgb(23, 190, 207)),
+        "gray" | "grey" => return Ok(Rgba8::rgb(127, 127, 127)),
         _ => {}
     }
-    let hex = trimmed.strip_prefix('#').ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`")))?;
+    let (has_hash, hex) = match trimmed.strip_prefix('#') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
     if !hex.is_ascii() {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`: non-ASCII characters")));
     }
-    match hex.len() {
-        3 | 4 => parse_short_hex(hex, raw),
-        6 | 8 => parse_long_hex(hex, raw),
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`: expected 3, 4, 6, or 8 hex digits"))),
+    match (has_hash, hex.len()) {
+        (true, 3 | 4) => parse_short_hex(hex, raw),
+        (_, 6 | 8) => parse_long_hex(hex, raw),
+        (true, _) => Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid hex color `{raw}`: expected 3, 4, 6, or 8 hex digits"))),
+        (false, _) => Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("invalid hex color `{raw}`: expected `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, or bare 6/8 hex digits"),
+        )),
     }
+}
+
+/// Parse a data-table archetype token (`xy`, `column`, `grouped`, `contingency`, `survival`,
+/// `parts_of_whole`, `multiple_variables`, `nested`) plus accepted aliases.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if `raw` does not match a known archetype.
+pub(crate) fn parse_table_kind(raw: &str) -> Result<TableKind, EngineError> {
+    let trimmed = raw.trim();
+    let valid_edges = trimmed.starts_with(|c: char| c.is_ascii_alphabetic()) && trimmed.ends_with(|c: char| c.is_ascii_alphabetic());
+    let norm: String =
+        if valid_edges { trimmed.chars().filter(|c| !matches!(c, '_' | '-' | ' ')).map(|c| c.to_ascii_lowercase()).collect() } else { String::new() };
+    match norm.as_str() {
+        "xy" => Ok(TableKind::Xy),
+        "column" | "col" => Ok(TableKind::Column),
+        "grouped" | "group" | "twoway" => Ok(TableKind::Grouped),
+        "contingency" => Ok(TableKind::Contingency),
+        "survival" | "kaplanmeier" => Ok(TableKind::Survival),
+        "partsofwhole" | "pie" => Ok(TableKind::PartsOfWhole),
+        "multiplevariables" | "multi" | "multivar" | "multivariate" => Ok(TableKind::MultipleVariables),
+        "nested" => Ok(TableKind::Nested),
+        _ => Err(bad_input(format!("unsupported table archetype `{raw}`"))
+            .with_remediation("Use one of: xy, column, grouped, contingency, survival, parts_of_whole, multiple_variables, nested.")),
+    }
+}
+
+/// Parse a MultipleVariables column role token (`continuous`, `categorical`, `label`, `calculated`)
+/// plus accepted aliases.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if `raw` does not match a known role.
+pub(crate) fn parse_variable_role(raw: &str) -> Result<VariableRole, EngineError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "continuous" | "numeric" | "number" => Ok(VariableRole::Continuous),
+        "categorical" | "category" | "factor" => Ok(VariableRole::Categorical),
+        "label" | "identifier" | "id" | "text" => Ok(VariableRole::Label),
+        "calculated" | "formula" => Ok(VariableRole::Calculated),
+        _ => {
+            Err(bad_input(format!("unsupported variable role `{raw}`")).with_remediation("Use continuous, categorical, label, calculated, or auto."))
+        }
+    }
+}
+
+/// Format current system wall-clock time as `"unix:<seconds>"`.
+#[must_use]
+pub(crate) fn current_utc_timestamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0_u64, |dur| dur.as_secs());
+    format!("unix:{secs}")
 }
 
 fn parse_short_hex(hex: &str, orig: &str) -> Result<Rgba8, EngineError> {
@@ -1130,5 +1213,102 @@ mod tests {
         assert_eq!(parse_color_string("#0F8").expect("short hex"), Rgba8::rgba(0x00, 0xFF, 0x88, 255));
         assert_eq!(parse_color_string("#11223344").expect("long hex"), Rgba8::rgba(0x11, 0x22, 0x33, 0x44));
         assert!(parse_color_string("not-a-color").expect_err("bad color").to_string().contains("invalid hex"));
+    }
+
+    #[test]
+    fn parse_color_string_accepts_named_and_valid_hex_and_rejects_bare_short_words() {
+        for (name, expected) in [
+            ("black", Rgba8::BLACK),
+            ("WHITE", Rgba8::WHITE),
+            (" transparent ", Rgba8::TRANSPARENT),
+            ("red", Rgba8::rgb(214, 39, 40)),
+            ("blue", Rgba8::rgb(31, 119, 180)),
+            ("green", Rgba8::rgb(44, 160, 44)),
+            ("orange", Rgba8::rgb(255, 127, 14)),
+            ("purple", Rgba8::rgb(148, 103, 189)),
+            ("teal", Rgba8::rgb(23, 190, 207)),
+            ("gray", Rgba8::rgb(127, 127, 127)),
+            ("GREY", Rgba8::rgb(127, 127, 127)),
+        ] {
+            assert_eq!(parse_color_string(name).expect(name), expected, "named color `{name}`");
+        }
+
+        // Prefixed 3/4/6/8-digit hex and bare 6/8-digit hex are accepted.
+        assert_eq!(parse_color_string("#0F8").expect("#RGB"), Rgba8::rgba(0x00, 0xFF, 0x88, 255));
+        assert_eq!(parse_color_string("#0f8a").expect("#RGBA"), Rgba8::rgba(0x00, 0xFF, 0x88, 0xAA));
+        assert_eq!(parse_color_string("#1F77B4").expect("#RRGGBB"), Rgba8::rgba(0x1F, 0x77, 0xB4, 255));
+        assert_eq!(parse_color_string("#1F77B4CC").expect("#RRGGBBAA"), Rgba8::rgba(0x1F, 0x77, 0xB4, 0xCC));
+        assert_eq!(parse_color_string("1F77B4").expect("bare RRGGBB"), Rgba8::rgba(0x1F, 0x77, 0xB4, 255));
+        assert_eq!(parse_color_string("  1f77b4cc ").expect("bare RRGGBBAA"), Rgba8::rgba(0x1F, 0x77, 0xB4, 0xCC));
+
+        // Bare 3/4-digit words and malformed strings must be rejected with `invalid hex`.
+        for invalid in ["bad", "dead", "cafe", "beef", "0F8", "0f8a", "", "#", "#12", "#12345", "#ggg", "zzzzzz", "#a€bb", "not-a-color"] {
+            let err = parse_color_string(invalid).expect_err(invalid);
+            assert_eq!(err.code, ErrorCode::BadInput, "wrong code for `{invalid}`");
+            assert!(err.message().contains("invalid hex"), "expected `invalid hex` in `{}` for `{invalid}`", err.message());
+        }
+    }
+
+    #[test]
+    fn parse_table_kind_and_variable_role_accept_unified_aliases_and_reject_invalid() {
+        for (token, expected) in [
+            ("xy", TableKind::Xy),
+            (" XY ", TableKind::Xy),
+            ("column", TableKind::Column),
+            ("col", TableKind::Column),
+            ("grouped", TableKind::Grouped),
+            ("group", TableKind::Grouped),
+            ("twoway", TableKind::Grouped),
+            ("two_way", TableKind::Grouped),
+            ("Two-Way", TableKind::Grouped),
+            ("Two Way", TableKind::Grouped),
+            ("contingency", TableKind::Contingency),
+            ("survival", TableKind::Survival),
+            ("kaplan_meier", TableKind::Survival),
+            ("kaplanmeier", TableKind::Survival),
+            ("Kaplan-Meier", TableKind::Survival),
+            ("parts_of_whole", TableKind::PartsOfWhole),
+            ("parts-of-whole", TableKind::PartsOfWhole),
+            ("PartsOfWhole", TableKind::PartsOfWhole),
+            ("Parts of Whole", TableKind::PartsOfWhole),
+            ("pie", TableKind::PartsOfWhole),
+            ("multiple_variables", TableKind::MultipleVariables),
+            ("multiple-variables", TableKind::MultipleVariables),
+            ("MultipleVariables", TableKind::MultipleVariables),
+            ("multi", TableKind::MultipleVariables),
+            ("multivar", TableKind::MultipleVariables),
+            ("multivariate", TableKind::MultipleVariables),
+            ("nested", TableKind::Nested),
+        ] {
+            assert_eq!(parse_table_kind(token).expect(token), expected, "table kind `{token}`");
+        }
+        for invalid in ["", "   ", "_xy_", "xy!", "unknown"] {
+            assert_eq!(parse_table_kind(invalid).expect_err(invalid).code, ErrorCode::BadInput);
+        }
+
+        for (token, expected) in [
+            ("continuous", VariableRole::Continuous),
+            ("numeric", VariableRole::Continuous),
+            ("number", VariableRole::Continuous),
+            (" NUMBER ", VariableRole::Continuous),
+            ("categorical", VariableRole::Categorical),
+            ("category", VariableRole::Categorical),
+            ("factor", VariableRole::Categorical),
+            ("label", VariableRole::Label),
+            ("identifier", VariableRole::Label),
+            ("id", VariableRole::Label),
+            ("text", VariableRole::Label),
+            ("calculated", VariableRole::Calculated),
+            ("formula", VariableRole::Calculated),
+        ] {
+            assert_eq!(parse_variable_role(token).expect(token), expected, "variable role `{token}`");
+        }
+        for invalid in ["", "auto", "unknown_role"] {
+            assert_eq!(parse_variable_role(invalid).expect_err(invalid).code, ErrorCode::BadInput);
+        }
+
+        let ts = current_utc_timestamp();
+        let secs = ts.strip_prefix("unix:").expect("unix:<seconds> prefix");
+        assert!(!secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit()), "unexpected timestamp `{ts}`");
     }
 }

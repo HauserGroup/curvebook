@@ -2,6 +2,7 @@
 //! dilution-series filler, pasted/sheet grid loader, and `.cbplate` persistence controls (`R17.7`).
 
 use curvebook_doc::{PlateGeometry, PlateWellRole, TableArchetype, TableKind};
+use curvebook_engine::ExternalPathPolicy;
 use curvebook_math::SafeClamp;
 use egui::{Color32, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
@@ -821,54 +822,68 @@ fn render_plate_grids_io_subtab(
     let doc = app.document();
     let ir = &app.grid.import_reshape;
 
+    let external_allowed = !matches!(app.session().path_policy(), ExternalPathPolicy::RejectExternal);
+    let external_disabled_reason = (!external_allowed).then_some(tr(locale, "import_preview.err.external_paths_disabled"));
+
     // Section A: Save / Load .cbplate
     ui.label(RichText::new(tr(locale, "plate.cbplate.section")).strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "plate.cbplate.path"));
         let path_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(
+            ui.add_enabled(
+                external_allowed,
                 ui_kit::singleline_text_edit(&mut state.plate_cbplate_path_draft)
                     .hint_text("layout.cbplate")
                     .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
             )
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
+        FormCtx::modal(row, tokens, meta).record_modal_full(
             &path_ed,
             "import_plate.input.cbplate_path",
             "textbox",
             tr(locale, "plate.cbplate.path"),
-            Some(state.plate_cbplate_path_draft.clone()),
-            true,
+            None,
+            Some(Value::String(state.plate_cbplate_path_draft.clone())),
+            external_allowed,
+            external_disabled_reason,
         );
-        if path_ed.changed() {
+        if external_allowed && path_ed.changed() {
             update_ir(ir, intents, |n| n.plate_template_path = state.plate_cbplate_path_draft.clone());
         }
-        let (save_btn, save_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.save_cbplate")));
+        let mut save_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.save_cbplate")).with_enabled(external_allowed);
+        save_spec.disabled_reason = external_disabled_reason;
+        let (save_btn, save_clicked) = ui_kit::secondary_button(row, tokens, None, save_spec);
         if let Some(r) = save_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal(
+            FormCtx::modal(row, tokens, meta).record_modal_full(
                 r,
                 "import_plate.btn.save_cbplate",
                 "button",
                 tr(locale, "plate.btn.save_cbplate"),
                 None,
-                true,
+                None,
+                external_allowed,
+                external_disabled_reason,
             );
         }
-        if save_clicked {
+        if save_clicked && external_allowed {
             intents.push(UiIntent::SavePlateMapFile { path: state.plate_cbplate_path_draft.clone() });
         }
-        let (load_btn, load_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_cbplate")));
+        let mut load_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_cbplate")).with_enabled(external_allowed);
+        load_spec.disabled_reason = external_disabled_reason;
+        let (load_btn, load_clicked) = ui_kit::secondary_button(row, tokens, None, load_spec);
         if let Some(r) = load_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal(
+            FormCtx::modal(row, tokens, meta).record_modal_full(
                 r,
                 "import_plate.btn.load_cbplate",
                 "button",
                 tr(locale, "plate.btn.load_cbplate"),
                 None,
-                true,
+                None,
+                external_allowed,
+                external_disabled_reason,
             );
         }
-        if load_clicked {
+        if load_clicked && external_allowed {
             intents.push(UiIntent::LoadPlateMapFile { path: state.plate_cbplate_path_draft.clone() });
         }
     });

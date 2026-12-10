@@ -929,10 +929,10 @@ fn fa_sec14_03_pcr_end_to_end_distinct_from_pca_with_leakage_guard_and_methods_r
     az.select_catalog_entry("stats.pcr");
     az.toggle_variable(0);
     az.toggle_variable(1);
-    assert_eq!((&az.pca_predictors, &az.selected_data_sets), (&vec![0, 1], &vec![0, 1]));
+    assert_eq!((&az.mv_corr.pca_predictors, &az.selected_data_sets), (&vec![0, 1], &vec![0, 1]));
     az.select_pcr_outcome(3).unwrap();
     az.toggle_variable(3);
-    assert_eq!((&az.pca_predictors, az.pcr_outcome_column), (&vec![0, 1, 3], None));
+    assert_eq!((&az.mv_corr.pca_predictors, az.mv_corr.pcr_outcome_column), (&vec![0, 1, 3], None));
     az.toggle_variable(3);
 
     az.set_pca_predictors(vec![0, 1, 2]);
@@ -942,7 +942,7 @@ fn fa_sec14_03_pcr_end_to_end_distinct_from_pca_with_leakage_guard_and_methods_r
     reg_az.select_catalog_entry("stats.multiple_regression");
     reg_az.selected_data_sets = vec![0, 1, 2];
     reg_az.explicit_response_column = Some(2);
-    assert_eq!(reg_az.pcr_outcome_column, None);
+    assert_eq!(reg_az.mv_corr.pcr_outcome_column, None);
 
     az.select_pcr_outcome(3).unwrap();
     let built_kind = az.build_analysis_kind().unwrap();
@@ -962,9 +962,9 @@ fn fa_sec14_03_pcr_end_to_end_distinct_from_pca_with_leakage_guard_and_methods_r
     let rs_saved = sess.document().result_sheet(&"res-pcr-1".into()).unwrap().clone();
     let mut ep = EditAnalysisParametersState::default();
     ep.open_for_result(&rs_saved);
-    assert_eq!(ep.pcr_outcome_column, Some(3));
+    assert_eq!(ep.mv_corr.pcr_outcome_column, Some(3));
     ep.select_pcr_outcome(3).unwrap();
-    assert_eq!(ep.pcr_outcome_column, None);
+    assert_eq!(ep.mv_corr.pcr_outcome_column, None);
     let upd = ep.commit_intent().unwrap();
     assert_eq!(upd.params["pcr_outcome_column"], Value::Null);
     sess.execute(&upd.command_id, upd.params).unwrap();

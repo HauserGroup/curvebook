@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use curvebook_doc::{
     AnalysisKind, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DocError, ErrorCode, GraphAnnotation, GraphSheet, GroupedTable,
     HookSource, InfoSheet, LayoutItem, LayoutSheet, MultipleVariablesTable, NestedTable, PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId,
-    SheetSection, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode, XyTable, validate_cell_grid,
-    validate_data_sets, validate_project_cells, validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
+    SheetSection, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable, validate_cell_grid, validate_data_sets,
+    validate_project_cells, validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    bad_input, bad_input_ptr, ensure_sheet_not_frozen, link_data_sheet_to_info, parse_sheet_id, parse_subcolumn_mode, require_data_sheet_mut,
-    sheet_id_exists, sync_info_linked_data_sheets,
+    bad_input, bad_input_ptr, ensure_sheet_not_frozen, link_data_sheet_to_info, parse_sheet_id, parse_subcolumn_mode, parse_table_kind,
+    parse_variable_role, require_data_sheet_mut, sheet_id_exists, sync_info_linked_data_sheets,
 };
 use crate::cmd::project::recalculate_dirty_with_links;
 use crate::{CommandOutcome, EngineError};
@@ -127,21 +127,6 @@ pub struct CreateDataParams {
     pub graph_sheet_id: Option<String>,
 }
 
-pub(super) fn parse_table_kind(raw: &str) -> Result<TableKind, EngineError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "xy" => Ok(TableKind::Xy),
-        "column" | "col" => Ok(TableKind::Column),
-        "grouped" | "group" => Ok(TableKind::Grouped),
-        "contingency" => Ok(TableKind::Contingency),
-        "survival" | "kaplan_meier" | "kaplanmeier" => Ok(TableKind::Survival),
-        "parts_of_whole" | "partsofwhole" | "parts-of-whole" | "pie" => Ok(TableKind::PartsOfWhole),
-        "multiple_variables" | "multiplevariables" | "multiple-variables" | "multi" | "multivariate" => Ok(TableKind::MultipleVariables),
-        "nested" => Ok(TableKind::Nested),
-        other => Err(bad_input(format!("unsupported table archetype `{other}`"))
-            .with_remediation("Use one of: xy, column, grouped, contingency, survival, parts_of_whole, multiple_variables, nested.")),
-    }
-}
-
 fn parse_column_design_hint(raw: Option<&Value>) -> Result<ColumnDesignHint, EngineError> {
     let Some(val) = raw else {
         return Ok(ColumnDesignHint::UnpairedReplicates);
@@ -180,16 +165,6 @@ fn parse_x_mode(raw: Option<&Value>) -> Result<XColumnMode, EngineError> {
         };
     }
     serde_json::from_value::<XColumnMode>(val.clone()).map_err(|err| bad_input(format!("invalid x_mode: {err}")))
-}
-
-fn parse_variable_role(raw: &str) -> Result<VariableRole, EngineError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "continuous" | "numeric" | "number" => Ok(VariableRole::Continuous),
-        "categorical" | "category" | "factor" => Ok(VariableRole::Categorical),
-        "label" | "identifier" | "id" | "text" => Ok(VariableRole::Label),
-        "calculated" | "formula" => Ok(VariableRole::Calculated),
-        other => Err(bad_input(format!("unsupported variable role `{other}`"))),
-    }
 }
 
 pub(super) fn document_used_cells(doc: &ProjectDocument) -> usize {

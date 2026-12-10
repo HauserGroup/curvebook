@@ -1,7 +1,7 @@
 //! Raster anti-aliasing, text alignment, and EMF vector path fidelity tests.
 
 use super::emf_and_budget::{parse_and_validate_emf, read_i32_le, read_u32_le};
-use curvebook_chart::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
+use curvebook_chart::{ChartScene, FillPaint, FillRule, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use curvebook_palette::Rgba8;
 use curvebook_render::{
     MAX_CAPPED_RASTER_DIM_PX, MAX_EMF_PRIMITIVES, MAX_RASTER_PIXELS, RasterImage, RenderError, RenderTargetSpec, encode_emf, encode_raster_emf,
@@ -244,12 +244,19 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const EMR_POLYBEZIER: u32 = 2;
 const EMR_POLYBEZIERTO: u32 = 5;
+const EMR_SETPOLYFILLMODE: u32 = 19;
 const EMR_MOVETOEX: u32 = 27;
+const EMR_SAVEDC: u32 = 33;
+const EMR_RESTOREDC: u32 = 34;
 const EMR_LINETO: u32 = 54;
 const EMR_BEGINPATH: u32 = 59;
 const EMR_ENDPATH: u32 = 60;
 const EMR_CLOSEFIGURE: u32 = 61;
+const EMR_FILLPATH: u32 = 62;
+const EMR_STROKEANDFILLPATH: u32 = 63;
 const EMR_EXTTEXTOUTW: u32 = 84;
+const POLYFILL_ALTERNATE: u32 = 1;
+const POLYFILL_WINDING: u32 = 2;
 
 fn collect_records(emf: &[u8]) -> Vec<(u32, usize)> {
     let mut out = Vec::new();
@@ -383,5 +390,113 @@ fn r2_s09_02_emf_rotated_text_bounds_and_multiline_newlines() -> TestResult {
         assert!(!txt.contains('\n') && !txt.contains('\r'), "EMR_EXTTEXTOUTW must never emit raw newline in `{txt:?}`");
     }
     assert!(text_recs[2].3 > text_recs[1].3, "second line baseline Y ({}) must advance below first ({})", text_recs[2].3, text_recs[1].3);
+    Ok(())
+}
+
+#[test]
+fn emf_toggles_polyfill_mode_lazily_for_even_odd_and_respects_savedc_clips() -> TestResult {
+    let mut hole_path = Path2D::new();
+    for (x0, y0, x1, y1) in [(10.0, 10.0, 90.0, 90.0), (30.0, 30.0, 70.0, 70.0)] {
+        hole_path.commands.push(PathCmd::MoveTo(PointPt::new(x0, y0)));
+        hole_path.commands.push(PathCmd::LineTo(PointPt::new(x1, y0)));
+        hole_path.commands.push(PathCmd::LineTo(PointPt::new(x1, y1)));
+        hole_path.commands.push(PathCmd::LineTo(PointPt::new(x0, y1)));
+        hole_path.commands.push(PathCmd::Close);
+    }
+
+    let ink = Rgba8::rgb(24, 92, 168);
+
+    // 1. Sanity-check rasterizer parity on the same compound-hole path: EvenOdd leaves center unpainted, NonZero fills it.
+    let spec = RenderTargetSpec { width_px: 100, height_px: 100, dpi: 72 };
+    let mut raster_eo = ChartScene::new("r-eo", "EO", 100.0, 100.0, Some(Rgba8::WHITE));
+    raster_eo.primitives.push(ScenePrimitive::Path {
+        path: hole_path.clone(),
+        fill: Some(FillPaint::with_rule(ink, FillRule::EvenOdd)),
+        stroke: None,
+        clip: None,
+    });
+    let mut raster_nz = ChartScene::new("r-nz", "NZ", 100.0, 100.0, Some(Rgba8::WHITE));
+    raster_nz.primitives.push(ScenePrimitive::Path {
+        path: hole_path.clone(),
+        fill: Some(FillPaint::with_rule(ink, FillRule::NonZero)),
+        stroke: None,
+        clip: None,
+    });
+    let img_eo = render_scene(&raster_eo, spec)?;
+    let img_nz = render_scene(&raster_nz, spec)?;
+    let center_idx = ((50 * 100 + 50) * 4) as usize;
+    assert_eq!(&img_eo.rgba[center_idx..center_idx + 4], &[255, 255, 255, 255], "EvenOdd must punch out same-winding hole");
+    assert_eq!(&img_nz.rgba[center_idx..center_idx + 4], &[ink.r, ink.g, ink.b, 255], "NonZero must fill same-winding interior");
+
+    // 2. NonZero-only EMF emits zero extra EMR_SETPOLYFILLMODE records (only setup POLYFILL_WINDING) and matches FillPaint::solid byte-for-byte.
+    let mut nz_solid_scene = ChartScene::new("emf-nz", "NZ", 100.0, 100.0, None);
+    nz_solid_scene.primitives.push(ScenePrimitive::Path { path: hole_path.clone(), fill: Some(FillPaint::solid(ink)), stroke: None, clip: None });
+    let mut nz_explicit_scene = ChartScene::new("emf-nz", "NZ", 100.0, 100.0, None);
+    nz_explicit_scene.primitives.push(ScenePrimitive::Path {
+        path: hole_path.clone(),
+        fill: Some(FillPaint::with_rule(ink, FillRule::NonZero)),
+        stroke: None,
+        clip: None,
+    });
+    let nz_solid_emf = encode_emf(&nz_solid_scene)?;
+    let nz_explicit_emf = encode_emf(&nz_explicit_scene)?;
+    assert_eq!(nz_solid_emf, nz_explicit_emf, "NonZero EMF must be byte-identical to FillPaint::solid");
+    let _ = parse_and_validate_emf(&nz_solid_emf);
+    let nz_modes: Vec<u32> = collect_records(&nz_solid_emf)
+        .into_iter()
+        .filter(|&(t, _)| t == EMR_SETPOLYFILLMODE)
+        .map(|(_, off)| read_u32_le(&nz_solid_emf, off + 8))
+        .collect();
+    assert_eq!(nz_modes, vec![POLYFILL_WINDING], "NonZero-only scene must emit only the initial setup EMR_SETPOLYFILLMODE");
+
+    // 3. Mixed EvenOdd / NonZero / clipped EvenOdd scene toggles lazily and re-emits after EMR_RESTOREDC restores WINDING.
+    let mut mixed = ChartScene::new("emf-mixed", "Mixed", 100.0, 100.0, None);
+    let eo_fill = Some(FillPaint::with_rule(ink, FillRule::EvenOdd));
+    let nz_fill = Some(FillPaint::with_rule(ink, FillRule::NonZero));
+    let stroke = Some(StrokePaint::solid(Rgba8::BLACK, 1.0));
+    mixed.primitives.push(ScenePrimitive::Path { path: hole_path.clone(), fill: eo_fill, stroke: None, clip: None });
+    mixed.primitives.push(ScenePrimitive::Path { path: hole_path.clone(), fill: eo_fill, stroke, clip: None });
+    mixed.primitives.push(ScenePrimitive::Path { path: hole_path.clone(), fill: nz_fill, stroke: None, clip: None });
+    mixed.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(5.0, 5.0, 90.0, 90.0) });
+    mixed.primitives.push(ScenePrimitive::Path { path: hole_path.clone(), fill: eo_fill, stroke: None, clip: None });
+    mixed.primitives.push(ScenePrimitive::PopClip);
+    mixed.primitives.push(ScenePrimitive::Path { path: hole_path, fill: eo_fill, stroke: None, clip: None });
+
+    let mixed_emf = encode_emf(&mixed)?;
+    let _ = parse_and_validate_emf(&mixed_emf);
+
+    // Simulate GDI DC PolyFillMode stack across EMR_SETPOLYFILLMODE / EMR_SAVEDC / EMR_RESTOREDC.
+    let mut mode_emissions = Vec::new();
+    let mut painted_modes = Vec::new();
+    let mut dc_mode = 0u32;
+    let mut dc_stack = Vec::new();
+    for (t, off) in collect_records(&mixed_emf) {
+        match t {
+            EMR_SETPOLYFILLMODE => {
+                dc_mode = read_u32_le(&mixed_emf, off + 8);
+                mode_emissions.push(dc_mode);
+            }
+            EMR_SAVEDC => dc_stack.push(dc_mode),
+            EMR_RESTOREDC => dc_mode = dc_stack.pop().unwrap_or(0),
+            EMR_FILLPATH | EMR_STROKEANDFILLPATH => painted_modes.push((t, dc_mode)),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        mode_emissions,
+        vec![POLYFILL_WINDING, POLYFILL_ALTERNATE, POLYFILL_WINDING, POLYFILL_ALTERNATE, POLYFILL_ALTERNATE],
+        "expected lazy EMR_SETPOLYFILLMODE transitions (setup, EO1, NZ, clipped EO, post-PopClip EO)"
+    );
+    assert_eq!(
+        painted_modes,
+        vec![
+            (EMR_FILLPATH, POLYFILL_ALTERNATE),
+            (EMR_STROKEANDFILLPATH, POLYFILL_ALTERNATE),
+            (EMR_FILLPATH, POLYFILL_WINDING),
+            (EMR_FILLPATH, POLYFILL_ALTERNATE),
+            (EMR_FILLPATH, POLYFILL_ALTERNATE),
+        ],
+        "every filled EMF path must paint under its exact GDI PolyFillMode"
+    );
     Ok(())
 }

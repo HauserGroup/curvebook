@@ -94,7 +94,10 @@ pub(super) fn count_active_brackets(graph: &GraphSheet, doc: &ProjectDocument, i
                 }) else {
                     return false;
                 };
-                if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) && (items[pos_a].x_pos - items[pos_b].x_pos).abs() < 1e-6 {
+                if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked)
+                    && let (Some(a), Some(b)) = (items.get(pos_a), items.get(pos_b))
+                    && (a.x_pos - b.x_pos).abs() < 1e-6
+                {
                     return false;
                 }
             }
@@ -453,55 +456,75 @@ pub(crate) fn resolve_cld_overlay(
     Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels })
 }
 
-pub(super) fn find_cld_bound_index<T>(
-    bounds: &[T],
-    group_key: usize,
-    label: &str,
-    meta: impl Fn(&T) -> (usize, &str, &str, Option<&str>, &str),
-) -> Option<usize> {
-    if bounds.iter().any(|b| meta(b).3.is_some()) {
-        return find_grouped_single_cell(bounds, label, false, |b| {
-            let (_, _, _, r, c) = meta(b);
-            r.map(|rl| (rl, c))
-        })
-        .or_else(|| bounds.iter().position(|b| meta(b).0 == group_key));
+fn find_cld_bound_index(bounds: &[RenderedSlotBound], group_key: usize, label: &str) -> Option<usize> {
+    if bounds.iter().any(|b| b.row_label.is_some()) {
+        return find_grouped_single_cell(bounds, label, false, |b| b.row_label.as_deref().map(|rl| (rl, b.col_label.as_str())))
+            .or_else(|| bounds.iter().position(|b| b.group_key == group_key));
     }
-    find_matched_index(bounds, group_key, Some(label), |b| {
-        let (k, l, a, _, _) = meta(b);
-        (k, l, a)
-    })
+    find_matched_index(bounds, group_key, Some(label), |b| (b.group_key, b.label.as_str(), b.alt_label.as_str()))
 }
 
 pub(crate) fn render_cld_labels(scene: &mut ChartScene, graph: &GraphSheet, cld: &ResolvedCldLabels, bounds: &mut [RenderedSlotBound]) {
+    render_cld_labels_oriented(scene, graph, cld, bounds, false);
+}
+
+pub(super) fn render_cld_labels_oriented(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    cld: &ResolvedCldLabels,
+    bounds: &mut [RenderedSlotBound],
+    is_horizontal: bool,
+) {
     let title_floor_y = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
+    let max_x_floor = (scene.width_pt - 8.0).max(scene.plot_rect_pt.x + 12.0);
     for entry in &cld.labels {
-        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str(), |b| {
-            (b.group_key, b.label.as_str(), b.alt_label.as_str(), b.row_label.as_deref(), b.col_label.as_str())
-        }) else {
+        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str()) else {
             continue;
         };
-        let bound = &mut bounds[pos];
+        let Some(bound) = bounds.get_mut(pos) else {
+            continue;
+        };
         let rich = RichText::plain(entry.letters.clone());
         let metrics = measure_text_pt(&rich, cld.font_size_pt);
-        let label_h = metrics.height_pt().max(cld.font_size_pt);
-        let min_baseline_y = title_floor_y + label_h + 2.0;
-        let max_baseline_y = (scene.plot_rect_pt.bottom() - 6.0).max(min_baseline_y);
-        let desired_y = bound.top_y_pt - cld.offset_pt - 0.15 * cld.font_size_pt;
-        let cld_y = crate::clamp_f64_safe(desired_y, min_baseline_y, max_baseline_y);
+        if is_horizontal {
+            let label_w = metrics.width_pt.max(cld.font_size_pt * 0.6);
+            let desired_x = (bound.top_y_pt + cld.offset_pt).min((max_x_floor - label_w).max(scene.plot_rect_pt.x + 4.0));
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich,
+                anchor_pt: PointPt::new(desired_x, bound.x_pt + cld.font_size_pt * 0.35),
+                anchor: TextAnchor::Start,
+                font_size_pt: cld.font_size_pt,
+                rotation_deg: 0.0,
+                color: cld.color,
+            }));
+            bound.top_y_pt = bound.top_y_pt.max(desired_x + label_w + 2.0);
+        } else {
+            let label_h = metrics.height_pt().max(cld.font_size_pt);
+            let min_baseline_y = title_floor_y + label_h + 2.0;
+            let max_baseline_y = (scene.plot_rect_pt.bottom() - 6.0).max(min_baseline_y);
+            let desired_y = bound.top_y_pt - cld.offset_pt - 0.15 * cld.font_size_pt;
+            let cld_y = crate::clamp_f64_safe(desired_y, min_baseline_y, max_baseline_y);
 
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich,
-            anchor_pt: PointPt::new(bound.x_pt, cld_y),
-            anchor: TextAnchor::Middle,
-            font_size_pt: cld.font_size_pt,
-            rotation_deg: 0.0,
-            color: cld.color,
-        }));
-        bound.top_y_pt = bound.top_y_pt.min(cld_y - label_h - 1.5);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich,
+                anchor_pt: PointPt::new(bound.x_pt, cld_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: cld.font_size_pt,
+                rotation_deg: 0.0,
+                color: cld.color,
+            }));
+            bound.top_y_pt = bound.top_y_pt.min(cld_y - label_h - 1.5);
+        }
     }
 }
 
-pub(super) fn render_pairwise_brackets(scene: &mut ChartScene, graph: &GraphSheet, doc: &ProjectDocument, bounds: &[RenderedSlotBound]) {
+pub(super) fn render_pairwise_brackets_oriented(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    bounds: &[RenderedSlotBound],
+    is_horizontal: bool,
+) {
     if graph.spec.comparisons.is_empty() {
         return;
     }
@@ -510,7 +533,7 @@ pub(super) fn render_pairwise_brackets(scene: &mut ChartScene, graph: &GraphShee
         return;
     }
 
-    // Sort shortest spans first so wider comparison brackets auto-stack cleanly above inner ones.
+    // Sort shortest spans first so wider comparison brackets auto-stack cleanly beyond inner ones.
     resolved.sort_by(|a, b| {
         let span_a = a.slot_a_idx.abs_diff(a.slot_b_idx);
         let span_b = b.slot_a_idx.abs_diff(b.slot_b_idx);
@@ -519,39 +542,64 @@ pub(super) fn render_pairwise_brackets(scene: &mut ChartScene, graph: &GraphShee
 
     let mut placed: Vec<(f64, f64, f64)> = Vec::with_capacity(resolved.len());
     let title_floor_y = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
+    let max_bar_x = (scene.width_pt - 14.0).max(scene.plot_rect_pt.x + 12.0);
 
     for br in resolved {
-        let data_top_y = bounds
-            .iter()
-            .filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0)
-            .map(|b| b.top_y_pt)
-            .fold(f64::INFINITY, f64::min)
-            .min(scene.plot_rect_pt.bottom());
         let metrics = measure_text_pt(&br.label, br.font_size_pt);
-        let label_h = metrics.height_pt().max(br.font_size_pt);
-        let min_step = br.step_pt.max(label_h + 7.0);
-        let min_bar_y = title_floor_y + label_h + 4.0;
-        let max_bar_y = (scene.plot_rect_pt.bottom() - 8.0).max(min_bar_y);
-
-        let mut bar_y = (data_top_y - 8.0).min(scene.plot_rect_pt.bottom() - 12.0);
-        for &(px0, px1, p_top) in &placed {
-            if px1 >= br.x_lo - 2.0 && px0 <= br.x_hi + 2.0 {
-                bar_y = bar_y.min(p_top - min_step);
+        if is_horizontal {
+            let data_right_x =
+                bounds.iter().filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0).map(|b| b.top_y_pt).fold(scene.plot_rect_pt.x, f64::max);
+            let label_w = metrics.width_pt.max(br.font_size_pt);
+            let min_step = br.step_pt.max(label_w + 8.0);
+            let mut bar_x = (data_right_x + 8.0).max(scene.plot_rect_pt.x + 8.0);
+            for &(p0, p1, p_right) in &placed {
+                if p1 >= br.x_lo - 2.0 && p0 <= br.x_hi + 2.0 {
+                    bar_x = bar_x.max(p_right + min_step);
+                }
             }
-        }
-        bar_y = crate::clamp_f64_safe(bar_y, min_bar_y, max_bar_y);
+            bar_x = crate::clamp_f64_safe(bar_x, scene.plot_rect_pt.x + 8.0, (max_bar_x - label_w).max(scene.plot_rect_pt.x + 8.0));
+            emit_horizontal_bracket_geometry(&mut scene.primitives, &br, bar_x);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: br.label,
+                anchor_pt: PointPt::new(bar_x + 4.0, 0.5 * (br.x_lo + br.x_hi) + br.font_size_pt * 0.35),
+                anchor: TextAnchor::Start,
+                font_size_pt: br.font_size_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
+            }));
+            placed.push((br.x_lo, br.x_hi, bar_x + label_w + 4.0));
+        } else {
+            let data_top_y = bounds
+                .iter()
+                .filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0)
+                .map(|b| b.top_y_pt)
+                .fold(f64::INFINITY, f64::min)
+                .min(scene.plot_rect_pt.bottom());
+            let label_h = metrics.height_pt().max(br.font_size_pt);
+            let min_step = br.step_pt.max(label_h + 7.0);
+            let min_bar_y = title_floor_y + label_h + 4.0;
+            let max_bar_y = (scene.plot_rect_pt.bottom() - 8.0).max(min_bar_y);
 
-        emit_bracket_geometry(&mut scene.primitives, &br, bar_y);
-        let label_y = bar_y - 3.5;
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: br.label,
-            anchor_pt: PointPt::new(0.5 * (br.x_lo + br.x_hi), label_y),
-            anchor: TextAnchor::Middle,
-            font_size_pt: br.font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-        placed.push((br.x_lo, br.x_hi, label_y - label_h));
+            let mut bar_y = (data_top_y - 8.0).min(scene.plot_rect_pt.bottom() - 12.0);
+            for &(p0, p1, p_top) in &placed {
+                if p1 >= br.x_lo - 2.0 && p0 <= br.x_hi + 2.0 {
+                    bar_y = bar_y.min(p_top - min_step);
+                }
+            }
+            bar_y = crate::clamp_f64_safe(bar_y, min_bar_y, max_bar_y);
+
+            emit_bracket_geometry(&mut scene.primitives, &br, bar_y);
+            let label_y = bar_y - 3.5;
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: br.label,
+                anchor_pt: PointPt::new(0.5 * (br.x_lo + br.x_hi), label_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: br.font_size_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
+            }));
+            placed.push((br.x_lo, br.x_hi, label_y - label_h));
+        }
     }
 }
 
@@ -715,6 +763,19 @@ fn build_bracket_label(
             Some(RichText::plain(text))
         }
     }
+}
+
+fn emit_horizontal_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_x: f64) {
+    let stroke = StrokePaint::solid(Rgba8::BLACK, br.stroke_width_pt);
+    let path = Path2D {
+        commands: vec![
+            PathCmd::MoveTo(PointPt::new(bar_x - 4.0, br.x_lo)),
+            PathCmd::LineTo(PointPt::new(bar_x, br.x_lo)),
+            PathCmd::LineTo(PointPt::new(bar_x, br.x_hi)),
+            PathCmd::LineTo(PointPt::new(bar_x - 4.0, br.x_hi)),
+        ],
+    };
+    primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: None });
 }
 
 fn emit_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64) {

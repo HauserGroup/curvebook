@@ -51,8 +51,9 @@ use crate::common::{
 };
 use crate::error::StatsError;
 use crate::formula_design::{
-    CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_CATEGORICAL_LEVELS, collect_formula_columns, compile_formula_design,
-    encode_binary_outcome_column, remap_formula_columns, validate_formula_predictor_columns,
+    AssembledMvPredictors, CategoricalCoding, FormulaPredictorColumn, OwnedFormulaPred, RetainedMvPred, assemble_mv_owned_predictors,
+    build_level_index_map, collect_formula_columns, compile_formula_design, encode_binary_outcome_column, extract_mv_pred_cell,
+    remap_formula_columns, resolve_mv_categorical_levels, validate_formula_predictor_columns,
 };
 use crate::glm_ext::{
     GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
@@ -2021,11 +2022,6 @@ struct GlmFactorSpan {
     col_end: usize,
 }
 
-enum RetainedGlmPred {
-    Categorical(String),
-    Numeric(f64),
-}
-
 struct NestedReducedDesign {
     x_mat: DenseMatrix,
     term_names: Vec<String>,
@@ -2058,35 +2054,18 @@ fn cell_is_blank_unexcluded(cell: Option<&Cell>) -> bool {
 }
 
 struct MvGlmRows {
-    retained_rows: Vec<(usize, f64, Vec<Option<RetainedGlmPred>>)>,
+    retained_rows: Vec<(usize, f64, Vec<Option<RetainedMvPred>>)>,
     explicit_weights: Option<Vec<f64>>,
-    oos_rows: Vec<(usize, Vec<Option<RetainedGlmPred>>)>,
+    oos_rows: Vec<(usize, Vec<Option<RetainedMvPred>>)>,
     binary_outcome_labels: Option<(String, String)>,
     skipped_rows: usize,
     ignored_non_numeric: Vec<(String, usize)>,
     accounting: ObservationAccounting,
 }
 
-fn extract_mv_glm_pred(var: &VariableColumn, row: usize, n_rows: usize, is_cat: bool) -> Result<Option<RetainedGlmPred>, StatsError> {
+fn extract_mv_glm_pred(var: &VariableColumn, row: usize, n_rows: usize, is_cat: bool) -> Result<Option<RetainedMvPred>, StatsError> {
     let cell = var.cells.get(row).ok_or(StatsError::DimensionMismatch { expected: n_rows, actual: var.cells.len() })?;
-    if cell.excluded {
-        return Ok(None);
-    }
-    if !is_cat {
-        return Ok(cell.active_number().map(RetainedGlmPred::Numeric));
-    }
-    let tok = match &cell.value {
-        curvebook_doc::CellValue::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Ok(None);
-            }
-            trimmed.to_owned()
-        }
-        curvebook_doc::CellValue::Number(v) if v.is_finite() => format!("{v}"),
-        _ => return Ok(None),
-    };
-    Ok(Some(RetainedGlmPred::Categorical(tok)))
+    Ok(extract_mv_pred_cell(cell, is_cat))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2172,7 +2151,7 @@ fn collect_mv_glm_rows(
             }
         }
 
-        let mut row_preds: Vec<Option<RetainedGlmPred>> = Vec::with_capacity(pred_cols.len());
+        let mut row_preds: Vec<Option<RetainedMvPred>> = Vec::with_capacity(pred_cols.len());
         let mut preds_ok = true;
         for (pos, &pc) in pred_cols.iter().enumerate() {
             if !required_mask[pos] {
@@ -2239,142 +2218,81 @@ fn collect_mv_glm_rows(
 
 type GlmCatLevel = Option<Vec<String>>;
 
-fn resolve_glm_categorical_levels(
-    mv: &curvebook_doc::MultipleVariablesTable,
-    glm_spec: &GlmSpec,
-    pred_cols: &[usize],
-    required_mask: &[bool],
-    is_cat: &[bool],
-    retained_rows: &[(usize, f64, Vec<Option<RetainedGlmPred>>)],
-) -> Result<Vec<GlmCatLevel>, StatsError> {
-    let mut cat_levels = Vec::with_capacity(pred_cols.len());
-    for (pos, &pc) in pred_cols.iter().enumerate() {
-        if !is_cat[pos] || !required_mask[pos] {
-            cat_levels.push(None);
+enum OosColStorage {
+    Continuous(Vec<f64>),
+    Categorical(Vec<usize>),
+}
+
+impl OosColStorage {
+    fn as_col<'a>(&'a self, name: &'a str, levels: Option<&'a [String]>) -> FormulaPredictorColumn<'a> {
+        match (self, levels) {
+            (Self::Categorical(indices), Some(lvls)) => FormulaPredictorColumn::Categorical { name, levels: lvls, level_indices: indices.as_slice() },
+            (Self::Continuous(vals), _) => FormulaPredictorColumn::Continuous { name, values: vals.as_slice() },
+            (Self::Categorical(_), None) => FormulaPredictorColumn::Continuous { name, values: &[] },
+        }
+    }
+
+    fn as_single_row_col<'a>(&'a self, name: &'a str, levels: Option<&'a [String]>, row_idx: usize) -> FormulaPredictorColumn<'a> {
+        match (self, levels) {
+            (Self::Categorical(indices), Some(lvls)) => {
+                FormulaPredictorColumn::Categorical { name, levels: lvls, level_indices: indices.get(row_idx..=row_idx).unwrap_or(&[]) }
+            }
+            (Self::Continuous(vals), _) => FormulaPredictorColumn::Continuous { name, values: vals.get(row_idx..=row_idx).unwrap_or(&[]) },
+            (Self::Categorical(_), None) => FormulaPredictorColumn::Continuous { name, values: &[] },
+        }
+    }
+}
+
+fn filter_finite_oos_matrix(
+    compiled: DenseMatrix,
+    valid_indices: &[usize],
+    oos_rows: &[(usize, Vec<Option<RetainedMvPred>>)],
+) -> (Option<DenseMatrix>, Vec<String>) {
+    let n_rows = compiled.nrows();
+    let ncols = compiled.ncols();
+    if compiled.as_slice().iter().all(|v| v.is_finite()) {
+        let kept_labels = valid_indices.iter().map(|&ri| format!("Row {}", oos_rows[ri].0)).collect();
+        return (Some(compiled), kept_labels);
+    }
+    let mut kept_labels = Vec::with_capacity(n_rows);
+    let mut flat_rows = Vec::with_capacity(n_rows * ncols);
+    for (r, &ri) in valid_indices.iter().enumerate() {
+        let row_start = r * ncols;
+        let Some(row_slice) = compiled.as_slice().get(row_start..(row_start + ncols)) else {
             continue;
-        }
-        let var = &mv.variables[pc];
-        let cells: Vec<Cell> = retained_rows
-            .iter()
-            .filter_map(|(_, _, preds)| match preds.get(pos).and_then(Option::as_ref) {
-                Some(RetainedGlmPred::Categorical(tok)) => Some(Cell::text(tok.as_str())),
-                _ => None,
-            })
-            .collect();
-        let retained_col = VariableColumn {
-            title: var.title.clone(),
-            role: var.role,
-            role_inferred: var.role_inferred,
-            source: var.source.clone(),
-            level_order: var.level_order.clone(),
-            cells,
-            display_decimals: var.display_decimals,
         };
-        let mut lvls: Vec<String> = retained_col.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
-        if lvls.len() > MAX_FORMULA_CATEGORICAL_LEVELS {
-            return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: lvls.len() as f64 });
-        }
-        let explicit_ref = glm_spec.reference_levels.iter().rev().find(|(idx, _)| *idx == pc).map(|(_, l)| l.clone());
-        let ref_lvl = match explicit_ref {
-            Some(req) => {
-                if !lvls.iter().any(|existing| existing == &req) {
-                    return Err(StatsError::InvalidParameter { name: "reference_levels", value: pc as f64 });
-                }
-                Some(req)
-            }
-            None => lvls.first().cloned(),
-        };
-        if let Some(rl) = ref_lvl {
-            lvls.retain(|l| l != &rl);
-            let mut ordered = Vec::with_capacity(lvls.len() + 1);
-            ordered.push(rl);
-            ordered.extend(lvls);
-            cat_levels.push(Some(ordered));
-        } else {
-            cat_levels.push(None);
+        if row_slice.iter().all(|v| v.is_finite()) {
+            flat_rows.extend_from_slice(row_slice);
+            kept_labels.push(format!("Row {}", oos_rows[ri].0));
         }
     }
-    Ok(cat_levels)
-}
-
-enum OwnedFormulaPred {
-    Continuous { name: String, values: Vec<f64> },
-    Categorical { name: String, levels: Vec<String>, level_indices: Vec<usize> },
-}
-
-impl OwnedFormulaPred {
-    fn as_col(&self) -> FormulaPredictorColumn<'_> {
-        match self {
-            Self::Continuous { name, values } => FormulaPredictorColumn::Continuous { name: name.as_str(), values: values.as_slice() },
-            Self::Categorical { name, levels, level_indices } => {
-                FormulaPredictorColumn::Categorical { name: name.as_str(), levels: levels.as_slice(), level_indices: level_indices.as_slice() }
-            }
-        }
+    if kept_labels.is_empty() {
+        return (None, Vec::new());
+    }
+    match DenseMatrix::from_row_major(kept_labels.len(), ncols, flat_rows) {
+        Ok(mat) => (Some(mat), kept_labels),
+        Err(_) => (None, Vec::new()),
     }
 }
 
-fn compile_mv_oos_matrix(
+fn compile_mv_oos_fallback_per_row(
     mv: &curvebook_doc::MultipleVariablesTable,
     pred_cols: &[usize],
-    required_mask: &[bool],
     cat_levels: &[GlmCatLevel],
     primary_local: &ModelFormulaSpec,
-    oos_rows: &[(usize, Vec<Option<RetainedGlmPred>>)],
+    oos_rows: &[(usize, Vec<Option<RetainedMvPred>>)],
+    valid_indices: &[usize],
+    col_storage: &[OosColStorage],
 ) -> (Option<DenseMatrix>, Vec<String>) {
-    if oos_rows.is_empty() {
-        return (None, Vec::new());
-    }
-    let mut valid_indices = Vec::new();
-    for (row_i, (_, preds)) in oos_rows.iter().enumerate() {
-        let mut ok = true;
-        for pos in 0..pred_cols.len() {
-            if !required_mask[pos] {
-                continue;
-            }
-            if let Some(levels) = &cat_levels[pos] {
-                let found =
-                    matches!(preds.get(pos).and_then(Option::as_ref), Some(RetainedGlmPred::Categorical(tok)) if levels.iter().any(|l| l == tok));
-                if !found {
-                    ok = false;
-                    break;
-                }
-            } else if !matches!(preds.get(pos).and_then(Option::as_ref), Some(RetainedGlmPred::Numeric(v)) if v.is_finite()) {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            valid_indices.push(row_i);
-        }
-    }
-    if valid_indices.is_empty() {
-        return (None, Vec::new());
-    }
     let mut kept_labels = Vec::new();
     let mut flat_rows = Vec::new();
     let mut expected_cols: Option<usize> = None;
-    for &ri in &valid_indices {
-        let mut owned = Vec::with_capacity(pred_cols.len());
+    let mut refs: Vec<FormulaPredictorColumn<'_>> = Vec::with_capacity(pred_cols.len());
+    for (i, &ri) in valid_indices.iter().enumerate() {
+        refs.clear();
         for (pos, &pc) in pred_cols.iter().enumerate() {
-            let title = mv.variables[pc].title.clone();
-            if !required_mask[pos] {
-                owned.push(OwnedFormulaPred::Continuous { name: title, values: vec![0.0] });
-            } else if let Some(levels) = &cat_levels[pos] {
-                let tok = match oos_rows[ri].1[pos].as_ref() {
-                    Some(RetainedGlmPred::Categorical(s)) => s.as_str(),
-                    _ => "",
-                };
-                let idx = levels.iter().position(|l| l == tok).unwrap_or(0);
-                owned.push(OwnedFormulaPred::Categorical { name: title, levels: levels.clone(), level_indices: vec![idx] });
-            } else {
-                let v = match oos_rows[ri].1[pos].as_ref() {
-                    Some(RetainedGlmPred::Numeric(x)) => *x,
-                    _ => 0.0,
-                };
-                owned.push(OwnedFormulaPred::Continuous { name: title, values: vec![v] });
-            }
+            refs.push(col_storage[pos].as_single_row_col(mv.variables[pc].title.as_str(), cat_levels[pos].as_deref(), i));
         }
-        let refs: Vec<FormulaPredictorColumn<'_>> = owned.iter().map(OwnedFormulaPred::as_col).collect();
         let Ok(compiled) = compile_formula_design(&refs, primary_local, CategoricalCoding::ReferenceFirstNoInterceptFull) else {
             continue;
         };
@@ -2382,21 +2300,14 @@ fn compile_mv_oos_matrix(
         if expected_cols.is_some_and(|exp| exp != p) {
             continue;
         }
-        let mut row_vals = Vec::with_capacity(p);
-        let mut all_finite = true;
-        for j in 0..p {
-            let v = compiled.matrix.get(0, j).unwrap_or(f64::NAN);
-            if !v.is_finite() {
-                all_finite = false;
-                break;
-            }
-            row_vals.push(v);
-        }
-        if !all_finite {
+        let Some(row_slice) = compiled.matrix.as_slice().get(..p) else {
+            continue;
+        };
+        if !row_slice.iter().all(|v| v.is_finite()) {
             continue;
         }
         expected_cols = Some(p);
-        flat_rows.extend_from_slice(&row_vals);
+        flat_rows.extend_from_slice(row_slice);
         kept_labels.push(format!("Row {}", oos_rows[ri].0));
     }
     let Some(ncols) = expected_cols else {
@@ -2408,49 +2319,81 @@ fn compile_mv_oos_matrix(
     }
 }
 
-fn assemble_mv_owned_predictors(
+fn compile_mv_oos_matrix(
     mv: &curvebook_doc::MultipleVariablesTable,
     pred_cols: &[usize],
     required_mask: &[bool],
     cat_levels: &[GlmCatLevel],
-    retained_rows: &[(usize, f64, Vec<Option<RetainedGlmPred>>)],
-) -> (Vec<OwnedFormulaPred>, Option<usize>) {
-    let n_obs = retained_rows.len();
-    let mut owned_preds = Vec::with_capacity(pred_cols.len());
-    let mut first_cont_idx: Option<usize> = None;
-    for (pos, &pc) in pred_cols.iter().enumerate() {
-        let title = mv.variables[pc].title.clone();
-        if !required_mask[pos] {
-            owned_preds.push(OwnedFormulaPred::Continuous { name: title, values: vec![0.0; n_obs] });
-            continue;
+    primary_local: &ModelFormulaSpec,
+    oos_rows: &[(usize, Vec<Option<RetainedMvPred>>)],
+) -> (Option<DenseMatrix>, Vec<String>) {
+    if oos_rows.is_empty() {
+        return (None, Vec::new());
+    }
+    let level_maps: Vec<Option<std::collections::HashMap<&str, usize>>> =
+        cat_levels.iter().map(|opt| opt.as_deref().map(build_level_index_map)).collect();
+
+    let mut valid_indices = Vec::new();
+    for (row_i, (_, preds)) in oos_rows.iter().enumerate() {
+        let mut ok = true;
+        for pos in 0..pred_cols.len() {
+            if !required_mask[pos] {
+                continue;
+            }
+            if let Some(level_map) = &level_maps[pos] {
+                let found =
+                    matches!(preds.get(pos).and_then(Option::as_ref), Some(RetainedMvPred::Categorical(tok)) if level_map.contains_key(tok.as_str()));
+                if !found {
+                    ok = false;
+                    break;
+                }
+            } else if !matches!(preds.get(pos).and_then(Option::as_ref), Some(RetainedMvPred::Numeric(v)) if v.is_finite()) {
+                ok = false;
+                break;
+            }
         }
-        if let Some(levels) = &cat_levels[pos] {
-            let mut lidx = Vec::with_capacity(n_obs);
-            for (_, _, preds) in retained_rows {
-                let tok = match preds[pos].as_ref() {
-                    Some(RetainedGlmPred::Categorical(s)) => s.as_str(),
+        if ok {
+            valid_indices.push(row_i);
+        }
+    }
+    if valid_indices.is_empty() {
+        return (None, Vec::new());
+    }
+
+    let n_valid = valid_indices.len();
+    let mut col_storage = Vec::with_capacity(pred_cols.len());
+    for pos in 0..pred_cols.len() {
+        if !required_mask[pos] {
+            col_storage.push(OosColStorage::Continuous(vec![0.0; n_valid]));
+        } else if let Some(level_map) = &level_maps[pos] {
+            let mut lidx = Vec::with_capacity(n_valid);
+            for &ri in &valid_indices {
+                let tok = match oos_rows[ri].1[pos].as_ref() {
+                    Some(RetainedMvPred::Categorical(s)) => s.as_str(),
                     _ => "",
                 };
-                let idx = levels.iter().position(|l| l == tok).unwrap_or(0);
-                lidx.push(idx);
+                lidx.push(level_map.get(tok).copied().unwrap_or(0));
             }
-            owned_preds.push(OwnedFormulaPred::Categorical { name: title, levels: levels.clone(), level_indices: lidx });
+            col_storage.push(OosColStorage::Categorical(lidx));
         } else {
-            let mut vals = Vec::with_capacity(n_obs);
-            for (_, _, preds) in retained_rows {
-                let v = match preds[pos].as_ref() {
-                    Some(RetainedGlmPred::Numeric(x)) => *x,
+            let mut vals = Vec::with_capacity(n_valid);
+            for &ri in &valid_indices {
+                let v = match oos_rows[ri].1[pos].as_ref() {
+                    Some(RetainedMvPred::Numeric(x)) => *x,
                     _ => 0.0,
                 };
                 vals.push(v);
             }
-            if first_cont_idx.is_none() {
-                first_cont_idx = Some(pos);
-            }
-            owned_preds.push(OwnedFormulaPred::Continuous { name: title, values: vals });
+            col_storage.push(OosColStorage::Continuous(vals));
         }
     }
-    (owned_preds, first_cont_idx)
+
+    let refs: Vec<FormulaPredictorColumn<'_>> =
+        pred_cols.iter().enumerate().map(|(pos, &pc)| col_storage[pos].as_col(mv.variables[pc].title.as_str(), cat_levels[pos].as_deref())).collect();
+    if let Ok(compiled) = compile_formula_design(&refs, primary_local, CategoricalCoding::ReferenceFirstNoInterceptFull) {
+        return filter_finite_oos_matrix(compiled.matrix, &valid_indices, oos_rows);
+    }
+    compile_mv_oos_fallback_per_row(mv, pred_cols, cat_levels, primary_local, oos_rows, &valid_indices, &col_storage)
 }
 
 fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[usize], glm_spec: &GlmSpec) -> Result<GlmDesignMatrix, StatsError> {
@@ -2521,7 +2464,8 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
 
     let MvGlmRows { retained_rows, explicit_weights, oos_rows, binary_outcome_labels, skipped_rows, ignored_non_numeric, accounting } =
         collect_mv_glm_rows(mv, glm_spec, &pred_cols, &required_mask, &is_cat, explicit_weight_col)?;
-    let cat_levels = resolve_glm_categorical_levels(mv, glm_spec, &pred_cols, &required_mask, &is_cat, &retained_rows)?;
+    let cat_levels =
+        resolve_mv_categorical_levels(mv, &pred_cols, &required_mask, &is_cat, &glm_spec.reference_levels, &retained_rows, |(_, _, p)| p)?;
 
     let n_obs = retained_rows.len();
     if n_obs == 0 {
@@ -2529,7 +2473,8 @@ fn build_mv_glm_design(mv: &curvebook_doc::MultipleVariablesTable, selected: &[u
     }
     let y_vec: Vec<f64> = retained_rows.iter().map(|(_, yv, _)| *yv).collect();
     let row_labels: Vec<String> = retained_rows.iter().map(|(rn, _, _)| format!("Row {rn}")).collect();
-    let (owned_preds, first_cont_idx) = assemble_mv_owned_predictors(mv, &pred_cols, &required_mask, &cat_levels, &retained_rows);
+    let AssembledMvPredictors { owned_preds, first_cont_idx, .. } =
+        assemble_mv_owned_predictors(mv, &pred_cols, &required_mask, &cat_levels, &retained_rows, |(_, _, p)| p);
 
     let pred_refs: Vec<FormulaPredictorColumn<'_>> = owned_preds.iter().map(OwnedFormulaPred::as_col).collect();
     let compiled = compile_formula_design(&pred_refs, &primary_local, CategoricalCoding::ReferenceFirstNoInterceptFull)?;

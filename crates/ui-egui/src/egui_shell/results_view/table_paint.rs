@@ -1,5 +1,7 @@
 //! Results table header, section/data row painting, selection overlays, tooltips, and context menu.
 
+use std::sync::Arc;
+
 use curvebook_doc::{ResultCell, ResultSheet, ResultTab, SheetId};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -21,7 +23,9 @@ use super::formatting::{
     format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
 use super::keyboard_nav::handle_result_table_keyboard_nav;
-use super::state::{ResultTabRenderCtx, ResultVisibleRows, ResultsFindHighlight, ResultsViewEguiState};
+use super::state::{
+    CachedResultVisibleRows, ResultTabRenderCtx, ResultVisibleRows, ResultsFindHighlight, ResultsViewEguiState, collapsed_sections_fingerprint,
+};
 use super::table_layout::{ResultPointerInput, ResultTableLayout, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
 
 fn render_result_table_header(
@@ -216,6 +220,7 @@ fn render_result_section_row(
         } else {
             state.collapsed_sections.insert(sec_key);
         }
+        state.collapsed_sections_rev = state.collapsed_sections_rev.wrapping_add(1);
     }
     out_key
 }
@@ -722,7 +727,7 @@ pub(super) fn render_result_tab_table(
         high_contrast,
     };
 
-    let visible_rows = ResultVisibleRows::build(&rs.id, tab, &state.collapsed_sections);
+    let visible_rows = cached_result_visible_rows(ui.ctx(), ui.scope_id(), &rs.id, active_tab_idx, app.mutation_seq(), tab, state);
     if ctx.enabled && pane_focused && state.context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         let viewport_body_h = (viewport.height() - row_stride).max(row_stride);
         handle_result_table_keyboard_nav(
@@ -999,4 +1004,95 @@ fn paint_table_cell_text(
 
 pub(super) fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
     crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cached_result_visible_rows(
+    ctx: &egui::Context,
+    scope_id: Id,
+    sheet_id: &SheetId,
+    tab_idx: usize,
+    mutation_seq: u64,
+    tab: &ResultTab,
+    state: &ResultsViewEguiState,
+) -> Arc<ResultVisibleRows> {
+    let cache_id = scope_id.with(("cb_results_visible_rows", sheet_id.as_str(), tab_idx));
+    let collapsed_hash = collapsed_sections_fingerprint(&state.collapsed_sections);
+    if let Some(entry) = ctx.data(|d| d.get_temp::<Arc<CachedResultVisibleRows>>(cache_id))
+        && entry.matches(sheet_id, tab_idx, mutation_seq, tab, state, collapsed_hash)
+    {
+        return Arc::clone(&entry.visible_rows);
+    }
+    let visible_rows = Arc::new(ResultVisibleRows::build(sheet_id, tab, &state.collapsed_sections));
+    let entry = Arc::new(CachedResultVisibleRows {
+        sheet_id: sheet_id.clone(),
+        tab_idx,
+        mutation_seq,
+        tab_id: tab.id.clone(),
+        row_count: tab.rows.len(),
+        collapsed_sections_rev: state.collapsed_sections_rev,
+        collapsed_count: state.collapsed_sections.len(),
+        collapsed_hash,
+        visible_rows: Arc::clone(&visible_rows),
+    });
+    ctx.data_mut(|d| d.insert_temp(cache_id, entry));
+    visible_rows
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use curvebook_doc::{ResultCell, ResultTab, ResultTabKind, SheetId};
+    use egui::Id;
+
+    use super::{ResultVisibleRows, ResultsViewEguiState, cached_result_visible_rows};
+
+    fn sample_tab_with_section() -> ResultTab {
+        ResultTab {
+            id: String::from("main"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Value")],
+            row_labels: vec![String::from("Section A"), String::from("Row 1"), String::from("Row 2")],
+            rows: vec![
+                vec![ResultCell::Empty],
+                vec![ResultCell::Number { value: 1.0, units: None, prefix: None }],
+                vec![ResultCell::Number { value: 2.0, units: None, prefix: None }],
+            ],
+            footnotes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn result_visible_rows_cache_reuses_arc_and_invalidates_on_collapse_or_mutation() {
+        let ctx = egui::Context::default();
+        let scope = Id::unique("pane_primary");
+        let sid = SheetId::new("res-1");
+        let tab = sample_tab_with_section();
+        let mut state = ResultsViewEguiState::default();
+
+        let first = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+        let second = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+        assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse cached Arc<ResultVisibleRows>");
+        assert_eq!(first.len(), 3);
+
+        // Collapsing via UI toggle (rev bump + set insert) invalidates cache immediately.
+        let sec_key = ResultVisibleRows::section_key(&sid, &tab, 0);
+        state.collapsed_sections.insert(sec_key.clone());
+        state.collapsed_sections_rev = state.collapsed_sections_rev.wrapping_add(1);
+        let collapsed = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+        assert!(!Arc::ptr_eq(&second, &collapsed));
+        assert_eq!(collapsed.len(), 1);
+
+        // Direct set mutation without rev bump (e.g. expand_for_raw_row) also invalidates cache.
+        state.collapsed_sections.remove(&sec_key);
+        let expanded = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+        assert!(!Arc::ptr_eq(&collapsed, &expanded));
+        assert_eq!(expanded.len(), 3);
+
+        // Mutation sequence bump invalidates cache even when collapsed state is unchanged.
+        let mutated = cached_result_visible_rows(&ctx, scope, &sid, 0, 11, &tab, &state);
+        assert!(!Arc::ptr_eq(&expanded, &mutated));
+    }
 }

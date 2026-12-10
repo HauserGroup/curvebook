@@ -64,8 +64,19 @@ pub(crate) struct SingleCellDelta {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UndoSnapshot {
+    pub(crate) doc: ProjectDocument,
+    /// When `true`, `doc.checkpoints` was omitted because the command did not modify checkpoints;
+    /// swapping preserves the active document's `checkpoints` in place without cloning.
+    pub(crate) omit_checkpoints: bool,
+    /// When `true`, `doc.image_assets` was omitted because the command did not modify image assets;
+    /// swapping preserves the active document's `image_assets` in place without cloning.
+    pub(crate) omit_image_assets: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum UndoPayload {
-    Snapshot(ProjectDocument),
+    Snapshot(UndoSnapshot),
     CellDelta(SingleCellDelta),
 }
 
@@ -98,9 +109,27 @@ impl UndoEntry {
         file_fingerprint: Option<FileFingerprint>,
         cp_verified: bool,
     ) -> Self {
+        Self::from_snapshot_with_omitted(doc, file_path, file_fingerprint, cp_verified, false, false)
+    }
+
+    pub(crate) fn from_snapshot_with_omitted(
+        doc: ProjectDocument,
+        file_path: Option<PathBuf>,
+        file_fingerprint: Option<FileFingerprint>,
+        cp_verified: bool,
+        omit_checkpoints: bool,
+        omit_image_assets: bool,
+    ) -> Self {
         let cell_slots = document_allocated_cell_slots(&doc);
         let checkpoint_bytes = document_checkpoint_bytes(&doc);
-        Self(Arc::new(UndoEntryInner { payload: UndoPayload::Snapshot(doc), file_path, file_fingerprint, cell_slots, checkpoint_bytes, cp_verified }))
+        Self(Arc::new(UndoEntryInner {
+            payload: UndoPayload::Snapshot(UndoSnapshot { doc, omit_checkpoints, omit_image_assets }),
+            file_path,
+            file_fingerprint,
+            cell_slots,
+            checkpoint_bytes,
+            cp_verified,
+        }))
     }
 
     pub(crate) fn from_cell_delta(
@@ -140,16 +169,27 @@ impl UndoEntry {
             Err(shared) => (*shared).clone(),
         };
         match inner.payload {
-            UndoPayload::Snapshot(prev_doc) => {
+            UndoPayload::Snapshot(UndoSnapshot { doc: prev_doc, omit_checkpoints, omit_image_assets }) => {
                 let same_path = match (file_path.as_deref(), inner.file_path.as_deref()) {
                     (Some(cur), Some(prev)) => curvebook_platform::paths_refer_to_same_file(cur, prev),
                     (None, None) => true,
                     _ => false,
                 };
+                let kept_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut doc.checkpoints));
+                let kept_image_assets = omit_image_assets.then(|| std::mem::take(&mut doc.image_assets));
                 let current_doc = std::mem::replace(doc, prev_doc);
+                if let Some(cps) = kept_checkpoints {
+                    doc.checkpoints = cps;
+                }
+                if let Some(assets) = kept_image_assets {
+                    doc.image_assets = assets;
+                }
                 let current_path = std::mem::replace(file_path, inner.file_path);
                 let current_fp = if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint) };
-                Ok((Self::from_snapshot(current_doc, current_path, current_fp, current_cp_verified), inner.cp_verified))
+                Ok((
+                    Self::from_snapshot_with_omitted(current_doc, current_path, current_fp, current_cp_verified, omit_checkpoints, omit_image_assets),
+                    inner.cp_verified,
+                ))
             }
             UndoPayload::CellDelta(ref mut delta) => {
                 let ds = doc
@@ -215,6 +255,24 @@ pub(crate) fn command_may_modify_checkpoints(command_id: &str) -> bool {
             | "project.deleteCheckpoint"
             | "project.renameCheckpoint"
             | "project.restoreCheckpoint"
+            | "table.importPrism"
+            | "table.importPzfx"
+            | "table.importXlsx"
+    )
+}
+
+pub(crate) fn command_may_modify_image_assets(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "file.new"
+            | "project.new"
+            | "project.open"
+            | "project.merge"
+            | "project.instantiateTemplate"
+            | "project.restoreCheckpoint"
+            | "edit.pasteImage"
+            | "graph.insertImage"
+            | "layout.insertImage"
             | "table.importPrism"
             | "table.importPzfx"
             | "table.importXlsx"

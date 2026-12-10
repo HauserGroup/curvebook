@@ -17,7 +17,7 @@ use curvebook_doc::{
     PowerTestFamily, ProjectDocument, RegressionCiMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance, ResultCell,
     ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, RowStatisticsSpec, RowSummaryKind, SheetId,
     SubcolumnMode, SumOfSquaresType, SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec,
-    VariableRole, WeightingScheme, XyTable,
+    VariableRole, WeightingScheme, WeightingSource, XyTable,
 };
 use curvebook_engine::Session;
 use curvebook_engine::methods_report::{
@@ -2068,5 +2068,92 @@ fn methods_report_summary_column_sample_sizes_and_failed_status() {
     assert!(
         !fail_text.contains("was performed") && !fail_text.contains("were performed") && !fail_text.contains("were computed"),
         "failed Methods report must not claim analysis succeeded:\n{fail_text}"
+    );
+}
+
+#[test]
+fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_dirty_status() {
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys = [1.2, 4.8, 3.5, 10.2, 6.4, 15.8, 9.1, 22.0, 12.6, 28.5];
+    let ds = xy_sheet("xy-py-irls", "PredY Straight Line", "X", &xs, &[("HetLine", &ys)]);
+    let mut session = session_with("Predicted-Y IRLS Methods", vec![ds]);
+
+    let mut fit_plain = NonlinearFitSpec::new("straight_line");
+    fit_plain.weighting = WeightingScheme::RelativeSquare;
+    fit_plain.weighting_source = WeightingSource::PredictedY;
+    fit_plain.profile_likelihood_ci = false;
+
+    let mut fit_cmp = fit_plain.clone();
+    fit_cmp.comparison = Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("quadratic") });
+
+    let mut fit_obs = fit_cmp.clone();
+    fit_obs.weighting_source = WeightingSource::ObservedY;
+
+    run_cmds(
+        &mut session,
+        &[
+            (
+                "analysis.run",
+                json!({ "spec": AnalysisSpec::new("res-py-plain", "xy-py-irls", AnalysisKind::NonlinearRegression(Box::new(fit_plain))).unwrap() }),
+            ),
+            (
+                "analysis.run",
+                json!({ "spec": AnalysisSpec::new("res-py-cmp", "xy-py-irls", AnalysisKind::NonlinearRegression(Box::new(fit_cmp))).unwrap() }),
+            ),
+            (
+                "analysis.run",
+                json!({ "spec": AnalysisSpec::new("res-obs-cmp", "xy-py-irls", AnalysisKind::NonlinearRegression(Box::new(fit_obs))).unwrap() }),
+            ),
+        ],
+    );
+
+    let doc = session.document();
+    for sheet_id in ["res-py-plain", "res-py-cmp"] {
+        for scope in [ReportScope::Methods, ReportScope::FullReport] {
+            for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+                let text = generate_methods_report_with_scope(doc, &SheetId::new(sheet_id), fmt, scope).unwrap();
+                assert_clean_room_prose(&text);
+                assert!(
+                    text.contains("fixed-weight curve-predicted IRLS") && text.contains("withheld") && text.contains("AICc") && text.contains("BIC"),
+                    "expected truthful Predicted-Y IRLS withholding in {sheet_id}/{scope:?}/{fmt:?}:\n{text}"
+                );
+                assert!(
+                    !text.contains("Nested model selection compared") && !text.contains("Models were compared"),
+                    "withheld Predicted-Y IRLS report must not claim LRT comparison was performed ({sheet_id}/{scope:?}/{fmt:?}):\n{text}"
+                );
+                if fmt == ReportFormat::Markdown && scope == ReportScope::Methods {
+                    assert!(
+                        !text.contains("\\_") && !text.contains("\\*"),
+                        "Markdown methods prose must avoid escaped underscores/asterisks:\n{text}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Explicit requested comparison on UpToDate Predicted-Y IRLS must state the comparison was withheld.
+    let cmp_methods = generate_methods_report_with_scope(doc, &SheetId::new("res-py-cmp"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        cmp_methods.contains("Model comparison was withheld because fixed-weight Predicted-Y IRLS"),
+        "expected withheld comparison prose for res-py-cmp:\n{cmp_methods}"
+    );
+
+    // Control: Observed-Y weighted fit with nested LRT still reports the LRT comparison cleanly.
+    let obs_methods = generate_methods_report_with_scope(doc, &SheetId::new("res-obs-cmp"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        obs_methods.contains("Nested model selection compared") && obs_methods.contains("likelihood-ratio test") && !obs_methods.contains("withheld"),
+        "Observed-Y fit should not report Predicted-Y IRLS withholding:\n{obs_methods}"
+    );
+
+    // Dirty sheet must fall back to spec-based description rather than claiming runtime withholding (docs/pitfalls.md #10).
+    let mut dirty_doc = doc.clone();
+    dirty_doc.result_sheet_mut(&SheetId::new("res-py-cmp")).unwrap().status = ResultStatus::Dirty;
+    let dirty_methods =
+        generate_methods_report_with_scope(&dirty_doc, &SheetId::new("res-py-cmp"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        !dirty_methods.contains("withheld")
+            && dirty_methods.contains("Nested model selection compared")
+            && dirty_methods.contains("likelihood-ratio test"),
+        "Dirty sheet should fall back to spec-based wording without reading stale runtime tabs:\n{dirty_methods}"
     );
 }

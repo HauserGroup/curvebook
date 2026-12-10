@@ -139,9 +139,16 @@ fn lease_renewal_timestamp<B: JournalBackend>(journal: &CrashRecoveryJournal<B>)
     if journal.lease().acquired_epoch_ms >= WALL_CLOCK_EPOCH_MIN_MS { current_epoch_ms() } else { journal.lease().acquired_epoch_ms }
 }
 
-pub(super) fn renew_journal_lease_on_command<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) -> Result<(), String> {
-    let ts = lease_renewal_timestamp(journal);
-    journal.renew_lease(ts).map_err(|err| format!("failed to renew recovery lease: {err}"))
+pub(super) fn maybe_renew_journal_lease_checked<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) -> Result<(), String> {
+    if journal.lease().acquired_epoch_ms < WALL_CLOCK_EPOCH_MIN_MS {
+        return Ok(());
+    }
+    let now_ms = current_epoch_ms();
+    let interval_ms = (journal.lease().ttl_ms / 4).clamp_or_lo(1, RECOVERY_LEASE_MAX_RENEW_INTERVAL_MS);
+    if now_ms.saturating_sub(journal.lease().acquired_epoch_ms) >= interval_ms {
+        journal.renew_lease(now_ms).map_err(|err| format!("failed to renew recovery lease: {err}"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn is_recovery_lease_contention_message(msg: &str) -> bool {
@@ -187,14 +194,7 @@ pub(super) fn format_concurrent_open_notice(path: &Path, active_leases: &[Active
 }
 
 pub(super) fn maybe_renew_journal_lease_periodically<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) {
-    if journal.lease().acquired_epoch_ms < WALL_CLOCK_EPOCH_MIN_MS {
-        return;
-    }
-    let now_ms = current_epoch_ms();
-    let interval_ms = (journal.lease().ttl_ms / 4).clamp_or_lo(1, RECOVERY_LEASE_MAX_RENEW_INTERVAL_MS);
-    if now_ms.saturating_sub(journal.lease().acquired_epoch_ms) >= interval_ms
-        && let Err(err) = journal.renew_lease(now_ms)
-    {
+    if let Err(err) = maybe_renew_journal_lease_checked(journal) {
         eprintln!("curvebook recovery lease renewal warning: {err}");
     }
 }

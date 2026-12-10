@@ -1,7 +1,8 @@
 //! ZIP archive read/write, platform I/O helpers, schema-version peek guards,
 //! deterministic serialization, and compression/size limits.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
@@ -9,16 +10,19 @@ use curvebook_doc::{
     CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, NamedCheckpoint, ProjectDocument,
     ResultSheet, SheetId, SheetSection, TableArchetype, ValidationMode,
 };
-use curvebook_platform::ConfinedDir;
+use curvebook_platform::{ConfinedDir, FileFingerprint};
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 
 use crate::csv::{CsvOptions, export_datasheet_to_csv};
 use crate::error::FormatError;
-use crate::zip::{ZipArchive, ZipFileIndex, ZipIndex, ZipLimits, ZipWriter};
+use crate::zip::{BorrowedZipWriter, BoundedByteCounter, ZipArchive, ZipFileIndex, ZipIndex, ZipLimits};
 
 use super::streaming::{DocumentSchemaPeek, hydrate_archive_image_assets, parse_and_migrate_document_with_mode};
-use super::unpacked::read_contained_file;
+use super::unpacked::{
+    combine_unpacked_entry_fingerprints, read_contained_file, read_contained_file_if_exists, read_contained_file_with_fingerprint,
+    read_contained_file_with_fingerprint_if_exists,
+};
 use super::validation::{validate_project_document, validate_project_document_with_mode};
 use super::{
     ASSETS_DIR, ArchiveKind, ArchiveManifest, AssetManifestEntry, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES,
@@ -51,7 +55,61 @@ impl ArchiveOpenOptions {
 pub(super) enum ArchiveSource<'a> {
     ZipSlice(ZipIndex<'a>),
     ZipFile(ZipFileIndex),
-    UnpackedDir { snap_dir: &'a ConfinedDir, limits: ZipLimits, remaining_budget: u64 },
+    UnpackedDir {
+        snap_dir: &'a ConfinedDir,
+        limits: ZipLimits,
+        remaining_budget: u64,
+        entry_fps: Option<BTreeMap<String, FileFingerprint>>,
+    },
+    UnpackedOverlay {
+        overlay_dir: &'a ConfinedDir,
+        fallback_dir: &'a ConfinedDir,
+        limits: ZipLimits,
+        remaining_budget: u64,
+        entry_fps: Option<BTreeMap<String, FileFingerprint>>,
+        overlay_paths: HashSet<String>,
+    },
+}
+
+fn read_unpacked_entry_with_cap(
+    dir: &ConfinedDir,
+    path: &str,
+    cap: u64,
+    remaining_budget: &mut u64,
+    entry_fps: &mut Option<BTreeMap<String, FileFingerprint>>,
+) -> Result<Vec<u8>, FormatError> {
+    if let Some(fps) = entry_fps.as_mut() {
+        let (bytes, fp) = read_contained_file_with_fingerprint(dir, path, cap, remaining_budget)?;
+        fps.insert(path.to_owned(), fp);
+        Ok(bytes)
+    } else {
+        read_contained_file(dir, path, cap, remaining_budget)
+    }
+}
+
+fn read_unpacked_overlay_entry_with_cap(
+    overlay_dir: &ConfinedDir,
+    fallback_dir: &ConfinedDir,
+    path: &str,
+    cap: u64,
+    remaining_budget: &mut u64,
+    entry_fps: &mut Option<BTreeMap<String, FileFingerprint>>,
+    overlay_paths: &mut HashSet<String>,
+) -> Result<Vec<u8>, FormatError> {
+    if let Some(fps) = entry_fps.as_mut() {
+        if let Some((bytes, fp)) = read_contained_file_with_fingerprint_if_exists(overlay_dir, path, cap, remaining_budget)? {
+            fps.insert(path.to_owned(), fp);
+            overlay_paths.insert(path.to_owned());
+            return Ok(bytes);
+        }
+    } else if let Some(bytes) = read_contained_file_if_exists(overlay_dir, path, cap, remaining_budget)? {
+        overlay_paths.insert(path.to_owned());
+        return Ok(bytes);
+    }
+    if path == MANIFEST_PATH {
+        return Err(FormatError::MissingArchiveEntry { path: path.to_owned() });
+    }
+    read_unpacked_entry_with_cap(fallback_dir, path, cap, remaining_budget, entry_fps)
 }
 
 impl ArchiveSource<'_> {
@@ -59,8 +117,19 @@ impl ArchiveSource<'_> {
         match self {
             Self::ZipSlice(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
             Self::ZipFile(index) => index.read_entry(path)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() }),
-            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
-                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget)
+            Self::UnpackedDir { snap_dir, limits, remaining_budget, entry_fps } => {
+                read_unpacked_entry_with_cap(snap_dir, path, limits.max_entry_uncompressed_bytes, remaining_budget, entry_fps)
+            }
+            Self::UnpackedOverlay { overlay_dir, fallback_dir, limits, remaining_budget, entry_fps, overlay_paths } => {
+                read_unpacked_overlay_entry_with_cap(
+                    overlay_dir,
+                    fallback_dir,
+                    path,
+                    limits.max_entry_uncompressed_bytes,
+                    remaining_budget,
+                    entry_fps,
+                    overlay_paths,
+                )
             }
         }
     }
@@ -73,9 +142,21 @@ impl ArchiveSource<'_> {
             Self::ZipFile(index) => {
                 index.read_entry_bounded(path, max_bytes)?.ok_or_else(|| FormatError::MissingArchiveEntry { path: path.to_owned() })
             }
-            Self::UnpackedDir { snap_dir, limits, remaining_budget } => {
-                read_contained_file(snap_dir, path, limits.max_entry_uncompressed_bytes.min(max_bytes), remaining_budget)
+            Self::UnpackedDir { snap_dir, limits, remaining_budget, entry_fps } => {
+                let cap = limits.max_entry_uncompressed_bytes.min(max_bytes);
+                read_unpacked_entry_with_cap(snap_dir, path, cap, remaining_budget, entry_fps)
             }
+            Self::UnpackedOverlay { overlay_dir, fallback_dir, limits, remaining_budget, entry_fps, overlay_paths } => {
+                let cap = limits.max_entry_uncompressed_bytes.min(max_bytes);
+                read_unpacked_overlay_entry_with_cap(overlay_dir, fallback_dir, path, cap, remaining_budget, entry_fps, overlay_paths)
+            }
+        }
+    }
+
+    fn should_collect_entry(&self, path: &str) -> bool {
+        match self {
+            Self::UnpackedOverlay { overlay_paths, .. } => overlay_paths.contains(path),
+            _ => true,
         }
     }
 
@@ -83,7 +164,16 @@ impl ArchiveSource<'_> {
         match self {
             Self::ZipSlice(index) => index.verify_unread_entries_streaming(),
             Self::ZipFile(index) => index.verify_unread_entries_streaming(),
-            Self::UnpackedDir { .. } => Ok(()),
+            Self::UnpackedDir { .. } | Self::UnpackedOverlay { .. } => Ok(()),
+        }
+    }
+
+    fn unpacked_fingerprint(&self) -> Option<FileFingerprint> {
+        match self {
+            Self::UnpackedDir { entry_fps: Some(fps), .. } | Self::UnpackedOverlay { entry_fps: Some(fps), .. } => {
+                combine_unpacked_entry_fingerprints(fps)
+            }
+            _ => None,
         }
     }
 }
@@ -94,6 +184,7 @@ pub(super) struct LoadedArchive {
     pub(super) doc: ProjectDocument,
     pub(super) warnings: Vec<String>,
     pub(super) bytes_read: usize,
+    pub(super) unpacked_fingerprint: Option<FileFingerprint>,
 }
 
 pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
@@ -132,7 +223,7 @@ pub(super) fn open_from_source(
     }
 
     let mut entries = Vec::new();
-    if collect_entries {
+    if collect_entries && source.should_collect_entry(MANIFEST_PATH) {
         entries.push((String::from(MANIFEST_PATH), manifest_bytes));
     } else {
         drop(manifest_bytes);
@@ -141,7 +232,7 @@ pub(super) fn open_from_source(
     let doc_bytes = source.read_entry(DOCUMENT_PATH)?;
     bytes_read = bytes_read.saturating_add(doc_bytes.len());
     verify_entry_crc(DOCUMENT_PATH, &doc_bytes, manifest.document_crc32)?;
-    if collect_entries {
+    if collect_entries && source.should_collect_entry(DOCUMENT_PATH) {
         entries.push((String::from(DOCUMENT_PATH), doc_bytes.clone()));
     }
 
@@ -173,7 +264,7 @@ pub(super) fn open_from_source(
         if let Some(expected_crc) = entry.crc32 {
             verify_entry_crc(csv_path, &csv_bytes, expected_crc)?;
         }
-        if collect_entries {
+        if collect_entries && source.should_collect_entry(csv_path) {
             entries.push((csv_path.clone(), csv_bytes));
         }
     }
@@ -189,7 +280,7 @@ pub(super) fn open_from_source(
             });
         }
         verify_entry_crc(&entry.path, &asset_bytes, entry.crc32)?;
-        if collect_entries {
+        if collect_entries && source.should_collect_entry(&entry.path) {
             entries.push((entry.path.clone(), asset_bytes.clone()));
         }
         hydrated_assets.insert(entry.asset_id.clone(), (entry.media_type, asset_bytes));
@@ -201,7 +292,8 @@ pub(super) fn open_from_source(
     drop(doc_bytes);
     hydrate_archive_image_assets(&mut doc, &manifest.assets, hydrated_assets)?;
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut warnings)?;
-    Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read })
+    let unpacked_fingerprint = source.unpacked_fingerprint();
+    Ok(LoadedArchive { manifest, entries, doc, warnings, bytes_read, unpacked_fingerprint })
 }
 
 pub(super) fn open_archive_bytes_with_options(
@@ -226,6 +318,16 @@ pub(super) fn open_archive_file_with_options(
     let index = ZipFileIndex::open_path(path, opts.limits, max_file_bytes)?;
     let loaded = open_from_source(&mut ArchiveSource::ZipFile(index), opts.expected_kind, None, false)?;
     Ok((loaded.manifest.kind, loaded.doc, loaded.warnings))
+}
+
+pub(super) fn open_archive_file_with_options_and_fingerprint(
+    path: &Path,
+    opts: ArchiveOpenOptions,
+) -> Result<(ArchiveKind, ProjectDocument, Vec<String>, FileFingerprint), FormatError> {
+    let max_file_bytes = opts.max_file_bytes.unwrap_or(MAX_ARCHIVE_FILE_BYTES);
+    let (bytes, fingerprint) = curvebook_platform::fs::read_regular_file_bytes_with_fingerprint(path, max_file_bytes)?;
+    let (kind, doc, warnings) = open_archive_bytes_with_options(&bytes, opts)?;
+    Ok((kind, doc, warnings, fingerprint))
 }
 
 pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {
@@ -408,38 +510,6 @@ impl Write for BoundedVecWriter {
     }
 }
 
-struct BoundedByteCounter {
-    written: u64,
-    max_bytes: u64,
-    exceeded: bool,
-}
-
-impl BoundedByteCounter {
-    const fn new(max_bytes: u64) -> Self {
-        Self { written: 0, max_bytes, exceeded: false }
-    }
-}
-
-impl Write for BoundedByteCounter {
-    #[inline]
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let Some(next) = self.written.checked_add(data.len() as u64) else {
-            self.exceeded = true;
-            return Err(std::io::Error::other("bounded byte counter overflow"));
-        };
-        if next > self.max_bytes {
-            self.exceeded = true;
-            return Err(std::io::Error::other("bounded byte limit exceeded"));
-        }
-        self.written = next;
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn archive_limit_exceeded_error(doc_cap: u64, limits: ZipLimits) -> FormatError {
     if doc_cap < limits.max_entry_uncompressed_bytes {
         FormatError::ZipBomb { reason: format!("archive total uncompressed size exceeds security limit {}", limits.max_total_uncompressed_bytes) }
@@ -483,7 +553,7 @@ fn compressed_entry_payload_len_with_level(raw: &[u8], level: Compression) -> u6
         return raw_len;
     }
     match encoder.finish() {
-        Ok(done) if !done.exceeded => done.written.min(raw_len),
+        Ok(done) if !done.exceeded() => done.written().min(raw_len),
         _ => raw_len,
     }
 }
@@ -500,7 +570,7 @@ fn compressed_document_payload_len_with_level(doc: &ProjectDocument, raw_compact
         return raw_compact_len;
     };
     match encoder.finish() {
-        Ok(done) if !done.exceeded => done.written.min(raw_compact_len),
+        Ok(done) if !done.exceeded() => done.written().min(raw_compact_len),
         _ => raw_compact_len,
     }
 }
@@ -520,7 +590,7 @@ pub(super) fn measure_compressed_archive_bytes(
     doc: &ProjectDocument,
     doc_compact_bytes: u64,
     manifest_bytes: &[u8],
-    csv_entries: &[(String, Vec<u8>)],
+    csv_entries: &[ArchiveEntry<'_>],
     framing: u64,
     level: Compression,
 ) -> Result<u64, FormatError> {
@@ -528,8 +598,8 @@ pub(super) fn measure_compressed_archive_bytes(
     check_compressed_archive_limit(compressed_total)?;
     compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(manifest_bytes, level));
     check_compressed_archive_limit(compressed_total)?;
-    for (_, csv_bytes) in csv_entries {
-        compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(csv_bytes, level));
+    for csv_entry in csv_entries {
+        compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(csv_entry.bytes.as_ref(), level));
         check_compressed_archive_limit(compressed_total)?;
     }
     for asset in &doc.image_assets {
@@ -713,24 +783,31 @@ impl ArchiveByteBudget {
     }
 }
 
-struct NonDocArchiveParts {
-    csv_entries: Vec<(String, Vec<u8>)>,
-    asset_entries: Vec<(String, Vec<u8>)>,
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ArchiveEntry<'a> {
+    pub(super) path: String,
+    pub(super) bytes: Cow<'a, [u8]>,
+    pub(super) crc32: Option<u32>,
+}
+
+struct NonDocArchiveParts<'a> {
+    csv_entries: Vec<ArchiveEntry<'a>>,
+    asset_entries: Vec<ArchiveEntry<'a>>,
     manifest: ArchiveManifest,
     manifest_placeholder_bytes: Vec<u8>,
     total_bytes: u64,
 }
 
-fn collect_non_doc_entries(
-    doc: &ProjectDocument,
+fn collect_non_doc_entries<'a>(
+    doc: &'a ProjectDocument,
     kind: ArchiveKind,
     limits: ZipLimits,
     initial_bytes: u64,
     charge_assets: bool,
-    clone_asset_bytes: bool,
-) -> Result<NonDocArchiveParts, FormatError> {
+    collect_asset_entries: bool,
+) -> Result<NonDocArchiveParts<'a>, FormatError> {
     let mut budget = ArchiveByteBudget::new(limits, initial_bytes);
-    let mut asset_entries = Vec::with_capacity(if clone_asset_bytes { doc.image_assets.len() } else { 0 });
+    let mut asset_entries = Vec::with_capacity(if collect_asset_entries { doc.image_assets.len() } else { 0 });
     let mut manifest_assets = Vec::with_capacity(doc.image_assets.len());
     for asset in &doc.image_assets {
         let path = format!("{ASSETS_DIR}/{}.{}", asset.asset_id, asset.media_type.extension());
@@ -739,8 +816,8 @@ fn collect_non_doc_entries(
             budget.charge(&path, byte_len)?;
         }
         let crc32 = crc32fast::hash(&asset.bytes);
-        if clone_asset_bytes {
-            asset_entries.push((path.clone(), asset.bytes.clone()));
+        if collect_asset_entries {
+            asset_entries.push(ArchiveEntry { path: path.clone(), bytes: Cow::Borrowed(asset.bytes.as_slice()), crc32: Some(crc32) });
         }
         manifest_assets.push(AssetManifestEntry { asset_id: asset.asset_id.clone(), media_type: asset.media_type, path, byte_len, crc32 });
     }
@@ -754,7 +831,7 @@ fn collect_non_doc_entries(
         let csv_bytes = export_datasheet_to_csv(ds, &csv_opts)?.into_bytes();
         budget.charge(&csv_path, csv_bytes.len() as u64)?;
         let crc = crc32fast::hash(&csv_bytes);
-        csv_entries.push((csv_path.clone(), csv_bytes));
+        csv_entries.push(ArchiveEntry { path: csv_path.clone(), bytes: Cow::Owned(csv_bytes), crc32: Some(crc) });
         manifest_sheets.push(SheetManifestEntry {
             id: ds.id.clone(),
             section: SheetSection::Data,
@@ -805,12 +882,12 @@ pub(crate) fn validate_archive_save_limits(doc: &ProjectDocument) -> Result<(), 
     let view = ArchiveDocumentRef::from_doc(doc);
     let mut doc_counter = BoundedByteCounter::new(doc_cap);
     if let Err(err) = serde_json::to_writer(&mut doc_counter, &view) {
-        if doc_counter.exceeded {
+        if doc_counter.exceeded() {
             return Err(archive_limit_exceeded_error(doc_cap, limits));
         }
         return Err(FormatError::from(err));
     }
-    let doc_compact_bytes = doc_counter.written;
+    let doc_compact_bytes = doc_counter.written();
 
     // Sound fast path: if a strict worst-case upper bound on `document.json` + all exported CSVs
     // (including multi-subcolumn header repetition, `GeneratedSequence` rows, ragged rows, and
@@ -833,7 +910,7 @@ fn validate_large_archive_save_limits(
     let framing = zip_framing_overhead_bytes(
         [DOCUMENT_PATH, MANIFEST_PATH]
             .into_iter()
-            .chain(parts.csv_entries.iter().map(|(p, _)| p.as_str()))
+            .chain(parts.csv_entries.iter().map(|entry| entry.path.as_str()))
             .chain(parts.manifest.assets.iter().map(|a| a.path.as_str())),
     );
     if parts.total_bytes.saturating_add(framing) <= MAX_ARCHIVE_FILE_BYTES as u64 {
@@ -863,9 +940,9 @@ fn validate_large_archive_save_limits(
 pub(super) fn save_archive_bytes(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<u8>, FormatError> {
     let limits = native_archive_zip_limits();
     let entries = build_archive_entries(doc, kind)?;
-    let mut writer = ZipWriter::with_limits(limits);
-    for (path, bytes) in entries {
-        writer.add_file(&path, bytes)?;
+    let mut writer = BorrowedZipWriter::with_limits(limits);
+    for entry in entries {
+        writer.add_entry(&entry.path, entry.bytes, entry.crc32)?;
     }
     let out = writer.finish()?;
     if out.len() > MAX_ARCHIVE_FILE_BYTES {
@@ -882,18 +959,18 @@ pub(super) fn save_archive_bytes(doc: &ProjectDocument, kind: ArchiveKind) -> Re
     Ok(out)
 }
 
-fn validate_archive_entry_limits(entries: &[(String, Vec<u8>)], limits: ZipLimits) -> Result<(), FormatError> {
+fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits: ZipLimits) -> Result<(), FormatError> {
     if entries.len() > limits.max_entries {
         return Err(FormatError::ZipBomb { reason: format!("archive entry count {} exceeds limit {}", entries.len(), limits.max_entries) });
     }
     let mut budget = ArchiveByteBudget::new(limits, 0);
-    for (rel, bytes) in entries {
-        budget.charge(rel, bytes.len() as u64)?;
+    for entry in entries {
+        budget.charge(&entry.path, entry.bytes.len() as u64)?;
     }
     Ok(())
 }
 
-pub(super) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<(String, Vec<u8>)>, FormatError> {
+pub(super) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
     ensure_schema_version_supported(doc.schema_version)?;
     validate_project_document(doc)?;
 
@@ -912,21 +989,22 @@ pub(super) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) ->
     let framing = zip_framing_overhead_bytes(
         [DOCUMENT_PATH, MANIFEST_PATH]
             .into_iter()
-            .chain(parts.csv_entries.iter().map(|(p, _)| p.as_str()))
-            .chain(parts.asset_entries.iter().map(|(p, _)| p.as_str())),
+            .chain(parts.csv_entries.iter().map(|entry| entry.path.as_str()))
+            .chain(parts.asset_entries.iter().map(|entry| entry.path.as_str())),
     );
     let pretty_budget =
         crate::zip::MAX_ZIP_ENTRY_BYTES.min(crate::zip::MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(parts.total_bytes).saturating_sub(framing));
     let compact_budget = limits.max_entry_uncompressed_bytes.min(limits.max_total_uncompressed_bytes.saturating_sub(parts.total_bytes));
     let doc_json = serialize_archive_document_json(doc, pretty_budget, compact_budget, limits)?;
-    parts.manifest.document_crc32 = crc32fast::hash(&doc_json);
+    let doc_crc = crc32fast::hash(&doc_json);
+    parts.manifest.document_crc32 = doc_crc;
     let manifest_json = serde_json::to_vec_pretty(&parts.manifest)?;
 
     let mut entries = Vec::with_capacity(entry_count);
-    entries.push((String::from(DOCUMENT_PATH), doc_json));
+    entries.push(ArchiveEntry { path: String::from(DOCUMENT_PATH), bytes: Cow::Owned(doc_json), crc32: Some(doc_crc) });
     entries.extend(parts.csv_entries);
     entries.extend(parts.asset_entries);
-    entries.push((String::from(MANIFEST_PATH), manifest_json));
+    entries.push(ArchiveEntry { path: String::from(MANIFEST_PATH), bytes: Cow::Owned(manifest_json), crc32: None });
     validate_archive_entry_limits(&entries, limits)?;
     Ok(entries)
 }

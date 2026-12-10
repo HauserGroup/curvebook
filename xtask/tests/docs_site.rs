@@ -435,7 +435,19 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         .output()
         .map_err(|e| e.to_string())?;
     assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
-    for f in ["CNAME", "robots.txt", "index.html", "manual/index.html", "manual/latest/index.html", "sitemap.xml", "llms.txt", "llms-full.txt"] {
+    for f in [
+        "CNAME",
+        "robots.txt",
+        "index.html",
+        "manual/index.html",
+        "manual/latest/index.html",
+        "sitemap.xml",
+        "llms.txt",
+        "llms-full.txt",
+        "agents.md",
+        "skill.md",
+        ".well-known/mcp/server-card.json",
+    ] {
         assert!(staged.join(f).is_file(), "missing staged `{f}`");
     }
     assert!(

@@ -6,137 +6,42 @@
 
 use std::cell::RefCell;
 
-#[derive(Debug, Clone, Copy)]
-pub(in crate::dsl) struct ImplicitFitBudgetState {
-    pub(in crate::dsl) used_vm_ops: usize,
-    pub(in crate::dsl) max_vm_ops: usize,
-    pub(in crate::dsl) report_max_vm_ops: usize,
-    pub(in crate::dsl) exceeded: bool,
-}
+use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedBudgetGuard};
 
 std::thread_local! {
-    static ACTIVE_IMPLICIT_BUDGET: RefCell<Option<ImplicitFitBudgetState>> = const { RefCell::new(None) };
+    static ACTIVE_IMPLICIT_BUDGET: RefCell<Option<BudgetState<1>>> = const { RefCell::new(None) };
     static IMPLICIT_BUDGET_CAP_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
 }
 
+const IMPLICIT_BUDGET: ScopedBudget<1> = ScopedBudget::new(&ACTIVE_IMPLICIT_BUDGET, &IMPLICIT_BUDGET_CAP_OVERRIDE);
+
 /// RAII scope bounding total implicit root-finding VM operations across a single nonlinear fit execution.
 pub(crate) struct ImplicitFitBudgetGuard {
-    prev: Option<ImplicitFitBudgetState>,
-    clamped_to_parent: bool,
-}
-
-impl Drop for ImplicitFitBudgetGuard {
-    fn drop(&mut self) {
-        let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
-            if let Ok(mut cell) = slot.try_borrow_mut() {
-                let child = *cell;
-                *cell = match (self.prev, child) {
-                    (Some(mut parent), Some(c)) => {
-                        parent.used_vm_ops = parent.used_vm_ops.saturating_add(c.used_vm_ops);
-                        let child_exceeded_parent = c.exceeded && self.clamped_to_parent;
-                        if parent.exceeded || child_exceeded_parent || parent.used_vm_ops > parent.max_vm_ops {
-                            parent.exceeded = true;
-                        }
-                        Some(parent)
-                    }
-                    (prev, _) => prev,
-                };
-            }
-        });
-    }
+    _inner: ScopedBudgetGuard<1>,
 }
 
 /// RAII test hook capping the per-fit implicit DSL VM budget on the current thread.
 #[doc(hidden)]
 pub struct ImplicitFitBudgetOverrideGuard {
-    prev: Option<usize>,
-}
-
-impl Drop for ImplicitFitBudgetOverrideGuard {
-    fn drop(&mut self) {
-        let _ = IMPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-            if let Ok(mut cell) = slot.try_borrow_mut() {
-                *cell = self.prev;
-            }
-        });
-    }
+    _inner: BudgetOverrideGuard,
 }
 
 /// Temporarily cap the fit-wide implicit DSL VM budget on the current thread (intended for tests).
 #[doc(hidden)]
 pub fn enter_implicit_fit_budget_override(limit: usize) -> ImplicitFitBudgetOverrideGuard {
-    let mut prev = None;
-    let _ = IMPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = cell.replace(limit);
-        }
-    });
-    ImplicitFitBudgetOverrideGuard { prev }
+    ImplicitFitBudgetOverrideGuard { _inner: IMPLICIT_BUDGET.enter_override(limit) }
 }
 
 pub(crate) fn enter_implicit_fit_budget(max_vm_ops: usize) -> ImplicitFitBudgetGuard {
-    let mut effective_limit = max_vm_ops;
-    let _ = IMPLICIT_BUDGET_CAP_OVERRIDE.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(cap) = *cell
-        {
-            effective_limit = effective_limit.min(cap);
-        }
-    });
-    let mut prev = None;
-    let mut clamped_to_parent = false;
-    let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut() {
-            prev = *cell;
-            let (bound_vm_ops, report_max_vm_ops, exceeded) = if let Some(parent) = prev {
-                let parent_remaining = if parent.exceeded { 0 } else { parent.max_vm_ops.saturating_sub(parent.used_vm_ops) };
-                if parent.exceeded || effective_limit >= parent_remaining {
-                    clamped_to_parent = true;
-                    (parent_remaining, parent.report_max_vm_ops, parent.exceeded)
-                } else {
-                    (effective_limit, effective_limit, false)
-                }
-            } else {
-                (effective_limit, effective_limit, false)
-            };
-            *cell = Some(ImplicitFitBudgetState { used_vm_ops: 0, max_vm_ops: bound_vm_ops, report_max_vm_ops, exceeded });
-        }
-    });
-    ImplicitFitBudgetGuard { prev, clamped_to_parent }
+    ImplicitFitBudgetGuard { _inner: IMPLICIT_BUDGET.enter(max_vm_ops) }
 }
 
 pub(crate) fn implicit_fit_budget_exceeded() -> Option<usize> {
-    let mut out = None;
-    let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(cell) = slot.try_borrow()
-            && let Some(state) = *cell
-            && state.exceeded
-        {
-            out = Some(state.report_max_vm_ops);
-        }
-    });
-    out
+    IMPLICIT_BUDGET.exceeded()
 }
 
 pub(in crate::dsl) fn consume_implicit_fit_vm_ops(ops: usize) -> bool {
-    let mut allowed = true;
-    let _ = ACTIVE_IMPLICIT_BUDGET.try_with(|slot| {
-        if let Ok(mut cell) = slot.try_borrow_mut()
-            && let Some(state) = cell.as_mut()
-        {
-            if state.exceeded {
-                allowed = false;
-            } else {
-                let next_vm_ops = state.used_vm_ops.saturating_add(ops);
-                state.used_vm_ops = next_vm_ops;
-                if next_vm_ops > state.max_vm_ops {
-                    state.exceeded = true;
-                    allowed = false;
-                }
-            }
-        }
-    });
-    allowed
+    IMPLICIT_BUDGET.consume([ops])
 }
 
 pub(in crate::dsl) fn implicit_probes_and_scale(x: &[f64], params: &[f64]) -> (Vec<f64>, f64) {
@@ -246,41 +151,4 @@ where
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_implicit_fit_budget_guards_propagate_usage_without_resetting() {
-        let _outer = enter_implicit_fit_budget(100);
-        {
-            let _child1 = enter_implicit_fit_budget(1_000);
-            assert!(consume_implicit_fit_vm_ops(40));
-            assert_eq!(implicit_fit_budget_exceeded(), None);
-        }
-        assert_eq!(implicit_fit_budget_exceeded(), None);
-
-        {
-            let _tight_child = enter_implicit_fit_budget(20);
-            assert!(!consume_implicit_fit_vm_ops(25));
-            assert_eq!(implicit_fit_budget_exceeded(), Some(20));
-        }
-        assert_eq!(implicit_fit_budget_exceeded(), None);
-
-        {
-            let _child3 = enter_implicit_fit_budget(1_000);
-            assert!(consume_implicit_fit_vm_ops(30));
-            assert!(!consume_implicit_fit_vm_ops(10));
-            assert_eq!(implicit_fit_budget_exceeded(), Some(100));
-        }
-        assert_eq!(implicit_fit_budget_exceeded(), Some(100));
-
-        {
-            let _child4 = enter_implicit_fit_budget(1_000);
-            assert_eq!(implicit_fit_budget_exceeded(), Some(100));
-            assert!(!consume_implicit_fit_vm_ops(1));
-        }
-    }
 }

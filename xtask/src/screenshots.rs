@@ -1,7 +1,7 @@
 //! Deterministic workspace screenshot generation and offline PNG integrity check (`R0.14`).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use curvebook_platform::read_regular_file_bytes;
@@ -60,13 +60,7 @@ fn parse_args(args: &[String]) -> Result<bool, String> {
 fn generate_and_verify(root: &Path) -> Result<(), String> {
     let out_dir = root.join("docs/images");
     fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
-    let nested_target = match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) if !dir.is_empty() => {
-            let p = PathBuf::from(dir);
-            if p.is_absolute() { p } else { root.join(p) }.join("doc-screenshots-nested")
-        }
-        _ => root.join("target/doc-screenshots-nested"),
-    };
+    let nested_target = crate::resolve_target_dir_from_env(root).join("doc-screenshots-nested");
     let nested_str = nested_target.to_str().ok_or_else(|| format!("non-UTF-8 path {}", nested_target.display()))?;
     let args = ["run", "--offline", "--locked", "--quiet", "-p", "curvebook-ui-egui", "--example", "doc_screenshots", "--", "docs/images"];
     println!("+ CARGO_TARGET_DIR={} cargo {}", nested_target.display(), args.join(" "));
@@ -99,15 +93,7 @@ fn verify_doc_image(
     min_idat: usize,
     kind: &str,
 ) -> Result<(), String> {
-    let path = root.join(rel);
-    let meta = fs::symlink_metadata(&path).map_err(|e| format!("missing or unreadable `{rel}`: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!("`{rel}` must be a regular non-symlink PNG file"));
-    }
-    if meta.len() > u64::try_from(MAX_DOC_PNG_BYTES).unwrap_or(u64::MAX) {
-        return Err(format!("`{rel}` size {} exceeds {MAX_DOC_PNG_BYTES} bytes", meta.len()));
-    }
-    let bytes = read_regular_file_bytes(&path, MAX_DOC_PNG_BYTES).map_err(|e| format!("read `{rel}`: {e}"))?;
+    let bytes = crate::scan_util::read_non_symlink_regular_bytes(&root.join(rel), MAX_DOC_PNG_BYTES, rel)?;
     if bytes.len() > max_bytes {
         return Err(format!("`{rel}` size {} bytes exceeds {kind} budget ({max_bytes} bytes)", bytes.len()));
     }

@@ -501,6 +501,21 @@ impl<'opts> XmlTreeBuilder<'opts> {
         Ok(())
     }
 
+    fn check_pending_text_heap_budget(&self, added: usize, offset: usize) -> Result<(), FormatError> {
+        if added == 0 {
+            return Ok(());
+        }
+        let projected_len = self.pending_text.len().saturating_add(added);
+        let projected_heap = self.dom_heap_bytes_used.saturating_add(string_heap_cost(projected_len));
+        if projected_heap > self.dom_heap_bytes_cap {
+            return Err(FormatError::XmlParse {
+                offset,
+                reason: format!("parsed XML DOM heap memory {projected_heap} bytes exceeds budget {} bytes", self.dom_heap_bytes_cap),
+            });
+        }
+        Ok(())
+    }
+
     fn charge_vec_growth_parts<T>(&mut self, old_len: usize, old_cap: usize, offset: usize) -> Result<(), FormatError> {
         if old_len == old_cap {
             let next_cap = if old_cap == 0 { 4 } else { old_cap.saturating_mul(2) };
@@ -616,6 +631,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
         let decoded = decode_xml_entities(&eol_norm, offset)?;
         validate_decoded_xml10_chars(&decoded, offset)?;
         self.charge_dom_bytes(decoded.len(), offset)?;
+        self.check_pending_text_heap_budget(decoded.len(), offset)?;
         self.pending_text.push_str(&decoded);
         Ok(())
     }
@@ -626,6 +642,7 @@ impl<'opts> XmlTreeBuilder<'opts> {
         }
         let ch = decode_xml_entity_name(entity, offset)?;
         self.charge_dom_bytes(ch.len_utf8(), offset)?;
+        self.check_pending_text_heap_budget(ch.len_utf8(), offset)?;
         self.pending_text.push(ch);
         Ok(())
     }
@@ -790,7 +807,11 @@ impl<'opts> XmlTreeBuilder<'opts> {
     }
 
     fn non_opaque_text_event_cap(&self) -> Option<(usize, usize)> {
-        (self.active_opaque.is_none() && !self.stack.is_empty()).then(|| (self.dom_bytes_cap.saturating_sub(self.dom_bytes_used), self.dom_bytes_cap))
+        (self.active_opaque.is_none() && !self.stack.is_empty()).then(|| {
+            let remaining_dom = self.dom_bytes_cap.saturating_sub(self.dom_bytes_used);
+            let remaining_heap = self.dom_heap_bytes_cap.saturating_sub(self.dom_heap_bytes_used).saturating_sub(self.pending_text.len());
+            if remaining_heap < remaining_dom { (remaining_heap, self.dom_heap_bytes_cap) } else { (remaining_dom, self.dom_bytes_cap) }
+        })
     }
 
     fn parse_encoded_slice(&mut self, src: &[u8], bom_len: usize, encoding: XmlEncoding) -> Result<usize, FormatError> {

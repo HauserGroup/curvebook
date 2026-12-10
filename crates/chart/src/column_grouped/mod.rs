@@ -23,9 +23,9 @@ pub(crate) use items::{
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
 
-use brackets_cld::{count_active_brackets, item_summary_value, render_pairwise_brackets};
+use brackets_cld::{count_active_brackets, item_summary_value, render_pairwise_brackets_oriented};
 use horizontal::compile_horizontal_column_or_grouped;
-use items::{render_before_after_connectors, render_single_item_oriented};
+use items::{render_before_after_connectors_oriented, render_single_item_oriented};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
@@ -67,6 +67,12 @@ struct CategorySlotItem {
     cached_unclipped_kde: Option<Vec<(f64, f64)>>,
 }
 
+/// Rendered slot geometry bound used by CLD label and pairwise comparison bracket layout.
+///
+/// In vertical orientation, `x_pt` is the horizontal category coordinate and `top_y_pt` is the
+/// topmost visual extent (smaller `y` is higher). In horizontal orientation, `x_pt` stores the
+/// vertical category coordinate (`y_pt`) and `top_y_pt` stores the rightmost visual extent
+/// (`right_x_pt`).
 #[derive(Debug, Clone)]
 pub(crate) struct RenderedSlotBound {
     pub(crate) group_key: usize,
@@ -179,7 +185,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
     let connector_axes = ConnectorAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref() };
-    render_before_after_connectors(scene, &override_idx, primary, &items, connector_axes, &mut bounds);
+    render_before_after_connectors_oriented(scene, &override_idx, primary, &items, connector_axes, &mut bounds, false);
 
     // Track cumulative positive/negative stack heights per row for Stacked arrangement.
     let mut stacks = StackAccum::default();
@@ -207,7 +213,7 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
         render_cld_labels(scene, graph, cld, &mut bounds);
     }
     if draw_brackets {
-        render_pairwise_brackets(scene, graph, doc, &bounds);
+        render_pairwise_brackets_oriented(scene, graph, doc, &bounds, false);
     }
     render_legend_and_annotations(scene, graph, doc, &legend_items)?;
     Ok(())

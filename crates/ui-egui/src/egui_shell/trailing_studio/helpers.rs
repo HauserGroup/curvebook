@@ -566,12 +566,6 @@ pub(super) fn render_canvas_media_buttons(
     }
 }
 
-pub(super) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> String {
-    let normalized = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{normalized}");
-    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
-}
-
 /// Token-styled collapsible section disclosure row with crisp `1.5 pt` vector chevron.
 pub(super) fn studio_disclosure_button(
     ui: &mut egui::Ui,

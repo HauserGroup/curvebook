@@ -422,23 +422,9 @@ fn can_export_excluded_text_unquoted(safe: &str, opts: &CsvOptions) -> bool {
 }
 
 /// Neutralize spreadsheet formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) on text
-/// exported into CSV/TSV cells and labels while leaving finite numbers untouched.
-pub(crate) fn neutralize_csv_formula_text(raw: &str) -> String {
-    if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        let mut out = String::with_capacity(raw.len() + 1);
-        out.push('\'');
-        out.push_str(raw);
-        out
-    } else {
-        raw.to_owned()
-    }
-}
-
-pub(crate) fn neutralize_csv_formula_text_if(raw: &str, neutralize_formulas: bool) -> String {
-    if neutralize_formulas { neutralize_csv_formula_text(raw) } else { raw.to_owned() }
-}
-
-fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -> Cow<'_, str> {
+/// exported into CSV/TSV cells and labels while leaving finite numbers untouched, borrowing the
+/// input without allocating when no prefix is needed.
+pub(crate) fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -> Cow<'_, str> {
     if neutralize_formulas && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         let mut out = String::with_capacity(raw.len() + 1);
         out.push('\'');
@@ -446,6 +432,21 @@ fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -> Cow<'_, s
         Cow::Owned(out)
     } else {
         Cow::Borrowed(raw)
+    }
+}
+
+pub(crate) fn push_localized_finite_float(out: &mut String, val: f64, decimal_separator: char) {
+    if !val.is_finite() {
+        return;
+    }
+    let clean = if val == 0.0 { 0.0 } else { val };
+    let start = out.len();
+    let _ = write!(out, "{clean}");
+    if decimal_separator == ',' {
+        while let Some(rel_dot) = out.get(start..).and_then(|tail| tail.find('.')) {
+            let dot = start + rel_dot;
+            out.replace_range(dot..=dot, ",");
+        }
     }
 }
 
@@ -499,7 +500,7 @@ pub fn format_csv_field(field: &str, opts: &CsvOptions) -> String {
 
 const MAX_PREALLOC_CSV_BYTES: usize = 16 * 1024 * 1024;
 
-struct CsvStreamWriter<'a> {
+pub(crate) struct CsvStreamWriter<'a> {
     out: String,
     scratch: String,
     opts: &'a CsvOptions,
@@ -509,12 +510,12 @@ struct CsvStreamWriter<'a> {
 }
 
 impl<'a> CsvStreamWriter<'a> {
-    fn with_estimated_cells(row_count: usize, col_count: usize, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
+    pub(crate) fn with_estimated_cells(row_count: usize, col_count: usize, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
         let est_bytes = row_count.saturating_add(1).saturating_mul(col_count.max(1)).saturating_mul(12).min(MAX_PREALLOC_CSV_BYTES);
         Self { out: String::with_capacity(est_bytes), scratch: String::with_capacity(32), opts, neutralize_formulas, row_idx: 0, col_idx: 0 }
     }
 
-    fn start_row(&mut self) {
+    pub(crate) fn start_row(&mut self) {
         if self.row_idx > 0 {
             self.out.push('\n');
         }
@@ -529,13 +530,48 @@ impl<'a> CsvStreamWriter<'a> {
         self.col_idx += 1;
     }
 
-    fn write_field(&mut self, text: &str, force_quote: bool) {
+    pub(crate) fn write_field(&mut self, text: &str, force_quote: bool) {
         self.write_sep();
         if force_quote || needs_csv_quotes(text, self.opts) {
             push_quoted_csv_field(&mut self.out, text, self.opts.quote_char);
         } else {
             self.out.push_str(text);
         }
+    }
+
+    pub(crate) fn write_neutralized_field(&mut self, raw: &str) {
+        let safe = neutralize_csv_formula_cow(raw, self.neutralize_formulas);
+        self.write_field(&safe, false);
+    }
+
+    pub(crate) fn write_with_scratch(&mut self, neutralize: bool, f: impl FnOnce(&mut String, &CsvOptions)) {
+        self.scratch.clear();
+        f(&mut self.scratch, self.opts);
+        self.write_sep();
+        if neutralize && self.neutralize_formulas && self.scratch.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            self.scratch.insert(0, '\'');
+        }
+        if needs_csv_quotes(&self.scratch, self.opts) {
+            push_quoted_csv_field(&mut self.out, &self.scratch, self.opts.quote_char);
+        } else {
+            self.out.push_str(&self.scratch);
+        }
+    }
+
+    pub(crate) fn write_fmt_field(&mut self, args: std::fmt::Arguments<'_>, neutralize: bool) {
+        self.write_with_scratch(neutralize, |buf, _| {
+            let _ = std::fmt::Write::write_fmt(buf, args);
+        });
+    }
+
+    pub(crate) fn write_float_opt_field(&mut self, val: Option<f64>) {
+        let Some(v) = val.filter(|x| x.is_finite()) else {
+            self.write_empty_cell();
+            return;
+        };
+        self.write_with_scratch(false, |buf, opts| {
+            push_localized_finite_float(buf, v, opts.decimal_separator);
+        });
     }
 
     fn write_label(&mut self, raw: &str) {
@@ -584,8 +620,14 @@ impl<'a> CsvStreamWriter<'a> {
         }
     }
 
-    fn write_empty_cell(&mut self) {
+    pub(crate) fn write_empty_cell(&mut self) {
         self.write_sep();
+    }
+
+    pub(crate) fn write_empty_cells(&mut self, count: usize) {
+        for _ in 0..count {
+            self.write_sep();
+        }
     }
 
     fn write_number_cell(&mut self, v: f64, excluded: bool) {
@@ -659,7 +701,7 @@ impl<'a> CsvStreamWriter<'a> {
         }
     }
 
-    fn finish(self) -> String {
+    pub(crate) fn finish(self) -> String {
         self.out
     }
 }

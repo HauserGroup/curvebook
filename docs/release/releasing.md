@@ -6,7 +6,7 @@ Single source of truth for the release version: `[workspace.package] version` in
 
 ## Alpha and Beta releases with the release workflow
 
-Use the **Release** GitHub Actions workflow (`release.yml`); Alpha and Beta are both built by the same pipeline and classified by SemVer pre-release identifiers (`packaging/release-channel.sh`). Store MSIX packaging is tracked under [`R8.9`](../history/roadmap/r8.md#r89-windows-msix-packaging--microsoft-store-distribution).
+Use the **Release** GitHub Actions workflow (`release.yml`); Alpha and Beta are both built by the same pipeline and classified by SemVer pre-release identifiers (`packaging/release-channel.sh`). Store MSIX packaging was shipped under `R8.9`.
 
 1. Open the repository's **Actions → Release → Run workflow** and choose the branch to build (or push a matching `v<version>` tag on `main` for Beta/RC/stable releases).
 2. Leave **version** empty to use `Cargo.toml`. If supplied, it must exactly match the workspace version.
@@ -23,7 +23,7 @@ Rerunning a version updates its existing draft and replaces matching assets **on
 
 **Signing posture & user documentation (`R8.10` / `R8.11`):**
 - **macOS (Beta+):** signed with Developer ID Application and notarized with stapled tickets on both `CurveBook.app` and the `.dmg`; historical Alpha prereleases were ad-hoc signed.
-- **Windows (Beta):** `x64` and `arm64` `.msi` installers ship **unsigned** until `R8.11` (`x86` and `-portable.zip` were retired in `R0.28`; see [`windows-signing.md`](windows-signing.md) and [`R8.9`](../history/roadmap/r8.md#r89-windows-msix-packaging--microsoft-store-distribution)).
+- **Windows (Beta):** `x64` and `arm64` `.msi` installers ship **unsigned** until `R8.11` (`x86` and `-portable.zip` were retired in `R0.28`; see [`windows-signing.md`](windows-signing.md) and `R8.9`).
 - User-facing install steps, `PATH` setup for bundled CLI binaries, *"which file do I need?"*, and OS trust prompts live in [Get Started](https://curvebook.org/manual/latest/get-started.html) and [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 
 ---
@@ -75,7 +75,6 @@ Before tagging or publishing a release, verify both source invariants and packag
        dist/release
      ```
    - `release-scan` unpacks containers through bounded `curvebook-platform` subprocesses (`.zip`, `.tar.gz`/`.tgz`, `.AppImage`, `.dmg` on macOS, `.msi` on Windows, plus historical `.deb`/`.rpm`/`.flatpak`/`.zsync` for Alpha backfill), validates CycloneDX SBOM JSON (`.cdx.json` with `"bomFormat": "CycloneDX"`, non-empty `specVersion`, valid `urn:uuid:...` `serialNumber`, and `components`, plus `brands`, `cleanroom`, and `secrets` scans), enforces zip-slip/tar-slip guards, fails closed on unknown or unextractable formats, checks `SHA256SUMS.txt`, and runs `brands`, `cleanroom`, and `assets` over every unpacked entry.
-   - Backfilling `v0.1.0-alpha.1` requires downloading its published assets from GitHub (see [alpha-branding-clearance.md](../history/release/alpha-branding-clearance.md#6-hosted-release-asset-scan-r026)).
 3. **Cross-platform packaging integrity scripts:**
    - Shared packaging metadata / brand hygiene check:
      ```sh
@@ -282,7 +281,7 @@ gh api repos/HauserGroup/curvebook/rulesets --jq '.[] | select(.target == "tag")
 Once the release build passes verification and is published:
 
 1. Confirm the release-gate table in [docs/ROADMAP.md](../ROADMAP.md) (`Legacy Milestone & Gate Mapping`).
-2. Mark all shipped `R<m>.<n>` items **Done** in [docs/ROADMAP.md](../ROADMAP.md) (moving milestone archival notes to `docs/history/roadmap.md` if retiring a milestone phase).
+2. Remove shipped `R<m>.<n>` items from [docs/ROADMAP.md](../ROADMAP.md) (their history is preserved in git).
 3. Refresh and verify [docs/STATUS.md](../STATUS.md) and open-item summaries:
    ```sh
    cargo xtask status

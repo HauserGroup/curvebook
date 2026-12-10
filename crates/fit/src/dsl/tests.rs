@@ -9,7 +9,7 @@ use crate::dsl::compile::compile_expr;
 use crate::dsl::limits::{MAX_BESSEL_ORDER, MAX_DATASET_EXPANSION, MAX_PARSE_DEPTH};
 use crate::dsl::model::CompiledDslModel;
 use crate::dsl::ode::integrate_rk45;
-use crate::dsl::special::{bessel_in_counted, bessel_jn, bessel_kn_counted, bessel_yn};
+use crate::dsl::special::{dsl_bessel_i, dsl_bessel_j, dsl_bessel_k, dsl_bessel_y};
 use crate::dsl::statements::{DslSection, collect_free_idents, expr_references_y, parse_dataset_prefix, parse_section_header};
 
 #[test]
@@ -28,10 +28,10 @@ fn clamp_and_bessel_guard_extremes() {
     assert_eq!(clamp_m.eval(&[1.0], &[f64::NAN, f64::NAN], 0), None);
     assert_eq!(clamp_m.eval(&[5.0], &[0.0, f64::INFINITY], 0), Some(5.0));
 
-    assert!(bessel_jn(i32::MIN, 1.0).is_nan());
-    assert!(bessel_jn(1_000_000, 1.0).is_nan());
-    assert!(bessel_yn(i32::MIN, 1.0).is_none());
-    assert!(bessel_yn(1_000_000, 1.0).is_none());
+    assert!(dsl_bessel_j(i32::MIN, 1.0).is_none());
+    assert!(dsl_bessel_j(1_000_000, 1.0).is_none());
+    assert!(dsl_bessel_y(i32::MIN, 1.0).is_none());
+    assert!(dsl_bessel_y(1_000_000, 1.0).is_none());
 
     let jm = CompiledDslModel::compile("jn", "Y = jn(n, X)").unwrap();
     assert_eq!(jm.eval(&[1.0], &[-1e12], 0), None);
@@ -110,10 +110,10 @@ fn deep_expr_all_variants_clone_and_debug_without_stack_overflow() {
 
 #[test]
 fn bessel_in_kn_enforce_max_order_and_section_header_export_works() {
-    assert!(bessel_in_counted(MAX_BESSEL_ORDER + 1, 2.0, 10_000).0.is_none());
-    assert!(bessel_in_counted(-(MAX_BESSEL_ORDER + 1), 2.0, 10_000).0.is_none());
-    assert!(bessel_kn_counted(MAX_BESSEL_ORDER + 1, 2.0, 10_000).0.is_none());
-    assert!(bessel_kn_counted(-(MAX_BESSEL_ORDER + 1), 2.0, 10_000).0.is_none());
+    assert!(dsl_bessel_i(MAX_BESSEL_ORDER + 1, 2.0).is_none());
+    assert!(dsl_bessel_i(-(MAX_BESSEL_ORDER + 1), 2.0).is_none());
+    assert!(dsl_bessel_k(MAX_BESSEL_ORDER + 1, 2.0).is_none());
+    assert!(dsl_bessel_k(-(MAX_BESSEL_ORDER + 1), 2.0).is_none());
 
     assert_eq!(parse_section_header("[Equation]", 1).unwrap(), Some(DslSection::Equation));
     assert_eq!(parse_section_header("[Initial Value]", 1).unwrap(), Some(DslSection::InitialValues));

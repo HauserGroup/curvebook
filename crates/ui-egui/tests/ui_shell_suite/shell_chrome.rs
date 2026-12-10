@@ -67,7 +67,7 @@ use crate::common::{
     fill_col_values, make_default_driver, make_shell_driver, make_shell_driver_with_state, replace_focused_text, seed_xy_data_and_graph_app,
     select_nav_kind_filter, set_textbox, settled_widget, widget_center, widget_rect,
 };
-use crate::helpers::{exec, has_widget, make_merge_driver, run_panel_driver, ui_cmd, widget_label};
+use crate::helpers::{dclick_at, exec, has_widget, make_merge_driver, run_panel_driver, select_sheet_app as select_sheet, ui_cmd, widget_label};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
 
 // === Shared suite helpers ===
@@ -81,10 +81,6 @@ fn exec_all(app: &mut UiApp, cmds: &[(&str, Value)]) -> TestRes {
         exec(app, c, p.clone())?;
     }
     Ok(())
-}
-
-fn select_sheet(app: &mut UiApp, id: &str) -> TestRes {
-    exec(app, "sheet.select", json!({ "sheet_id": id })).map(|_| ())
 }
 
 fn set_doc_and_sync(app: &mut UiApp, doc: ProjectDocument) {
@@ -105,11 +101,6 @@ fn rclick<S>(driver: &mut EguiHumanPathDriver<'_, S>, pos: Pos2) -> TestRes {
 
 fn rclick_wid<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
     rclick(driver, widget_center(driver, wid)?)
-}
-
-fn dclick_at<S>(driver: &mut EguiHumanPathDriver<'_, S>, pos: Pos2) -> TestRes {
-    driver.click_at(pos)?;
-    driver.click_at(pos)
 }
 
 fn nav_open<S>(driver: &mut EguiHumanPathDriver<'_, S>, chip: &str, sheet: &str) -> TestRes {

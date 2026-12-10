@@ -1385,3 +1385,367 @@ fn calculated_dag_rolls_back_staged_outputs_on_mid_dag_budget_failure() {
     assert!(matches!(err, TransformError::InvalidSpec { .. }), "unexpected error: {err:?}");
     assert_eq!(mv.variables, expected_vars, "failed DAG evaluation must not commit partial column 1 outputs");
 }
+
+#[test]
+fn nested_concat_and_text_copy_outputs_enforce_budget_without_double_charging() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, FormulaEvalBudget, MAX_FORMULA_ROW_OPS, eval_column_expr_with_budget};
+
+    struct TextAndFlagContext {
+        texts: Vec<FormulaValue>,
+        flags: Vec<FormulaValue>,
+        missing: Vec<FormulaValue>,
+        text_reads: AtomicUsize,
+    }
+
+    impl FormulaContext for TextAndFlagContext {
+        fn row_count(&self) -> usize {
+            self.texts.len()
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            match name.to_ascii_uppercase().as_str() {
+                "S" => Some(0),
+                "F" => Some(1),
+                "M" => Some(2),
+                _ => None,
+            }
+        }
+
+        fn column_count(&self) -> usize {
+            3
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            match col_idx {
+                0 => {
+                    self.text_reads.fetch_add(1, Ordering::Relaxed);
+                    Some(self.texts.clone())
+                }
+                1 => Some(self.flags.clone()),
+                2 => Some(self.missing.clone()),
+                _ => None,
+            }
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    // 4,096 rows * 4,096 bytes = 16 MiB base text column `S`.
+    let rows = 4_096_usize;
+    let payload_4k = "a".repeat(4_096);
+    let base_bytes = rows * payload_4k.len();
+    let ctx = TextAndFlagContext {
+        texts: vec![FormulaValue::Text(payload_4k.clone()); rows],
+        flags: (0..rows).map(|r| FormulaValue::Number(if r % 2 == 0 { 1.0 } else { 0.0 })).collect(),
+        missing: vec![FormulaValue::Missing; rows],
+        text_reads: AtomicUsize::new(0),
+    };
+
+    // 1. Nested 16-branch `concat(concat(S, "0"), ..., concat(S, "15"))` must fail early on the
+    //    64 MiB text budget instead of retaining all 16 evaluated branches simultaneously.
+    let branches: Vec<String> = (0..16).map(|i| format!("concat(S, \"{i}\")")).collect();
+    let nested_expr = parse_formula(&format!("concat({})", branches.join(", "))).unwrap();
+    let mut default_budget = FormulaEvalBudget::default();
+    let err = eval_column_expr_with_budget(&nested_expr, &ctx, None, &mut default_budget)
+        .expect_err("nested concat exceeding 64 MiB cumulative text must fail");
+    assert!(matches!(err, TransformError::InvalidSpec { ref message } if message.contains("text memory budget")), "unexpected error: {err:?}");
+    assert_eq!(ctx.text_reads.load(Ordering::Relaxed), 1, "source column S must be cached and read only once");
+
+    // 2. `if`, `coalesce`, and `lag` charge exact copied text bytes (never double-charging) and
+    //    reject promptly when the remaining text budget is smaller than the materialized copy.
+    let if_expr = parse_formula(&format!("if(F, S, \"{payload_4k}\")")).unwrap();
+    let mut exact_if_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS, base_bytes);
+    let if_out = eval_column_expr_with_budget(&if_expr, &ctx, None, &mut exact_if_budget).unwrap();
+    assert_eq!(if_out.len(), rows);
+    assert_eq!(exact_if_budget.text_bytes_used(), base_bytes);
+
+    let mut tight_if_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS, base_bytes - 1);
+    let if_err = eval_column_expr_with_budget(&if_expr, &ctx, None, &mut tight_if_budget).expect_err("tight budget must reject if text copy");
+    assert!(matches!(if_err, TransformError::InvalidSpec { ref message } if message.contains("text memory budget")));
+
+    let coal_expr = parse_formula("coalesce(M, S)").unwrap();
+    let mut exact_coal_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS, base_bytes);
+    assert_eq!(eval_column_expr_with_budget(&coal_expr, &ctx, None, &mut exact_coal_budget).unwrap().len(), rows);
+    assert_eq!(exact_coal_budget.text_bytes_used(), base_bytes);
+
+    let lag_expr = parse_formula("lag(S, 1)").unwrap();
+    let expected_lag_bytes = (rows - 1) * payload_4k.len();
+    let mut exact_lag_budget = FormulaEvalBudget::new(MAX_FORMULA_ROW_OPS, expected_lag_bytes);
+    assert_eq!(eval_column_expr_with_budget(&lag_expr, &ctx, None, &mut exact_lag_budget).unwrap().len(), rows);
+    assert_eq!(exact_lag_budget.text_bytes_used(), expected_lag_bytes);
+}
+
+#[test]
+fn reduction_after_concat_charges_intermediate_text_bytes_to_shared_budget() {
+    use curvebook_transform::formula::eval::MultipleVariablesContext;
+    use curvebook_transform::{FormulaEvalBudget, eval_column_expr_with_budget};
+
+    // 4,096 rows * 4,096 bytes = 16 MiB base text column `S`.
+    let rows = 4_096_usize;
+    let payload_4k = "b".repeat(4_096);
+    let expected_concat_bytes = rows * (payload_4k.len() + 1);
+
+    // 1. Direct evaluation of `counta(concat(S, "1"))` returns numeric output yet still accounts
+    //    for the ~16 MiB intermediate text buffer in `budget.text_bytes_used()`.
+    let mut mv = MultipleVariablesTable::new(6, rows).unwrap();
+    mv.variables[0].title = String::from("S");
+    for r in 0..rows {
+        mv.variables[0].cells[r] = Cell::text(payload_4k.clone());
+    }
+    let expr = parse_formula("counta(concat(S, \"1\"))").unwrap();
+    let mut budget = FormulaEvalBudget::default();
+    let out = {
+        let ctx = MultipleVariablesContext { table: &mv, info_sheet: None };
+        eval_column_expr_with_budget(&expr, &ctx, None, &mut budget).unwrap()
+    };
+    assert_eq!(out[0], FormulaValue::Number(rows as f64));
+    assert_eq!(budget.text_bytes_used(), expected_concat_bytes);
+
+    // 2. Five calculated columns doing `=counta(concat(S, "<k>"))` materialize ~80 MiB (> 64 MiB)
+    //    across the shared DAG budget and must be rejected without mutating any column.
+    for col in 1..=5 {
+        mv.variables[col].title = format!("C{col}");
+        mv.variables[col].cells[0] = Cell::number(-99.0);
+        mv.variables[col].set_calculated_formula(&format!("=counta(concat(S, \"{col}\"))"));
+    }
+    let err = evaluate_calculated_variables(&mut mv, None).expect_err("5 * 16 MiB reduced concat columns must exceed 64 MiB budget");
+    assert!(matches!(err, TransformError::InvalidSpec { ref message } if message.contains("text memory budget")), "unexpected error: {err:?}");
+    assert_eq!(mv.variables[1].cells[0].active_number(), Some(-99.0), "staged rollback must preserve column 1");
+}
+
+#[test]
+fn one_arg_rank_and_dense_rank_meter_sort_ops_and_poll_cancellation() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use curvebook_transform::{
+        FormulaContext, FormulaEvalBudget, MAX_MATERIALIZED_TEXT_BYTES, estimate_formula_row_ops, eval_column_expr_cancellable,
+        eval_column_expr_with_budget,
+    };
+
+    struct RankCancelContext<'a> {
+        vals: Vec<FormulaValue>,
+        cancel_after_read: bool,
+        cancelled: &'a AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    impl FormulaContext for RankCancelContext<'_> {
+        fn row_count(&self) -> usize {
+            self.vals.len()
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            name.eq_ignore_ascii_case("X").then_some(0)
+        }
+
+        fn column_count(&self) -> usize {
+            1
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            if col_idx != 0 {
+                return None;
+            }
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            if self.cancel_after_read {
+                self.cancelled.store(true, Ordering::Relaxed);
+            }
+            Some(self.vals.clone())
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    // 2,048 rows in descending order maximize merge-sort comparisons (~11 * 2,048 / 2).
+    let rows = 2_048_usize;
+    let vals: Vec<FormulaValue> = (0..rows).map(|r| FormulaValue::Number((rows - r) as f64)).collect();
+    let noop_cancel = AtomicBool::new(false);
+
+    for formula in ["rank(X)", "dense_rank(X)"] {
+        let expr = parse_formula(formula).unwrap();
+        let estimated = estimate_formula_row_ops(&expr, rows);
+        assert!(estimated >= rows * 11, "{formula} pre-flight estimate ({estimated}) must include O(N log N) sort ops");
+
+        let ctx = RankCancelContext { vals: vals.clone(), cancel_after_read: false, cancelled: &noop_cancel, reads: AtomicUsize::new(0) };
+        let mut budget = FormulaEvalBudget::default();
+        let out = eval_column_expr_with_budget(&expr, &ctx, None, &mut budget).unwrap();
+        assert_eq!(out[rows - 1], FormulaValue::Number(1.0));
+        assert_eq!(out[0], FormulaValue::Number(rows as f64));
+        assert!(budget.ops_used() > rows * 6, "{formula} runtime ops ({}) must meter O(N log N) sort comparisons", budget.ops_used());
+
+        // Tight budget under the sort estimate must fail with FormulaWorkLimitExceeded.
+        let mut tight = FormulaEvalBudget::new(rows * 4, MAX_MATERIALIZED_TEXT_BYTES);
+        let err = eval_column_expr_with_budget(&expr, &ctx, None, &mut tight).expect_err("tight budget must reject 1-arg rank sort");
+        assert!(matches!(err, TransformError::FormulaWorkLimitExceeded { .. }), "unexpected error for {formula}: {err:?}");
+
+        // Cancellation triggered immediately as `X` finishes loading must abort inside `sort_partitions`.
+        let mid_cancel = AtomicBool::new(false);
+        let cancel_ctx = RankCancelContext { vals: vals.clone(), cancel_after_read: true, cancelled: &mid_cancel, reads: AtomicUsize::new(0) };
+        assert_eq!(eval_column_expr_cancellable(&expr, &cancel_ctx, Some(&mid_cancel)), Err(TransformError::Cancelled));
+        assert_eq!(cancel_ctx.reads.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
+fn rank_and_dense_rank_preserve_midrank_vs_competition_semantics_and_meter_ties() {
+    use curvebook_transform::formula::eval::MultipleVariablesContext;
+    use curvebook_transform::{FormulaEvalBudget, eval_column_expr_with_budget};
+
+    // 1. Distinct tie semantics: 1-arg statistical average midranks + Missing propagation vs
+    //    0-arg SQL competition ranking + NULLS ordering.
+    let s = mv_sheet("rank-sem", &[("V", &[num(10.0), num(10.0), num(30.0), empty()])]);
+    assert_eq!(
+        evaluate_formula_for_sheet("rank(V)", &s, None).unwrap(),
+        vec![FormulaValue::Number(1.5), FormulaValue::Number(1.5), FormulaValue::Number(3.0), FormulaValue::Missing]
+    );
+    assert_eq!(
+        evaluate_formula_for_sheet("rank(V) OVER (ORDER BY V DESC)", &s, None).unwrap(),
+        vec![FormulaValue::Number(2.5), FormulaValue::Number(2.5), FormulaValue::Number(1.0), FormulaValue::Missing]
+    );
+    assert_eq!(
+        evaluate_formula_for_sheet("dense_rank(V)", &s, None).unwrap(),
+        vec![FormulaValue::Number(1.0), FormulaValue::Number(1.0), FormulaValue::Number(2.0), FormulaValue::Missing]
+    );
+    assert_eq!(
+        evaluate_formula_for_sheet("rank() OVER (ORDER BY V ASC NULLS LAST)", &s, None).unwrap(),
+        vec![FormulaValue::Number(1.0), FormulaValue::Number(1.0), FormulaValue::Number(3.0), FormulaValue::Number(4.0)]
+    );
+    assert_eq!(
+        evaluate_formula_for_sheet("dense_rank() OVER (ORDER BY V ASC NULLS LAST)", &s, None).unwrap(),
+        vec![FormulaValue::Number(1.0), FormulaValue::Number(1.0), FormulaValue::Number(2.0), FormulaValue::Number(3.0)]
+    );
+
+    // 2. 0-arg tie scan in `eval_order_rank_into` meters all key comparisons across tied rows.
+    let rows = 512_usize;
+    let mut mv = MultipleVariablesTable::new(4, rows).unwrap();
+    for k in 0..4 {
+        mv.variables[k].title = format!("K{k}");
+        for r in 0..rows {
+            mv.variables[k].cells[r] = Cell::number(7.0);
+        }
+    }
+    let ctx = MultipleVariablesContext { table: &mv, info_sheet: None };
+    let rn_expr = parse_formula("row_number() OVER (ORDER BY K0, K1, K2, K3)").unwrap();
+    let rank_expr = parse_formula("rank() OVER (ORDER BY K0, K1, K2, K3)").unwrap();
+    let mut rn_budget = FormulaEvalBudget::default();
+    let mut rank_budget = FormulaEvalBudget::default();
+    let _ = eval_column_expr_with_budget(&rn_expr, &ctx, None, &mut rn_budget).unwrap();
+    let rank_out = eval_column_expr_with_budget(&rank_expr, &ctx, None, &mut rank_budget).unwrap();
+    assert!(rank_out.iter().all(|v| *v == FormulaValue::Number(1.0)));
+    // Every adjacent tie check compares all 4 keys: `(rows - 1) * 4` extra ops beyond `row_number()`.
+    assert_eq!(rank_budget.ops_used(), rn_budget.ops_used() + (rows - 1) * 4);
+}
+
+#[test]
+fn wide_table_dag_resolution_matches_label_case_and_first_match_rules() {
+    // 800-column table exercises bijective base-26 fallback (`A`=0, `E`=4, `AA`=26, `PI`=424, `ZZ`=701),
+    // duplicate title first-match ordering, exact vs ASCII case-insensitive priority, `"e"` vs `"E"`,
+    // and a 150-dependent star graph without quadratic DAG edge scans.
+    let n_cols = 800_usize;
+    let mut mv = MultipleVariablesTable::new(n_cols, 3).unwrap();
+    for (idx, var) in mv.variables.iter_mut().enumerate() {
+        var.title = format!("Col{idx}");
+        for r in 0..3 {
+            var.cells[r] = Cell::number((idx + r) as f64);
+        }
+    }
+    // Duplicate titles: cols 10 and 11 -> must match col 10 (first match).
+    mv.variables[10].title = String::from("Dup");
+    mv.variables[11].title = String::from("Dup");
+    // Case precedence: col 20 = "alpha", col 21 = "Alpha" -> exact `[Alpha]` hits 21, `[ALPHA]` hits 20.
+    mv.variables[20].title = String::from("alpha");
+    mv.variables[21].title = String::from("Alpha");
+    // Base calculated column + 150 star dependents (500..650, keeping ZZ=701 as input) + label/constant checks.
+    mv.variables[750].title = String::from("CalcBase");
+    mv.variables[750].set_calculated_formula("=AA + PI + ZZ + [Dup] + [Alpha] + [ALPHA]");
+    mv.variables[751].title = String::from("ConstCheck");
+    mv.variables[751].set_calculated_formula("=E - e + pi");
+    for col in 500..650 {
+        mv.variables[col].set_calculated_formula("=CalcBase + 1");
+    }
+
+    validate_no_formula_cycle(&mv, 752, "=CalcBase + ConstCheck").unwrap();
+    assert!(matches!(validate_no_formula_cycle(&mv, 750, "=[Col500] + 1"), Err(TransformError::CircularDependency { .. })));
+
+    let order = evaluate_calculated_variables(&mut mv, None).unwrap();
+    assert_eq!(order.len(), 152);
+    assert_eq!(order[0], 750);
+
+    // Row 0: AA(26) + PI(424) + ZZ(701) + Dup(10) + Alpha(21) + ALPHA(20) = 1202.
+    assert_approx(mv.variables[750].cells[0].active_number().unwrap(), 1_202.0, 1e-12);
+    assert_approx(mv.variables[500].cells[0].active_number().unwrap(), 1_203.0, 1e-12);
+    assert_approx(mv.variables[649].cells[2].active_number().unwrap(), 1_202.0 + 12.0 + 1.0, 1e-12);
+    // Row 0: E(col 4 = 4.0) - std::f64::consts::E + std::f64::consts::PI.
+    assert_approx(mv.variables[751].cells[0].active_number().unwrap(), 4.0 - std::f64::consts::E + std::f64::consts::PI, 1e-12);
+}
+
+#[test]
+fn read_only_formula_consumers_reuse_cached_column_without_redundant_reads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use curvebook_transform::{FormulaContext, eval_column_expr};
+
+    struct CountingContext {
+        texts: Vec<FormulaValue>,
+        nums: Vec<FormulaValue>,
+        s_reads: AtomicUsize,
+        x_reads: AtomicUsize,
+    }
+
+    impl FormulaContext for CountingContext {
+        fn row_count(&self) -> usize {
+            self.nums.len()
+        }
+
+        fn resolve_column_index(&self, name: &str) -> Option<usize> {
+            match name.to_ascii_uppercase().as_str() {
+                "S" => Some(0),
+                "X" => Some(1),
+                _ => None,
+            }
+        }
+
+        fn column_count(&self) -> usize {
+            2
+        }
+
+        fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+            match col_idx {
+                0 => {
+                    self.s_reads.fetch_add(1, Ordering::Relaxed);
+                    Some(self.texts.clone())
+                }
+                1 => {
+                    self.x_reads.fetch_add(1, Ordering::Relaxed);
+                    Some(self.nums.clone())
+                }
+                _ => None,
+            }
+        }
+
+        fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+            None
+        }
+    }
+
+    let ctx = CountingContext {
+        texts: vec![FormulaValue::Text(String::from("ok")), FormulaValue::Text(String::from("ok")), FormulaValue::Missing],
+        nums: vec![FormulaValue::Number(2.0), FormulaValue::Number(4.0), FormulaValue::Number(6.0)],
+        s_reads: AtomicUsize::new(0),
+        x_reads: AtomicUsize::new(0),
+    };
+    let expr =
+        parse_formula("counta(S) + isnan(S) + isvalid(S) + min(X, X + 1) + sum(X, X) + and(isvalid(S), X > 0) + cumsum(X) + rolling_mean(X, 2)")
+            .unwrap();
+    let out = eval_column_expr(&expr, &ctx).unwrap();
+    assert_eq!(ctx.s_reads.load(Ordering::Relaxed), 1, "column S must be loaded once across all read-only consumers");
+    assert_eq!(ctx.x_reads.load(Ordering::Relaxed), 1, "column X must be loaded once across all read-only consumers");
+    // Row 1: counta(S)=2, isnan(S)=1, isvalid(S)=1, min(4,5)=4, sum(4,4)=8, and(1,1)=1, cumsum(2+4)=6, rolling_mean(2,4)=3 => 26.
+    assert_eq!(out[1], FormulaValue::Number(26.0));
+}

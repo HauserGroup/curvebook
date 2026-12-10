@@ -174,8 +174,22 @@ fn r1_s11_03_lease_renewal_new_instance_isolation_and_multiwindow_close_all_forc
     let _ = primary_rt
         .window_mut(w1)?
         .execute_and_journal("sheet.createData", json!({ "sheet_id": "renew-ds", "title": "Renew", "kind": "column", "cols": 1, "rows": 1 }))?;
-    let renewed = DirectoryJournalBackend::open_dir(&recovery_root)?.read_lease()?.ok_or("missing renewed lease")?.acquired_epoch_ms;
-    assert!(renewed >= initial_acquired + 10);
+    let after_fast_cmd = DirectoryJournalBackend::open_dir(&recovery_root)?.read_lease()?.ok_or("missing throttled lease")?.acquired_epoch_ms;
+    assert_eq!(after_fast_cmd, initial_acquired, "default 5-min TTL lease must throttle rewrites within the 30s renewal window (CB-345)");
+
+    // With a short TTL (40 ms -> 10 ms renewal interval), a mutating command after 15 ms renews the lockfile.
+    let short_dir = dir.child("short-ttl-recovery");
+    let (short_session, short_journal, short_report) = Session::open_dir_with_recovery(&short_dir, "short-ttl-owner", 40, now_epoch_ms())?;
+    let mut short_rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(short_dir.clone()), ..DesktopHostConfig::default() });
+    let ws = short_rt.open_window_with_recovery(short_session, viewport, short_dir.clone(), short_journal, Some(short_report))?;
+    let short_initial = DirectoryJournalBackend::open_dir(&short_dir)?.read_lease()?.ok_or("missing short lease")?.acquired_epoch_ms;
+    std::thread::sleep(Duration::from_millis(15));
+    let _ = short_rt
+        .window_mut(ws)?
+        .execute_and_journal("sheet.createData", json!({ "sheet_id": "short-ds", "title": "Short", "kind": "column", "cols": 1, "rows": 1 }))?;
+    let short_renewed = DirectoryJournalBackend::open_dir(&short_dir)?.read_lease()?.ok_or("missing renewed short lease")?.acquired_epoch_ms;
+    assert!(short_renewed >= short_initial + 10, "short-TTL lease must renew once its throttled interval elapses");
+    short_rt.close_all_force()?;
 
     let mut isolated_rt =
         DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), new_instance: true, ..DesktopHostConfig::default() });
@@ -1065,5 +1079,492 @@ fn open_window_isolates_when_primary_recovery_snapshot_is_unreadable() -> Result
     assert!(!win.app().import_warnings.warnings.is_empty(), "window must record a startup recovery warning");
 
     rt.close_all_force()?;
+    Ok(())
+}
+
+#[test]
+fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts_on_limit() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_format::recovery::JournalLimits;
+    use curvebook_format::{FormatError, JournalLockLease, MemoryJournalBackend};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Clone)]
+    struct SharedCounts {
+        snapshots: Arc<AtomicUsize>,
+        appends: Arc<AtomicUsize>,
+        renews: Arc<AtomicUsize>,
+        fail_append: Arc<AtomicBool>,
+        inner: Arc<curvebook_platform::sync::Mutex<MemoryJournalBackend>>,
+    }
+
+    struct CountingMemBackend(SharedCounts);
+
+    impl JournalBackend for CountingMemBackend {
+        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.acquire_lease(lease, now_epoch_ms)
+        }
+        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+            self.0.renews.fetch_add(1, Ordering::AcqRel);
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.renew_lease(lease, now_epoch_ms)
+        }
+        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.release_lease(owner_id)
+        }
+        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_lease()
+        }
+        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.0.snapshots.fetch_add(1, Ordering::AcqRel);
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.write_snapshot_atomic(bytes)
+        }
+        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+            self.0.snapshots.fetch_add(1, Ordering::AcqRel);
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.write_snapshot_with_seq(bytes, covered_seq)
+        }
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_snapshot()
+        }
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_snapshot_covered_seq()
+        }
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.clear_snapshot_covered_seq()
+        }
+        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+            if self.0.fail_append.load(Ordering::Acquire) {
+                return Err(FormatError::Io(String::from("injected desktop incremental WAL failure")));
+            }
+            self.0.appends.fetch_add(1, Ordering::AcqRel);
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.append_journal_line(ndjson_line)
+        }
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.read_journal_bytes()
+        }
+        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.replace_journal_bytes_atomic(bytes)
+        }
+        fn clear_journal(&mut self) -> Result<(), FormatError> {
+            self.0.inner.lock().map_err(|e| FormatError::Io(e.to_string()))?.clear_journal()
+        }
+    }
+
+    let counts = SharedCounts {
+        snapshots: Arc::new(AtomicUsize::new(0)),
+        appends: Arc::new(AtomicUsize::new(0)),
+        renews: Arc::new(AtomicUsize::new(0)),
+        fail_append: Arc::new(AtomicBool::new(false)),
+        inner: Arc::new(curvebook_platform::sync::Mutex::new(MemoryJournalBackend::new())),
+    };
+    let limits = JournalLimits { max_records: 3, ..JournalLimits::default() };
+    let (journal, _) =
+        CrashRecoveryJournal::open_or_recover_with_limits(CountingMemBackend(counts.clone()), "r30-15-ui", 300_000, now_epoch_ms(), limits)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, ViewportMetrics::new(1100.0, 720.0, 1.0))?;
+    {
+        let win = rt.window_mut(wid)?;
+        win.app_mut().execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "s-inc", "title": "Incremental", "kind": "column", "cols": 1, "rows": 6, "auto_graph": false }),
+        )?;
+        win.attach_recovery_journal(journal);
+        win.checkpoint_recovery_journal()?;
+    }
+    assert_eq!(counts.snapshots.load(Ordering::Acquire), 1);
+    counts.renews.store(0, Ordering::Release);
+
+    let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
+    h.settle(2);
+
+    // 1. Pure-UI cell selection clicks must not write WAL entries, checkpoints, or renew leases.
+    let c0 = h.app.inspect_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing cell 0")?.clipped_rect.center();
+    let c1 = h.app.inspect_meta().find_by_widget_id("grid.cell.1.0.0").ok_or("missing cell 1")?.clipped_rect.center();
+    h.click_pos(c0);
+    h.click_pos(c1);
+    assert_eq!(counts.snapshots.load(Ordering::Acquire), 1);
+    assert_eq!(counts.appends.load(Ordering::Acquire), 0);
+    assert_eq!(counts.renews.load(Ordering::Acquire), 0);
+
+    // 2. Interactive cell edits append incremental WAL records with zero full-project checkpoints.
+    for (row, text) in [(0usize, "11.5"), (1usize, "22.5")] {
+        let pos = h.app.inspect_meta().find_by_widget_id(&format!("grid.cell.{row}.0.0")).ok_or("missing cell")?.clipped_rect.center();
+        h.double_click_pos(pos);
+        let _ = h.step_events(vec![
+            egui::Event::Text(String::from(text)),
+            egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        let _ = h.step_events(Vec::new());
+    }
+    assert_eq!(counts.snapshots.load(Ordering::Acquire), 1, "interactive cell edits must not checkpoint the full project (R30.15)");
+    assert_eq!(counts.appends.load(Ordering::Acquire), 2, "each cell edit must append one incremental WAL entry");
+    assert_eq!(counts.renews.load(Ordering::Acquire), 0);
+
+    // 3. Injected journal write failure rolls back cell edit atomically without advancing dirty_commands (`R17.11`).
+    let seq_before_fail = h.app.runtime().window(wid)?.app().mutation_seq();
+    let dirty_before_fail = h.app.runtime().window(wid)?.dirty_commands().to_vec();
+    counts.fail_append.store(true, Ordering::Release);
+    let c2 = h.app.inspect_meta().find_by_widget_id("grid.cell.2.0.0").ok_or("missing cell 2")?.clipped_rect.center();
+    h.double_click_pos(c2);
+    let _ = h.step_events(vec![
+        egui::Event::Text(String::from("99.0")),
+        egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+    ]);
+    let _ = h.step_events(Vec::new());
+    {
+        let win = h.app.runtime().window(wid)?;
+        let ds = win.app().document().data_sheet(&SheetId::new("s-inc")).ok_or("missing s-inc")?;
+        assert_eq!(ds.cell(CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), None, "failed WAL write must roll back cell");
+        assert_eq!(win.app().mutation_seq(), seq_before_fail);
+        assert_eq!(win.dirty_commands(), dirty_before_fail.as_slice());
+        assert!(h.app.status_banner().is_some_and(|b| b.contains("injected desktop incremental WAL failure")));
+    }
+
+    // 4. Clearing the fault lets edit #3 append incrementally, and edit #4 exceeds `max_records=3` to auto-compact via checkpoint.
+    counts.fail_append.store(false, Ordering::Release);
+    for (row, text) in [(2usize, "33.5"), (3usize, "44.5")] {
+        let pos = h.app.inspect_meta().find_by_widget_id(&format!("grid.cell.{row}.0.0")).ok_or("missing cell")?.clipped_rect.center();
+        h.double_click_pos(pos);
+        let _ = h.step_events(vec![
+            egui::Event::Text(String::from(text)),
+            egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+        ]);
+        let _ = h.step_events(Vec::new());
+    }
+    assert_eq!(counts.appends.load(Ordering::Acquire), 3, "3rd edit appends before limit triggers compaction on 4th");
+    assert_eq!(counts.snapshots.load(Ordering::Acquire), 2, "4th edit exceeding max_records=3 must auto-compact with one checkpoint");
+    drop(h);
+
+    // 5. Crash recovery reproduces all four committed cell edits cleanly.
+    let backend_snap = counts.inner.lock().map_err(|e| e.to_string())?.clone();
+    let (recovered, _, _) = Session::open_with_recovery(backend_snap, "r30-15-rec", 300_000, now_epoch_ms().saturating_add(400_000))?;
+    let rec_ds = recovered.document().data_sheet(&SheetId::new("s-inc")).ok_or("missing recovered s-inc")?;
+    for (row, expected) in [(0, 11.5), (1, 22.5), (2, 33.5), (3, 44.5)] {
+        assert_eq!(rec_ds.cell(CellCoord::new(row, 0, 0)).and_then(|c| c.active_number()), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn read_only_control_and_export_all_tables_skip_lease_renewals() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::desktop_host::{DesktopHostEvent, NativeFileDialogAdapter, NativeFileDialogRequest};
+    use curvebook_format::{FormatError, JournalLockLease, MemoryJournalBackend};
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct FixedDirPicker(PathBuf);
+    impl NativeFileDialogAdapter for FixedDirPicker {
+        fn pick(&self, _req: &NativeFileDialogRequest) -> Result<Option<PathBuf>, String> {
+            Ok(Some(self.0.clone()))
+        }
+    }
+
+    struct RenewCountingBackend {
+        inner: MemoryJournalBackend,
+        renews: Arc<AtomicUsize>,
+    }
+
+    impl JournalBackend for RenewCountingBackend {
+        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.acquire_lease(lease, now_epoch_ms)
+        }
+        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+            self.renews.fetch_add(1, Ordering::AcqRel);
+            self.inner.renew_lease(lease, now_epoch_ms)
+        }
+        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+            self.inner.release_lease(owner_id)
+        }
+        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+            self.inner.read_lease()
+        }
+        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.inner.write_snapshot_atomic(bytes)
+        }
+        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+            self.inner.write_snapshot_with_seq(bytes, covered_seq)
+        }
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+            self.inner.read_snapshot()
+        }
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+            self.inner.read_snapshot_covered_seq()
+        }
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_snapshot_covered_seq()
+        }
+        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+            self.inner.append_journal_line(ndjson_line)
+        }
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+            self.inner.read_journal_bytes()
+        }
+        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+            self.inner.replace_journal_bytes_atomic(bytes)
+        }
+        fn clear_journal(&mut self) -> Result<(), FormatError> {
+            self.inner.clear_journal()
+        }
+    }
+
+    let dir = TempDirGuard::new("cb345-readonly-no-renew")?;
+    let export_dir = dir.child("all-tables-out");
+    let renews = Arc::new(AtomicUsize::new(0));
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(
+        RenewCountingBackend { inner: MemoryJournalBackend::new(), renews: Arc::clone(&renews) },
+        "cb345-owner",
+        40,
+        now_epoch_ms(),
+    )?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, ViewportMetrics::default())?;
+    rt.set_file_dialog_adapter(Arc::new(FixedDirPicker(export_dir.clone())));
+    {
+        let win = rt.window_mut(wid)?;
+        win.attach_recovery_journal(journal);
+        win.execute_and_journal(
+            "sheet.createData",
+            json!({ "sheet_id": "t1", "title": "Table One", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }),
+        )?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "t1", "row": 0, "col": 0, "value": 12.5 }))?;
+        win.execute_and_journal(
+            "sheet.createData",
+            json!({ "sheet_id": "t2", "title": "Table Two", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false }),
+        )?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "t2", "row": 0, "col": 0, "value": 34.5 }))?;
+    }
+
+    // Wait past the 10 ms short-TTL renewal interval so any unguarded renewal path WOULD fire.
+    std::thread::sleep(Duration::from_millis(15));
+    renews.store(0, Ordering::Release);
+
+    // 1. Read-only control commands must not renew the recovery lease (`CB-345`).
+    let auth = ControlAuth::from_token("cb345-readonly-control-token")?;
+    {
+        let win = rt.window_mut(wid)?;
+        let reqs = [
+            json!({ "id": "ro-1", "method": "ping", "token": auth.as_str() }),
+            json!({ "id": "ro-2", "method": "doc.inspect", "token": auth.as_str() }),
+            json!({ "id": "ro-3", "method": "ui.state", "token": auth.as_str() }),
+        ];
+        let (lines, quit) = send_control_lines(win, &auth, &reqs)?;
+        assert!(!quit && lines.iter().all(|v| v["ok"] == json!(true)));
+    }
+    assert_eq!(renews.load(Ordering::Acquire), 0, "read-only control commands must not renew recovery lease");
+
+    // 2. Read-only engine command and multi-table CSV export must not renew the recovery lease (`CB-345`).
+    rt.window_mut(wid)?.execute_and_journal("table.exportCsv", json!({ "sheet_id": "t1" }))?;
+    let export_out = rt
+        .dispatch_native_file_command_with_params(wid, "ui.export.allTablesCsv", &json!({ "delimiter": ",", "decimal_separator": "." }))?
+        .ok_or("missing export outcome")?;
+    assert_eq!(export_out.action, "native_file_dialog.completed:ui.export.allTablesCsv");
+    assert!(export_dir.join("Table One.csv").is_file() && export_dir.join("Table Two.csv").is_file());
+    assert_eq!(renews.load(Ordering::Acquire), 0, "export_all_tables_to_dir and read-only commands must not renew recovery lease");
+
+    // 3. Disjoint-borrow clipboard copy still copies the active data table cleanly (`CB-344`).
+    let copy_out = rt.dispatch(DesktopHostEvent::ClipboardCopy { window_id: wid })?;
+    assert!(copy_out.action.starts_with("clipboard.copied_tsv"), "expected clipboard TSV copy action, got `{}`", copy_out.action);
+    assert!(
+        rt.clipboard_text().is_some_and(|s| s.contains("34.5")),
+        "expected copied TSV to contain active table cell value, got {:?}",
+        rt.clipboard_text()
+    );
+    assert_eq!(renews.load(Ordering::Acquire), 0);
+
+    // 4. Once a genuine mutating command runs past the 10 ms interval, the lease renews once.
+    rt.window_mut(wid)?.execute_and_journal("table.setCell", json!({ "sheet_id": "t2", "row": 1, "col": 0, "value": 56.5 }))?;
+    assert_eq!(renews.load(Ordering::Acquire), 1, "mutating command past interval must renew recovery lease once");
+    Ok(())
+}
+
+#[test]
+fn damaged_primary_recovery_startup_deduplicates_stderr_and_import_warnings() -> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Stdio;
+
+    let dir = TempDirGuard::new("cb292-dedup-primary")?;
+    let viewport = ViewportMetrics::new(960.0, 600.0, 1.0);
+
+    // 1. Direct runtime API: excluding `failed_primary_dir` skips the damaged primary directory
+    //    while still recovering healthy sibling crashed journals under `recovery_root`.
+    let unit_root = dir.child("unit-recovery");
+    fs::create_dir_all(&unit_root)?;
+    let damaged_sentinel = b"not-a-valid-curvebook-snapshot";
+    fs::write(unit_root.join(SNAPSHOT_FILE_NAME), damaged_sentinel)?;
+    let stale_lease = curvebook_format::JournalLockLease::new("crashed-primary", 1_000, 1_000)?;
+    fs::write(unit_root.join(LOCKFILE_NAME), serde_json::to_vec(&stale_lease)?)?;
+
+    let healthy_dir = unit_root.join("instance-healthy-win-1");
+    {
+        let (mut s, mut j, _) = Session::open_dir_with_recovery(&healthy_dir, "crashed-sibling", 1_000, 1_000)?;
+        s.execute_and_record(
+            &mut j,
+            "sheet.createData",
+            json!({ "sheet_id": "sib-1", "title": "Sibling Recovered", "kind": "column", "cols": 1, "rows": 2 }),
+        )?;
+    }
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(unit_root.clone()), ..DesktopHostConfig::default() });
+    let (recovered_ids, failures) = rt.recover_stale_journals_with_failures_excluding(viewport, now_epoch_ms(), std::slice::from_ref(&unit_root));
+    assert!(failures.is_empty(), "excluded primary dir must not re-report failure, got: {failures:?}");
+    assert_eq!(recovered_ids.len(), 1, "healthy sibling crashed journal must still recover");
+    assert!(rt.window(recovered_ids[0])?.app().document().data_sheet(&SheetId::new("sib-1")).is_some());
+    assert_eq!(fs::read(unit_root.join(SNAPSHOT_FILE_NAME))?, damaged_sentinel);
+    rt.close_all_force()?;
+
+    // 2. End-to-end binary startup on a damaged primary recovery directory: stderr logs the
+    //    primary recovery warning ONCE and the ImportWarnings modal holds exactly ONE entry.
+    let bin = env!("CARGO_BIN_EXE_curvebook");
+    let portable_root = dir.child("portable-bin");
+    let primary_rec = portable_root.join("curvebook-data").join("recovery");
+    fs::create_dir_all(&primary_rec)?;
+    fs::write(primary_rec.join(SNAPSHOT_FILE_NAME), damaged_sentinel)?;
+    fs::write(primary_rec.join(LOCKFILE_NAME), serde_json::to_vec(&stale_lease)?)?;
+
+    let Some(port) = reserve_ephemeral_port()? else {
+        return Ok(());
+    };
+    let token_dir = dir.child("private-control-cfg");
+    let child = Command::new(bin)
+        .env("HOME", dir.path())
+        .env("CURVEBOOK_CONFIG_DIR", &token_dir)
+        .args(["--portable-dir"])
+        .arg(&portable_root)
+        .args(["--control", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut guard = ChildGuard(child);
+    let token = wait_for_token_file(&mut guard.0, &token_dir.join(format!("control-{port}.token")), Duration::from_secs(10))?;
+    let Some((mut r, mut w)) = tcp_connect_loopback(SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2))? else {
+        return Ok(());
+    };
+
+    let warn_resp = send_json_line(&mut w, &mut r, &json!({ "id": "w1", "method": "ui.import.warnings.open", "token": token, "params": {} }))?;
+    assert_eq!(warn_resp["ok"], json!(true), "unexpected ui.import.warnings.open response: {warn_resp}");
+    assert_eq!(
+        warn_resp["result"]["count"],
+        json!(1),
+        "damaged primary recovery startup must emit exactly 1 ImportWarnings entry (CB-292), got: {warn_resp}"
+    );
+    let quit_resp = send_json_line(&mut w, &mut r, &json!({ "id": "q1", "method": "app.quit", "token": token, "params": {} }))?;
+    assert_eq!(quit_resp["ok"], json!(true));
+    drop((r, w));
+
+    let mut stderr_text = String::new();
+    if let Some(mut stderr) = guard.0.stderr.take() {
+        use std::io::Read as _;
+        let _ = stderr.read_to_string(&mut stderr_text);
+    }
+    let status = guard.0.wait()?;
+    assert!(status.success(), "curvebook exited non-zero: {stderr_text}");
+    let warning_lines = stderr_text.lines().filter(|line| line.contains("curvebook recovery warning:")).count();
+    assert_eq!(
+        warning_lines, 1,
+        "damaged primary recovery startup must log exactly 1 stderr recovery warning (CB-292), got {warning_lines}:\n{stderr_text}"
+    );
+    assert_eq!(fs::read(primary_rec.join(SNAPSHOT_FILE_NAME))?, damaged_sentinel, "damaged primary snapshot must remain untouched");
+    Ok(())
+}
+
+#[test]
+fn cached_window_identity_matches_symlink_and_handles_direct_path_mutation() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb347-window-identity")?;
+    let proj_a = dir.child("alpha.curvebook");
+    let proj_b = dir.child("beta.curvebook");
+    let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    save_project_file(&proj_a, &crate::common::build_col_doc("s-a", "Alpha", &[("X", &[1.0, 2.0])])?)?;
+    save_project_file(&proj_b, &crate::common::build_col_doc("s-b", "Beta", &[("Y", &[3.0, 4.0])])?)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let w_a = rt.open_window(Some(proj_a.clone()), viewport)?;
+    let w_b = rt.open_window(Some(proj_b.clone()), viewport)?;
+
+    // Exact path and unnormalized `dir/./alpha.curvebook` match without breaking window routing.
+    assert_eq!(rt.find_open_window_for_path(&proj_a), Some(w_a));
+    assert_eq!(rt.find_open_window_for_path(&dir.path().join(".").join("alpha.curvebook")), Some(w_a));
+    assert_eq!(rt.find_open_window_for_path(&proj_b), Some(w_b));
+
+    #[cfg(unix)]
+    {
+        let alias = dir.child("alpha-link.curvebook");
+        std::os::unix::fs::symlink(&proj_a, &alias)?;
+        assert_eq!(rt.find_open_window_for_path(&alias), Some(w_a));
+        let outcome = rt.handle_os_open_file(w_b, alias, false)?;
+        assert_eq!(outcome.action, "os_open_file.focused_existing");
+        assert_eq!(outcome.window_id, Some(w_a));
+    }
+
+    // Saving refreshes cached FileIdentity even after atomic rename replaces inode.
+    rt.window_mut(w_a)?.execute_and_journal("table.setCell", json!({ "sheet_id": "s-a", "row": 0, "col": 0, "value": 99.0 }))?;
+    rt.window_mut(w_a)?.execute_and_journal("project.save", json!({ "path": proj_a.to_string_lossy() }))?;
+    assert_eq!(rt.find_open_window_for_path(&proj_a), Some(w_a));
+
+    // Direct `Session::set_file_path` bypasses host hooks; fallback must still match accurately.
+    let proj_c = dir.child("gamma.curvebook");
+    save_project_file(&proj_c, &crate::common::build_col_doc("s-c", "Gamma", &[("Z", &[5.0, 6.0])])?)?;
+    rt.window_mut(w_b)?.app_mut().session_mut().set_file_path(Some(proj_c.clone()), true);
+    assert_eq!(rt.find_open_window_for_path(&proj_c), Some(w_b));
+    assert_eq!(rt.find_open_window_for_path(&proj_b), None);
+
+    rt.close_all_force()?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_lease_scan_cache_reuses_locally_and_detects_external_opens_immediately() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb347-lease-cache")?;
+    let recovery_root = dir.child("recovery-root");
+    let file_a = dir.child("a.curvebook");
+    let file_b = dir.child("b.curvebook");
+    let file_c = dir.child("c.curvebook");
+    let file_d = dir.child("d.curvebook");
+    let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+    save_project_file(&file_a, &crate::common::build_col_doc("s-a", "A", &[("X", &[1.0])])?)?;
+    save_project_file(&file_b, &crate::common::build_col_doc("s-b", "B", &[("X", &[2.0])])?)?;
+    save_project_file(&file_c, &crate::common::build_col_doc("s-c", "C", &[("X", &[3.0])])?)?;
+    save_project_file(&file_d, &crate::common::build_col_doc("s-d", "D", &[("X", &[4.0])])?)?;
+
+    // 1. Single runtime opening multiple files in sequence reuses its cached lease scan on Unix.
+    let mut rt_a = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w1 = rt_a.open_window(Some(file_a.clone()), viewport)?;
+    assert_eq!(rt_a.concurrent_lease_scan_count(), 1);
+    assert!(rt_a.window(w1)?.concurrent_open_notice().is_none());
+
+    let w2 = rt_a.open_window(Some(file_b.clone()), viewport)?;
+    #[cfg(unix)]
+    assert_eq!(rt_a.concurrent_lease_scan_count(), 1, "local multi-window open should reuse cached lease scan");
+    assert!(rt_a.window(w2)?.concurrent_open_notice().is_none());
+
+    // 2. External runtime immediately opens `c.curvebook` in a new isolated directory: `rt_a` must
+    //    invalidate its cache and surface the R30.7 concurrent-open notice immediately.
+    let mut rt_b = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: Some(recovery_root.clone()), ..DesktopHostConfig::default() });
+    let w_b = rt_b.open_window(Some(file_c.clone()), viewport)?;
+    assert!(rt_b.window(w_b)?.concurrent_open_notice().is_none());
+
+    let w3 = rt_a.open_window(Some(file_c.clone()), viewport)?;
+    let notice_c = rt_a.window(w3)?.concurrent_open_notice().ok_or("rt_a must immediately detect external instance lease on c.curvebook")?.to_owned();
+    assert!(notice_c.contains("c.curvebook"), "unexpected notice: {notice_c}");
+    assert!(rt_a.concurrent_lease_scan_count() >= 2, "external recovery dir creation must trigger a fresh scan");
+
+    // 3. External runtime switches its existing window in-place to `d.curvebook` (updating only its
+    //    lockfile, without creating a new directory): `rt_a` must still detect it immediately.
+    let _ = rt_b.handle_os_open_file(w_b, file_d.clone(), false)?;
+    let w4 = rt_a.open_window(Some(file_d.clone()), viewport)?;
+    let notice_d = rt_a
+        .window(w4)?
+        .concurrent_open_notice()
+        .ok_or("rt_a must immediately detect external lockfile document_path switch to d.curvebook")?
+        .to_owned();
+    assert!(notice_d.contains("d.curvebook"), "unexpected notice: {notice_d}");
+
+    rt_b.close_all_force()?;
+    rt_a.close_all_force()?;
     Ok(())
 }

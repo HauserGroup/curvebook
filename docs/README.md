@@ -46,39 +46,33 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | Area | Document |
 |---|---|
 | Overall assessment | [Capability evidence overview](evidence/overview.md) |
-| Statistics | [Statistics evidence](evidence/statistics.md) |
-| Curve fitting | [Curve-fitting evidence](evidence/curve-fitting.md) |
-| Graphing | [Graphing evidence](evidence/graphing.md) |
-| Interchange | [File-format evidence](evidence/file-formats.md) and [interop format notes](evidence/interop-format-notes.md) |
+| Interchange | [Interop format notes](evidence/interop-format-notes.md) |
 | User interface | [User-interface evidence](evidence/user-interface.md), [GUI workflows](gui-workflows.md), and [GUI layout specification](implementation/gui-layout-spec.md) |
-| Platforms | [Platform evidence](evidence/platforms.md) |
-| Localization | [Localization evidence](evidence/localization.md) |
 
 ## Releases & the website
 
 | Document | Contents |
 |---|---|
 | [Release guide](release/releasing.md) | Packaging, verification, and release gates |
+| [Unreleased notes](release/unreleased-notes.md) | Draft scientist-facing release notes for changes since the latest tagged release |
 | [Desktop smoke QA](release/desktop-smoke-qa.md) | Manual desktop walkthrough for each release |
 | [Windows signing](release/windows-signing.md) | Test signing and distribution |
-| [GitHub Pages site](release/github-pages.md) | Design decisions, preview, checks, and publication for [`index.html`](index.html), [`privacy.html`](privacy.html), [`faq.html`](faq.html), [`linux.html`](linux.html), [`open-pzfx-files.html`](open-pzfx-files.html), [`pzfx-format-specification.html`](pzfx-format-specification.html), and the generated manual |
-| [Search discoverability actions](release/seo-actions.md) | Catalogue of possible search-engine actions for the site, with status and policy constraints |
+| [GitHub Pages site](release/github-pages.md) | Design decisions, preview, checks, and publication for [`index.html`](index.html), [`compare.html`](compare.html), [`faq.html`](faq.html), [`linux.html`](linux.html), [`open-pzfx-files.html`](open-pzfx-files.html), [`privacy.html`](privacy.html), [`pzfx-format-specification.html`](pzfx-format-specification.html), [`releases.html`](releases.html), [`statistical-methods.html`](statistical-methods.html), [`tutorials.html`](tutorials.html), [`verification.html`](verification.html), [`404.html`](404.html), [`site.css`](site.css), and the generated manual |
 | [Images](images/) | Clean-room screenshots, attributed in [ASSETS.md](../ASSETS.md) |
 
 ## History
 
-[`history/`](history/README.md) holds frozen records: completed roadmap items, legacy ID mappings, Alpha release records, dated milestone evidence/usability reports, archived `R9` QoL/calculator specs, and Pages verification logs. Do not update their numbers; current facts belong in `ROADMAP.md` and `STATUS.md`.
+Historical roadmap milestones, legacy ID mappings, and archived evidence records live in git history; current facts belong in [`ROADMAP.md`](ROADMAP.md) and [`STATUS.md`](STATUS.md).
 
 ## Directory conventions
 
 | Folder | Holds |
 |---|---|
-| top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `privacy.html`, `faq.html`, `linux.html`, `open-pzfx-files.html`, `pzfx-format-specification.html`, `404.html`, `site.css`) |
+| top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `compare.html`, `faq.html`, `linux.html`, `open-pzfx-files.html`, `privacy.html`, `pzfx-format-specification.html`, `releases.html`, `statistical-methods.html`, `tutorials.html`, `verification.html`, `404.html`, `site.css`) |
 | `reference/` | User documentation rendered to the documentation site |
 | `implementation/` | Domain and desktop GUI layout specifications |
 | `evidence/` | Living capability evidence checklists |
 | `release/` | Release and website procedures |
-| `history/` | Frozen records (see above) |
 | `schemas/`, `images/` | Generated schemas and attributed screenshots (manual HTML and `_root/{sitemap.xml,llms.txt,llms-full.txt}` are generated in CI into `target/docs-manual/` by `.github/workflows/pages.yml`) |
 
 Add new guides to this index and update every repository link when moving a document. Regenerate command references and schemas through their `cargo xtask` commands.

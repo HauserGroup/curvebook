@@ -44,10 +44,13 @@ pub fn handle_complete(params: &Value, state: &mut McpServerState) -> Result<Val
 
     let candidates: Vec<String> = match ref_type {
         "ref/prompt" => {
-            let Some(_prompt_name) = ref_obj.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(prompt_name) = ref_obj.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 return Err((ERR_INVALID_PARAMS, String::from("completions/complete requires non-empty string `ref.name` for `ref/prompt`")));
             };
-            complete_prompt_argument(arg_name, state)?
+            let Some(declared_args) = crate::prompts::prompt_argument_names(prompt_name) else {
+                return Err((ERR_INVALID_PARAMS, format!("unknown prompt '{prompt_name}'")));
+            };
+            if !declared_args.contains(&arg_name) { Vec::new() } else { complete_prompt_argument(arg_name, state)? }
         }
         "ref/resource" => {
             let Some(uri) = ref_obj.get("uri").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
@@ -362,12 +365,37 @@ mod tests {
             json!({ "argument": { "name": "id", "value": "" } }),
             json!({ "ref": { "type": "ref/unknown", "name": "x" }, "argument": { "name": "id", "value": "" } }),
             json!({ "ref": { "type": "ref/prompt" }, "argument": { "name": "sheet_id", "value": "" } }),
+            json!({ "ref": { "type": "ref/prompt", "name": "nonexistent_prompt" }, "argument": { "name": "sheet_id", "value": "" } }),
             json!({ "ref": { "type": "ref/resource" }, "argument": { "name": "id", "value": "" } }),
             json!({ "ref": { "type": "ref/prompt", "name": "dose_response_curve_fit" }, "argument": { "name": "", "value": "" } }),
             json!({ "ref": { "type": "ref/prompt", "name": "dose_response_curve_fit" }, "argument": { "name": "sheet_id", "value": 42 } }),
         ] {
             let err = handle_complete(&bad, &mut state).expect_err("must reject invalid params");
             assert_eq!(err.0, ERR_INVALID_PARAMS, "expected ERR_INVALID_PARAMS for {bad}");
+        }
+    }
+
+    #[test]
+    fn prompt_completions_return_empty_for_arguments_not_declared_on_target_prompt() {
+        let mut state = sample_state();
+        for (prompt, arg) in [
+            ("dose_response_curve_fit", "compare_test"),
+            ("dose_response_curve_fit", "target_format"),
+            ("import_and_audit_legacy_file", "sheet_id"),
+            ("survival_kaplan_meier", "design"),
+            ("publication_figure_checklist", "sheet_id"),
+        ] {
+            let res = handle_complete(
+                &json!({
+                    "ref": { "type": "ref/prompt", "name": prompt },
+                    "argument": { "name": arg, "value": "" }
+                }),
+                &mut state,
+            )
+            .expect("undeclared prompt argument should succeed with empty completions");
+            assert_eq!(res["completion"]["values"], json!([]), "prompt={prompt} arg={arg}");
+            assert_eq!(res["completion"]["total"], json!(0), "prompt={prompt} arg={arg}");
+            assert_eq!(res["completion"]["hasMore"], json!(false), "prompt={prompt} arg={arg}");
         }
     }
 }
