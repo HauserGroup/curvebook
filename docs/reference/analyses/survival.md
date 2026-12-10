@@ -73,3 +73,4 @@ When subjects are exposed to mutually exclusive failure causes, treating competi
 - **References and verification:**
   - References: Aalen & Johansen (1978); Gray (1988); Marubini & Valsecchi (1995); Fine & Gray (1999); Choudhury (2002).
   - Verified against: `R 4.6.1` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error reference oracles ([verification overview](../../evidence/overview.md)).
+  - Gray's test: with no competing events it matches the `survival::survdiff` log-rank and Peto–Peto statistics. Its false-positive rate is checked against Gray's (1988) published simulation (Table 1) by rerunning the same design for 2, 3, and 5 groups with no, 25%, or 50% censoring, at $\rho = 0$ and $\rho = 1$. No published data set prints individual records together with a Gray's test result, so statistic values with competing events are checked only against a separate implementation written for the test suite.

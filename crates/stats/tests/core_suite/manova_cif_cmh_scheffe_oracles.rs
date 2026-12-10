@@ -7,6 +7,8 @@
 //!
 //! Reference provenance: `crates/stats/tests/reference/stats_core_and_edge_oracles.R` §3
 //! (`survival::survfit`, `survival::survdiff`, Gray 1988 exact finite-sample variance, `stats::aov`).
+//! Gray's test size is also checked against Gray (1988, Ann. Statist. 16(3), Section 4, Table 1)
+//! by rerunning the paper's null simulation design (`tests/oracles/gray_1988_simulation.json`).
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CmhSpec, ColumnDesignHint, ColumnTable, CompetingRisksSpec, ContingencyTable, DataSheet, FactorialAnovaSpec,
@@ -14,6 +16,7 @@ use curvebook_doc::{
     OneWayMethod, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
+use curvebook_math::rng::DeterministicRng;
 use curvebook_stats::categorical::{CmhStratum, cochran_mantel_haenszel};
 use curvebook_stats::competing_risks::{CompetingRiskObservation, CompetingRiskStatus, aalen_johansen_cif, gray_k_sample_test};
 use curvebook_stats::manova::one_way_manova;
@@ -1096,4 +1099,66 @@ fn regression_competing_risks_preserves_explicit_spec_and_discloses_fallback() {
         "fallback checklist must warn with adopted codes, got {:?}",
         rs_fb.checklist
     );
+}
+
+/// Gray (1988, Section 4, Table 1): empirical size of the nominal 5% test under the paper's own
+/// null design, rerun with a fixed seed. Each simulated data set is tested at rho = 1 and rho = 0.
+#[test]
+fn gray_test_size_matches_gray_1988_table1_simulation_design() {
+    let oracles =
+        CaseFile::from_json_str("crates/stats/tests/oracles/gray_1988_simulation.json", include_str!("../oracles/gray_1988_simulation.json"))
+            .expect("valid gray_1988_simulation.json");
+    let case_id = "gray_1988_table1_null_sizes";
+    let case = oracles.case(case_id).unwrap();
+    let n = usize::try_from(case.input_i64(&oracles.file, "n_per_group").unwrap()).unwrap();
+    let reps = usize::try_from(case.input_i64(&oracles.file, "replications").unwrap()).unwrap();
+    let seed = u64::try_from(case.input_i64(&oracles.file, "seed").unwrap()).unwrap();
+    let group_counts = case.input_f64_vec(&oracles.file, "groups").unwrap();
+    let censoring_percent = case.input_f64_vec(&oracles.file, "censoring_percent").unwrap();
+    let censoring_upper = case.input_f64_vec(&oracles.file, "censoring_uniform_upper").unwrap();
+    let rhos = case.input_f64_vec(&oracles.file, "rho").unwrap();
+    // Every rate must also sit near the nominal 5%: 3.5 Monte Carlo standard errors of `reps` samples.
+    let nominal_band = 3.5 * (0.05 * 0.95 / reps as f64).sqrt();
+    let mut rng = DeterministicRng::from_seed(seed);
+    for (&cens_pct, &upper) in censoring_percent.iter().zip(&censoring_upper) {
+        for &k in &group_counts {
+            let k = k as usize;
+            let mut rejections = vec![0usize; rhos.len()];
+            for _ in 0..reps {
+                let groups: Vec<(String, Vec<CompetingRiskObservation>)> = (0..k)
+                    .map(|g| {
+                        let obs = (0..n)
+                            .map(|_| {
+                                let cause =
+                                    if rng.next_f64() < 0.5 { CompetingRiskStatus::PrimaryEvent } else { CompetingRiskStatus::CompetingEvent };
+                                let failure = -rng.next_open_f64().ln();
+                                if upper > 0.0 {
+                                    let censor = upper * rng.next_f64();
+                                    if censor < failure {
+                                        return CompetingRiskObservation { time: censor, status: CompetingRiskStatus::Censored };
+                                    }
+                                }
+                                CompetingRiskObservation { time: failure, status: cause }
+                            })
+                            .collect();
+                        (format!("G{g}"), obs)
+                    })
+                    .collect();
+                for (slot, &rho) in rhos.iter().enumerate() {
+                    let res = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, rho).unwrap();
+                    if res.p_value < 0.05 {
+                        rejections[slot] += 1;
+                    }
+                }
+            }
+            for (slot, &rho) in rhos.iter().enumerate() {
+                let rate = rejections[slot] as f64 / reps as f64;
+                assert!(
+                    (rate - 0.05).abs() <= nominal_band,
+                    "size {rate} for K = {k}, {cens_pct}% censored, rho = {rho} is not within {nominal_band} of 0.05"
+                );
+                oracles.assert_assertion(case_id, &format!("size_k{k}_cens{cens_pct}_rho{rho}"), rate);
+            }
+        }
+    }
 }
