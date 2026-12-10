@@ -36,7 +36,7 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 
 | Role | Used for | Target | Today |
 |---|---|---|---|
-| `title` | Graph title, when shown | `12` | `12` (fit-summary typography only) |
+| `title` | Graph title, shown by default on new graphs (`F1.7`); cleared or hidden when a journal puts the title in the caption | `12` | `12` (fit-summary typography only) |
 | `axis_title` | Axis titles, colour-bar title | `10` | `10` |
 | `tick` | Tick labels, category labels | `8.5` | `8.0`–`8.5` by family |
 | `legend` | Legend entries | `8.5` | `8.5` |
@@ -151,7 +151,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 | Tables for small data sets | F5.9 |
 | Range frame | `OffsetRangeTufte` frame preset (offered, not the default) |
 | Dot-dash plots, sparklines | Not offered |
-| Avoid pie charts | Open decision 3 ([§11](#11-open-decisions)) |
+| Avoid pie charts | Donut stays the parts-of-whole default (`F1.7`, Spence & Lewandowsky, 1991) with the dismissible `F5.10` advisory note ([§11](#11-recorded-decisions)) |
 
 ### 5.1 Integrity
 
@@ -195,7 +195,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   - **Conjunctive encoding:** three or more simultaneous non-positional encodings (for example colour, size, and shape) in one panel (Wong, 2010d) — suggest separate panels.
   - **Heavy overplotting:** suggest open circles, transparency, or smaller markers (Krzywinski & Wong, 2013).
   - **Alphabetical category order** on a summary graph — offer to order by mean or median.
-  - **Angle encodings** such as pie and donut graphs — note that bars compare categories with each other more accurately.
+  - **Angle encodings** such as pie and donut graphs (donut remains the default for parts-of-whole tables per `F1.7` and Spence & Lewandowsky, 1991) — note that bars compare categories with each other more accurately.
   - **One-sided diverging colour map** (`F4.13`) — suggest a sequential map.
 
   *Check: planned (`FD11`).*
@@ -219,7 +219,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   - **Target overrides.** Copying never changes the target's series- and element-level overrides. The command reports how many it kept, so the dialog can offer to reset them.
 
   *Check: planned engine tests (`FD2`) for each group alone and for a full copy: copied fields match the donor, other fields are unchanged, inheritance carries over, mixed profiles copy as explicit values, and target overrides are kept and counted.*
-- **F6.2 Size at final size.** Choosing a journal width preset and placing a graph at that width SHOULD need no rescaling of text. Preflight reports effective sizes after layout scaling (`F2.3`). *Check: `preflight_check_scene` on compiled layout pages (existing); default canvas size is `FD3`.*
+- **F6.2 Size at final size.** New graphs default to single-column width (`252 × 180 pt`, `89 × 63.5 mm`) so `100%` is final print size (`FD3`); saved projects keep their stored `360 × 260 pt` size under `F2.11`. Layout scaling scales panels uniformly (text and strokes scale with the panel, staying near `100%` at single- and two-column journal widths), and preflight reports effective sizes after layout scaling (`F2.3`). *Check: `preflight_check_scene` on compiled layout pages (existing); default canvas size is `FD3`.*
 - **F6.3 Aligned panels.** Adjacent panels align their plot areas, not their outer boxes, and panel badges sit at the same offset from each panel's top-left corner. Grid layouts use uniform page margins and gutters from the spacing scale (`F2.6`), and SHOULD allow separate row and column gutters so related panels sit closer together than unrelated sections (Wong, 2010c; planned alongside layout-grid work in [`R24.2`](ROADMAP.md#r242-sheet-freezing-figure-layouts-printing--lab-preferences-post-beta)). *Check: layout alignment tests (`layout.equalizeScaling`, baseline alignment); review.*
 - **F6.4 Consistent visual vocabulary.** Panels on one layout page SHOULD keep the same colour and marker for the same group or series label regardless of column order, so a reader learns the encoding once and reuses it across the page (Wong, 2010b, 2010c).
   - **Scope and resolution.** A layout page resolves a `label → (colour, marker)` map in panel-reading order and applies it as a style layer at layout compilation time without mutating any underlying `GraphSpec`. Placing a graph on a second layout never changes the first layout or the standalone graph sheet, and saved projects keep their look (`F2.11`).
@@ -292,7 +292,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 |---|---|---|---|
 | `FD1` | F1.3, F2.1, F2.6, F2.11 | There is no figure-style type. `FigureTypography` (`crates/chart/src/fit_summary.rs`) holds the type sizes but only the fit-summary card reads it; every other family writes its own font, stroke, and gap literals in `crates/chart/src`, and `GraphSpec` stores no typography. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) |
 | `FD2` | F6.1 | `GraphSpec::apply_style_from_selective` copies palette and paper fill, canvas size, frame, axis strokes and ticks, error-bar strokes, and legend visibility in three groups, but no type sizes, marker settings, or line strokes, and there is no marks-and-annotations group. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) |
-| `FD3` | F6.2 | The default canvas is `360 × 260 pt` (`127 mm` wide). Placed at a single-column width (`85–89 mm`) it scales to about `68%`, which brings `7.5 pt` dense labels to about `5.1 pt` and `8.5 pt` tick labels to about `5.8 pt`, below the `6 pt` target. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) (needs decision 1 below) |
+| `FD3` | F6.2 | The default canvas is `360 × 260 pt` (`127 mm` wide) instead of the single-column `252 × 180 pt` target. Placed at a single-column width (`85–89 mm`) it scales to about `68%`, which brings `7.5 pt` dense labels to about `5.1 pt` and `8.5 pt` tick labels to about `5.8 pt`, below the `6 pt` target. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) |
 | `FD4` | §8 | No figure reference renders exist; review compares figures by eye. | [`R24.7`](ROADMAP.md#r247-direct-series-labels-advisory-warnings--figure-reference-renders) |
 | `FD5` | F5.1 | Bubble sizes take the absolute value of signed inputs with no sign cue, substitute `1` for missing or excluded size values, draw every bubble at the midpoint size when all values are zero, and clamp small values to a minimum radius without saying so. There is no size guide yet (planned under [`R24.1`](ROADMAP.md#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD6` | F5.3 | There are no axis link groups: no command or default shares axis ranges across graphs, and `layout.equalizeScaling` matches plot-area scale only. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
@@ -316,14 +316,14 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 
 ---
 
-## 11. Open decisions
+## 11. Recorded decisions
 
-These need a maintainer decision before `R24.4` closes `FD3`. Record the answer here and turn it into a rule.
+Resolved on 2026-12-10 and folded into the rules above:
 
-1. **Default canvas size.** Change the default canvas to a single-column width (about `252 × 180 pt`, `89 × 63.5 mm`) so `100%` is final size, or keep `360 × 260 pt` and raise the type sizes to survive scaling. Changing it alters every new graph's look; existing files keep their stored size.
-2. **Text under layout scaling.** Keep uniform scaling (text shrinks with the panel, as today) or hold text and strokes at their final size while the plot area scales.
-3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, keep it with the `F5.10` advisory note, or default to a `100%` stacked bar. The evidence does not settle it. In a stacked bar only the first segment starts at a common baseline, so readers compare the others as unaligned lengths, which rank one place above angle (Cleveland & McGill, 1984). And when readers judged a part's share of the whole, pie charts were about as accurate as bar charts (Spence & Lewandowsky, 1991).
-4. **Graph titles.** Journal figures usually carry their title in the caption. Decide whether new graphs show the `title` role by default.
+1. **Default canvas size (`F6.2`, `FD3`):** Shrink new graphs to single-column width (`252 × 180 pt`, `89 × 63.5 mm`) so `100%` is final print size; saved projects keep their stored `360 × 260 pt` size under `F2.11`.
+2. **Text under layout scaling (`F6.2`):** Keep uniform panel scaling. With single-column defaults, two-column journal layouts sit near `100%`, `F1.2` stays exact without layout-time re-layout, and `preflight_check_scene` (`F2.3`) catches over-shrunk panels.
+3. **Parts-of-whole default (`F5.10`):** Keep the donut default (`F1.7`; Spence & Lewandowsky, 1991 — pie/donut accuracy matches bars for part-of-whole judgements, while a `100%` stacked bar only gives the first segment a common baseline, Cleveland & McGill, 1984) paired with the dismissible `F5.10` advisory note for category-to-category comparisons.
+4. **Graph titles (§2.1):** Keep the `title` role shown by default on new graphs (`F1.7`) for slides and workspace identification; users clear or hide it when a journal places the title in the caption.
 
 ---
 
