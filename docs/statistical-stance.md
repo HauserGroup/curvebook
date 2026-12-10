@@ -34,23 +34,40 @@ CurveBook is for experimental scientists, mostly in the life sciences, who:
 
 That audience shapes every position below. Advice written for large observational studies (most of the reform literature) is translated, not copied: what matters at *n* = 4 is different from what matters at *n* = 4,000.
 
-## 3. Positions
+## 3. A trap CurveBook must catch: normalising to the control
+
+> **⚠ Warning.** "Percent of control" is one of the most common ways lab data are analysed wrongly, and it is a **design and transformation problem, not an effect-size one**. It is exactly what P3 (the design decides the analysis) and P5 (nothing happens to the data unless the user does it) exist to catch.
+
+**The trap.** Each value is divided by the control's mean, so the control becomes exactly 100 %, and the treated groups are then tested against 100 % (often with a one-sample test). That treats the control as known without error: its own variation disappears from the analysis, the interval is too narrow, and the *P* value too small. With the small groups typical in the lab, the control mean is itself one of the least certain numbers in the experiment.
+
+**What CurveBook should do.**
+- **Ask, don't assume (P3).** When data are normalised to a control, the analysis follows the design: compare treated with control on the original scale, or as a ratio with the control's uncertainty included, or, when each independent experiment has its own control, as paired ratios across experiments (log scale, one value per experiment).
+- **Record the transformation (P5).** Normalisation is the user's recorded act; the result and methods report say what was divided by what, and whether the control's variation is still in the analysis.
+- **Flag the pattern.** A one-sample test against 100 % (or 1, or 0 on a log scale) on data normalised to a control mean is flagged in the result, explaining that the control's uncertainty has been dropped.
+
+**Today.** The Normalize transform can scale a series to the replicate mean of its first row, which is how users produce "percent of control". Nothing found yet flags the one-sample-against-100 % pattern.
+
+## 4. Positions
 
 Each position says what CurveBook believes, what that means in the program, what it costs, and where it stands today. **Grounds** point to the Statistical Philosophy's foundations and requirements. **Settles** names the open questions a position would close if adopted.
 
 ### P1 Estimation first
 
-**Position.** The first thing a result shows is the effect: a difference, a ratio, a slope, a fitted parameter, with its confidence interval and its *n*. The *P* value comes after, as a number.
+**Position.** The first thing a result shows is the effect: a difference, a ratio, a slope, a fitted parameter, with its confidence interval and its *n*. The effect is in the units measured, or, where the data are positive and multiplicative, as a ratio with its back-transformed interval. Standardised effects come second. The *P* value comes after, as a number.
 
 **In CurveBook.**
 - Result sheets lead with the estimate and its interval, not with the test statistic.
 - Comparisons report the difference itself, never two separate significance levels.
 - Generated text describes how big an effect is and how precisely it's known before it mentions a test.
+- Raw effects lead: "lowered glucose by 1.8 mmol/L (95 % CI 0.6 to 3.0)", not "*d* = 0.9". For concentrations, expression levels, counts, and intensities, the effect can be a fold change ("2.3-fold higher, 95 % CI 1.4 to 3.8"), computed on the log scale so its interval is asymmetric.
+- Standardised effects (*d*, *d*<sub>z</sub>, *g*, Cliff's delta) are shown after the raw effect, named by variant, and never labelled small, medium, or large. They serve power planning, meta-analysis, and comparing outcomes on different scales.
 
-**Costs.** Users who want a quick "significant or not" have to read one line further. Some reviewers expect the test first.
+**Costs.** Users who want a quick "significant or not" have to read one line further. Some reviewers expect the test first, or a standardised effect with a benchmark label.
+
+**Why raw units.** The scientist can judge a raw effect against the biology. A standardised effect divides by a sample SD that is poorly estimated at three to six points per group, and its size depends on the design (a paired *d*<sub>z</sub> is not comparable with an unpaired *d*). Cohen's benchmarks were rough guides for psychology, for use only when nothing better is known; in the lab, the measurement scale is that something better.
 
 **Grounds.** §2.2, §2.4; `SP1.1`, `SP2.1`, `SP5.4`.
-**Today.** *P* values are already exact by default; whether every result leads with its estimate has not been audited.
+**Today.** *P* values are already exact by default; whether every result leads with its estimate has not been audited. Two-group results report the difference between means and the median difference with intervals, the Hodges–Lehmann shift, Cohen's *d* and *d*<sub>z</sub>, and optional bootstrap Hedges' *g* and Cliff's delta. No small/medium/large labels were found. Ratios exist (a ratio paired *t* test on log ratios, a difference of ln means) but are not yet presented as fold changes with back-transformed intervals. Sources to read before this is more than a draft: Baguley (2009) on raw against standardised effects, and Lakens (2013) on the variants of *d*.
 
 ### P2 The data come first
 
@@ -169,7 +186,7 @@ Each position says what CurveBook believes, what that means in the program, what
 **Grounds.** Virtue V5 (§2.1, deferred); §2.4 on complements to the *P* value; `AGENTS.md` `D1`.
 **Today.** Two-group tests report a default (JZS) Bayes factor, with its Cauchy prior scale and its sources in a footnote. No document yet says why it is there; this position is that reason. Regression and model comparison report the Bayesian information criterion, which is a model-selection criterion, not a Bayesian analysis.
 
-## 4. Where CurveBook stays familiar, on purpose
+## 5. Where CurveBook stays familiar, on purpose
 
 Being opinionated doesn't mean refusing what users need for their papers. These stay, by choice:
 - ***P* values.** Shown as exact numbers. They are one summary, but a legitimate one (Benjamini et al., 2021).
@@ -179,7 +196,7 @@ Being opinionated doesn't mean refusing what users need for their papers. These 
 
 The rule for each concession: it is opt-in or clearly labelled, and it never replaces the estimate.
 
-## 5. Doing statistics with CurveBook, step by step
+## 6. Doing statistics with CurveBook, step by step
 
 What the positions add up to for a user going from an experiment to a figure:
 
@@ -190,10 +207,10 @@ What the positions add up to for a user going from an experiment to a figure:
 | **Look** | Shows the points first; flags unusual values as candidates, not errors. | P2, P5 |
 | **Analyse** | Runs the analysis the design implies, with recommended defaults and familiar alternatives named. | P3, P4, P6 |
 | **Read** | Leads with the effect and its interval; explains the *P* value correctly; says what the data can't check. | P1, P7 |
-| **Show** | Draws points with an honest summary; labels every bar and letter. | P2, §4 |
+| **Show** | Draws points with an honest summary; labels every bar and letter. | P2, §5 |
 | **Report** | Writes a methods report of what actually ran, ready to paste. | P8 |
 
-## 6. Open questions this stance would settle
+## 7. Open questions this stance would settle
 
 If the positions are adopted as written, they answer these open questions in the Statistical Philosophy (§5). Each answer is a proposal until the maintainer accepts it.
 
@@ -201,12 +218,12 @@ If the positions are adopted as written, they answer these open questions in the
 |---|---|---|
 | 1. Familiar or recommended defaults | Recommended by default, familiar one choice away and labelled | P4 |
 | 3. Outlier tools | Flag only; removal is the user's recorded act | P5 |
-| 5. Significance-derived displays | Opt-in and labelled; generated text never says "significant" | §4 |
+| 5. Significance-derived displays | Opt-in and labelled; generated text never says "significant" | §5 |
 | 8. Default error bar | 95 % CI over the points; at very small *n*, the points alone | P1, P2 |
 
 Still open after this draft: 2 (reporting or guiding), 4 (stability), 6 (multiplicity), 7 (rounding), 9 (small-sample threshold), 10 (pre-specified analyses).
 
-## 7. How this file is used
+## 8. How this file is used
 
 - **Suggestions are always welcome; the maintainer approves.** Agents are encouraged to propose new positions, changes, or challenges, at any time and unprompted, with a reason and the sources behind it. They do not edit this file until the maintainer has approved the exact change.
 - **Triage asks a further question.** Besides the verdicts in the Statistical Philosophy, a triage says whether a paper sharpens, challenges, or extends a position here. A paper that challenges one is the most valuable kind.
