@@ -1526,36 +1526,16 @@ fn oracle_roc_curve_auc_delong_and_hanley_mcneil() {
 #[test]
 fn oracle_roc_curve_newcombe_score_ci() {
     let oracles = ref_python_exact_oracles();
-    let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
-    let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
-
-    let nc_95 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, conf_95()).unwrap();
-    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(99.0).unwrap()).unwrap();
-
-    let ctrl_50: Vec<f64> = (0..50).map(f64::from).collect();
-    let mut case_50 = vec![100.0; 45];
-    case_50.extend(std::iter::repeat_n(-1.0, 5));
-    let nc_50 = roc_curve_analysis(&ctrl_50, &case_50, RocCiMethod::Newcombe, conf_95()).unwrap();
-
-    let ctrl_10: Vec<f64> = (0..10).map(f64::from).collect();
-    let mut case_10 = vec![100.0; 8];
-    case_10.extend(std::iter::repeat_n(-1.0, 2));
-    let nc_10 = roc_curve_analysis(&ctrl_10, &case_10, RocCiMethod::Newcombe, conf_95()).unwrap();
-
-    let ctrl_20: Vec<f64> = (0..20).map(f64::from).collect();
-    let case_5 = [100.0, 100.0, 100.0, 100.0, -1.0];
-    let nc_asym = roc_curve_analysis(&ctrl_20, &case_5, RocCiMethod::Newcombe, conf_95()).unwrap();
-
-    let (sep_c, sep_k) = ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0]);
-    let nc_sep = roc_curve_analysis(&sep_c, &sep_k, RocCiMethod::Newcombe, conf_95()).unwrap();
-    let nc_rev = roc_curve_analysis(&sep_k, &sep_c, RocCiMethod::Newcombe, conf_95()).unwrap();
-
-    let nc_tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf_95()).unwrap();
-    let nc_ties = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf_95()).unwrap();
-
-    let c10: Vec<f64> = (1..=10).map(f64::from).collect();
-    let nc_single = roc_curve_analysis(&c10, &[9.5], RocCiMethod::Newcombe, conf_95()).unwrap();
-    let nc_1_1 = roc_curve_analysis(&[1.0], &[2.0], RocCiMethod::Newcombe, conf_95()).unwrap();
+    // Two-sample data sets (control, case, confidence %) live in the case file's inputs.
+    let case = oracles.case("roc_newcombe_score_ci_mpmath").unwrap();
+    let newcombe = |set: &str| {
+        let input = |suffix: &str| case.input_f64_vec(&oracles.file, &format!("{set}_{suffix}")).unwrap();
+        let level = ConfidenceLevel::new(case.input_f64(&oracles.file, &format!("{set}_confidence")).unwrap()).unwrap();
+        roc_curve_analysis(&input("control"), &input("case"), RocCiMethod::Newcombe, level).unwrap()
+    };
+    let (nc_95, nc_99, nc_50, nc_10) = (newcombe("nc95"), newcombe("nc99"), newcombe("nc50"), newcombe("nc10"));
+    let (nc_asym, nc_sep, nc_rev, nc_tied) = (newcombe("nc_asym"), newcombe("nc_sep"), newcombe("nc_rev"), newcombe("nc_tied"));
+    let (nc_ties, nc_single, nc_1_1) = (newcombe("nc_ties"), newcombe("nc_single"), newcombe("nc_1_1"));
 
     oracles.assert_case(
         "roc_newcombe_score_ci_mpmath",
@@ -3117,7 +3097,10 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
     let py_oracles = ref_python_exact_oracles();
     let r_oracles = ref_tost_boot_oracles();
 
-    let x = [1.2, 1.5, 2.1, 2.8, 3.4, 5.0, 7.2, 12.5, 18.0, 31.4];
+    let bca_case = py_oracles.case("bootstrap_bca_mpmath_and_scipy").unwrap();
+    let bca_input = |key: &str| bca_case.input_f64_vec(&py_oracles.file, key).unwrap();
+    let bca_p0 = |key: &str| bca_case.input_f64(&py_oracles.file, key).unwrap();
+    let x = bca_input("x");
     let theta_hat = sample_mean_stat(&x).unwrap();
     let mut jack = Vec::with_capacity(x.len());
     for skip in 0..x.len() {
@@ -3125,8 +3108,8 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         jack.push(sample_mean_stat(&sub).unwrap());
     }
     let accel = bca_jackknife_acceleration(&jack).unwrap();
-    let case_a = bca_adjusted_quantiles(0.5, accel, ConfidenceLevel::DEFAULT_95).unwrap();
-    let case_b = bca_adjusted_quantiles(0.65, accel, ConfidenceLevel::DEFAULT_95).unwrap();
+    let case_a = bca_adjusted_quantiles(bca_p0("case_a_p0"), accel, ConfidenceLevel::DEFAULT_95).unwrap();
+    let case_b = bca_adjusted_quantiles(bca_p0("case_b_p0"), accel, ConfidenceLevel::DEFAULT_95).unwrap();
 
     let perc_x = bootstrap_ci_one_sample(
         &x,
@@ -3148,8 +3131,7 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         &[("perc_lo", perc_x.lower.into()), ("perc_hi", perc_x.upper.into()), ("bca_lo", bca_x.lower.into()), ("bca_hi", bca_x.upper.into())],
     );
 
-    let g1 = [10.1, 11.3, 9.8, 12.4, 10.9, 11.7, 10.2, 13.0, 9.5, 11.8];
-    let g2 = [12.5, 14.1, 13.2, 15.8, 14.0, 13.9, 16.2, 14.7, 13.5, 15.1];
+    let (g1, g2) = (bca_input("g1"), bca_input("g2"));
     let perc_2g = bootstrap_ci_two_sample(
         &g2,
         &g1,
@@ -3259,17 +3241,15 @@ fn d1_jzs_bayes_factors_match_mpmath_and_rouder_oracles() {
     };
 
     let py_oracles = ref_python_exact_oracles();
-    let jzs_inputs: [(f64, f64, f64, f64); 9] = [
-        (0.0, 20.0, 19.0, JZS_DEFAULT_PRIOR_SCALE_R),
-        (2.0, 20.0, 19.0, JZS_DEFAULT_PRIOR_SCALE_R),
-        (2.0, 20.0, 19.0, JZS_WIDE_PRIOR_SCALE_R),
-        (2.0, 20.0, 19.0, JZS_ULTRAWIDE_PRIOR_SCALE_R),
-        (2.03, 80.0, 79.0, JZS_WIDE_PRIOR_SCALE_R),
-        (3.2, 9.375, 38.0, JZS_DEFAULT_PRIOR_SCALE_R),
-        (25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R),
-        (50.0, 50.0, 49.0, JZS_DEFAULT_PRIOR_SCALE_R),
-        (1.5, 2.0, 1.0, JZS_DEFAULT_PRIOR_SCALE_R),
-    ];
+    let jzs_case = py_oracles.case("jzs_bayes_factors_mpmath_and_rouder").unwrap();
+    let jzs_input = |key: &str| jzs_case.input_f64_vec(&py_oracles.file, key).unwrap();
+    let (ts, n_effs, dfs, rs) = (jzs_input("t"), jzs_input("n_eff"), jzs_input("df"), jzs_input("prior_scale_r"));
+    // The prior scales are CurveBook's default, wide and ultrawide presets.
+    for (&r, preset) in rs.iter().zip([0, 0, 1, 2, 1, 0, 0, 0, 0]) {
+        let want = [JZS_DEFAULT_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, JZS_ULTRAWIDE_PRIOR_SCALE_R][preset];
+        assert_approx_eq(r, want, 1e-15, 0.0, "JZS prior-scale preset");
+    }
+    let jzs_inputs: Vec<(f64, f64, f64, f64)> = (0..ts.len()).map(|i| (ts[i], n_effs[i], dfs[i], rs[i])).collect();
     let got_jzs: Vec<_> = jzs_inputs
         .iter()
         .map(|&(t, n_eff, df, r)| {
