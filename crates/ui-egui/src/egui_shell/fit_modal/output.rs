@@ -141,14 +141,14 @@ pub(super) fn render_fit_output_tab(
     }
 
     let conf_pct = spec.confidence_level.percent();
-    if let Some(pct) = form.segmented_row([
-        SegmentItem::new("fit.conf.90", "90% CI", 90.0_f64, (conf_pct - 90.0).abs() < 0.05)
-            .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
-        SegmentItem::new("fit.conf.95", "95% CI", 95.0, (conf_pct - 95.0).abs() < 0.05)
-            .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
-        SegmentItem::new("fit.conf.99", "99% CI", 99.0, (conf_pct - 99.0).abs() < 0.05)
-            .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
-    ]) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+    if let Some(pct) = form.radio_grid(
+        [
+            RadioItem::new("fit.conf.90", "90% CI", 90.0_f64).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
+            RadioItem::new("fit.conf.95", "95% CI", 95.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
+            RadioItem::new("fit.conf.99", "99% CI", 99.0).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
+        ],
+        |&p| (conf_pct - p).abs() < 0.05,
+    ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
     {
         intents.push(UiIntent::SetEditParamsConfidence { level });
     }

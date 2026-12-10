@@ -1333,10 +1333,11 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut 
     form.section_title("Significance Level & Confidence Intervals");
     render_alpha_stepper(form, &rc, intents);
 
-    if let Some(pct) = form.segmented_row(
+    if let Some(pct) = form.radio_grid(
         [("edit.conf.90", 90.0_f64, "90% CI (α=0.10)"), ("edit.conf.95", 95.0, "95% CI (α=0.05)"), ("edit.conf.99", 99.0, "99% CI (α=0.01)")]
             .into_iter()
-            .map(|(wid, pct, lbl)| SegmentItem::new(wid, lbl, pct, (rc.conf_pct - pct).abs() < 0.05)),
+            .map(|(wid, pct, lbl)| RadioItem::new(wid, lbl, pct)),
+        |&p| (rc.conf_pct - p).abs() < 0.05,
     ) {
         state.confidence_percent_draft = pct;
         if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct) {

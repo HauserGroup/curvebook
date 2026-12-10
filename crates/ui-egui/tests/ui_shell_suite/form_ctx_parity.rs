@@ -309,7 +309,7 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     // Options tab
     driver.click_widget_id("edit.tab.options")?;
     driver.run_settled();
-    assert_entry_contract(&driver, "edit.conf.95", "button", true, None);
+    assert_entry_contract(&driver, "edit.conf.95", "radio", true, None);
     assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.pval.apa", "button", true, None);
     assert_entry_contract(&driver, "edit.pvalue.digits.val", "textbox", false, None);

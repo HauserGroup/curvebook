@@ -4543,6 +4543,7 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
     let mut fit_drv = make_sync_driver(fit_app, 1280.0, 800.0);
 
     fit_drv.click_widget_id("fit.tab.output")?;
+    assert_eq!(fit_drv.frame_meta().find_by_widget_id("fit.conf.95").map(|n| n.role.as_str()), Some("radio"), "CI level must use radio circles");
     assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.unstable").is_none(), "duplicate fit.out.unstable must be removed");
     assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_none(), "Output Advanced must start collapsed");
     fit_drv.click_widget_id("fit.output.advanced_toggle")?;
@@ -4618,6 +4619,10 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
     exp_app.canvas_dialogs.open_export_figure(&gid);
     exp_app.sync_views();
     let mut exp_drv = make_sync_driver(exp_app, 1280.0, 800.0);
+    assert!(
+        exp_drv.frame_meta().find_by_widget_id("export.save_as_default").is_none(),
+        "Export Figure should be sticky instead of showing Save as default"
+    );
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff").is_some());
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_none(), "TIFF compression must stay hidden until TIFF is selected");
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_none(), "More options must start collapsed");
@@ -4626,5 +4631,12 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
     exp_drv.click_widget_id("export.more_options_toggle")?;
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_some(), "expanding More options must reveal EMF");
     assert!(exp_drv.frame_meta().find_by_widget_id("export.cs.srgb").is_some(), "expanding More options must reveal Color Space");
+    exp_drv.click_widget_id("export.fmt.svg")?;
+    exp_drv.click_widget_id("modal.ok")?;
+    assert_eq!(
+        exp_drv.state().app.saved_export_figure_default().map(|s| s.format),
+        Some(curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Svg),
+        "committing Export Figure must stick the chosen format automatically"
+    );
     Ok(())
 }

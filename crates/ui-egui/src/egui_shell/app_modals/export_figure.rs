@@ -67,6 +67,7 @@ fn emit_export_figure_commits(
         let (cmd, params) = export_figure_command_and_params(app, is_layout, sheet_id, state.export_emf_selected);
         intents.push_engine(cmd, params);
     }
+    intents.push(UiIntent::SaveExportFigureDefault);
     intents.push(UiIntent::CloseAllModals);
 }
 
@@ -643,49 +644,28 @@ fn render_export_appearance_and_defaults_section(
     let ef = &app.canvas_dialogs.export_figure;
     let locale = normalize_locale(&app.locale);
     ui.add_space(6.0);
-    // Transparency (blocked for opaque PDF / EMF / JPG) + Save as default.
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        let mut transparent = ef.transparent_bg && !is_opaque_format;
-        let trans_chk = ui.add_enabled(!is_opaque_format, egui::Checkbox::new(&mut transparent, "Transparent Canvas Background"));
-        let trans_tip = if is_opaque_format { Some("PDF, EMF, and JPG exports require opaque page backgrounds") } else { None };
-        if let Some(reason) = trans_tip {
-            trans_chk.clone().on_disabled_hover_text(reason);
-        }
-        FormCtx::modal(ui, tokens, meta).record_response(
-            &trans_chk,
-            "export.transparent_bg",
-            "checkbox",
-            "Transparent Canvas Background",
-            None,
-            Some(Value::Bool(transparent)),
-            !is_opaque_format,
-            trans_tip,
-        );
-        if trans_chk.changed() && !is_opaque_format {
-            let mut next = ef.clone();
-            next.transparent_bg = !next.transparent_bg;
-            intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-        }
-        let is_saved_default = app.saved_export_figure_default().is_some_and(|saved| saved == ef);
-        if app_button(
-            ui,
-            meta,
-            AppBtn {
-                widget_id: "export.save_as_default",
-                label: "Save as default",
-                command_id: None,
-                selected: is_saved_default,
-                enabled: true,
-                disabled_reason: None,
-            },
-            tokens,
-        )
-        .clicked()
-        {
-            intents.push(UiIntent::SaveExportFigureDefault);
-        }
-    });
+    // Transparency (blocked for opaque PDF / EMF / JPG). Export settings are automatically sticky on commit.
+    let mut transparent = ef.transparent_bg && !is_opaque_format;
+    let trans_chk = ui.add_enabled(!is_opaque_format, egui::Checkbox::new(&mut transparent, "Transparent Canvas Background"));
+    let trans_tip = if is_opaque_format { Some("PDF, EMF, and JPG exports require opaque page backgrounds") } else { None };
+    if let Some(reason) = trans_tip {
+        trans_chk.clone().on_disabled_hover_text(reason);
+    }
+    FormCtx::modal(ui, tokens, meta).record_response(
+        &trans_chk,
+        "export.transparent_bg",
+        "checkbox",
+        "Transparent Canvas Background",
+        None,
+        Some(Value::Bool(transparent)),
+        !is_opaque_format,
+        trans_tip,
+    );
+    if trans_chk.changed() && !is_opaque_format {
+        let mut next = ef.clone();
+        next.transparent_bg = !next.transparent_bg;
+        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+    }
 
     ui.add_space(6.0);
     let more_modified = count_export_more_modifications(ef, state.export_emf_selected);
