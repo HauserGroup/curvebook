@@ -24,7 +24,7 @@ Active tracks grouped by horizon.
 |---|---|---|---|
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Current focus |
 | **1.0 signing & desktop QA** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24`; Windows signing account for `R8.11` | **1.0 gate** |
-| **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
+| **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold), [`R24.8`](#r248-nested-table-graphs-no-inferential-bars-from-technical-replicates) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **Robust estimation** | [`R26.13`](#r2613-trimmed-means-and-yuens-test), [`R26.14`](#r2614-robust-spread-and-quantiles) | Independent; `R26.13` reuses the bootstrap module (`R26.7`, done) | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
 | **CI & build infrastructure** | [`R0.28`](#r028-ci-pipeline-latency-trigger-hygiene--workflow-deduplication) | None | Ongoing (non-blocking) |
@@ -111,6 +111,15 @@ A compact side-by-side sensitivity comparison for an existing analysis that answ
 - [ ] **Apples-to-apples headline extraction:** Define a typed summary schema that aligns comparable headline metrics (effect estimate/center, CI, *p*-value/decision, fit parameters/AICc) across heterogeneous result sheets without conflating incompatible statistics.
 - [ ] **Partial-failure resilience:** Handle branches that fail to converge, hit singular matrices, or collapse to zero variance when un-excluding points cleanly—displaying the intact baseline alongside a typed failure reason on the failing branch.
 - [ ] **Verification:** Add headless engine comparison tests (including partial-failure and zero-variance cases) and a desktop GUI test exercising the one-click entry point from an existing result sheet.
+
+### R24.8 Nested-table graphs: no inferential bars from technical replicates
+Owner: open · Status: todo · Was: statistical-philosophy triage of Lord et al. (2020), 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
+
+A column or grouped graph of a nested table summarises the unit means when a group has two or more biological units, but falls back to every technical value when a group has only one (`extract_nested_items` in `crates/chart/src/column_grouped/mod.rs`). Mean ± SEM or CI is then computed from technical replicates, which describes how well the replicates were made rather than the experiment, and no warning is shown (`SPA6`, `SPA7` in [`statistical-philosophy.md`](statistical-philosophy.md#25-practices-curvebook-should-make-harder)). Box and violin plots also switch silently between unit means and technical values at five units.
+
+- [ ] With a single biological unit in a group, draw no inferential (SEM or CI) bar from technical replicates and add a chart warning that the group has *n* = 1 unit.
+- [ ] Say in the graph's warnings which level (unit means or technical values) a box or violin plot summarises when it switches.
+- [ ] **Verification:** chart-suite tests for one, two, and five units per group, covering bar with SEM, bar with CI, box, and violin.
 
 ### R26.13 Trimmed means and Yuen's test
 Owner: open · Status: todo · Was: statistical-philosophy review 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
