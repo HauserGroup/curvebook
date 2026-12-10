@@ -20,23 +20,23 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Key | Version read | Pages |
 |---|---|---|
 | Aguinis et al. 2013 | **OnlineFirst version**, *Organizational Research Methods*, published online 14 January 2013, paginated 1–32. The version of record is 16(2), 270–301; its pages differ, and locators here use the OnlineFirst pages. | 1–29 read (30–32 are references) |
-| Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. | 608–609 |
-| Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. | 92–101 |
+| Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
+| Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
-| Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. | 198–218 |
+| Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. To return to: p. 213, step 3 (judging models by out-of-sample prediction), for curve fitting. | 198–218 |
 | Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
 | Krzywinski & Altman 2013b | *Nature Methods* 10(10), "Error bars" | 921–922 |
 | Krzywinski & Altman 2013c | *Nature Methods* 10(11), "Significance, *P* values and *t*-tests" | 1041–1042 |
 | Krzywinski & Altman 2014a | *Nature Methods* 11(3), "Comparing samples—part I" | 215–216 |
-| Krzywinski & Altman 2014b | *Nature Methods* 11(4), "Comparing samples—part II" | 355–356 |
+| Krzywinski & Altman 2014b | *Nature Methods* 11(4), "Comparing samples—part II". To return to: p. 356 (inspecting unadjusted *P* values before correcting) for analyses with many tests. | 355–356 |
 | Krzywinski & Altman 2014c | *Nature Methods* 11(5), "Nonparametric tests", with its corrigendum | 467–468 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP5.2, SP5.3, and SP5.5. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
-| Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. | 702–712 |
+| Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for the figure spec. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 
@@ -62,7 +62,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 ## Cole (2015), "Too many digits"
 
-The paper calls its rules recommendations, not requirements, and supports them with worked examples rather than evidence about how readers understand numbers. Two of its rules come from sources it cites: the mean-and-SD rule from Hopkins et al. (2011, a letter), and the rule of four for ratios from Cole's own *BMJ* paper (in press at the time). Rows whose "Used in" begins **To move later** belong in another document under the triage rule; they are kept here until that document takes them.
+The paper calls its rules recommendations, not requirements, and supports them with worked examples rather than evidence about how readers understand numbers. Two of its rules come from sources it cites: the mean-and-SD rule from Hopkins et al. (2011, a letter), and the rule of four for ratios from Cole's own *BMJ* paper (in press at the time).
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
@@ -77,16 +77,10 @@ The paper calls its rules recommendations, not requirements, and supports them w
 | SP5.4 | Table 1, p. 609 | *P* values are rounded up to one significant digit, within limits such as > 0.9 and < 0.001; the lower limit may be smaller, but a *P* value is never shown as 0.000. | stated |
 | SP5.4, open question 7 | — | Rounding up to one significant digit turns 0.046 into 0.05, which reads as sitting exactly at the conventional level; values just under 0.05 need a decision. | ours |
 | Open question 7 | p. 608 | Table columns need not share a fixed number of decimal places, and measures of variability need not be as precise as the estimate. | stated |
-| To move later: `interface-design.md` (result tables); also open question 7's first edge case | p. 608 | Aligning numbers on the decimal point makes differences in decimal places easy to scan, which helps in columns of ratios and *P* values. | stated |
-| To move later: register of defaults (display rounding per statistic) | Table 1, p. 609 | Percentages: whole numbers, or one decimal place below 10 % (and above 90 % if the complement matters); more only if the values span less than 0.1 %. | stated |
-| To move later: register of defaults | Table 1, p. 609 | Correlation coefficients: one or two decimal places, more when very close to ±1. | stated |
-| To move later: register of defaults | p. 608; Table 1, p. 609 | Test statistics (*t*, *F*, χ²): up to one decimal place and up to two significant digits. | stated |
-| To move later: register of defaults | p. 608; Table 1, p. 609 | Ratios (the rule of four): two significant digits if the leading non-zero digit is 4 or more, otherwise three; odds ratios very close to 1 get three decimal places. | stated |
-| To move later: register of defaults; curve fitting (parked) | — | The rule of four may suit fold changes such as ratios of EC50 values. | ours |
 
 ## Delacre, Lakens & Leys (2017)
 
-A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; check it before relying on specific figures. The paper is not consistent about scope: p. 93 recommends Welch's test by default when sample sizes are unequal, while the abstract and conclusion (p. 99) say always. Its examples are from psychology. It names software that defaults to Welch's test; CurveBook's documents say only that other software does. Rows whose "Used in" begins **To move later** belong in another document under the triage rule; they are kept here until that document takes them.
+A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; check it before relying on specific figures. The paper is not consistent about scope: p. 93 recommends Welch's test by default when sample sizes are unequal, while the abstract and conclusion (p. 99) say always. Its examples are from psychology. It names software that defaults to Welch's test; CurveBook's documents say only that other software does.
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
@@ -99,13 +93,10 @@ A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; c
 | Open question 1 | — | CurveBook's own exclusion tools can therefore turn a balanced design into the unbalanced case where Student's test goes wrong. | ours |
 | SP4.3 | p. 93 | Choosing Student's or Welch's test from a variance test of the same data makes the *t* test's error rates depend on the variance test's power. | stated |
 | SP4.3 | pp. 93–94, Fig. 1 | Levene's test has little power at realistic sizes: about 120 subjects for 80 % power at an SD ratio of 1.5, and power of only 0.16 at 160 subjects for a ratio of 1.1, which already calls for Welch's test. | figure |
-| SP4.3, `SPD5` | p. 93 | The *F* ratio test (and Bartlett's) are valid only under normality and break down with slight departures from it; they are not recommended as variance checks. | stated (cites Rakotomalala, 2008) |
+| SP4.3 | p. 93 | The *F* ratio test (and Bartlett's) are valid only under normality and break down with slight departures from it; they are not recommended as variance checks. | stated (cites Rakotomalala, 2008) |
 | SP3.6 | p. 93; note 6, p. 99 | Rank tests assume the two distributions are the same, so unequal variances alone can lead them to reject; the Mann–Whitney test is not a remedy for unequal variances. | stated (cites Zimmerman, 2000, and others; not read) |
 | SP3.2 | p. 99 | Convention is a weak reason for keeping Student's test as the default. | stated |
 | SP3.1 | p. 99 | Researchers should state which *t* test they used. | stated |
-| To move later: register of defaults | p. 98 | Yuen's trimmed *t* test is not a good default alternative: its Type I error departs badly from nominal for several distribution shapes, especially asymmetric, unequal shapes. | stated |
-| To move later: register of defaults | p. 92 | The bootstrapped *t* test fails when sample sizes are unequal and SDs differ moderately. | stated (cites Hayes & Cai, 2007) |
-| To move later: register of defaults | p. 93 | The *F* ratio test is not recommended as a check of equal variances. | stated |
 
 ## Gelman & Hennig (2017)
 
@@ -157,12 +148,9 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| §1.1 | p. 202 | Textbook writers fused Fisher's and Neyman–Pearson's competing theories into one anonymous hybrid; presenting both as a toolbox would have meant giving up the appearance of objectivity, and publishers wanted single-recipe books. | stated |
-| §1.1 | p. 202 | The core of the hybrid is a fixed procedure: a nil null hypothesis, the 5 % convention, accept the research hypothesis if significant, report the level reached, always. It exists in neither Fisher's nor Neyman–Pearson's theory. | stated |
-| §1.1, SP4 | pp. 202–203 | The procedure removes judgment at exactly the points where both theories require it: choosing the null hypothesis, the level, the balance of errors, and whether the assumptions hold. | stated |
 | SP3.3 | p. 203 | In both theories the significance level is set before the experiment, not computed afterwards from the data. | stated |
 | SP5.4 | p. 203 | Rounding a *P* value up to the next conventional level is supported by neither theory; exact values keep *P* values from being confused with significance levels. | stated |
-| SP3.6, SP5.1 | p. 204 | A *P* value is the probability of a result at least as extreme if the null hypothesis, including every assumption of the model, is true; it says little else. | stated |
+| SP5.1 | p. 204 | A *P* value is the probability of a result at least as extreme if the null hypothesis, including every assumption of the model, is true; it says little else. | stated |
 | SP5.1 | p. 204 | A *P* value of 0.05 does not mean a replication will succeed with probability 0.95; whether a replication succeeds depends on the test's power and on which hypothesis is true. | stated |
 | SP5.1 | pp. 204–205 | In the surveys reviewed, 20 % of psychologists teaching statistics, 39 % of other academic psychologists, and 66 % of students read 1 − *P* as the probability of a successful replication. | figure |
 | SP5.1, SP5.2 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
@@ -170,10 +158,7 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | SP5.8 (context) | pp. 210, 212 | Median power to detect a medium-sized effect in psychology is around 50 % or below, unchanged since the 1960s. | figure |
 | Open question 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
 | Open question 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
-| Curve fitting (parked) | p. 213 | Step 3: test a hypothesis against its best competitors; models with free parameters are judged by out-of-sample prediction, not fit alone. | stated |
-| SP4.3, virtue V5 | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
-| SP3.4 | p. 214 | Typically no population has been defined and no random sample drawn, so nobody knows the population a significant result refers to. | stated |
-| Open question 5 (context) | p. 213 | Preregistration has been gamed, and a stricter threshold (*P* < 0.005) does not remove the misreadings. | stated |
+| Virtue V5 (deferred) | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
 | SP3.3 (level from the data) | — | CurveBook never derives the significance level from the data. | ours |
 | Open question 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
 
@@ -249,16 +234,14 @@ The column uses "uncertainty" for the spread measured by the SD (p. 215), the op
 |---|---|---|---|
 | SP2.3 | p. 216, Fig. 3 | The same values analysed as independent samples give *t* = 2.06, *P* = 0.073; analysed as pairs (a one-sample test on the differences), *t* = 3.77, *P* = 0.02. | figure |
 | SP2.3 | p. 216, Fig. 3 | The paired analysis removes the spread within each sample, leaving only the spread of the differences, which makes the test more sensitive. | stated |
-| SP2.3, SP3.4 | p. 216 | Positively correlated samples (from matched samples or repeated measurements) make the two-sample test conservative; negatively correlated samples raise its actual Type I error. | stated (cites Wiederman & von Eye, 2013) |
-| SP3.4, `SPD2` | p. 216 | Uncorrelated samples are arguably the most important of the test's assumptions: at α = 0.05, the actual Type I error is below 0.03 for a correlation above 0.1 and above 0.08 for one below −0.1. | stated; figure |
-| Open question 1, SP4.3 | p. 216 | Normality is the least burdensome assumption: across a wide range of distributions, the actual Type I error stays between 0.03 and 0.06 at α = 0.05 for *n* ≥ 5. | stated (secondary; Ramsey, 1980, not read) |
+| SP2.3 | p. 216 | Positively correlated samples (from matched samples or repeated measurements) make the two-sample test conservative; negatively correlated samples raise its actual Type I error. | stated (cites Wiederman & von Eye, 2013) |
+| Open question 1 | p. 216 | Normality is the least burdensome assumption: across a wide range of distributions, the actual Type I error stays between 0.03 and 0.06 at α = 0.05 for *n* ≥ 5. | stated (secondary; Ramsey, 1980, not read) |
 | Open question 1 | p. 216 | With equal group sizes, the pooled *t* test is very robust to unequal variances (actual error below 0.06 at α = 0.05 for *n* ≥ 15); with unequal sizes, a variance difference matters much more and Welch's test is recommended. | stated (secondary; Ramsey, 1980, not read) |
 | Open question 1 | — | The case for a Welch default therefore rests mainly on unbalanced designs. | ours |
-| Not adopted | p. 216 | The column notes that one more observation would have made its two-sample example significant. As a remark about power this is harmless, but CurveBook's wording must not suggest adding observations after seeing a result. | stated (the caution is ours) |
 
 ## Krzywinski & Altman (2014b), "Comparing samples—part II"
 
-The simulation is omics-style screening with up to 10,000 tests; CurveBook's common case is a handful of comparisons after an ANOVA, where its figures do not transfer. Rows whose "Used in" begins **To move later** belong in another document under the triage rule; they are kept here until that document takes them.
+The simulation is omics-style screening with up to 10,000 tests; CurveBook's common case is a handful of comparisons after an ANOVA, where its figures do not transfer.
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
@@ -269,7 +252,6 @@ The simulation is omics-style screening with up to 10,000 tests; CurveBook's com
 | Open question 6 | p. 356 | The choice of correction depends on the tolerance for false positives (their cost against that of false negatives) and on the number of comparisons. | stated |
 | SP3.7 | p. 356 | *P* values adjusted by Benjamini–Hochberg or Storey are q values: a test's q value is the lowest FDR at which it would be called significant. | stated |
 | SP5.1 | p. 356 | The FDR behind a q value is a property of the whole set of tests with q at or below it, not the probability that a given test is a false positive, which is the local FDR. | stated |
-| To move later: figure spec or `interface-design.md` (analyses with many tests) | p. 356 | Look at the histogram of unadjusted *P* values before applying a correction: when the test's assumptions fail, the distribution may be unusual and the corrections lose their footing. | stated |
 
 ## Krzywinski & Altman (2014c), "Nonparametric tests"
 
@@ -278,15 +260,13 @@ Corrected after print (23 May 2014) for a subscript typo only.
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
 | Open question 1 | p. 467 | Rank and sign tests relax assumptions about the distribution but use only order, not distance, so they are less sensitive than the *t* test. | stated |
-| SP1.4 | pp. 467–468 | Exact rank tests at small *n* have coarse *P* values with a minimum that can exceed α: groups of 4 and 3 give a smallest two-tailed *P* of 0.057, so the test can never reach significance at 0.05. | stated; figure |
-| SP1.4 | p. 467 | Because no attainable *P* value equals 0.05, the test's actual Type I error is below nominal (0.038 for groups of 6 and 4). | figure |
-| SP1.4, open question 6 | p. 468 | After a multiplicity correction, significance can become impossible: six comparisons of groups of 6 and 4 can never give an adjusted *P* below 0.05. | stated |
+| SP1.5 | pp. 467–468 | Exact rank tests at small *n* have coarse *P* values with a minimum that can exceed α: groups of 4 and 3 give a smallest two-tailed *P* of 0.057, so the test can never reach significance at 0.05. | stated; figure |
+| SP1.5 | p. 467 | Because no attainable *P* value equals 0.05, the test's actual Type I error is below nominal (0.038 for groups of 6 and 4). | figure |
+| SP1.5, open question 6 | p. 468 | After a multiplicity correction, significance can become impossible: six comparisons of groups of 6 and 4 can never give an adjusted *P* below 0.05. | stated |
 | SP3.6 | p. 467 | The rank-sum test compares medians only if both distributions have the same shape. | stated |
 | SP3.6, SP5 | p. 468 | A *t* test and a rank test can disagree because they ask different questions (mean and median); for asymmetric distributions these can differ widely. | stated |
 | Open question 1 | p. 468, Fig. 3 | There is no unqualified answer to which test to use: under skew, the rank test is much more powerful; under normality, the *t* test is slightly better; at *n* = 5 the rank test's lower false-positive rate comes from its coarse *P* values, not better performance. | stated; figure |
-| Open question 3 (context) | p. 468 | The *t* test reacts to every value, so an outlier can change its result at small *n*; the rank test is unaffected, which also makes it less sensitive to real effects. | stated |
-| Not yet used | p. 468 | Probabilities such as P(A < B) can be intransitive across three groups, so they cannot order groups. Relevant to Brunner–Munzel's relative effect if it is ever used to rank groups. | stated |
-| SP1.4 | — | No CurveBook code was found that flags a test which cannot reach significance at its sample size; the search was not exhaustive. | ours |
+| SP1.5 | — | No CurveBook code was found that flags a test which cannot reach significance at its sample size; the search was not exhaustive. | ours |
 
 ## Rochon, Gondan & Kieser (2012)
 
@@ -306,29 +286,25 @@ Corrected after print (23 May 2014) for a subscript typo only.
 
 ## Steegen, Tuerlinckx, Gelman & Vanpaemel (2016)
 
-The demonstration re-analyses a survey study in psychology, and uses *P* values and the 0.05 level only because that study did. Rows whose "Used in" begins **To move later** belong in another document under the triage rule; they are kept here until that document takes them.
+The demonstration re-analyses a survey study in psychology, and uses *P* values and the 0.05 level only because that study did.
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
 | Open question 4, SP6 rationale | pp. 702–703 | Data are constructed: processing steps (coding, combining, transforming, excluding) involve choices among several reasonable options, so one set of raw data stands for a multiverse of data sets and therefore of results. | stated |
 | Open question 4 | p. 703 | Reporting one processing path as if it were the only analysis is selective reporting; any arbitrariness in constructing the data is inherited by the result. | stated |
-| Open question 4, SP6.4 | p. 703 | A multiverse analysis is a systematic extension of outlier analysis, which checks a conclusion with and without the outlying observations. | stated |
+| Open question 4 | p. 703 | A multiverse analysis is a systematic extension of outlier analysis, which checks a conclusion with and without the outlying observations. | stated |
 | Open question 4 | p. 703 | Its two aims: show how robust or fragile a result is, and identify the choices the conclusion hinges on. | stated |
 | Open question 4 | pp. 706–707, Figure 1 | Across 120 and 210 combinations of reasonable choices, *P* values for two outcomes spread across the whole range from 0 to 1 (7 of 120 and 8 % of 210 significant), and for four outcomes about half the combinations were significant. | figure |
 | Open question 4 | p. 707, Figure 2 | Laying out results by choice showed which choices drove the variation (here mainly how relationship status and fertility were coded). | figure |
 | Open question 10 | p. 709 | Preregistration and blind analysis fix the choices in advance but do not remove their arbitrariness: the result is still one combination of choices, and its robustness to the others stays hidden. | stated |
 | Open question 4, SP4 | p. 709 | Deciding which alternatives are reasonable takes judgment about the design and the question; a multiverse should include all plausible alternatives, not only the most plausible. | stated |
-| SP6.4 | p. 709 | Even with a single arbitrary processing choice, researchers should say so and show how sensitive the result is to it. | stated |
 | Open question 4, open question 5 | p. 709 | Nothing about a multiverse analysis depends on *P* values; it works equally with effect sizes, confidence intervals, or Bayesian quantities. | stated |
 | Open question 4, SP4.1 | p. 710 | A multiverse analysis is not a formal test, produces no single summary of the evidence, and implies no threshold for declaring an effect robustly significant. | stated |
-| Open question 4 (not adopted) | p. 710 | As a possible first summary, the authors suggest averaging the *P* values across the multiverse. Not adopted: it weights every branch as equally plausible and turns a stability display back into a single verdict. | stated (the rejection is ours) |
 | Open question 4, open question 1, SP4.2 | p. 710 | The same reasoning applies to modelling choices (the "model multiverse"): parametric or non-parametric approach, equal variances, normal or *t* errors, which predictors to include. | stated |
 | Open question 4 | — | Three possible scopes for CurveBook: with and without one choice (as `SP6.4` already asks); across alternatives the user declares (exclusion rules, normalisation, transforms); and across analysis choices. The user names the alternatives; CurveBook does not invent them. | ours |
 | Open question 4 | — | A stability view shows estimates and intervals across the alternatives rather than *P* values, in keeping with SP1, SP2, and open question 5. | ours |
 | Open question 1, SP4.2 | — | Showing the familiar test beside its alternative is an honest replacement for choosing a test from a normality check (Rochon et al., 2012). | ours |
 | Open question 4 | — | Laboratory data have a smaller but real multiverse: exclusions, normalisation, transforms, outlier rules, and (once curve fitting is unpinned) fit constraints. | ours (the paper's example is survey coding) |
-| To move later: figure spec (a stability view) | p. 706, Figure 1 | A histogram of the results across the whole multiverse. | stated |
-| To move later: figure spec (a stability view) | p. 708, Figure 2 | A grid of results laid out by each processing choice, shaded by outcome, which shows which choices matter. | stated |
 
 ## Wasserstein, Schirm & Lazar (2019)
 
@@ -351,15 +327,7 @@ The demonstration re-analyses a survey study in psychology, and uses *P* values 
 
 ## Findings from building this file
 
-Checking each citation against its source turned up eight mismatches in the Statistical Philosophy. All were fixed in the same commit that added these findings:
-1. "Science of defaults" was cited to Gelman and Hennig's §2.1; it is in their §2.2.
-2. SP2.3 credited Krzywinski and Altman (2013b) with showing that an unpaired comparison can hide a paired effect, which the column does not say. The requirement now says a source is still needed.
-3. SP3.3 cited Krzywinski and Altman (2013c), which describes one-sided tests but not fixing their direction in advance; that citation was dropped.
-4. SP5.1's "due to chance" warning is from Wasserstein et al. (2019, §1), not 2013c, which itself uses that phrasing.
-5. SP3.4 cited 2013a for independence, which only covers sampling; independence is now cited to 2013c.
-6. Open question 8 said SEM bars are "the most often misread", which is stronger than the source.
-7. Gelman and Loken's remedies span their §4.3 and §4.4, not only §4.3.
-8. The DOI for Gelman and Loken (2014), 10.1511/2014.111.460, has been checked against Crossref and is correct.
+Checking each citation against its source found eight mismatches in the Statistical Philosophy, all fixed when this file was built.
 
 **A label to review:** CurveBook's power tools label one output "Achieved power". There it means the power at the sample size rounded up to whole subjects, a design quantity, but "achieved power" is also a common name for post-hoc power, which SP5.8 rules out. The label is a question for the power wizard's wording, not for the Statistical Philosophy.
 
