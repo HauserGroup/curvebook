@@ -104,11 +104,12 @@ stage_linux_ofl_fonts() {
     : >"$stage_dir/fonts/manifest.txt"
     for ttf in "${faces[@]}"; do
       cp "$ttf" "$stage_dir/fonts/$fam/$(basename "$ttf")"
-      printf '%s/%s\n' "$fam" "$(basename "$ttf")" >>"$stage_dir/fonts/manifest.txt"
+      printf 'ui %s/%s\n' "$fam" "$(basename "$ttf")" >>"$stage_dir/fonts/manifest.txt"
     done
     cp "$copyright" "$stage_dir/fonts/$fam/OFL.txt"
     export CURVEBOOK_FONTS_DIR="$stage_dir"
     export CURVEBOOK_FONTS_REQUIRED=1
+    export CURVEBOOK_UI_FONTS_REQUIRED=1
     echo "==> staged Linux SIL OFL UI face ($fam) at $CURVEBOOK_FONTS_DIR"
   elif [[ -n "${CURVEBOOK_FONTS_REQUIRED:-}" && "${CURVEBOOK_FONTS_REQUIRED}" != "0" ]]; then
     echo "error: CURVEBOOK_FONTS_REQUIRED=${CURVEBOOK_FONTS_REQUIRED} is set, but no installed SIL OFL UI face was found (install fonts-inter-variable, fonts-noto-core, or fonts-liberation, or set CURVEBOOK_FONTS_DIR)" >&2
@@ -118,7 +119,14 @@ stage_linux_ofl_fonts() {
   fi
 }
 
+USER_FONTS_DIR="${CURVEBOOK_FONTS_DIR:-}"
 stage_linux_ofl_fonts ""
+if [[ -z "$USER_FONTS_DIR" ]]; then
+  EXPORT_FONTS_STAGE="${CURVEBOOK_FONTS_DIR:-$CARGO_TARGET_DIR/linux-fonts-stage}"
+  "$ROOT/packaging/fonts/stage-export-fonts.sh" --stage-dir "$EXPORT_FONTS_STAGE"
+  export CURVEBOOK_FONTS_DIR="$EXPORT_FONTS_STAGE"
+  export CURVEBOOK_FONTS_REQUIRED=1
+fi
 
 if [[ "$SKIP_BUILD" = 0 ]]; then
   if [[ -n "${CROSS_TARGET:-}" ]]; then

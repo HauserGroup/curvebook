@@ -2765,6 +2765,7 @@ pub fn render_status_footer(
                 {
                     // Figure-export warnings (`GAP-06-02`): the web build has no host toast, so the
                     // shared shell shows them here; clicking the chip dismisses it (`R0.36`).
+                    let remaining_w = ((ui.available_width() - right_budget - 8.0 * s) / s.max(0.5)).max(44.0);
                     let warn_resp = draw_footer_chip(
                         ui,
                         ctx_in.tokens,
@@ -2773,7 +2774,7 @@ pub fn render_status_footer(
                             icon: Some(IconId::WarningTriangle),
                             a11y_label: None,
                             tooltip: warning,
-                            max_w: if collapse.truncate_sheet_selector { 120.0 } else { 260.0 },
+                            max_w: remaining_w.min(if collapse.truncate_sheet_selector { 120.0 } else { 260.0 }),
                             min_w: 44.0,
                             monospace: false,
                             selected: false,
@@ -2814,6 +2815,7 @@ pub fn render_status_footer(
                         Some(rem) => std::borrow::Cow::Owned(format!("{banner}\n{rem}")),
                         None => std::borrow::Cow::Borrowed(banner),
                     };
+                    let remaining_w = ((ui.available_width() - right_budget - 8.0 * s) / s.max(0.5)).max(44.0);
                     let banner_resp = draw_footer_chip(
                         ui,
                         ctx_in.tokens,
@@ -2822,7 +2824,7 @@ pub fn render_status_footer(
                             icon: Some(IconId::XCircle),
                             a11y_label: None,
                             tooltip: &banner_tooltip,
-                            max_w: if collapse.truncate_sheet_selector { 120.0 } else { 260.0 },
+                            max_w: remaining_w.min(if collapse.truncate_sheet_selector { 120.0 } else { 260.0 }),
                             min_w: 44.0,
                             monospace: false,
                             selected: false,

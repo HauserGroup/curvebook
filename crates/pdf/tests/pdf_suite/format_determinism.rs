@@ -20,6 +20,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct ParsedPdf {
     objects_text: String,
     page_streams: Vec<String>,
+    decoded_page_texts: Vec<String>,
     fontfile2_streams: Vec<Vec<u8>>,
 }
 
@@ -29,53 +30,15 @@ fn assert_cleanroom_font_baseline() {
     }
 }
 
-fn extract_pdf_tj_text(stream: &str) -> String {
-    let mut out = String::new();
-    for line in stream.lines() {
-        let Some(inner) = line.strip_prefix('(').and_then(|s| s.strip_suffix(") Tj")) else {
-            continue;
-        };
-        let bytes = inner.as_bytes();
-        let mut i = 0usize;
-        while let Some(&b) = bytes.get(i) {
-            if b == b'\\'
-                && let Some(&next) = bytes.get(i + 1)
-            {
-                if (b'0'..=b'7').contains(&next) {
-                    let end = (i + 4).min(bytes.len());
-                    if let Some(oct_bytes) = bytes.get(i + 1..end)
-                        && let Ok(oct_str) = std::str::from_utf8(oct_bytes)
-                        && let Ok(code) = u8::from_str_radix(oct_str, 8)
-                    {
-                        out.push(char::from(code));
-                        i = end;
-                        continue;
-                    }
-                }
-                out.push(char::from(next));
-                i += 2;
-            } else {
-                out.push(char::from(b));
-                i += 1;
-            }
-        }
-        out.push('|');
-    }
-    out
-}
-
 fn parse_pdf17_strict(bytes: &[u8]) -> Result<ParsedPdf, Box<dyn std::error::Error>> {
     let parsed = super::parse_pdf_strict(bytes, &[b"%PDF-1.7\n"], true)?;
-    let objects_text = parsed.objects.into_values().map(|b| String::from_utf8_lossy(&b).into_owned()).collect::<Vec<_>>().join("\n");
-    let (mut page_streams, mut fontfile2_streams) = (Vec::new(), Vec::new());
-    for (_, dict_str, decoded) in parsed.streams {
-        if dict_str.contains("/Length1 ") {
-            fontfile2_streams.push(decoded);
-        } else {
-            page_streams.push(String::from_utf8(decoded)?);
-        }
-    }
-    Ok(ParsedPdf { objects_text, page_streams, fontfile2_streams })
+    let page_streams: Vec<String> =
+        parsed.page_content_streams().into_iter().map(|(_, _, d)| String::from_utf8(d.clone())).collect::<Result<_, _>>()?;
+    let decoded_page_texts: Vec<String> = (0..page_streams.len()).map(|idx| parsed.decode_page_text(idx)).collect();
+    let objects_text = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    let fontfile2_streams: Vec<Vec<u8>> =
+        parsed.streams.into_iter().filter_map(|(_, dict_str, decoded)| dict_str.contains("/Length1 ").then_some(decoded)).collect();
+    Ok(ParsedPdf { objects_text, page_streams, decoded_page_texts, fontfile2_streams })
 }
 
 fn build_nonlinear_result(
@@ -256,16 +219,25 @@ fn pdf17_exports_are_byte_identical_across_core14_embedded_ttf_and_outlined_mode
 
             match *cfg_name {
                 "embedded-ttf" => {
-                    assert!(parsed.objects_text.contains("/Subtype /TrueType"));
+                    assert!(parsed.objects_text.contains("/Subtype /Type0"));
+                    assert!(parsed.objects_text.contains("/Subtype /CIDFontType2"));
+                    assert!(parsed.objects_text.contains("/Encoding /Identity-H"));
+                    assert!(parsed.objects_text.contains("/ToUnicode "));
                     assert!(parsed.objects_text.contains("/FontDescriptor"));
                     assert_eq!(parsed.fontfile2_streams.as_slice(), std::slice::from_ref(&minimal_ttf));
-                    assert!(stream.contains("/F6 ") && stream.contains("/F4 "), "expected /F6 TTF + /F4 Symbol in `{cfg_name}`");
+                    assert!(
+                        stream.contains("/F6 ") && !stream.contains("/F4 ") && stream.contains(" m\n"),
+                        "expected /F6 Type0 TTF + outlined fallback without /F4 Symbol in `{cfg_name}`"
+                    );
                 }
                 "core14" => {
                     if BUNDLED_FONTS.is_empty() {
                         assert!(!parsed.objects_text.contains("/FontFile2"));
+                        assert!(stream.contains("/F4 ") && stream.contains(" Tj\n"));
+                    } else {
+                        assert!(parsed.objects_text.contains("/Subtype /Type0"));
+                        assert!(stream.contains(" Tj\n"));
                     }
-                    assert!(stream.contains("/F4 ") && stream.contains(" Tj\n"));
                     assert!(!stream.contains("(??) Tj"), "never substitute `?` placeholders");
                 }
                 _ => {
@@ -324,7 +296,7 @@ fn upstream_coefficient_and_model_edits_refresh_pdf17_binary_and_streams() -> Te
         assert_eq!(p_l, render_pdf(&l_v1, opts)?, "v1 layout repeat mismatch ({cfg_name})");
         if *cfg_name != "outlined" {
             let parsed = parse_pdf17_strict(&p_g)?;
-            let text = extract_pdf_tj_text(&parsed.page_streams[0]);
+            let text = &parsed.decoded_page_texts[0];
             assert!(text.contains("98.2") && text.contains("6.25") && text.contains("2.5"), "missing v1 coeffs in {cfg_name}: {text}");
         }
         v1_binaries.push(p_g);
@@ -363,7 +335,7 @@ fn upstream_coefficient_and_model_edits_refresh_pdf17_binary_and_streams() -> Te
 
         if *cfg_name != "outlined" {
             let parsed = parse_pdf17_strict(&p_g2_a)?;
-            let text = extract_pdf_tj_text(&parsed.page_streams[0]);
+            let text = &parsed.decoded_page_texts[0];
             for stale in ["98.2", "6.25", "2.5 "] {
                 assert!(!text.contains(stale), "stale literal `{stale}` remained in `{cfg_name}` PDF text: {text}");
             }
@@ -379,7 +351,7 @@ fn upstream_coefficient_and_model_edits_refresh_pdf17_binary_and_streams() -> Te
     let p_dirty_a = render_pdf(&g_dirty, &configs[1].1)?;
     let p_dirty_b = render_pdf(&g_dirty, &configs[1].1)?;
     assert_eq!(p_dirty_a, p_dirty_b);
-    let dirty_text = extract_pdf_tj_text(&parse_pdf17_strict(&p_dirty_a)?.page_streams[0]);
+    let dirty_text = &parse_pdf17_strict(&p_dirty_a)?.decoded_page_texts[0];
     assert!(dirty_text.contains("(Fit pending)") && !dirty_text.contains("-3.75"), "dirty text={dirty_text}");
 
     graph.spec.annotations[0] = GraphAnnotation::ModelEquation {
@@ -394,7 +366,7 @@ fn upstream_coefficient_and_model_edits_refresh_pdf17_binary_and_streams() -> Te
     let p_sym_a = render_pdf(&g_sym, &configs[1].1)?;
     let p_sym_b = render_pdf(&g_sym, &configs[1].1)?;
     assert_eq!(p_sym_a, p_sym_b);
-    let sym_text = extract_pdf_tj_text(&parse_pdf17_strict(&p_sym_a)?.page_streams[0]);
+    let sym_text = &parse_pdf17_strict(&p_sym_a)?.decoded_page_texts[0];
     assert!(sym_text.contains("HillSlope") && !sym_text.contains("1840"), "sym text={sym_text}");
 
     Ok(())
@@ -421,7 +393,7 @@ fn r20_5_fit_summary_pdf_export_is_byte_deterministic() -> TestResult {
     let pdf_2 = render_pdf(&s2, &pdf_opts)?;
     assert_eq!(sha256_bytes(&pdf_1), sha256_bytes(&pdf_2));
     let parsed = parse_pdf17_strict(&pdf_1)?;
-    let text = extract_pdf_tj_text(&parsed.page_streams[0]);
+    let text = &parsed.decoded_page_texts[0];
     assert!(text.contains("4PL") && text.contains("LogEC50"), "expected fit-summary text in PDF: {text}");
     Ok(())
 }

@@ -26,13 +26,18 @@ use crate::xy::is_log_like;
 
 // 2d. ROC Curve (Sensitivity vs 1-Specificity + Diagonal + AUC)
 
-pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(in crate::multivariate_layout) fn compile_roc_curve(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some((points, auc)) = extract_roc_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(scene, "empty_roc", "no ROC operating points or controls/cases columns available");
     };
 
     let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", true);
-    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
     if let (Some((_, x0)), Some((_, y0)), Some((_, x1)), Some((_, y1))) =
@@ -277,6 +282,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let extracted = extract_forest_entries(graph, doc, &mut scene.warnings);
     let mut entries = extracted.entries;
@@ -333,8 +339,8 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
     let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
-    let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5).width_pt).fold(0.0_f64, f64::max);
-    let max_lbl_w = entries.iter().map(|e| text_metrics(&e.label, 8.0).width_pt).fold(0.0_f64, f64::max);
+    let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5, typography).width_pt).fold(0.0_f64, f64::max);
+    let max_lbl_w = entries.iter().map(|e| text_metrics(&e.label, 8.0, typography).width_pt).fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
     let (x_axis, _, _) = layout_and_render_segmented_chrome(
         scene,
@@ -354,6 +360,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                 ..PlotMarginConfig::default()
             },
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;

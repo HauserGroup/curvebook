@@ -269,3 +269,12 @@ Per [`docs/clean-room.md`](docs/clean-room.md#attributed-vectorcraft-gui-source-
 The website search Worker for `search.curvebook.org` (`R12.18`) vendors one unmodified file of the MiniSearch library. It runs only on Cloudflare and is not part of the CurveBook application:
 
 - `minisearch` 7.2.0, `dist/es/index.js` from the npm package `minisearch-7.2.0.tgz` (Copyright 2022 Luca Ongaro, `https://github.com/lucaong/minisearch`) -> [`site/search-worker/worker/vendor/minisearch.mjs`](site/search-worker/worker/vendor/minisearch.mjs) (MIT; licence text in [`site/search-worker/worker/vendor/LICENSE.txt`](site/search-worker/worker/vendor/LICENSE.txt))
+
+## Liberation Sans (`2.1.5`)
+
+Every CurveBook release build stages **Liberation Sans** version `2.1.5` (Regular, Bold, Italic, and Bold Italic) from `CURVEBOOK_FONTS_DIR` in the `export` role for reproducible figure layout and exports. Font binaries are never committed to this repository; release packages ship the full SIL Open Font License 1.1 text alongside the application as `OFL-LiberationSans.txt`:
+
+- **Author / Project:** Red Hat, Inc. / Liberation Fonts project
+- **Source:** `https://github.com/liberationfonts/liberation-fonts` (release `2.1.5`)
+- **SPDX licence:** `OFL-1.1` (SIL Open Font License 1.1)
+- **Faces staged:** `LiberationSans-Regular.ttf`, `LiberationSans-Bold.ttf`, `LiberationSans-Italic.ttf`, `LiberationSans-BoldItalic.ttf`

@@ -1,7 +1,7 @@
 //! Font database discovery, family assembly, bold/numeral chain registration, and OS fallbacks.
 
 use super::{
-    ALIGNED_NUMERAL_FONT_FAMILY, APPLE_SYMBOLS_FONT_SCALE, Arc, BOLD_FONT_FAMILY, BUNDLED_FONTS, BuiltEguiFonts, CLEANROOM_SANS_FALLBACK_FONT_NAME,
+    ALIGNED_NUMERAL_FONT_FAMILY, APPLE_SYMBOLS_FONT_SCALE, Arc, BOLD_FONT_FAMILY, BuiltEguiFonts, CLEANROOM_SANS_FALLBACK_FONT_NAME,
     FontDiscoveryReport, HashMap, HashSet, NumeralFontStrategy, Path, SYMBOL_FALLBACK_FONT_NAME, SharedFontBlob, TargetFontPlatform,
     append_cleanroom_sans_fallback, append_symbol_fallback, discover_env_fonts_in_dir, face_has_uniform_ascii_digits, primary_face_tweaks,
 };
@@ -485,7 +485,7 @@ pub(super) fn load_bundled_into_db(db: &mut fontdb::Database, out_ids: &mut Vec<
     if !cfg!(feature = "bundled-fonts") {
         return;
     }
-    for &(name, bytes) in BUNDLED_FONTS {
+    for &(name, bytes) in super::UI_FONTS {
         if !name.is_empty() && !bytes.is_empty() {
             let blob: SharedFontBlob = Arc::new(bytes);
             out_ids.extend(db.load_font_source(fontdb::Source::Binary(blob)));

@@ -80,6 +80,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let mut extracted = extract_gap_data(graph, doc, &mut scene.warnings);
     extracted.points.retain(|p| p.k.is_finite() && p.gap.is_finite());
@@ -112,8 +113,15 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
         seg.major_tick_interval = Some(1.0);
     }
 
-    let (x_axis, y_axis) =
-        layout_diag_xy_frame(scene, &frame_graph, doc, (k_min - 0.5, k_max + 0.5), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(
+        scene,
+        &frame_graph,
+        doc,
+        (k_min - 0.5, k_max + 0.5),
+        (y_min - y_pad, y_max + y_pad),
+        PlotMarginConfig::default(),
+        typography,
+    );
     let r = scene.plot_rect_pt;
 
     let primary = graph.spec.palette.color_at(0);

@@ -8,7 +8,7 @@ pub mod writer;
 
 pub use writer::{
     MAX_SVG_OUTPUT_BYTES, MAX_SVG_PATH_COMMANDS, MAX_SVG_PRIMITIVES, SvgError, SvgExportOptions, has_embeddable_bundled_fonts, render_svg,
-    svg_embed_fonts_warning_for_faces, validate_svg_structure,
+    render_svg_with_typography, svg_embed_fonts_warning_for_faces, validate_svg_structure,
 };
 
 /// Default SVG XML namespace URI.

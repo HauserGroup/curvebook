@@ -55,6 +55,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let extracted = extract_actual_vs_pred(graph, doc, &mut scene.warnings);
     let pts: Vec<DiagPoint> = extracted.points.into_iter().filter(|p| p.x.is_finite() && p.y.is_finite()).collect();
@@ -84,7 +85,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
     let has_both = !pts.is_empty() && !cal_bins.is_empty();
     let info_id = doc.paired_info_sheet_id(&frame_graph.spec.primary_source_sheet_id);
     let legend_box_width_pt = if has_both {
-        crate::scales::auto_legend_box_width_pt(&frame_graph.spec.legend, ["Observations", "Calibration bins"], doc, info_id)
+        crate::scales::auto_legend_box_width_pt(&frame_graph.spec.legend, ["Observations", "Calibration bins"], doc, info_id, typography)
     } else {
         None
     };
@@ -96,6 +97,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
         x_bounds,
         y_bounds,
         PlotMarginConfig { has_legend: has_both, legend_box_width_pt, ..PlotMarginConfig::default() },
+        typography,
     );
     let r = scene.plot_rect_pt;
 
@@ -194,7 +196,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
                 is_line: true,
             },
         ];
-        draw_legend_entries(scene, &frame_graph.spec, &entries, doc);
+        draw_legend_entries(scene, &frame_graph.spec, &entries, doc, typography);
     }
 
     Ok(())

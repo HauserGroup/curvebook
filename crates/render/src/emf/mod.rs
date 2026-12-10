@@ -14,6 +14,7 @@ use curvebook_math::SafeClamp;
 
 use curvebook_chart::{ChartScene, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive};
 use curvebook_palette::Rgba8;
+use curvebook_text::{ExportFallbackEvent, ExportTypography};
 
 use crate::rasterizer::{RasterImage, RenderError};
 
@@ -120,7 +121,21 @@ const BLENDFUNCTION_SRC_ALPHA: u32 = 0x01FF_0000;
 /// Returns [`RenderError::InvalidTarget`] when scene dimensions are non-positive or non-finite, or
 /// if encoded size exceeds the 32-bit EMF `nBytes` limit.
 pub fn encode_emf(scene: &ChartScene) -> Result<Vec<u8>, RenderError> {
-    encode_emf_with_raster(scene, None)
+    encode_emf_with_raster_and_typography(scene, None, ExportTypography::global_default(), None)
+}
+
+/// Encode a compiled [`ChartScene`] into an ECMA-234 Enhanced Metafile (`.emf`) byte stream using
+/// an explicit [`ExportTypography`] and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`RenderError::InvalidTarget`] when scene dimensions are non-positive or non-finite, or
+/// if encoded size exceeds the 32-bit EMF `nBytes` limit.
+pub fn encode_emf_with_typography(
+    scene: &ChartScene,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<Vec<u8>, RenderError> {
+    encode_emf_with_raster_and_typography(scene, None, typography, fallbacks)
 }
 
 /// Encode a [`RasterImage`] into an ECMA-234 `.emf` wrapper containing a bottom-up BGRA
@@ -146,6 +161,21 @@ pub fn encode_raster_emf(image: &RasterImage) -> Result<Vec<u8>, RenderError> {
 /// Returns [`RenderError`] if dimensions/coordinates are invalid, buffer sizes mismatch, or output
 /// size or primitive count exceeds EMF bounds.
 pub fn encode_emf_with_raster(scene: &ChartScene, raster: Option<(&RasterImage, RectPt)>) -> Result<Vec<u8>, RenderError> {
+    encode_emf_with_raster_and_typography(scene, raster, ExportTypography::global_default(), None)
+}
+
+/// Encode a [`ChartScene`] together with an optional raster layer using an explicit
+/// [`ExportTypography`] and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`RenderError`] if dimensions/coordinates are invalid, buffer sizes mismatch, or output
+/// size or primitive count exceeds EMF bounds.
+pub fn encode_emf_with_raster_and_typography(
+    scene: &ChartScene,
+    raster: Option<(&RasterImage, RectPt)>,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<Vec<u8>, RenderError> {
     if scene.primitives.len() > MAX_EMF_PRIMITIVES {
         return Err(RenderError::EncodingFailed {
             message: format!("EMF scene primitive count {} exceeds maximum {MAX_EMF_PRIMITIVES}", scene.primitives.len()),
@@ -172,7 +202,7 @@ pub fn encode_emf_with_raster(scene: &ChartScene, raster: Option<(&RasterImage, 
     }
 
     for primitive in &scene.primitives {
-        writer.emit_primitive(primitive)?;
+        writer.emit_primitive(primitive, typography, fallbacks.as_deref_mut())?;
     }
     writer.restore_unclosed_clips()?;
     writer.cleanup_cached_handles()?;
@@ -330,10 +360,15 @@ impl EmfWriter {
         Ok(())
     }
 
-    fn emit_primitive(&mut self, primitive: &ScenePrimitive) -> Result<(), RenderError> {
+    fn emit_primitive(
+        &mut self,
+        primitive: &ScenePrimitive,
+        typography: &ExportTypography,
+        fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    ) -> Result<(), RenderError> {
         match primitive {
             ScenePrimitive::Path { path, fill, stroke, clip } => self.emit_path(path, *fill, *stroke, *clip),
-            ScenePrimitive::Text(text) => self.emit_text(text),
+            ScenePrimitive::Text(text) => self.emit_text(text, typography, fallbacks),
             ScenePrimitive::RasterImage(raster) => self.emit_raster_image(raster),
             ScenePrimitive::PushClip { rect } => self.push_clip(*rect),
             ScenePrimitive::PopClip => self.pop_clip(),

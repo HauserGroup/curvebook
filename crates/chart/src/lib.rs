@@ -22,6 +22,7 @@ pub mod xy;
 use curvebook_doc::{GraphKind, GraphSheet, GraphSpec, LayoutSheet, ProjectDocument};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{MarkerStyle, Rgba8};
+use curvebook_text::ExportTypography;
 pub use figure_style::{ResolvedFigureStyle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style, resolve_layout_figure_style};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
@@ -347,7 +348,7 @@ pub struct CompileOptions {
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] when required canvas dimensions or parameters are invalid.
 pub fn compile_graph(graph: &GraphSheet, doc: &ProjectDocument) -> Result<ChartScene, ChartError> {
-    compile_graph_with_options(graph, doc, &CompileOptions::default())
+    compile_graph_with_typography(graph, doc, &CompileOptions::default(), ExportTypography::bundled_only())
 }
 
 /// Compile a single [`GraphSheet`] within `doc` into a resolution-independent [`ChartScene`]
@@ -356,6 +357,20 @@ pub fn compile_graph(graph: &GraphSheet, doc: &ProjectDocument) -> Result<ChartS
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] when required canvas dimensions or parameters are invalid.
 pub fn compile_graph_with_options(graph: &GraphSheet, doc: &ProjectDocument, options: &CompileOptions) -> Result<ChartScene, ChartError> {
+    compile_graph_with_typography(graph, doc, options, ExportTypography::bundled_only())
+}
+
+/// Compile a single [`GraphSheet`] within `doc` into a resolution-independent [`ChartScene`]
+/// with explicit [`CompileOptions`] and [`ExportTypography`] (`R32.1`).
+///
+/// # Errors
+/// Returns [`ChartError::InvalidSpec`] when required canvas dimensions or parameters are invalid.
+pub fn compile_graph_with_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    options: &CompileOptions,
+    typography: &ExportTypography,
+) -> Result<ChartScene, ChartError> {
     let size = graph.spec.canvas_size_pt;
     if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 || size.height <= 0.0 {
         return Err(ChartError::InvalidSpec { message: format!("invalid graph canvas dimensions ({}, {})", size.width, size.height) });
@@ -363,14 +378,16 @@ pub fn compile_graph_with_options(graph: &GraphSheet, doc: &ProjectDocument, opt
     let mut scene = ChartScene::new(graph.id.as_str(), graph.title.clone(), size.width, size.height, graph.spec.paper_fill);
 
     match graph.spec.kind {
-        GraphKind::Xy => xy::compile_xy_graph_with_options(graph, doc, options, &mut scene)?,
-        GraphKind::Column | GraphKind::Grouped => column_grouped::compile_column_or_grouped_graph(graph, doc, &mut scene)?,
-        GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
-            survival_cat::compile_survival_or_categorical_graph(graph, doc, &mut scene)?;
+        GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
+        GraphKind::Column | GraphKind::Grouped => {
+            column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
         }
-        GraphKind::Histogram => histogram::compile_histogram_graph(graph, doc, &mut scene)?,
+        GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
+            survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
+        }
+        GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
         GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
-            multivariate_layout::compile_multivariate_or_diagnostic_graph(graph, doc, &mut scene)?;
+            multivariate_layout::compile_multivariate_or_diagnostic_graph_with_typography(graph, doc, &mut scene, typography)?;
         }
     }
 
@@ -408,11 +425,20 @@ pub fn compile_graph_with_options(graph: &GraphSheet, doc: &ProjectDocument, opt
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] when page dimensions are zero or non-finite.
 pub fn compile_layout(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<ChartScene, ChartError> {
+    compile_layout_with_typography(layout, doc, ExportTypography::bundled_only())
+}
+
+/// Compile a multi-panel [`LayoutSheet`] within `doc` into a physical-page [`ChartScene`]
+/// using `typography` (`R32.1`).
+///
+/// # Errors
+/// Returns [`ChartError::InvalidSpec`] when page dimensions are zero or non-finite.
+pub fn compile_layout_with_typography(layout: &LayoutSheet, doc: &ProjectDocument, typography: &ExportTypography) -> Result<ChartScene, ChartError> {
     let size = layout.spec.page_size_pt();
     if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 || size.height <= 0.0 {
         return Err(ChartError::InvalidSpec { message: format!("invalid layout page dimensions ({}, {})", size.width, size.height) });
     }
-    multivariate_layout::compile_layout_scene(layout, doc)
+    multivariate_layout::compile_layout_scene_with_typography(layout, doc, typography)
 }
 
 #[cfg(test)]

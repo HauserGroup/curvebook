@@ -308,6 +308,10 @@ impl EmfWriter {
     }
 }
 
+/// Normalize an optional CSS/scene font-family list to a Windows GDI `LOGFONTW.lfFaceName`.
+///
+/// Defaults to `"Arial"`, which is metrically identical to Liberation Sans (the bundled export
+/// sans-serif family) and universally installed on Windows and Microsoft Office.
 pub(super) fn normalize_emf_font_family(raw: Option<&str>) -> &str {
     let Some(list) = raw else {
         return "Arial";

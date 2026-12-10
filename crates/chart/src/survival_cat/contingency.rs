@@ -32,7 +32,12 @@ fn contingency_bar_width_override(spec: &GraphSpec, s_idx: usize) -> Option<f64>
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
-pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_contingency(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some(mat) = extract_contingency_matrix(graph, doc, &mut scene.warnings) else {
         scene.warnings.push(ChartWarning::new("empty_contingency_data", "no contingency counts found"));
         draw_empty_open_frame(scene);
@@ -68,7 +73,8 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
     let x_cat_positions: Vec<(f64, String)> = mat.category_labels.iter().enumerate().map(|(idx, lbl)| ((idx as f64) + 0.5, lbl.clone())).collect();
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
-    let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, mat.series_labels.iter().map(String::as_str), doc, info_id);
+    let legend_box_width_pt =
+        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, mat.series_labels.iter().map(String::as_str), doc, info_id, typography);
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
@@ -81,6 +87,7 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
             cat_y: None,
             margins: PlotMarginConfig { has_legend: !mat.series_labels.is_empty(), legend_box_width_pt, ..PlotMarginConfig::default() },
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -193,7 +200,7 @@ pub(super) fn compile_contingency(graph: &GraphSheet, doc: &ProjectDocument, sce
         .zip(mat.series_colors.iter())
         .map(|(lbl, &col)| LegendEntry { label: lbl.clone(), color: col, marker: None, dash: None, is_line: false })
         .collect();
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc);
+    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
     Ok(())
 }
 

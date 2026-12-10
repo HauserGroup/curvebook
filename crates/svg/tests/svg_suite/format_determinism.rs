@@ -366,8 +366,16 @@ fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
     let (hex_suffix, _) = after_id.split_once("-clip-0\"").ok_or("missing -clip-0 suffix")?;
     assert_eq!(hex_suffix.len(), 12, "expected 12-hex cb-<hex> prefix, got {hex_suffix:?}");
     assert!(hex_suffix.bytes().all(|b| b.is_ascii_hexdigit()), "expected hex prefix, got {hex_suffix:?}");
-    let legacy_svg_equivalent =
+    let mut legacy_svg_equivalent =
         svg.replace(&format!("cb-{hex_suffix}-clip-"), "clip-").replace(">0.00<", ">0<").replace(">0.50<", ">0.5<").replace(">1.00<", ">1<");
+    if !curvebook_text::EXPORT_FONTS.is_empty() {
+        assert!(
+            svg.contains("font-family=\"Liberation Sans, Arial, Helvetica, sans-serif\""),
+            "bundled export fonts must emit Liberation Sans font-family stack"
+        );
+        legacy_svg_equivalent = legacy_svg_equivalent
+            .replace("font-family=\"Liberation Sans, Arial, Helvetica, sans-serif\"", "font-family=\"Helvetica, Arial, sans-serif\"");
+    }
     assert_ne!(svg, legacy_svg_equivalent);
     assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L274.000 216.000\""));
     assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L56.000 32.000\""));

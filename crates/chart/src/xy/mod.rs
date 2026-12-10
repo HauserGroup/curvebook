@@ -15,8 +15,9 @@ use curvebook_math::{AxisScale, ConfidenceLevel};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
 use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::{quantile_sorted, quartiles_hinge, sorted_finite};
-use curvebook_text::{LocaleNumberPolicy, RichText, SpanWeight, format_axis_tick, measure_text_pt, parse_markup};
+use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, SpanWeight, format_axis_tick, measure_text_pt_with_typography, parse_markup};
 
+pub(crate) use series::compile_xy_graph_with_options_and_typography;
 pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 
 use crate::scales::{
@@ -114,15 +115,23 @@ impl SegmentedAxis {
         }
     }
 
-    pub(crate) fn preview_tick_labels(&self, policy: &LocaleNumberPolicy) -> Vec<String> {
+    pub(crate) fn preview_tick_labels(&self, policy: &LocaleNumberPolicy, typography: &ExportTypography) -> Vec<String> {
         if !self.show_tick_labels {
             return Vec::new();
         }
         let mut dummy = Vec::new();
         let mut out = Vec::new();
         for seg in &self.segments {
-            let (majors, _) =
-                compute_segment_major_ticks_with_labels(seg, self.is_horizontal, self.tick_angle_deg, self.tick_format, policy, false, &mut dummy);
+            let (majors, _) = compute_segment_major_ticks_with_labels(
+                seg,
+                self.is_horizontal,
+                self.tick_angle_deg,
+                self.tick_format,
+                policy,
+                false,
+                &mut dummy,
+                typography,
+            );
             for (_, _, rich) in majors {
                 out.push(rich.plain_text());
             }
@@ -197,9 +206,14 @@ pub(crate) fn estimate_y_preview_span(graph: &GraphSheet, scene: &ChartScene, to
 }
 
 /// Collect formatted preview labels (including any additional ticks) for `y_axis`.
-pub(crate) fn preview_y_ticks_for_axis(graph: &GraphSheet, doc: &ProjectDocument, y_axis: &SegmentedAxis) -> Vec<(f64, String)> {
+pub(crate) fn preview_y_ticks_for_axis(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    y_axis: &SegmentedAxis,
+    typography: &ExportTypography,
+) -> Vec<(f64, String)> {
     let policy = LocaleNumberPolicy::default();
-    let mut labels = y_axis.preview_tick_labels(&policy);
+    let mut labels = y_axis.preview_tick_labels(&policy, typography);
     if !graph.spec.y_axis.additional_ticks.is_empty() {
         let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id));
         for t in add {
@@ -223,6 +237,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
     fit_summary_w_pt: Option<f64>,
     y_ticks: &[(f64, String)],
+    typography: &ExportTypography,
 ) {
     let w = scene.width_pt;
     let h = scene.height_pt;
@@ -260,6 +275,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
             legend_box_width_pt: right_gutter_w,
             ..crate::survival_cat::PlotMarginConfig::default()
         },
+        typography,
     );
     let measured_left = scene.plot_rect_pt.x;
 
@@ -662,6 +678,7 @@ pub(crate) struct ChromeAxes<'a> {
 }
 
 /// Emit axes, frames, ticks, break marks, thresholds, and axis titles shared across cartesian figures.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_cartesian_chrome(
     scene: &mut ChartScene,
     graph: &GraphSheet,
@@ -670,12 +687,25 @@ pub(crate) fn render_cartesian_chrome(
     y_axis: &SegmentedAxis,
     y2_axis: Option<&SegmentedAxis>,
     categorical_x_ticks: Option<&[(f64, String)]>,
+    typography: &ExportTypography,
 ) {
-    render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: x_axis, y: y_axis, y2: y2_axis, cat_x: categorical_x_ticks, cat_y: None });
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: x_axis, y: y_axis, y2: y2_axis, cat_x: categorical_x_ticks, cat_y: None },
+        typography,
+    );
 }
 
 /// Emit axes, frames, ticks (with optional X or Y categorical labels), break marks, thresholds, and titles.
-pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &GraphSheet, doc: &ProjectDocument, axes: &ChromeAxes<'_>) {
+pub(crate) fn render_cartesian_chrome_full(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    axes: &ChromeAxes<'_>,
+    typography: &ExportTypography,
+) {
     let x_axis = axes.x;
     let y_axis = axes.y;
     let y2_axis = axes.y2;
@@ -732,7 +762,8 @@ pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &Graph
         (r.bottom() + offset, r.x - offset)
     };
 
-    let x_major_pts = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, x_spine_y, x_axis, axes.cat_x, &policy, &style);
+    let x_ctx = XTickAxisCtx { spine_y: x_spine_y, axis: x_axis, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
+    let x_major_pts = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, &x_ctx);
     if !x_add.is_empty() {
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, x_axis.stroke_width_pt.max(0.75));
         emit_additional_x_tick_primitives(
@@ -745,7 +776,8 @@ pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &Graph
             &mut scene.primitives,
         );
     }
-    let left_y_ctx = YTickAxisCtx { spine_x: y_spine_x, is_left: true, axis: y_axis, categorical_ticks: axes.cat_y, policy: &policy, style: &style };
+    let left_y_ctx =
+        YTickAxisCtx { spine_x: y_spine_x, is_left: true, axis: y_axis, categorical_ticks: axes.cat_y, policy: &policy, style: &style, typography };
     let y_major_pts = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &left_y_ctx);
     if !y_add.is_empty() {
         let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y_axis.stroke_width_pt.max(0.75));
@@ -765,7 +797,8 @@ pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &Graph
         );
     }
     if let Some(y2) = y2_axis {
-        let right_y_ctx = YTickAxisCtx { spine_x: r.right(), is_left: false, axis: y2, categorical_ticks: None, policy: &policy, style: &style };
+        let right_y_ctx =
+            YTickAxisCtx { spine_x: r.right(), is_left: false, axis: y2, categorical_ticks: None, policy: &policy, style: &style, typography };
         let _ = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &right_y_ctx);
         if !y2_add.is_empty() {
             let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y2.stroke_width_pt.max(0.75));
@@ -815,7 +848,7 @@ pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &Graph
     }
     if !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
-        let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, style.axis_title_pt);
+        let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, style.axis_title_pt, typography);
         let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };
         let min_x = (title_left_ext + 3.0).min(r.x * 0.5);
         let max_x = (r.x - title_right_ext - 2.0).max(min_x);
@@ -1033,15 +1066,17 @@ fn emit_break_ornament(
     }
 }
 
-fn emit_x_ticks(
-    primitives: &mut Vec<ScenePrimitive>,
-    warnings: &mut Vec<ChartWarning>,
+struct XTickAxisCtx<'a> {
     spine_y: f64,
-    axis: &SegmentedAxis,
-    categorical_ticks: Option<&[(f64, String)]>,
-    policy: &LocaleNumberPolicy,
-    style: &crate::ResolvedFigureStyle,
-) -> Vec<f64> {
+    axis: &'a SegmentedAxis,
+    categorical_ticks: Option<&'a [(f64, String)]>,
+    policy: &'a LocaleNumberPolicy,
+    style: &'a crate::ResolvedFigureStyle,
+    typography: &'a ExportTypography,
+}
+
+fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWarning>, ctx: &XTickAxisCtx<'_>) -> Vec<f64> {
+    let XTickAxisCtx { spine_y, axis, categorical_ticks, policy, style, typography } = *ctx;
     let tick_stroke = StrokePaint::solid(Rgba8::BLACK, axis.stroke_width_pt.max(0.75));
     let major_span = tick_span_offsets(axis.tick_direction, style.tick_length_pt, 1.0);
     let minor_span = tick_span_offsets(axis.tick_direction, 2.2, 1.0);
@@ -1075,7 +1110,8 @@ fn emit_x_ticks(
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings);
+        let (majors, minors) =
+            compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings, typography);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(x_pt) = seg.map_strict(m) {
@@ -1121,6 +1157,7 @@ struct YTickAxisCtx<'a> {
     categorical_ticks: Option<&'a [(f64, String)]>,
     policy: &'a LocaleNumberPolicy,
     style: &'a crate::ResolvedFigureStyle,
+    typography: &'a ExportTypography,
 }
 
 fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWarning>, ctx: &YTickAxisCtx<'_>) -> Vec<f64> {
@@ -1162,7 +1199,8 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings);
+        let (majors, minors) =
+            compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings, ctx.typography);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(y_pt) = seg.map_strict(m) {
@@ -1247,8 +1285,9 @@ pub(crate) fn render_legend_and_annotations(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     legend_items: &[LegendItem],
+    typography: &ExportTypography,
 ) -> Result<(), ChartError> {
-    let _ = render_legend_and_annotations_with_offset(scene, graph, doc, legend_items, 0.0)?;
+    let _ = render_legend_and_annotations_with_offset(scene, graph, doc, legend_items, 0.0, typography)?;
     Ok(())
 }
 
@@ -1258,11 +1297,12 @@ pub(crate) fn render_legend_and_annotations_with_offset(
     doc: &ProjectDocument,
     legend_items: &[LegendItem],
     outside_right_offset_pt: f64,
+    typography: &ExportTypography,
 ) -> Result<Option<RectPt>, ChartError> {
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let mut budget = crate::scales::AnnotationBudget::default();
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    crate::scales::render_annotations_with_budget(&graph.spec.annotations, doc, info_id, &style, &mut budget, scene)?;
+    crate::scales::render_annotations_with_budget(&graph.spec.annotations, doc, info_id, &style, &mut budget, scene, typography)?;
     let mut legend_bounds = None;
     if graph.spec.legend.visible && !legend_items.is_empty() {
         let entries: Vec<crate::scales::LegendEntry> = legend_items.iter().map(legend_item_to_entry).collect();
@@ -1284,6 +1324,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
                 below_axis_offset_pt,
             },
             scene,
+            typography,
         );
     }
     Ok(legend_bounds)
@@ -1421,6 +1462,7 @@ fn compute_embedded_col_xs(
     bold_headers: bool,
     max_data_rows: usize,
     font_pt: f64,
+    typography: &ExportTypography,
 ) -> (Vec<f64>, Vec<f64>) {
     let mut desired_widths = vec![24.0_f64; prepared.total_vis_cols];
     if prepared.show_row_col {
@@ -1428,20 +1470,23 @@ fn compute_embedded_col_xs(
             .row_labels
             .iter()
             .take(max_data_rows)
-            .map(|l| measure_text_pt(&embedded_table_rich(l, bold_headers), font_pt).width_pt + 10.0)
+            .map(|l| measure_text_pt_with_typography(&embedded_table_rich(l, bold_headers), font_pt, typography, None).width_pt + 10.0)
             .fold(24.0_f64, f64::max);
         desired_widths[0] = w;
     }
     let dc_offset = usize::from(prepared.show_row_col);
     for c in 0..prepared.data_col_count {
         let mut w = if prepared.show_hdr_row {
-            prepared.headers.get(c).map_or(24.0, |h| measure_text_pt(&embedded_table_rich(h, bold_headers), font_pt).width_pt + 10.0)
+            prepared
+                .headers
+                .get(c)
+                .map_or(24.0, |h| measure_text_pt_with_typography(&embedded_table_rich(h, bold_headers), font_pt, typography, None).width_pt + 10.0)
         } else {
             24.0
         };
         for r in 0..max_data_rows {
             if let Some(cell) = prepared.rows.get(r).and_then(|row| row.get(c)) {
-                w = w.max(measure_text_pt(&embedded_table_rich(cell, false), font_pt).width_pt + 10.0);
+                w = w.max(measure_text_pt_with_typography(&embedded_table_rich(cell, false), font_pt, typography, None).width_pt + 10.0);
             }
         }
         if let Some(slot) = desired_widths.get_mut(dc_offset + c) {
@@ -1461,11 +1506,12 @@ fn compute_embedded_col_xs(
 }
 
 /// Shared multi-column embedded table renderer used by all graph annotations and layout live tables.
-pub(crate) fn render_styled_embedded_table(
+pub(crate) fn render_styled_embedded_table_with_typography(
     scene: &mut ChartScene,
     doc: &ProjectDocument,
     spec: &EmbeddedTableDrawSpec<'_>,
     extra_table_work: Option<&mut usize>,
+    typography: &ExportTypography,
 ) -> Result<(), ChartError> {
     let bounds = spec.bounds;
     if !bounds.x.is_finite()
@@ -1517,7 +1563,7 @@ pub(crate) fn render_styled_embedded_table(
     }
 
     let dc_offset = usize::from(show_row_col);
-    let (col_widths, col_xs) = compute_embedded_col_xs(bounds, &prepared, style.bold_headers, max_data_rows, font_pt);
+    let (col_widths, col_xs) = compute_embedded_col_xs(bounds, &prepared, style.bold_headers, max_data_rows, font_pt, typography);
 
     scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
     if let Some(bg) = style.fill_color {

@@ -197,6 +197,7 @@ fn emit_volcano_legend_or_counts(
     labels: (String, String, String),
     colors: (Rgba8, Rgba8, Rgba8),
     show_hit_counts: bool,
+    typography: &curvebook_text::ExportTypography,
 ) {
     let (up_lbl, down_lbl, ns_lbl) = labels;
     let (up_col, down_col, ns_col) = colors;
@@ -225,7 +226,7 @@ fn emit_volcano_legend_or_counts(
                 is_line: false,
             },
         ];
-        draw_legend_entries(scene, &frame_graph.spec, &entries, doc);
+        draw_legend_entries(scene, &frame_graph.spec, &entries, doc, typography);
     } else if show_hit_counts {
         let style = crate::resolve_figure_style(doc, &frame_graph.spec);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -239,7 +240,12 @@ fn emit_volcano_legend_or_counts(
     }
 }
 
-pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(in crate::multivariate_layout) fn compile_volcano(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let mut extracted = extract_volcano_points(graph, doc, &mut scene.warnings);
     if extracted.points.is_empty() {
         return emit_empty_diagnostic(scene, "empty_volcano", "no fold-change / p-value observations for volcano plot");
@@ -304,8 +310,13 @@ pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &
     let up_lbl = if volc.show_hit_counts { format!("Up ({n_up})") } else { String::from("Up") };
     let down_lbl = if volc.show_hit_counts { format!("Down ({n_down})") } else { String::from("Down") };
     let ns_lbl = if volc.show_hit_counts { format!("Below threshold ({n_ns})") } else { String::from("Below threshold") };
-    let legend_box_width_pt =
-        crate::scales::auto_legend_box_width_pt(&frame_graph.spec.legend, [up_lbl.as_str(), down_lbl.as_str(), ns_lbl.as_str()], doc, None);
+    let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(
+        &frame_graph.spec.legend,
+        [up_lbl.as_str(), down_lbl.as_str(), ns_lbl.as_str()],
+        doc,
+        None,
+        typography,
+    );
 
     let y_hi = (y_max.max(p_thresh + 0.5)) * 1.1;
     let (x_axis, y_axis) = layout_diag_xy_frame(
@@ -315,6 +326,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &
         (-x_abs, x_abs),
         (0.0_f64.min(y_min), y_hi),
         PlotMarginConfig { has_legend: frame_graph.spec.legend.visible, legend_box_width_pt, ..PlotMarginConfig::default() },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -416,8 +428,8 @@ pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &
     }
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    emit_volcano_labels(scene, graph, &style, &pts, &classes, &mapped_xy, r);
-    emit_volcano_legend_or_counts(scene, &frame_graph, doc, (up_lbl, down_lbl, ns_lbl), (up_col, down_col, ns_col), volc.show_hit_counts);
+    emit_volcano_labels(scene, graph, &style, VolcanoLabelData { pts: &pts, classes: &classes, mapped_xy: &mapped_xy }, r, typography);
+    emit_volcano_legend_or_counts(scene, &frame_graph, doc, (up_lbl, down_lbl, ns_lbl), (up_col, down_col, ns_col), volc.show_hit_counts, typography);
 
     Ok(())
 }
@@ -500,15 +512,21 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
     }))
 }
 
+struct VolcanoLabelData<'a> {
+    pts: &'a [VolcanoPoint],
+    classes: &'a [VolcanoClass],
+    mapped_xy: &'a [Option<(f64, f64)>],
+}
+
 fn emit_volcano_labels(
     scene: &mut ChartScene,
     graph: &GraphSheet,
     style: &crate::ResolvedFigureStyle,
-    pts: &[VolcanoPoint],
-    classes: &[VolcanoClass],
-    mapped_xy: &[Option<(f64, f64)>],
+    data: VolcanoLabelData<'_>,
     plot_rect: RectPt,
+    typography: &curvebook_text::ExportTypography,
 ) {
+    let VolcanoLabelData { pts, classes, mapped_xy } = data;
     let volc = &graph.spec.volcano;
     if volc.label_mode == VolcanoLabelMode::None {
         return;
@@ -613,7 +631,7 @@ fn emit_volcano_labels(
         let Some(ref lbl) = pts[idx].diag.label else {
             continue;
         };
-        let tm = text_metrics(lbl, font_size_pt);
+        let tm = text_metrics(lbl, font_size_pt, typography);
         repel_inputs.push(RepelLabelInput {
             anchor_pt: PointPt::new(px, py),
             width_pt: tm.width_pt + 2.0,
@@ -983,6 +1001,7 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let Some(BlandAltmanData { points: pts, bias, loa_lo, loa_hi, loa_lo_label, loa_hi_label, percent_difference }) =
         extract_bland_altman_data(graph, doc, &mut scene.warnings)
@@ -1002,8 +1021,15 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
         if percent_difference { "Percent Difference (%)" } else { "Difference (A - B)" },
         true,
     );
-    let (x_axis, y_axis) =
-        layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(
+        scene,
+        &frame_graph,
+        doc,
+        (x_min - x_pad, x_max + x_pad),
+        (y_min - y_pad, y_max + y_pad),
+        PlotMarginConfig::default(),
+        typography,
+    );
 
     let r = scene.plot_rect_pt;
     emit_diag_scatter_points(

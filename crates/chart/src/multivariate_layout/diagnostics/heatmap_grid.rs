@@ -119,6 +119,7 @@ pub(super) struct HeatmapLabelMetrics {
     pub(super) col_lbl_proj_h: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn measure_heatmap_labels(
     lbl_spec: HeatmapLabelSpec,
     row_labels: &[String],
@@ -127,10 +128,11 @@ pub(super) fn measure_heatmap_labels(
     n_cols: usize,
     horiz_h: f64,
     min_rot_h: f64,
+    typography: &curvebook_text::ExportTypography,
 ) -> HeatmapLabelMetrics {
     let max_row_lbl_w = match lbl_spec.row_labels {
-        HeatmapRowLabelMode::RowTitles => row_labels.iter().map(|l| text_metrics(l, 7.5).width_pt).fold(0.0_f64, f64::max),
-        HeatmapRowLabelMode::RowNumbers => text_metrics(&format!("{n_rows}"), 7.5).width_pt,
+        HeatmapRowLabelMode::RowTitles => row_labels.iter().map(|l| text_metrics(l, 7.5, typography).width_pt).fold(0.0_f64, f64::max),
+        HeatmapRowLabelMode::RowNumbers => text_metrics(&format!("{n_rows}"), 7.5, typography).width_pt,
         HeatmapRowLabelMode::None => 0.0,
     };
     let resolved_col_labels: Vec<String> = match lbl_spec.column_labels {
@@ -138,7 +140,7 @@ pub(super) fn measure_heatmap_labels(
         HeatmapColumnLabelMode::ColumnLetters => (0..n_cols).map(spreadsheet_column_letters).collect(),
         HeatmapColumnLabelMode::None => Vec::new(),
     };
-    let max_col_lbl_w = resolved_col_labels.iter().map(|l| text_metrics(l, 7.5).width_pt).fold(0.0_f64, f64::max);
+    let max_col_lbl_w = resolved_col_labels.iter().map(|l| text_metrics(l, 7.5, typography).width_pt).fold(0.0_f64, f64::max);
     let col_lbl_proj_h = if lbl_spec.column_labels == HeatmapColumnLabelMode::None || resolved_col_labels.is_empty() {
         0.0
     } else {

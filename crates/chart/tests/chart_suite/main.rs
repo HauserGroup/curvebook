@@ -11,6 +11,7 @@ mod column_summary_modes;
 mod diagnostics_and_distributions;
 mod equations_and_overlays;
 mod estimation_plot;
+mod export_typography;
 mod histogram_chart;
 mod legacy_scene_equivalence;
 mod point_brushing_preflight;

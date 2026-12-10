@@ -17,6 +17,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use curvebook_chart::{ChartScene, FillPaint, FillRule, Path2D, RectPt, ScenePrimitive, StrokePaint};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{CanvasPreviewFilter, Rgba8, simulate_preview_filter};
+use curvebook_text::{ExportFallbackEvent, ExportTypography};
 use serde::{Deserialize, Serialize};
 
 use crate::RenderTargetSpec;
@@ -451,6 +452,21 @@ pub fn render_scene(scene: &ChartScene, target: RenderTargetSpec) -> Result<Rast
 /// # Errors
 /// Returns [`RenderError::InvalidTarget`] when `target` or scene bounds are invalid.
 pub fn render_scene_with_options(scene: &ChartScene, target: RenderTargetSpec, options: RenderOptions) -> Result<RasterImage, RenderError> {
+    render_scene_with_options_and_typography(scene, target, options, ExportTypography::global_default(), None)
+}
+
+/// Rasterize `scene` into an RGBA pixel buffer using explicit [`RenderOptions`],
+/// [`ExportTypography`], and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`RenderError::InvalidTarget`] when `target` or scene bounds are invalid.
+pub fn render_scene_with_options_and_typography(
+    scene: &ChartScene,
+    target: RenderTargetSpec,
+    options: RenderOptions,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<RasterImage, RenderError> {
     if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
         return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
     }
@@ -492,7 +508,7 @@ pub fn render_scene_with_options(scene: &ChartScene, target: RenderTargetSpec, o
             }
             ScenePrimitive::Text(text) => {
                 if !active_clip.is_empty() {
-                    render_text(&mut img, text, sx, sy, active_clip, &mut scratch);
+                    render_text(&mut img, text, (sx, sy), active_clip, typography, fallbacks.as_deref_mut(), &mut scratch);
                 }
             }
             ScenePrimitive::RasterImage(raster) => {

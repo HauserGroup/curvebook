@@ -1,90 +1,263 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 use std::sync::OnceLock;
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::glyph_paths::outline_visual_rich_text_rotated_with_fonts_and_ttf;
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark};
 use curvebook_text::{
-    BUNDLED_FONTS, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, SystemFontSet, TrueTypeFont, TrueTypeFontInfo,
-    effective_span_scale, is_invisible_ignorable_char,
+    ExportFallbackEvent, ExportTypography, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, TrueTypeFont, TrueTypeFontInfo,
+    effective_span_scale, is_invisible_ignorable_char, outline_visual_rich_text_rotated_with_typography,
 };
 use unicode_normalization::UnicodeNormalization;
 
-use super::{MAX_PDF_OUTPUT_BYTES, PdfError, PdfExportOptions, compress_slice_bounded, write_pdf_obj, write_pdf_stream_obj};
+use super::{MAX_PDF_OUTPUT_BYTES, PdfError, compress_slice_bounded, write_pdf_obj, write_pdf_stream_obj};
 
-pub(super) struct EmbeddedTrueTypeFont<'a> {
-    raw_bytes: &'a [u8],
-    parsed: TrueTypeFont<'a>,
-    info: TrueTypeFontInfo,
-    ps_name: String,
+/// Canonical 4-slot static font style index for embedded PDF TrueType faces (`R32.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum EmbeddedStyleSlot {
+    Regular = 0,
+    Bold = 1,
+    Italic = 2,
+    BoldItalic = 3,
 }
 
-pub(super) struct CachedBundledPdfFont {
-    raw_bytes: &'static [u8],
-    parsed: TrueTypeFont<'static>,
-    info: TrueTypeFontInfo,
-    ps_name: String,
-    compressed: Vec<u8>,
-}
+impl EmbeddedStyleSlot {
+    pub(super) const ALL: [Self; 4] = [Self::Regular, Self::Bold, Self::Italic, Self::BoldItalic];
 
-pub(super) enum EmbeddedTrueTypeSource<'a> {
-    Cached(&'static CachedBundledPdfFont),
-    Custom(Box<EmbeddedTrueTypeFont<'a>>),
-}
-
-impl<'a> EmbeddedTrueTypeSource<'a> {
-    pub(super) fn raw_bytes(&self) -> &[u8] {
-        match self {
-            Self::Cached(c) => c.raw_bytes,
-            Self::Custom(f) => f.raw_bytes,
+    pub(super) const fn from_style(weight: SpanWeight, slope: SpanSlope) -> Self {
+        match (weight, slope) {
+            (SpanWeight::Regular, SpanSlope::Upright) => Self::Regular,
+            (SpanWeight::Bold, SpanSlope::Upright) => Self::Bold,
+            (SpanWeight::Regular, SpanSlope::Italic) => Self::Italic,
+            (SpanWeight::Bold, SpanSlope::Italic) => Self::BoldItalic,
         }
     }
 
-    pub(super) fn parsed(&self) -> &TrueTypeFont<'_> {
+    pub(super) const fn weight(self) -> SpanWeight {
         match self {
-            Self::Cached(c) => &c.parsed,
-            Self::Custom(f) => &f.parsed,
+            Self::Regular | Self::Italic => SpanWeight::Regular,
+            Self::Bold | Self::BoldItalic => SpanWeight::Bold,
         }
+    }
+
+    pub(super) const fn slope(self) -> SpanSlope {
+        match self {
+            Self::Regular | Self::Bold => SpanSlope::Upright,
+            Self::Italic | Self::BoldItalic => SpanSlope::Italic,
+        }
+    }
+
+    pub(super) const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(super) const fn pdf_font_id(self) -> PdfFontId {
+        match self {
+            Self::Regular => PdfFontId::EmbeddedRegular,
+            Self::Bold => PdfFontId::EmbeddedBold,
+            Self::Italic => PdfFontId::EmbeddedItalic,
+            Self::BoldItalic => PdfFontId::EmbeddedBoldItalic,
+        }
+    }
+}
+
+pub(super) struct EmbeddedTrueTypeFace<'a> {
+    raw_bytes: &'a [u8],
+    info: TrueTypeFontInfo,
+    ps_name: String,
+    canonical_font_id: PdfFontId,
+    is_natively_bold: bool,
+    is_natively_italic: bool,
+    precompressed: Option<&'static [u8]>,
+}
+
+impl EmbeddedTrueTypeFace<'_> {
+    pub(super) fn raw_bytes(&self) -> &[u8] {
+        self.raw_bytes
     }
 
     pub(super) fn info(&self) -> &TrueTypeFontInfo {
-        match self {
-            Self::Cached(c) => &c.info,
-            Self::Custom(f) => &f.info,
-        }
+        &self.info
     }
 
     pub(super) fn ps_name(&self) -> &str {
-        match self {
-            Self::Cached(c) => &c.ps_name,
-            Self::Custom(f) => &f.ps_name,
-        }
+        &self.ps_name
     }
 
-    pub(super) fn precompressed(&self) -> Option<&'static [u8]> {
-        match self {
-            Self::Cached(c) => Some(c.compressed.as_slice()),
-            Self::Custom(_) => None,
-        }
+    pub(super) const fn canonical_font_id(&self) -> PdfFontId {
+        self.canonical_font_id
+    }
+
+    pub(super) const fn is_natively_bold(&self) -> bool {
+        self.is_natively_bold
+    }
+
+    pub(super) const fn is_natively_italic(&self) -> bool {
+        self.is_natively_italic
+    }
+
+    pub(super) const fn precompressed(&self) -> Option<&'static [u8]> {
+        self.precompressed
+    }
+
+    /// Look up the TrueType glyph ID, quantized advance width in ems, and 1000-unit PDF `/W` width
+    /// (rounded to 3 decimal places in glyph space) for `ch`.
+    ///
+    /// Both PDF `/W` entries and cursor/anchor placement use the exact same quantized width so
+    /// layout never drifts from PDF viewer glyph painting across long runs.
+    /// Returns `None` when `ch` is unmapped (`.notdef` / GID 0) in this face's Unicode `cmap`.
+    pub(super) fn lookup_unicode_glyph(&self, ch: char) -> Option<(u16, f64, f64)> {
+        let ttf = TrueTypeFont::parse(self.raw_bytes)?;
+        let gid = ttf.glyph_id(ch)?;
+        let adv_em = ttf.advance_em_for_gid(gid)?;
+        let w_1000 = quantize_pdf_width_1000(adv_em);
+        Some((gid, w_1000 / 1000.0, w_1000))
+    }
+
+    /// Default 1000-unit advance width (`/DW`) for CIDFontType2 (`.notdef` advance or `556` fallback).
+    pub(super) fn default_width_1000(&self) -> f64 {
+        TrueTypeFont::parse(self.raw_bytes).and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556.0, quantize_pdf_width_1000)
     }
 }
 
-fn cached_bundled_pdf_font() -> Option<&'static CachedBundledPdfFont> {
-    static CACHED: OnceLock<Option<CachedBundledPdfFont>> = OnceLock::new();
-    CACHED
-        .get_or_init(|| {
-            let (raw_bytes, parsed, info) = BUNDLED_FONTS.iter().find_map(|&(_, bytes)| {
-                let entry = parse_embedded_sfnt(bytes)?;
-                entry.2.allows_document_embedding().then_some(entry)
-            })?;
-            let ps_name = sanitize_pdf_font_name(&info.postscript_name, &info.family_name);
-            let compressed = compress_slice_bounded(raw_bytes, MAX_PDF_OUTPUT_BYTES, "embedded PDF font").ok()?;
-            Some(CachedBundledPdfFont { raw_bytes, parsed, info, ps_name, compressed })
-        })
-        .as_ref()
+fn quantize_pdf_width_1000(adv_em: f64) -> f64 {
+    ((adv_em * 1000.0).clamp_or_lo(0.0, 65_535.0) * 1000.0).round() / 1000.0
 }
 
-fn is_truetype_sfnt(bytes: &[u8]) -> bool {
+fn format_pdf_width_1000(out: &mut String, w_1000: f64) {
+    let millis = (w_1000 * 1000.0).round();
+    if !millis.is_finite() || millis <= 0.0 {
+        out.push('0');
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = millis as u64;
+    let int_part = m / 1000;
+    let frac_part = m % 1000;
+    if frac_part == 0 {
+        let _ = write!(out, "{int_part}");
+    } else if frac_part.is_multiple_of(100) {
+        let _ = write!(out, "{int_part}.{}", frac_part / 100);
+    } else if frac_part.is_multiple_of(10) {
+        let _ = write!(out, "{int_part}.{:02}", frac_part / 10);
+    } else {
+        let _ = write!(out, "{int_part}.{frac_part:03}");
+    }
+}
+
+/// Per-face CID allocation recorded across pages for emitting `/CIDToGIDMap`, `/W`, and
+/// `/ToUnicode` (`R32.2`).
+///
+/// Sequential 16-bit CIDs starting at `1` are keyed by `(gid, char)` so distinct Unicode scalars
+/// sharing a single TrueType glyph (such as `µ` U+00B5 and `μ` U+03BC) receive distinct CIDs,
+/// map to the same GID in `/CIDToGIDMap`, and preserve their exact Unicode scalar in `/ToUnicode`.
+pub(super) struct EmbeddedFaceUsage {
+    key_to_cid: BTreeMap<(u16, char), u16>,
+    /// Sorted map from allocated `cid` (`>= 1`) -> `(gid, width_1000, unicode_scalar)`.
+    pub(super) cid_map: BTreeMap<u16, (u16, f64, char)>,
+    next_cid: u16,
+}
+
+impl Default for EmbeddedFaceUsage {
+    fn default() -> Self {
+        Self { key_to_cid: BTreeMap::new(), cid_map: BTreeMap::new(), next_cid: 1 }
+    }
+}
+
+impl EmbeddedFaceUsage {
+    pub(super) fn allocate(&mut self, gid: u16, width_1000: f64, ch: char) -> Result<u16, PdfError> {
+        if let Some(&cid) = self.key_to_cid.get(&(gid, ch)) {
+            return Ok(cid);
+        }
+        if self.next_cid == 0 {
+            return Err(PdfError::ResourceLimit { message: String::from("embedded PDF font exceeded 65,535 distinct (glyph, Unicode) CID entries") });
+        }
+        let cid = self.next_cid;
+        self.next_cid = self.next_cid.wrapping_add(1);
+        self.key_to_cid.insert((gid, ch), cid);
+        self.cid_map.insert(cid, (gid, width_1000, ch));
+        Ok(cid)
+    }
+}
+
+/// Deduplicated embedded TrueType faces for the up to 4 style slots (`Regular`, `Bold`, `Italic`,
+/// `BoldItalic`) resolved from an [`ExportTypography`].
+pub(super) struct EmbeddedPdfFonts<'a> {
+    faces: Vec<EmbeddedTrueTypeFace<'a>>,
+    slot_face: [Option<usize>; 4],
+}
+
+impl<'a> EmbeddedPdfFonts<'a> {
+    pub(super) const fn empty() -> Self {
+        Self { faces: Vec::new(), slot_face: [None; 4] }
+    }
+
+    pub(super) fn faces(&self) -> &[EmbeddedTrueTypeFace<'a>] {
+        &self.faces
+    }
+
+    pub(super) fn face_for_style(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&EmbeddedTrueTypeFace<'a>> {
+        let slot = EmbeddedStyleSlot::from_style(weight, slope);
+        let idx = (*self.slot_face.get(slot.index())?)?;
+        self.faces.get(idx)
+    }
+
+    pub(super) fn face_index_for_font_id(&self, font: PdfFontId) -> Option<usize> {
+        self.faces.iter().position(|f| f.canonical_font_id == font)
+    }
+}
+
+struct CachedBundledPdfFace {
+    raw_bytes: &'static [u8],
+    info: TrueTypeFontInfo,
+    ps_name: String,
+    canonical_font_id: PdfFontId,
+    is_natively_bold: bool,
+    is_natively_italic: bool,
+    compressed: Vec<u8>,
+}
+
+struct CachedBundledPdfFonts {
+    faces: Vec<CachedBundledPdfFace>,
+    slot_face: [Option<usize>; 4],
+}
+
+fn cached_bundled_pdf_faces() -> &'static CachedBundledPdfFonts {
+    static CACHED: OnceLock<CachedBundledPdfFonts> = OnceLock::new();
+    CACHED.get_or_init(|| {
+        let typography = ExportTypography::bundled_only();
+        let Ok(resolved) = resolve_embedded_pdf_fonts_uncached(typography, MAX_PDF_OUTPUT_BYTES) else {
+            return CachedBundledPdfFonts { faces: Vec::new(), slot_face: [None; 4] };
+        };
+        let mut faces = Vec::with_capacity(resolved.faces.len());
+        let mut slot_remap: Vec<Option<usize>> = Vec::with_capacity(resolved.faces.len());
+        for face in resolved.faces {
+            let Ok(compressed) = compress_slice_bounded(face.raw_bytes, MAX_PDF_OUTPUT_BYTES, "embedded PDF font") else {
+                slot_remap.push(None);
+                continue;
+            };
+            let new_idx = faces.len();
+            faces.push(CachedBundledPdfFace {
+                raw_bytes: face.raw_bytes,
+                info: face.info,
+                ps_name: face.ps_name,
+                canonical_font_id: face.canonical_font_id,
+                is_natively_bold: face.is_natively_bold,
+                is_natively_italic: face.is_natively_italic,
+                compressed,
+            });
+            slot_remap.push(Some(new_idx));
+        }
+        let mut slot_face = [None; 4];
+        for (dst, src) in slot_face.iter_mut().zip(resolved.slot_face.iter()) {
+            *dst = src.and_then(|old_idx| slot_remap.get(old_idx).copied().flatten());
+        }
+        CachedBundledPdfFonts { faces, slot_face }
+    })
+}
+
+pub(super) fn is_truetype_sfnt(bytes: &[u8]) -> bool {
     bytes.get(0..4).is_some_and(|tag| tag == [0x00, 0x01, 0x00, 0x00] || tag == b"true")
 }
 
@@ -100,63 +273,260 @@ fn sanitize_pdf_font_name(primary: &str, fallback: &str) -> String {
     if !fb.is_empty() { fb } else { String::from("CurveBookEmbedded") }
 }
 
-fn parse_embedded_sfnt(bytes: &[u8]) -> Option<(&[u8], TrueTypeFont<'_>, TrueTypeFontInfo)> {
+fn parse_embedded_sfnt(bytes: &[u8]) -> Option<(&[u8], TrueTypeFontInfo)> {
     if !is_truetype_sfnt(bytes) {
         return None;
     }
     let parsed = TrueTypeFont::parse_checked(bytes).ok()?;
     let info = parsed.inspect_info().ok()?;
-    Some((bytes, parsed, info))
+    Some((bytes, info))
 }
 
-pub(super) fn resolve_embedded_truetype(options: &PdfExportOptions, max_raw_bytes: usize) -> Result<Option<EmbeddedTrueTypeSource<'_>>, PdfError> {
-    if let Some(bytes) = options.embedded_truetype_font.as_deref() {
-        if bytes.len() > max_raw_bytes {
+fn resolve_embedded_pdf_fonts_uncached<'a>(typography: &'a ExportTypography, max_raw_bytes: usize) -> Result<EmbeddedPdfFonts<'a>, PdfError> {
+    if !typography.has_primary_face() {
+        return Ok(EmbeddedPdfFonts::empty());
+    }
+
+    let mut faces: Vec<EmbeddedTrueTypeFace<'a>> = Vec::new();
+    let mut slot_face: [Option<usize>; 4] = [None; 4];
+
+    for slot in EmbeddedStyleSlot::ALL {
+        let weight = slot.weight();
+        let slope = slot.slope();
+        let Some((raw_bytes, sfnt_offset)) = typography.primary_face_bytes(weight, slope) else {
+            continue;
+        };
+        if sfnt_offset != 0 || !is_truetype_sfnt(raw_bytes) {
+            continue;
+        }
+        if typography.is_custom_ttf() && raw_bytes.len() > max_raw_bytes {
             return Err(PdfError::ResourceLimit {
-                message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_bytes} bytes", bytes.len()),
+                message: format!("embedded PDF TrueType font size {} bytes exceeds maximum {max_raw_bytes} bytes", raw_bytes.len()),
             });
         }
-        let Some((raw_bytes, parsed, info)) = parse_embedded_sfnt(bytes) else {
-            return Ok(None);
+        if let Some(existing_idx) = faces.iter().position(|f| std::ptr::eq(f.raw_bytes, raw_bytes) || f.raw_bytes == raw_bytes) {
+            if let Some(entry) = slot_face.get_mut(slot.index()) {
+                *entry = Some(existing_idx);
+            }
+            continue;
+        }
+        let Some((raw_bytes, info)) = parse_embedded_sfnt(raw_bytes) else {
+            continue;
         };
         if !info.allows_document_embedding() {
-            return Err(PdfError::InvalidScene {
-                message: format!(
-                    "TrueType font '{}' forbids document embedding (OS/2 fsType = 0x{:04X}); use a font that permits embedding or enable outline_text",
-                    info.family_name, info.fs_type
-                ),
-            });
+            if typography.is_custom_ttf() {
+                return Err(PdfError::InvalidScene {
+                    message: format!(
+                        "TrueType font '{}' forbids document embedding (OS/2 fsType = 0x{:04X}); use a font that permits embedding or enable outline_text",
+                        info.family_name, info.fs_type
+                    ),
+                });
+            }
+            continue;
         }
         let ps_name = sanitize_pdf_font_name(&info.postscript_name, &info.family_name);
-        return Ok(Some(EmbeddedTrueTypeSource::Custom(Box::new(EmbeddedTrueTypeFont { raw_bytes, parsed, info, ps_name }))));
+        let face_name_lower = typography.primary_face_name(weight, slope).unwrap_or("").to_ascii_lowercase();
+        let ps_lower = ps_name.to_ascii_lowercase();
+        let is_natively_bold = info.stem_v >= 118 || face_name_lower.contains("bold") || ps_lower.contains("bold");
+        let is_natively_italic = typography.primary_face_is_italic(weight, slope)
+            || (info.flags & 64) != 0
+            || info.italic_angle.abs() >= 0.05
+            || face_name_lower.contains("italic")
+            || face_name_lower.contains("oblique")
+            || ps_lower.contains("italic")
+            || ps_lower.contains("oblique");
+
+        let idx = faces.len();
+        faces.push(EmbeddedTrueTypeFace {
+            raw_bytes,
+            info,
+            ps_name,
+            canonical_font_id: slot.pdf_font_id(),
+            is_natively_bold,
+            is_natively_italic,
+            precompressed: None,
+        });
+        if let Some(entry) = slot_face.get_mut(slot.index()) {
+            *entry = Some(idx);
+        }
     }
-    Ok(cached_bundled_pdf_font().map(EmbeddedTrueTypeSource::Cached))
+
+    // Distinct style faces for Bold / Italic / BoldItalic never need faux stroke or slant.
+    if let (Some(r), Some(b)) = (slot_face[0], slot_face[1])
+        && b != r
+        && let Some(face) = faces.get_mut(b)
+    {
+        face.is_natively_bold = true;
+    }
+    if let (Some(r), Some(i)) = (slot_face[0], slot_face[2])
+        && i != r
+        && let Some(face) = faces.get_mut(i)
+    {
+        face.is_natively_italic = true;
+    }
+    if let (Some(i), Some(bi)) = (slot_face[2], slot_face[3])
+        && bi != i
+        && let Some(face) = faces.get_mut(bi)
+    {
+        face.is_natively_bold = true;
+    }
+    if let (Some(b), Some(bi)) = (slot_face[1], slot_face[3])
+        && bi != b
+        && let Some(face) = faces.get_mut(bi)
+    {
+        face.is_natively_italic = true;
+    }
+
+    Ok(EmbeddedPdfFonts { faces, slot_face })
 }
 
-pub(super) fn write_truetype_font_objects(
+pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, max_raw_bytes: usize) -> Result<EmbeddedPdfFonts<'a>, PdfError> {
+    if !typography.has_primary_face() {
+        return Ok(EmbeddedPdfFonts::empty());
+    }
+    if typography.uses_bundled_export_faces() {
+        let cached = cached_bundled_pdf_faces();
+        let faces = cached
+            .faces
+            .iter()
+            .map(|c| EmbeddedTrueTypeFace {
+                raw_bytes: c.raw_bytes,
+                info: c.info.clone(),
+                ps_name: c.ps_name.clone(),
+                canonical_font_id: c.canonical_font_id,
+                is_natively_bold: c.is_natively_bold,
+                is_natively_italic: c.is_natively_italic,
+                precompressed: Some(c.compressed.as_slice()),
+            })
+            .collect();
+        return Ok(EmbeddedPdfFonts { faces, slot_face: cached.slot_face });
+    }
+    resolve_embedded_pdf_fonts_uncached(typography, max_raw_bytes)
+}
+
+/// Build the raw big-endian `/CIDToGIDMap` stream (ISO 32000-1 §9.7.4.2) of `2 * (max_cid + 1)`
+/// bytes where entry `cid` holds the 2-byte big-endian TrueType GID (CID 0 -> GID 0).
+pub(super) fn build_cid_to_gid_map(usage: &EmbeddedFaceUsage) -> Vec<u8> {
+    let max_cid = usage.cid_map.keys().next_back().copied().unwrap_or(0);
+    let entry_count = usize::from(max_cid) + 1;
+    let mut bytes = vec![0u8; entry_count * 2];
+    for (&cid, &(gid, _, _)) in &usage.cid_map {
+        let offset = usize::from(cid) * 2;
+        if let Some(dst) = bytes.get_mut(offset..offset + 2) {
+            dst.copy_from_slice(&gid.to_be_bytes());
+        }
+    }
+    bytes
+}
+
+/// Build the uncompressed Adobe `/ToUnicode` CMap stream (ISO 32000-1 §9.10.3) mapping every used
+/// 2-byte big-endian CID (`<CCCC>`) to its UTF-16BE Unicode scalar value(s) (`<UUUU>` / surrogate
+/// pair for non-BMP), chunked into `<= 100` entries per `beginbfchar` block.
+pub(super) fn build_tounicode_cmap(usage: &EmbeddedFaceUsage) -> String {
+    let mut cmap = String::with_capacity(512 + usage.cid_map.len() * 18);
+    cmap.push_str(
+        "/CIDInit /ProcSet findresource begin\n\
+         12 dict begin\n\
+         begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Adobe-Identity-UCS def\n\
+         /CMapType 2 def\n\
+         1 begincodespacerange\n\
+         <0000> <FFFF>\n\
+         endcodespacerange\n",
+    );
+    let entries: Vec<(u16, char)> = usage.cid_map.iter().map(|(&cid, &(_, _, ch))| (cid, ch)).collect();
+    for chunk in entries.chunks(100) {
+        let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
+        for &(cid, ch) in chunk {
+            let mut utf16 = [0u16; 2];
+            let units = ch.encode_utf16(&mut utf16);
+            let _ = write!(cmap, "<{cid:04X}> <");
+            for &u in units.iter() {
+                let _ = write!(cmap, "{u:04X}");
+            }
+            cmap.push_str(">\n");
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    cmap.push_str(
+        "endcmap\n\
+         CMapName currentdict /CMap defineresource pop\n\
+         end\n\
+         end\n",
+    );
+    cmap
+}
+
+fn format_cid_widths_array(usage: &EmbeddedFaceUsage) -> String {
+    let mut out = String::with_capacity(usage.cid_map.len() * 10 + 4);
+    let mut iter = usage.cid_map.iter().peekable();
+    let mut first_run = true;
+    while let Some((&start_cid, &(_, first_w, _))) = iter.next() {
+        if !first_run {
+            out.push(' ');
+        }
+        first_run = false;
+        let _ = write!(out, "{start_cid} [");
+        format_pdf_width_1000(&mut out, first_w);
+        let mut prev_cid = start_cid;
+        while let Some(&(&next_cid, &(_, next_w, _))) = iter.peek() {
+            if next_cid == prev_cid.saturating_add(1) {
+                out.push(' ');
+                format_pdf_width_1000(&mut out, next_w);
+                prev_cid = next_cid;
+                let _ = iter.next();
+            } else {
+                break;
+            }
+        }
+        out.push(']');
+    }
+    out
+}
+
+/// Object IDs for a composite Type0 / CIDFontType2 embedded TrueType face (`R32.2`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Type0FontObjIds {
+    pub(super) type0_id: usize,
+    pub(super) cid_id: usize,
+    pub(super) desc_id: usize,
+    pub(super) stream_id: usize,
+    pub(super) cid_to_gid_id: usize,
+    pub(super) tounicode_id: usize,
+}
+
+/// Emit the 6 PDF objects for a whole-font composite `Type0` / `CIDFontType2` TrueType face
+/// (`Type0` Font, `CIDFontType2` descendant, `FontDescriptor`, compressed `FontFile2`, compressed
+/// `CIDToGIDMap`, and compressed `ToUnicode` CMap).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_type0_truetype_font_objects(
     pdf: &mut Vec<u8>,
     offsets: &mut [usize],
-    ttf: &EmbeddedTrueTypeSource<'_>,
-    compressed_bytes: &[u8],
-    font_id: usize,
-    desc_id: usize,
-    stream_id: usize,
+    face: &EmbeddedTrueTypeFace<'_>,
+    usage: &EmbeddedFaceUsage,
+    compressed_font_bytes: &[u8],
+    compressed_cid_to_gid_bytes: &[u8],
+    compressed_tounicode_bytes: &[u8],
+    ids: Type0FontObjIds,
 ) {
-    let info = ttf.info();
-    let ps_name = ttf.ps_name();
-    let mut widths = String::with_capacity(224 * 5);
-    for idx in 0..224usize {
-        if idx > 0 {
-            widths.push(' ');
-        }
-        let w = info.widths_1000.get(idx).copied().unwrap_or(556);
-        let _ = write!(widths, "{w}");
-    }
-    let font_dict = format!(
-        "<< /Type /Font /Subtype /TrueType /BaseFont /{} /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {} 0 R /Encoding /WinAnsiEncoding >>\n",
-        ps_name, widths, desc_id
+    let info = face.info();
+    let ps_name = face.ps_name();
+
+    let type0_dict = format!(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>\n",
+        ps_name, ids.cid_id, ids.tounicode_id
     );
-    write_pdf_obj(pdf, offsets, font_id, font_dict.as_bytes());
+    write_pdf_obj(pdf, offsets, ids.type0_id, type0_dict.as_bytes());
+
+    let default_w = face.default_width_1000();
+    let default_w_int = if default_w.is_finite() { default_w.round() as i64 } else { 1000 };
+    let widths_str = format_cid_widths_array(usage);
+    let cid_dict = format!(
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /CIDToGIDMap {} 0 R /DW {} /W [{}] >>\n",
+        ps_name, ids.desc_id, ids.cid_to_gid_id, default_w_int, widths_str
+    );
+    write_pdf_obj(pdf, offsets, ids.cid_id, cid_dict.as_bytes());
 
     let flags = if info.flags == 0 { 32 } else { info.flags };
     let [b0, b1, b2, b3] = info.bbox_1000;
@@ -164,12 +534,18 @@ pub(super) fn write_truetype_font_objects(
         if info.italic_angle.is_finite() && info.italic_angle.abs() >= 0.05 { format!("{:.2}", info.italic_angle) } else { String::from("0") };
     let desc_dict = format!(
         "<< /Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {} 0 R >>\n",
-        ps_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, stream_id
+        ps_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, ids.stream_id
     );
-    write_pdf_obj(pdf, offsets, desc_id, desc_dict.as_bytes());
+    write_pdf_obj(pdf, offsets, ids.desc_id, desc_dict.as_bytes());
 
-    let header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_bytes.len(), ttf.raw_bytes().len());
-    write_pdf_stream_obj(pdf, offsets, stream_id, &header, compressed_bytes);
+    let font_header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_font_bytes.len(), face.raw_bytes().len());
+    write_pdf_stream_obj(pdf, offsets, ids.stream_id, &font_header, compressed_font_bytes);
+
+    let ctg_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_cid_to_gid_bytes.len());
+    write_pdf_stream_obj(pdf, offsets, ids.cid_to_gid_id, &ctg_header, compressed_cid_to_gid_bytes);
+
+    let cmap_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_tounicode_bytes.len());
+    write_pdf_stream_obj(pdf, offsets, ids.tounicode_id, &cmap_header, compressed_tounicode_bytes);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -179,7 +555,10 @@ pub(super) enum PdfFontId {
     HelveticaOblique,
     Symbol,
     HelveticaBoldOblique,
-    EmbeddedTrueType,
+    EmbeddedRegular,
+    EmbeddedBold,
+    EmbeddedItalic,
+    EmbeddedBoldItalic,
 }
 
 impl PdfFontId {
@@ -190,8 +569,15 @@ impl PdfFontId {
             Self::HelveticaOblique => "F3",
             Self::Symbol => "F4",
             Self::HelveticaBoldOblique => "F5",
-            Self::EmbeddedTrueType => "F6",
+            Self::EmbeddedRegular => "F6",
+            Self::EmbeddedBold => "F7",
+            Self::EmbeddedItalic => "F8",
+            Self::EmbeddedBoldItalic => "F9",
         }
+    }
+
+    pub(super) const fn is_embedded_truetype(self) -> bool {
+        matches!(self, Self::EmbeddedRegular | Self::EmbeddedBold | Self::EmbeddedItalic | Self::EmbeddedBoldItalic)
     }
 
     pub(super) const fn from_style(weight: SpanWeight, slope: SpanSlope) -> Self {
@@ -204,8 +590,26 @@ impl PdfFontId {
     }
 }
 
+/// Encoded glyph payload for a selectable PDF text run (`R32.2`).
+pub(super) enum PdfTextEncoding {
+    /// Standard-14 Type1 single-byte string (WinAnsi or Symbol), emitted as `(...) Tj`.
+    SingleByte(Vec<u8>),
+    /// Composite Type0 `/Identity-H` 2-byte big-endian CIDs, emitted as `<CCCC...> Tj`,
+    /// carrying `(gid, width_1000, unicode_char)` for `/CIDToGIDMap`, `/W`, and `/ToUnicode`.
+    IdentityGids(Vec<(u16, f64, char)>),
+}
+
+impl PdfTextEncoding {
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::SingleByte(b) => b.is_empty(),
+            Self::IdentityGids(g) => g.is_empty(),
+        }
+    }
+}
+
 pub(super) enum SpanPdfSegment {
-    PdfText { font: PdfFontId, bytes: Vec<u8>, width_pt: f64 },
+    PdfText { font: PdfFontId, encoding: PdfTextEncoding, width_pt: f64 },
     Outlined(String),
 }
 
@@ -217,7 +621,12 @@ fn push_outlined_text(segments: &mut Vec<SpanPdfSegment>, text: &str) {
     }
 }
 
-pub(super) fn split_span_into_pdf_segments(span: &RichSpan, base_font_size_pt: f64, embedded_info: Option<&TrueTypeFontInfo>) -> Vec<SpanPdfSegment> {
+pub(super) fn split_span_into_pdf_segments(
+    span: &RichSpan,
+    base_font_size_pt: f64,
+    embedded_face: Option<&EmbeddedTrueTypeFace<'_>>,
+    has_primary_face: bool,
+) -> Vec<SpanPdfSegment> {
     let size_pt = effective_span_font_size(base_font_size_pt, span);
     let core14_font = PdfFontId::from_style(span.weight, span.slope);
     let mut segments: Vec<SpanPdfSegment> = Vec::new();
@@ -229,10 +638,20 @@ pub(super) fn split_span_into_pdf_segments(span: &RichSpan, base_font_size_pt: f
             continue;
         }
         if ch == '\t' {
-            let space_font = if embedded_info.is_some_and(|info| info.glyph_id(' ') != 0) { PdfFontId::EmbeddedTrueType } else { core14_font };
-            let w = winansi_char_width_pt(' ', span.weight, span.slope, space_font, size_pt, embedded_info);
-            for _ in 0..4 {
-                push_pdf_segment_byte(&mut segments, space_font, b' ', w);
+            if let Some(face) = embedded_face
+                && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(' ')
+            {
+                let w = adv_em * size_pt;
+                for _ in 0..4 {
+                    push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ' ', w);
+                }
+            } else if !has_primary_face {
+                let w = size_pt * core14_advance_em(' ', span.weight, span.slope);
+                for _ in 0..4 {
+                    push_pdf_segment_byte(&mut segments, core14_font, b' ', w);
+                }
+            } else {
+                push_outlined_text(&mut segments, "    ");
             }
             continue;
         }
@@ -251,16 +670,16 @@ pub(super) fn split_span_into_pdf_segments(span: &RichSpan, base_font_size_pt: f
             continue;
         }
 
-        if let Some(win_byte) = try_winansi_font_byte(ch)
-            && embedded_info.is_some_and(|info| info.glyph_id(ch) != 0)
+        if let Some(face) = embedded_face
+            && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(ch)
         {
-            let w = winansi_char_width_pt(ch, span.weight, span.slope, PdfFontId::EmbeddedTrueType, size_pt, embedded_info);
-            push_pdf_segment_byte(&mut segments, PdfFontId::EmbeddedTrueType, win_byte, w);
-        } else if let Some(sym_byte) = symbol_font_byte(ch) {
+            let w = adv_em * size_pt;
+            push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ch, w);
+        } else if !has_primary_face && let Some(sym_byte) = symbol_font_byte(ch) {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
-        } else if let Some(win_byte) = try_winansi_font_byte(ch) {
-            let w = winansi_char_width_pt(ch, span.weight, span.slope, core14_font, size_pt, embedded_info);
+        } else if !has_primary_face && let Some(win_byte) = try_winansi_font_byte(ch) {
+            let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, core14_font, win_byte, w);
         } else {
             let mut utf8 = [0_u8; 4];
@@ -271,35 +690,29 @@ pub(super) fn split_span_into_pdf_segments(span: &RichSpan, base_font_size_pt: f
 }
 
 fn push_pdf_segment_byte(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, byte: u8, char_width_pt: f64) {
-    if let Some(SpanPdfSegment::PdfText { font: prev_font, bytes, width_pt }) = segments.last_mut()
+    if let Some(SpanPdfSegment::PdfText { font: prev_font, encoding: PdfTextEncoding::SingleByte(bytes), width_pt }) = segments.last_mut()
         && *prev_font == font
     {
         bytes.push(byte);
         *width_pt += char_width_pt;
     } else {
-        segments.push(SpanPdfSegment::PdfText { font, bytes: vec![byte], width_pt: char_width_pt });
+        segments.push(SpanPdfSegment::PdfText { font, encoding: PdfTextEncoding::SingleByte(vec![byte]), width_pt: char_width_pt });
     }
 }
 
-fn winansi_char_width_pt(
-    ch: char,
-    weight: SpanWeight,
-    slope: SpanSlope,
-    base_font: PdfFontId,
-    size_pt: f64,
-    embedded_info: Option<&TrueTypeFontInfo>,
-) -> f64 {
-    if base_font == PdfFontId::EmbeddedTrueType
-        && let Some(info) = embedded_info
+fn push_pdf_segment_gid(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, gid: u16, w_1000: f64, ch: char, char_width_pt: f64) {
+    if let Some(SpanPdfSegment::PdfText { font: prev_font, encoding: PdfTextEncoding::IdentityGids(gids), width_pt }) = segments.last_mut()
+        && *prev_font == font
     {
-        info.width_pt(ch, size_pt)
+        gids.push((gid, w_1000, ch));
+        *width_pt += char_width_pt;
     } else {
-        size_pt * core14_advance_em(ch, weight, slope)
+        segments.push(SpanPdfSegment::PdfText { font, encoding: PdfTextEncoding::IdentityGids(vec![(gid, w_1000, ch)]), width_pt: char_width_pt });
     }
 }
 
 pub(super) enum PreparedPdfSegment {
-    PdfText { font: PdfFontId, bytes: Vec<u8>, width_pt: f64 },
+    PdfText { font: PdfFontId, encoding: PdfTextEncoding, width_pt: f64 },
     Outlined { glyphs: Vec<PositionedGlyphOutline>, width_pt: f64 },
 }
 
@@ -314,26 +727,28 @@ pub(super) fn prepare_selectable_span<'a>(
     span: &'a RichSpan,
     base_color: Rgba8,
     base_font_size_pt: f64,
-    embedded_info: Option<&TrueTypeFontInfo>,
-    embedded_ttf: Option<&TrueTypeFont<'_>>,
+    embedded_fonts: &EmbeddedPdfFonts<'_>,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> PreparedSpan<'a> {
     let color = span.color.unwrap_or(base_color);
     if span.text.is_empty() {
         return PreparedSpan { span, color, width_pt: 0.0, segments: Vec::new() };
     }
-    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_info);
+    let embedded_face = embedded_fonts.face_for_style(span.weight, span.slope);
+    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_face, typography.has_primary_face());
     let mut width_pt = 0.0_f64;
     let mut segments = Vec::with_capacity(if color.a == 0 { 0 } else { raw_segs.len() });
     for seg in raw_segs {
         match seg {
-            SpanPdfSegment::PdfText { font, bytes, width_pt: seg_w } => {
+            SpanPdfSegment::PdfText { font, encoding, width_pt: seg_w } => {
                 width_pt += seg_w;
                 if color.a > 0 {
-                    segments.push(PreparedPdfSegment::PdfText { font, bytes, width_pt: seg_w });
+                    segments.push(PreparedPdfSegment::PdfText { font, encoding, width_pt: seg_w });
                 }
             }
             SpanPdfSegment::Outlined(slice) => {
-                let (glyphs, seg_w) = build_outlined_fallback_glyphs(&slice, span, base_font_size_pt, embedded_ttf);
+                let (glyphs, seg_w) = build_outlined_fallback_glyphs(&slice, span, base_font_size_pt, typography, fallbacks.as_deref_mut());
                 width_pt += seg_w;
                 if color.a > 0 {
                     segments.push(PreparedPdfSegment::Outlined { glyphs, width_pt: seg_w });
@@ -348,11 +763,11 @@ fn build_outlined_fallback_glyphs(
     slice: &str,
     span: &RichSpan,
     base_font_size_pt: f64,
-    embedded_ttf: Option<&TrueTypeFont<'_>>,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> (Vec<PositionedGlyphOutline>, f64) {
     let single_span = RichText::new(vec![RichSpan { text: slice.to_owned(), ..span.clone() }]);
-    let glyphs =
-        outline_visual_rich_text_rotated_with_fonts_and_ttf(&single_span, 0.0, 0.0, base_font_size_pt, 0.0, SystemFontSet::global(), embedded_ttf);
+    let glyphs = outline_visual_rich_text_rotated_with_typography(&single_span, 0.0, 0.0, base_font_size_pt, 0.0, typography, fallbacks);
     let pen_x = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
     (glyphs, pen_x)
 }

@@ -11,7 +11,10 @@ use curvebook_math::SafeClamp;
 use curvebook_math::{AxisScale, LogitDomain};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::number::AxisTickFormat;
-use curvebook_text::{LocaleNumberPolicy, RichText, expand_template_hooks, format_axis_tick_series_with_options, measure_text_pt, parse_markup};
+use curvebook_text::{
+    ExportTypography, LocaleNumberPolicy, RichText, expand_template_hooks, format_axis_tick_series_with_options, measure_text_pt_with_typography,
+    parse_markup,
+};
 
 use super::MAX_TICKS_PER_SEGMENT;
 use super::mapping::{AxisMapping, scale_inverse, scale_transform};
@@ -82,10 +85,20 @@ pub fn compute_axis_ticks(axis: &ResolvedAxis, config: TickComputeConfig<'_>) ->
 /// Compute all major and minor ticks across all segments of `axis`, emitting capping warnings.
 #[must_use]
 pub fn compute_axis_ticks_with_warnings(axis: &ResolvedAxis, config: TickComputeConfig<'_>, warnings: &mut Vec<ChartWarning>) -> Vec<AxisTick> {
+    compute_axis_ticks_with_warnings_and_typography(axis, config, warnings, ExportTypography::bundled_only())
+}
+
+#[must_use]
+pub(crate) fn compute_axis_ticks_with_warnings_and_typography(
+    axis: &ResolvedAxis,
+    config: TickComputeConfig<'_>,
+    warnings: &mut Vec<ChartWarning>,
+    typography: &ExportTypography,
+) -> Vec<AxisTick> {
     let is_horizontal = axis.orientation == AxisOrientation::Horizontal;
     let mut out = Vec::new();
     for seg in &axis.segments {
-        let mut seg_ticks = compute_segment_ticks_for_orientation(seg, is_horizontal, config, warnings);
+        let mut seg_ticks = compute_segment_ticks_for_orientation(seg, is_horizontal, config, warnings, typography);
         out.append(&mut seg_ticks);
     }
     out
@@ -147,7 +160,7 @@ pub(crate) fn compute_segment_tick_values_with_step(
 /// Compute major and minor ticks for a single [`ResolvedSegment`], recording tick capping warnings.
 #[must_use]
 pub fn compute_segment_ticks_with_warnings(seg: &ResolvedSegment, config: TickComputeConfig<'_>, warnings: &mut Vec<ChartWarning>) -> Vec<AxisTick> {
-    compute_segment_ticks_for_orientation(seg, true, config, warnings)
+    compute_segment_ticks_for_orientation(seg, true, config, warnings, ExportTypography::bundled_only())
 }
 
 fn compute_segment_ticks_for_orientation(
@@ -155,6 +168,7 @@ fn compute_segment_ticks_for_orientation(
     is_horizontal: bool,
     config: TickComputeConfig<'_>,
     warnings: &mut Vec<ChartWarning>,
+    typography: &ExportTypography,
 ) -> Vec<AxisTick> {
     if let TickLabelFormat::Categorical(_) = config.tick_format
         && let Some(cat_ticks) = config.categorical_ticks
@@ -162,8 +176,16 @@ fn compute_segment_ticks_for_orientation(
         return compute_categorical_ticks(seg, cat_ticks);
     }
 
-    let (majors, minors) =
-        compute_segment_major_ticks_with_labels(seg, is_horizontal, 0.0, config.tick_format, config.policy, config.auto_log_minor_ticks, warnings);
+    let (majors, minors) = compute_segment_major_ticks_with_labels(
+        seg,
+        is_horizontal,
+        0.0,
+        config.tick_format,
+        config.policy,
+        config.auto_log_minor_ticks,
+        warnings,
+        typography,
+    );
 
     let mut ticks = Vec::with_capacity(majors.len() + minors.len());
     for (val, coord_pt, label) in majors {
@@ -177,6 +199,7 @@ fn compute_segment_ticks_for_orientation(
     ticks
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_segment_major_ticks_with_labels(
     seg: &ResolvedSegment,
     is_horizontal: bool,
@@ -185,6 +208,7 @@ pub(crate) fn compute_segment_major_ticks_with_labels(
     policy: &LocaleNumberPolicy,
     auto_log_minor_ticks: bool,
     warnings: &mut Vec<ChartWarning>,
+    typography: &ExportTypography,
 ) -> (Vec<(f64, f64, RichText)>, Vec<f64>) {
     let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, auto_log_minor_ticks, warnings);
     let labels = format_segment_major_ticks(&majors, seg.scale, step, tick_format, policy);
@@ -194,21 +218,30 @@ pub(crate) fn compute_segment_major_ticks_with_labels(
         .filter_map(|(val, rich)| seg.mapping().map_value(val, seg.span_start_pt, seg.span_end_pt).map(|coord_pt| (val, coord_pt, rich)))
         .collect();
     if matches!(seg.scale, AxisScale::Ln | AxisScale::Reciprocal) && mapped.len() > 2 {
-        mapped = thin_overlapping_major_ticks(mapped, is_horizontal, tick_angle_deg);
+        mapped = thin_overlapping_major_ticks(mapped, is_horizontal, tick_angle_deg, typography);
     }
     (mapped, minors)
 }
 
-fn tick_half_clearance_pt(label: &RichText, is_horizontal: bool, tick_angle_deg: f64) -> f64 {
-    if !is_horizontal || tick_angle_deg.abs() > 15.0 { 5.5 } else { 0.5 * measure_text_pt(label, 8.5).width_pt + 2.5 }
+fn tick_half_clearance_pt(label: &RichText, is_horizontal: bool, tick_angle_deg: f64, typography: &ExportTypography) -> f64 {
+    if !is_horizontal || tick_angle_deg.abs() > 15.0 {
+        5.5
+    } else {
+        0.5 * measure_text_pt_with_typography(label, 8.5, typography, None).width_pt + 2.5
+    }
 }
 
-fn thin_overlapping_major_ticks(mut items: Vec<(f64, f64, RichText)>, is_horizontal: bool, tick_angle_deg: f64) -> Vec<(f64, f64, RichText)> {
+fn thin_overlapping_major_ticks(
+    mut items: Vec<(f64, f64, RichText)>,
+    is_horizontal: bool,
+    tick_angle_deg: f64,
+    typography: &ExportTypography,
+) -> Vec<(f64, f64, RichText)> {
     items.sort_by(|a, b| a.1.total_cmp(&b.1));
     let mut kept: Vec<(f64, f64, RichText, f64)> = Vec::with_capacity(items.len());
     let last_idx = items.len().saturating_sub(1);
     for (idx, (val, coord, rich)) in items.into_iter().enumerate() {
-        let half = tick_half_clearance_pt(&rich, is_horizontal, tick_angle_deg);
+        let half = tick_half_clearance_pt(&rich, is_horizontal, tick_angle_deg, typography);
         let fits_last = |kept: &[(f64, f64, RichText, f64)]| -> bool {
             kept.last().is_none_or(|&(_, prev_c, _, prev_h)| (coord - prev_c).abs() >= prev_h + half)
         };
