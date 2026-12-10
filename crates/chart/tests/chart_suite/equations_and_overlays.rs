@@ -181,7 +181,7 @@ fn knuth_2d_math_formulas_and_hit_bounds_are_bit_identical_across_runs() -> Test
         for (bounds, bordered) in [
             (DocRectPt::new(24.0, 24.0, 0.0, 0.0), true),
             (DocRectPt::new(24.0, 24.0, 0.0, 0.0), false),
-            (DocRectPt::new(24.0, 24.0, 165.0, 72.0), true),
+            (DocRectPt::new(24.0, 24.0, 165.0, 84.0), true),
         ] {
             let mut s1 = ChartScene::new("eq-det", label, 520.0, 240.0, Some(Rgba8::WHITE));
             render_tex_equation_box(&mut s1, bounds, tex, 12.0, bordered);

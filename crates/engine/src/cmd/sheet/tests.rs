@@ -302,7 +302,9 @@ fn sheet_rename_cascades_auto_titles_and_preserves_custom_titles() {
     assert!(cascaded.iter().any(|v| v.as_str() == Some("g-from-res")));
 
     assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().title, "Dose Response");
-    assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().spec.title, "Dose Response");
+    // UnifiedV1 auto-graphs leave `spec.title` empty (journal figures use captions); renaming the
+    // source table cascades the binder title while keeping an empty plot title blank.
+    assert_eq!(session.document().graph_sheet(&auto_graph_id).unwrap().spec.title, "");
     assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().title, "Final figure: Assay A");
     assert_eq!(session.document().graph_sheet(&SheetId::new("g-custom")).unwrap().spec.title, "Final figure: Assay A");
     assert_eq!(session.document().result_sheet(&SheetId::new("r-auto")).unwrap().title(), "Descriptive statistics of Dose Response");

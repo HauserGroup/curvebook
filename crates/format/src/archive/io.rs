@@ -440,6 +440,8 @@ pub(super) struct ArchiveDocumentRef<'a> {
     image_assets: Vec<ArchiveImageAssetRef<'a>>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     legacy_unverified_links: &'a [LegacyLinkRef],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    figure_style: &'a Option<curvebook_doc::FigureStyle>,
 }
 
 impl<'a> ArchiveDocumentRef<'a> {
@@ -457,6 +459,7 @@ impl<'a> ArchiveDocumentRef<'a> {
             checkpoints,
             image_assets,
             legacy_unverified_links,
+            figure_style,
         } = doc;
         let stripped_assets = image_assets
             .iter()
@@ -478,6 +481,7 @@ impl<'a> ArchiveDocumentRef<'a> {
             checkpoints: checkpoints.as_slice(),
             image_assets: stripped_assets,
             legacy_unverified_links: legacy_unverified_links.as_slice(),
+            figure_style,
         }
     }
 }

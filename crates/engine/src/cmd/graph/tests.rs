@@ -19,8 +19,8 @@ fn session_with_xy() -> Session {
 }
 
 #[test]
-fn registry_contains_all_seventeen_graph_commands() {
-    assert_eq!(specs().len(), 17);
+fn registry_contains_all_eighteen_graph_commands() {
+    assert_eq!(specs().len(), 18);
     for spec in specs() {
         assert_eq!(spec.group, CommandGroup::Graph);
         assert!(!spec.summary.is_empty());

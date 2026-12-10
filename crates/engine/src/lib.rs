@@ -160,6 +160,7 @@ pub(crate) fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocu
         checkpoints: cp_a,
         image_assets: img_a,
         legacy_unverified_links: leg_a,
+        figure_style: fs_a,
     } = a;
     let ProjectDocument {
         schema_version: sv_b,
@@ -174,6 +175,7 @@ pub(crate) fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocu
         checkpoints: cp_b,
         image_assets: img_b,
         legacy_unverified_links: leg_b,
+        figure_style: fs_b,
     } = b;
     sv_a == sv_b
         && title_a == title_b
@@ -185,6 +187,7 @@ pub(crate) fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocu
         && cp_a == cp_b
         && img_a == img_b
         && leg_a == leg_b
+        && fs_a == fs_b
 }
 
 /// Optional crash-recovery WAL journal hooks backed by `curvebook_format::recovery`.

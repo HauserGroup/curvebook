@@ -195,6 +195,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let Some(extracted) = extract_dendrogram_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(scene, "empty_dendrogram", "no hierarchical clustering merge schedule available for dendrogram");
@@ -239,6 +240,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
             cat_y: None,
             margins: PlotMarginConfig::default(),
         },
+        typography,
     );
     let r = scene.plot_rect_pt;
 
@@ -314,13 +316,14 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
 
     // Optional cut-height dashed horizontal reference line.
     if let Some(ch) = cut_h {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         let accent = graph.spec.palette.color_at(1);
         if let Some(py_cut) = emit_horizontal_ref_line(scene, &y_axis, ch, solid_stroke(accent, 1.1, LineDashStyle::Dashed)) {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(format!("Cut h = {}", format_point_value(ch))),
                 anchor_pt: PointPt::new(r.right() - 4.0, (py_cut - 4.0).max(r.y + 10.0)),
                 anchor: TextAnchor::End,
-                font_size_pt: 8.0,
+                font_size_pt: style.threshold_label_pt,
                 rotation_deg: 0.0,
                 color: accent,
             }));

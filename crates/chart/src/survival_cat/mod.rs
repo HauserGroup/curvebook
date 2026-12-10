@@ -7,6 +7,7 @@ mod shared;
 mod survival;
 
 use curvebook_doc::{GraphKind, GraphSheet, ProjectDocument};
+use curvebook_text::ExportTypography;
 
 pub(crate) use shared::{
     LegendEntry, PlotMarginConfig, SegmentedFrameSpec, SheetGrid, alpha_fill, draw_colorbar, draw_empty_open_frame, draw_graph_annotations,
@@ -19,6 +20,15 @@ use crate::scene::{ChartError, ChartScene, ChartWarning};
 
 /// Compile a survival, contingency, or parts-of-whole graph sheet into `scene`.
 pub fn compile_survival_or_categorical_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    compile_survival_or_categorical_graph_with_typography(graph, doc, scene, ExportTypography::bundled_only())
+}
+
+pub(crate) fn compile_survival_or_categorical_graph_with_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &ExportTypography,
+) -> Result<(), ChartError> {
     if doc.data_sheet(&graph.spec.primary_source_sheet_id).is_none() && doc.result_sheet(&graph.spec.primary_source_sheet_id).is_none() {
         scene
             .warnings
@@ -26,9 +36,9 @@ pub fn compile_survival_or_categorical_graph(graph: &GraphSheet, doc: &ProjectDo
     }
 
     match graph.spec.kind {
-        GraphKind::Survival => survival::compile_survival(graph, doc, scene),
-        GraphKind::Contingency => contingency::compile_contingency(graph, doc, scene),
-        GraphKind::PartsOfWhole => parts_of_whole::compile_parts_of_whole(graph, doc, scene),
+        GraphKind::Survival => survival::compile_survival(graph, doc, scene, typography),
+        GraphKind::Contingency => contingency::compile_contingency(graph, doc, scene, typography),
+        GraphKind::PartsOfWhole => parts_of_whole::compile_parts_of_whole(graph, doc, scene, typography),
         _ => {
             scene.warnings.push(ChartWarning::new("unexpected_graph_kind", "non-categorical kind dispatched to survival_cat"));
             draw_empty_open_frame(scene);
@@ -36,7 +46,7 @@ pub fn compile_survival_or_categorical_graph(graph: &GraphSheet, doc: &ProjectDo
         }
     }?;
 
-    draw_graph_annotations(scene, &graph.spec.annotations, doc, doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id))?;
+    draw_graph_annotations(scene, &graph.spec.annotations, doc, doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id), typography)?;
     Ok(())
 }
 

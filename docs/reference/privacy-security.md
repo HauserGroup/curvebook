@@ -69,7 +69,7 @@ Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` agai
 
 - **Dual licence:** CurveBook source code is dual-licensed under `MIT OR Apache-2.0` ([Cargo.toml](../../Cargo.toml), [NOTICE](../../NOTICE)).
 - **Permissive dependency allowlist:** Automated dependency checks allow only dependencies with permissive SPDX licences (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `CC0-1.0`). Copyleft dependencies (`GPL-*`, `AGPL-*`, `LGPL-*`) are forbidden (see the [Licence and Attribution Policy](../licences.md)).
-- **Release notices and fonts:** Releases include `THIRD-PARTY-LICENSES.html`, [`ATTRIBUTION.md`](../../ATTRIBUTION.md), and [`NOTICE`](../../NOTICE). CurveBook does not bundle any binary font files. Custom builds that use `CURVEBOOK_FONTS_DIR` read only fonts that the user supplies.
+- **Release notices and fonts:** Releases include `THIRD-PARTY-LICENSES.html`, [`ATTRIBUTION.md`](../../ATTRIBUTION.md), and [`NOTICE`](../../NOTICE). No font binaries are committed to the source repository; release builds stage **Liberation Sans 2.1.5** (SIL Open Font License 1.1) at build time for reproducible figure exports and ship its licence notice alongside the package. Custom builds that use `CURVEBOOK_FONTS_DIR` read only fonts that the user supplies.
 
 ---
 

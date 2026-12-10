@@ -469,6 +469,140 @@
       "title": "ErrorCode",
       "type": "string"
     },
+    "FigureStyle": {
+      "additionalProperties": false,
+      "properties": {
+        "marker_role": {
+          "additionalProperties": false,
+          "properties": {
+            "diameter_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "outline_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "profile": {
+          "enum": [
+            "UnifiedV1",
+            "LegacyV1"
+          ],
+          "type": "string"
+        },
+        "spacing": {
+          "additionalProperties": false,
+          "properties": {
+            "lg_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "md_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "sm_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "xl_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "xs_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "stroke_roles": {
+          "additionalProperties": false,
+          "properties": {
+            "arrow_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "axis_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "data_line_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "error_bar_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "error_cap_width_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "fit_curve_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "grid_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "leader_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "reference_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "tick_length_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "type_roles": {
+          "additionalProperties": false,
+          "properties": {
+            "annotation_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "axis_title_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "badge_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "dense_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "legend_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "tick_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            },
+            "title_pt": {
+              "minimum": 2.2250738585072014e-308,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "FigureStyle",
+      "type": "object"
+    },
     "FittedCurveOverlay": {
       "additionalProperties": false,
       "properties": {
@@ -640,6 +774,9 @@
         },
         "estimation": {
           "type": "object"
+        },
+        "figure_style": {
+          "$ref": "#/$defs/FigureStyle"
         },
         "paper_fill": {
           "anyOf": [
@@ -2594,6 +2731,16 @@
         }
       ]
     },
+    "figure_style": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FigureStyle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "graph_sheets": {
       "items": {
         "$ref": "#/$defs/GraphSheet"
@@ -2650,7 +2797,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 11,
+      "maximum": 12,
       "minimum": 1,
       "type": "integer"
     },

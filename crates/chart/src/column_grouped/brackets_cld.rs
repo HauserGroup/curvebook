@@ -9,7 +9,7 @@ use curvebook_doc::{
 };
 use curvebook_palette::Rgba8;
 use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet};
-use curvebook_text::{LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt};
+use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt_with_typography};
 
 use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values, row_display_label};
 use crate::scene::{ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
@@ -464,8 +464,14 @@ fn find_cld_bound_index(bounds: &[RenderedSlotBound], group_key: usize, label: &
     find_matched_index(bounds, group_key, Some(label), |b| (b.group_key, b.label.as_str(), b.alt_label.as_str()))
 }
 
-pub(crate) fn render_cld_labels(scene: &mut ChartScene, graph: &GraphSheet, cld: &ResolvedCldLabels, bounds: &mut [RenderedSlotBound]) {
-    render_cld_labels_oriented(scene, graph, cld, bounds, false);
+pub(crate) fn render_cld_labels(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    cld: &ResolvedCldLabels,
+    bounds: &mut [RenderedSlotBound],
+    typography: &ExportTypography,
+) {
+    render_cld_labels_oriented(scene, graph, cld, bounds, false, typography);
 }
 
 pub(super) fn render_cld_labels_oriented(
@@ -474,6 +480,7 @@ pub(super) fn render_cld_labels_oriented(
     cld: &ResolvedCldLabels,
     bounds: &mut [RenderedSlotBound],
     is_horizontal: bool,
+    typography: &ExportTypography,
 ) {
     let title_floor_y = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
     let max_x_floor = (scene.width_pt - 8.0).max(scene.plot_rect_pt.x + 12.0);
@@ -485,7 +492,7 @@ pub(super) fn render_cld_labels_oriented(
             continue;
         };
         let rich = RichText::plain(entry.letters.clone());
-        let metrics = measure_text_pt(&rich, cld.font_size_pt);
+        let metrics = measure_text_pt_with_typography(&rich, cld.font_size_pt, typography, None);
         if is_horizontal {
             let label_w = metrics.width_pt.max(cld.font_size_pt * 0.6);
             let desired_x = (bound.top_y_pt + cld.offset_pt).min((max_x_floor - label_w).max(scene.plot_rect_pt.x + 4.0));
@@ -524,6 +531,7 @@ pub(super) fn render_pairwise_brackets_oriented(
     doc: &ProjectDocument,
     bounds: &[RenderedSlotBound],
     is_horizontal: bool,
+    typography: &ExportTypography,
 ) {
     if graph.spec.comparisons.is_empty() {
         return;
@@ -545,7 +553,7 @@ pub(super) fn render_pairwise_brackets_oriented(
     let max_bar_x = (scene.width_pt - 14.0).max(scene.plot_rect_pt.x + 12.0);
 
     for br in resolved {
-        let metrics = measure_text_pt(&br.label, br.font_size_pt);
+        let metrics = measure_text_pt_with_typography(&br.label, br.font_size_pt, typography, None);
         if is_horizontal {
             let data_right_x =
                 bounds.iter().filter(|b| b.x_pt >= br.x_lo - 1.0 && b.x_pt <= br.x_hi + 1.0).map(|b| b.top_y_pt).fold(scene.plot_rect_pt.x, f64::max);
@@ -686,6 +694,7 @@ pub(super) fn resolve_brackets(
             }
             continue;
         }
+        let resolved_style = crate::resolve_figure_style(doc, &graph.spec);
         out.push(ResolvedBracket {
             slot_a_idx: idx_a,
             slot_b_idx: idx_b,
@@ -693,8 +702,8 @@ pub(super) fn resolve_brackets(
             x_hi: slot_a.x_pt.max(slot_b.x_pt),
             style: spec.style,
             label,
-            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { 1.0 },
-            font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { 8.5 },
+            stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { resolved_style.axis_pt },
+            font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { resolved_style.annotation_pt },
             step_pt: if spec.bracket_step_pt > 0.0 { spec.bracket_step_pt } else { 14.0 },
         });
     }

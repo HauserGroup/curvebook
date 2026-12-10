@@ -90,6 +90,7 @@ pub(in crate::multivariate_layout) fn compile_residual_vs_row_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let (pts, y_label) = extract_residual_vs_row_points(graph, doc, &mut scene.warnings);
     let pts: Vec<DiagPoint> = pts.into_iter().filter(|p| p.x.is_finite() && p.y.is_finite()).collect();
@@ -110,6 +111,7 @@ pub(in crate::multivariate_layout) fn compile_residual_vs_row_plot(
         ((x_min - x_pad).max(0.0), x_max + x_pad),
         (y_min - y_pad, y_max + y_pad),
         PlotMarginConfig::default(),
+        typography,
     );
 
     // Horizontal y = 0 reference line.

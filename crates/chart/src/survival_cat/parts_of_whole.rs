@@ -16,7 +16,12 @@ use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, Poin
 // 3. Parts-of-Whole (Pie, Donut, StackedFractionBar)
 // ============================================================================
 
-pub(super) fn compile_parts_of_whole(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(super) fn compile_parts_of_whole(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let (layout_mode, show_center_total) = resolve_parts_of_whole_style(&graph.spec.series);
     let slices = extract_parts_of_whole_slices(graph, doc, &mut scene.warnings);
     if slices.is_empty() {
@@ -39,21 +44,23 @@ pub(super) fn compile_parts_of_whole(graph: &GraphSheet, doc: &ProjectDocument, 
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let legend_box_width_pt =
-        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_entries.iter().map(|e| e.label.as_str()), doc, info_id);
+        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_entries.iter().map(|e| e.label.as_str()), doc, info_id, typography);
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,
         &[],
         PlotMarginConfig { has_legend: true, legend_box_width_pt, suppress_y_axis_labels: true, ..PlotMarginConfig::default() },
+        typography,
     );
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     match layout_mode {
-        PartsOfWholeLayout::Pie => render_pie_or_donut(scene, &graph.spec, &slices, 0.0, false),
-        PartsOfWholeLayout::Donut => render_pie_or_donut(scene, &graph.spec, &slices, 0.56, show_center_total),
-        PartsOfWholeLayout::StackedFractionBar => render_stacked_fraction_bar(scene, &graph.spec, &slices),
+        PartsOfWholeLayout::Pie => render_pie_or_donut(scene, &graph.spec, &style, &slices, 0.0, false),
+        PartsOfWholeLayout::Donut => render_pie_or_donut(scene, &graph.spec, &style, &slices, 0.56, show_center_total),
+        PartsOfWholeLayout::StackedFractionBar => render_stacked_fraction_bar(scene, &graph.spec, &style, &slices),
     }
 
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc);
+    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
     Ok(())
 }
 
@@ -97,7 +104,14 @@ fn extract_parts_of_whole_slices(graph: &GraphSheet, doc: &ProjectDocument, warn
     }
 }
 
-fn render_pie_or_donut(scene: &mut ChartScene, spec: &GraphSpec, slices: &[curvebook_doc::SliceFraction], inner_ratio: f64, show_center_total: bool) {
+fn render_pie_or_donut(
+    scene: &mut ChartScene,
+    spec: &GraphSpec,
+    style: &crate::ResolvedFigureStyle,
+    slices: &[curvebook_doc::SliceFraction],
+    inner_ratio: f64,
+    show_center_total: bool,
+) {
     let r = scene.plot_rect_pt;
     let cx = r.x + r.width * 0.5;
     let cy = r.y + r.height * 0.5;
@@ -127,18 +141,23 @@ fn render_pie_or_donut(scene: &mut ChartScene, spec: &GraphSpec, slices: &[curve
             rich: parse_markup(&format!("<b>Total: {num_str}</b>")),
             anchor_pt: PointPt::new(cx, cy + 3.5),
             anchor: TextAnchor::Middle,
-            font_size_pt: 9.5,
+            font_size_pt: style.donut_center_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
     }
 }
 
-fn render_stacked_fraction_bar(scene: &mut ChartScene, spec: &GraphSpec, slices: &[curvebook_doc::SliceFraction]) {
+fn render_stacked_fraction_bar(
+    scene: &mut ChartScene,
+    spec: &GraphSpec,
+    style: &crate::ResolvedFigureStyle,
+    slices: &[curvebook_doc::SliceFraction],
+) {
     let r = scene.plot_rect_pt;
     let bar_h = crate::clamp_f64_safe(r.height * 0.36, 24.0, 56.0);
     let bar_y = r.y + (r.height - bar_h) * 0.5;
-    let border = solid_stroke(Rgba8::WHITE, 0.9, LineDashStyle::Solid);
+    let border = solid_stroke(Rgba8::WHITE, style.data_line_pt, LineDashStyle::Solid);
 
     let mut cursor_x = r.x;
     for (idx, slice) in slices.iter().enumerate() {
@@ -157,7 +176,7 @@ fn render_stacked_fraction_bar(scene: &mut ChartScene, spec: &GraphSpec, slices:
     }
 
     let axis_y = bar_y + bar_h + 10.0;
-    let axis_stroke = solid_stroke(Rgba8::BLACK, 0.9, LineDashStyle::Solid);
+    let axis_stroke = solid_stroke(Rgba8::BLACK, style.axis_pt, LineDashStyle::Solid);
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(PointPt::new(r.x, axis_y), PointPt::new(r.right(), axis_y)),
         fill: None,
@@ -176,7 +195,7 @@ fn render_stacked_fraction_bar(scene: &mut ChartScene, spec: &GraphSpec, slices:
             rich: RichText::plain(format!("{pct}%")),
             anchor_pt: PointPt::new(x, axis_y + 12.0),
             anchor: TextAnchor::Middle,
-            font_size_pt: 8.0,
+            font_size_pt: style.tick_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));

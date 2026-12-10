@@ -442,7 +442,10 @@ fn export_emf_tsv_pdf_version_and_ttf_font_with_workdir_guard() -> TestResult {
     let pdf14_latin1: String = pdf14_bytes.iter().map(|&b| char::from(b)).collect();
     assert!(pdf14_bytes.starts_with(b"%PDF-1.4\n"));
     assert!(
-        pdf14_latin1.contains("/Subtype /TrueType") && pdf14_latin1.contains("/FontFile2") && pdf14_latin1.contains("/BaseFont /AuditEmbed-Regular")
+        pdf14_latin1.contains("/Subtype /Type0")
+            && pdf14_latin1.contains("/Subtype /CIDFontType2")
+            && pdf14_latin1.contains("/FontFile2")
+            && pdf14_latin1.contains("/BaseFont /AuditEmbed-Regular")
     );
 
     let pdf17 = call_ok_json(&mut state, "export", json!({ "format": "pdf", "sheet_id": "g-1" }))?;

@@ -9,6 +9,7 @@ use crate::analysis::{AnalysisKind, ParameterScope};
 use crate::archetypes::{DataSetColumn, TableArchetype, XColumnMode};
 use crate::cell::{Cell, CellValue};
 use crate::error::{CURRENT_SCHEMA_VERSION, DocError, MAX_PROJECT_CELL_TEXT_BYTES, MAX_SHEETS_PER_PROJECT, validate_title};
+use crate::figure_style::FigureStyle;
 use crate::graph::{GraphAnnotation, GraphSheet};
 use crate::ids::{FloatingNote, HookSource, SheetId};
 use crate::image::{MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset};
@@ -102,6 +103,9 @@ pub struct ProjectDocument {
     /// Links migrated from schema `<= 10` without recorded `owned_cells` footprints (`CB-048`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_unverified_links: Vec<LegacyLinkRef>,
+    /// Optional project-level figure-style defaults inherited by graphs (`F2.7`, `R24.4a`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_style: Option<FigureStyle>,
 }
 
 impl Default for ProjectDocument {
@@ -119,6 +123,7 @@ impl Default for ProjectDocument {
             checkpoints: Vec::new(),
             image_assets: Vec::new(),
             legacy_unverified_links: Vec::new(),
+            figure_style: None,
         }
     }
 }
@@ -670,6 +675,8 @@ impl ProjectDocument {
             image_assets: Vec<ProjectImageAsset>,
             #[serde(default)]
             legacy_unverified_links: Vec<LegacyLinkRef>,
+            #[serde(default)]
+            figure_style: Option<FigureStyle>,
         }
 
         let raw = <RawProjectDocument as serde::Deserialize>::deserialize(deserializer)?;
@@ -686,7 +693,11 @@ impl ProjectDocument {
             checkpoints: raw.checkpoints,
             image_assets: raw.image_assets,
             legacy_unverified_links: raw.legacy_unverified_links,
+            figure_style: raw.figure_style,
         };
+        if let Some(style) = &doc.figure_style {
+            style.validate().map_err(serde::de::Error::custom)?;
+        }
         if mode == crate::error::ValidationMode::Normalize {
             crate::error::validate_title_with_mode(&mut doc.title, "project title", mode, warnings).map_err(serde::de::Error::custom)?;
         }

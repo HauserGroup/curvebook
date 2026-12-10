@@ -78,7 +78,12 @@ fn cluster_metric_labels(distance: ClusterDistance, linkage: ClusterLinkage) -> 
     (d, cluster_linkage_label(linkage))
 }
 
-pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(in crate::multivariate_layout) fn compile_heatmap(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some(mut hm) = extract_heatmap_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(scene, "empty_heatmap", "no numeric matrix available for heatmap");
     };
@@ -127,7 +132,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
         ));
     }
 
-    let label_metrics = measure_heatmap_labels(lbl_spec, &hm.row_labels, &hm.col_labels, n_rows, n_cols, 14.0, 16.0);
+    let label_metrics = measure_heatmap_labels(lbl_spec, &hm.row_labels, &hm.col_labels, n_rows, n_cols, 14.0, 16.0, typography);
     let cue_extra = if has_dendro && hm.clustering_cue.is_some() { 13.0 } else { 0.0 };
     let desired_bottom_extra =
         (label_metrics.col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });
@@ -142,6 +147,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
             suppress_y_axis_labels: true,
             ..PlotMarginConfig::default()
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -173,6 +179,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
         },
     );
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     if has_dendro {
         draw_left_dendrogram(scene, RectPt::new(r.x, r.y, dendro_w - 3.0, grid.height), &hm.merges, &row_order, cell_h);
         if let Some(cue) = &hm.clustering_cue {
@@ -181,7 +188,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
                 rich: RichText::plain(cue.clone()),
                 anchor_pt: PointPt::new(grid.x + grid.width * 0.5, cue_y),
                 anchor: TextAnchor::Middle,
-                font_size_pt: 7.0,
+                font_size_pt: style.heatmap_header_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(85, 92, 102),
             }));
@@ -192,6 +199,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(graph: &GraphSheet, doc: &
         scene,
         grid,
         &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "", y_inset_pt: 4.0, height_inset_pt: 8.0 },
+        &style,
     );
     Ok(())
 }

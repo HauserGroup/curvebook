@@ -141,7 +141,7 @@ fn automatic_fallback_fires_when_primary_proportional_face_lacks_disclosure_tria
 #[test]
 fn default_build_preserves_zero_bundled_binary_invariant() {
     let built = build_egui_font_definitions();
-    if !cfg!(feature = "bundled-fonts") || curvebook_text::BUNDLED_FONTS.is_empty() {
+    if !cfg!(feature = "bundled-fonts") || curvebook_text::UI_FONTS.is_empty() {
         assert_eq!(built.report.bundled_faces, 0);
     }
 }

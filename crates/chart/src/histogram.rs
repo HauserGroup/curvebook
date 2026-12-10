@@ -383,6 +383,15 @@ fn emit_clipped_polyline(scene: &mut ChartScene, points: &[PointPt], stroke: Str
 
 /// Compile a [`curvebook_doc::GraphKind::Histogram`] sheet into vector primitives inside `scene`.
 pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    compile_histogram_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
+}
+
+pub(crate) fn compile_histogram_graph_with_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let hist_opt = resolve_histogram_data(graph, doc, &mut scene.warnings);
     let legend_items = hist_opt.as_ref().map(|d| build_histogram_legend_items(graph, d)).unwrap_or_default();
     let show_legend = graph.spec.legend.visible
@@ -397,18 +406,19 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
             scene.width_pt,
             scene.height_pt,
             false,
+            typography,
         )
     } else {
         None
     };
 
     let Some(data) = hist_opt else {
-        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &[]);
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &[], typography);
         let r = scene.plot_rect_pt;
         let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, r.x, r.right(), (0.0, 1.0));
         let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, r.bottom(), r.y, (0.0, 1.0));
-        render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, None);
-        render_legend_and_annotations(scene, graph, doc, &[])?;
+        render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, None, typography);
+        render_legend_and_annotations(scene, graph, doc, &[], typography)?;
         return Ok(());
     };
 
@@ -429,8 +439,8 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     }
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
-    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &y_preview_ticks);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, false, 0.0, legend_reserve, None, &y_preview_ticks, typography);
     let r = scene.plot_rect_pt;
 
     let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {
@@ -445,8 +455,9 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 
     let x_ticks = build_aligned_x_ticks(graph, &data);
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, x_ticks.as_deref());
+    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, None, x_ticks.as_deref(), typography);
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let series_count = data.series.len();
     let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, series_count, graph.spec.histogram.multi_series_mode);
     let source_id: SheetId = graph.spec.primary_source_sheet_id.clone();
@@ -456,7 +467,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
             let dodged = series_count >= 2 && matches!(graph.spec.histogram.multi_series_mode, HistogramMultiSeriesMode::SideBySide);
             for (s_pos, s) in data.series.iter().enumerate() {
                 let fill = FillPaint::solid(s.color.with_alpha(alpha_u8));
-                let stroke = StrokePaint::solid(s.border_color, 0.9);
+                let stroke = StrokePaint::solid(s.border_color, style.data_line_pt);
                 for (b_idx, bin) in s.bins.iter().enumerate() {
                     let (_, x0_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
                     let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
@@ -517,7 +528,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                         value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
                     });
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, 1.8), r);
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, style.fit_curve_pt), r);
                 for &pt in &poly {
                     emit_marker(&mut scene.primitives, pt, &marker, Some(r));
                 }
@@ -548,7 +559,7 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
                     let (_, x1, _) = x_axis.map_clamped_to_nearest(last.edge_high);
                     poly.push(PointPt::new(x1, y_zero_pt));
                 }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), 1.6), r);
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), style.step_outline_pt), r);
             }
         }
     }
@@ -574,6 +585,6 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     }
 
     let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
-    render_legend_and_annotations(scene, graph, doc, final_legend)?;
+    render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
     Ok(())
 }

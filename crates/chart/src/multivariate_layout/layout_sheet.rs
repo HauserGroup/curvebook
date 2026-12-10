@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 
 use curvebook_doc::{LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId};
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_text::parse_markup;
+use curvebook_text::{ExportTypography, parse_markup};
 
 use crate::scales::parse_multiline_markup;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor,
 };
 use crate::survival_cat::{resolve_graph_text, solid_stroke};
-use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table};
+use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typography};
 
 // ============================================================================
 // 3. Multi-Panel LayoutSheet Compilation (Gap G11)
@@ -50,6 +50,15 @@ enum LayoutPaintOrder<'a> {
 
 /// Compile a multi-panel [`LayoutSheet`] into a unified physical-page [`ChartScene`].
 pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<ChartScene, ChartError> {
+    compile_layout_scene_with_typography(layout, doc, ExportTypography::bundled_only())
+}
+
+/// Compile a multi-panel [`LayoutSheet`] into a unified physical-page [`ChartScene`] using `typography`.
+pub(crate) fn compile_layout_scene_with_typography(
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
+    typography: &ExportTypography,
+) -> Result<ChartScene, ChartError> {
     layout.spec.validate_item_count().map_err(|err| ChartError::ResourceLimit { message: err.to_string() })?;
 
     let page_pt = layout.spec.page_size_pt();
@@ -95,7 +104,7 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
                     existing
                 } else {
                     let entry = match doc.graph_sheet(graph_sheet_id) {
-                        Some(gs) => match crate::compile_graph(gs, doc) {
+                        Some(gs) => match crate::compile_graph_with_typography(gs, doc, &crate::CompileOptions::default(), typography) {
                             Ok(compiled) => CompiledGraphEntry { scene: Some(compiled), warning: None },
                             Err(e) => CompiledGraphEntry { scene: None, warning: Some(("panel_compile_error", e.to_string())) },
                         },
@@ -142,10 +151,10 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
             LayoutPaintOrder::Panel(p_idx) => {
                 let panel = &panels[p_idx];
                 let sub = panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref());
-                emit_placed_panel(&mut scene, panel, sub, &mut layout_image_pixels)?;
+                emit_placed_panel(&mut scene, doc, panel, sub, &mut layout_image_pixels)?;
             }
             LayoutPaintOrder::Other(LayoutItem::LiveTable { source_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style, .. }) => {
-                render_styled_embedded_table(
+                render_styled_embedded_table_with_typography(
                     &mut scene,
                     doc,
                     &EmbeddedTableDrawSpec {
@@ -158,6 +167,7 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
                         missing_warning_code: "missing_layout_table",
                     },
                     Some(&mut extra_table_work),
+                    typography,
                 )?;
             }
             LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }) => {
@@ -268,7 +278,13 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
     }
 }
 
-fn emit_placed_panel(scene: &mut ChartScene, panel: &PlacedPanel, sub_scene: Option<&ChartScene>, image_pixels: &mut u64) -> Result<(), ChartError> {
+fn emit_placed_panel(
+    scene: &mut ChartScene,
+    doc: &ProjectDocument,
+    panel: &PlacedPanel,
+    sub_scene: Option<&ChartScene>,
+    image_pixels: &mut u64,
+) -> Result<(), ChartError> {
     let badge_prims = usize::from(panel.badge.is_some());
     let content_prims = sub_scene.map_or(1, |sub| usize::from(sub.background.is_some()).saturating_add(sub.primitives.len()));
     let added_prims = 2_usize.saturating_add(content_prims).saturating_add(badge_prims);
@@ -336,11 +352,12 @@ fn emit_placed_panel(scene: &mut ChartScene, panel: &PlacedPanel, sub_scene: Opt
     scene.primitives.push(ScenePrimitive::PopClip);
 
     if let Some(label) = &panel.badge {
+        let layout_style = crate::resolve_layout_figure_style(doc);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(&format!("<b>{label}</b>")),
             anchor_pt: PointPt::new(bounds.x + 4.0, bounds.y + 12.0),
             anchor: TextAnchor::Start,
-            font_size_pt: 11.5,
+            font_size_pt: layout_style.badge_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));

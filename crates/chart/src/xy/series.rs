@@ -98,6 +98,16 @@ pub fn compile_xy_graph_with_options(
     options: &crate::CompileOptions,
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
+    compile_xy_graph_with_options_and_typography(graph, doc, options, scene, curvebook_text::ExportTypography::bundled_only())
+}
+
+pub(crate) fn compile_xy_graph_with_options_and_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    options: &crate::CompileOptions,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     if resolve_data_sheet(doc, &graph.spec.primary_source_sheet_id).is_none() {
         push_unresolved_source_warning(doc, &graph.spec.primary_source_sheet_id, true, &mut scene.warnings);
     }
@@ -115,8 +125,10 @@ pub fn compile_xy_graph_with_options(
         scene.width_pt,
         scene.height_pt,
         has_y2,
+        typography,
     );
-    let fit_summary_w = crate::fit_summary::reserved_adjacent_fit_summary_width_pt(graph, doc, scene.width_pt, has_y2, &options.fit_summary);
+    let fit_summary_w =
+        crate::fit_summary::reserved_adjacent_fit_summary_width_pt(graph, doc, scene.width_pt, has_y2, &options.fit_summary, typography);
     let (x_vals, y_vals, y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
     let has_bar_y =
         graph.spec.series.iter().any(|s| !s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
@@ -126,8 +138,8 @@ pub fn compile_xy_graph_with_options(
 
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
-    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, fit_summary_w, &y_preview_ticks);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, fit_summary_w, &y_preview_ticks, typography);
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
@@ -140,7 +152,7 @@ pub fn compile_xy_graph_with_options(
         None
     };
 
-    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), None);
+    render_cartesian_chrome(scene, graph, doc, &x_axis, &y_axis, y2_axis.as_ref(), None, typography);
 
     let mut render_order: Vec<usize> = (0..graph.spec.series.len().min(extracted.len())).collect();
     if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Superimposed) {
@@ -172,14 +184,20 @@ pub fn compile_xy_graph_with_options(
 
     let legend_items = build_xy_legend_items(&graph.spec, &extracted);
 
-    let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, 0.0)?;
+    let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
         let legend_bottom_y = legend_bounds.filter(|lb| lb.x > scene.plot_rect_pt.right()).map(RectPt::bottom);
         let y2_offset = if has_y2 { 48.0 } else { 0.0 };
-        if let Some(eval) =
-            crate::fit_summary::evaluate_fit_summary_placement(scene, &entries, &curve_samples_pt, legend_bottom_y, y2_offset, &options.fit_summary)
-        {
+        if let Some(eval) = crate::fit_summary::evaluate_fit_summary_placement_with_typography(
+            scene,
+            &entries,
+            &curve_samples_pt,
+            legend_bottom_y,
+            y2_offset,
+            &options.fit_summary,
+            typography,
+        ) {
             crate::fit_summary::render_fit_summary_card(
                 scene,
                 &entries,

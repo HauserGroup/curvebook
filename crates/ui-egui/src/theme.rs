@@ -650,7 +650,7 @@ pub fn install_fonts() -> usize {
     if !crate::bundled_fonts_enabled() || !curvebook_text::has_bundled_fonts_feature() {
         return 0;
     }
-    curvebook_text::BUNDLED_FONTS.iter().filter(|(name, bytes)| !name.is_empty() && !bytes.is_empty()).count()
+    curvebook_text::UI_FONTS.iter().filter(|(name, bytes)| !name.is_empty() && !bytes.is_empty()).count()
 }
 
 /// Inspect active bundled font face descriptors (empty when `bundled-fonts` is disabled).
@@ -659,7 +659,7 @@ pub fn bundled_font_entries() -> Vec<BundledFontEntry> {
     if !crate::bundled_fonts_enabled() || !curvebook_text::has_bundled_fonts_feature() {
         return Vec::new();
     }
-    curvebook_text::BUNDLED_FONTS
+    curvebook_text::UI_FONTS
         .iter()
         .filter(|(name, bytes)| !name.is_empty() && !bytes.is_empty())
         .map(|(name, bytes)| BundledFontEntry { name, byte_len: bytes.len() })
@@ -758,7 +758,7 @@ impl FontBook {
     pub fn with_embedded_fallback() -> Self {
         let mut faces = Vec::new();
         if crate::bundled_fonts_enabled() && curvebook_text::has_bundled_fonts_feature() {
-            for &(name, bytes) in curvebook_text::BUNDLED_FONTS {
+            for &(name, bytes) in curvebook_text::UI_FONTS {
                 if !name.is_empty() && curvebook_text::TrueTypeFont::parse(bytes).is_some() {
                     faces.push(FontFaceEntry { name: name.to_owned(), bytes: std::sync::Arc::new(bytes.to_vec()), sfnt_offset: 0 });
                 }

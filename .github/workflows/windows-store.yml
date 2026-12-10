@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/windows-store.yml
+      - packaging/fonts/**
       - packaging/windows/AppxManifest.xml.in
       - packaging/windows/store-identity.json
       - xtask/src/msix.rs
@@ -90,6 +91,16 @@ jobs:
           path: licenses
       - name: Test package validation and staging
         run: cargo test --locked -p xtask msix::tests
+      - name: Stage pinned Liberation Sans export fonts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $stageDir = Join-Path $env:RUNNER_TEMP 'curvebook-export-fonts'
+          & ./packaging/fonts/stage-export-fonts.ps1 -StageDir $stageDir
+          if ($LASTEXITCODE -ne 0) { throw 'Export font staging failed' }
+          "CURVEBOOK_FONTS_DIR=$stageDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CURVEBOOK_FONTS_REQUIRED=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build desktop and CLI with static CRT
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -p curvebook -p curvebook-cli
       - name: Check CLI and desktop headless smoke
@@ -117,6 +128,16 @@ jobs:
         run: |
           cargo run --locked -p xtask -- msix --arch x64 --package-version "$env:STORE_PACKAGE_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'MSIX packaging failed' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $msix = Get-ChildItem dist/msix -Filter '*.msix' | Select-Object -First 1
+          if (-not $msix) { throw 'No .msix package produced in dist/msix' }
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+          try {
+            $hasOfl = $zip.Entries | Where-Object { $_.FullName -eq 'OFL-LiberationSans.txt' }
+            if (-not $hasOfl) { throw "MSIX package $($msix.Name) is missing OFL-LiberationSans.txt" }
+          } finally {
+            $zip.Dispose()
+          }
       - name: Write SHA-256 checksums and build summary
         shell: pwsh
         run: |

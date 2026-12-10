@@ -36,6 +36,18 @@ BASENAME="curvebook-$VERSION-freebsd-$ARCH"
 
 echo "==> CurveBook $VERSION for FreeBSD $ARCH"
 
+if [[ -n "${CURVEBOOK_FONTS_DIR:-}" ]]; then
+  [[ -f "$CURVEBOOK_FONTS_DIR/fonts/manifest.txt" ]] || {
+    echo "error: CURVEBOOK_FONTS_DIR ($CURVEBOOK_FONTS_DIR) missing fonts/manifest.txt" >&2
+    exit 1
+  }
+else
+  EXPORT_FONTS_STAGE="$CARGO_TARGET_DIR/export-fonts-stage"
+  "$ROOT/packaging/fonts/stage-export-fonts.sh" --stage-dir "$EXPORT_FONTS_STAGE"
+  export CURVEBOOK_FONTS_DIR="$EXPORT_FONTS_STAGE"
+fi
+export CURVEBOOK_FONTS_REQUIRED=1
+
 if [[ "$SKIP_BUILD" = 0 ]]; then
   (cd "$ROOT" && cargo build --release --locked -p curvebook-cli ${CARGO_BUILD_TARGET:+--target "$CARGO_BUILD_TARGET"})
 fi
@@ -47,6 +59,7 @@ mkdir -p "$STAGE/bin" "$STAGE/share/doc/curvebook"
 install -m 755 "$BIN/curvebook-cli" "$STAGE/bin/"
 strip "$STAGE/bin/curvebook-cli" 2>/dev/null || true
 copy_docs "$STAGE/share/doc/curvebook"
+copy_font_licences "$STAGE/share/doc/curvebook"
 
 tar -C "$WORK" -czf "$DIST/$BASENAME.tar.gz" "$BASENAME"
 echo "wrote $DIST/$BASENAME.tar.gz"

@@ -406,6 +406,7 @@ fn volcano_plot_consumes_multiple_row_t_tests_result_sheet() -> TestResult {
 
     // 1. Primary source = ResultSheet (uses pairwise_comparisons directly)
     let mut gs_res = diag_graph_for_result("g-vol-res", &ds, mr_res.id.clone(), DiagnosticPlotKind::Volcano)?;
+    gs_res.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
     gs_res.spec.x_axis.thresholds = vec![
         AxisThreshold { value: -1.0, shade_to: None, color: Rgba8::BLACK, dash_style: LineDashStyle::Dashed, stroke_width_pt: 0.8, label: None },
         AxisThreshold { value: 1.0, shade_to: None, color: Rgba8::BLACK, dash_style: LineDashStyle::Dashed, stroke_width_pt: 0.8, label: None },

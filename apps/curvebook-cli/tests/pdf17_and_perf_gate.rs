@@ -93,7 +93,10 @@ fn convert_ttf_font_embeds_fontfile2_and_rejects_invalid_sfnt() -> TestResult {
 
     let pdf_bytes = fs::read(&embedded_pdf).map_err(|e| format!("read embedded.pdf: {e}"))?;
     assert!(pdf_bytes.starts_with(b"%PDF-1.7\n"));
-    assert!(contains_bytes(&pdf_bytes, b"/Subtype /TrueType"), "embedded PDF must declare /Subtype /TrueType");
+    assert!(contains_bytes(&pdf_bytes, b"/Subtype /Type0"), "embedded PDF must declare /Subtype /Type0");
+    assert!(contains_bytes(&pdf_bytes, b"/Subtype /CIDFontType2"), "embedded PDF must declare /Subtype /CIDFontType2");
+    assert!(contains_bytes(&pdf_bytes, b"/Encoding /Identity-H"), "embedded PDF must declare /Encoding /Identity-H");
+    assert!(contains_bytes(&pdf_bytes, b"/ToUnicode "), "embedded PDF must include /ToUnicode CMap");
     assert!(
         contains_bytes(&pdf_bytes, format!("/BaseFont /{}", info.postscript_name).as_bytes()),
         "embedded PDF must name custom SFNT PostScript font"

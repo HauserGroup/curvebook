@@ -24,6 +24,7 @@ pub(in crate::multivariate_layout) fn compile_residual_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let pts = extract_residual_points(graph, doc, &mut scene.warnings);
     if pts.is_empty() {
@@ -36,8 +37,15 @@ pub(in crate::multivariate_layout) fn compile_residual_plot(
     let y_pad = (y_max - y_min).max(1.0) * 0.12;
     let frame_graph = apply_default_axis_titles(graph, "Fitted Value", "Residual", false);
 
-    let (x_axis, y_axis) =
-        layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(
+        scene,
+        &frame_graph,
+        doc,
+        (x_min - x_pad, x_max + x_pad),
+        (y_min - y_pad, y_max + y_pad),
+        PlotMarginConfig::default(),
+        typography,
+    );
 
     emit_horizontal_ref_line(scene, &y_axis, 0.0, solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed));
 
@@ -125,6 +133,7 @@ fn compile_qq_plot(
     scene: &mut ChartScene,
     mut pts: Vec<DiagPoint>,
     cfg: &QqPlotConfig,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     pts.retain(|pt| pt.x.is_finite() && pt.y.is_finite());
     if pts.len() < 3 {
@@ -137,8 +146,15 @@ fn compile_qq_plot(
     let y_pad = (y_max - y_min).max(1.0) * 0.1;
     let frame_graph = apply_default_axis_titles(graph, cfg.default_x_title, cfg.default_y_title, true);
 
-    let (x_axis, y_axis) =
-        layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(
+        scene,
+        &frame_graph,
+        doc,
+        (x_min - x_pad, x_max + x_pad),
+        (y_min - y_pad, y_max + y_pad),
+        PlotMarginConfig::default(),
+        typography,
+    );
 
     let mut xs: Vec<f64> = pts.iter().map(|p| p.x).collect();
     let mut ys: Vec<f64> = pts.iter().map(|p| p.y).collect();
@@ -182,6 +198,7 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let pts = extract_qq_points(graph, doc, &mut scene.warnings);
     compile_qq_plot(
@@ -198,6 +215,7 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
             x_summary_label: "Theoretical",
             y_summary_label: "Sample",
         },
+        typography,
     )
 }
 
@@ -210,6 +228,7 @@ pub(in crate::multivariate_layout) fn compile_lognormal_qq_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let pts = extract_lognormal_qq_points(graph, doc, &mut scene.warnings);
     compile_qq_plot(
@@ -226,6 +245,7 @@ pub(in crate::multivariate_layout) fn compile_lognormal_qq_plot(
             x_summary_label: "Expected ln",
             y_summary_label: "Observed ln",
         },
+        typography,
     )
 }
 

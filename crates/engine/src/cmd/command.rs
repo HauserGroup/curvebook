@@ -1586,6 +1586,18 @@ define_engine_commands!(
             effects: MUTATE_IDEMPOTENT,
             enabled: helpers::has_graph_sheet,
         },
+        GraphUpdateFigureStyle => {
+            id: "graph.updateFigureStyle",
+            params: graph::GraphUpdateFigureStyleParams,
+            exec: graph::exec_graph_update_figure_style,
+            path_access: none,
+            label: "Update to Current Figure Style",
+            menu_path: "Change/Update to Current Figure Style",
+            summary: "Upgrade one or all LegacyV1 graph sheets to UnifiedV1 figure style while preserving explicit per-element overrides.",
+            beginner: "Updates legacy figures to the current unified publication style without discarding your custom overrides.",
+            effects: MUTATE_IDEMPOTENT,
+            enabled: helpers::has_graph_sheet,
+        },
         GraphApplyCanvasPreset => {
             id: "graph.applyCanvasPreset",
             params: graph::ApplyCanvasPresetParams,

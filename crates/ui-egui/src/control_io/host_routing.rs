@@ -164,6 +164,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.graph.insertModelEquation"
             | "ui.graph.bubblePlot.open"
             | "ui.applyStyleFrom.open"
+            | "ui.graph.updateFigureStyle"
             | "ui.layout.composer.open"
             | "ui.layout.equalizeScaling.open"
             | "ui.graph.create.open"
@@ -691,6 +692,7 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
+        | "ui.graph.updateFigureStyle"
         | "ui.graph.pairwise.open"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.insertModelEquation" => Some(SheetTargetKind::Graph),
@@ -909,7 +911,13 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         }
         "sheet.extractResultTab" => json!({ "result_sheet_id": result_str }),
         "graph.create" => json!({ "data_sheet_id": data_str, "title": "Graph" }),
-        "graph.initialize" | "graph.preflightCheck" | "graph.setAxes" | "graph.setKind" | "graph.setSpec" | "graph.setSeries" => {
+        "graph.initialize"
+        | "graph.preflightCheck"
+        | "graph.setAxes"
+        | "graph.setKind"
+        | "graph.setSpec"
+        | "graph.setSeries"
+        | "graph.updateFigureStyle" => {
             json!({ "sheet_id": graph_str })
         }
         "graph.addAnnotation" => json!({ "sheet_id": graph_str, "text": "Annotation", "x_pt": 72.0, "y_pt": 72.0 }),
@@ -1285,6 +1293,7 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
             _ => HostCommandRoute::ui("ui.split.toggle", json!({})),
         },
         "ui.inspector.openAxes" => HostCommandRoute::ui_sheet("ui.inspector.openAxes", resolve_graph_sheet_id(doc)),
+        "ui.graph.updateFigureStyle" => HostCommandRoute::ui_sheet("ui.graph.updateFigureStyle", resolve_graph_sheet_id(doc)),
         "ui.canvas.applyPreset" => {
             HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(resolve_renderable_sheet_id(doc), variant, "SingleColumn88mm"))
         }
@@ -1535,6 +1544,10 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
             }
         }
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
+        "graph.updateFigureStyle" => {
+            let id = resolve_graph_sheet_id(doc).ok_or_else(|| String::from("no graph sheet available for `graph.updateFigureStyle`"))?;
+            HostCommandRoute::engine("graph.updateFigureStyle", json!({ "sheet_id": id.as_str() }))
+        }
         "edit.pasteResultTable" => {
             let src = resolve_result_sheet_id(doc).ok_or_else(|| String::from("no result sheet available for `edit.pasteResultTable`"))?;
             let target =

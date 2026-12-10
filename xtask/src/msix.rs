@@ -96,7 +96,42 @@ fn validate_executable(bytes: &[u8], machine: u16) -> Result<(), String> {
     Ok(())
 }
 
-fn stage(root: &Path, directory: &Path, binary_dir: &Path, options: &Options) -> Result<(), String> {
+fn copy_export_font_notices(fonts_dir: Option<&Path>, fonts_required: bool, directory: &Path) -> Result<(), String> {
+    const MAX_NOTICE_BYTES: usize = 4 * 1024 * 1024;
+    let mut copied = 0usize;
+    if let Some(dir) = fonts_dir {
+        let fonts_root = dir.join("fonts");
+        if fonts_root.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(&fonts_root)
+                .map_err(|e| format!("read {}: {e}", fonts_root.display()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("read {}: {e}", fonts_root.display()))?;
+            entries.sort_by_key(std::fs::DirEntry::file_name);
+            for entry in entries {
+                let family_dir = entry.path();
+                if !family_dir.is_dir() {
+                    continue;
+                }
+                let ofl = family_dir.join("OFL.txt");
+                if crate::scan_util::is_regular_file(&ofl) {
+                    let family = entry.file_name().to_string_lossy().into_owned();
+                    let bytes =
+                        curvebook_platform::read_regular_file_bytes(&ofl, MAX_NOTICE_BYTES).map_err(|e| format!("read {}: {e}", ofl.display()))?;
+                    write(&directory.join(format!("OFL-{family}.txt")), &bytes)?;
+                    copied += 1;
+                }
+            }
+        }
+    }
+    if fonts_required && copied == 0 {
+        return Err(String::from(
+            "CURVEBOOK_FONTS_REQUIRED is set, but no staged export font OFL notice (e.g. fonts/LiberationSans/OFL.txt) was found under CURVEBOOK_FONTS_DIR",
+        ));
+    }
+    Ok(())
+}
+
+fn stage(root: &Path, directory: &Path, binary_dir: &Path, options: &Options, fonts_dir: Option<&Path>, fonts_required: bool) -> Result<(), String> {
     let assets = directory.join("Assets");
     std::fs::create_dir_all(&assets).map_err(|e| format!("create MSIX staging: {e}"))?;
     for name in ["curvebook.exe", "curvebook-cli.exe"] {
@@ -115,6 +150,7 @@ fn stage(root: &Path, directory: &Path, binary_dir: &Path, options: &Options) ->
         write(&assets.join(name), &encode_png_rgba8(size, size, &downscale_rgba_lanczos3(&src_rgba, src_w, src_h, size, size)?)?)?;
     }
     crate::bundle::copy_required_legal_docs(root, directory)?;
+    copy_export_font_notices(fonts_dir, fonts_required, directory)?;
     write(&directory.join("AppxManifest.xml"), manifest(options)?.as_bytes())
 }
 
@@ -147,9 +183,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let scratch = output_dir.join(format!(".stage-{}-{}", options.arch, std::process::id()));
     std::fs::create_dir(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
     let target_dir = crate::resolve_target_dir_from_env(root);
+    let fonts_dir = std::env::var_os("CURVEBOOK_FONTS_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let fonts_required =
+        std::env::var("CURVEBOOK_FONTS_REQUIRED").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
     let result = (|| {
         let (payload, packed) = (scratch.join("payload"), scratch.join("submission.msix"));
-        stage(root, &payload, &target_dir.join(options.target()?.0).join("release"), &options)?;
+        stage(root, &payload, &target_dir.join(options.target()?.0).join("release"), &options, fonts_dir.as_deref(), fonts_required)?;
         let out = ProcessCommand::new(tool.to_string_lossy())
             .args(["pack", "/d", &payload.to_string_lossy(), "/p", &packed.to_string_lossy(), "/o"])
             .wall_timeout(Duration::from_secs(300))
@@ -335,12 +374,15 @@ mod tests {
             std::fs::copy(source_root.join(rel), root.join(rel)).unwrap();
         }
         temp.write("repo/licenses/THIRD-PARTY-LICENSES.html", "<p>Package staging test fixture</p>");
+        temp.write("fonts-stage/fonts/LiberationSans/OFL.txt", "SIL OPEN FONT LICENSE Version 1.1\n");
         let valid_pe = dummy_pe(0x8664);
         for name in ["curvebook.exe", "curvebook-cli.exe", "should-not-ship.pfx"] {
             temp.write_bytes(&format!("binaries/{name}"), &valid_pe);
         }
         let (options, payload) = (Options { arch: "x64".into(), version: "1.0.2.0".into() }, temp.join("payload"));
-        stage(&root, &payload, &temp.join("binaries"), &options).unwrap();
+        assert!(stage(&root, &temp.join("payload-missing"), &temp.join("binaries"), &options, None, true).is_err());
+        stage(&root, &payload, &temp.join("binaries"), &options, Some(&temp.join("fonts-stage")), true).unwrap();
+        assert!(payload.join("OFL-LiberationSans.txt").is_file(), "staged MSIX payload must include OFL-LiberationSans.txt");
         let xml = manifest(&options).unwrap();
         for needle in [
             "Name=\"JakobSture.CurveBook\"",

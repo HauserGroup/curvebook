@@ -56,6 +56,7 @@ pub mod cell;
 pub mod citation;
 pub mod delimited;
 pub mod error;
+pub mod figure_style;
 pub mod graph;
 pub mod ids;
 pub mod image;
@@ -117,17 +118,21 @@ pub use error::{
     truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
     validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
 };
+pub use figure_style::{
+    FigureMarkerRole, FigureSpacingScale, FigureStrokeRoles, FigureStyle, FigureStyleDefaults, FigureStyleProfile, FigureTypeRoles,
+    UNIFIED_V1_DEFAULTS, figure_style_defaults,
+};
 pub use graph::{
-    AdditionalTick, AnnotationShapeKind, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle,
-    BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, ConnectingLineStyle,
-    DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, EstimationComparisonMode,
-    EstimationEffectSize, EstimationPlotSpec, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject,
-    GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, HistogramBinAlignment,
-    HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendSpec, LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS,
-    MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec,
-    PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec,
-    SeriesSpec, SizeChannelMapping, SummaryMeasure, SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank,
-    VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod,
+    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode,
+    BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec,
+    ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
+    EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
+    GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
+    HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendSpec, LineConnectionKind, LogitDomain,
+    MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding, MultivariatePlotMode,
+    PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
+    ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection,
+    TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod,
 };
 pub use ids::{
     FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
@@ -711,9 +716,10 @@ mod tests {
                 y_error_bars: Some(super::ErrorBarSpec::default()),
             };
         }
+        let inherited_primary = spec.palette.color_at(0);
         spec.series[0].gdo = GraphicalDataObject::FloatingBar {
             summary: None,
-            fill_color: Rgba8::rgba(1, 2, 3, 200),
+            fill_color: inherited_primary.with_alpha(200),
             border_color: Rgba8::BLACK,
             border_width_pt: 1.0,
         };
@@ -744,6 +750,20 @@ mod tests {
                 border_width_pt: 1.0,
             }
         );
+        // Custom non-palette series fill overrides must be preserved by `apply_style_from` (`F6.1`).
+        let custom_fill = Rgba8::rgba(1, 2, 3, 200);
+        spec.series[0].gdo =
+            GraphicalDataObject::FloatingBar { summary: None, fill_color: custom_fill, border_color: Rgba8::BLACK, border_width_pt: 1.0 };
+        donor.palette = PaletteId::OkabeIto;
+        let outcome = spec.apply_style_from(&donor);
+        assert!(outcome.preserved_override_count >= 1);
+        assert_eq!(
+            spec.series[0].gdo,
+            GraphicalDataObject::FloatingBar { summary: None, fill_color: custom_fill, border_color: Rgba8::BLACK, border_width_pt: 1.0 }
+        );
+        // Restore donor palette so multivariate CategoricalSummary assertion checks PaulTolVibrant.
+        donor.palette = PaletteId::PaulTolVibrant;
+        spec.apply_style_from(&donor);
         let Some(super::MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars }) = spec.multivariate.as_ref().map(|m| &m.plot_mode) else {
             panic!("expected CategoricalSummary");
         };

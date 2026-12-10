@@ -1497,3 +1497,439 @@ mod ooxml_word_and_powerpoint_export {
         );
     }
 }
+
+mod export_typography_e2e {
+    use curvebook_chart::ScenePrimitive;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, EquationDisplayMode, GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec,
+        LinearRegressionSpec, ProjectDocument, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype,
+        XyTable,
+    };
+    use curvebook_engine::services::{
+        ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet_with_typography,
+        export_document_artifact, export_document_artifact_with_typography,
+    };
+    use curvebook_math::AxisScale;
+    use curvebook_pdf::PdfExportOptions;
+    use curvebook_svg::SvgExportOptions;
+    use curvebook_text::{ExportTypography, SystemFontSet};
+
+    fn push_u16(buf: &mut Vec<u8>, v: u16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn push_i16(buf: &mut Vec<u8>, v: i16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn push_u32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    /// Build a minimal valid TrueType (`glyf`) SFNT font at `1000` unitsPerEm covering the sorted
+    /// BMP code points in `codepoints` with uniform `advance_units` width.
+    fn build_synthetic_sfnt(family: &str, postscript: &str, codepoints: &[u16], advance_units: u16) -> Vec<u8> {
+        let mut cps: Vec<u16> = codepoints.to_vec();
+        cps.sort_unstable();
+        cps.dedup();
+        let count = cps.len();
+        let num_glyphs = u16::try_from(count + 1).expect("glyph count fits u16");
+
+        let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
+        push_u16(&mut hmtx, advance_units);
+        push_i16(&mut hmtx, 0);
+        for _ in 0..count {
+            push_u16(&mut hmtx, advance_units);
+            push_i16(&mut hmtx, 10);
+        }
+
+        let mut glyf = Vec::new();
+        let mut loca = Vec::with_capacity((usize::from(num_glyphs) + 1) * 2);
+        push_u16(&mut loca, 0); // GID 0 (.notdef) empty
+        for _ in 0..count {
+            push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("short loca offset"));
+            for v in [1i16, 10, 0, 400, 700] {
+                push_i16(&mut glyf, v);
+            }
+            push_u16(&mut glyf, 2);
+            push_u16(&mut glyf, 0);
+            glyf.extend_from_slice(&[0x37, 0x37, 0x37]);
+            glyf.extend_from_slice(&[10, 20, 5]);
+            glyf.extend_from_slice(&[10, 0, 25]);
+            while !glyf.len().is_multiple_of(4) {
+                glyf.push(0);
+            }
+        }
+        push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("short loca end"));
+
+        // Build contiguous cmap format 4 segments from sorted codepoints -> GIDs 1..=count.
+        let mut segments: Vec<(u16, u16, i16, u16)> = Vec::new();
+        let mut idx = 0usize;
+        while idx < cps.len() {
+            let start = cps[idx];
+            let start_gid = idx + 1;
+            let mut end = start;
+            while idx + 1 < cps.len() && cps[idx + 1] == end.saturating_add(1) {
+                idx += 1;
+                end = cps[idx];
+            }
+            let delta = i16::from_ne_bytes(u16::try_from((start_gid as i32 - i32::from(start)).rem_euclid(65_536)).expect("delta").to_ne_bytes());
+            segments.push((start, end, delta, 0));
+            idx += 1;
+        }
+        segments.push((0xFFFF, 0xFFFF, 1, 0));
+
+        let seg_count = u16::try_from(segments.len()).expect("seg_count");
+        let sub_len = u16::try_from(16 + segments.len() * 8).expect("cmap4 len");
+        let mut cmap4 = Vec::new();
+        for v in [4u16, sub_len, 0, seg_count * 2, 0, 0, 0] {
+            push_u16(&mut cmap4, v);
+        }
+        for &(_, end, _, _) in &segments {
+            push_u16(&mut cmap4, end);
+        }
+        push_u16(&mut cmap4, 0);
+        for &(start, _, _, _) in &segments {
+            push_u16(&mut cmap4, start);
+        }
+        for &(_, _, d, _) in &segments {
+            push_i16(&mut cmap4, d);
+        }
+        for &(_, _, _, range_off) in &segments {
+            push_u16(&mut cmap4, range_off);
+        }
+        let mut cmap = Vec::new();
+        push_u16(&mut cmap, 0);
+        push_u16(&mut cmap, 1);
+        push_u16(&mut cmap, 3);
+        push_u16(&mut cmap, 1);
+        push_u32(&mut cmap, 12);
+        cmap.extend_from_slice(&cmap4);
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+        hhea[8..10].copy_from_slice(&90i16.to_be_bytes());
+        hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+        let mut maxp = vec![0u8; 32];
+        maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+        maxp[6..8].copy_from_slice(&3u16.to_be_bytes());
+        maxp[8..10].copy_from_slice(&1u16.to_be_bytes());
+
+        let mut post = vec![0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+        let mut str_buf = Vec::new();
+        for u in family.encode_utf16() {
+            push_u16(&mut str_buf, u);
+        }
+        let fam_len = u16::try_from(str_buf.len()).expect("fam_len");
+        for u in postscript.encode_utf16() {
+            push_u16(&mut str_buf, u);
+        }
+        let ps_len = u16::try_from(str_buf.len()).expect("ps_len") - fam_len;
+        let mut name = Vec::new();
+        push_u16(&mut name, 0);
+        push_u16(&mut name, 2);
+        push_u16(&mut name, 6 + 2 * 12);
+        for (name_id, len, off) in [(1u16, fam_len, 0u16), (6u16, ps_len, fam_len)] {
+            for v in [3u16, 1, 0x0409, name_id, len, off] {
+                push_u16(&mut name, v);
+            }
+        }
+        name.extend_from_slice(&str_buf);
+
+        let mut tables = vec![
+            (*b"cmap", cmap),
+            (*b"glyf", glyf),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"name", name),
+            (*b"post", post),
+        ];
+        tables.sort_by_key(|(tag, _)| *tag);
+
+        let dir_size = 12 + tables.len() * 16;
+        let mut font = Vec::new();
+        push_u32(&mut font, 0x0001_0000);
+        push_u16(&mut font, u16::try_from(tables.len()).expect("table count"));
+        push_u16(&mut font, 128);
+        push_u16(&mut font, 3);
+        push_u16(&mut font, 0);
+
+        let mut offset = dir_size;
+        for (tag, data) in &tables {
+            font.extend_from_slice(tag);
+            push_u32(&mut font, 0);
+            push_u32(&mut font, u32::try_from(offset).expect("table offset"));
+            push_u32(&mut font, u32::try_from(data.len()).expect("table len"));
+            offset += (data.len() + 3) & !3;
+        }
+        for (_, data) in &tables {
+            font.extend_from_slice(data);
+            while !font.len().is_multiple_of(4) {
+                font.push(0);
+            }
+        }
+        font
+    }
+
+    fn build_layout_and_graph_doc() -> (ProjectDocument, SheetId, SheetId) {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 6).expect("xy table");
+        xy.data_sets[0].title = String::from("Wild Type Response Cohort Alpha");
+        xy.data_sets[1].title = String::from("Mutant Inhibitor Treatment Cohort Beta");
+        let xs = [1.0, 100.0, 10_000.0, 100_000.0, 1_000_000.0, 50_000_000.0];
+        let ys_a = [1000.0, 12000.0, 35000.0, 62000.0, 88000.0, 120000.0];
+        let ys_b = [2000.0, 18000.0, 44000.0, 71000.0, 95000.0, 130000.0];
+        for i in 0..xs.len() {
+            xy.set_x_cell(i, Cell::number(xs[i])).expect("set x");
+            xy.data_sets[0].cells[i][0] = Cell::number(ys_a[i]);
+            xy.data_sets[1].cells[i][0] = Cell::number(ys_b[i]);
+        }
+
+        let data_id = SheetId::new("data-e2e-typo");
+        let data = DataSheet::new(data_id.clone(), "Typography Data", TableArchetype::Xy(xy)).expect("datasheet");
+
+        let res_id = SheetId::new("res-e2e-linreg");
+        let spec =
+            AnalysisSpec::new(res_id.clone(), data_id, AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("analysis spec");
+        let mut res = ResultSheet::new(spec).expect("result sheet");
+        res.status = ResultStatus::UpToDate;
+        res.scalars = vec![
+            ResultScalarEntry { key: String::from("Slope"), data_set_index: Some(0), value: 42.125, units: None },
+            ResultScalarEntry { key: String::from("Y-intercept"), data_set_index: Some(0), value: 1234.5, units: None },
+            ResultScalarEntry { key: String::from("R2"), data_set_index: Some(0), value: 0.9912, units: None },
+        ];
+
+        let graph_id = SheetId::new("graph-e2e-typo");
+        let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &data).expect("graph");
+        graph.initialized = true;
+        graph.spec.canvas_size_pt = SizePt::new(340.0, 240.0);
+        graph.spec.x_axis.segments[0].scale = AxisScale::Ln;
+        graph.spec.x_axis.title = String::from("Concentration");
+        graph.spec.y_axis.title = String::from("Signal Intensity");
+        graph.spec.legend.visible = true;
+        graph.spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: res_id,
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: RectPt::new(90.0, 34.0, 96.0, 60.0),
+            font_size_pt: 9.0,
+            bordered: true,
+        });
+
+        let layout_id = SheetId::new("layout-e2e-typo");
+        let mut layout_spec = LayoutSpec::default();
+        layout_spec.items.push(LayoutItem::LiveGraph {
+            id: String::from("panel-1"),
+            graph_sheet_id: graph_id.clone(),
+            bounds_pt: RectPt::new(24.0, 24.0, 340.0, 240.0),
+            scale_percent: 100.0,
+            badge_override: Some(String::from("A")),
+        });
+        let layout = LayoutSheet::new(layout_id.clone(), "Nested Typography Layout", layout_spec).expect("layout");
+
+        let mut doc = ProjectDocument::new("Export Typography E2E").expect("doc");
+        doc.add_data_sheet(data).expect("add data");
+        doc.add_result_sheet(res).expect("add res");
+        doc.add_graph_sheet(graph).expect("add graph");
+        doc.add_layout_sheet(layout).expect("add layout");
+        (doc, graph_id, layout_id)
+    }
+
+    #[test]
+    fn custom_ttf_font_changes_layout_and_draws_consistently_across_nested_layout_and_multipage_pdf() {
+        let (doc, graph_id, layout_id) = build_layout_and_graph_doc();
+        let ascii: Vec<u16> = (0x0020u16..=0x007Eu16).collect();
+        let narrow_ttf = build_synthetic_sfnt("SyntheticNarrow", "SyntheticNarrow-Regular", &ascii, 220);
+        let wide_ttf = build_synthetic_sfnt("SyntheticWide", "SyntheticWide-Regular", &ascii, 1600);
+
+        let narrow_typo = ExportTypography::with_custom_ttf(&narrow_ttf).expect("narrow typography").without_fallbacks();
+        let wide_typo = ExportTypography::with_custom_ttf(&wide_ttf).expect("wide typography").without_fallbacks();
+
+        // 1. Verify scene compilation for both the standalone graph and nested layout changes
+        //    tick placement / wrapping geometry under narrow vs wide custom TTF metrics.
+        for sid in [&graph_id, &layout_id] {
+            let narrow_scene = compile_visual_scene_for_sheet_with_typography(&doc, sid, &narrow_typo).expect("compile narrow");
+            let wide_scene = compile_visual_scene_for_sheet_with_typography(&doc, sid, &wide_typo).expect("compile wide");
+            let text_count = |scene: &curvebook_chart::ChartScene| scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(_))).count();
+            assert_ne!(narrow_scene.primitives, wide_scene.primitives, "sheet `{sid}` compiled geometry must change when custom TTF metrics change");
+            assert_ne!(
+                text_count(&narrow_scene),
+                text_count(&wide_scene),
+                "sheet `{sid}` tick thinning / equation wrapping count must respond to custom TTF widths"
+            );
+        }
+
+        // 2. Export a 2-page PDF (standalone graph + nested layout) through `export_document_artifact`
+        //    with `embedded_truetype_font` set, proving `ExportTypography` is resolved once before
+        //    scene compilation and threaded identically into both pages and PDF font widths.
+        let make_multipage_req = |ttf: Vec<u8>| ExportArtifactRequest {
+            target: ExportTarget::AutoOrExplicit(None),
+            format: ExportArtifactFormat::Pdf {
+                options: PdfExportOptions { embedded_truetype_font: Some(ttf), compress_streams: false, ..PdfExportOptions::default() },
+                all_graphs: false,
+                sheet_ids: Some(vec![graph_id.clone(), layout_id.clone()]),
+            },
+        };
+        let narrow_pdf = export_document_artifact(&doc, &make_multipage_req(narrow_ttf), None, "export.pdf").expect("narrow multipage pdf");
+        let wide_pdf = export_document_artifact(&doc, &make_multipage_req(wide_ttf.clone()), None, "export.pdf").expect("wide multipage pdf");
+
+        assert_eq!(narrow_pdf.page_count, 2);
+        assert_eq!(wide_pdf.page_count, 2);
+        assert!(narrow_pdf.bytes.starts_with(b"%PDF-"));
+        assert!(wide_pdf.bytes.starts_with(b"%PDF-"));
+        assert_ne!(narrow_pdf.bytes, wide_pdf.bytes, "narrow vs wide custom TTF must produce distinct multipage PDFs");
+
+        let narrow_str = String::from_utf8_lossy(&narrow_pdf.bytes);
+        let wide_str = String::from_utf8_lossy(&wide_pdf.bytes);
+        assert!(narrow_str.contains("/Subtype /Type0") && narrow_str.contains("/Subtype /CIDFontType2") && narrow_str.contains("/FontFile2"));
+        assert!(wide_str.contains("/Subtype /Type0") && wide_str.contains("/Subtype /CIDFontType2") && wide_str.contains("/FontFile2"));
+        assert!(narrow_str.contains("/DW 220 /W [") && narrow_str.contains("[220"), "narrow PDF must embed 220-unit CID glyph widths");
+        assert!(wide_str.contains("/DW 1600 /W [") && wide_str.contains("[1600"), "wide PDF must embed 1600-unit CID glyph widths");
+
+        // 3. Single-page nested layout export via `export_document_artifact` also embeds custom widths.
+        let layout_only_req = ExportArtifactRequest {
+            target: ExportTarget::Explicit(layout_id),
+            format: ExportArtifactFormat::Pdf {
+                options: PdfExportOptions { embedded_truetype_font: Some(wide_ttf), compress_streams: false, ..PdfExportOptions::default() },
+                all_graphs: false,
+                sheet_ids: None,
+            },
+        };
+        let layout_pdf = export_document_artifact(&doc, &layout_only_req, None, "layout.exportPdf").expect("layout pdf");
+        let layout_str = String::from_utf8_lossy(&layout_pdf.bytes);
+        assert_eq!(layout_pdf.page_count, 1);
+        assert!(layout_str.contains("/FontFile2") && layout_str.contains("/DW 1600 /W ["));
+    }
+
+    #[test]
+    fn fallback_fixture_covers_scientific_symbols_and_records_warnings_for_uncovered_check_cjk_rtl() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+        for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(x)).expect("x");
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        let data_id = SheetId::new("data-fb");
+        let data = DataSheet::new(data_id, "Fallback Data", TableArchetype::Xy(xy)).expect("ds");
+        let graph_id = SheetId::new("graph-fb");
+        let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &data).expect("graph");
+        graph.initialized = true;
+        // Covered scientific symbols + uncovered checkmark, CJK, and RTL Arabic.
+        graph.spec.title = String::from("IC50 = 12.5 μM ± 0.4 ✓ 中文 العربية");
+        graph.spec.x_axis.title = String::from("α = 0.05, p ≤ 0.01, ΔT = 25°C");
+        graph.spec.y_axis.title = String::from("Response");
+
+        let mut doc = ProjectDocument::new("Fallback Fixture").expect("doc");
+        doc.add_data_sheet(data).expect("add ds");
+        doc.add_graph_sheet(graph).expect("add graph");
+
+        // Primary face covers ASCII + scientific symbols (μ, ±, α, ≤, Δ, °), NOT ✓, CJK, or RTL.
+        let mut primary_cps: Vec<u16> = (0x0020u16..=0x007Eu16).collect();
+        primary_cps.extend_from_slice(&[0x00B0, 0x00B1, 0x0394, 0x03B1, 0x03BC, 0x2264]);
+        let primary_ttf = build_synthetic_sfnt("PrimarySci", "PrimarySci-Regular", &primary_cps, 550);
+
+        // Runtime dir fallback covers checkmark ✓ (U+2713).
+        let runtime_ttf = build_synthetic_sfnt("RuntimeFallback", "RuntimeFallback-Regular", &[0x2713], 600);
+        // Host fallback covers CJK "中文" and RTL Arabic "العربية".
+        let host_cps: Vec<u16> = "中文العربية".encode_utf16().collect();
+        let host_ttf = build_synthetic_sfnt("HostCjkRtl", "HostCjkRtl-Regular", &host_cps, 700);
+
+        let typography = ExportTypography::from_export_faces(&[("PrimarySci-Regular.ttf", &primary_ttf)]).with_fallbacks(
+            SystemFontSet::from_sfnt_bytes(&[("RuntimeFallback-Regular.ttf", &runtime_ttf)]),
+            SystemFontSet::from_sfnt_bytes(&[("HostCjkRtl-Regular.ttf", &host_ttf)]),
+        );
+
+        // 1. Outlined SVG export records runtime + host fallback warnings, omits covered sci symbols
+        //    from fallback warnings, and emits non-empty glyph outline paths for CJK/RTL text.
+        let svg_req = ExportArtifactRequest {
+            target: ExportTarget::Explicit(graph_id.clone()),
+            format: ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, ..SvgExportOptions::default() } },
+        };
+        let svg_art = export_document_artifact_with_typography(&doc, &svg_req, &typography, None, "export.svg").expect("svg export");
+        let svg_text = String::from_utf8(svg_art.bytes).expect("utf8 svg");
+        assert!(svg_text.contains("<path ") && svg_text.contains("d=\"M"), "outlined SVG must preserve CJK/RTL glyph paths");
+        assert!(
+            svg_art
+                .warnings
+                .iter()
+                .any(|w| w.code == "font_fallback_runtime_dir" && w.message.contains("RuntimeFallback-Regular.ttf") && w.message.contains('✓')),
+            "expected runtime fallback warning for ✓: {:?}",
+            svg_art.warnings
+        );
+        assert!(
+            svg_art
+                .warnings
+                .iter()
+                .any(|w| w.code == "font_fallback_host_system" && w.message.contains("HostCjkRtl-Regular.ttf") && w.message.contains('中')),
+            "expected host fallback warning for CJK/RTL: {:?}",
+            svg_art.warnings
+        );
+        for covered in ['μ', '±', 'α', '≤', 'Δ', '°'] {
+            assert!(
+                !svg_art.warnings.iter().any(|w| w.code.starts_with("font_fallback_") && w.message.contains(covered)),
+                "covered scientific symbol '{covered}' must not trigger fallback warning: {:?}",
+                svg_art.warnings
+            );
+        }
+
+        // 2. PDF export (non-outlined) outlines non-WinAnsi ✓/CJK/RTL and records the same fallback warnings.
+        let pdf_req = ExportArtifactRequest {
+            target: ExportTarget::Explicit(graph_id.clone()),
+            format: ExportArtifactFormat::Pdf {
+                options: PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() },
+                all_graphs: false,
+                sheet_ids: None,
+            },
+        };
+        let pdf_art = export_document_artifact_with_typography(&doc, &pdf_req, &typography, None, "export.pdf").expect("pdf export");
+        assert!(pdf_art.bytes.starts_with(b"%PDF-"));
+        assert!(
+            pdf_art.warnings.iter().any(|w| w.code == "font_fallback_runtime_dir"),
+            "PDF must record runtime fallback warning: {:?}",
+            pdf_art.warnings
+        );
+        assert!(
+            pdf_art.warnings.iter().any(|w| w.code == "font_fallback_host_system"),
+            "PDF must record host fallback warning for CJK/RTL: {:?}",
+            pdf_art.warnings
+        );
+
+        // 3. PNG raster export also records runtime + host fallback warnings and renders non-empty PNG.
+        let png_req = ExportArtifactRequest {
+            target: ExportTarget::Explicit(graph_id.clone()),
+            format: ExportArtifactFormat::Png {
+                width_px: Some(240),
+                height_px: Some(180),
+                dpi: None,
+                sizing: RasterSizingPolicy::StrictLimits,
+                transparent_bg: false,
+                grayscale: false,
+            },
+        };
+        let png_art = export_document_artifact_with_typography(&doc, &png_req, &typography, None, "export.png").expect("png export");
+        assert!(png_art.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png_art.warnings.iter().any(|w| w.code == "font_fallback_runtime_dir"));
+        assert!(png_art.warnings.iter().any(|w| w.code == "font_fallback_host_system"));
+
+        // 4. Missing primary export font records `missing_export_font` warning when outlining/rasterizing.
+        let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+        let missing_png = export_document_artifact_with_typography(&doc, &png_req, &empty_typo, None, "export.png").expect("font-free png");
+        assert!(
+            missing_png.warnings.iter().any(|w| w.code == "missing_export_font"),
+            "expected missing_export_font warning when primary export face is absent: {:?}",
+            missing_png.warnings
+        );
+    }
+}

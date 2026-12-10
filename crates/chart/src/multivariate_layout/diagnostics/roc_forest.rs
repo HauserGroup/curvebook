@@ -26,13 +26,18 @@ use crate::xy::is_log_like;
 
 // 2d. ROC Curve (Sensitivity vs 1-Specificity + Diagonal + AUC)
 
-pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+pub(in crate::multivariate_layout) fn compile_roc_curve(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
     let Some((points, auc)) = extract_roc_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(scene, "empty_roc", "no ROC operating points or controls/cases columns available");
     };
 
     let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", true);
-    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default());
+    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
     if let (Some((_, x0)), Some((_, y0)), Some((_, x1)), Some((_, y1))) =
@@ -80,11 +85,12 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc:
         });
     }
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: parse_markup(&format!("<b>AUC = {auc:.3}</b>")),
         anchor_pt: PointPt::new(r.right() - 8.0, r.bottom() - 12.0),
         anchor: TextAnchor::End,
-        font_size_pt: 9.0,
+        font_size_pt: style.roc_auc_pt,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
@@ -276,6 +282,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
 ) -> Result<(), ChartError> {
     let extracted = extract_forest_entries(graph, doc, &mut scene.warnings);
     let mut entries = extracted.entries;
@@ -332,8 +339,8 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
     let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
-    let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5).width_pt).fold(0.0_f64, f64::max);
-    let max_lbl_w = entries.iter().map(|e| text_metrics(&e.label, 8.0).width_pt).fold(0.0_f64, f64::max);
+    let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5, typography).width_pt).fold(0.0_f64, f64::max);
+    let max_lbl_w = entries.iter().map(|e| text_metrics(&e.label, 8.0, typography).width_pt).fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
     let (x_axis, _, _) = layout_and_render_segmented_chrome(
         scene,
@@ -353,6 +360,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                 ..PlotMarginConfig::default()
             },
         },
+        typography,
     );
 
     let r = scene.plot_rect_pt;
@@ -362,6 +370,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         emit_vertical_ref_line(scene, &x_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
     }
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let row_h = r.height / (entries.len() as f64);
     let primary_col = graph.spec.palette.color_at(0);
     let pooled_col = graph.spec.palette.color_at(1);
@@ -377,7 +386,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             rich: label_rich,
             anchor_pt: PointPt::new(r.x - 6.0, cy + 3.0),
             anchor: TextAnchor::End,
-            font_size_pt: 8.0,
+            font_size_pt: style.forest_label_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -386,7 +395,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             rich: RichText::plain(ci_text.clone()),
             anchor_pt: PointPt::new(r.right() + 6.0, cy + 3.0),
             anchor: TextAnchor::Start,
-            font_size_pt: 7.5,
+            font_size_pt: style.dense_pt,
             rotation_deg: 0.0,
             color: Rgba8::rgb(35, 35, 35),
         }));

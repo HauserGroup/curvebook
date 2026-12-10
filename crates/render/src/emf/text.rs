@@ -3,8 +3,9 @@ use std::borrow::Cow;
 use curvebook_chart::{PointPt, PositionedText};
 use curvebook_palette::Rgba8;
 use curvebook_text::{
-    RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, effective_span_scale, measure_text_pt,
-    metrics::{char_advance_pt, reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
+    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, char_advance_pt_with_typography, effective_span_scale,
+    measure_text_pt_with_typography,
+    metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
     script_baseline_offset_pt,
 };
 
@@ -17,7 +18,12 @@ use super::{
 };
 
 impl EmfWriter {
-    pub(super) fn emit_text(&mut self, text: &PositionedText) -> Result<(), RenderError> {
+    pub(super) fn emit_text(
+        &mut self,
+        text: &PositionedText,
+        typography: &ExportTypography,
+        mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    ) -> Result<(), RenderError> {
         if !point_is_finite(text.anchor_pt) || !text.font_size_pt.is_finite() || text.font_size_pt <= 0.0 || text.rich.spans.is_empty() {
             return Ok(());
         }
@@ -36,7 +42,7 @@ impl EmfWriter {
                 continue;
             }
             let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let total_w = measure_text_pt(&visual_line, text.font_size_pt).width_pt;
+            let total_w = measure_text_pt_with_typography(&visual_line, text.font_size_pt, typography, fallbacks.as_deref_mut()).width_pt;
             let anchor_dx = text.anchor.horizontal_offset_pt(total_w);
             let line_y = (line_idx as f64) * line_step;
             let mut cursor_x = anchor_dx;
@@ -46,13 +52,13 @@ impl EmfWriter {
                 }
                 let span_size_pt = text.font_size_pt * effective_span_scale(span);
                 let baseline_dy = line_y + script_baseline_offset_pt(span.script, text.font_size_pt);
-                let span_w = measure_text_pt(&RichText::new(vec![span.clone()]), text.font_size_pt).width_pt;
+                let span_w = measure_text_pt_with_typography(&RichText::new(vec![span.clone()]), text.font_size_pt, typography, None).width_pt;
                 let raw_color = span.color.unwrap_or(text.color);
                 if raw_color.a > 0 && span_size_pt > 0.0 {
                     let x_pt = text.anchor_pt.x + cursor_x * cos_a - baseline_dy * sin_a;
                     let y_pt = text.anchor_pt.y + cursor_x * sin_a + baseline_dy * cos_a;
                     let color = blend_over_bg(raw_color, self.bg_color);
-                    self.emit_text_span(span, PointPt::new(x_pt, y_pt), span_size_pt, rad, escapement_tenths, color)?;
+                    self.emit_text_span(span, PointPt::new(x_pt, y_pt), span_size_pt, rad, escapement_tenths, color, typography)?;
                 }
                 cursor_x += span_w;
             }
@@ -60,6 +66,7 @@ impl EmfWriter {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_text_span(
         &mut self,
         span: &RichSpan,
@@ -68,6 +75,7 @@ impl EmfWriter {
         rad: f64,
         escapement_tenths: i32,
         color: Rgba8,
+        typography: &ExportTypography,
     ) -> Result<(), RenderError> {
         let remaining = self.max_output_bytes.saturating_sub(self.buf.len());
         let max_units = remaining.saturating_sub(84) / 6;
@@ -97,7 +105,7 @@ impl EmfWriter {
                 continue;
             }
             if ch == '\t' {
-                let space_adv_pt = char_advance_pt(' ', size_pt, span.weight, span.slope).max(0.0);
+                let space_adv_pt = char_advance_pt_with_typography(' ', size_pt, span.weight, span.slope, typography).max(0.0);
                 let space_adv_log = scale_logical(space_adv_pt).max(0) as u32;
                 for _ in 0..4 {
                     utf16_units.push(u16::from(b' '));
@@ -106,7 +114,7 @@ impl EmfWriter {
                 total_adv_pt += 4.0 * space_adv_pt;
                 continue;
             }
-            let adv_pt = char_advance_pt(ch, size_pt, span.weight, span.slope);
+            let adv_pt = char_advance_pt_with_typography(ch, size_pt, span.weight, span.slope, typography);
             let adv_log = scale_logical(adv_pt.max(0.0)).max(0) as u32;
             let mut u16_buf = [0u16; 2];
             let encoded = ch.encode_utf16(&mut u16_buf);

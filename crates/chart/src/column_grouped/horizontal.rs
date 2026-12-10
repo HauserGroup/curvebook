@@ -1,7 +1,7 @@
 //! Horizontal-orientation column/grouped graph compiler.
 
 use curvebook_doc::{AxisSpec, GraphSheet, GraphicalDataObject, GroupedArrangement, PairwiseDisplayMode, ProjectDocument};
-use curvebook_text::{RichText, measure_text_pt};
+use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography};
 
 use super::brackets_cld::{
     CldSlotMeta, count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented, resolve_cld_overlay,
@@ -19,6 +19,7 @@ pub(super) fn compile_horizontal_column_or_grouped(
     doc: &ProjectDocument,
     scene: &mut ChartScene,
     primary_opt: Option<&curvebook_doc::DataSheet>,
+    typography: &ExportTypography,
 ) -> Result<(), ChartError> {
     let has_y2 = graph.spec.y2_axis.is_some()
         || graph.spec.series.iter().any(|s| s.bind_to_right_y2)
@@ -53,10 +54,14 @@ pub(super) fn compile_horizontal_column_or_grouped(
         scene.width_pt,
         scene.height_pt,
         has_y2,
+        typography,
     );
-    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, None, &tick_positions);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, legend_reserve, None, &tick_positions, typography);
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
-    let max_cat_w_pt = tick_positions.iter().map(|(_, lbl)| measure_text_pt(&RichText::plain(lbl), 8.0).width_pt).fold(0.0_f64, f64::max);
+    let max_cat_w_pt = tick_positions
+        .iter()
+        .map(|(_, lbl)| measure_text_pt_with_typography(&RichText::plain(lbl), 8.0, typography, None).width_pt)
+        .fold(0.0_f64, f64::max);
     if max_cat_w_pt > 0.0 {
         let min_left = if has_y_title { 28.0 + max_cat_w_pt + 10.0 } else { 14.0 + max_cat_w_pt + 8.0 };
         let right = scene.plot_rect_pt.right();
@@ -83,7 +88,13 @@ pub(super) fn compile_horizontal_column_or_grouped(
             let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
             SegmentedAxis::build(&y2_spec, r.bottom(), r.y, &[0.0, 1.0], false, 0.0)
         });
-        render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: None });
+        render_cartesian_chrome_full(
+            scene,
+            graph,
+            doc,
+            &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: None },
+            typography,
+        );
         return Ok(());
     };
 
@@ -111,7 +122,13 @@ pub(super) fn compile_horizontal_column_or_grouped(
     });
 
     let cat_ticks_opt = if tick_positions.is_empty() { None } else { Some(tick_positions.as_slice()) };
-    render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: cat_ticks_opt });
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: &x_axis, y: &y_axis, y2: y2_axis.as_ref(), cat_x: None, cat_y: cat_ticks_opt },
+        typography,
+    );
 
     let mut horiz_bounds: Vec<RenderedSlotBound> = Vec::with_capacity(items.len());
     let connector_axes = ConnectorAxes { x: &y_axis, y: &x_axis, y2: None };
@@ -138,12 +155,12 @@ pub(super) fn compile_horizontal_column_or_grouped(
     }
 
     if let Some(cld) = &resolved_cld {
-        render_cld_labels_oriented(scene, graph, cld, &mut horiz_bounds, true);
+        render_cld_labels_oriented(scene, graph, cld, &mut horiz_bounds, true, typography);
     }
     if draw_brackets {
-        render_pairwise_brackets_oriented(scene, graph, doc, &horiz_bounds, true);
+        render_pairwise_brackets_oriented(scene, graph, doc, &horiz_bounds, true, typography);
     }
 
-    let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right)?;
+    let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right, typography)?;
     Ok(())
 }
