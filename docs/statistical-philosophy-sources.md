@@ -45,6 +45,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Krzywinski & Altman 2014c | *Nature Methods* 11(5), "Nonparametric tests", with its corrigendum | 467–468 |
 | Krzywinski & Altman 2014d | *Nature Methods* 11(7), "Analysis of variance and blocking". Read in full; the supplementary ANOVA tables and spreadsheet not read. The column it continues (11, 597–598, on designing comparative experiments) not read. To return to: p. 700, Fig. 2c (completely randomised, randomised complete block, and incomplete block designs) for the register of defaults, if CurveBook's guidance on choosing an analysis covers design. | 699–700 |
 | Lakens et al. 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2), "Equivalence testing for psychological research: A tutorial", <https://doi.org/10.1177/2515245918770963>. Triaged 2026-12-10. | 259–269 |
+| Lazic et al. 2018 | Journal version, *PLoS Biology* 16(4), e2005282, "What exactly is 'N' in cell culture and animal experiments?", <https://doi.org/10.1371/journal.pbio.2005282>. Triaged 2026-12-10. | 1–16 |
 | López Puga et al. 2015a | *Nature Methods* 12(4), "Bayes' theorem", <https://doi.org/10.1038/nmeth.3335>. Read in full; the supplementary table not read. Triaged 2026-12-10: adds nothing new. It introduces Bayes' theorem through coin and diagnostic examples; its one practical point, that the probability of the data given a hypothesis is not the probability of the hypothesis given the data, is covered by SP7.1. | 277–278 |
 | López Puga et al. 2015b | *Nature Methods* 12(5), "Bayesian statistics", <https://doi.org/10.1038/nmeth.3368>, with its corrigendum (likelihood curves in Fig. 2). Read in full. Triaged 2026-12-10: adds nothing new. It contrasts frequentist and Bayesian inference on a coin's bias: priors, posteriors, credible intervals, conjugate beta priors, and how the prior's influence fades with more data. Input for virtue V5 when complements to the *P* value are taken up: the prior shapes the result (Fig. 2, p. 378), which CurveBook's JZS Bayes factor already states and varies. Its wording is not a model for CurveBook's: it says a non-significant test "accepts" the null (p. 377), against SP7.2, and calls a ratio of posterior probabilities the Bayes factor (p. 378), which holds only when the prior odds are equal. | 377–378 |
 | Lord et al. 2020 | Viewpoint, *Journal of Cell Biology* 219(6), e202001064, "SuperPlots: Communicating reproducibility and variability in cell biology", <https://doi.org/10.1083/jcb.202001064>. Read in full apart from the reference list; the supplement's software tutorials (Figs. S2–S5) were skimmed, and Table S1 (online only) was not read. Triaged 2026-12-10: CurveBook's nested tables and nested tests already use the experiments as *n*, but its nested-table graphs are not SuperPlots and fall back to technical replicates for a single unit (see Ideas reported). To return to: p. 3, Fig. 1, and p. S1, Fig. S1 (SuperPlot designs; colour by experiment; linking an experiment's means across conditions). | 1–5, S1–S5 |
@@ -432,6 +433,18 @@ A tutorial on two one-sided tests (TOST) and setting the smallest effect size of
 | SP3.5 | p. 263 | Bounds in the data's units and in SD units ask slightly different questions; the choice should be justified. | stated |
 | SP3.5, SPD9 (check) | — | CurveBook's two-group dialog fills in bounds of ±0.5 in the data's units when the test is enabled (`EquivalenceSpec::default`), and the methods report states the bounds but has no field for their reason. | ours |
 
+## Lazic, Clarke-Williams & Munafò (2018), "What exactly is 'N'?"
+
+Defines genuine replication in cell-culture and animal experiments around the experimental unit and audits pseudoreplication in 200 published animal studies.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP8.3, SPA6 | p. 6, Box 2 | The sample size is the number of experimental units, the entities randomly and independently assigned to conditions; measuring more observational units (cells, sections, trials) does not increase it. | stated |
+| SP8.3 | pp. 6–9, Fig. 3 | Three criteria for a genuine replicate: units are randomised independently, the treatment is applied to each independently, and units do not influence each other. | stated |
+| SPA6 | pp. 2–3 | The wrong choice of replicate cannot be fixed by analysis after the experiment; a correct reanalysis of pseudoreplicated data can leave too little power. | stated |
+| SPA6 | p. 3, Fig. 1A | Of 200 randomly sampled animal studies (2011–2016) with treatments given to parents and outcomes measured in offspring, 22 % had genuine replication, 46 % pseudoreplication, and 32 % too little information to tell. | stated; figure |
+| SP8.3 | p. 12 | A simple remedy is one value per experimental unit (a mean, slope, or area under the curve); such summary analyses often agree with hierarchical models. | stated |
+
 ## Lord, Velle, Mullins & Fritz-Laylin (2020), "SuperPlots"
 
 A viewpoint for cell biologists on choosing *n* and on plotting cell-level data with experiment-level statistics.
@@ -593,10 +606,10 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | A Bayesian estimate for a proportion: a beta prior updated by successes and failures, with a credible interval | López Puga et al. 2015b, pp. 377–378 | Roadmap, once virtue V5 is taken up | Open |
 | A probability plot for contingency tables: column widths for one variable, stacked proportions for the other | López Puga et al. 2015a, Fig. 1, p. 277 | `figure-design.md` | Open |
 | Expected counting error for count data (live and dead cells, colonies, cells per field): the binomial or Poisson SD shown beside the observed spread | Vaux 2012, glossary, p. 181 | Roadmap (descriptive output) | Open |
-| Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9; Lord et al. 2020, p. 2 | `interface-design.md` | Open |
+| Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9; Lord et al. 2020, p. 2; Lazic et al. 2018, p. 12 | `interface-design.md` | Open |
 | Offer the estimation plot as the suggested graph for a two-group, paired, or shared-control comparison, instead of leaving it in the graph gallery | Ho et al. 2019, p. 565, Fig. 1 | `figure-design.md` | Open |
 | A SuperPlot for nested tables: every technical value as a point coloured by its unit, each unit's mean as a larger point in the same colour, and the summary, error bars, and *P* value computed from the unit means | Lord et al. 2020, p. 3, Fig. 1; p. 4 | `figure-design.md` | Open |
-| Experiments matched across groups (unit *k* of each group from the same run): link each experiment's means with lines and offer the paired analysis of unit means, since an unmatched nested analysis of matched runs is conservative | Lord et al. 2020, pp. 3–4, Fig. S1 D–E | Roadmap | Open |
+| Experiments matched across groups (unit *k* of each group from the same run): link each experiment's means with lines and offer the paired analysis of unit means, since an unmatched nested analysis of matched runs is conservative | Lord et al. 2020, pp. 3–4, Fig. S1 D–E; Lazic et al. 2018, p. 10 | Roadmap | Open |
 | A generated legend line stating the number of independent units and observations per unit, and how means, error bars, and tests were computed | Lord et al. 2020, p. 4 | `figure-design.md` | Open |
 | Power planning for nested designs: the trade-off between more experiments and more cells per experiment | Lord et al. 2020, p. 2 | Roadmap | Open |
 | Test the JZS Bayes factor at large samples: the paper reports its integral as unstable above about 5,000 observations, and CurveBook's oracle cases stop at an effective *n* of 80 | Rouder et al. 2009, p. 233, Fig. 5 | Roadmap (test coverage) | Open |
@@ -610,4 +623,6 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | An equivalence plot showing the 90 % and 95 % confidence intervals against the equivalence bounds | Lakens et al. 2018, pp. 260–261 | `figure-design.md` | Open |
 | Compatibility / surprisal curve (*P*-value and *S*-value functions across candidate effect values, showing 50/75/95/99 % intervals smoothly) | Rafi & Greenland 2020, pp. 8–9, Figs. 2–3 | `figure-design.md` / `ROADMAP.md` (once V5 is taken up) | Open |
 | Round displayed S-values above 10 to the nearest integer, and keep "S-value (surprisal)" clearly distinguished from "Type S error (sign)" once `R26.15` lands | Rafi & Greenland 2020, pp. 10–11 | `interface-design.md` / `interpreting-results.md` | Open |
+| Let the user name the experimental unit (animal, litter, cage, well, day), carry it into the result and methods report (ARRIVE item 1b), and warn when *n* exceeds the number of units | Lazic et al. 2018, Box 1 | Roadmap | Open |
+| Reword nested-table "biological unit" / "technical replicate" labels around "experimental unit" (what was randomised) and measurements within it | Lazic et al. 2018, pp. 5–6, Box 2 | `interface-design.md` | Open |
 
