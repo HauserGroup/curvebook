@@ -390,7 +390,7 @@ fn glyph_stamp_cache_reuses_masks_deterministically_and_respects_clip_and_size_g
                 rotation_deg: 0.0,
                 color: Rgba8::BLACK,
             };
-            render_text(&mut img, &text, 1.0, 1.0, clip, &mut scratch);
+            render_text(&mut img, &text, (1.0, 1.0), clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch);
         }
     }
     let cached_after_grid = scratch.stamps.glyph_masks.len();
@@ -410,7 +410,7 @@ fn glyph_stamp_cache_reuses_masks_deterministically_and_respects_clip_and_size_g
                 rotation_deg: 0.0,
                 color: Rgba8::BLACK,
             };
-            render_text(&mut img2, &text, 1.0, 1.0, clip, &mut scratch2);
+            render_text(&mut img2, &text, (1.0, 1.0), clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch2);
         }
     }
     assert_eq!(img.rgba, img2.rgba, "glyph stamp cache must be byte-deterministic");
@@ -426,7 +426,7 @@ fn glyph_stamp_cache_reuses_masks_deterministically_and_respects_clip_and_size_g
         rotation_deg: 0.0,
         color: Rgba8::rgb(180, 20, 20),
     };
-    render_text(&mut giant_img, &giant, 1.0, 1.0, giant_clip, &mut scratch);
+    render_text(&mut giant_img, &giant, (1.0, 1.0), giant_clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch);
     assert_eq!(scratch.stamps.glyph_masks.len(), cached_after_grid, "oversized glyph must bypass stamp cache");
     assert!(giant_img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 150 && px[1] < 100), "oversized fallback glyph must still draw");
 }
@@ -450,7 +450,7 @@ fn extreme_font_size_descender_and_rotated_glyphs_do_not_overflow_stamp_bounds()
             rotation_deg,
             color: Rgba8::BLACK,
         };
-        render_text(&mut img, &text, 1.0, 1.0, clip, &mut scratch);
+        render_text(&mut img, &text, (1.0, 1.0), clip, curvebook_text::ExportTypography::global_default(), None, &mut scratch);
     }
     assert_eq!(scratch.stamps.glyph_masks.len(), 0, "extreme-size glyphs must never enter stamp cache");
 }

@@ -601,3 +601,352 @@ fn pdf_selectable_invisible_midline_span_preserves_cursor_advance() {
         "invisible mid-line span must close BT and emit a new Tm before subsequent text:\n{stream}"
     );
 }
+
+fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], is_bold: bool, is_italic: bool) -> Vec<u8> {
+    fn push_u16(buf: &mut Vec<u8>, v: u16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_i16(buf: &mut Vec<u8>, v: i16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_u32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
+        if let Some(dst) = buf.get_mut(off..off + bytes.len()) {
+            dst.copy_from_slice(bytes);
+        }
+    }
+
+    let num_glyphs = u16::try_from(entries.len() + 1).expect("glyph count");
+    let mut head = vec![0u8; 54];
+    put(&mut head, 0, &0x0001_0000u32.to_be_bytes());
+    put(&mut head, 12, &0x5F0F_3CF5u32.to_be_bytes());
+    put(&mut head, 18, &1000u16.to_be_bytes());
+    put(&mut head, 36, &0i16.to_be_bytes());
+    put(&mut head, 38, &(-200i16).to_be_bytes());
+    put(&mut head, 40, &900i16.to_be_bytes());
+    put(&mut head, 42, &800i16.to_be_bytes());
+    let mac_style: u16 = u16::from(is_bold) | (u16::from(is_italic) << 1);
+    put(&mut head, 44, &mac_style.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    put(&mut hhea, 0, &0x0001_0000u32.to_be_bytes());
+    put(&mut hhea, 4, &800i16.to_be_bytes());
+    put(&mut hhea, 6, &(-200i16).to_be_bytes());
+    put(&mut hhea, 8, &90i16.to_be_bytes());
+    put(&mut hhea, 34, &num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0u8; 32];
+    put(&mut maxp, 0, &0x0001_0000u32.to_be_bytes());
+    put(&mut maxp, 4, &num_glyphs.to_be_bytes());
+    put(&mut maxp, 6, &3u16.to_be_bytes());
+    put(&mut maxp, 8, &1u16.to_be_bytes());
+
+    let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
+    push_u16(&mut hmtx, 500);
+    push_i16(&mut hmtx, 0);
+    for &(_, adv) in entries {
+        push_u16(&mut hmtx, adv);
+        push_i16(&mut hmtx, 20);
+    }
+
+    let mut glyf = Vec::new();
+    let mut loca = Vec::with_capacity((usize::from(num_glyphs) + 1) * 2);
+    push_u16(&mut loca, 0);
+    for _ in entries {
+        push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("loca"));
+        for v in [1i16, 10, 0, 500, 700] {
+            push_i16(&mut glyf, v);
+        }
+        push_u16(&mut glyf, 2);
+        push_u16(&mut glyf, 0);
+        glyf.extend_from_slice(&[0x37, 0x37, 0x37]);
+        glyf.extend_from_slice(&[10, 20, 5]);
+        glyf.extend_from_slice(&[10, 0, 25]);
+        while !glyf.len().is_multiple_of(4) {
+            glyf.push(0);
+        }
+    }
+    push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("loca end"));
+
+    let seg_count = u16::try_from(entries.len() + 1).expect("seg count");
+    let seg_count_x2 = seg_count * 2;
+    let mut search_range = 2u16;
+    let mut entry_selector = 0u16;
+    while search_range * 2 <= seg_count_x2 {
+        search_range *= 2;
+        entry_selector += 1;
+    }
+    let range_shift = seg_count_x2 - search_range;
+    let mut sub4 = Vec::new();
+    push_u16(&mut sub4, 4);
+    push_u16(&mut sub4, 0);
+    push_u16(&mut sub4, 0);
+    push_u16(&mut sub4, seg_count_x2);
+    push_u16(&mut sub4, search_range);
+    push_u16(&mut sub4, entry_selector);
+    push_u16(&mut sub4, range_shift);
+    for &(cp, _) in entries {
+        push_u16(&mut sub4, cp);
+    }
+    push_u16(&mut sub4, 0xFFFF);
+    push_u16(&mut sub4, 0);
+    for &(cp, _) in entries {
+        push_u16(&mut sub4, cp);
+    }
+    push_u16(&mut sub4, 0xFFFF);
+    for (idx, &(cp, _)) in entries.iter().enumerate() {
+        let gid = i32::try_from(idx + 1).expect("gid");
+        let delta = u16::try_from((gid - i32::from(cp)).rem_euclid(65_536)).expect("delta");
+        push_u16(&mut sub4, delta);
+    }
+    push_u16(&mut sub4, 1);
+    for _ in 0..seg_count {
+        push_u16(&mut sub4, 0);
+    }
+    let sub4_len = u16::try_from(sub4.len()).expect("sub4 len");
+    put(&mut sub4, 2, &sub4_len.to_be_bytes());
+    let mut cmap = Vec::new();
+    push_u16(&mut cmap, 0);
+    push_u16(&mut cmap, 1);
+    push_u16(&mut cmap, 3);
+    push_u16(&mut cmap, 1);
+    push_u32(&mut cmap, 12);
+    cmap.extend_from_slice(&sub4);
+
+    let fam_u16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let ps_u16: Vec<u8> = postscript.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let mut name = Vec::new();
+    push_u16(&mut name, 0);
+    push_u16(&mut name, 2);
+    push_u16(&mut name, 30);
+    for (name_id, len, off) in [(1u16, fam_u16.len(), 0usize), (6u16, ps_u16.len(), fam_u16.len())] {
+        push_u16(&mut name, 3);
+        push_u16(&mut name, 1);
+        push_u16(&mut name, 0x0409);
+        push_u16(&mut name, name_id);
+        push_u16(&mut name, u16::try_from(len).expect("name len"));
+        push_u16(&mut name, u16::try_from(off).expect("name off"));
+    }
+    name.extend_from_slice(&fam_u16);
+    name.extend_from_slice(&ps_u16);
+
+    let mut post = vec![0u8; 32];
+    put(&mut post, 0, &0x0003_0000u32.to_be_bytes());
+    if is_italic {
+        // -12.0 degrees in Fixed 16.16 format
+        put(&mut post, 4, &((-12i32) << 16).to_be_bytes());
+    }
+
+    let mut os2 = vec![0u8; 96];
+    put(&mut os2, 0, &4u16.to_be_bytes());
+    let weight_class: u16 = if is_bold { 700 } else { 400 };
+    put(&mut os2, 4, &weight_class.to_be_bytes());
+    let fs_selection: u16 = match (is_bold, is_italic) {
+        (false, false) => 0x0040,
+        (true, false) => 0x0020,
+        (false, true) => 0x0001,
+        (true, true) => 0x0021,
+    };
+    put(&mut os2, 62, &fs_selection.to_be_bytes());
+    put(&mut os2, 68, &800i16.to_be_bytes());
+    put(&mut os2, 70, &(-200i16).to_be_bytes());
+    put(&mut os2, 88, &700i16.to_be_bytes());
+
+    let mut tables = vec![
+        (*b"OS/2", os2),
+        (*b"cmap", cmap),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+        (*b"name", name),
+        (*b"post", post),
+    ];
+    tables.sort_by_key(|(tag, _)| *tag);
+    let num_tables = u16::try_from(tables.len()).expect("table count");
+    let mut sr = 16u16;
+    let mut es = 0u16;
+    while sr * 2 <= num_tables * 16 {
+        sr *= 2;
+        es += 1;
+    }
+    let rs = num_tables * 16 - sr;
+    let mut out = Vec::new();
+    push_u32(&mut out, 0x0001_0000);
+    push_u16(&mut out, num_tables);
+    push_u16(&mut out, sr);
+    push_u16(&mut out, es);
+    push_u16(&mut out, rs);
+    let mut offset = 12 + usize::from(num_tables) * 16;
+    let mut offsets = Vec::with_capacity(tables.len());
+    for (_, data) in &tables {
+        offsets.push(offset);
+        offset += (data.len() + 3) & !3;
+    }
+    for ((tag, data), off) in tables.iter().zip(offsets.iter()) {
+        out.extend_from_slice(tag);
+        push_u32(&mut out, 0);
+        push_u32(&mut out, u32::try_from(*off).expect("table off"));
+        push_u32(&mut out, u32::try_from(data.len()).expect("table len"));
+    }
+    for (_, data) in tables {
+        out.extend_from_slice(&data);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn pdf_four_face_export_typography_embeds_only_used_styles_without_faux_stroke_or_slant() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
+
+    let ascii_a_z = &[(0x0020, 280), (0x0041, 600), (0x0042, 620), (0x0061, 520), (0x0062, 540)];
+    let reg = build_synthetic_sfnt("ExportSans", "ExportSans-Regular", ascii_a_z, false, false);
+    let bold = build_synthetic_sfnt("ExportSans", "ExportSans-Bold", &[(0x0020, 280), (0x0041, 720), (0x0042, 740)], true, false);
+    let ital = build_synthetic_sfnt("ExportSans", "ExportSans-Italic", &[(0x0020, 280), (0x0041, 610), (0x0042, 630)], false, true);
+    let bi = build_synthetic_sfnt("ExportSans", "ExportSans-BoldItalic", &[(0x0020, 280), (0x0041, 750), (0x0042, 770)], true, true);
+
+    let typo = ExportTypography::from_export_faces(&[
+        ("ExportSans-Regular.ttf", &reg),
+        ("ExportSans-Bold.ttf", &bold),
+        ("ExportSans-Italic.ttf", &ital),
+        ("ExportSans-BoldItalic.ttf", &bi),
+    ])
+    .without_fallbacks();
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+
+    // 1. Regular-only figure embeds exactly 1 FontFile2 (/F6), not 4.
+    let mut reg_scene = ChartScene::new("pdf-reg-only", "Regular Only", 300.0, 140.0, Some(Rgba8::WHITE));
+    reg_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let reg_pdf = render_pdf_with_typography(&reg_scene, &opts, &typo, None).expect("regular-only pdf");
+    let reg_parsed = parse_pdf_strict(&reg_pdf, b"%PDF-1.7\n").expect("parse regular-only pdf");
+    let reg_ff2_count = reg_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
+    assert_eq!(reg_ff2_count, 1, "Regular-only scene must embed exactly 1 /FontFile2, got {reg_ff2_count}");
+
+    // 2. Regular + Bold + Italic figure embeds exactly 3 /FontFile2 faces (/F6, /F7, /F8),
+    //    uses real Bold and Italic without faux stroke (`2 Tr`) or faux slant (`0.212500`).
+    let mut styled_scene = ChartScene::new("pdf-3-styles", "Three Styles", 320.0, 140.0, Some(Rgba8::WHITE));
+    styled_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("A <b>A</b> <i>B</i>"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let styled_pdf = render_pdf_with_typography(&styled_scene, &opts, &typo, None).expect("3-style pdf");
+    let styled_parsed = parse_pdf_strict(&styled_pdf, b"%PDF-1.7\n").expect("parse 3-style pdf");
+    let styled_ff2_count = styled_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
+    assert_eq!(styled_ff2_count, 3, "Regular+Bold+Italic scene must embed 3 /FontFile2 faces (not 4), got {styled_ff2_count}");
+    let styled_stream = styled_parsed
+        .streams
+        .iter()
+        .find(|(_, dict, _)| !dict.contains("/Length1 "))
+        .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 stream"))
+        .expect("page stream");
+    assert!(styled_stream.contains("/F6 12.00 Tf"), "Regular must select /F6:\n{styled_stream}");
+    assert!(styled_stream.contains("/F7 12.00 Tf"), "Bold must select /F7:\n{styled_stream}");
+    assert!(styled_stream.contains("/F8 12.00 Tf"), "Italic must select /F8:\n{styled_stream}");
+    assert!(!styled_stream.contains("/F9 "), "Unused BoldItalic /F9 must not be selected:\n{styled_stream}");
+    assert!(!styled_stream.contains("2 Tr\n"), "Real Bold face must not use faux bold stroke:\n{styled_stream}");
+    assert!(!styled_stream.contains("0.212500"), "Real Italic face must not use faux italic slant:\n{styled_stream}");
+
+    // 3. Single-face custom TTF falls back to faux stroke (`2 Tr`) and faux slant (`0.212500`) and embeds 1 face.
+    let custom_typo = ExportTypography::with_custom_ttf(&reg).expect("custom ttf").without_fallbacks();
+    let custom_pdf = render_pdf_with_typography(&styled_scene, &opts, &custom_typo, None).expect("custom ttf pdf");
+    let custom_parsed = parse_pdf_strict(&custom_pdf, b"%PDF-1.7\n").expect("parse custom ttf pdf");
+    let custom_ff2_count = custom_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
+    assert_eq!(custom_ff2_count, 1, "Single custom TTF must embed exactly 1 /FontFile2");
+    let custom_stream = custom_parsed
+        .streams
+        .iter()
+        .find(|(_, dict, _)| !dict.contains("/Length1 "))
+        .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 stream"))
+        .expect("page stream");
+    assert!(custom_stream.contains("2 Tr\n"), "Single-face custom TTF must apply faux bold stroke:\n{custom_stream}");
+    assert!(custom_stream.contains("0.212500"), "Single-face custom TTF must apply faux italic slant:\n{custom_stream}");
+
+    // 4. Empty ExportTypography preserves Core-14 without /FontFile2 or /Subtype /TrueType.
+    let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let core14_pdf = render_pdf_with_typography(&styled_scene, &opts, &empty_typo, None).expect("core14 pdf");
+    let core14_parsed = parse_pdf_strict(&core14_pdf, b"%PDF-1.7\n").expect("parse core14 pdf");
+    let core14_objs: String = core14_parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+    assert!(!core14_objs.contains("/FontFile2"), "empty typography must not emit /FontFile2");
+    assert!(!core14_objs.contains("/Subtype /TrueType"), "empty typography must stay Core-14");
+
+    // 5. Outlined fallback character records ExportFallbackEvent.
+    let mut fb_scene = ChartScene::new("pdf-fb", "Fallback", 300.0, 120.0, Some(Rgba8::WHITE));
+    fb_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A中"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let _ = render_pdf_with_typography(&fb_scene, &opts, &typo, Some(&mut fallbacks)).expect("fallback pdf");
+    assert!(
+        fallbacks.iter().any(|ev| ev.source == FontFallbackSource::CleanroomStrokeOutline && ev.sample_chars.contains(&'中')),
+        "expected CleanroomStrokeOutline fallback for uncovered non-WinAnsi '中', got: {fallbacks:?}"
+    );
+}
+
+#[test]
+fn pdf_synthetic_custom_width_font_compile_draw_parity() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+    // Custom widths: 'A' = 900/1000 em, 'B' = 300/1000 em -> "AB" at 10pt = 12.0pt.
+    let custom_bytes = build_synthetic_sfnt("WideNarrow", "WideNarrow-Regular", &[(0x0041, 900), (0x0042, 300)], false, false);
+    let typo = ExportTypography::with_custom_ttf(&custom_bytes).expect("valid custom sfnt").without_fallbacks();
+    let measured = measure_text_pt_with_typography(&RichText::plain("AB"), 10.0, &typo, None);
+    assert!((measured.width_pt - 12.0).abs() < 1e-9, "expected 12.0pt width, got {}", measured.width_pt);
+
+    let mut scene = ChartScene::new("pdf-parity", "Parity", 240.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(100.0, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(100.0, 80.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() };
+    let pdf = render_pdf_with_typography(&scene, &opts, &typo, None).expect("render parity pdf");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse parity pdf");
+    let stream = parsed
+        .streams
+        .iter()
+        .find(|(_, dict, _)| !dict.contains("/Length1 "))
+        .map(|(_, _, decoded)| String::from_utf8(decoded.clone()).expect("UTF-8 stream"))
+        .expect("page stream");
+
+    // End anchor at x=100 with 12.0pt width places Tm tx at 88.000; Middle anchor places tx at 94.000.
+    assert!(stream.contains("88.000 60.000 Tm\n"), "End anchor Tm tx must equal 100 - 12 = 88.000:\n{stream}");
+    assert!(stream.contains("94.000 40.000 Tm\n"), "Middle anchor Tm tx must equal 100 - 6 = 94.000:\n{stream}");
+}

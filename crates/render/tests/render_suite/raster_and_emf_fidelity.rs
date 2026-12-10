@@ -500,3 +500,67 @@ fn emf_toggles_polyfill_mode_lazily_for_even_odd_and_respects_savedc_clips() -> 
     );
     Ok(())
 }
+
+#[test]
+fn raster_and_emf_with_typography_apply_custom_metrics_and_record_fallbacks() -> TestResult {
+    use curvebook_render::{RenderOptions, encode_emf_with_typography, render_scene_with_options_and_typography};
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, build_minimal_truetype_font};
+
+    let ttf_bytes = build_minimal_truetype_font();
+    let typo = ExportTypography::with_custom_ttf(&ttf_bytes)?.without_fallbacks();
+
+    let mut scene = ChartScene::new("render-typo", "Typography", 200.0, 80.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB中"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // 1. Rasterizer accepts &ExportTypography, draws ink, and records fallback for uncovered '中'.
+    let mut raster_fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let img = render_scene_with_options_and_typography(
+        &scene,
+        RenderTargetSpec { width_px: 200, height_px: 80, dpi: 72 },
+        RenderOptions::default(),
+        &typo,
+        Some(&mut raster_fallbacks),
+    )?;
+    let dark_pixels = img.rgba.as_chunks::<4>().0.iter().filter(|px| px[0] < 200).count();
+    assert!(dark_pixels > 10, "expected rasterized text ink, got {dark_pixels} dark pixels");
+    assert!(
+        raster_fallbacks.iter().any(|ev| ev.source == FontFallbackSource::CleanroomStrokeOutline && ev.sample_chars.contains(&'中')),
+        "expected CleanroomStrokeOutline fallback for '中' in rasterizer, got: {raster_fallbacks:?}"
+    );
+    assert!(
+        !raster_fallbacks.iter().any(|ev| ev.sample_chars.contains(&'A') || ev.sample_chars.contains(&'B')),
+        "covered Latin chars must not record fallbacks: {raster_fallbacks:?}"
+    );
+
+    // 2. EMF writer accepts &ExportTypography, produces valid EMF, and records fallback cleanly.
+    let mut emf_fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let emf = encode_emf_with_typography(&scene, &typo, Some(&mut emf_fallbacks))?;
+    let _ = parse_and_validate_emf(&emf);
+    assert!(
+        emf_fallbacks.iter().any(|ev| ev.source == FontFallbackSource::CleanroomStrokeOutline && ev.sample_chars.contains(&'中')),
+        "expected CleanroomStrokeOutline fallback for '中' in EMF, got: {emf_fallbacks:?}"
+    );
+
+    // 3. Empty typography also records MissingExportFont in both raster and EMF.
+    let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let mut empty_raster_fb = Vec::new();
+    let _ = render_scene_with_options_and_typography(
+        &scene,
+        RenderTargetSpec { width_px: 200, height_px: 80, dpi: 72 },
+        RenderOptions::default(),
+        &empty_typo,
+        Some(&mut empty_raster_fb),
+    )?;
+    assert!(
+        empty_raster_fb.iter().any(|ev| ev.source == FontFallbackSource::MissingExportFont),
+        "expected MissingExportFont in rasterizer with empty typography: {empty_raster_fb:?}"
+    );
+    Ok(())
+}

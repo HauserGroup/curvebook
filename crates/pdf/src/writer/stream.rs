@@ -7,14 +7,15 @@ use curvebook_chart::{
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::glyph_paths::outline_visual_rich_text_rotated_with_fonts_and_ttf;
 use curvebook_text::metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines};
 use curvebook_text::{
-    GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, SystemFontSet, TrueTypeFont,
-    TrueTypeFontInfo, script_baseline_offset_pt,
+    ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight,
+    outline_visual_rich_text_rotated_with_typography, script_baseline_offset_pt,
 };
 
-use super::fonts::{PdfFontId, PreparedPdfSegment, PreparedSpan, effective_span_font_size, prepare_selectable_span, write_pdf_bytes_literal};
+use super::fonts::{
+    EmbeddedPdfFonts, PdfFontId, PreparedPdfSegment, PreparedSpan, effective_span_font_size, prepare_selectable_span, write_pdf_bytes_literal,
+};
 use super::images::PdfImageRegistry;
 use super::{
     PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, check_finite_rect, checked_pdf_scalar, norm_tiny, norm_zero,
@@ -24,8 +25,9 @@ use super::{
 pub(super) fn encode_page_stream<'a, 'b>(
     scene: &'a ChartScene,
     options: &'b PdfExportOptions,
-    embedded_info: Option<&'b TrueTypeFontInfo>,
-    embedded_ttf: Option<&'b TrueTypeFont<'b>>,
+    embedded_fonts: &'b EmbeddedPdfFonts<'b>,
+    typography: &'b ExportTypography,
+    fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
     budgets: &'b mut PageEncodeBudgets<'b>,
 ) -> Result<(String, PageResourcesUsed), PdfError> {
@@ -37,8 +39,9 @@ pub(super) fn encode_page_stream<'a, 'b>(
         color_space: options.color_space,
         outline_text: options.outline_text,
         options,
-        embedded_info,
-        embedded_ttf,
+        embedded_fonts,
+        typography,
+        fallbacks,
         images,
         cumulative_raw_stream_bytes: *budgets.cumulative_raw_stream_bytes,
         raw_stream_limit: budgets.raw_stream_limit,
@@ -88,8 +91,9 @@ struct StreamCtx<'a, 'b> {
     color_space: PdfColorSpace,
     outline_text: bool,
     options: &'b PdfExportOptions,
-    embedded_info: Option<&'b TrueTypeFontInfo>,
-    embedded_ttf: Option<&'b TrueTypeFont<'b>>,
+    embedded_fonts: &'b EmbeddedPdfFonts<'b>,
+    typography: &'b ExportTypography,
+    fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
     cumulative_raw_stream_bytes: usize,
     raw_stream_limit: usize,
@@ -376,7 +380,9 @@ impl<'a> StreamCtx<'a, '_> {
             let prepared_spans: Vec<PreparedSpan<'_>> = visual_line
                 .spans
                 .iter()
-                .map(|span| prepare_selectable_span(span, text.color, text.font_size_pt, self.embedded_info, self.embedded_ttf))
+                .map(|span| {
+                    prepare_selectable_span(span, text.color, text.font_size_pt, self.embedded_fonts, self.typography, self.fallbacks.as_deref_mut())
+                })
                 .collect();
             let line_width: f64 = prepared_spans.iter().map(|p| p.width_pt).sum();
             state.pen_u = text.anchor.horizontal_offset_pt(line_width);
@@ -453,15 +459,14 @@ impl<'a> StreamCtx<'a, '_> {
 
         let span_size = effective_span_font_size(state.font_size_pt, span);
         let span_rise = norm_zero(-script_baseline_offset_pt(span.script, state.font_size_pt));
-        let ttf_is_bold = self.embedded_info.is_some_and(|info| info.stem_v >= 118);
-        let ttf_is_italic = self.embedded_info.is_some_and(|info| (info.flags & 64) != 0 || info.italic_angle.abs() >= 0.05);
-        let want_bold_stroke = span.weight == SpanWeight::Bold && !ttf_is_bold;
-        let want_italic_slant = span.slope == SpanSlope::Italic && !ttf_is_italic;
+        let embedded_face = self.embedded_fonts.face_for_style(span.weight, span.slope);
+        let want_bold_stroke = span.weight == SpanWeight::Bold && embedded_face.is_some_and(|f| !f.is_natively_bold());
+        let want_italic_slant = span.slope == SpanSlope::Italic && embedded_face.is_some_and(|f| !f.is_natively_italic());
 
         for seg in &prepared.segments {
             match seg {
                 PreparedPdfSegment::PdfText { font, bytes, width_pt } => {
-                    let is_ttf = *font == PdfFontId::EmbeddedTrueType;
+                    let is_ttf = font.is_embedded_truetype();
                     let style = SpanPdfStyle {
                         color: span_color,
                         size_pt: span_size,
@@ -496,8 +501,8 @@ impl<'a> StreamCtx<'a, '_> {
             return Ok(());
         }
         self.used.fonts.insert(font);
-        if font == PdfFontId::EmbeddedTrueType {
-            self.used.ttf = true;
+        if let Some(face_idx) = self.embedded_fonts.face_index_for_font_id(font) {
+            self.used.embedded_faces.insert(face_idx);
         }
         if state.in_text_block && style.color.a != state.active_alpha {
             self.close_selectable_block(state);
@@ -601,14 +606,14 @@ impl<'a> StreamCtx<'a, '_> {
 
         for (line_idx, line) in lines.iter().enumerate() {
             let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let outlines = outline_visual_rich_text_rotated_with_fonts_and_ttf(
+            let outlines = outline_visual_rich_text_rotated_with_typography(
                 &visual_line,
                 0.0,
                 0.0,
                 text.font_size_pt,
                 0.0,
-                SystemFontSet::global(),
-                self.embedded_ttf,
+                self.typography,
+                self.fallbacks.as_deref_mut(),
             );
             if outlines.is_empty() {
                 continue;
