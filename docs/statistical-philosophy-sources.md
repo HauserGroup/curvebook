@@ -25,6 +25,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Cumming et al. 2007 | Journal version, *Journal of Cell Biology* 177(1), feature article. Read in full apart from the reference list. To return to: p. 8 (rule 1, legends say what the bars are), p. 9 (rule 3, no error bars or *P* values on a single "representative" experiment), and pp. 9–11, Figs. 5–6 (overlap rules) for `figure-design.md`. | 7–11 |
+| Curran-Everett 2013 | Journal version, *Advances in Physiology Education* 37(3), "Explorations in statistics: the analysis of ratios and normalized data", <https://doi.org/10.1152/advan.00053.2013>. Read in full apart from the reference list; R companion script not read. Triaged 2026-12-10. | 213–219 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; formulas and per-figure results skimmed, supplement not read. To return to: pp. 9–10 (against Brown–Forsythe's *F*\*; when Welch's *W* loses power; small skewed samples) for the register of defaults. | 1–12 |
 | Gelman & Carlin 2014 | Journal version, *Perspectives on Psychological Science* 9(6). Read in full, including the notes and appendix code. | 641–651 |
@@ -153,6 +154,20 @@ Written for cell biologists, with eight rules for drawing and reading error bars
 | SP3.1 | p. 11, Fig. 7 | For repeated measurements of the same group, error bars on each mean say nothing about differences within the group; those need the paired differences and their own interval. | stated |
 | Open question 8, SPA9 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
 | Open question 8 | p. 10, rule 5 | A 95 % CI means the same at every *n*; SE bars must be doubled at *n* ≥ 10 and multiplied by about 4 at *n* = 3 to approximate it. | stated |
+
+## Curran-Everett (2013), ratios and normalized data
+
+A tutorial in physiology on why dividing a response *Y* by a reference variable *X* fails as a general adjustment, and how ANCOVA and Model II regression replace it.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SPA19 | p. 214, Table 1 | In 2009, 80 % (327 of 409) of original articles in *Journal of Applied Physiology* reported a ratio or normalized response. | figure |
+| SPA19 | p. 213; p. 214, Figs. 1–2 | A ratio *Y*/*X* controls for *X* only when the relationship between *Y* and *X* is a straight line through the origin; if *Y* and *X* are unrelated, computing *Y*/*X* creates a spurious relationship with *X* (mathematical coupling). | stated |
+| SPA19 | p. 214 | Transforming a ratio merely rescales it and does not fix its mathematical flaws. | stated |
+| SPA19, SP3.4 | pp. 216–218, Figs. 4–6 | When group relationships have a non-zero intercept, comparing *Y*/*X* ratios can claim a difference in rate per unit *X* when the true slopes are identical and only the elevations differ, or distort the magnitude when slopes differ. | figure; stated |
+| SP3.4 | pp. 217–218, Fig. 8, Table 4, Eq. 4 | Regression (ANCOVA or Model II regression) models *Y* as a function of *X* directly; even under measurement error in *X* that attenuates OLS slopes, ANCOVA estimates the group difference in slopes nearly as accurately as Model II regression. | stated; figure |
+| SP2 | p. 218, Practical Considerations & note 8 | Before using any ratio, plot *Y* against *X* to check whether the relationship is a straight line through the origin. | stated |
+| SPA19, SP3.4 (check) | — | CurveBook already implements one-way ANCOVA (`AnalysisKind::Ancova`, `crates/stats/src/anova/ancova.rs`) with homogeneity-of-slopes test, adjusted marginal means, and residual diagnostics, but has no guidance steering ratio-normalized data to it. | ours |
 
 ## Delacre, Lakens & Leys (2017)
 
@@ -561,4 +576,5 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | An ARRIVE 2.0 checklist in the full methods report: items the project can answer (1a, 2a, 3b–3c, 7a–7b, 10a–10b) filled in, items 2b and 4a filled from a linked power analysis and randomisation record, and the rest listed for the author to supply | Percie du Sert et al. 2020, pp. 4–5, Tables 1–2 | Roadmap (methods report) | Open |
 | Bring the randomisation record that CurveBook's randomisation command writes to an Info sheet (method, seed, allocation ratio, block sizes), and the power analysis that planned the sample size, into the methods report of analyses on that table | Percie du Sert et al. 2020, p. 4, items 2b and 4a | Roadmap (methods report) | Open |
 | The full methods report's heading "Study Context and Data Provenance (ARRIVE / ICMJE)" implies checklist coverage it does not have; reword it, or point to the checklist once it exists | Percie du Sert et al. 2020, pp. 4–5 | Methods report wording | Open |
+| Guide users normalizing a response *Y* by a covariate *X* (weight, protein, baseline) to plot *Y* vs. *X* and use CurveBook's existing ANCOVA (`AnalysisKind::Ancova`), and consider Model II (standardized major axis) regression for when *X* has substantial measurement error | Curran-Everett 2013, pp. 217–218 | `ROADMAP.md` (analysis guidance / regression) | Open |
 
