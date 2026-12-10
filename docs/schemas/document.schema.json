@@ -221,6 +221,35 @@
       "title": "AnalysisSpec",
       "type": "object"
     },
+    "AxisSpec": {
+      "additionalProperties": true,
+      "properties": {
+        "segments": {
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        "stroke_width_pt": {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "title": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "segments",
+        "stroke_width_pt"
+      ],
+      "title": "AxisSpec",
+      "type": "object"
+    },
     "CellCoord": {
       "additionalProperties": false,
       "properties": {
@@ -634,91 +663,20 @@
           "type": "object"
         },
         "x_axis": {
-          "additionalProperties": true,
-          "properties": {
-            "segments": {
-              "items": {
-                "type": "object"
-              },
-              "maxItems": 3,
-              "minItems": 1,
-              "type": "array"
-            },
-            "stroke_width_pt": {
-              "minimum": 0.0,
-              "type": "number"
-            },
-            "title": {
-              "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
-              "maxLength": 4096,
-              "type": "string"
-            }
-          },
-          "required": [
-            "title",
-            "segments",
-            "stroke_width_pt"
-          ],
-          "type": "object"
+          "$ref": "#/$defs/AxisSpec"
         },
         "y2_axis": {
-          "additionalProperties": true,
-          "properties": {
-            "segments": {
-              "items": {
-                "type": "object"
-              },
-              "maxItems": 3,
-              "minItems": 1,
-              "type": "array"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AxisSpec"
             },
-            "stroke_width_pt": {
-              "minimum": 0.0,
-              "type": "number"
-            },
-            "title": {
-              "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
-              "maxLength": 4096,
-              "type": "string"
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "title",
-            "segments",
-            "stroke_width_pt"
-          ],
-          "type": [
-            "object",
-            "null"
           ]
         },
         "y_axis": {
-          "additionalProperties": true,
-          "properties": {
-            "segments": {
-              "items": {
-                "type": "object"
-              },
-              "maxItems": 3,
-              "minItems": 1,
-              "type": "array"
-            },
-            "stroke_width_pt": {
-              "minimum": 0.0,
-              "type": "number"
-            },
-            "title": {
-              "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
-              "maxLength": 4096,
-              "type": "string"
-            }
-          },
-          "required": [
-            "title",
-            "segments",
-            "stroke_width_pt"
-          ],
-          "type": "object"
+          "$ref": "#/$defs/AxisSpec"
         }
       },
       "required": [

@@ -1,0 +1,687 @@
+//! `ResultSheet` builders for multivariate analyses (correlation matrices, PCA / Principal
+//! Component Regression, *k*-means++ and hierarchical clustering, and MICE multiple imputation).
+//!
+//! References:
+//! - Pearson, K. (1896). Mathematical contributions to the theory of evolution. III. Regression,
+//!   heredity, and panmixia. *Philosophical Transactions of the Royal Society A*, 187, 253-318.
+//!   `doi:10.1098/rsta.1896.0007`.
+//! - Spearman, C. (1904). The proof and measurement of association between two things. *American
+//!   Journal of Psychology*, 15(1), 72-101. `doi:10.2307/1412159`.
+//! - Jolliffe, I. T. (2002). *Principal Component Analysis* (2nd ed.). New York: Springer.
+//! - Arthur, D., & Vassilvitskii, S. (2007). k-means++: The advantages of careful seeding.
+//!   *Proceedings of the 18th Annual ACM-SIAM Symposium on Discrete Algorithms (SODA)*, 1027-1035.
+//! - Ward, J. H. (1963). Hierarchical grouping to optimize an objective function. *Journal of the
+//!   American Statistical Association*, 58(301), 236-244. `doi:10.1080/01621459.1963.10500845`.
+//! - Murtagh, F., & Legendre, P. (2014). Ward's hierarchical agglomerative clustering method: Which
+//!   algorithms implement Ward's criterion? *Journal of Classification*, 31(3), 274-295.
+//!   `doi:10.1007/s00357-014-9161-z`.
+//! - Rubin, D. B. (1987). *Multiple Imputation for Nonresponse in Surveys*. Wiley.
+//! - Barnard, J., & Rubin, D. B. (1999). Small-sample degrees of freedom with multiple imputation.
+//!   *Biometrika*, 86(4), 948-955.
+
+mod clustering;
+mod extract;
+mod pca_pcr;
+#[cfg(test)]
+mod tests;
+
+use std::sync::atomic::AtomicBool;
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, ChecklistStatus, ClusterDirection, ClusterDistance, CorrelationMethod, DataSheet, KMeansAlgorithm, MultivariateSpec,
+    ObservationAccounting, ObservationAccountingKind, PValueFormat, ResultCell, ResultSheet, ResultTabKind,
+};
+use curvebook_math::ConfidenceLevel;
+use curvebook_math::SafeClamp;
+
+use super::clustering::{
+    MAX_CLUSTER_K_SWEEP, MAX_CLUSTERING_N, cophenetic_correlation, cophenetic_distance_matrix, count_distinct_by_dist, count_distinct_rows,
+    hierarchical_clustering_from_dist, pairwise_distance_matrix, pairwise_distance_unchecked,
+};
+use super::correlation::correlation_matrix_with_method_cancellable;
+use super::kmeans_consensus::{consensus_optimal_k_with_fits, kmeans_feature_anova, kmeans_with_algorithm};
+use super::mice::mice_predictive_mean_matching;
+use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult};
+use crate::CancellableStatsError;
+use crate::common::{
+    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
+    init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, unpaired_observation_accounting,
+};
+use crate::error::StatsError;
+
+use clustering::{
+    append_column_hierarchical_tabs, append_consensus_clustering_tabs, append_row_hierarchical_tabs, cluster_distance_label, cluster_linkage_label,
+};
+use extract::{extract_complete_matrix_rows_with_accounting, extract_mi_columns, extract_optional_columns_with_accounting};
+use pca_pcr::{run_pcr_branch, run_unsupervised_pca_branch};
+
+fn run_correlation_matrix_branch(
+    out: &mut ResultSheet,
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    method: CorrelationMethod,
+    p_fmt: PValueFormat,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
+    let extracted = extract_optional_columns_with_accounting(sheet, &spec.selected_data_sets)?;
+    let refs: Vec<(&str, &[Option<f64>])> = extracted.labels.iter().zip(extracted.cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
+    let res = correlation_matrix_with_method_cancellable(&refs, method, cancelled)?;
+
+    let tab_title = match method {
+        CorrelationMethod::Pearson => "Pearson correlation matrix (r)",
+        CorrelationMethod::Spearman => "Spearman correlation matrix (rho)",
+        CorrelationMethod::KendallTauB => "Kendall's tau-b correlation matrix",
+    };
+    let mut tab_r = build_tab(
+        "corr-matrix-r",
+        tab_title,
+        ResultTabKind::MainSummary,
+        res.labels.clone(),
+        res.labels.clone(),
+        res.r_matrix.iter().map(|row| row.iter().map(|&v| num_cell(v)).collect()).collect(),
+    );
+    let alpha = spec.confidence_level.alpha();
+    let matrix_p_rows = |mat: &[Vec<f64>]| -> Vec<Vec<ResultCell>> {
+        mat.iter()
+            .enumerate()
+            .map(|(i, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(j, &v)| if i == j || !v.is_finite() { ResultCell::Empty } else { p_cell_at_alpha(v, p_fmt, alpha) })
+                    .collect()
+            })
+            .collect()
+    };
+    let mut tab_p = build_tab(
+        "corr-matrix-p",
+        "Correlation P values",
+        ResultTabKind::ParametersAndConfidenceIntervals,
+        res.labels.clone(),
+        res.labels.clone(),
+        matrix_p_rows(&res.p_matrix),
+    );
+    let mut tab_q = build_tab(
+        "corr-matrix-fdr",
+        "BH FDR-adjusted q values",
+        ResultTabKind::MultipleComparisons,
+        res.labels.clone(),
+        res.labels.clone(),
+        matrix_p_rows(&res.fdr_q_matrix),
+    );
+    let tab_n = build_tab(
+        "corr-matrix-n",
+        "Pairwise sample sizes (n)",
+        ResultTabKind::Diagnostics,
+        res.labels.clone(),
+        res.labels.clone(),
+        res.n_matrix.iter().map(|row| row.iter().map(|&n| count_cell(n)).collect()).collect(),
+    );
+    let p_vars = res.labels.len();
+    let mut undefined_pairs = 0_usize;
+    for i in 0..p_vars {
+        for j in (i + 1)..p_vars {
+            if !res.r_matrix[i][j].is_finite() {
+                undefined_pairs += 1;
+            }
+        }
+    }
+    if undefined_pairs > 0 {
+        let msg = format!(
+            "{undefined_pairs} variable pair(s) had undefined correlation (constant column or < 3 complete pairs), omitted from display and excluded from Benjamini-Hochberg FDR adjustment."
+        );
+        tab_r.footnotes.push(msg.clone());
+        tab_p.footnotes.push(msg.clone());
+        tab_q.footnotes.push(msg);
+    }
+    out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
+    out.p_value_method = res.p_value_method;
+
+    let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
+    out.checklist.push(checklist_item(
+        "Pairwise sample sizes & multiplicity",
+        if min_n >= 10 && undefined_pairs == 0 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        Some(format!("min pairwise n = {min_n}, {} variables, {undefined_pairs} undefined pair(s)", res.labels.len())),
+        if undefined_pairs > 0 {
+            "Defined upper-triangle P values are adjusted via Benjamini-Hochberg; undefined pairs (< 3 complete pairs or zero variance) were excluded from the FDR family."
+        } else {
+            "Upper-triangle P values are adjusted for false discovery rate via Benjamini-Hochberg."
+        },
+    ));
+    let analyzed_cells: usize = extracted.cols.iter().map(|c| c.iter().filter(|v| v.is_some_and(f64::is_finite)).count()).sum();
+    let ignored_total: usize = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    out.observation_accounting = Some(unpaired_observation_accounting(analyzed_cells, ignored_total, extracted.excluded_cells));
+    append_ignored_text_checklist_and_footnote(out, "correlation matrix", &extracted.ignored_non_numeric);
+    Ok(())
+}
+
+/// Execute a [`MultivariateSpec`] (`Pca`, `CorrelationMatrix`, or `Clustering`) on a `DataSheet`.
+pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec: &MultivariateSpec) -> Result<ResultSheet, StatsError> {
+    match run_multivariate_analysis_inner(sheet, spec, mv_spec, None) {
+        Ok(rs) => Ok(rs),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::EmptyInput),
+    }
+}
+
+/// Cooperative-cancellation variant of [`run_multivariate_analysis`].
+pub fn run_multivariate_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mv_spec: &MultivariateSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    run_multivariate_analysis_inner(sheet, spec, mv_spec, cancelled)
+}
+
+fn run_multivariate_analysis_inner(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mv_spec: &MultivariateSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    enforce_summary_mode_matrix(sheet, &AnalysisKind::Multivariate(mv_spec.clone()))?;
+    let mut out = init_result_sheet(spec)?;
+    let p_fmt = spec.p_value_format;
+
+    match mv_spec {
+        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
+            run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt, cancelled)?;
+        }
+        MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
+            if let Some(outcome_col) = *pcr_outcome_column {
+                return Ok(run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices)?);
+            }
+            run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices)?;
+        }
+        MultivariateSpec::Clustering {
+            k_means_k,
+            distance,
+            linkage,
+            k_sweep_max,
+            consensus_optimal_k: use_consensus,
+            kmeans_algorithm,
+            cluster_direction,
+            cut_height,
+            emit_anova_tab,
+        } => {
+            if let Some(k_max_req) = k_sweep_max
+                && *k_max_req < 2
+            {
+                return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: *k_max_req as f64 }.into());
+            }
+            if let Some(h) = cut_height
+                && (!h.is_finite() || *h < 0.0)
+            {
+                return Err(StatsError::InvalidParameter { name: "cut_height", value: *h }.into());
+            }
+            let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
+            let (var_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
+            let n = rows.len();
+            if n > MAX_CLUSTERING_N {
+                return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 }.into());
+            }
+            let p = var_labels.len();
+            let dist_metric = *distance;
+            let link_rule = *linkage;
+            let km_algo = *kmeans_algorithm;
+            let cluster_rows = matches!(*cluster_direction, ClusterDirection::Rows | ClusterDirection::Both);
+            let cluster_cols = matches!(*cluster_direction, ClusterDirection::Columns | ClusterDirection::Both);
+
+            let dist_mat = pairwise_distance_matrix(&rows, dist_metric)?;
+            let (row_merges, row_coph_mat, row_cophenetic_r) = if cluster_rows {
+                let merges = hierarchical_clustering_from_dist(&dist_mat, link_rule)?;
+                let coph_mat = cophenetic_distance_matrix(n, &merges)?;
+                let coph_r = cophenetic_correlation(&dist_mat, &coph_mat);
+                (Some(merges), Some(coph_mat), coph_r)
+            } else {
+                (None, None, None)
+            };
+
+            let n_distinct = count_distinct_rows(&rows).min(count_distinct_by_dist(&dist_mat));
+            let k_max = match k_sweep_max {
+                Some(req) => (*req).min(n_distinct).min(MAX_CLUSTER_K_SWEEP),
+                None => 6.min(n.saturating_sub(1)).min(n_distinct).max(2.min(n_distinct)),
+            };
+
+            let (consensus_res, sweep_results) = if *use_consensus && n >= 4 && k_max >= 2 {
+                let (cons, cons_fits) = consensus_optimal_k_with_fits(&rows, 2, k_max, dist_metric, km_algo, 0xC105_7E57)?;
+                (Some(cons), cons_fits)
+            } else {
+                let mut sr: Vec<KMeansResult> = Vec::new();
+                for k_try in 2..=k_max {
+                    if let Ok(res) = kmeans_with_algorithm(&rows, k_try, dist_metric, km_algo, 0xC105_7E57) {
+                        sr.push(res);
+                    }
+                }
+                (None, sr)
+            };
+
+            let km = if let Some(k) = k_means_k {
+                if let Some(found) = sweep_results.iter().find(|r| r.k == *k) {
+                    found.clone()
+                } else {
+                    kmeans_with_algorithm(&rows, *k, dist_metric, km_algo, 0xC105_7E57)?
+                }
+            } else if let Some(ref cons) = consensus_res {
+                cons.best_fit.clone()
+            } else if let Some(best) = sweep_results
+                .iter()
+                .filter(|r| n < 3 || r.k < n)
+                .max_by(|a, b| {
+                    if (a.mean_silhouette - b.mean_silhouette).abs() <= 1.0e-12 {
+                        b.k.cmp(&a.k)
+                    } else {
+                        a.mean_silhouette.total_cmp(&b.mean_silhouette)
+                    }
+                })
+                .or_else(|| sweep_results.first())
+            {
+                best.clone()
+            } else {
+                kmeans_with_algorithm(&rows, n_distinct.clamp_or_lo(1, 2), dist_metric, km_algo, 0xC105_7E57)?
+            };
+
+            push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
+            push_scalar(&mut out, "Total WCSS", None, km.wcss);
+            push_scalar(&mut out, "Mean silhouette", None, km.mean_silhouette);
+            if let Some(r_coph) = row_cophenetic_r {
+                push_scalar(&mut out, "cophenetic_r", None, r_coph);
+            }
+            if let Some(ref cons) = consensus_res {
+                push_scalar(&mut out, "Consensus optimal k", None, cons.optimal_k as f64);
+            }
+
+            let dist_label = cluster_distance_label(dist_metric);
+            let link_label = cluster_linkage_label(link_rule);
+            let req_algo_label = match km_algo {
+                KMeansAlgorithm::Lloyd => "Lloyd",
+                KMeansAlgorithm::HartiganWong => "Hartigan-Wong",
+                KMeansAlgorithm::MacQueen => "MacQueen",
+            };
+            let lloyd_fallback = dist_metric != ClusterDistance::Euclidean && km_algo != KMeansAlgorithm::Lloyd;
+            let eff_algo_label = if lloyd_fallback { "Lloyd" } else { req_algo_label };
+
+            if k_means_k.is_some() || k_sweep_max.is_some() || !sweep_results.is_empty() || consensus_res.is_some() {
+                let mut c_headers = vec![String::from("Cluster"), String::from("Size")];
+                c_headers.extend(var_labels.iter().map(|l| format!("Centroid ({l})")));
+                let mut c_labels = Vec::with_capacity(km.k);
+                let mut c_rows = Vec::with_capacity(km.k);
+                for (c_idx, cent) in km.centroids.iter().enumerate() {
+                    c_labels.push(format!("Cluster {}", c_idx + 1));
+                    let cnt = km.assignments.iter().filter(|&&a| a == c_idx).count();
+                    let mut r = vec![count_cell(c_idx + 1), count_cell(cnt)];
+                    r.extend(cent.iter().map(|&v| num_cell(v)));
+                    c_rows.push(r);
+                }
+                let mut km_tab = build_tab(
+                    "kmeans-clusters",
+                    format!("k-means++ cluster centroids ({eff_algo_label}, {dist_label})"),
+                    ResultTabKind::MainSummary,
+                    c_headers,
+                    c_labels,
+                    c_rows,
+                );
+                if lloyd_fallback {
+                    km_tab.footnotes.push(format!(
+                        "{req_algo_label} requires Euclidean squared-error updates; fell back to Lloyd's algorithm for {dist_label} dissimilarity."
+                    ));
+                }
+                out.tabs.push(km_tab);
+                if lloyd_fallback {
+                    out.checklist.push(checklist_item(
+                        "K-means algorithm fallback",
+                        ChecklistStatus::Info,
+                        Some(format!("{req_algo_label} -> Lloyd ({dist_label})")),
+                        format!(
+                            "{req_algo_label} requires Euclidean distance; Lloyd's algorithm was used to partition observations under {dist_label} dissimilarity."
+                        ),
+                    ));
+                }
+
+                let mut assign_rows = Vec::with_capacity(n);
+                for (i, row_vec) in rows.iter().enumerate() {
+                    let c_idx = km.assignments[i];
+                    let dist_c = pairwise_distance_unchecked(row_vec, &km.centroids[c_idx], dist_metric);
+                    assign_rows.push(vec![count_cell(c_idx + 1), num_cell(dist_c)]);
+                }
+                out.tabs.push(build_tab(
+                    "kmeans-assignments",
+                    "k-means++ observation cluster assignments",
+                    ResultTabKind::ParametersAndConfidenceIntervals,
+                    vec![String::from("Assigned cluster"), format!("Distance to centroid ({dist_label})")],
+                    obs_labels.clone(),
+                    assign_rows,
+                ));
+
+                if *emit_anova_tab
+                    && km.k >= 2
+                    && n > km.k
+                    && let Ok(anova_rows) = kmeans_feature_anova(&rows, &var_labels, &km.assignments, km.k)
+                {
+                    let a_labels: Vec<String> = anova_rows.iter().map(|r| r.variable.clone()).collect();
+                    let a_cells: Vec<Vec<ResultCell>> = anova_rows
+                        .iter()
+                        .map(|r| {
+                            vec![
+                                num_cell(r.ss_between),
+                                num_cell(r.df_between),
+                                num_cell(r.ms_between),
+                                num_cell(r.ss_within),
+                                num_cell(r.df_within),
+                                num_cell(r.ms_within),
+                                num_cell(r.f_statistic),
+                                p_cell_at_alpha(r.p_value, p_fmt, spec.confidence_level.alpha()),
+                                num_cell(r.r_squared),
+                            ]
+                        })
+                        .collect();
+                    out.tabs.push(build_tab(
+                        "kmeans-anova",
+                        "K-means cluster ANOVA summary",
+                        ResultTabKind::AnovaTable,
+                        vec![
+                            String::from("SS Between"),
+                            String::from("DF Between"),
+                            String::from("MS Between"),
+                            String::from("SS Within"),
+                            String::from("DF Within"),
+                            String::from("MS Within"),
+                            String::from("F"),
+                            String::from("P value"),
+                            String::from("R squared"),
+                        ],
+                        a_labels,
+                        a_cells,
+                    ));
+                }
+
+                if let Some(ref cons) = consensus_res {
+                    append_consensus_clustering_tabs(&mut out, cons);
+                }
+
+                if !sweep_results.is_empty() {
+                    let s_labels: Vec<String> = sweep_results.iter().map(|r| format!("k = {}", r.k)).collect();
+                    let s_rows: Vec<Vec<ResultCell>> =
+                        sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
+                    out.tabs.push(build_tab(
+                        "kmeans-sweep-curve",
+                        "Candidate-k elbow (WCSS) & silhouette curve",
+                        ResultTabKind::ModelComparison,
+                        vec![String::from("Clusters (k)"), String::from("WCSS"), String::from("Mean silhouette")],
+                        s_labels,
+                        s_rows,
+                    ));
+                }
+            }
+
+            if let (Some(merges), Some(coph_mat)) = (&row_merges, &row_coph_mat) {
+                append_row_hierarchical_tabs(&mut out, n, merges, coph_mat, &dist_mat, &obs_labels, dist_label, link_label, *cut_height)?;
+            }
+
+            let col_cophenetic_r = if cluster_cols {
+                append_column_hierarchical_tabs(&mut out, &rows, &var_labels, dist_metric, link_rule, dist_label, link_label, *cut_height)?
+            } else {
+                None
+            };
+
+            let reported_coph_r = if cluster_rows { row_cophenetic_r } else { col_cophenetic_r };
+            let coph_row_label =
+                if cluster_rows { String::from("Cophenetic correlation (r)") } else { String::from("Column cophenetic correlation (r)") };
+            out.tabs.push(build_tab(
+                "clustering-diagnostics",
+                "Clustering configuration & cophenetic diagnostics",
+                ResultTabKind::Diagnostics,
+                vec![String::from("Value")],
+                vec![
+                    coph_row_label,
+                    String::from("Distance metric"),
+                    String::from("Linkage rule"),
+                    String::from("Complete observations (n)"),
+                    String::from("Variables (p)"),
+                ],
+                vec![
+                    vec![opt_num_cell(reported_coph_r)],
+                    vec![ResultCell::Text(dist_label.to_owned())],
+                    vec![ResultCell::Text(link_label.to_owned())],
+                    vec![count_cell(n)],
+                    vec![count_cell(p)],
+                ],
+            ));
+
+            out.checklist.push(checklist_item(
+                "Cluster separation quality & cophenetic fit",
+                if km.mean_silhouette >= 0.25 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+                Some(format!(
+                    "k = {}, silhouette = {:.3}, WCSS = {:.2}, cophenetic r = {}",
+                    km.k,
+                    km.mean_silhouette,
+                    km.wcss,
+                    reported_coph_r.map_or_else(|| String::from("n/a"), |r| format!("{r:.3}"))
+                )),
+                format!(
+                    "Mean silhouette near +1 indicates tight, well-separated clusters under {dist_label} dissimilarity; {link_label} dendrogram cophenetic r measures ultrametric tree fidelity."
+                ),
+            ));
+            out.observation_accounting = Some(extracted.accounting);
+            append_ignored_text_checklist_and_footnote(&mut out, "clustering", &extracted.ignored_non_numeric);
+        }
+        MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
+            run_multiple_imputation_branch(&mut out, sheet, spec, (*imputations_m, *max_iters, *seed), *response_column, predictor_columns, p_fmt)?;
+        }
+    }
+
+    sanitize_result_sheet_floats(&mut out)?;
+    Ok(out)
+}
+
+fn run_multiple_imputation_branch(
+    out: &mut ResultSheet,
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mice_params: (usize, usize, u64),
+    response_column: Option<usize>,
+    predictor_columns: &[usize],
+    p_fmt: curvebook_doc::PValueFormat,
+) -> Result<(), StatsError> {
+    let (imputations_m, max_iters, seed) = mice_params;
+    let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, response_column, predictor_columns)?;
+    let config = MultipleImputationConfig {
+        imputations_m,
+        max_iters,
+        seed,
+        response_col: extracted.model_response_col,
+        predictor_cols: extracted.model_predictor_cols,
+        confidence: spec.confidence_level,
+    };
+    let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
+    populate_mi_result_sheet(out, &res, p_fmt, spec.confidence_level);
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
+    accounting.excluded_cells = extracted.excluded_cells;
+    accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    out.observation_accounting = Some(accounting);
+    if extracted.dropped_fully_excluded_rows > 0 || extracted.partially_excluded_cells > 0 {
+        out.checklist.push(checklist_item(
+            "Excluded observations in multiple imputation",
+            ChecklistStatus::Info,
+            Some(format!(
+                "{} fully excluded / empty row(s) omitted; {} excluded cell(s) in partially excluded row(s) withheld and imputed under MAR",
+                extracted.dropped_fully_excluded_rows, extracted.partially_excluded_cells
+            )),
+            "Fully excluded observations (all selected values excluded or absent) are omitted completely without imputation; excluded cells within otherwise active rows are never used directly and are imputed alongside missing measurements.",
+        ));
+    }
+    append_ignored_text_checklist_and_footnote(out, "multiple imputation", &extracted.ignored_non_numeric);
+    Ok(())
+}
+
+fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResult, p_fmt: curvebook_doc::PValueFormat, confidence: ConfidenceLevel) {
+    push_scalar(out, "Imputations (m)", None, res.m as f64);
+    push_scalar(out, "Max iterations", None, res.max_iters as f64);
+    push_scalar(out, "Total missing cells", None, res.total_missing as f64);
+    for pm in &res.pooled_means {
+        push_scalar(out, format!("{}: Pooled mean", pm.term), None, pm.estimate);
+        push_scalar(out, format!("{}: Pooled SE", pm.term), None, pm.pooled_se);
+        push_scalar(out, format!("{}: FMI", pm.term), None, pm.fmi);
+    }
+
+    let ci_header = format!("{}% CI", confidence.percent());
+    let mean_headers = vec![
+        String::from("Pooled mean"),
+        String::from("Within var (U)"),
+        String::from("Between var (B)"),
+        String::from("Total var (T)"),
+        String::from("Pooled SE"),
+        ci_header.clone(),
+        String::from("df (Barnard-Rubin)"),
+        String::from("RIV"),
+        String::from("FMI"),
+        String::from("Missing count"),
+    ];
+    let mut mean_rows = Vec::with_capacity(res.pooled_means.len());
+    for (pm, &mis_cnt) in res.pooled_means.iter().zip(res.missing_counts.iter()) {
+        mean_rows.push(vec![
+            num_cell(pm.estimate),
+            num_cell(pm.within_variance),
+            num_cell(pm.between_variance),
+            num_cell(pm.total_variance),
+            num_cell(pm.pooled_se),
+            finite_ci_cell(pm.ci.0, pm.ci.1),
+            num_cell(pm.df),
+            num_cell(pm.riv),
+            num_cell(pm.fmi),
+            count_cell(mis_cnt),
+        ]);
+    }
+    out.tabs.push(build_tab(
+        "mi-pooled-means",
+        "Pooled descriptive estimates (Rubin 1987)",
+        ResultTabKind::MainSummary,
+        mean_headers,
+        res.variable_labels.clone(),
+        mean_rows,
+    ));
+
+    if let Some(reg_terms) = &res.pooled_regression {
+        let reg_headers = vec![
+            String::from("Pooled estimate"),
+            String::from("Pooled SE"),
+            ci_header,
+            String::from("t"),
+            String::from("df"),
+            String::from("P value"),
+            String::from("Within var (U)"),
+            String::from("Between var (B)"),
+            String::from("Total var (T)"),
+            String::from("RIV"),
+            String::from("FMI"),
+        ];
+        let mut reg_labels = Vec::with_capacity(reg_terms.len());
+        let mut reg_rows = Vec::with_capacity(reg_terms.len());
+        let mut aliased_terms = Vec::new();
+        for term in reg_terms {
+            push_scalar(out, format!("Reg {}: Pooled estimate", term.term), None, term.estimate);
+            push_scalar(out, format!("Reg {}: Pooled SE", term.term), None, term.pooled_se);
+            push_scalar(out, format!("Reg {}: P value", term.term), None, term.p_value);
+            push_scalar(out, format!("Reg {}: FMI", term.term), None, term.fmi);
+            reg_labels.push(term.term.clone());
+            if !term.estimate.is_finite() {
+                aliased_terms.push(term.term.clone());
+                reg_rows.push(vec![
+                    ResultCell::Text(String::from("Aliased")),
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    num_cell(term.df),
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                ]);
+            } else {
+                reg_rows.push(vec![
+                    num_cell(term.estimate),
+                    num_cell(term.pooled_se),
+                    finite_ci_cell(term.ci.0, term.ci.1),
+                    num_cell(term.t_statistic),
+                    num_cell(term.df),
+                    p_cell_at_alpha(term.p_value, p_fmt, confidence.alpha()),
+                    num_cell(term.within_variance),
+                    num_cell(term.between_variance),
+                    num_cell(term.total_variance),
+                    num_cell(term.riv),
+                    num_cell(term.fmi),
+                ]);
+            }
+        }
+        let mut reg_tab = build_tab(
+            "mi-pooled-regression",
+            "Pooled regression parameters (Rubin 1987)",
+            ResultTabKind::ParametersAndConfidenceIntervals,
+            reg_headers,
+            reg_labels,
+            reg_rows,
+        );
+        if !aliased_terms.is_empty() {
+            reg_tab.footnotes.push(format!("Aliased predictor(s) across imputed regression fits marked \"Aliased\": {}.", aliased_terms.join(", ")));
+        }
+        out.tabs.push(reg_tab);
+    }
+
+    let diag_headers = vec![
+        String::from("Observed n"),
+        String::from("Missing count"),
+        String::from("Missing %"),
+        String::from("Imputations (m)"),
+        String::from("FMI"),
+    ];
+    let diag_rows: Vec<Vec<ResultCell>> = res
+        .missing_counts
+        .iter()
+        .zip(res.pooled_means.iter())
+        .map(|(&mis, pm)| {
+            let obs = res.n_rows.saturating_sub(mis);
+            let pct = if res.n_rows > 0 { 100.0 * (mis as f64) / (res.n_rows as f64) } else { 0.0 };
+            vec![count_cell(obs), count_cell(mis), num_cell(pct), count_cell(res.m), num_cell(pm.fmi)]
+        })
+        .collect();
+    out.tabs.push(build_tab(
+        "mi-missingness",
+        "Missingness & imputation diagnostics",
+        ResultTabKind::Diagnostics,
+        diag_headers,
+        res.variable_labels.clone(),
+        diag_rows,
+    ));
+
+    let max_fmi = res
+        .pooled_means
+        .iter()
+        .map(|e| e.fmi)
+        .chain(res.pooled_regression.iter().flatten().map(|e| e.fmi))
+        .filter(|v| v.is_finite())
+        .fold(0.0_f64, f64::max);
+    let adequacy_status = if res.total_missing == 0 {
+        ChecklistStatus::Info
+    } else if (res.m as f64) + 1.0e-9 >= (100.0 * max_fmi).ceil().min(50.0) || max_fmi <= 0.25 {
+        ChecklistStatus::Pass
+    } else {
+        ChecklistStatus::Warn
+    };
+    out.checklist.push(checklist_item(
+        "Multiple imputation pooling & FMI",
+        adequacy_status,
+        Some(format!("m = {}, {} missing cell(s), max FMI = {:.3}", res.m, res.total_missing, max_fmi)),
+        "Chained equations use Type-1 predictive mean matching with posterior parameter draws and Barnard–Rubin small-sample df; higher FMI indicates greater between-imputation missingness uncertainty.",
+    ));
+}
+
+/// Expose Pearson `r` helper directly for pairwise convenience.
+#[must_use]
+pub fn ci_cell_from_option(ci: Option<(f64, f64)>) -> ResultCell {
+    match ci {
+        Some((lo, hi)) => ci_cell(lo, hi),
+        None => ResultCell::Empty,
+    }
+}

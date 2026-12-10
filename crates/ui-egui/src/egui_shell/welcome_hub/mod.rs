@@ -1001,7 +1001,18 @@ fn render_disclosure_button(
     enabled && resp.clicked()
 }
 
-fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LabelSpec<'_>) -> bool {
+fn render_pill_button_inner(
+    ui: &mut egui::Ui,
+    max_w: f32,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: LabelSpec<'_>,
+    recent_meta: Option<(&str, &str)>,
+) -> bool {
+    let value = match recent_meta {
+        Some((full_path, _)) => json!({ "selected": spec.selected, "path": full_path }),
+        None => json!({ "selected": spec.selected }),
+    };
     let (_, clicked) = super::ui_kit::toggle_button(
         ui,
         tokens,
@@ -1011,6 +1022,7 @@ fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut
             role: spec.role,
             a11y_role: spec.a11y_role,
             a11y_selectable: true,
+            tooltip: recent_meta.map(|(path, _)| path),
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
@@ -1019,14 +1031,19 @@ fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            value: Some(json!({ "selected": spec.selected })),
+            value: Some(value),
             disabled_reason: spec.disabled_reason,
             z_layer: spec.z_layer,
             skip_offscreen: true,
+            a11y_label_override: recent_meta.map(|(_, a11y)| a11y),
             ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     );
     clicked
+}
+
+fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LabelSpec<'_>) -> bool {
+    render_pill_button_inner(ui, max_w, tokens, meta, spec, None)
 }
 
 fn render_recent_pill_button(
@@ -1038,33 +1055,7 @@ fn render_recent_pill_button(
     full_path: &str,
     a11y_label: &str,
 ) -> bool {
-    let (_, clicked) = super::ui_kit::toggle_button(
-        ui,
-        tokens,
-        Some(meta),
-        super::ui_kit::ButtonSpec {
-            widget_id: spec.widget_id,
-            role: spec.role,
-            a11y_role: spec.a11y_role,
-            a11y_selectable: true,
-            tooltip: Some(full_path),
-            command_id: spec.command_id,
-            width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
-            height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_body_pt,
-            text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
-            selected: spec.selected,
-            enabled: spec.enabled,
-            accent_text_when_selected: true,
-            value: Some(json!({ "selected": spec.selected, "path": full_path })),
-            disabled_reason: spec.disabled_reason,
-            z_layer: spec.z_layer,
-            skip_offscreen: true,
-            a11y_label_override: Some(a11y_label),
-            ..super::ui_kit::ButtonSpec::new(spec.label)
-        },
-    );
-    clicked
+    render_pill_button_inner(ui, max_w, tokens, meta, spec, Some((full_path, a11y_label)))
 }
 
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
@@ -1180,10 +1171,6 @@ fn render_usize_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInsp
         StepperSpec { widget_id: spec.widget_id, label: spec.label, value: val, range: start..=end, enabled: spec.enabled, z_layer: spec.z_layer },
     );
     usize::try_from(out).unwrap_or(*spec.range.start())
-}
-
-fn render_i64_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, i64>) -> i64 {
-    render_int_stepper(ui, tokens, meta, spec)
 }
 
 fn render_clipped_text_label(

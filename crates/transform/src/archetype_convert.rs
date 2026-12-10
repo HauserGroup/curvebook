@@ -18,6 +18,10 @@ use curvebook_math::normalize_zero;
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
 use crate::mv_pivot::{GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot};
+use crate::sheet_helpers::{
+    count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing, set_dataset_cell, set_x_cell,
+    validate_title_slice,
+};
 
 /// Target table archetype supported by non-destructive table conversion (`QOL-1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -420,10 +424,6 @@ fn assemble_datasheet(
         lossy,
     };
     Ok((out, preview))
-}
-
-fn is_occupied(cell: &Cell) -> bool {
-    !cell.is_empty() || cell.excluded
 }
 
 fn count_archetype_cells(arch: &TableArchetype, pred: impl Fn(&Cell) -> bool) -> usize {
@@ -1988,16 +1988,8 @@ fn xy_row_count(xy: &XyTable) -> usize {
     column_row_count(&xy.data_sets, xy.x_cells.len().max(xy.row_titles.len()))
 }
 
-fn mv_row_count(mv: &MultipleVariablesTable) -> usize {
-    mv.variables.iter().map(|v| v.cells.len()).max().unwrap_or(mv.row_titles.len()).max(mv.row_titles.len())
-}
-
 fn count_var_occupied(var: &VariableColumn, rows: usize) -> usize {
     var.cells.iter().take(rows).filter(|c| is_occupied(c)).count()
-}
-
-fn count_mv_row_occupied(mv: &MultipleVariablesTable, cols: impl IntoIterator<Item = usize>, row: usize) -> usize {
-    cols.into_iter().filter(|&c| mv.variables[c].cells.get(row).is_some_and(is_occupied)).count()
 }
 
 fn fill_mv_label_row_titles(
@@ -2057,22 +2049,6 @@ fn format_normalized_f64(v: f64) -> String {
     format!("{norm}")
 }
 
-fn mv_cell_level_token(cell: Option<&Cell>) -> Option<String> {
-    let cell = cell?;
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        CellValue::Empty => None,
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        CellValue::Number(v) if v.is_finite() => Some(format_normalized_f64(*v)),
-        CellValue::Number(_) => None,
-    }
-}
-
 fn resized_titles(src: &[String], rows: usize) -> Vec<String> {
     let mut out: Vec<String> = src.iter().take(rows).cloned().collect();
     if out.len() < rows {
@@ -2081,25 +2057,8 @@ fn resized_titles(src: &[String], rows: usize) -> Vec<String> {
     out
 }
 
-fn non_empty_or(text: &str, fallback: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() { fallback.to_owned() } else { trimmed.to_owned() }
-}
-
-fn set_dataset_cell(data_sets: &mut [DataSetColumn], col: usize, row: usize, subcol: usize, cell: Cell) {
-    if let Some(slot) = data_sets.get_mut(col).and_then(|ds| ds.cells.get_mut(row)).and_then(|r| r.get_mut(subcol)) {
-        *slot = cell;
-    }
-}
-
 fn set_mv_cell(mv: &mut MultipleVariablesTable, col: usize, row: usize, cell: Cell) {
     if let Some(slot) = mv.variables.get_mut(col).and_then(|v| v.cells.get_mut(row)) {
-        *slot = cell;
-    }
-}
-
-fn set_x_cell(xy: &mut XyTable, row: usize, subcol: usize, cell: Cell) {
-    if let Some(slot) = xy.x_cells.get_mut(row).and_then(|r| r.get_mut(subcol)) {
         *slot = cell;
     }
 }
@@ -2127,25 +2086,6 @@ fn xy_materialized_x_cell(xy: &XyTable, row: usize) -> Cell {
 
 fn xy_x_value_at_row(xy: &XyTable, row: usize) -> Option<f64> {
     xy_materialized_x_cell(xy, row).active_number()
-}
-
-fn parse_numeric_row_spacing(levels: &[String]) -> Option<Vec<Option<f64>>> {
-    if levels.is_empty() {
-        return None;
-    }
-    let mut parsed = Vec::with_capacity(levels.len());
-    for lbl in levels {
-        let num = lbl.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
-        parsed.push(Some(normalize_zero(num)));
-    }
-    Some(parsed)
-}
-
-fn validate_title_slice(titles: &[String]) -> Result<(), TransformError> {
-    for t in titles {
-        validate_title(t)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

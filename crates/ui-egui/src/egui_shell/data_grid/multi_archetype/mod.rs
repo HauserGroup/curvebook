@@ -1,0 +1,414 @@
+//! Unified multi-archetype data grid (`Column`, `XY`, `Grouped`, `Contingency`, `Survival`,
+//! `PartsOfWhole`, `MultipleVariables`, `Nested`) body, gutter, cell rendering, and context menu (`R15.2`, `R15.4`).
+
+mod body;
+mod context_menus;
+
+use std::ops::Range;
+
+use curvebook_doc::SheetId;
+use curvebook_tools::GridCellCoord;
+use egui::{Align, FontId, Id, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+
+use crate::UiApp;
+use crate::inspect::ZLayer;
+
+use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent};
+use super::headers::{MultiColHeaderView, is_factor_title_editing, render_multi_column_headers, render_multi_corner, row_title_at};
+use super::inline_edit::{begin_inline_edit, render_multi_inline_editors};
+use super::linked_regions::{render_link_provenance_strip, render_linked_region_guard_popover};
+use super::mv_roles::{active_mv_formula_operands, render_mv_role_menu_popup};
+use super::shared::{
+    CellTextStyle, ContextMenuState, GridContextMenuKind, GridDragOutcome, MultiGridAuxState, MultiGridCtx, MultiGridFrameState, SelectionFastLookup,
+    any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom, compute_multi_scrollbar_rects, compute_visible_range,
+    ensure_solid_scrollbar_style, forward_frozen_wheel, multi_text_style, paint_find_highlight, paint_scrollbar_corner_cap,
+    prepare_grid_drag_and_autoscroll, record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active,
+};
+use super::shortcuts::handle_multi_keyboard_shortcuts;
+use super::{DataGridEguiState, DataGridFrameReport, DataGridRenderContext, GridInlineEditTarget};
+
+use body::render_multi_body;
+use context_menus::render_row_context_menu_popup;
+
+pub use context_menus::build_duplicate_column_intent_for_col;
+
+pub(super) fn render_multi_archetype_grid(
+    ui: &mut Ui,
+    app: &UiApp,
+    target_sheet_id: Option<&SheetId>,
+    state: &mut DataGridEguiState,
+    render_ctx: DataGridRenderContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> DataGridFrameReport {
+    let available = ui.available_rect_before_wrap();
+    state.ellipsized_headers = 0;
+
+    let Some(ds) = target_sheet_id.and_then(|id| app.document().data_sheet(id)) else {
+        state.last_visible_rows = 0..0;
+        state.last_visible_subcols = 0..0;
+        return DataGridFrameReport {
+            grid_rect_pt: available,
+            rendered_modal_guard_open: state.active_link_popover.is_some(),
+            ..DataGridFrameReport::default()
+        };
+    };
+
+    ensure_solid_scrollbar_style(ui, render_ctx.tokens);
+    if let Some(collapsed_override) = app.grid.row_titles_collapsed_override {
+        state.row_titles_collapsed = collapsed_override;
+    }
+    if !available.is_positive() {
+        return DataGridFrameReport { grid_rect_pt: available, ..DataGridFrameReport::default() };
+    }
+
+    let last_sheet_key = Id::unique(("r15_4_multi_grid_last_sheet", render_ctx.pane_salt));
+    let prev_sheet = ui.ctx().data_mut(|d| {
+        let prev = d.get_temp::<SheetId>(last_sheet_key);
+        d.insert_temp(last_sheet_key, ds.id.clone());
+        prev
+    });
+    let aux_id = Id::unique(("r15_4_multi_grid_aux", render_ctx.pane_salt, ds.id.as_str()));
+    let mut aux: MultiGridAuxState = ui.ctx().data_mut(|d| d.get_temp::<MultiGridAuxState>(aux_id).unwrap_or_default());
+    if aux.sheet_id.as_ref() != Some(&ds.id) {
+        aux = MultiGridAuxState { sheet_id: Some(ds.id.clone()), ..MultiGridAuxState::default() };
+    }
+    if prev_sheet.as_ref().is_some_and(|prev| prev != &ds.id) {
+        state.inline_edit = None;
+        state.active_link_popover = None;
+        state.context_menu = None;
+    }
+    let cur_app_y_sel = app.grid.selection_belongs_to(&ds.id).then_some((
+        app.grid.active_cell_for_sheet(&ds.id),
+        app.grid.tool.anchor,
+        app.grid.selected_coords_for_sheet(&ds.id).len(),
+    ));
+    let app_x_cell = app.grid.active_x_cell_for_sheet(&ds.id);
+    if app_x_cell != aux.last_app_x_cell {
+        if let Some(cell) = app_x_cell {
+            if aux.selected_x_cell != Some(cell) {
+                aux.set_single_x(cell);
+            }
+        } else {
+            aux.clear_x_selection();
+        }
+        aux.last_app_x_cell = app_x_cell;
+    }
+    if cur_app_y_sel != aux.last_app_y_selection {
+        aux.last_app_y_selection = cur_app_y_sel;
+        if app.grid.active_cell_for_sheet(&ds.id).is_some() && app_x_cell.is_none() {
+            aux.clear_x_selection();
+        }
+    }
+
+    let tokens = render_ctx.tokens;
+    let card_avail = if available.width() > 200.0 && available.height() > 120.0 { available.shrink(tokens.metrics.space_xs) } else { available };
+    let scroll_allocated_w = ui.spacing().scroll.allocated_width();
+    let geom = compute_multi_geom(app, ds, state, render_ctx.metrics, scroll_allocated_w, card_avail);
+    if geom.body_inner_clip.width() < 16.0 || geom.body_inner_clip.height() < 16.0 {
+        state.last_visible_rows = 0..0;
+        state.last_visible_subcols = 0..0;
+        return DataGridFrameReport {
+            grid_rect_pt: available,
+            rendered_modal_guard_open: state.active_link_popover.is_some(),
+            ..DataGridFrameReport::default()
+        };
+    }
+    apply_pending_scroll_target(state, &geom);
+    clamp_multi_scroll(state, &geom);
+
+    let blocked = render_ctx.modal_blocked || state.active_link_popover.is_some();
+    let outside_click_blocked = render_ctx.modal_blocked && any_pointer_click_in(ui, available);
+
+    let painter = ui.painter();
+    super::super::ui_kit::paint_card_surface(
+        painter,
+        geom.grid_outer_rect,
+        egui::CornerRadius::same(tokens.metrics.radius_lg),
+        tokens,
+        tokens.elevation_card,
+    );
+
+    let mctx = MultiGridCtx {
+        app,
+        ds,
+        geom: &geom,
+        tokens,
+        metrics: render_ctx.metrics,
+        blocked,
+        pane_focused: render_ctx.pane_focused,
+        pane_salt: render_ctx.pane_salt,
+        locale: tokens.locale,
+    };
+    let factor_title_editing = is_factor_title_editing(ui.ctx(), &ds.id);
+    let (body_out, link_outside_click) = {
+        let mut fstate = MultiGridFrameState { state, aux: &mut aux, meta, intents };
+        if let Some(strip_rect) = geom.link_strip_rect {
+            render_link_provenance_strip(ui, &mctx, &mut fstate, strip_rect);
+        }
+        if !blocked {
+            forward_frozen_wheel(ui, &geom, fstate.state);
+            clamp_multi_scroll(fstate.state, &geom);
+        }
+        let drag_outcome = prepare_grid_drag_and_autoscroll(ui, &mctx, &mut fstate, factor_title_editing);
+        let prev_scroll = fstate.state.scroll_offset_pt;
+        fstate.state.last_available_rect = geom.available_rect;
+        let body_out = render_multi_body(ui, &mctx, &mut fstate, &drag_outcome);
+        render_multi_corner(ui, &mctx, &mut fstate);
+        let active_mv_operands = active_mv_formula_operands(app, ds);
+        let header_sel = SelectionFastLookup::new_with_preview(app, &ds.id, &geom, drag_outcome.preview_data_range);
+        render_multi_column_headers(
+            ui,
+            &mctx,
+            &mut fstate,
+            &MultiColHeaderView {
+                scroll_x: body_out.used_scroll_offset.x,
+                vis_flat_hint: &body_out.vis_all_flat,
+                active_mv_operands: &active_mv_operands,
+                sel: &header_sel,
+                drag_outcome: &drag_outcome,
+            },
+        );
+        render_multi_gutter_body(ui, &mctx, &mut fstate, body_out.used_scroll_offset.y, &body_out.vis_rows, &header_sel, &drag_outcome);
+        paint_scrollbar_corner_cap(ui, &geom, tokens);
+
+        let inline_handled = render_multi_inline_editors(ui, &mctx, &mut fstate, body_out.used_scroll_offset);
+        render_mv_role_menu_popup(ui, &mctx, &mut fstate);
+        render_row_context_menu_popup(ui, &mctx, &mut fstate);
+        if !blocked && !inline_handled && !body_out.cell_clicked_or_edited {
+            handle_multi_keyboard_shortcuts(ui, &mctx, &mut fstate);
+        }
+
+        if !blocked {
+            fstate.state.scroll_offset_pt = body_out.new_scroll_offset;
+            clamp_multi_scroll(fstate.state, &geom);
+        }
+        let scrolled_this_frame = (fstate.state.scroll_offset_pt - prev_scroll).length_sq() > 0.01;
+        if scrolled_this_frame {
+            if fstate.intents.is_empty() && !ui.ctx().will_discard() {
+                ui.ctx().request_discard("data grid scroll offset updated");
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        let link_outside_click = render_linked_region_guard_popover(ui, &mctx, &mut fstate);
+        (body_out, link_outside_click)
+    };
+
+    let (v_sb, h_sb) = compute_multi_scrollbar_rects(ui, &geom, body_out.inner_rect);
+    state.last_visible_rows = body_out.vis_rows.clone();
+    state.last_visible_subcols = body_out.vis_all_flat.clone();
+    ui.ctx().data_mut(|d| d.insert_temp(aux_id, aux));
+
+    DataGridFrameReport {
+        grid_rect_pt: available,
+        rendered_cells: body_out.rendered_cells,
+        visible_rows: body_out.vis_rows,
+        visible_subcols: body_out.vis_all_flat,
+        vertical_scrollbar_rect_pt: v_sb,
+        horizontal_scrollbar_rect_pt: h_sb,
+        rendered_modal_guard_open: state.active_link_popover.is_some(),
+        outside_click_blocked: outside_click_blocked || link_outside_click,
+    }
+}
+
+fn render_multi_gutter_body(
+    ui: &mut Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &mut MultiGridFrameState<'_>,
+    scroll_y: f32,
+    vis_rows_hint: &Range<usize>,
+    sel: &SelectionFastLookup<'_>,
+    drag_outcome: &GridDragOutcome,
+) {
+    let app = mctx.app;
+    let ds = mctx.ds;
+    let geom = mctx.geom;
+    let tokens = mctx.tokens;
+    let blocked = mctx.blocked;
+    let g_rect = geom.row_gutter_rect;
+    if !g_rect.is_positive() {
+        return;
+    }
+    let vis_rows =
+        if vis_rows_hint.is_empty() { compute_visible_range(scroll_y, g_rect.height(), geom.row_h, geom.row_count) } else { vis_rows_hint.clone() };
+    let x0 = g_rect.min.x;
+    let x_mid = x0 + geom.row_num_w;
+    let x1 = g_rect.max.x;
+    let last_col = geom.col_count.saturating_sub(1);
+    let last_sub = geom.col_span_flat(last_col).1.saturating_sub(1);
+
+    ui.scope_builder(UiBuilder::new().max_rect(g_rect), |gui| {
+        gui.set_clip_rect(g_rect);
+        gui.painter().rect_filled(g_rect, 0.0, tokens.panel_bg);
+        for row in vis_rows {
+            #[allow(clippy::cast_precision_loss)]
+            let y0 = g_rect.min.y + (row as f32) * geom.row_h - scroll_y;
+            let y1 = y0 + geom.row_h;
+            let row_selected = fstate.aux.selected_x_bounds().map_or_else(|| sel.contains_row(row), |(xr0, xr1, _, _)| (xr0..=xr1).contains(&row));
+            let num_r = Rect::from_min_max(pos2(x0, y0), pos2(x_mid, y1)).intersect(g_rect);
+            if num_r.height() > 1.0 {
+                if row_selected {
+                    let row_fill = if mctx.pane_focused { tokens.active_bg } else { tokens.header_bg };
+                    gui.painter().rect_filled(num_r, 0.0, row_fill);
+                }
+                let wid = format!("grid.row_num.{row}");
+                let resp = gui.interact(num_r, gui.make_persistent_id(&wid), if blocked { Sense::hover() } else { Sense::click_and_drag() });
+                let row_str = format!("{}", row + 1);
+                let row_text_col = if row_selected && mctx.pane_focused { tokens.text_strong } else { tokens.text_muted };
+                render_ellipsized_text(
+                    gui,
+                    num_r.shrink2(vec2(4.0, 0.0)),
+                    &row_str,
+                    multi_text_style(tokens.metrics.font_ui_small_pt, true, row_text_col, Align::RIGHT, false, false),
+                );
+                let acc_rn = format!("Row {}", row + 1);
+                resp.widget_info(move || WidgetInfo::labeled(egui::Role::RowHeader, !blocked, acc_rn.clone()));
+                record_meta_if_enabled(
+                    gui,
+                    fstate.meta,
+                    fstate.state.record_inspect_meta,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: &wid,
+                        role: "rowheader",
+                        label: &row_str,
+                        command_id: None,
+                        value: None,
+                        enabled: !blocked,
+                        disabled_reason: blocked.then_some("modal dialog is active"),
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if !drag_outcome.suppress_click_this_frame && !drag_outcome.press_selected_data && resp.clicked() && !blocked && geom.col_count > 0 {
+                    fstate.aux.clear_x_selection();
+                    let shift_held = gui.input(|i| i.modifiers.shift);
+                    if shift_held {
+                        let anchor_row = app.grid.tool.anchor.map_or(row, |a| a.row).min(geom.row_count.saturating_sub(1));
+                        fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(anchor_row, 0, 0) });
+                        fstate.intents.push(UiIntent::ExtendGridSelection {
+                            sheet_id: Some(ds.id.clone()),
+                            coord: GridCellCoord::new(row, last_col, last_sub),
+                        });
+                    } else {
+                        fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(row, 0, 0) });
+                        fstate.intents.push(UiIntent::ExtendGridSelection {
+                            sheet_id: Some(ds.id.clone()),
+                            coord: GridCellCoord::new(row, last_col, last_sub),
+                        });
+                    }
+                    set_grid_focus_active(gui, true);
+                    gui.ctx().request_repaint();
+                }
+                if resp.secondary_clicked()
+                    && !blocked
+                    && let Some(pos) = resp.interact_pointer_pos()
+                {
+                    fstate.state.context_menu = Some(ContextMenuState { pos, kind: GridContextMenuKind::RowCell { row, cell: None } });
+                }
+            }
+
+            let rt_raw = Rect::from_min_max(pos2(x_mid, y0), pos2(x1, y1));
+            let rt_r = rt_raw.intersect(g_rect);
+            if rt_r.height() > 1.0 {
+                let row_title = row_title_at(&ds.archetype, row);
+                let rt_find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_row_title == Some(row));
+                let rt_find_match = rt_find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_row_titles.contains(&row));
+                if rt_find_match {
+                    paint_find_highlight(gui, rt_r, tokens, rt_find_active);
+                }
+                if geom.row_titles_collapsed {
+                    let wid = format!("grid.row_title_collapsed.{row}");
+                    let resp = gui.interact(rt_r, gui.make_persistent_id(&wid), Sense::hover());
+                    let abbr: String = row_title.chars().take(2).collect();
+                    render_ellipsized_text(
+                        gui,
+                        rt_r.shrink2(vec2(3.0, 0.0)),
+                        &abbr,
+                        CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted, Align::Center),
+                    );
+                    let acc_c = format!("Row {} Title {}", row + 1, row_title);
+                    resp.widget_info(move || WidgetInfo::labeled(egui::Role::Label, true, acc_c.clone()));
+                    record_meta_if_enabled(
+                        gui,
+                        fstate.meta,
+                        fstate.state.record_inspect_meta,
+                        &resp,
+                        FrameInspectEntryInput {
+                            widget_id: &wid,
+                            role: "label",
+                            label: &abbr,
+                            command_id: None,
+                            value: Some(serde_json::Value::String(row_title)),
+                            enabled: true,
+                            disabled_reason: None,
+                            z_layer: ZLayer::Workspace,
+                            ellipsized: false,
+                            full_label: None,
+                        },
+                    );
+                } else {
+                    let wid = format!("grid.row_title.{row}");
+                    let editing_this = fstate.state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::RowTitle { row });
+                    if !editing_this {
+                        let rt_editable = !blocked && !ds.frozen;
+                        let resp = gui.interact(rt_r, gui.make_persistent_id(&wid), if rt_editable { Sense::click() } else { Sense::hover() });
+                        if resp.hovered() && rt_editable {
+                            gui.painter().rect_filled(rt_r, 0.0, tokens.hover_bg);
+                        }
+                        let (rt_elided, _) = render_ellipsized_text(
+                            gui,
+                            rt_r.shrink2(vec2(5.0, 0.0)),
+                            &row_title,
+                            CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, Align::LEFT),
+                        );
+                        if rt_elided && resp.hovered() {
+                            let _ = resp.clone().on_hover_text(&row_title);
+                        }
+                        let acc_rt = if row_title.is_empty() { format!("Row {} Title", row + 1) } else { row_title.clone() };
+                        resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, rt_editable, acc_rt.clone()));
+                        record_meta_with_unclipped_if_enabled(
+                            gui,
+                            fstate.meta,
+                            fstate.state.record_inspect_meta,
+                            &resp,
+                            rt_raw,
+                            FrameInspectEntryInput {
+                                widget_id: &wid,
+                                role: "button",
+                                label: &row_title,
+                                command_id: Some("table.setRowTitles"),
+                                value: Some(serde_json::Value::String(row_title.clone())),
+                                enabled: rt_editable,
+                                disabled_reason: if blocked {
+                                    Some("modal dialog is active")
+                                } else if ds.frozen {
+                                    Some("Data sheet is frozen (read-only).")
+                                } else {
+                                    None
+                                },
+                                z_layer: ZLayer::Workspace,
+                                ellipsized: rt_elided,
+                                full_label: rt_elided.then_some(row_title.as_str()),
+                            },
+                        );
+                        if resp.clicked() && rt_editable {
+                            fstate.aux.aux_edit = None;
+                            begin_inline_edit(gui, fstate.state, GridInlineEditTarget::RowTitle { row }, row_title);
+                        } else if resp.secondary_clicked()
+                            && !blocked
+                            && let Some(pos) = resp.interact_pointer_pos()
+                        {
+                            fstate.state.context_menu = Some(ContextMenuState { pos, kind: GridContextMenuKind::RowCell { row, cell: None } });
+                        }
+                    }
+                }
+            }
+            gui.painter().line_segment([pos2(x0, y1), pos2(x1, y1)], Stroke::new(1.0, tokens.divider));
+        }
+        gui.painter().line_segment([pos2(x_mid, g_rect.min.y), pos2(x_mid, g_rect.max.y)], Stroke::new(1.0, tokens.divider));
+        gui.painter().line_segment([pos2(x1, g_rect.min.y), pos2(x1, g_rect.max.y)], Stroke::new(1.5, tokens.border));
+    });
+}

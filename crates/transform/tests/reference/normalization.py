@@ -16,7 +16,14 @@ working decimal precision (default 120, minimum 80) and cross-checks against an
 """
 
 from fractions import Fraction
+import pathlib
 import sys
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
+
+ORACLE_PATH = REPO_ROOT / "crates" / "transform" / "tests" / "oracles" / "normalization.json"
 
 try:
     from mpmath import mp
@@ -45,7 +52,11 @@ def exact_frac(v):
     return Fraction(str(v))
 
 
-def normalize_table():
+def _to_opt_floats(vals):
+    return [None if v is None else float(v) for v in vals]
+
+
+def normalize_table(cf):
     # Col 0 ("Ctrl"): [10, 30, 50, None, 90, 500*] -> active [10, 30, 50, 90]
     # Col 1 ("Drug"): [-200*, 30, 70, None, 110, 190] -> active [30, 70, 110, 190]
     cols = [
@@ -80,17 +91,30 @@ def normalize_table():
         for output_percent in (False, True):
             scale = Fraction(100) if output_percent else Fraction(1)
             mode_tag = f"per_ds={per_data_set}, pct={output_percent}"
+            case_id = (
+                ("normalize_per_dataset_" if per_data_set else "normalize_pooled_")
+                + ("percent" if output_percent else "fraction")
+            )
+            updates = {}
             if per_data_set:
+                updates["ctrl_zero_anchor"] = float(anchors[0][0])
+                updates["ctrl_hundred_anchor"] = float(anchors[0][1])
+                updates["drug_zero_anchor"] = float(anchors[1][0])
+                updates["drug_hundred_anchor"] = float(anchors[1][1])
                 for c, (z, h) in enumerate(anchors):
                     show(f"Norm {mode_tag} col{c} anchors", [z, h])
             else:
+                updates["pooled_zero_anchor"] = float(anchors[0][0])
+                updates["pooled_hundred_anchor"] = float(anchors[0][1])
                 show(f"Norm {mode_tag} pooled anchors", [anchors[0][0], anchors[0][1]])
             for c, (col, (z, h)) in enumerate(zip(cols, anchors)):
                 out = [
                     None if v is None else (v - z) * scale / (h - z)
                     for v, _ in col
                 ]
+                updates[f"col{c}"] = _to_opt_floats(out)
                 show(f"Norm {mode_tag} col{c} values", out)
+            oracle_io.set_expected_many(cf, case_id, updates)
 
     # ControlColumnMean + InfoConstant + MeanSemN decreasing normalization
     ctrl_vals = [Fraction(10), Fraction(20), Fraction(30)]  # active mean = 20
@@ -123,7 +147,7 @@ def normalize_table():
     show("Norm UpperLowerLimits partial-missing decreasing pct [mean, lower, upper]", [ul_m, None, ul_hi_from_lo])
 
 
-def baseline_removal():
+def baseline_removal(cf):
     print("\n=== Baseline Removal (FirstAndLastLinear first_k=2, last_k=4, N=9) ===")
     row_count, first_k, last_k = 9, 2, 4
 
@@ -166,6 +190,12 @@ def baseline_removal():
         ],
     ]
 
+    op_updates = {
+        "baseline_first_last_linear_difference": {},
+        "baseline_first_last_linear_ratio": {},
+        "baseline_first_last_linear_percent_change": {},
+        "baseline_first_last_linear_fractional_change": {},
+    }
     for idx, col in enumerate(cols):
         c = idx if idx < 2 else 3
         first_pts = [(Fraction(r), v) for r, (v, excl) in enumerate(col[:first_k]) if v is not None and not excl]
@@ -191,10 +221,16 @@ def baseline_removal():
         ratio = [None if (v is None or b == 0) else v / b for (v, _), b in zip(col, baselines)]
         pct = [None if (v is None or b == 0) else 100 * (v - b) / b for (v, _), b in zip(col, baselines)]
         frac = [None if (v is None or b == 0) else (v - b) / b for (v, _), b in zip(col, baselines)]
+        op_updates["baseline_first_last_linear_difference"][f"col{c}"] = _to_opt_floats(diff)
+        op_updates["baseline_first_last_linear_ratio"][f"col{c}"] = _to_opt_floats(ratio)
+        op_updates["baseline_first_last_linear_percent_change"][f"col{c}"] = _to_opt_floats(pct)
+        op_updates["baseline_first_last_linear_fractional_change"][f"col{c}"] = _to_opt_floats(frac)
         show(f"Baseline Linear col{c} Difference", diff)
         show(f"Baseline Linear col{c} Ratio", ratio)
         show(f"Baseline Linear col{c} PercentChange", pct)
         show(f"Baseline Linear col{c} FractionalChange", frac)
+    for case_id, upd in op_updates.items():
+        oracle_io.set_expected_many(cf, case_id, upd)
 
     # Unbalanced replicate noiseless affine cancellation invariance (R = 8 rows, first_k = 3, last_k = 3)
     # y(r) = -5 + 3*r with blanks, exclusions, and replicate counts [1, 3, 2, 0, 2, 2, 1, 3]
@@ -267,7 +303,7 @@ def baseline_removal():
     )
 
 
-def eval_transform_suite():
+def eval_transform_suite(cf):
     sqrt2 = mp.sqrt(2)
     sqrt2pi = mp.sqrt(2 * mp.pi)
     ln10 = mp.log(10)
@@ -368,6 +404,81 @@ def eval_transform_suite():
     if max_dps_diff > mp.mpf("1e-70"):
         raise AssertionError(f"{DPS_LOW}-digit vs {DPS_HIGH}-digit mismatch: {max_dps_diff}")
 
+    r = results_by_dps[DPS_HIGH]
+    ln_c, ln_ds, _, _, ln_ep = r["Ln"]
+    ln_ood_c, ln_ood_ds, _, _, _ = r["Ln_half_ood_center"]
+    l10_c, l10_ds, _, _, l10_ep = r["Log10"]
+    rec_c, rec_ds, _, _, rec_ep = r["Reciprocal"]
+    nlm_c, nlm_ds, _, _, nlm_ep = r["NegLogM_uM"]
+    cv_c, cv_ds, cv_ep = r["MeanCvN_Reciprocal"]
+    oracle_io.set_expected_many(
+        cf,
+        "math_uncertainty_ln_and_presets_mpmath",
+        {
+            "ln_delta_r0": [float(ln_c), float(ln_ds), 6.0],
+            "ln_delta_r1": [float(ln_ood_c), float(ln_ood_ds), 5.0],
+            "ln_ep_r0": [float(ln_c), float(ln_ep), 6.0],
+            "ln_ep_r1": [float(ln_ood_c), None, 5.0],
+            "log10_delta": [float(l10_c), float(l10_ds), 6.0],
+            "log10_ep": [float(l10_c), float(l10_ep), 6.0],
+            "reciprocal_delta": [float(rec_c), float(rec_ds), 6.0],
+            "reciprocal_ep": [float(rec_c), float(rec_ep), 6.0],
+            "neg_log_m_delta": [float(nlm_c), float(nlm_ds), 6.0],
+            "neg_log_m_ep": [float(nlm_c), float(nlm_ep), 6.0],
+            "cv_reciprocal_delta": [float(cv_c), float(cv_ds), 6.0],
+            "cv_reciprocal_ep": [float(cv_c), float(cv_ep), 6.0],
+        },
+    )
+
+    lgt_c, lgt_ds, _, _, lgt_ep = r["Logit"]
+    prb_c, prb_ds, _, _, prb_ep = r["Probit"]
+    asn_c, asn_ds, _, _, asn_ep = r["ArcsinSqrt"]
+    with mp.workdps(DPS_HIGH):
+        x1_log10 = float(mp.log10(2))
+        asn_r1_c = float(mp.asin(mp.sqrt(1)))
+    oracle_io.set_expected_many(
+        cf,
+        "math_uncertainty_proportions_mpmath",
+        {
+            "x0_log10": 0.0,
+            "x1_log10": x1_log10,
+            "logit_delta_r0": [float(lgt_c), float(lgt_ds), 9.0],
+            "logit_ep_r0": [float(lgt_c), float(lgt_ep), 9.0],
+            "probit_delta_r0": [float(prb_c), float(prb_ds), 9.0],
+            "probit_ep_r0": [float(prb_c), float(prb_ep), 9.0],
+            "arcsin_sqrt_delta_r0": [float(asn_c), float(asn_ds), 9.0],
+            "arcsin_sqrt_ep_r0": [float(asn_c), float(asn_ep), 9.0],
+            "arcsin_sqrt_r1": [asn_r1_c, None, 4.0],
+            "result_sheet_logit_ep_sem": float(lgt_ep),
+        },
+    )
+
+    iv_rec = r["Interval_Reciprocal"]
+    iv_nlm = r["Interval_NegLogM_uM"]
+    with mp.workdps(DPS_HIGH):
+        ul_ln_c = float(mp.log(2))
+        ul_ln_hi = float(mp.log(4))
+        lh_ood_c = float(mp.log(mp.mpf("0.5")))
+        lh_ood_d_minus = float(mp.mpf("0.75") / mp.mpf("0.5"))
+        lh_ood_d_plus = float(mp.mpf("0.5") / mp.mpf("0.5"))
+    oracle_io.set_expected_many(
+        cf,
+        "math_decreasing_endpoints_mpmath",
+        {
+            "ul_reciprocal": [float(iv_rec[0]), float(iv_rec[1]), float(iv_rec[2])],
+            "ul_neg_log_m": [float(iv_nlm[0]), float(iv_nlm[1]), float(iv_nlm[2])],
+            "ul_ln_r1": [ul_ln_c, None, ul_ln_hi],
+            "ul_rec_partial": [float(iv_rec[0]), float(iv_rec[1]), None],
+            "iqr_reciprocal": [float(iv_rec[0]), float(iv_rec[1]), float(iv_rec[2])],
+            "lh_ood_delta_r0": [lh_ood_c, lh_ood_d_minus, lh_ood_d_plus],
+            "lh_ood_ep_r0": [lh_ood_c, None, None],
+            "lh_reciprocal_ep": [float(iv_rec[0]), float(iv_rec[3]), float(iv_rec[4])],
+            "lh_reciprocal_delta": [float(iv_rec[0]), float(iv_rec[5]), float(iv_rec[6])],
+            "lh_neg_log_m_ep": [float(iv_nlm[0]), float(iv_nlm[3]), float(iv_nlm[4])],
+            "lh_neg_log_m_delta": [float(iv_nlm[0]), float(iv_nlm[5]), float(iv_nlm[6])],
+        },
+    )
+
     print(f"\n=== Math Transform Uncertainty Propagation (mpmath {DPS_HIGH} dps; max {DPS_LOW}-vs-{DPS_HIGH} diff = {float(max_dps_diff):.3e}) ===")
     for name, _, _ in cases:
         center, delta_spread, lo_end, hi_end, ep_spread = results_by_dps[DPS_HIGH][name]
@@ -379,12 +490,15 @@ def eval_transform_suite():
 
 
 def main():
-    normalize_table()
-    baseline_removal()
+    cf = oracle_io.load_case_file(ORACLE_PATH)
+    normalize_table(cf)
+    baseline_removal(cf)
     if mp is not None:
-        eval_transform_suite()
+        eval_transform_suite(cf)
+        oracle_io.record_versions(cf, packages=("mpmath",))
     else:
         print("\n[info] mpmath not installed; skipped nonlinear eval_transform_suite()")
+    oracle_io.save_case_file(ORACLE_PATH, cf)
 
 
 if __name__ == "__main__":

@@ -1252,10 +1252,11 @@ fn power_analysis_effective_info_values_and_spec_description() {
         let rep = generate_methods_report(session.document(), &SheetId::new("res-pwr-info"), fmt).unwrap();
         assert!(
             rep.contains("0.01")
-                && rep.contains("99")
                 && rep.contains("target power = 0.95")
                 && !rep.contains("alpha = 0.05")
                 && !rep.contains("target power = 0.8")
+                && !rep.contains("confidence intervals and exact P values"),
+            "unexpected power report ({fmt:?}):\n{rep}"
         );
     }
 }
@@ -2069,6 +2070,205 @@ fn methods_report_summary_column_sample_sizes_and_failed_status() {
         !fail_text.contains("was performed") && !fail_text.contains("were performed") && !fail_text.contains("were computed"),
         "failed Methods report must not claim analysis succeeded:\n{fail_text}"
     );
+}
+
+#[test]
+fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
+    use curvebook_doc::{
+        ChecklistItem, ChecklistStatus, ClusterDistance, FactorialAnovaSpec, FitMethod, KMeansAlgorithm, ModelComparisonMethod,
+        ModelComparisonQuestion, MultivariateSpec, NonlinearFitSpec, RegressionCiMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
+        ResidualCovariance, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SurvivalAnalysisSpec,
+    };
+
+    let mut doc = ProjectDocument::new("Runtime Honesty").unwrap();
+
+    // 1. CB-408: NotNested, PreferredWellDefinedFit, and Skipped model comparisons.
+    let mut nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    nl_spec.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
+    nl_spec.comparison_question =
+        Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("exponential_one_phase_decay") });
+    let mut res_not_nested =
+        ResultSheet::new(AnalysisSpec::new("res-not-nested", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap()).unwrap();
+    res_not_nested.status = ResultStatus::UpToDate;
+    res_not_nested.checklist.push(ChecklistItem {
+        assumption: String::from("Model comparison nesting"),
+        status: ChecklistStatus::Violated,
+        diagnostic_metric: None,
+        explanation: String::from("Candidate equations are not nested."),
+        remediation: None,
+    });
+    doc.result_sheets.push(res_not_nested);
+    let rep_nn = generate_methods_report(&doc, &SheetId::new("res-not-nested"), ReportFormat::PlainText).unwrap();
+    assert!(rep_nn.contains("NotNested") || rep_nn.contains("not nested"), "expected NotNested notice:\n{rep_nn}");
+    assert!(!rep_nn.contains("extra-sum-of-squares F-test"), "must not claim F-test on NotNested:\n{rep_nn}");
+
+    let mut res_wd =
+        ResultSheet::new(AnalysisSpec::new("res-wd", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec.clone()))).unwrap()).unwrap();
+    res_wd.status = ResultStatus::UpToDate;
+    res_wd.tabs.push(ResultTab {
+        id: String::from("model_comparison_well_defined"),
+        title: String::from("Comparison of Models (Well-defined fit pre-check)"),
+        kind: ResultTabKind::ModelComparison,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Preferred model")],
+        rows: vec![vec![ResultCell::Text(String::from("Primary (Well-defined fit)"))]],
+        footnotes: Vec::new(),
+    });
+    doc.result_sheets.push(res_wd);
+    let rep_wd = generate_methods_report_with_scope(&doc, &SheetId::new("res-wd"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(rep_wd.contains("well-defined fit pre-check"), "expected well-defined fit pre-check:\n{rep_wd}");
+    assert!(!rep_wd.contains("using the extra-sum-of-squares F-test"), "must not claim F-test on PreferredWellDefinedFit:\n{rep_wd}");
+
+    let mut res_skip =
+        ResultSheet::new(AnalysisSpec::new("res-skip", "xy-1", AnalysisKind::NonlinearRegression(Box::new(nl_spec))).unwrap()).unwrap();
+    res_skip.status = ResultStatus::UpToDate;
+    res_skip.checklist.push(ChecklistItem {
+        assumption: String::from("Model comparison"),
+        status: ChecklistStatus::Violated,
+        diagnostic_metric: None,
+        explanation: String::from("Skipped model comparison because the primary nonlinear fit did not converge."),
+        remediation: None,
+    });
+    doc.result_sheets.push(res_skip);
+    let rep_skip = generate_methods_report(&doc, &SheetId::new("res-skip"), ReportFormat::PlainText).unwrap();
+    assert!(rep_skip.contains("Skipped model comparison"), "expected skipped notice:\n{rep_skip}");
+    assert!(!rep_skip.contains("using the extra-sum-of-squares F-test"), "must not claim F-test when skipped:\n{rep_skip}");
+
+    // 2. CB-409: MV 3-way RM ANOVA and REML zero-variance policy gating.
+    let mv_rm_spec = FactorialAnovaSpec {
+        multifactor_columns: vec![0, 1, 2],
+        repeated_measures: RepeatedMeasuresDesign::None,
+        three_way_rm_factors: Some([true, false, false]),
+        ..Default::default()
+    };
+    let mut res_mv_rm = ResultSheet::new(AnalysisSpec::new("res-mv-rm", "mv-1", AnalysisKind::FactorialAnova(mv_rm_spec)).unwrap()).unwrap();
+    res_mv_rm.status = ResultStatus::UpToDate;
+    doc.result_sheets.push(res_mv_rm);
+    let rep_mv_rm = generate_methods_report(&doc, &SheetId::new("res-mv-rm"), ReportFormat::PlainText).unwrap();
+    assert!(rep_mv_rm.contains("sphericity"), "expected RM sphericity in MV 3-way RM:\n{rep_mv_rm}");
+    assert!(!rep_mv_rm.contains("all factors between-subjects"), "must not report MV 3-way RM as between-subjects:\n{rep_mv_rm}");
+
+    let reml_interior_spec = FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::CompoundSymmetry,
+        reml_zero_variance_policy: RemlZeroVariancePolicy::DropZeroRandomTerm,
+        ..Default::default()
+    };
+    let mut res_reml_interior =
+        ResultSheet::new(AnalysisSpec::new("res-reml-int", "grp-1", AnalysisKind::FactorialAnova(reml_interior_spec)).unwrap()).unwrap();
+    res_reml_interior.status = ResultStatus::UpToDate;
+    res_reml_interior.checklist.push(ChecklistItem {
+        assumption: String::from("REML convergence and variance boundaries"),
+        status: ChecklistStatus::Pass,
+        diagnostic_metric: None,
+        explanation: String::from("Converged to an interior stationary point."),
+        remediation: None,
+    });
+    doc.result_sheets.push(res_reml_interior);
+    let rep_reml_int = generate_methods_report(&doc, &SheetId::new("res-reml-int"), ReportFormat::PlainText).unwrap();
+    assert!(!rep_reml_int.contains("were dropped"), "must not claim DropZeroRandomTerm when at interior optimum:\n{rep_reml_int}");
+
+    // 3. CB-410: Cox Wald fallback & non-Euclidean K-means Lloyd fallback.
+    let cox_spec = SurvivalAnalysisSpec::CoxProportionalHazards {
+        time_column: 0,
+        status_column: 1,
+        predictor_columns: vec![2],
+        tie_method: curvebook_doc::CoxTieMethod::Efron,
+        ci_method: RegressionCiMethod::ProfileLikelihood,
+        formula: None,
+        nested_comparison: None,
+        emit_cox_snell_residuals: false,
+        covariate_profiles: Vec::new(),
+        event_code: None,
+        censored_code: None,
+        treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+        reference_levels: Vec::new(),
+    };
+    let mut res_cox = ResultSheet::new(AnalysisSpec::new("res-cox-wald", "mv-1", AnalysisKind::Survival(cox_spec)).unwrap()).unwrap();
+    res_cox.status = ResultStatus::UpToDate;
+    res_cox.scalars.push(ResultScalarEntry { key: String::from("Converged"), data_set_index: None, value: 0.0, units: None });
+    res_cox.tabs.push(ResultTab {
+        id: String::from("cox-beta-cis"),
+        title: String::from("Cox parameter CIs"),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: vec![String::from("CI method")],
+        row_labels: vec![String::from("X1")],
+        rows: vec![vec![ResultCell::Text(String::from("Wald"))]],
+        footnotes: Vec::new(),
+    });
+    doc.result_sheets.push(res_cox);
+    let rep_cox = generate_methods_report(&doc, &SheetId::new("res-cox-wald"), ReportFormat::PlainText).unwrap();
+    assert!(rep_cox.contains("Wald confidence intervals"), "expected Wald fallback disclosure:\n{rep_cox}");
+    assert!(!rep_cox.contains("used asymmetrical profile partial likelihood"), "must not claim profile likelihood on Wald fallback:\n{rep_cox}");
+
+    let km_spec = MultivariateSpec::Clustering {
+        distance: ClusterDistance::Cosine,
+        linkage: curvebook_doc::ClusterLinkage::Ward,
+        k_means_k: Some(3),
+        k_sweep_max: None,
+        kmeans_algorithm: KMeansAlgorithm::HartiganWong,
+        consensus_optimal_k: false,
+        cluster_direction: curvebook_doc::ClusterDirection::Rows,
+        cut_height: None,
+        emit_anova_tab: false,
+    };
+    let mut res_km = ResultSheet::new(AnalysisSpec::new("res-km-lloyd", "mv-1", AnalysisKind::Multivariate(km_spec)).unwrap()).unwrap();
+    res_km.status = ResultStatus::UpToDate;
+    doc.result_sheets.push(res_km);
+    let rep_km = generate_methods_report(&doc, &SheetId::new("res-km-lloyd"), ReportFormat::PlainText).unwrap();
+    assert!(rep_km.contains("Lloyd's algorithm"), "expected Lloyd fallback disclosure:\n{rep_km}");
+    assert!(!rep_km.contains("Hartigan-Wong"), "must not claim Hartigan-Wong for Cosine distance:\n{rep_km}");
+
+    // 4. CB-411: FullReport lead sentence omits CIs/exact P values for Transform and RobustCauchy.
+    let mut res_tr = ResultSheet::new(
+        AnalysisSpec::new(
+            "res-tr",
+            "xy-1",
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+                zero_anchor: NormalizeAnchor::ColumnMin,
+                hundred_anchor: NormalizeAnchor::ColumnMax,
+                output_percent: true,
+                per_data_set: true,
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    res_tr.status = ResultStatus::UpToDate;
+    doc.result_sheets.push(res_tr);
+    let rep_tr = generate_methods_report(&doc, &SheetId::new("res-tr"), ReportFormat::PlainText).unwrap();
+    assert!(!rep_tr.contains("confidence intervals and exact P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
+
+    let mut robust_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    robust_spec.method = FitMethod::RobustCauchy;
+    let mut res_rob =
+        ResultSheet::new(AnalysisSpec::new("res-rob", "xy-1", AnalysisKind::NonlinearRegression(Box::new(robust_spec))).unwrap()).unwrap();
+    res_rob.status = ResultStatus::UpToDate;
+    doc.result_sheets.push(res_rob);
+    let rep_rob = generate_methods_report(&doc, &SheetId::new("res-rob"), ReportFormat::PlainText).unwrap();
+    assert!(!rep_rob.contains("confidence intervals and exact P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
+
+    // 5. CB-430: Scalars & column headers capped with truncation footnotes, plus excess row cells note.
+    let mut res_wide = ResultSheet::new(AnalysisSpec::new("res-wide", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+    res_wide.status = ResultStatus::UpToDate;
+    for i in 0..80 {
+        res_wide.scalars.push(ResultScalarEntry { key: format!("S{i}"), data_set_index: None, value: i as f64, units: None });
+    }
+    res_wide.tabs.push(ResultTab {
+        id: String::from("wide-tab"),
+        title: String::from("Wide Tab"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: (0..30).map(|i| format!("C{i}")).collect(),
+        row_labels: vec![String::from("R0")],
+        rows: vec![(0..35).map(ResultCell::Integer).collect()],
+        footnotes: Vec::new(),
+    });
+    doc.result_sheets.push(res_wide);
+    let rep_wide = generate_methods_report(&doc, &SheetId::new("res-wide"), ReportFormat::Markdown).unwrap();
+    assert!(rep_wide.contains("Showing first 64 of 80 stored scalar outputs."), "expected scalar cap notice:\n{rep_wide}");
+    assert!(rep_wide.contains("Showing first 24 of 30 stored columns."), "expected column cap notice:\n{rep_wide}");
+    assert!(rep_wide.contains("up to 35 cells exceeding the 30 declared column headers"), "expected excess row cells notice:\n{rep_wide}");
 }
 
 #[test]

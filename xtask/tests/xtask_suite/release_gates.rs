@@ -580,6 +580,10 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "AZURE_SIGNING_ENDPOINT",
         "AZURE_SIGNING_ACCOUNT",
         "AZURE_CERT_PROFILE",
+        "CERTUM_EMAIL",
+        "CERTUM_TOTP_SECRET",
+        "CERTUM_CARD",
+        "CERTUM_ALIAS",
     ] {
         let needle = format!("{secret}: ${{{{ github.event_name != 'schedule' && !inputs.alpha && secrets.{secret} || '' }}}}");
         assert!(release_yml.contains(&needle), "missing schedule guard for `{secret}` in release.yml");
@@ -607,6 +611,8 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/linux/smoke-test.sh dist/release",
         "./packaging/macos/smoke-test.sh --require-notarized dist/release",
         "./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH",
+        "./packaging/windows/smoke-test.ps1 -ReleaseDir dist/release -Arch $env:MATRIX_ARCH -RequireSigned",
+        "max-parallel: 1",
         "environment: release",
         "name: macos-unsigned-binaries",
         "name: windows-unsigned-${{ matrix.arch }}",

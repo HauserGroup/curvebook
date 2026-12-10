@@ -633,7 +633,13 @@ pub struct CaptionedToolbarFit {
     pub used_width_pt: f32,
 }
 
-fn measure_captioned_band(input: &CaptionedToolbarFitInput<'_>, modes: &[GroupDisplayMode], show_more: bool, search: SearchVisibility) -> f32 {
+fn measure_captioned_band(
+    input: &CaptionedToolbarFitInput<'_>,
+    modes: &[GroupDisplayMode],
+    show_more: bool,
+    search: SearchVisibility,
+    split_toggle: bool,
+) -> f32 {
     let sep = if input.group_sep_w_pt.is_finite() && input.group_sep_w_pt >= 0.0 { input.group_sep_w_pt } else { 0.0 };
     let gap = if input.utility_gap_pt.is_finite() && input.utility_gap_pt >= 0.0 { input.utility_gap_pt } else { 0.0 };
     let more_w = if input.more_btn_w_pt.is_finite() && input.more_btn_w_pt >= 0.0 { input.more_btn_w_pt } else { 44.0 };
@@ -654,7 +660,7 @@ fn measure_captioned_band(input: &CaptionedToolbarFitInput<'_>, modes: &[GroupDi
             SearchVisibility::Icon => input.search_icon_w_pt.max(0.0),
             SearchVisibility::Hidden => 0.0,
         };
-        let split_w = input.split_w_pt.max(0.0);
+        let split_w = if split_toggle { input.split_w_pt.max(0.0) } else { 0.0 };
         let right_w = match (search_w > 0.0, split_w > 0.0) {
             (true, true) => search_w + gap + split_w,
             (true, false) => search_w,
@@ -666,6 +672,33 @@ fn measure_captioned_band(input: &CaptionedToolbarFitInput<'_>, modes: &[GroupDi
         0.0
     };
     groups_w + sep_cost + more_cost + utility_cost
+}
+
+fn finalize_captioned_narrow_fit(
+    input: &CaptionedToolbarFitInput<'_>,
+    modes: Vec<GroupDisplayMode>,
+    compact_mode: bool,
+    show_more: bool,
+    search: SearchVisibility,
+    avail: f32,
+) -> CaptionedToolbarFit {
+    let used_width_pt = measure_captioned_band(input, &modes, show_more, search, true);
+    if used_width_pt <= avail + 0.5 || !input.include_trailing_utility {
+        return CaptionedToolbarFit { modes, compact_mode, show_more_button: show_more, search, split_toggle: true, used_width_pt };
+    }
+    let w_no_split = measure_captioned_band(input, &modes, true, search, false);
+    if w_no_split <= avail + 0.5 {
+        return CaptionedToolbarFit { modes, compact_mode, show_more_button: true, search, split_toggle: false, used_width_pt: w_no_split };
+    }
+    let w_no_util = measure_captioned_band(input, &modes, true, SearchVisibility::Hidden, false);
+    CaptionedToolbarFit {
+        modes,
+        compact_mode,
+        show_more_button: true,
+        search: SearchVisibility::Hidden,
+        split_toggle: false,
+        used_width_pt: w_no_util,
+    }
 }
 
 /// Deterministic overflow solver for the captioned-group toolbar band (`R31.3`, `V4.8`, `V8.6`):
@@ -696,7 +729,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
     if input.compact_mode {
         let mut modes = vec![GroupDisplayMode::CompactDropdown; n];
         if input.include_trailing_utility {
-            let w_field = measure_captioned_band(input, &modes, false, SearchVisibility::Field);
+            let w_field = measure_captioned_band(input, &modes, false, SearchVisibility::Field, true);
             if w_field <= avail + 0.5 {
                 return CaptionedToolbarFit {
                     modes,
@@ -709,7 +742,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
             }
         }
         let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
-        let w_icon = measure_captioned_band(input, &modes, false, search);
+        let w_icon = measure_captioned_band(input, &modes, false, search, true);
         if w_icon <= avail + 0.5 {
             return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon };
         }
@@ -717,7 +750,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
         for &idx in &collapse_seq {
             modes[idx] = GroupDisplayMode::InMoreMenu;
             show_more = true;
-            let w = measure_captioned_band(input, &modes, show_more, search);
+            let w = measure_captioned_band(input, &modes, show_more, search, true);
             if w <= avail + 0.5 {
                 return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: show_more, search, split_toggle: true, used_width_pt: w };
             }
@@ -728,13 +761,12 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
                 modes[idx] = GroupDisplayMode::CompactIconDropdown;
             }
         }
-        let used_width_pt = measure_captioned_band(input, &modes, show_more, search);
-        return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: show_more, search, split_toggle: true, used_width_pt };
+        return finalize_captioned_narrow_fit(input, modes, true, show_more, search, avail);
     }
 
     // Stage (a): Full two-row groups with labels + Search capsule (then Search icon).
     let full_modes = vec![GroupDisplayMode::FullLabelled; n];
-    let w_full = measure_captioned_band(input, &full_modes, false, initial_search);
+    let w_full = measure_captioned_band(input, &full_modes, false, initial_search, true);
     if w_full <= avail + 0.5 {
         return CaptionedToolbarFit {
             modes: full_modes,
@@ -748,7 +780,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
 
     let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
     if input.include_trailing_utility {
-        let w_search_icon = measure_captioned_band(input, &full_modes, false, search);
+        let w_search_icon = measure_captioned_band(input, &full_modes, false, search, true);
         if w_search_icon <= avail + 0.5 {
             return CaptionedToolbarFit {
                 modes: full_modes,
@@ -766,7 +798,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
     for &idx in &collapse_seq {
         modes[idx] = GroupDisplayMode::IconOnly;
     }
-    let w_icon_only = measure_captioned_band(input, &modes, false, search);
+    let w_icon_only = measure_captioned_band(input, &modes, false, search, true);
     if w_icon_only <= avail + 0.5 {
         return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon_only };
     }
@@ -775,7 +807,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
     for &idx in &collapse_seq {
         if input.groups[idx].collapsed_dropdown_w_pt < input.groups[idx].icon_only_w_pt || collapse_seq.len() <= 1 {
             modes[idx] = GroupDisplayMode::CollapsedDropdown;
-            let w = measure_captioned_band(input, &modes, false, search);
+            let w = measure_captioned_band(input, &modes, false, search, true);
             if w <= avail + 0.5 {
                 return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: false, search, split_toggle: true, used_width_pt: w };
             }
@@ -793,7 +825,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
         }
     }
     if show_more {
-        let w = measure_captioned_band(input, &modes, true, search);
+        let w = measure_captioned_band(input, &modes, true, search, true);
         if w <= avail + 0.5 {
             return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: w };
         }
@@ -802,7 +834,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
         if modes[idx] != GroupDisplayMode::InMoreMenu {
             modes[idx] = GroupDisplayMode::InMoreMenu;
             show_more = true;
-            let w = measure_captioned_band(input, &modes, true, search);
+            let w = measure_captioned_band(input, &modes, true, search, true);
             if w <= avail + 0.5 {
                 return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: w };
             }
@@ -817,7 +849,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
             modes[idx] = GroupDisplayMode::PrimaryLabelOnly;
         }
     }
-    let w_primary_only = measure_captioned_band(input, &modes, show_more, search);
+    let w_primary_only = measure_captioned_band(input, &modes, show_more, search, true);
     if w_primary_only <= avail + 0.5 {
         return CaptionedToolbarFit {
             modes,
@@ -837,7 +869,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
             modes[idx] = GroupDisplayMode::IconOnly;
         }
     }
-    let w_keep_analysis_anchor = measure_captioned_band(input, &modes, show_more, search);
+    let w_keep_analysis_anchor = measure_captioned_band(input, &modes, show_more, search, true);
     if w_keep_analysis_anchor <= avail + 0.5 {
         return CaptionedToolbarFit {
             modes,
@@ -853,8 +885,7 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
             modes[idx] = GroupDisplayMode::IconOnly;
         }
     }
-    let used_width_pt = measure_captioned_band(input, &modes, show_more, search);
-    CaptionedToolbarFit { modes, compact_mode: false, show_more_button: show_more, search, split_toggle: true, used_width_pt }
+    finalize_captioned_narrow_fit(input, modes, false, show_more, search, avail)
 }
 
 #[cfg(test)]

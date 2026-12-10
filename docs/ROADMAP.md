@@ -58,9 +58,9 @@ Owner: maintainers · Status: in progress · Was: split from `R8.10` 2026-11-18 
 Beta ships unsigned Windows installers (no `WINDOWS_CERTIFICATE*` / `AZURE_*` secrets exist yet).
 
 - [x] Guarded Windows signing steps in [`.github/workflows/release.yml`](../.github/workflows/release.yml) with `github.event_name != 'schedule'` (2026-11-18).
-- [ ] Create the protected `release` environment with required reviewers and move Apple + Windows signing credentials into it (never repository-wide secrets; deferred from Beta while all collaborators are admins). *(from R8.10)*
-- [ ] Maintainer: set up Windows code signing (Azure Trusted Signing or CA cert with hardware/cloud-held key; prefer OIDC scoped to the `release` environment over stored secrets) and wire the `windows` job to use that environment for non-scheduled, non-Alpha runs.
-- [ ] Authenticode-sign `curvebook.exe`, `curvebook-cli.exe`, and every `.msi` (`x64`, `arm64`) with RFC 3161 timestamps, verify every signature in CI (`signtool verify /pa` or `Get-AuthenticodeSignature`), and fail closed when credentials are missing on non-Alpha runs.
+- [x] Configured protected `release` environment with required reviewer, `main` + `v*` branch/tag policy, `CERTUM_EMAIL`/`CERTUM_TOTP_SECRET`, and `WINDOWS_SIGNING_ENABLED=true`, and wired Certum Code Signing in the Cloud (`CERTUMCLOUD` via pinned `ebourg/jsign`) into `packaging/windows/{sign,package,smoke-test}.ps1` and `.github/workflows/release.yml` (`windows-sign` `max-parallel: 1`, `env:` credential passing, `signtool verify /pa /v` + `Get-AuthenticodeSignature` RFC 3161 checks, and `-RequireSigned` clean-VM smoke verification; 2026-12-10).
+- [ ] Migrate existing `APPLE_*` + `KEYCHAIN_PASSWORD` secrets from repository-wide secrets into the protected `release` environment. *(from R8.10)*
+- [ ] Run a signed non-Alpha release workflow and verify end-to-end Authenticode signing + RFC 3161 timestamps on `curvebook.exe`, `curvebook-cli.exe`, and both `.msi` (`x64`, `arm64`) installers in CI (`windows-sign` and `smoke-windows -RequireSigned`).
 - [ ] Verify on clean Windows 11 `x64`/`arm64` machines ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)) that the signed `.msi` shows the CurveBook publisher, record SmartScreen/Smart App Control behaviour, and update [`releasing.md`](release/releasing.md), [`get-started.md`](reference/get-started.md), and the release-notes template.
 
 ### R10.24 Windows & Linux desktop GUI smoke QA (1.0 gate)

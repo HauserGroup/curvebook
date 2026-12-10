@@ -22,23 +22,36 @@ use curvebook_math::special::{erf, erfcx, gamma};
 use curvebook_testkit::oracle::{ActualValue, CaseFile};
 use curvebook_testkit::{assert_approx_eq, assert_close};
 
-fn fit_oracles_r452() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles.json", include_str!("../oracles/fit_oracles.json")).expect("valid fit_oracles.json")
+fn fit_oracles_r452() -> &'static CaseFile {
+    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
+        CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles.json", include_str!("../oracles/fit_oracles.json"))
+            .expect("valid fit_oracles.json")
+    });
+    &ORACLES
 }
 
-fn fit_oracles_r461() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles_r461.json", include_str!("../oracles/fit_oracles_r461.json"))
-        .expect("valid fit_oracles_r461.json")
+fn fit_oracles_r461() -> &'static CaseFile {
+    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
+        CaseFile::from_json_str("crates/fit/tests/oracles/fit_oracles_r461.json", include_str!("../oracles/fit_oracles_r461.json"))
+            .expect("valid fit_oracles_r461.json")
+    });
+    &ORACLES
 }
 
-fn dsl_special_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/dsl_special_mpmath.json", include_str!("../oracles/dsl_special_mpmath.json"))
-        .expect("valid dsl_special_mpmath.json")
+fn dsl_special_oracles() -> &'static CaseFile {
+    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
+        CaseFile::from_json_str("crates/fit/tests/oracles/dsl_special_mpmath.json", include_str!("../oracles/dsl_special_mpmath.json"))
+            .expect("valid dsl_special_mpmath.json")
+    });
+    &ORACLES
 }
 
-fn linear_fieller_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_fieller.json", include_str!("../oracles/linear_and_fieller.json"))
-        .expect("valid linear_and_fieller.json")
+fn linear_fieller_oracles() -> &'static CaseFile {
+    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
+        CaseFile::from_json_str("crates/fit/tests/oracles/linear_and_fieller.json", include_str!("../oracles/linear_and_fieller.json"))
+            .expect("valid linear_and_fieller.json")
+    });
+    &ORACLES
 }
 
 #[test]

@@ -16,7 +16,7 @@ mod titles;
 use cells::ensure_mv_edit_preserves_calculated;
 pub use cells::{
     CellEditItem, ExportCsvParams, PasteParams, PasteTransposeParams, PasteTransposePlacementFields, PlacementFields, SetCellParams, SetCellsParams,
-    SetXCellsParams, XCellEditItem,
+    SetXCellsParams, XCellEditItem, XClearRangeParams,
 };
 pub(crate) use cells::{
     exec_export_csv, exec_paste, exec_paste_transpose, exec_set_cell, exec_set_cells, exec_set_x_cells, fast_set_cell_outcome,
@@ -48,8 +48,8 @@ use schema::{
 pub use simulate::{
     GroupSpecInput, RandomSampleRowsParams, RandomizeGroupsParams, SimParametersInput, SimulateDistributionsParams, SimulateXyParams,
 };
-pub use structure::{InsertColumnParams, InsertRowsParams, SortRowsParams};
-pub(crate) use structure::{exec_insert_column, exec_insert_rows, exec_sort_rows};
+pub use structure::{DuplicateColumnParams, InsertColumnParams, InsertRowsParams, SortRowsParams};
+pub(crate) use structure::{exec_duplicate_column, exec_insert_column, exec_insert_rows, exec_sort_rows};
 use structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 pub use subcolumn_mode::SetSubcolumnModeParams;
 pub use titles::{SetDisplayDecimalsParams, SetRowTitlesParams, SetSubcolumnTitlesParams, SetTitlesParams};

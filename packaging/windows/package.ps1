@@ -102,7 +102,12 @@ $signingSecretVars = @(
   'AZURE_CLIENT_SECRET',
   'AZURE_SIGNING_ENDPOINT',
   'AZURE_SIGNING_ACCOUNT',
-  'AZURE_CERT_PROFILE'
+  'AZURE_CERT_PROFILE',
+  'CERTUM_EMAIL',
+  'CERTUM_TOTP_SECRET',
+  'CERTUM_CARD',
+  'CERTUM_ALIAS',
+  'CURVEBOOK_JSIGN_STOREPASS'
 )
 
 if (-not $SkipBuild) {
@@ -169,66 +174,75 @@ $signFlags = @{}
 if ($RequireSigning -or ($env:CURVEBOOK_REQUIRE_WINDOWS_SIGNING -match '^(1|true|yes)$')) {
   $signFlags['RequireSigning'] = $true
 }
-& (Join-Path $PSScriptRoot 'sign.ps1') @signFlags (Join-Path $Stage 'curvebook.exe') (Join-Path $Stage 'curvebook-cli.exe')
+$jsignCacheDir = Join-Path ([IO.Path]::GetTempPath()) "curvebook-jsign-cache-$([IO.Path]::GetRandomFileName())"
+$prevJsignCacheDir = [Environment]::GetEnvironmentVariable('CURVEBOOK_JSIGN_CACHE_DIR')
+$Msi = $null
+try {
+  [Environment]::SetEnvironmentVariable('CURVEBOOK_JSIGN_CACHE_DIR', $jsignCacheDir)
+  & (Join-Path $PSScriptRoot 'sign.ps1') @signFlags (Join-Path $Stage 'curvebook.exe') (Join-Path $Stage 'curvebook-cli.exe')
 
-$Docs = Join-Path $Stage 'docs'
-New-Item -ItemType Directory -Force -Path $Docs | Out-Null
-foreach ($f in 'README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'COPYRIGHT', 'NOTICE', 'ATTRIBUTION.md', 'ASSETS.md') {
-  $p = Join-Path $Root $f
-  if (Test-Path $p) { Copy-Item $p $Docs }
-}
-if (Test-Path (Join-Path $Root 'licenses')) {
-  Copy-Item -Recurse (Join-Path $Root 'licenses') $Docs
-}
+  $Docs = Join-Path $Stage 'docs'
+  New-Item -ItemType Directory -Force -Path $Docs | Out-Null
+  foreach ($f in 'README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'COPYRIGHT', 'NOTICE', 'ATTRIBUTION.md', 'ASSETS.md') {
+    $p = Join-Path $Root $f
+    if (Test-Path $p) { Copy-Item $p $Docs }
+  }
+  if (Test-Path (Join-Path $Root 'licenses')) {
+    Copy-Item -Recurse (Join-Path $Root 'licenses') $Docs
+  }
 
-function New-InstallerArt([string] $IconPng, [string] $BannerOut, [string] $DialogOut) {
-  Add-Type -AssemblyName System.Drawing
-  $paper = [System.Drawing.ColorTranslator]::FromHtml('#eef4fb')
-  $accent = [System.Drawing.ColorTranslator]::FromHtml('#1b2d56')
-  $icon = [System.Drawing.Image]::FromFile($IconPng)
-  try {
-    foreach ($spec in @(@($BannerOut, 493, 58), @($DialogOut, 493, 312))) {
-      $bmp = New-Object System.Drawing.Bitmap $spec[1], $spec[2], ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-      $g = [System.Drawing.Graphics]::FromImage($bmp)
-      try {
-        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $g.Clear([System.Drawing.Color]::White)
-        if ($spec[2] -eq 58) {
-          $g.DrawImage($icon, 493 - 46 - 8, 6, 46, 46)
-        } else {
-          $panel = New-Object System.Drawing.SolidBrush $paper
-          $stripe = New-Object System.Drawing.SolidBrush $accent
-          $g.FillRectangle($panel, 0, 0, 164, 312)
-          $g.FillRectangle($stripe, 160, 0, 4, 312)
-          $g.DrawImage($icon, 18, 64, 124, 124)
-          $panel.Dispose(); $stripe.Dispose()
-        }
-      } finally { $g.Dispose() }
-      $bmp.Save($spec[0], [System.Drawing.Imaging.ImageFormat]::Bmp)
-      $bmp.Dispose()
-    }
-  } finally { $icon.Dispose() }
-}
-$Banner = Join-Path $Stage 'installer-banner.bmp'
-$Dialog = Join-Path $Stage 'installer-dialog.bmp'
-New-InstallerArt (Join-Path $Root 'assets\app-icon\hicolor\256x256\apps\org.curvebook.CurveBook.png') $Banner $Dialog
+  function New-InstallerArt([string] $IconPng, [string] $BannerOut, [string] $DialogOut) {
+    Add-Type -AssemblyName System.Drawing
+    $paper = [System.Drawing.ColorTranslator]::FromHtml('#eef4fb')
+    $accent = [System.Drawing.ColorTranslator]::FromHtml('#1b2d56')
+    $icon = [System.Drawing.Image]::FromFile($IconPng)
+    try {
+      foreach ($spec in @(@($BannerOut, 493, 58), @($DialogOut, 493, 312))) {
+        $bmp = New-Object System.Drawing.Bitmap $spec[1], $spec[2], ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+          $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+          $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+          $g.Clear([System.Drawing.Color]::White)
+          if ($spec[2] -eq 58) {
+            $g.DrawImage($icon, 493 - 46 - 8, 6, 46, 46)
+          } else {
+            $panel = New-Object System.Drawing.SolidBrush $paper
+            $stripe = New-Object System.Drawing.SolidBrush $accent
+            $g.FillRectangle($panel, 0, 0, 164, 312)
+            $g.FillRectangle($stripe, 160, 0, 4, 312)
+            $g.DrawImage($icon, 18, 64, 124, 124)
+            $panel.Dispose(); $stripe.Dispose()
+          }
+        } finally { $g.Dispose() }
+        $bmp.Save($spec[0], [System.Drawing.Imaging.ImageFormat]::Bmp)
+        $bmp.Dispose()
+      }
+    } finally { $icon.Dispose() }
+  }
+  $Banner = Join-Path $Stage 'installer-banner.bmp'
+  $Dialog = Join-Path $Stage 'installer-dialog.bmp'
+  New-InstallerArt (Join-Path $Root 'assets\app-icon\hicolor\256x256\apps\org.curvebook.CurveBook.png') $Banner $Dialog
 
-$Msi = Join-Path $Dist "curvebook-$Version-windows-$Arch.msi"
-Invoke-Native 'wix build' {
-  wix build (Join-Path $PSScriptRoot 'curvebook.wxs') -arch $Arch `
-    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
-    -culture en-US -loc (Join-Path $PSScriptRoot 'curvebook.en-us.wxl') `
-    -d "Version=$MsiVersion" -d "DisplayVersion=$Version" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\curvebook.ico')" `
-    -d "DocsDir=$Docs" -d "BannerBmp=$Banner" -d "DialogBmp=$Dialog" `
-    -o $Msi
+  $Msi = Join-Path $Dist "curvebook-$Version-windows-$Arch.msi"
+  Invoke-Native 'wix build' {
+    wix build (Join-Path $PSScriptRoot 'curvebook.wxs') -arch $Arch `
+      -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
+      -culture en-US -loc (Join-Path $PSScriptRoot 'curvebook.en-us.wxl') `
+      -d "Version=$MsiVersion" -d "DisplayVersion=$Version" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\curvebook.ico')" `
+      -d "DocsDir=$Docs" -d "BannerBmp=$Banner" -d "DialogBmp=$Dialog" `
+      -o $Msi
+  }
+  & (Join-Path $PSScriptRoot 'check-install-policy.ps1') -MsiPath $Msi
+  Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($Msi, '.wixpdb'))
+  & (Join-Path $PSScriptRoot 'sign.ps1') @signFlags $Msi
 }
-& (Join-Path $PSScriptRoot 'check-install-policy.ps1') -MsiPath $Msi
-Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($Msi, '.wixpdb'))
-& (Join-Path $PSScriptRoot 'sign.ps1') @signFlags $Msi
-
-foreach ($varName in $signingSecretVars) {
-  [Environment]::SetEnvironmentVariable($varName, $null)
+finally {
+  [Environment]::SetEnvironmentVariable('CURVEBOOK_JSIGN_CACHE_DIR', $prevJsignCacheDir)
+  Remove-Item -Recurse -Force $jsignCacheDir -ErrorAction SilentlyContinue
+  foreach ($varName in $signingSecretVars) {
+    [Environment]::SetEnvironmentVariable($varName, $null)
+  }
 }
 $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {

@@ -61,8 +61,13 @@ fn decode_trimmed_master() -> MasterBrandRgba {
     decode().unwrap_or_else(|| MasterBrandRgba { width: 1, height: 1, rgba_unmult: vec![0, 0, 0, 0] })
 }
 
+const MAX_BRAND_RENDER_DIM_PX: usize = 4096;
+
 fn trim_transparent_margins(src_w: usize, src_h: usize, rgba: &[u8], min_alpha: u8) -> MasterBrandRgba {
-    if src_w == 0 || src_h == 0 || rgba.len() < src_w * src_h * 4 {
+    let Some(expected_len) = src_w.checked_mul(src_h).and_then(|px| px.checked_mul(4)) else {
+        return MasterBrandRgba { width: 1, height: 1, rgba_unmult: vec![0, 0, 0, 0] };
+    };
+    if src_w == 0 || src_h == 0 || rgba.len() < expected_len {
         return MasterBrandRgba { width: 1, height: 1, rgba_unmult: vec![0, 0, 0, 0] };
     }
     let find_bbox = |thresh: u8| -> Option<(usize, usize, usize, usize)> {
@@ -87,7 +92,13 @@ fn trim_transparent_margins(src_w: usize, src_h: usize, rgba: &[u8], min_alpha: 
     };
     let dst_w = x1 - x0 + 1;
     let dst_h = y1 - y0 + 1;
-    let mut out = Vec::with_capacity(dst_w * dst_h * 4);
+    let Some(out_len) = dst_w.checked_mul(dst_h).and_then(|px| px.checked_mul(4)) else {
+        return MasterBrandRgba { width: 1, height: 1, rgba_unmult: vec![0, 0, 0, 0] };
+    };
+    let mut out = Vec::new();
+    if out.try_reserve_exact(out_len).is_err() {
+        return MasterBrandRgba { width: 1, height: 1, rgba_unmult: vec![0, 0, 0, 0] };
+    }
     for y in y0..=y1 {
         let start = (y * src_w + x0) * 4;
         let end = start + dst_w * 4;
@@ -119,17 +130,27 @@ fn linear_to_srgb_u8(v: f32) -> u8 {
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
 pub fn resample_rgba_premultiplied(src_w: usize, src_h: usize, src_rgba_unmult: &[u8], dst_w: usize, dst_h: usize) -> ColorImage {
-    let dst_w = dst_w.max(1);
-    let dst_h = dst_h.max(1);
-    if src_w == 0 || src_h == 0 || src_rgba_unmult.len() < src_w * src_h * 4 {
-        return ColorImage::filled([dst_w, dst_h], Color32::TRANSPARENT);
+    let dst_w = dst_w.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX);
+    let dst_h = dst_h.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX);
+    let Some(src_bytes) = src_w.checked_mul(src_h).and_then(|px| px.checked_mul(4)) else {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
+    };
+    if src_w == 0 || src_h == 0 || src_rgba_unmult.len() < src_bytes {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
     }
     if src_w == dst_w && src_h == dst_h {
-        return ColorImage::from_rgba_unmultiplied([dst_w, dst_h], &src_rgba_unmult[..src_w * src_h * 4]);
+        return ColorImage::from_rgba_unmultiplied([dst_w, dst_h], &src_rgba_unmult[..src_bytes]);
     }
 
     // Horizontal pass: `src_w × src_h` -> `dst_w × src_h` in premultiplied linear RGBA.
-    let mut horiz = vec![[0.0_f32; 4]; dst_w * src_h];
+    let Some(horiz_len) = dst_w.checked_mul(src_h) else {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
+    };
+    let mut horiz = Vec::new();
+    if horiz.try_reserve_exact(horiz_len).is_err() {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
+    }
+    horiz.resize(horiz_len, [0.0_f32; 4]);
     if dst_w == src_w {
         for (dst_px, px) in horiz.iter_mut().zip(src_rgba_unmult.as_chunks::<4>().0) {
             let a = f32::from(px[3]) / 255.0;
@@ -194,7 +215,14 @@ pub fn resample_rgba_premultiplied(src_w: usize, src_h: usize, src_rgba_unmult: 
     }
 
     // Vertical pass: `dst_w × src_h` -> `dst_w × dst_h`, unpremultiplying cleanly to sRGBA bytes.
-    let mut out_rgba = vec![0u8; dst_w * dst_h * 4];
+    let Some(out_len) = dst_w.checked_mul(dst_h).and_then(|px| px.checked_mul(4)) else {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
+    };
+    let mut out_rgba = Vec::new();
+    if out_rgba.try_reserve_exact(out_len).is_err() {
+        return ColorImage::filled([1, 1], Color32::TRANSPARENT);
+    }
+    out_rgba.resize(out_len, 0u8);
     let write_pixel = |out: &mut [u8], idx: usize, p: [f32; 4]| {
         let a = p[3].clamp_or_lo(0.0, 1.0);
         let a_u8 = (a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
@@ -276,7 +304,7 @@ struct BrandTextureCache {
 /// Upload (once per physical pixel size `(phys_w, phys_h)`) and cache the premultiplied-alpha
 /// downsampled brand mark texture in `egui::Context`.
 fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandle {
-    let key = (phys_w.max(1), phys_h.max(1));
+    let key = (phys_w.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX), phys_h.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX));
     let cache_id = Id::unique("curvebook-brand-mark-cache");
     if let Some(tex) =
         ctx.data(|d| d.get_temp::<BrandTextureCache>(cache_id).and_then(|c| c.entries.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone())))
@@ -309,10 +337,13 @@ fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandl
 /// Paint the CurveBook brand mark into `rect` using an exact physical-pixel premultiplied texture.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn paint_mark(ui: &Ui, rect: Rect) {
+    if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
     let ppp = ui.ctx().pixels_per_point();
     let safe_ppp = if ppp.is_finite() { ppp.clamp_or_lo(0.5, 8.0) } else { 1.0 };
-    let phys_w = (rect.width().max(1.0) * safe_ppp).round().max(1.0) as usize;
-    let phys_h = (rect.height().max(1.0) * safe_ppp).round().max(1.0) as usize;
+    let phys_w = (rect.width().max(1.0) * safe_ppp).round().clamp_or_lo(1.0, MAX_BRAND_RENDER_DIM_PX as f32) as usize;
+    let phys_h = (rect.height().max(1.0) * safe_ppp).round().clamp_or_lo(1.0, MAX_BRAND_RENDER_DIM_PX as f32) as usize;
     let tex = texture_for_size(ui.ctx(), phys_w, phys_h);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
@@ -416,5 +447,13 @@ mod tests {
         assert_eq!((u5, p5, s5), (vec![[126, 88]], 1, [126, 88]));
         let (u6, p6, _) = run_at_dpi(2.0, ABOUT_MARK_SIZE);
         assert_eq!((u6, p6), (Vec::new(), 1));
+    }
+
+    #[test]
+    fn resample_rgba_premultiplied_guards_overflowing_and_extreme_dimensions() {
+        let img = resample_rgba_premultiplied(usize::MAX, 4, &[], 16, 16);
+        assert_eq!(img.resolution(), [1, 1]);
+        let img2 = resample_rgba_premultiplied(1, 1, &[255, 0, 0, 255], usize::MAX, 2);
+        assert_eq!(img2.resolution(), [MAX_BRAND_RENDER_DIM_PX, 2]);
     }
 }

@@ -39,6 +39,7 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{f_isf, f_sf, norm_two_sided_isf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
+use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use serde::{Deserialize, Serialize};
 
@@ -1158,63 +1159,6 @@ pub fn compute_hosmer_lemeshow_bins(y: &[f64], probs: &[f64], g_groups: usize) -
     out
 }
 
-/// 1D Brent's root-finder on a bracket `[a, b]` with `f(a) * f(b) <= 0`.
-pub(crate) fn brent_root<F: FnMut(f64) -> Option<f64>>(mut f: F, mut a: f64, mut fa: f64, mut b: f64, mut fb: f64, tol: f64) -> Option<f64> {
-    if !fa.is_finite() || !fb.is_finite() || fa * fb > 0.0 {
-        return None;
-    }
-    let (mut c, mut fc) = (a, fa);
-    let mut d = b - a;
-    let mut e = d;
-    for _ in 0..64 {
-        if (fb > 0.0 && fc > 0.0) || (fb < 0.0 && fc < 0.0) {
-            c = a;
-            fc = fa;
-            d = b - a;
-            e = d;
-        }
-        if fc.abs() < fb.abs() {
-            a = b;
-            b = c;
-            c = a;
-            fa = fb;
-            fb = fc;
-            fc = fa;
-        }
-        let tol1 = 2.0 * f64::EPSILON * b.abs() + 0.5 * tol;
-        let xm = 0.5 * (c - b);
-        if xm.abs() <= tol1 || fb.abs() <= 1e-13 {
-            return Some(b);
-        }
-        if e.abs() >= tol1 && fa.abs() > fb.abs() {
-            let s = fb / fa;
-            let (p, q) = if (a - c).abs() <= 1e-15 {
-                (2.0 * xm * s, 1.0 - s)
-            } else {
-                let q0 = fa / fc;
-                let r0 = fb / fc;
-                (s * (2.0 * xm * q0 * (q0 - r0) - (b - a) * (r0 - 1.0)), (q0 - 1.0) * (r0 - 1.0) * (s - 1.0))
-            };
-            let (p, q) = if p > 0.0 { (p, -q) } else { (-p, q) };
-            if 2.0 * p < (3.0 * xm * q - (tol1 * q).abs()).min((e * q).abs()) {
-                e = d;
-                d = p / q;
-            } else {
-                d = xm;
-                e = d;
-            }
-        } else {
-            d = xm;
-            e = d;
-        }
-        a = b;
-        fa = fb;
-        b += if d.abs() > tol1 { d } else { tol1.copysign(xm) };
-        fb = f(b)?;
-    }
-    Some(b)
-}
-
 /// Bracket and refine one endpoint (`dir = -1.0` for lower, `dir = 1.0` for upper) of a
 /// Venzon–Moolgavkar (1988) profile-likelihood confidence interval via geometric step expansion
 /// and bounded Brent root-finding.
@@ -1247,7 +1191,22 @@ pub(crate) fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
         };
         if fc <= 0.0 {
             let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
-            return brent_root(eval_diff, a, fa, b, fb, brent_tol).unwrap_or(f64::NAN);
+            let opts = RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: brent_tol, max_iters: 128 };
+            return brent_root(
+                |x| {
+                    if x == a {
+                        fa
+                    } else if x == b {
+                        fb
+                    } else {
+                        eval_diff(x).unwrap_or(f64::NAN)
+                    }
+                },
+                a,
+                b,
+                opts,
+            )
+            .unwrap_or(f64::NAN);
         }
         prev_x = cand;
         prev_f = fc;

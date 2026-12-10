@@ -66,6 +66,20 @@ impl NeumaierSum {
     pub fn total(&self) -> f64 {
         if self.sum.is_finite() { self.sum + self.compensation } else { self.sum }
     }
+
+    /// Merge another [`NeumaierSum`] accumulator into `self`, preserving compensated precision.
+    #[inline]
+    pub fn merge(&mut self, other: Self) {
+        if other.count == 0 {
+            return;
+        }
+        let merged_count = self.count + other.count;
+        self.add(other.sum);
+        if other.sum.is_finite() && other.compensation != 0.0 {
+            self.add(other.compensation);
+        }
+        self.count = merged_count;
+    }
 }
 
 /// Compute the Neumaier compensated sum of a slice.

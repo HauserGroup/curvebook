@@ -369,6 +369,21 @@ impl PowerWizardState {
                     .then_some(self.mean_diff / self.paired_sd_diff)
             }
             (PowerTestFamily::OneWayAnova, PowerEffectInputMode::MeansAndSd) => cohens_f_from_means(&self.group_means, self.sd).ok(),
+            (PowerTestFamily::TwoSampleUnpairedT, PowerEffectInputMode::MeansAndSd) => {
+                if let Some(sd2) = self.sd_group2 {
+                    let k = self.allocation_ratio;
+                    if self.mean_diff.is_finite() && self.sd.is_finite() && self.sd > 0.0 && sd2.is_finite() && sd2 > 0.0 && k.is_finite() && k > 0.0
+                    {
+                        let eff_sd = ((k * self.sd * self.sd + sd2 * sd2) / (k + 1.0)).sqrt();
+                        let d = self.mean_diff / eff_sd;
+                        d.is_finite().then_some(d)
+                    } else {
+                        None
+                    }
+                } else {
+                    cohens_d_from_means(self.mean_diff, 0.0, self.sd).ok()
+                }
+            }
             (_, PowerEffectInputMode::MeansAndSd) => cohens_d_from_means(self.mean_diff, 0.0, self.sd).ok(),
             (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => curvebook_stats::power::cohens_h(self.p1, self.p2).ok(),
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionRSquared) => {
@@ -1046,5 +1061,20 @@ mod tests {
         let graph = session.document().graph_sheet(&graph_id).expect("graph present");
         assert!(graph.initialized);
         assert!(graph.title.contains("Power Curve"));
+    }
+
+    #[test]
+    fn derived_standardized_effect_incorporates_sd_group2_and_allocation_ratio() {
+        let mut wizard = PowerWizardState::default();
+        wizard.set_family(PowerTestFamily::TwoSampleUnpairedT);
+        wizard.effect_mode = PowerEffectInputMode::MeansAndSd;
+        wizard.mean_diff = 3.0;
+        wizard.sd = 2.0;
+        wizard.sd_group2 = Some(4.0);
+        wizard.allocation_ratio = 2.0;
+        let expected_eff_sd = ((2.0_f64 * 4.0 + 16.0) / 3.0).sqrt();
+        let expected_d = 3.0 / expected_eff_sd;
+        let got = wizard.derived_standardized_effect().expect("finite standardized effect");
+        assert!((got - expected_d).abs() < 1e-12);
     }
 }

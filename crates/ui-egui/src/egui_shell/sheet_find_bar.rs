@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SequenceProgression, SheetId, TableArchetype, XColumnMode, default_column_label,
@@ -24,10 +25,27 @@ use crate::inspect::ZLayer;
 /// tables) column in [`DataSheetFindMatch`] and [`crate::egui_shell::data_grid::DataGridScrollTarget`].
 pub const X_OR_TIME_COL_SENTINEL: usize = usize::MAX;
 
+/// Hard upper bound on collected find matches per sheet query (`CB-437`) to keep UI latency and
+/// overlay memory bounded on dense 1M-row sheets.
+pub const MAX_FIND_MATCHES: usize = 10_000;
+
+/// Bounded, cheaply cloneable find result returned by cached find helpers (`CB-437`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedFindMatches<T> {
+    pub matches: Arc<[T]>,
+    pub truncated: bool,
+}
+
+impl<T> Default for BoundedFindMatches<T> {
+    fn default() -> Self {
+        Self { matches: Arc::from([]), truncated: false }
+    }
+}
+
 thread_local! {
     static ACTIVE_FIND_LOCALE: RefCell<Option<(SheetId, LocalePreset)>> = const { RefCell::new(None) };
-    static DATA_FIND_CACHE: RefCell<Option<(DataFindCacheKey, Vec<DataSheetFindMatch>)>> = const { RefCell::new(None) };
-    static RESULT_FIND_CACHE: RefCell<Option<(ResultFindCacheKey, Vec<ResultSheetFindMatch>)>> = const { RefCell::new(None) };
+    static DATA_FIND_CACHE: RefCell<Option<(DataFindCacheKey, BoundedFindMatches<DataSheetFindMatch>)>> = const { RefCell::new(None) };
+    static RESULT_FIND_CACHE: RefCell<Option<(ResultFindCacheKey, BoundedFindMatches<ResultSheetFindMatch>)>> = const { RefCell::new(None) };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +100,7 @@ pub struct SheetFindBarState {
     pub request_focus: bool,
     pub last_sheet_id: Option<SheetId>,
     pub last_match_count: usize,
+    pub last_matches_truncated: bool,
     pub pending_scroll_to_active: bool,
 }
 
@@ -110,7 +129,13 @@ impl SheetFindBarState {
 
     /// Clamp `active_match_index` against `match_count` and update `last_match_count`.
     pub fn sync_match_count(&mut self, match_count: usize) {
+        self.sync_match_count_with_truncated(match_count, false);
+    }
+
+    /// Clamp `active_match_index` against `match_count` and update `last_match_count` + truncation flag.
+    pub fn sync_match_count_with_truncated(&mut self, match_count: usize, truncated: bool) {
         self.last_match_count = match_count;
+        self.last_matches_truncated = truncated;
         if match_count == 0 {
             self.active_match_index = 0;
         } else if self.active_match_index >= match_count {
@@ -385,41 +410,54 @@ pub fn find_matches_in_data_sheet(sheet: &DataSheet, query: &str, match_case: bo
     find_matches_in_data_sheet_with_locale(sheet, query, match_case, match_entire_cell, &locale_preset)
 }
 
-/// Find all matches across `sheet` formatted with `locale_preset`, including `XY` X and `Survival` Time columns.
-#[must_use]
-pub fn find_matches_in_data_sheet_with_locale(
+fn push_bounded<T>(out: &mut Vec<T>, item: T, truncated: &mut bool) -> bool {
+    if out.len() >= MAX_FIND_MATCHES {
+        *truncated = true;
+        return false;
+    }
+    out.push(item);
+    true
+}
+
+fn find_matches_in_data_sheet_bounded(
     sheet: &DataSheet,
     query: &str,
     match_case: bool,
     match_entire_cell: bool,
     locale_preset: &LocalePreset,
-) -> Vec<DataSheetFindMatch> {
+) -> (Vec<DataSheetFindMatch>, bool) {
     if query.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let needle_lower = (!match_case).then(|| query.to_lowercase());
     let spec = FindQuerySpec { query, needle_lower: needle_lower.as_deref(), match_case, match_entire_cell };
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut cell_buf = String::with_capacity(32);
     let mut lower_buf = String::with_capacity(32);
 
     if let Some(x_title) = data_sheet_x_column_title(&sheet.archetype)
         && text_matches_with_buf(x_title, spec.query, spec.needle_lower, spec.match_case, spec.match_entire_cell, &mut lower_buf)
+        && !push_bounded(&mut out, DataSheetFindMatch::ColumnTitle { col: X_OR_TIME_COL_SENTINEL }, &mut truncated)
     {
-        out.push(DataSheetFindMatch::ColumnTitle { col: X_OR_TIME_COL_SENTINEL });
+        return (out, true);
     }
 
     let col_count = sheet.archetype.column_count();
     for col in 0..col_count {
         let title = data_sheet_column_title(&sheet.archetype, col);
-        if text_matches_with_buf(&title, spec.query, spec.needle_lower, spec.match_case, spec.match_entire_cell, &mut lower_buf) {
-            out.push(DataSheetFindMatch::ColumnTitle { col });
+        if text_matches_with_buf(&title, spec.query, spec.needle_lower, spec.match_case, spec.match_entire_cell, &mut lower_buf)
+            && !push_bounded(&mut out, DataSheetFindMatch::ColumnTitle { col }, &mut truncated)
+        {
+            return (out, true);
         }
     }
 
     for (row, title) in data_sheet_row_titles(&sheet.archetype).iter().enumerate() {
-        if text_matches_with_buf(title, spec.query, spec.needle_lower, spec.match_case, spec.match_entire_cell, &mut lower_buf) {
-            out.push(DataSheetFindMatch::RowTitle { row });
+        if text_matches_with_buf(title, spec.query, spec.needle_lower, spec.match_case, spec.match_entire_cell, &mut lower_buf)
+            && !push_bounded(&mut out, DataSheetFindMatch::RowTitle { row }, &mut truncated)
+        {
+            return (out, true);
         }
     }
 
@@ -430,8 +468,14 @@ pub fn find_matches_in_data_sheet_with_locale(
                 let x_subcols = xy.x_mode.subcolumn_count();
                 for subcol in 0..x_subcols {
                     if let Some(cell) = sheet.archetype.x_or_time_cell(row, subcol) {
-                        if cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf) {
-                            out.push(DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, subcol)));
+                        if cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
+                            && !push_bounded(
+                                &mut out,
+                                DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, subcol)),
+                                &mut truncated,
+                            )
+                        {
+                            return (out, true);
                         }
                     } else if subcol == 0
                         && let XColumnMode::GeneratedSequence { start, step, progression } = &xy.x_mode
@@ -442,8 +486,10 @@ pub fn find_matches_in_data_sheet_with_locale(
                             SequenceProgression::Geometric => *start * step.powi(row as i32),
                         };
                         let seq_cell = Cell::number(seq_val);
-                        if cell_matches_query(&seq_cell, locale_preset, spec, &mut cell_buf, &mut lower_buf) {
-                            out.push(DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)));
+                        if cell_matches_query(&seq_cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
+                            && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)), &mut truncated)
+                        {
+                            return (out, true);
                         }
                     }
                 }
@@ -451,8 +497,9 @@ pub fn find_matches_in_data_sheet_with_locale(
             TableArchetype::Survival(surv) => {
                 if let Some(cell) = surv.times.get(row)
                     && cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
+                    && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)), &mut truncated)
                 {
-                    out.push(DataSheetFindMatch::Cell(GridCellCoord::new(row, X_OR_TIME_COL_SENTINEL, 0)));
+                    return (out, true);
                 }
             }
             _ => {}
@@ -464,14 +511,60 @@ pub fn find_matches_in_data_sheet_with_locale(
                 let Some(cell) = sheet.archetype.data_cell(CellCoord::new(row, col, subcol)) else {
                     continue;
                 };
-                if cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf) {
-                    out.push(DataSheetFindMatch::Cell(GridCellCoord::new(row, col, subcol)));
+                if cell_matches_query(cell, locale_preset, spec, &mut cell_buf, &mut lower_buf)
+                    && !push_bounded(&mut out, DataSheetFindMatch::Cell(GridCellCoord::new(row, col, subcol)), &mut truncated)
+                {
+                    return (out, true);
                 }
             }
         }
     }
 
-    out
+    (out, truncated)
+}
+
+/// Find matches (capped at [`MAX_FIND_MATCHES`]) across `sheet` formatted with `locale_preset`,
+/// including `XY` X and `Survival` Time columns.
+#[must_use]
+pub fn find_matches_in_data_sheet_with_locale(
+    sheet: &DataSheet,
+    query: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+    locale_preset: &LocalePreset,
+) -> Vec<DataSheetFindMatch> {
+    find_matches_in_data_sheet_bounded(sheet, query, match_case, match_entire_cell, locale_preset).0
+}
+
+/// Zero-copy `Arc`-cached bounded variant of [`find_matches_in_data_sheet_with_locale`] (`CB-437`).
+#[must_use]
+pub fn find_matches_in_data_sheet_cached_bounded(
+    mutation_seq: u64,
+    sheet: &DataSheet,
+    query: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+    locale_preset: &LocalePreset,
+) -> BoundedFindMatches<DataSheetFindMatch> {
+    let key = DataFindCacheKey {
+        mutation_seq,
+        sheet_id: sheet.id.clone(),
+        query: query.to_owned(),
+        match_case,
+        match_entire_cell,
+        decimal_sep: locale_preset.decimal_separator,
+    };
+    DATA_FIND_CACHE.with(|cache| {
+        if let Some((cached_key, cached)) = cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return cached.clone();
+        }
+        let (fresh, truncated) = find_matches_in_data_sheet_bounded(sheet, query, match_case, match_entire_cell, locale_preset);
+        let bounded = BoundedFindMatches { matches: Arc::from(fresh), truncated };
+        *cache.borrow_mut() = Some((key, bounded.clone()));
+        bounded
+    })
 }
 
 /// Cached variant of [`find_matches_in_data_sheet_with_locale`] keyed by `mutation_seq` and search inputs.
@@ -484,44 +577,19 @@ pub fn find_matches_in_data_sheet_cached(
     match_entire_cell: bool,
     locale_preset: &LocalePreset,
 ) -> Vec<DataSheetFindMatch> {
-    let key = DataFindCacheKey {
-        mutation_seq,
-        sheet_id: sheet.id.clone(),
-        query: query.to_owned(),
-        match_case,
-        match_entire_cell,
-        decimal_sep: locale_preset.decimal_separator,
-    };
-    DATA_FIND_CACHE.with(|cache| {
-        if let Some((cached_key, cached_matches)) = cache.borrow().as_ref()
-            && *cached_key == key
-        {
-            return cached_matches.clone();
-        }
-        let fresh = find_matches_in_data_sheet_with_locale(sheet, query, match_case, match_entire_cell, locale_preset);
-        *cache.borrow_mut() = Some((key, fresh.clone()));
-        fresh
-    })
+    find_matches_in_data_sheet_cached_bounded(mutation_seq, sheet, query, match_case, match_entire_cell, locale_preset).matches.to_vec()
 }
 
-/// Find all matches across formatted [`ResultCell`] values and row/column headers in `sheet`.
-///
-/// Uses the same semantic formatter as [`crate::egui_shell::results_view`] (ambiguous CIs, blank
-/// unreached survival medians, significant-digit overrides), keeps header/row-label/data-cell hits
-/// in separate dedup namespaces, and never emits out-of-bounds row indices on empty tabs.
-///
-/// Searches only `active_tab_idx` when `all_tabs == false`, or every tab when `all_tabs == true`.
-#[must_use]
-pub fn find_matches_in_result_sheet(
+fn find_matches_in_result_sheet_bounded(
     sheet: &ResultSheet,
     active_tab_idx: usize,
     all_tabs: bool,
     query: &str,
     match_case: bool,
     match_entire_cell: bool,
-) -> Vec<ResultSheetFindMatch> {
+) -> (Vec<ResultSheetFindMatch>, bool) {
     if query.is_empty() || sheet.tabs.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let needle_lower = (!match_case).then(|| query.to_lowercase());
     let needle_lower_ref = needle_lower.as_deref();
@@ -533,6 +601,7 @@ pub fn find_matches_in_result_sheet(
     };
 
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut lower_buf = String::with_capacity(32);
     for tab_idx in tab_range {
         let Some(tab) = sheet.tabs.get(tab_idx) else {
@@ -546,8 +615,9 @@ pub fn find_matches_in_result_sheet(
         for (col_idx, header) in tab.column_headers.iter().enumerate() {
             if text_matches_with_buf(header, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
                 && seen.insert((ResultFindMatchKind::Header, 0, col_idx))
+                && !push_bounded(&mut out, ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::Header, row_idx: 0, col_idx }, &mut truncated)
             {
-                out.push(ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::Header, row_idx: 0, col_idx });
+                return (out, true);
             }
         }
 
@@ -555,8 +625,9 @@ pub fn find_matches_in_result_sheet(
             if let Some(row_label) = tab.row_labels.get(row_idx)
                 && text_matches_with_buf(row_label, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
                 && seen.insert((ResultFindMatchKind::RowLabel, row_idx, 0))
+                && !push_bounded(&mut out, ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::RowLabel, row_idx, col_idx: 0 }, &mut truncated)
             {
-                out.push(ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::RowLabel, row_idx, col_idx: 0 });
+                return (out, true);
             }
             for (col_idx, cell) in row.iter().enumerate() {
                 if matches!(cell, ResultCell::Empty) {
@@ -565,14 +636,66 @@ pub fn find_matches_in_result_sheet(
                 let formatted = format_result_cell_display_text(cell, sheet, tab);
                 if text_matches_with_buf(&formatted, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
                     && seen.insert((ResultFindMatchKind::DataCell, row_idx, col_idx))
+                    && !push_bounded(
+                        &mut out,
+                        ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::DataCell, row_idx, col_idx },
+                        &mut truncated,
+                    )
                 {
-                    out.push(ResultSheetFindMatch { tab_idx, kind: ResultFindMatchKind::DataCell, row_idx, col_idx });
+                    return (out, true);
                 }
             }
         }
     }
 
-    out
+    (out, truncated)
+}
+
+/// Find matches (capped at [`MAX_FIND_MATCHES`]) across formatted [`ResultCell`] values and
+/// row/column headers in `sheet`.
+#[must_use]
+pub fn find_matches_in_result_sheet(
+    sheet: &ResultSheet,
+    active_tab_idx: usize,
+    all_tabs: bool,
+    query: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+) -> Vec<ResultSheetFindMatch> {
+    find_matches_in_result_sheet_bounded(sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell).0
+}
+
+/// Zero-copy `Arc`-cached bounded variant of [`find_matches_in_result_sheet`] (`CB-437`).
+#[must_use]
+pub fn find_matches_in_result_sheet_cached_bounded(
+    mutation_seq: u64,
+    sheet: &ResultSheet,
+    active_tab_idx: usize,
+    all_tabs: bool,
+    query: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+) -> BoundedFindMatches<ResultSheetFindMatch> {
+    let key = ResultFindCacheKey {
+        mutation_seq,
+        sheet_id: sheet.id.clone(),
+        active_tab_idx,
+        all_tabs,
+        query: query.to_owned(),
+        match_case,
+        match_entire_cell,
+    };
+    RESULT_FIND_CACHE.with(|cache| {
+        if let Some((cached_key, cached)) = cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return cached.clone();
+        }
+        let (fresh, truncated) = find_matches_in_result_sheet_bounded(sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell);
+        let bounded = BoundedFindMatches { matches: Arc::from(fresh), truncated };
+        *cache.borrow_mut() = Some((key, bounded.clone()));
+        bounded
+    })
 }
 
 /// Cached variant of [`find_matches_in_result_sheet`] keyed by `mutation_seq` and search inputs.
@@ -586,25 +709,7 @@ pub fn find_matches_in_result_sheet_cached(
     match_case: bool,
     match_entire_cell: bool,
 ) -> Vec<ResultSheetFindMatch> {
-    let key = ResultFindCacheKey {
-        mutation_seq,
-        sheet_id: sheet.id.clone(),
-        active_tab_idx,
-        all_tabs,
-        query: query.to_owned(),
-        match_case,
-        match_entire_cell,
-    };
-    RESULT_FIND_CACHE.with(|cache| {
-        if let Some((cached_key, cached_matches)) = cache.borrow().as_ref()
-            && *cached_key == key
-        {
-            return cached_matches.clone();
-        }
-        let fresh = find_matches_in_result_sheet(sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell);
-        *cache.borrow_mut() = Some((key, fresh.clone()));
-        fresh
-    })
+    find_matches_in_result_sheet_cached_bounded(mutation_seq, sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell).matches.to_vec()
 }
 
 struct FindWidgetMeta<'a> {
@@ -704,7 +809,13 @@ fn render_find_bar_controls(
         }
 
         let match_count = flags.match_count;
-        let count_text = if match_count == 0 { String::from("0 / 0") } else { format!("{} / {match_count}", state.active_match_index + 1) };
+        let count_text = if match_count == 0 {
+            String::from("0 / 0")
+        } else if state.last_matches_truncated {
+            format!("{} / {match_count}+", state.active_match_index + 1)
+        } else {
+            format!("{} / {match_count}", state.active_match_index + 1)
+        };
         let count_col = if !state.query.is_empty() && match_count == 0 { tokens.error } else { tokens.text_muted };
         let count_resp = ui.add(egui::Label::new(RichText::new(&count_text).small().monospace().color(count_col)));
         record_find_widget(

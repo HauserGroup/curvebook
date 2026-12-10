@@ -47,7 +47,7 @@ use crate::CancellableStatsError;
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
     count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
-    push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, validate_finite_slice,
+    push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, validate_finite_slice, validate_selected_data_sets,
 };
 use crate::error::StatsError;
 use crate::formula_design::{
@@ -2001,20 +2001,6 @@ fn multiple_negbin_regression_with_options(
 // ============================================================================
 // Design Matrix Builder & ResultSheet Builder
 // ============================================================================
-
-fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), StatsError> {
-    let mut seen = Vec::with_capacity(selected.len());
-    for &idx in selected {
-        if idx >= total {
-            return Err(StatsError::MissingColumn { index: idx });
-        }
-        if seen.contains(&idx) {
-            return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: idx as f64 });
-        }
-        seen.push(idx);
-    }
-    Ok(())
-}
 
 struct GlmFactorSpan {
     label: String,

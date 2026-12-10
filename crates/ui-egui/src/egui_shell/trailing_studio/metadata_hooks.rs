@@ -1,9 +1,6 @@
 //! Metadata & Hooks studio surface (`InfoSheet` typed constant editor + downstream `Referenced By` jump list).
 
-use curvebook_doc::{
-    AnalysisKind, ConstantValue, HookSource, InfoSheet, ParameterScope, ProjectDocument, SheetId, SheetSection, TableArchetype, VariableSource,
-};
-use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
+use curvebook_doc::{ConstantValue, InfoSheet, ProjectDocument, SheetSection};
 use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Vec2, WidgetInfo};
 use serde_json::json;
 
@@ -16,106 +13,25 @@ use crate::i18n::{LocalePreset, tr};
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{InfoDownstreamRef, TrailingStudioContext, TrailingStudioEguiState};
 
-/// Scan `ProjectDocument` for every downstream sheet referencing constants or notes from `info`.
+/// Scan `ProjectDocument` for every downstream sheet referencing constants or notes from `info`,
+/// delegating to the unified `info_view::build_info_sheet_ref_index` scanner (`CB-487`).
 #[must_use]
 pub fn collect_info_downstream_references(doc: &ProjectDocument, info: &InfoSheet) -> Vec<InfoDownstreamRef> {
-    let mut refs = Vec::new();
-    let info_matches = |hook_sheet: Option<&SheetId>, paired_source: Option<&SheetId>| -> bool {
-        if let Some(explicit) = hook_sheet {
-            return explicit == &info.id;
-        }
-        paired_source.is_some_and(|src| info.linked_data_sheets.contains(src)) || doc.info_sheets.first().is_some_and(|p| p.id == info.id)
-    };
+    crate::egui_shell::info_view::build_info_sheet_ref_index(doc, info).downstream_refs
+}
 
-    for ds_id in &info.linked_data_sheets {
-        if let Some(ds) = doc.data_sheet(ds_id) {
-            refs.push(InfoDownstreamRef {
-                target_sheet_id: ds.id.clone(),
-                target_title: ds.title.clone(),
-                section_tag: "Data",
-                binding_summary: String::from("Paired info table"),
-            });
-        }
+fn ensure_cached_info_refs<'a>(
+    state: &'a mut TrailingStudioEguiState,
+    doc: &ProjectDocument,
+    info: &InfoSheet,
+    mutation_seq: u64,
+) -> &'a [InfoDownstreamRef] {
+    let refs_key = (info.id.clone(), mutation_seq);
+    if state.info_refs_cache_key.as_ref() != Some(&refs_key) {
+        state.info_refs_cached = collect_info_downstream_references(doc, info);
+        state.info_refs_cache_key = Some(refs_key);
     }
-
-    for ds in &doc.data_sheets {
-        // Engine resolves MV `Info(...)` constants strictly from `ds.info_sheet_id` (`AUD-09-20`).
-        if ds.info_sheet_id.as_ref() != Some(&info.id) {
-            continue;
-        }
-        if let TableArchetype::MultipleVariables(mv) = &ds.archetype {
-            for var in &mv.variables {
-                if let VariableSource::Calculated { formula } = &var.source
-                    && let Ok(expr) = parse_formula(formula)
-                {
-                    let info_keys: Vec<String> = extract_dependencies(&expr)
-                        .into_iter()
-                        .filter_map(|d| match d {
-                            DependencyTarget::InfoConstant(k) if info.get_constant(&k).is_some() => Some(k),
-                            _ => None,
-                        })
-                        .collect();
-                    if !info_keys.is_empty() {
-                        refs.push(InfoDownstreamRef {
-                            target_sheet_id: ds.id.clone(),
-                            target_title: ds.title.clone(),
-                            section_tag: "Data",
-                            binding_summary: format!("Formula `{}` uses Info({})", var.title, info_keys.join(", ")),
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    for rs in &doc.result_sheets {
-        if let AnalysisKind::NonlinearRegression(nl) = &rs.analysis.kind {
-            for rule in &nl.parameter_rules {
-                if let ParameterScope::HookedConstant(HookSource::InfoConstant { info_sheet_id, constant_name }) = &rule.scope
-                    && info_matches(info_sheet_id.as_ref(), rs.analysis.source_sheet_id.as_ref())
-                {
-                    refs.push(InfoDownstreamRef {
-                        target_sheet_id: rs.id.clone(),
-                        target_title: rs.title().to_owned(),
-                        section_tag: "Result",
-                        binding_summary: format!("Constraint `{}` <- {{{{info:{constant_name}}}}}", rule.name),
-                    });
-                }
-            }
-        }
-    }
-
-    for gs in &doc.graph_sheets {
-        for hook in gs.spec.inline_hooks() {
-            if let HookSource::InfoConstant { info_sheet_id, constant_name } = hook
-                && info_matches(info_sheet_id.as_ref(), Some(&gs.spec.primary_source_sheet_id))
-            {
-                refs.push(InfoDownstreamRef {
-                    target_sheet_id: gs.id.clone(),
-                    target_title: gs.title.clone(),
-                    section_tag: "Graph",
-                    binding_summary: format!("Text/title hook {{{{info:{constant_name}}}}}"),
-                });
-            }
-        }
-    }
-
-    for ls in &doc.layout_sheets {
-        for hook in ls.spec.inline_hooks() {
-            if let HookSource::InfoConstant { info_sheet_id, constant_name } = hook
-                && info_matches(info_sheet_id.as_ref(), None)
-            {
-                refs.push(InfoDownstreamRef {
-                    target_sheet_id: ls.id.clone(),
-                    target_title: ls.title.clone(),
-                    section_tag: "Layout",
-                    binding_summary: format!("Callout hook {{{{info:{constant_name}}}}}"),
-                });
-            }
-        }
-    }
-
-    refs
+    &state.info_refs_cached
 }
 
 fn constant_kind_code(val: &ConstantValue) -> u8 {
@@ -146,9 +62,21 @@ pub(super) fn render_metadata_hooks_studio(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> usize {
+    let (name_id, val_id, units_id) = render_info_constants_selector_and_sync(ui, app, info, state, &ctx_in, meta);
+    render_info_constant_editor_section(ui, app, info, state, &ctx_in, (name_id, val_id, units_id), meta, intents);
+    render_info_references_and_hook_browser_section(ui, app, info, state, &ctx_in, meta, intents)
+}
+
+fn render_info_constants_selector_and_sync(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    info: &InfoSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) -> (egui::Id, egui::Id, egui::Id) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let doc = app.document();
 
     widgets::subheader_name(ui, tr(locale, "inspector.info.constants_hooks"));
     if state.info_selected_constant.as_ref().is_none_or(|name| info.get_constant(name).is_none()) {
@@ -208,6 +136,24 @@ pub(super) fn render_metadata_hooks_studio(
             state.info_kind_draft = 0;
         }
     }
+
+    (name_id, val_id, units_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_info_constant_editor_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    info: &InfoSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    input_ids: (egui::Id, egui::Id, egui::Id),
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let (name_id, val_id, units_id) = input_ids;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
 
     ui.add_space(4.0);
     let disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
@@ -378,10 +324,24 @@ pub(super) fn render_metadata_hooks_studio(
             intents.push_engine("info.removeConstant", json!({ "sheet_id": info.id.as_str(), "name": existing_name }));
         }
     }
+}
+
+fn render_info_references_and_hook_browser_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    info: &InfoSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: &TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> usize {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let doc = app.document();
 
     ui.add_space(tokens.metrics.space_lg);
     widgets::subheader_name(ui, tr(locale, "inspector.info.referenced_by"));
-    let refs = collect_info_downstream_references(doc, info);
+    let refs = ensure_cached_info_refs(state, doc, info, app.mutation_seq());
     let ref_count = refs.len();
     if refs.is_empty() {
         widgets::dim_name(ui, tr(locale, "inspector.info.no_references"));

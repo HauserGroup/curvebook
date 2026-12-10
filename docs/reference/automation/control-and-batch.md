@@ -30,7 +30,7 @@ An example request and its response:
 
 The built-in control methods are `"auth"`, `"ping"`, `"command.list"`, `"command.run"`, `"command.batch"`, `"engine.execute"`, `"doc.inspect"`, `"doc.export"`, `"render.svg"`, `"render.pdf"`, `"render.preview"`, `"ui.state"` (alias `"state.snapshot"`), and `"app.quit"`. For interactive UI actions, the protocol adds `ui.inspect`, `ui.screenshot`, `ui.pointer_gesture`, `ui.type_text`, `ui.press_key`, `ui.invoke_menu`, and `ui.switch_tab`. You can also pass the ID of any registered engine command or `ui.*` command directly as `"method"` or `"op"`.
 
-The `doc.export` method accepts an optional `transparent_bg: true`, which works only for `svg`, `png`, and `tiff`. For opaque formats such as `pdf` or `emf`, `transparent_bg: true` fails with `bad_input`.
+The `doc.export` method supports `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `pptx`, `docx`, `csv`, `tsv`, and `json`. It accepts an optional `transparent_bg: true`, which works only for `svg`, `png`, and `tiff`. For opaque formats such as `pdf` or `emf`, `transparent_bg: true` fails with `bad_input`.
 
 ## Batch manifest format (`curvebook.batch.v1`) {#batch-manifest}
 

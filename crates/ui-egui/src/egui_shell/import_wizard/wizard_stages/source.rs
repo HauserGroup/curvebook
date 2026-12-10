@@ -1,0 +1,578 @@
+//! Stage 1 (Source selection, delimited options, and spreadsheet controls) of the import wizard.
+
+use std::borrow::Cow;
+
+use curvebook_doc::LinkBorderColor;
+use egui::{RichText, Ui};
+
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::{FrameInspectMeta, Tokens};
+use crate::grid_view::ImportOriginKind;
+use crate::i18n::tr;
+use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
+
+use super::super::{ImportModalCtx, ImportWizardEguiState, choice_pill, render_paste_clipboard_button};
+
+pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
+    let app = cx.app;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let wiz = &mut cx.wiz;
+    let meta = &mut *cx.meta;
+    let intents = &mut *cx.intents;
+    let mut dirty = false;
+
+    ui.label(RichText::new("Data Origin & Link Policy").strong().color(tokens.text_primary));
+    ui.horizontal_wrapped(|row| {
+        for (kind, wid, label) in [
+            (ImportOriginKind::Clipboard, "import_paste.source.clipboard", "Clipboard"),
+            (ImportOriginKind::InternalDataSheet, "import_paste.source.internal_data", "Internal Data Sheet"),
+            (ImportOriginKind::InternalResultSheet, "import_paste.source.internal_result", "Result Sheet"),
+        ] {
+            let active = wiz.origin_kind == kind;
+            let r = choice_pill(row, tokens, label, active, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", label, Some(active.to_string()), true);
+            if r.clicked() {
+                let w = wiz.to_mut();
+                w.origin_kind = kind;
+                if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
+                {
+                    w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
+                    w.source_tab_id = None;
+                } else if kind == ImportOriginKind::InternalResultSheet
+                    && w.source_sheet_id.as_ref().is_none_or(|id| app.document().result_sheet(id).is_none())
+                {
+                    let first_rs =
+                        app.document().result_sheets.iter().find(|rs| rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty()));
+                    w.source_sheet_id = first_rs.map(|rs| rs.id.clone());
+                    w.source_tab_id = first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
+                }
+                dirty = true;
+            }
+        }
+    });
+    ui.label(RichText::new("To import .xlsx, .csv, .tsv, .pzfx, or .prism files, use File › Import.").small().color(tokens.text_muted));
+
+    ui.horizontal(|row| {
+        let can_link = !matches!(wiz.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::XlsxWorkbook);
+        let mut live_link = wiz.is_live_link;
+        let r = row.add_enabled(can_link, egui::Checkbox::new(&mut live_link, "Maintain Live Link (Provenance Badge)"));
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &r,
+            "import_paste.opt.live_link",
+            "checkbox",
+            "Maintain Live Link",
+            Some(live_link.to_string()),
+            can_link,
+        );
+        if r.changed() {
+            wiz.to_mut().is_live_link = live_link;
+            dirty = true;
+        }
+        if let Some(col) = wiz.preview_border_color(Some(app.document())) {
+            let badge_c = match col {
+                LinkBorderColor::Green => tokens.link_green,
+                LinkBorderColor::Red => tokens.link_red,
+                LinkBorderColor::Blue => tokens.text_primary,
+                LinkBorderColor::Charcoal => tokens.text_muted,
+            };
+            row.label(RichText::new(format!("Link color: {col:?}")).color(badge_c).strong());
+        }
+    });
+
+    ui.add_space(6.0);
+    let path_policy = app.session().path_policy();
+    let external_paths_allowed = !matches!(path_policy, curvebook_engine::ExternalPathPolicy::RejectExternal);
+    if wiz.origin_kind == ImportOriginKind::ExternalDelimitedFile {
+        ui.horizontal_wrapped(|row| {
+            row.label("File Path:");
+            let mut file_path_draft = wiz.file_path.clone();
+            let pr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(
+                    external_paths_allowed,
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut file_path_draft)
+                        .hint_text("/path/to/data.csv")
+                        .desired_width((avail_w - 90.0).max(160.0)),
+                )
+            });
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &pr,
+                "import_paste.input.path",
+                "textbox",
+                "External File Path",
+                Some(file_path_draft.clone()),
+                external_paths_allowed,
+            );
+            if pr.changed() {
+                wiz.to_mut().file_path = file_path_draft;
+                dirty = true;
+            }
+        });
+        if !external_paths_allowed {
+            ui.label(RichText::new("External host file paths are disabled by the active security policy.").color(tokens.error).small());
+        }
+    } else if wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
+        if render_source_xlsx_controls(ui, wiz, state, path_policy, tokens, meta, avail_w) {
+            dirty = true;
+        }
+    } else if wiz.origin_kind == ImportOriginKind::InternalDataSheet {
+        ui.horizontal_wrapped(|row| {
+            row.label("Source Sheet:");
+            for ds in &app.document().data_sheets {
+                let sel = wiz.source_sheet_id.as_ref() == Some(&ds.id);
+                let sr = choice_pill(row, tokens, &ds.title, sel, true);
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &sr,
+                    &format!("import_paste.source_sheet.{}", ds.id.as_str()),
+                    "radio",
+                    &ds.title,
+                    Some(sel.to_string()),
+                    true,
+                );
+                if sr.clicked() {
+                    let w = wiz.to_mut();
+                    w.source_sheet_id = Some(ds.id.clone());
+                    w.source_tab_id = None;
+                    dirty = true;
+                }
+            }
+        });
+    } else if wiz.origin_kind == ImportOriginKind::InternalResultSheet {
+        let result_sheets = &app.document().result_sheets;
+        ui.horizontal_wrapped(|row| {
+            row.label("Source Result Sheet:");
+            if result_sheets.is_empty() {
+                row.label(RichText::new("No Result Sheets in project.").color(tokens.text_muted));
+            }
+            for rs in result_sheets {
+                let eligible = rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty());
+                let sel = wiz.source_sheet_id.as_ref() == Some(&rs.id);
+                let sr = choice_pill(row, tokens, rs.title(), sel, eligible);
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &sr,
+                    &format!("import_paste.source_sheet.{}", rs.id.as_str()),
+                    "radio",
+                    rs.title(),
+                    Some(sel.to_string()),
+                    eligible,
+                );
+                if sr.clicked() {
+                    let w = wiz.to_mut();
+                    w.source_sheet_id = Some(rs.id.clone());
+                    w.source_tab_id = if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) };
+                    dirty = true;
+                }
+            }
+        });
+        if let Some(sel_rs) = wiz.source_sheet_id.as_ref().and_then(|id| app.document().result_sheet(id))
+            && sel_rs.analyzable_data.is_none()
+            && sel_rs.tabs.len() > 1
+        {
+            ui.horizontal_wrapped(|row| {
+                row.label("Result Tab:");
+                for tab in &sel_rs.tabs {
+                    let sel = wiz.source_tab_id.as_deref() == Some(tab.id.as_str());
+                    let tr_btn = choice_pill(row, tokens, &tab.title, sel, !tab.rows.is_empty());
+                    FormCtx::modal(row, tokens, meta).record_modal(
+                        &tr_btn,
+                        &format!("import_paste.source_tab.{}", tab.id),
+                        "radio",
+                        &tab.title,
+                        Some(sel.to_string()),
+                        !tab.rows.is_empty(),
+                    );
+                    if tr_btn.clicked() {
+                        wiz.to_mut().source_tab_id = Some(tab.id.clone());
+                        dirty = true;
+                    }
+                }
+            });
+        }
+    }
+
+    if wiz.origin_kind != ImportOriginKind::XlsxWorkbook {
+        ui.add_space(4.0);
+        ui.horizontal(|row| {
+            row.label("Delimited Source Text / Preview Feed:");
+            render_paste_clipboard_button(row, meta, intents);
+        });
+        let tr_edit = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut state.raw_source_draft)
+                    .hint_text("Paste CSV / TSV table rows")
+                    .desired_rows(5)
+                    .desired_width((avail_w - 20.0).max(200.0)),
+            )
+        });
+        FormCtx::modal(ui, tokens, meta).record_modal(
+            &tr_edit,
+            "import_paste.input.csv",
+            "textbox",
+            "Delimited Source Data",
+            Some(state.raw_source_draft.clone()),
+            true,
+        );
+        if tr_edit.changed() {
+            wiz.to_mut().raw_text = state.raw_source_draft.clone();
+            dirty = true;
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|row| {
+            row.label("Delimiter:");
+            for (delim, slug, lbl) in [('\t', "tab", "Tab"), (',', "comma", "Comma"), (';', "semi", "Semicolon"), (' ', "space", "Space")] {
+                let dr = choice_pill(row, tokens, lbl, wiz.delimiter == delim, true);
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &dr,
+                    &format!("import_paste.delim.{slug}"),
+                    "radio",
+                    lbl,
+                    Some((wiz.delimiter == delim).to_string()),
+                    true,
+                );
+                if dr.clicked() {
+                    wiz.to_mut().delimiter = delim;
+                    dirty = true;
+                }
+            }
+
+            row.separator();
+            row.label("Decimal:");
+            for (dec, slug, lbl) in [('.', "dot", "Period (.)"), (',', "comma", "Comma (,)")] {
+                let r = choice_pill(row, tokens, lbl, wiz.decimal_separator == dec, true);
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &r,
+                    &format!("import_paste.decimal.{slug}"),
+                    "radio",
+                    lbl,
+                    Some((wiz.decimal_separator == dec).to_string()),
+                    true,
+                );
+                if r.clicked() {
+                    wiz.to_mut().decimal_separator = dec;
+                    dirty = true;
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|row| {
+            let mut hdr = wiz.placement.propagate_title_header;
+            let hr = row.checkbox(&mut hdr, "First row contains column titles");
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &hr,
+                "import_paste.opt.propagate_headers",
+                "checkbox",
+                "Header Row",
+                Some(hdr.to_string()),
+                true,
+            );
+            if hr.changed() {
+                wiz.to_mut().placement.propagate_title_header = hdr;
+                dirty = true;
+            }
+            if render_header_rows_selector(row, wiz, tokens, meta) {
+                dirty = true;
+            }
+            row.label("Encoding:");
+            for (enc_id, enc_lbl, slug) in [("utf-8", "UTF-8", "utf8"), ("utf-16", "UTF-16", "utf16"), ("latin-1", "Latin-1", "latin1")] {
+                let active = canonical_encoding_id(&wiz.encoding) == enc_id;
+                let er = choice_pill(row, tokens, enc_lbl, active, true);
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &er,
+                    &format!("import_paste.encoding.{slug}"),
+                    "radio",
+                    enc_lbl,
+                    Some(active.to_string()),
+                    true,
+                );
+                if er.clicked() {
+                    wiz.to_mut().encoding = enc_id.to_owned();
+                    state.encoding_name = enc_lbl.to_owned();
+                    dirty = true;
+                }
+            }
+            row.label("Missing sentinels:");
+            let mr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0))
+            });
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &mr,
+                "import_paste.input.missing_tokens",
+                "textbox",
+                "Missing Sentinels",
+                Some(state.missing_tokens_draft.clone()),
+                true,
+            );
+            if mr.changed() {
+                state.preset_saved_feedback = false;
+            }
+        });
+    }
+
+    if dirty {
+        state.preset_saved_feedback = false;
+        state.parse_error = None;
+        cx.wiz_dirty = true;
+    }
+    if let Some(err) = &state.parse_error {
+        ui.add_space(4.0);
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
+}
+
+fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+    let mut dirty = false;
+    row.label("Header rows:");
+    for n in [0_usize, 1, 2, 3] {
+        let active = wiz.header_rows == n;
+        let lbl = n.to_string();
+        let hrn = choice_pill(row, tokens, &lbl, active, true);
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &hrn,
+            &format!("import_paste.header_rows.{n}"),
+            "radio",
+            &format!("{n} header row(s)"),
+            Some(active.to_string()),
+            true,
+        );
+        if hrn.clicked() {
+            let w = wiz.to_mut();
+            w.header_rows = n;
+            w.placement.propagate_title_header = n > 0;
+            dirty = true;
+        }
+    }
+    dirty
+}
+
+fn validate_and_load_xlsx_path(wiz: &mut ImportState, path_policy: &curvebook_engine::ExternalPathPolicy) {
+    let trimmed = wiz.file_path.trim().to_owned();
+    if trimmed.is_empty() {
+        wiz.load_error = Some(String::from("Enter an `.xlsx` file path before loading worksheets."));
+        return;
+    }
+    wiz.file_path = trimmed;
+    if wiz.load_xlsx_from_path_str_with_policy(path_policy).is_err() {
+        wiz.xlsx_sheets.clear();
+    }
+}
+
+fn render_source_xlsx_controls(
+    ui: &mut Ui,
+    wiz: &mut Cow<'_, ImportState>,
+    state: &mut ImportWizardEguiState,
+    path_policy: &curvebook_engine::ExternalPathPolicy,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    avail_w: f32,
+) -> bool {
+    let mut dirty = false;
+    let external_paths_allowed = !matches!(path_policy, curvebook_engine::ExternalPathPolicy::RejectExternal);
+    let locale = tokens.locale;
+    ui.horizontal_wrapped(|row| {
+        row.label("Workbook Path:");
+        let mut path_draft = wiz.file_path.clone();
+        let pr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add_enabled(
+                external_paths_allowed,
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut path_draft)
+                    .hint_text("/path/to/workbook.xlsx")
+                    .desired_width((avail_w - 200.0).max(160.0)),
+            )
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &pr,
+            "import_paste.input.path",
+            "textbox",
+            "XLSX Workbook Path",
+            Some(path_draft.clone()),
+            external_paths_allowed,
+        );
+        if pr.changed() {
+            let w = wiz.to_mut();
+            w.file_path = path_draft;
+            w.load_error = None;
+            dirty = true;
+        }
+        let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
+        let load_btn = row.add_enabled(
+            load_enabled,
+            crate::egui_shell::ui_kit::egui_button(row, "Load Sheets", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+        );
+        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
+        if load_btn.clicked() && load_enabled {
+            validate_and_load_xlsx_path(wiz.to_mut(), path_policy);
+            dirty = true;
+        }
+    });
+    if !external_paths_allowed {
+        ui.label(RichText::new("External host file paths are disabled by the active security policy.").color(tokens.error).small());
+    }
+
+    if let Some(err) = &wiz.load_error {
+        ui.label(RichText::new(err).color(tokens.error).small());
+    }
+
+    ui.horizontal_wrapped(|row| {
+        if render_header_rows_selector(row, wiz, tokens, meta) {
+            dirty = true;
+        }
+        row.separator();
+        let mut has_row_titles = wiz.has_row_titles;
+        let r_titles = row.checkbox(&mut has_row_titles, "First col is row titles");
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &r_titles,
+            "import_wizard.xlsx.row_titles",
+            "checkbox",
+            "XLSX First Column Row Titles",
+            Some(has_row_titles.to_string()),
+            true,
+        );
+        if r_titles.changed() {
+            wiz.to_mut().has_row_titles = has_row_titles;
+            dirty = true;
+        }
+        let mut merge = wiz.destination == SpreadsheetImportDestination::AddToCurrentProject;
+        let r_merge = row.checkbox(&mut merge, "Merge into current project");
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &r_merge,
+            "import_wizard.xlsx.merge",
+            "checkbox",
+            "Merge XLSX Worksheets",
+            Some(merge.to_string()),
+            true,
+        );
+        if r_merge.changed() {
+            wiz.to_mut().destination =
+                if merge { SpreadsheetImportDestination::AddToCurrentProject } else { SpreadsheetImportDestination::OpenAsNewProject };
+            dirty = true;
+        }
+    });
+
+    ui.horizontal_wrapped(|row| {
+        row.label(tr(locale, "import.xlsx.cell_range"));
+        let mut cell_range_draft = wiz.cell_range.clone();
+        let cr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut cell_range_draft).hint_text("B4:M11").desired_width(104.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &cr,
+            "import_wizard.xlsx.cell_range",
+            "textbox",
+            tr(locale, "import.xlsx.cell_range"),
+            Some(cell_range_draft.clone()),
+            true,
+        );
+        if cr.changed() {
+            let w = wiz.to_mut();
+            w.cell_range = cell_range_draft;
+            w.load_error = None;
+            dirty = true;
+        }
+
+        row.label(tr(locale, "import.xlsx.skip_rows"));
+        let sr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &sr,
+            "import_wizard.xlsx.skip_rows",
+            "textbox",
+            tr(locale, "import.xlsx.skip_rows"),
+            Some(state.xlsx_skip_rows_draft.clone()),
+            true,
+        );
+        if sr.changed() {
+            wiz.to_mut().skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
+            dirty = true;
+        }
+
+        let mut fill_merged = wiz.reshape.fill_merged_cells;
+        let fm = row.checkbox(&mut fill_merged, tr(locale, "import.xlsx.fill_merged"));
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &fm,
+            "import_wizard.xlsx.fill_merged_cells",
+            "checkbox",
+            tr(locale, "import.xlsx.fill_merged"),
+            Some(fill_merged.to_string()),
+            true,
+        );
+        if fm.changed() {
+            wiz.to_mut().reshape.fill_merged_cells = fill_merged;
+            dirty = true;
+        }
+    });
+
+    ui.horizontal_wrapped(|row| {
+        let count = wiz.xlsx_sheets.len();
+        let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
+        row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
+        let all_btn = row.add_enabled(
+            count > 0,
+            crate::egui_shell::ui_kit::egui_button(row, "Select All", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+        );
+        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0);
+        if all_btn.clicked() && count > 0 {
+            for s in &mut wiz.to_mut().xlsx_sheets {
+                s.selected = true;
+            }
+            dirty = true;
+        }
+        let none_btn = row.add_enabled(
+            count > 0,
+            crate::egui_shell::ui_kit::egui_button(row, "Select None", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+        );
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &none_btn,
+            "import_wizard.xlsx.select_none",
+            "button",
+            "Deselect All Worksheets",
+            None,
+            count > 0,
+        );
+        if none_btn.clicked() && count > 0 {
+            for s in &mut wiz.to_mut().xlsx_sheets {
+                s.selected = false;
+            }
+            dirty = true;
+        }
+    });
+
+    if wiz.xlsx_sheets.is_empty() {
+        ui.label(
+            RichText::new("Load an `.xlsx` file above (or omit sheet selection to import all visible worksheets by path).")
+                .color(tokens.text_muted)
+                .small(),
+        );
+    } else {
+        let mut toggled: Option<(usize, bool)> = None;
+        egui::ScrollArea::vertical().id_salt("import_wizard_xlsx_sheets").max_height(130.0).show(ui, |list| {
+            for (pos, sheet) in wiz.xlsx_sheets.iter().enumerate() {
+                let label =
+                    if sheet.rows > 0 || sheet.cols > 0 { format!("{} ({} × {})", sheet.name, sheet.rows, sheet.cols) } else { sheet.name.clone() };
+                let mut sel = sheet.selected;
+                let cb = list.checkbox(&mut sel, &label);
+                FormCtx::modal(list, tokens, meta).record_modal(
+                    &cb,
+                    &format!("import_wizard.xlsx_sheet.{pos}"),
+                    "checkbox",
+                    &label,
+                    Some(sel.to_string()),
+                    true,
+                );
+                if cb.changed() {
+                    toggled = Some((pos, sel));
+                }
+            }
+        });
+        if let Some((pos, sel)) = toggled
+            && let Some(sheet) = wiz.to_mut().xlsx_sheets.get_mut(pos)
+        {
+            sheet.selected = sel;
+            dirty = true;
+        }
+    }
+    dirty
+}

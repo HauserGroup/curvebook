@@ -6,7 +6,8 @@
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $ReleaseDir,
-  [Parameter(Mandatory = $true)] [ValidateSet('x64', 'arm64')] [string] $Arch
+  [Parameter(Mandatory = $true)] [ValidateSet('x64', 'arm64')] [string] $Arch,
+  [switch] $RequireSigned
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -86,8 +87,26 @@ function Invoke-GuiExe {
   }
 }
 
+function Assert-SignedFile {
+  param(
+    [Parameter(Mandatory = $true)] [string] $FilePath
+  )
+  $sig = Get-AuthenticodeSignature -LiteralPath $FilePath
+  if ($sig.Status -ne 'Valid') {
+    throw "Authenticode signature check failed for '$FilePath': Status=$($sig.Status) ($($sig.StatusMessage))."
+  }
+  if ($null -eq $sig.TimeStamperCertificate) {
+    throw "Authenticode signature on '$FilePath' is missing an RFC 3161 timestamp."
+  }
+  Write-Host "==> verified Authenticode signature on $FilePath (Subject=$($sig.SignerCertificate.Subject); Timestamp=$($sig.TimeStamperCertificate.Subject))"
+}
+
 $installed = $false
 try {
+  if ($RequireSigned) {
+    Assert-SignedFile -FilePath $msiPath
+  }
+
   Write-Host "==> installing $msiPath (silent per-user)"
   Invoke-MsiExec -Arguments @('/i', "`"$msiPath`"", '/qn', '/norestart', '/l*v', "`"$installLog`"") -LogPath $installLog -Label 'msiexec install'
   $installed = $true
@@ -113,6 +132,11 @@ try {
   }
   if (-not (Test-Path -LiteralPath $cliExe)) {
     throw "Installed curvebook-cli.exe not found at '$cliExe'."
+  }
+
+  if ($RequireSigned) {
+    Assert-SignedFile -FilePath $guiExe
+    Assert-SignedFile -FilePath $cliExe
   }
 
   Write-Host "==> smoke-testing installed desktop executable ($guiExe)"

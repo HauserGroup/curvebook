@@ -64,7 +64,7 @@ pub use ode::{OdeFitBudgetOverrideGuard, enter_ode_fit_budget_override};
 pub(crate) use ode::{enter_ode_fit_budget, ode_fit_budget_exceeded};
 pub(crate) use parser::parse_expr_collecting_locs;
 pub(crate) use statements::{
-    DslSection, is_valid_ident, join_continued_lines, parse_dataset_prefix, parse_section_header, split_top_level_assignment,
+    DslSection, expr_references_y, is_valid_ident, join_continued_lines, parse_dataset_prefix, parse_section_header, split_top_level_assignment,
 };
 #[doc(hidden)]
 pub use vm::{ExplicitFitBudgetOverrideGuard, enter_explicit_fit_budget_override};

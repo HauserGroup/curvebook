@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 128
+Registered commands: 129
 
 ## Project & Files (`project`)
 
@@ -304,6 +304,14 @@ Registered commands: 128
 - **Beginner note:** Reshape a data table into another structure, previewing any lossy changes before applying.
 - **Parameters:** `allow_lossy` (boolean|null), `preview_only` (boolean|null), `sheet_id*` (string), `target_kind*` (string)
 
+### `table.duplicateColumn` — Duplicate Column
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Edit/Duplicate Column`
+- **Summary:** Duplicate an existing data set, cohort, group, or variable column in-place without materializing per-cell payloads.
+- **Beginner note:** Append a copy of an existing column, preserving values, exclusions, and subcolumn titles.
+- **Parameters:** `col*` (integer), `sheet_id*` (string), `title` (string|null)
+
 ### `table.excludeCells` — Exclude Cells
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -544,7 +552,7 @@ Registered commands: 128
 - **Menu:** `Edit/Set X Values`
 - **Summary:** Set one or more X or elapsed-time column cells on an XY or Survival table.
 - **Beginner note:** Fill or edit values in the X (or Survival time) column.
-- **Parameters:** `decimal_separator` (string|null), `edits` (array|null), `excluded` (boolean|null), `parse_asterisk_exclusion` (boolean|null), `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `subcol` (integer|null), `value` (any), `values` (array|null)
+- **Parameters:** `clear_range` (any), `decimal_separator` (string|null), `edits` (array|null), `excluded` (boolean|null), `parse_asterisk_exclusion` (boolean|null), `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `subcol` (integer|null), `value` (any), `values` (array|null)
 
 ### `table.simulateDistributions` — Simulate Distributions
 

@@ -682,16 +682,45 @@ pub fn font_diagnostics(locale: &str) -> FontDiagnostics {
 #[derive(Debug, Clone)]
 struct FontFaceEntry {
     name: String,
-    bytes: std::sync::Arc<[u8]>,
+    bytes: std::sync::Arc<Vec<u8>>,
     sfnt_offset: usize,
 }
 
-fn collect_font_entries(path: &str, bytes: Vec<u8>, out: &mut Vec<FontFaceEntry>) {
-    let offsets: Vec<usize> = curvebook_text::TrueTypeFont::parse_collection(&bytes).into_iter().map(|(off, _)| off).collect();
+const MAX_GLYPH_FACE_CACHE_ENTRIES: usize = 4096;
+
+#[derive(Clone)]
+struct GlyphFaceCache(std::sync::Arc<curvebook_platform::sync::Mutex<std::collections::HashMap<char, Option<usize>>>>);
+
+impl GlyphFaceCache {
+    fn new() -> Self {
+        Self(std::sync::Arc::new(curvebook_platform::sync::Mutex::named("fontbook_glyph_face_cache", std::collections::HashMap::new())))
+    }
+
+    fn get(&self, ch: char) -> Option<Option<usize>> {
+        self.0.lock().ok().and_then(|guard| guard.get(&ch).copied())
+    }
+
+    fn insert(&self, ch: char, face_idx: Option<usize>) {
+        if let Ok(mut guard) = self.0.lock() {
+            if guard.len() >= MAX_GLYPH_FACE_CACHE_ENTRIES {
+                guard.clear();
+            }
+            guard.insert(ch, face_idx);
+        }
+    }
+}
+
+impl std::fmt::Debug for GlyphFaceCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlyphFaceCache").finish_non_exhaustive()
+    }
+}
+
+fn collect_font_entries_shared(path: &str, shared: std::sync::Arc<Vec<u8>>, out: &mut Vec<FontFaceEntry>) {
+    let offsets: Vec<usize> = curvebook_text::TrueTypeFont::parse_collection(&shared).into_iter().map(|(off, _)| off).collect();
     if offsets.is_empty() {
         return;
     }
-    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
     let multi = offsets.len() > 1;
     for (idx, sfnt_offset) in offsets.into_iter().enumerate() {
         let name = if multi && idx > 0 { format!("{path}#{idx}") } else { path.to_owned() };
@@ -699,11 +728,17 @@ fn collect_font_entries(path: &str, bytes: Vec<u8>, out: &mut Vec<FontFaceEntry>
     }
 }
 
+fn collect_font_entries(path: &str, bytes: Vec<u8>, out: &mut Vec<FontFaceEntry>) {
+    let shared: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(bytes);
+    collect_font_entries_shared(path, shared, out);
+}
+
 /// In-memory TrueType/OpenType font collection combining embedded fallbacks and optional
 /// host system font faces for multi-script glyph shaping and rasterization.
 #[derive(Debug, Clone)]
 pub struct FontBook {
     faces: Vec<FontFaceEntry>,
+    glyph_face_cache: GlyphFaceCache,
 }
 
 impl Default for FontBook {
@@ -720,15 +755,15 @@ impl FontBook {
         if crate::bundled_fonts_enabled() && curvebook_text::has_bundled_fonts_feature() {
             for &(name, bytes) in curvebook_text::BUNDLED_FONTS {
                 if !name.is_empty() && curvebook_text::TrueTypeFont::parse(bytes).is_some() {
-                    faces.push(FontFaceEntry { name: name.to_owned(), bytes: std::sync::Arc::from(bytes), sfnt_offset: 0 });
+                    faces.push(FontFaceEntry { name: name.to_owned(), bytes: std::sync::Arc::new(bytes.to_vec()), sfnt_offset: 0 });
                 }
             }
         }
         let minimal = curvebook_text::build_minimal_truetype_font();
         if curvebook_text::TrueTypeFont::parse(&minimal).is_some() {
-            faces.push(FontFaceEntry { name: String::from("CurveBook Minimal Fallback"), bytes: std::sync::Arc::from(minimal), sfnt_offset: 0 });
+            faces.push(FontFaceEntry { name: String::from("CurveBook Minimal Fallback"), bytes: std::sync::Arc::new(minimal), sfnt_offset: 0 });
         }
-        Self { faces }
+        Self { faces, glyph_face_cache: GlyphFaceCache::new() }
     }
 
     /// Construct a [`FontBook`] probing optional `CURVEBOOK_FONTS_DIR` and standard host OS system
@@ -736,61 +771,41 @@ impl FontBook {
     /// fallback faces.
     #[must_use]
     pub fn with_system_and_fallback() -> Self {
-        const HOST_CANDIDATE_PATHS: &[&str] = &[
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "/System/Library/Fonts/Supplemental/Courier New.ttf",
-            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
-            "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
-            "/System/Library/Fonts/Monaco.ttf",
-            "/System/Library/Fonts/Geneva.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-            "C:\\Windows\\Fonts\\arial.ttf",
-            "C:\\Windows\\Fonts\\consola.ttf",
-        ];
         let mut book = Self::with_embedded_fallback();
-        let _ = book.load_host_font_paths(HOST_CANDIDATE_PATHS);
+        let mut host_entries = Vec::new();
+        for font in crate::font_discovery::cached_host_fonts() {
+            collect_font_entries_shared(&font.label, std::sync::Arc::clone(&font.bytes), &mut host_entries);
+        }
+        if !host_entries.is_empty() {
+            book.faces.splice(0..0, host_entries);
+        }
         let _ = book.load_env_fonts_dir();
         book
     }
 
-    /// Probe `.ttf` / `.otf` files from `CURVEBOOK_FONTS_DIR` when set on native targets.
+    /// Probe `.ttf` / `.otf` / `.ttc` / `.otc` files from `CURVEBOOK_FONTS_DIR` when set on native targets,
+    /// using the shared manifest + bounded recursive discovery pipeline (`CB-407`, `CB-436`, `CB-488`).
     pub fn load_env_fonts_dir(&mut self) -> usize {
-        let Some(dir_os) = std::env::var_os("CURVEBOOK_FONTS_DIR") else {
+        let Some(dir_os) = std::env::var_os("CURVEBOOK_FONTS_DIR").filter(|v| !v.is_empty()) else {
             return 0;
         };
-        let Ok(entries) = std::fs::read_dir(std::path::Path::new(&dir_os)) else {
-            return 0;
-        };
-        let mut paths = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_font = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("ttc"));
-            if is_font && let Some(s) = path.to_str() {
-                paths.push(s.to_owned());
-            }
+        self.load_env_fonts_from_dir(std::path::Path::new(&dir_os))
+    }
+
+    /// Probe bounded SFNT font files from an explicit override directory (supporting `fonts/manifest.txt`,
+    /// `manifest.txt`, and bounded recursive traversal with symlink containment checks).
+    pub fn load_env_fonts_from_dir(&mut self, dir: &std::path::Path) -> usize {
+        let discovered = crate::font_discovery::discover_env_fonts_in_dir(dir);
+        let mut prepended = Vec::new();
+        for font in discovered {
+            collect_font_entries_shared(&font.label, font.bytes, &mut prepended);
         }
-        paths.sort();
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        self.load_host_font_paths(&refs)
+        let loaded = prepended.len();
+        if loaded > 0 {
+            self.faces.splice(0..0, prepended);
+            self.glyph_face_cache = GlyphFaceCache::new();
+        }
+        loaded
     }
 
     /// Parse and prepend a single SFNT or `.ttc` TrueType collection from raw `bytes`,
@@ -801,24 +816,31 @@ impl FontBook {
         let count = out.len();
         if count > 0 {
             self.faces.splice(0..0, out);
+            self.glyph_face_cache = GlyphFaceCache::new();
         }
         count
     }
 
     /// Read and register valid SFNT/TrueType or `.ttc` collection faces from explicit `paths`,
-    /// prepending them ahead of fallbacks.
+    /// prepending them ahead of fallbacks within bounded file-count and aggregate byte budgets.
     pub fn load_host_font_paths(&mut self, paths: &[&str]) -> usize {
-        const MAX_HOST_FONT_BYTES: usize = 64 * 1024 * 1024;
         let mut prepended = Vec::new();
+        let mut files_loaded = 0usize;
+        let mut remaining_budget = crate::font_discovery::MAX_TOTAL_FONT_BYTES;
         for &path in paths {
-            let Ok(bytes) = curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(path), MAX_HOST_FONT_BYTES) else {
+            if files_loaded >= crate::font_discovery::MAX_ENV_FONT_FILES || remaining_budget == 0 {
+                break;
+            }
+            let Some(bytes) = crate::font_discovery::read_font_bytes_bounded(std::path::Path::new(path), &mut remaining_budget, false) else {
                 continue;
             };
-            collect_font_entries(path, bytes, &mut prepended);
+            files_loaded += 1;
+            collect_font_entries_shared(path, bytes, &mut prepended);
         }
         let loaded = prepended.len();
         if loaded > 0 {
             self.faces.splice(0..0, prepended);
+            self.glyph_face_cache = GlyphFaceCache::new();
         }
         loaded
     }
@@ -847,7 +869,7 @@ impl FontBook {
     /// Raw `(face_name, sfnt_bytes)` slices in priority order.
     #[must_use]
     pub fn raw_faces(&self) -> Vec<(&str, &[u8])> {
-        self.faces.iter().map(|entry| (entry.name.as_str(), entry.bytes.as_ref())).collect()
+        self.faces.iter().map(|entry| (entry.name.as_str(), entry.bytes.as_slice())).collect()
     }
 
     /// Stable FNV-1a fingerprint over loaded face names, byte lengths, and SFNT offsets.
@@ -890,7 +912,7 @@ impl FontBook {
         let is_rtl = curvebook_text::is_rtl_locale(locale);
         let direction = if is_rtl { curvebook_text::TextDirection::Rtl } else { curvebook_text::TextDirection::Ltr };
         let visual = curvebook_text::reorder_visual_bidi(text, direction);
-        let parsed = self.parsed_faces();
+        let mut parsed_slots: Vec<Option<Option<curvebook_text::TrueTypeFont<'_>>>> = vec![None; self.faces.len()];
 
         let page_w = f64::from(spec.width_px.max(1)) * 72.0 / f64::from(spec.dpi.max(1));
         let page_h = f64::from(spec.height_px.max(1)) * 72.0 / f64::from(spec.dpi.max(1));
@@ -904,7 +926,7 @@ impl FontBook {
             if ch.is_control() {
                 continue;
             }
-            if let Some((adv, path)) = first_ttf_glyph_path(&parsed, ch, pen_x, baseline_y, font_size_pt) {
+            if let Some((adv, path)) = self.first_ttf_glyph_path_lazy(&mut parsed_slots, ch, pen_x, baseline_y, font_size_pt) {
                 if !path.commands.is_empty() {
                     scene.primitives.push(curvebook_chart::ScenePrimitive::Path {
                         path,
@@ -933,19 +955,38 @@ impl FontBook {
         let img = curvebook_render::render_scene(&scene, spec)?;
         Ok((ttf_mapped, img))
     }
-}
-
-fn first_ttf_glyph_path(
-    faces: &[(&str, curvebook_text::TrueTypeFont<'_>)],
-    ch: char,
-    pen_x: f64,
-    baseline_y: f64,
-    font_size_pt: f64,
-) -> Option<(f64, curvebook_chart::Path2D)> {
-    let (_, ttf) = faces.iter().find(|(_, f)| f.glyph_id(ch).is_some())?;
-    let cmds = curvebook_text::glyph_paths::outline_ttf_glyph(ttf, ch, pen_x, baseline_y, font_size_pt, false)?;
-    let adv = ttf.advance_em(ch).unwrap_or(0.55) * font_size_pt;
-    Some((adv, glyph_cmds_to_path(&cmds)))
+    fn first_ttf_glyph_path_lazy<'a>(
+        &'a self,
+        parsed_slots: &mut [Option<Option<curvebook_text::TrueTypeFont<'a>>>],
+        ch: char,
+        pen_x: f64,
+        baseline_y: f64,
+        font_size_pt: f64,
+    ) -> Option<(f64, curvebook_chart::Path2D)> {
+        let face_idx = if let Some(cached) = self.glyph_face_cache.get(ch) {
+            cached?
+        } else {
+            let mut found = None;
+            for (idx, entry) in self.faces.iter().enumerate() {
+                let slot = parsed_slots.get_mut(idx)?;
+                let parsed = slot.get_or_insert_with(|| curvebook_text::TrueTypeFont::parse_at(&entry.bytes, entry.sfnt_offset));
+                if let Some(ttf) = parsed.as_ref()
+                    && ttf.glyph_id(ch).is_some()
+                {
+                    found = Some(idx);
+                    break;
+                }
+            }
+            self.glyph_face_cache.insert(ch, found);
+            found?
+        };
+        let entry = self.faces.get(face_idx)?;
+        let slot = parsed_slots.get_mut(face_idx)?;
+        let ttf = slot.get_or_insert_with(|| curvebook_text::TrueTypeFont::parse_at(&entry.bytes, entry.sfnt_offset)).as_ref()?;
+        let cmds = curvebook_text::glyph_paths::outline_ttf_glyph(ttf, ch, pen_x, baseline_y, font_size_pt, false)?;
+        let adv = ttf.advance_em(ch).unwrap_or(0.55) * font_size_pt;
+        Some((adv, glyph_cmds_to_path(&cmds)))
+    }
 }
 
 fn glyph_cmds_to_path(cmds: &[curvebook_text::GlyphOutlineCmd]) -> curvebook_chart::Path2D {

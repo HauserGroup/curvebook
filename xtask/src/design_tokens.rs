@@ -12,7 +12,7 @@ pub const MAX_RAW_SIZE_PAIRS: usize = 169;
 
 const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
 const TOKENS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/tokens.rs";
-const UI_KIT_REL: &str = "crates/ui-egui/src/egui_shell/ui_kit/mod.rs";
+const UI_KIT_DIR_PREFIX: &str = "crates/ui-egui/src/egui_shell/ui_kit/";
 const EXEMPT_MARKER: &str = concat!("design-token-", "exempt:");
 const BARE_EXEMPT_MARKER: &str = concat!("design-token-", "exempt");
 const POPUP_EXEMPT_MARKER: &str = concat!("popup-size-", "exempt:");
@@ -97,9 +97,10 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         if !has_word(POPUP_PRIMITIVE_FILES, rel) {
             find_unconstrained_area_popups(rel, &prod_code, &toks, &line_starts, &popup_exempt_lines, &mut report.unconstrained_area_popups);
         }
-        let link_button_span = (rel == UI_KIT_REL).then(|| find_fn_span(&prod_code, &toks, "link_button")).flatten();
+        let in_ui_kit = rel.starts_with(UI_KIT_DIR_PREFIX);
+        let link_button_span = in_ui_kit.then(|| find_fn_span(&prod_code, &toks, "link_button")).flatten();
         find_unauthorized_blue_text(rel, &prod_code, &toks, &line_starts, &blue_exempt_lines, link_button_span, &mut report.unauthorized_blue_text);
-        if rel != UI_KIT_REL {
+        if !in_ui_kit {
             find_raw_singleline_text_edits(rel, &toks, &line_starts, &mut report.raw_singleline_text_edits);
         }
         report.tokens_mod_raw_colors += tokens_mod_colors;

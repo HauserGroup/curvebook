@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Authenticode-sign files with signtool, using whichever signing material is configured.
+  Authenticode-sign files using whichever signing material is configured
+  (PFX certificate, Azure Trusted Signing, or Certum Cloud / SimplySign via Jsign).
 #>
 param(
   [switch] $RequireSigning,
@@ -18,11 +19,15 @@ function Find-SignTool {
   $onPath = Get-Command signtool.exe -ErrorAction SilentlyContinue
   if ($onPath) { return $onPath.Source }
   $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-  $found = Get-ChildItem -Path $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-    Sort-Object FullName -Descending | Select-Object -First 1
-  if (-not $found) { throw 'signtool.exe not found (install the Windows SDK)' }
-  return $found.FullName
+  $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+  $preferredArches = if ($hostArch -eq 'arm64') { @('arm64', 'x64') } else { @('x64') }
+  foreach ($arch in $preferredArches) {
+    $found = Get-ChildItem -Path $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match "\\$arch\\signtool\.exe$" } |
+      Sort-Object FullName -Descending | Select-Object -First 1
+    if ($found) { return $found.FullName }
+  }
+  throw 'signtool.exe not found (install the Windows SDK)'
 }
 
 function Invoke-SignTool([string[]] $Arguments) {
@@ -30,17 +35,62 @@ function Invoke-SignTool([string[]] $Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "signtool $($Arguments[0]) failed with exit code $LASTEXITCODE" }
 }
 
+function Resolve-CertumTotpSeed([string] $Raw) {
+  $trimmed = $Raw.Trim()
+  if ($trimmed -match '^otpauth://') {
+    $uri = [System.Uri]$trimmed
+    $query = $uri.Query.TrimStart('?')
+    $secret = $null
+    foreach ($pair in ($query -split '&')) {
+      $kv = $pair -split '=', 2
+      if ($kv.Count -eq 2 -and $kv[0].Equals('secret', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $secret = [System.Uri]::UnescapeDataString($kv[1])
+        break
+      }
+    }
+    if ([string]::IsNullOrWhiteSpace($secret)) {
+      throw 'CERTUM_TOTP_SECRET otpauth:// URI does not contain a secret= parameter'
+    }
+    $trimmed = $secret
+  }
+  $normalized = ($trimmed -replace '[\s-]', '').ToUpperInvariant()
+  if ([string]::IsNullOrWhiteSpace($normalized) -or $normalized -notmatch '^[A-Z2-7]+=*$') {
+    throw 'CERTUM_TOTP_SECRET must be a valid Base32 TOTP seed or otpauth:// URI'
+  }
+  return $normalized
+}
+
+function Assert-AuthenticodeSigned([string[]] $TargetFiles) {
+  Invoke-SignTool (@('verify', '/pa', '/v') + $TargetFiles)
+  foreach ($file in $TargetFiles) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $file
+    if ($sig.Status -ne 'Valid') {
+      throw "Get-AuthenticodeSignature failed for ${file}: Status=$($sig.Status) ($($sig.StatusMessage))"
+    }
+    if ($null -eq $sig.TimeStamperCertificate) {
+      throw "Signed file lacks an RFC 3161 timestamp counter-signature: $file"
+    }
+    Write-Output "Verified Authenticode signature on ${file}: Subject=$($sig.SignerCertificate.Subject); Timestamp=$($sig.TimeStamperCertificate.Subject)"
+  }
+}
+
 $Files = $Files | ForEach-Object { (Resolve-Path $_).Path }
-$haveCert = [bool]$env:WINDOWS_CERTIFICATE
+$haveCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE)
 $azureVars = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE'
-$haveAzure = -not ($azureVars | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+$haveAzure = -not ($azureVars | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
+$hasCertumEmail = -not [string]::IsNullOrWhiteSpace($env:CERTUM_EMAIL)
+$hasCertumSecret = -not [string]::IsNullOrWhiteSpace($env:CERTUM_TOTP_SECRET)
+$haveCertum = $hasCertumEmail -and $hasCertumSecret
+if ($hasCertumEmail -xor $hasCertumSecret) {
+  throw 'Partial Certum Cloud configuration: both CERTUM_EMAIL and CERTUM_TOTP_SECRET must be set'
+}
 
 $enforceSigning = $RequireSigning -or ($env:CURVEBOOK_REQUIRE_WINDOWS_SIGNING -match '^(1|true|yes)$')
-if (-not $haveCert -and -not $haveAzure) {
+if (-not $haveCert -and -not $haveAzure -and -not $haveCertum) {
   if ($enforceSigning) {
-    throw "Windows signing is required (-RequireSigning / CURVEBOOK_REQUIRE_WINDOWS_SIGNING), but neither WINDOWS_CERTIFICATE nor AZURE_* signing secrets are set"
+    throw "Windows signing is required (-RequireSigning / CURVEBOOK_REQUIRE_WINDOWS_SIGNING), but none of WINDOWS_CERTIFICATE, AZURE_*, or CERTUM_EMAIL/CERTUM_TOTP_SECRET signing secrets are set"
   }
-  Write-Warn "Windows signing secrets not set (WINDOWS_CERTIFICATE or AZURE_*): leaving unsigned: $($Files -join ', ')"
+  Write-Warn "Windows signing secrets not set (WINDOWS_CERTIFICATE, AZURE_*, or CERTUM_*): leaving unsigned: $($Files -join ', ')"
   exit 0
 }
 
@@ -75,7 +125,7 @@ try {
     $ts = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
     Invoke-SignTool ($common + @('/tr', $ts, '/sha1', $importedCert.Thumbprint) + $Files)
   }
-  else {
+  elseif ($haveAzure) {
     Write-Output "Signing with Azure Trusted Signing ($env:AZURE_SIGNING_ACCOUNT / $env:AZURE_CERT_PROFILE): $($Files -join ', ')"
     $trustedSigningVersion = '1.0.95'
     $trustedSigningSha256 = '3bfcf1e0a3cb42af1692f0a8ed45c15de070c2de86f28a59b2795d904d8a920f'
@@ -99,7 +149,83 @@ try {
     $ts = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.acs.microsoft.com' }
     Invoke-SignTool ($common + @('/tr', $ts, '/dlib', $dlib.FullName, '/dmdf', $metadata) + $Files)
   }
-  Invoke-SignTool (@('verify', '/pa', '/v') + $Files)
+  else {
+    Write-Output "Signing with Certum Code Signing in the Cloud (Jsign CERTUMCLOUD): $($Files -join ', ')"
+    $java = Get-Command java -ErrorAction SilentlyContinue
+    if (-not $java) { throw 'java not found on PATH (required for Certum Cloud signing via Jsign)' }
+    $jsignJar = $env:JSIGN_JAR
+    if ([string]::IsNullOrWhiteSpace($jsignJar) -or -not (Test-Path -LiteralPath $jsignJar)) {
+      throw "JSIGN_JAR is not set or does not exist ('$jsignJar'); required for Certum Cloud signing"
+    }
+    $seed = Resolve-CertumTotpSeed $env:CERTUM_TOTP_SECRET
+    $cacheDir = if (-not [string]::IsNullOrWhiteSpace($env:CURVEBOOK_JSIGN_CACHE_DIR)) {
+      $env:CURVEBOOK_JSIGN_CACHE_DIR
+    } else {
+      Join-Path $tmp 'jsign-cache'
+    }
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+    $ts = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://time.certum.pl,http://timestamp.digicert.com' }
+    $jsignArgs = @(
+      "-Djsign.cachedir=$cacheDir",
+      '-jar', $jsignJar,
+      '--storetype', 'CERTUMCLOUD',
+      '--storepass', 'env:CURVEBOOK_JSIGN_STOREPASS',
+      '--alg', 'SHA-256',
+      '--tsaurl', $ts,
+      '--tsmode', 'RFC3161',
+      '--tsretries', '3',
+      '--tsretrywait', '5',
+      '--name', 'CurveBook',
+      '--url', 'https://github.com/HauserGroup/curvebook',
+      '--verbose'
+    )
+    if (-not [string]::IsNullOrWhiteSpace($env:CERTUM_CARD)) {
+      $jsignArgs += @('--keystore', $env:CERTUM_CARD.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:CERTUM_ALIAS)) {
+      $jsignArgs += @('--alias', $env:CERTUM_ALIAS.Trim())
+    }
+    $jsignArgs += $Files
+
+    $prevStorePass = [Environment]::GetEnvironmentVariable('CURVEBOOK_JSIGN_STOREPASS')
+    try {
+      # Pass email|seed strictly through an environment variable so secrets never appear in argv.
+      [Environment]::SetEnvironmentVariable('CURVEBOOK_JSIGN_STOREPASS', "$($env:CERTUM_EMAIL.Trim())|$seed")
+      $signed = $false
+      for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+          $output = & $java.Source @jsignArgs 2>&1
+          $exitCode = $LASTEXITCODE
+        }
+        finally {
+          $ErrorActionPreference = $prevEap
+        }
+        foreach ($line in $output) { Write-Output "$line" }
+        if ($exitCode -eq 0) {
+          $signed = $true
+          break
+        }
+        $joined = ($output | ForEach-Object { "$_" }) -join "`n"
+        if ($attempt -eq 1 -and $joined -match 'already been used|authentication failed') {
+          $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $waitSec = [int](30 - ($epoch % 30)) + 2
+          Write-Output "Certum one-time password slot may have already been consumed; waiting ${waitSec}s for the next 30s TOTP window and retrying once..."
+          Start-Sleep -Seconds $waitSec
+          continue
+        }
+        throw "jsign CERTUMCLOUD signing failed with exit code $exitCode"
+      }
+      if (-not $signed) {
+        throw 'jsign CERTUMCLOUD signing did not complete'
+      }
+    }
+    finally {
+      [Environment]::SetEnvironmentVariable('CURVEBOOK_JSIGN_STOREPASS', $prevStorePass)
+    }
+  }
+  Assert-AuthenticodeSigned $Files
 }
 finally {
   if ($null -ne $importedStore -and $null -ne $importedCert) {

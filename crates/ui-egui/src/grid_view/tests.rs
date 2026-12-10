@@ -272,3 +272,56 @@ fn audit_14_conditional_aggregate_hints_match_evaluator_arg_order() {
     assert_eq!(cond_sum.cells[0].active_number(), Some(1.0));
     assert_eq!(cond_sum.cells[1].active_number(), Some(1.0));
 }
+
+#[test]
+fn localized_draft_formatting_and_x_append_preserve_comma_decimal_values() {
+    use crate::i18n::LocalePreset;
+    let de = LocalePreset::for_locale("de");
+    assert_eq!(crate::grid_view::format_localized_draft_f64(0.7075, &de), "0,7075");
+    assert_eq!(crate::grid_view::format_localized_draft_f64(1.125, &de), "1,125");
+    assert_eq!(crate::grid_view::format_localized_draft_f64(12.345, &de), "12,345");
+    for v in [0.7075_f64, 1.125, 12.345, -0.5] {
+        let draft = crate::grid_view::format_localized_draft_f64(v, &de);
+        let parsed = crate::grid_view::parse_localized_number_input(&draft, &de).expect("comma-decimal draft must parse");
+        assert!((parsed - v).abs() < 1e-12, "round-trip mismatch for {v}: draft={draft}, parsed={parsed}");
+    }
+    // CB-394: appending digits to an existing X cell under de-DE must not scale by 1000x
+    let existing = crate::grid_view::cell_existing_text(Some(&Cell::number(1.1)), &de);
+    assert_eq!(existing, "1,1");
+    let appended = format!("{existing}23");
+    let parsed = crate::grid_view::parse_grid_scalar_value(&appended, &de);
+    assert_eq!(parsed, serde_json::json!(1.123));
+}
+
+#[test]
+fn discontiguous_selection_and_sparse_linked_region_overlap_stay_consistent() {
+    let sheet_id = curvebook_doc::SheetId::new("s-sel");
+    let mut grid = GridViewState::default();
+    grid.select_single_for_sheet(&sheet_id, GridCellCoord::new(0, 0, 0));
+    grid.tool.extend_selection(GridCellCoord::new(3, 2, 0));
+    // CB-397: setting a single coord syncs tool.anchor and tool.active
+    grid.set_selected_coords_for_sheet(&sheet_id, vec![GridCellCoord::new(2, 1, 0)]);
+    assert_eq!(grid.tool.anchor, Some(GridCellCoord::new(2, 1, 0)));
+    assert_eq!(grid.tool.active, Some(GridCellCoord::new(2, 1, 0)));
+    assert!(!grid.has_discontiguous_selection_for_sheet(&sheet_id));
+
+    grid.set_selected_coords_for_sheet(&sheet_id, vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(2, 1, 0)]);
+    assert!(grid.has_discontiguous_selection_for_sheet(&sheet_id));
+
+    // CB-396: sparse owned_cells gap must NOT be treated as overlapping
+    let reg = curvebook_doc::LinkedDataRegion {
+        id: String::from("lnk-sparse"),
+        spec: curvebook_doc::ImportLinkSpec {
+            source: curvebook_doc::LinkSource::Clipboard,
+            filter: curvebook_doc::ImportFilterSpec::default(),
+            placement: curvebook_doc::ImportPlacementSpec::default(),
+        },
+        target_range: curvebook_doc::SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(4, 0, 0)),
+        provenance_summary: String::new(),
+        owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(4, 0, 0)]),
+    };
+    let gap = curvebook_doc::SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(2, 0, 0));
+    assert!(!crate::grid_view::range_overlaps_linked_region(gap, &reg));
+    let hit = curvebook_doc::SheetCellRange::new(CellCoord::new(4, 0, 0), CellCoord::new(4, 0, 0));
+    assert!(crate::grid_view::range_overlaps_linked_region(hit, &reg));
+}

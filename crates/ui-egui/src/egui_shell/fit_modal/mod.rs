@@ -106,6 +106,59 @@ impl FitModalTab {
     }
 }
 
+/// Memoization key for [`curvebook_fit::detect_dose_response_x_scale_mismatch`] (`CB-451`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DoseResponseXScaleCacheKey {
+    pub sheet_id: curvebook_doc::SheetId,
+    pub mutation_seq: u64,
+    pub equation_id: String,
+    pub x_range_bits: Option<(Option<u64>, Option<u64>)>,
+    pub mv_x_columns: Vec<usize>,
+}
+
+impl DoseResponseXScaleCacheKey {
+    pub(crate) fn new(
+        sheet_id: &curvebook_doc::SheetId,
+        mutation_seq: u64,
+        equation_id: &str,
+        x_range_filter: Option<(Option<f64>, Option<f64>)>,
+        mv_x_columns: &[usize],
+    ) -> Self {
+        Self {
+            sheet_id: sheet_id.clone(),
+            mutation_seq,
+            equation_id: equation_id.to_owned(),
+            x_range_bits: x_range_filter.map(|(lo, hi)| (lo.map(f64::to_bits), hi.map(f64::to_bits))),
+            mv_x_columns: mv_x_columns.to_vec(),
+        }
+    }
+}
+
+/// Cached dose-response X-scale mismatch warning (`CB-451`).
+pub(crate) type DoseResponseXScaleCache = Option<(DoseResponseXScaleCacheKey, Option<curvebook_fit::RawXScaleWarning>)>;
+
+/// Memoized lookup for [`curvebook_fit::detect_dose_response_x_scale_mismatch`] (`CB-451`).
+pub(crate) fn cached_dose_response_x_scale_warning(
+    cache: &mut DoseResponseXScaleCache,
+    doc: &curvebook_doc::ProjectDocument,
+    mutation_seq: u64,
+    src: &curvebook_doc::SheetId,
+    equation_id: &str,
+    x_range_filter: Option<(Option<f64>, Option<f64>)>,
+    mv_x_columns: &[usize],
+) -> Option<curvebook_fit::RawXScaleWarning> {
+    let key = DoseResponseXScaleCacheKey::new(src, mutation_seq, equation_id, x_range_filter, mv_x_columns);
+    if let Some((cached_key, cached_warn)) = cache.as_ref()
+        && *cached_key == key
+    {
+        return cached_warn.clone();
+    }
+    let xs = collect_sheet_active_x_values(doc, src, x_range_filter, mv_x_columns);
+    let warn = curvebook_fit::detect_dose_response_x_scale_mismatch(equation_id, &xs);
+    *cache = Some((key, warn.clone()));
+    warn
+}
+
 /// Persistent transient UI state for `render_fit_modal` and `render_hook_constant_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FitModalEguiState {
@@ -127,6 +180,7 @@ pub struct FitModalEguiState {
     pub constant_drafts: BTreeMap<String, String>,
     pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
+    pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
 }
 
 /// Reset transient per-session drafts on `FitModalEguiState` while preserving `saved_default_spec`.
@@ -143,6 +197,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.dose_response_x_scale_cache = None;
 }
 
 /// Frame geometry and modal capture report emitted by `fit_modal`.
@@ -194,7 +249,7 @@ pub fn render_fit_modal(
         return FitModalFrameReport::default();
     };
 
-    sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, state, intents);
+    sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, &app.locale_preset, state, intents);
     let is_mv = resolve_fit_source_sheet(doc, spec).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_)));
     let mut tabs = Vec::with_capacity(8);
     if is_mv {
@@ -217,8 +272,15 @@ pub fn render_fit_modal(
     let log_x_warning = if nl.custom_dsl.is_none()
         && let Some(src) = spec.source_sheet_id.as_ref()
     {
-        let xs = collect_sheet_active_x_values(doc, src, nl.x_range_filter, &nl.mv_x_columns);
-        curvebook_fit::detect_dose_response_x_scale_mismatch(&nl.equation_id, &xs)
+        cached_dose_response_x_scale_warning(
+            &mut state.dose_response_x_scale_cache,
+            doc,
+            app.mutation_seq(),
+            src,
+            &nl.equation_id,
+            nl.x_range_filter,
+            &nl.mv_x_columns,
+        )
     } else {
         None
     };

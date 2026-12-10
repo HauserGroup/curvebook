@@ -1,0 +1,372 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use curvebook_doc::{AnalysisKind, BootstrapCiSpec, EstimationEffectSize, GraphSheet, ResultSheet, TwoGroupMethod};
+use curvebook_math::dist::student_t_two_sided_isf;
+use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{ConfidenceLevel, quantile_type6_sorted, sorted_finite};
+use curvebook_stats::bootstrap::{BootstrapDensityCurve, BootstrapDistributionResult, bootstrap_two_group_effect_distribution};
+use curvebook_stats::column::exact_binomial_median_ci;
+use curvebook_stats::common::quartiles_hinge;
+
+use crate::scene::SourceCellId;
+
+const BOOTSTRAP_CACHE_CAPACITY: usize = 64;
+
+type BootstrapCacheEntry = (u64, Result<BootstrapDistributionResult, String>);
+
+thread_local! {
+    static BOOTSTRAP_DIST_CACHE: RefCell<VecDeque<BootstrapCacheEntry>> =
+        RefCell::new(VecDeque::with_capacity(BOOTSTRAP_CACHE_CAPACITY));
+}
+
+fn fnv1a_step(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn bootstrap_cache_key(
+    paired: bool,
+    effect: EstimationEffectSize,
+    is_lognormal: bool,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    a: &[f64],
+    b: &[f64],
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    h = fnv1a_step(h, &[u8::from(paired), effect as u8, u8::from(is_lognormal), spec.method as u8]);
+    h = fnv1a_step(h, &confidence.percent().to_bits().to_le_bytes());
+    h = fnv1a_step(h, &spec.resamples.to_le_bytes());
+    h = fnv1a_step(h, &spec.seed.to_le_bytes());
+    h = fnv1a_step(h, &(a.len() as u64).to_le_bytes());
+    for &v in a {
+        h = fnv1a_step(h, &v.to_bits().to_le_bytes());
+    }
+    h = fnv1a_step(h, &(b.len() as u64).to_le_bytes());
+    for &v in b {
+        h = fnv1a_step(h, &v.to_bits().to_le_bytes());
+    }
+    h
+}
+
+fn lookup_cached_bootstrap(key: u64) -> Option<Result<BootstrapDistributionResult, String>> {
+    BOOTSTRAP_DIST_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return None;
+        };
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key)
+            && let Some(entry) = cache.remove(pos)
+        {
+            let cloned = entry.1.clone();
+            cache.push_front(entry);
+            return Some(cloned);
+        }
+        None
+    })
+}
+
+fn store_cached_bootstrap(key: u64, val: Result<BootstrapDistributionResult, String>) {
+    BOOTSTRAP_DIST_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
+        if cache.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        if cache.len() >= BOOTSTRAP_CACHE_CAPACITY {
+            let _ = cache.pop_back();
+        }
+        cache.push_front((key, val));
+    });
+}
+
+fn metric_key_for_effect(effect: EstimationEffectSize, is_lognormal: bool) -> &'static str {
+    match (effect, is_lognormal) {
+        (EstimationEffectSize::MeanDifference, true) => "geom_ratio",
+        (EstimationEffectSize::MeanDifference, false) => "mean_diff",
+        (EstimationEffectSize::MedianDifference, _) => "median_diff",
+        (EstimationEffectSize::HedgesG, _) => "hedges_g",
+        (EstimationEffectSize::CliffsDelta, _) => "cliffs_delta",
+    }
+}
+
+fn lookup_result_sheet_bootstrap(q: &BootstrapQuery<'_>) -> Option<BootstrapDistributionResult> {
+    let rs = q.linked_res?;
+    if !rs.is_computed_up_to_date() {
+        return None;
+    }
+    let AnalysisKind::TwoGroupComparison(tg) = &rs.analysis.kind else {
+        return None;
+    };
+    let res_paired = matches!(
+        tg.method,
+        TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+    );
+    let res_is_lognormal = matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
+    if res_paired != q.paired || res_is_lognormal != q.is_lognormal {
+        return None;
+    }
+
+    let (res_a, res_b) =
+        if rs.analysis.selected_data_sets.len() >= 2 { (rs.analysis.selected_data_sets[0], rs.analysis.selected_data_sets[1]) } else { (0, 1) };
+    let negate = match (q.ctrl_col, q.test_col) {
+        (Some(c), Some(t)) if (t, c) == (res_a, res_b) => false,
+        (Some(c), Some(t)) if (c, t) == (res_a, res_b) => true,
+        _ => return None,
+    };
+
+    let exponentiate_negated_log = negate && q.is_lognormal && q.effect == EstimationEffectSize::MeanDifference;
+    let key = if exponentiate_negated_log { "mean_diff" } else { metric_key_for_effect(q.effect, q.is_lognormal) };
+    let rec = rs.bootstrap_distributions.iter().find(|d| {
+        d.metric == key
+            && d.method == q.spec.method
+            && d.resamples == q.spec.resamples
+            && d.seed == q.spec.seed
+            && (d.confidence_percent - q.confidence.percent()).abs() <= 1e-9
+    })?;
+
+    let (estimate, lower, upper, density_points, support_min, support_max) = if negate {
+        let mut pts: Vec<(f64, f64)> = rec.density_points.iter().rev().map(|&(x, d)| (-x, d)).collect();
+        let (mut est, mut lo, mut hi, mut smin, mut smax) = (-rec.estimate, -rec.upper, -rec.lower, -rec.support_max, -rec.support_min);
+        if exponentiate_negated_log {
+            est = est.exp();
+            lo = lo.exp();
+            hi = hi.exp();
+            smin = smin.exp();
+            smax = smax.exp();
+            for pt in &mut pts {
+                pt.0 = pt.0.exp();
+            }
+        }
+        (est, lo, hi, pts, smin, smax)
+    } else {
+        (rec.estimate, rec.lower, rec.upper, rec.density_points.clone(), rec.support_min, rec.support_max)
+    };
+
+    let ci = curvebook_stats::bootstrap::BootstrapCiResult {
+        estimate,
+        lower,
+        upper,
+        bootstrap_se: rec.bootstrap_se,
+        method: rec.method,
+        resamples: rec.resamples,
+        dropped_resamples: 0,
+        seed: rec.seed,
+        confidence_percent: rec.confidence_percent,
+        bias_correction_z0: None,
+        acceleration_a: None,
+    };
+    let density = (density_points.len() >= 2).then_some(BootstrapDensityCurve { points: density_points, bandwidth: 0.0, support_min, support_max });
+    Some(BootstrapDistributionResult { ci, density })
+}
+
+pub(super) struct BootstrapQuery<'a> {
+    pub(super) linked_res: Option<&'a ResultSheet>,
+    pub(super) ctrl_col: Option<usize>,
+    pub(super) test_col: Option<usize>,
+    pub(super) a: &'a [f64],
+    pub(super) b: &'a [f64],
+    pub(super) paired: bool,
+    pub(super) effect: EstimationEffectSize,
+    pub(super) is_lognormal: bool,
+    pub(super) confidence: ConfidenceLevel,
+    pub(super) spec: BootstrapCiSpec,
+}
+
+pub(super) fn resolve_bootstrap_distribution(q: &BootstrapQuery<'_>) -> Result<BootstrapDistributionResult, String> {
+    if let Some(found) = lookup_result_sheet_bootstrap(q) {
+        return Ok(found);
+    }
+    let key = bootstrap_cache_key(q.paired, q.effect, q.is_lognormal, q.confidence, q.spec, q.a, q.b);
+    if let Some(hit) = lookup_cached_bootstrap(key) {
+        return hit;
+    }
+
+    let computed = if q.is_lognormal && matches!(q.effect, EstimationEffectSize::MeanDifference | EstimationEffectSize::MedianDifference) {
+        if q.a.iter().any(|&v| v <= 0.0) || q.b.iter().any(|&v| v <= 0.0) {
+            Err(String::from("lognormal bootstrap requires strictly positive values"))
+        } else {
+            let la: Vec<f64> = q.a.iter().map(|v| v.ln()).collect();
+            let lb: Vec<f64> = q.b.iter().map(|v| v.ln()).collect();
+            bootstrap_two_group_effect_distribution(&la, &lb, q.paired, q.effect, q.confidence, q.spec)
+                .map(|mut dist| {
+                    dist.ci.estimate = dist.ci.estimate.exp();
+                    dist.ci.lower = dist.ci.lower.exp();
+                    dist.ci.upper = dist.ci.upper.exp();
+                    if let Some(ref mut d) = dist.density {
+                        d.support_min = d.support_min.exp();
+                        d.support_max = d.support_max.exp();
+                        for pt in &mut d.points {
+                            pt.0 = pt.0.exp();
+                        }
+                    }
+                    dist
+                })
+                .map_err(|e| e.to_string())
+        }
+    } else {
+        bootstrap_two_group_effect_distribution(q.a, q.b, q.paired, q.effect, q.confidence, q.spec).map_err(|e| e.to_string())
+    };
+    store_cached_bootstrap(key, computed.clone());
+    computed
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EffectMode {
+    ArithmeticMeanDiff,
+    GeometricMeanRatio,
+    SampleMedianDiff,
+    HodgesLehmannMedianDiff,
+}
+
+#[derive(Clone)]
+pub(super) struct ObsPoint {
+    pub(super) value: f64,
+    pub(super) source: SourceCellId,
+}
+
+pub(super) fn effective_paired_lines(graph: &GraphSheet) -> bool {
+    graph.spec.estimation.paired_lines || graph.spec.estimation_paired_lines
+}
+
+pub(super) fn compute_beeswarm_x_offsets(mapped: &[(usize, f64, &ObsPoint)], min_sep_pt: f64, max_half_w: f64) -> Vec<f64> {
+    let n = mapped.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| mapped[a].1.total_cmp(&mapped[b].1).then_with(|| a.cmp(&b)));
+    let mut offsets = vec![0.0_f64; n];
+    let mut placed: Vec<(f64, f64)> = Vec::with_capacity(n);
+    let mut active_start = 0_usize;
+    let step = (min_sep_pt * 0.65).max(1.5);
+    let sep2 = min_sep_pt * min_sep_pt;
+
+    for idx in order {
+        let py = mapped[idx].1;
+        if min_sep_pt > 0.0 {
+            while let Some(&(_, oy)) = placed.get(active_start) {
+                if py - oy >= min_sep_pt {
+                    active_start += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let active_placed = placed.get(active_start..).unwrap_or(&[]);
+        let mut chosen = 0.0_f64;
+        let mut ring = 0_usize;
+        loop {
+            let candidates: [f64; 2] = if ring == 0 {
+                [0.0, 0.0]
+            } else {
+                let mag = (ring as f64) * step;
+                if mag > max_half_w {
+                    chosen = if idx % 2 == 0 { max_half_w } else { -max_half_w };
+                    break;
+                }
+                if idx % 2 == 0 { [mag, -mag] } else { [-mag, mag] }
+            };
+            let count = if ring == 0 { 1 } else { 2 };
+            let mut found = false;
+            for &cand in &candidates[..count] {
+                let collides = active_placed.iter().any(|&(ox, oy)| {
+                    let dx = cand - ox;
+                    let dy = py - oy;
+                    dx * dx + dy * dy < sep2
+                });
+                if !collides {
+                    chosen = cand;
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+            ring += 1;
+            if ring > 32 {
+                chosen = crate::clamp_f64_safe(if idx % 2 == 0 { max_half_w } else { -max_half_w }, -max_half_w, max_half_w);
+                break;
+            }
+        }
+        offsets[idx] = chosen;
+        placed.push((chosen, py));
+    }
+    offsets
+}
+
+pub(super) fn group_geom_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {
+    if vals.len() < 2 || vals.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+        return None;
+    }
+    let ln_vals: Vec<f64> = vals.iter().map(|v| v.ln()).collect();
+    let (m_ln, lo_ln, hi_ln) = group_mean_ci(&ln_vals, confidence)?;
+    Some((m_ln.exp(), lo_ln.exp(), hi_ln.exp()))
+}
+
+pub(super) fn group_median_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {
+    let sorted = sorted_finite(vals);
+    if sorted.len() < 2 {
+        return None;
+    }
+    let med = quantile_type6_sorted(&sorted, 0.5)?;
+    let (lo, hi) = match exact_binomial_median_ci(vals, confidence) {
+        Ok(mci) => (mci.lower, mci.upper),
+        Err(_) => quartiles_hinge(&sorted).map_or((med, med), |(q1, _, q3)| (q1, q3)),
+    };
+    Some((med, lo, hi))
+}
+
+pub(super) fn group_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64, f64)> {
+    if vals.len() < 2 {
+        return None;
+    }
+    let mom = SummaryMoments::from_slice(vals).ok()?;
+    let sd = mom.sample_sd().unwrap_or(0.0);
+    let n = vals.len() as f64;
+    let se = sd / n.sqrt();
+    let half = if se > 0.0 {
+        let t_crit = student_t_two_sided_isf(confidence.alpha(), n - 1.0).ok()?;
+        t_crit * se
+    } else {
+        0.0
+    };
+    Some((mom.mean, mom.mean - half, mom.mean + half))
+}
+
+pub(super) fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bool) -> Option<(f64, Option<(f64, f64)>)> {
+    if a.len() < 2 || b.len() < 2 {
+        return None;
+    }
+    let ma = SummaryMoments::from_slice(a).ok()?;
+    let mb = SummaryMoments::from_slice(b).ok()?;
+    let na = a.len() as f64;
+    let nb = b.len() as f64;
+    let va = ma.sample_variance().unwrap_or(0.0);
+    let vb = mb.sample_variance().unwrap_or(0.0);
+    let diff = ma.mean - mb.mean;
+    let (se, df) = if welch {
+        let se2 = va / na + vb / nb;
+        if se2 <= 0.0 {
+            return Some((diff, None));
+        }
+        let qa = va / na;
+        let qb = vb / nb;
+        let denom = (qa * qa) / (na - 1.0) + (qb * qb) / (nb - 1.0);
+        let df_w = if denom > 0.0 { (se2 * se2) / denom } else { na + nb - 2.0 };
+        (se2.sqrt(), df_w.max(1.0))
+    } else {
+        let df_p = na + nb - 2.0;
+        let sp2 = ((na - 1.0) * va + (nb - 1.0) * vb) / df_p;
+        let se2 = sp2 * (1.0 / na + 1.0 / nb);
+        if se2 <= 0.0 {
+            return Some((diff, None));
+        }
+        (se2.sqrt(), df_p)
+    };
+    let t_crit = student_t_two_sided_isf(confidence.alpha(), df).ok()?;
+    let half = t_crit * se;
+    Some((diff, Some((diff - half, diff + half))))
+}

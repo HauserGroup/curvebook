@@ -3,9 +3,7 @@
 //! (`gui-layout-spec.md` §8.11B).
 
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    ColumnDesignHint, DiagnosticPlotKind, ErrorBarMetric, GraphKind, GraphSheet, GroupedArrangement, SummaryMeasure, SurvivalDisplayMetric, TableKind,
-};
+use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
 use egui::{Align2, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -363,56 +361,7 @@ fn render_graph_type_card(
 /// Resolve the canonical `GRAPH_TYPE_OPTIONS` preset ID currently represented by `gs`.
 #[must_use]
 pub(in crate::egui_shell) fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
-    let first_gdo = gs.spec.series.first().map(|s| &s.gdo);
-    match gs.spec.kind {
-        GraphKind::Xy => match first_gdo {
-            Some(curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(_), .. }) => "xy.scatter_line",
-            _ => "xy.scatter",
-        },
-        GraphKind::Column => match first_gdo {
-            Some(curvebook_doc::GraphicalDataObject::BeforeAfterLines { .. }) => "col.before_after",
-            Some(curvebook_doc::GraphicalDataObject::BoxAndWhisker { .. }) => "col.box_whisker",
-            Some(curvebook_doc::GraphicalDataObject::Violin { half_violin_with_points: true, .. }) => "col.raincloud",
-            Some(curvebook_doc::GraphicalDataObject::Violin { half_violin_with_points: false, .. }) => "col.violin",
-            Some(curvebook_doc::GraphicalDataObject::AlignedDotPlot { .. }) => "col.aligned_dot",
-            _ => "col.bar_replicates",
-        },
-        GraphKind::Histogram => {
-            if gs.spec.histogram.cumulative {
-                "hist.cumulative"
-            } else {
-                "hist.bars"
-            }
-        }
-        GraphKind::Grouped => match gs.spec.grouped_arrangement {
-            GroupedArrangement::Stacked => "grouped.stacked",
-            GroupedArrangement::Superimposed => "grouped.superimposed",
-            _ => "grouped.interleaved",
-        },
-        GraphKind::Contingency => match gs.spec.grouped_arrangement {
-            GroupedArrangement::Stacked => "grouped.stacked",
-            _ => "grouped.interleaved",
-        },
-        GraphKind::Survival => "survival.km",
-        GraphKind::PartsOfWhole => "parts.donut",
-        GraphKind::MultipleVariables => "mv.bubble",
-        GraphKind::Diagnostic(diag) => match diag {
-            DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap => "diag.heatmap",
-            DiagnosticPlotKind::Volcano => "diag.volcano",
-            DiagnosticPlotKind::BlandAltman => "diag.bland_altman",
-            DiagnosticPlotKind::RocCurve => "diag.roc",
-            DiagnosticPlotKind::ForestPlot => "diag.forest",
-            DiagnosticPlotKind::ResidualPlot
-            | DiagnosticPlotKind::HomoscedasticityPlot
-            | DiagnosticPlotKind::ActualVsPredictedPlot
-            | DiagnosticPlotKind::ResidualVsRowPlot => "diag.residual",
-            DiagnosticPlotKind::NormalQqPlot => "diag.normal_qq",
-            DiagnosticPlotKind::LognormalQqPlot => "diag.lognormal_qq",
-            DiagnosticPlotKind::Dendrogram | DiagnosticPlotKind::GapStatisticPlot => "diag.dendrogram",
-            DiagnosticPlotKind::PcaBiplot => "diag.pca_biplot",
-            DiagnosticPlotKind::EstimationPlot => "diag.estimation_plot",
-        },
-    }
+    crate::dialogs_canvas::active_graph_type_option_id(gs)
 }
 
 /// Paint a schematic two-colour graph-type thumbnail shared by the `Change Graph Type` dialog

@@ -27,7 +27,7 @@ Supported built-in methods today are `"auth"`, `"ping"`, `"command.list"` (all r
 - `path`: optional host filesystem destination path; when non-empty, writes the rendered PDF bytes to `path` (subject to the session's `ExternalPathPolicy`) in addition to returning `data_base64`, `sheet_id`, `sheet_ids`, `page_count`, and `bytes_len`.
 
 `doc.export` accepts:
-- `format`: required `"svg"` | `"pdf"` | `"emf"` | `"png"` | `"tiff"` | `"csv"` | `"tsv"` | `"json"`.
+- `format`: required — see the canonical format list in [control-and-batch.md](reference/automation/control-and-batch.md#loopback-desktop-control-protocol---control) (`"svg"`, `"pdf"`, `"emf"`, `"png"`, `"tiff"`, `"jpg"`, `"pptx"`, `"docx"`, `"csv"`, `"tsv"`, `"json"`).
 - `sheet_id` / `sheetId`: optional `SheetId` (defaults to the active or first compatible sheet).
 - `path` / `output_path`: optional host filesystem destination path; when non-empty, writes the exported bytes atomically to disk (subject to the session's `ExternalPathPolicy`).
 - Format-specific options: `pdf_color_space` / `color_space`, `pdf_version`, `ttf_font` (optional TrueType font path/embedding for PDF), `all_graphs` / `all`, `svg_precision`, `width_px`, `height_px`, `dpi`, `tiff_compression`, `transparent_bg` (optional `bool`, default `false`; supported for `svg`, `png`, and `tiff` — passing `transparent_bg: true` for other formats such as `pdf` or `emf` returns `bad_input`), `pretty`, `tidy`, `tab_id` / `tabId`, and `csv_delimiter`.
@@ -52,19 +52,9 @@ Intentional socket termination occurs only on:
 
 ## Interactive `ui.*` Actions (`R8.6`)
 
-Implemented in `crates/ui-egui/src/{control_io/, egui_shell/inspect_bridge/, inspect.rs}` ([`gui-workflows.md`](gui-workflows.md)):
+Implemented in `crates/ui-egui/src/{control_io/, egui_shell/inspect_bridge/, inspect.rs}` ([`gui-workflows.md`](gui-workflows.md); canonical user-facing tool schemas and annotations live in the generated MCP Tools & Surface Registry and [`reference/automation/control-and-batch.md`](reference/automation/control-and-batch.md)):
 
-These 7 JSON-lines actions form the **semantic agent harness** for live desktop inspection and widget automation: widget IDs come from `ui.inspect` nodes synthesized from state. Passing them does not show that a person can operate the drawn GUI; human-operable chrome is gated by `EguiHumanPathDriver` ([`R10`](ROADMAP.md#r10-human-operable-gui--50-workflow-human-completion)).
-
-| Method | Purpose & Behavior (`crates/ui-egui/src/egui_shell/inspect_bridge/`) |
-|---|---|
-| `"ui.inspect"` | Returns a scoped [`UiTreeSnapshot`](../crates/ui-egui/src/inspect.rs) (`scope`: `all`/`workspace`, `menus`, `toolbar`, `navigator`, `tabs`, `canvas`, `grid`, `dialog`; `include_bounds`, `sheet_id`), including widget `bounds`, `enabled` / `disabled_reason` predicates, `grid_selection`, `brushed_points`, visible `grid_cells` (`grid.cell.*` and XY/Survival `grid.xcell.*`), and canvas hit targets. |
-| `"ui.screenshot"` | Renders an in-memory PNG (`data_base64`, `bytes_len`, `width_px`, `height_px`, `dpi`) for `target` (`full_window`/`full`/`window`/`workspace`/`viewport`, `canvas`/`main`, `dialog`/`modal`; `64..=4096` px, default `1024x640`; `72..=600` dpi, default `144`), with an optional `path` checked against the session's `ExternalPathPolicy`. |
-| `"ui.pointer_gesture"` | Dispatches `click`, `double_click`, `right_click`, `drag`, `hover`, `scroll`, or `wheel` on a `widget_id` (checking `node.enabled`) or viewport `(x, y)` coordinates, including `power.curve_hover`, Shift/Meta multi-row grid selection, graph point brushing, and layout panel drags. |
-| `"ui.type_text"` | Focuses an optional `widget_id` and enters UTF-8 text or multi-cell TSV payloads into active `DataSheet` cells (`grid.cell.*` / `grid.xcell.*`), `InfoSheet` notes, or modal inputs. |
-| `"ui.press_key"` | Dispatches key presses and shortcut combos (`Enter` dialog confirm/next, `Escape` cancel, `Cmd/Ctrl+T` on `ResultSheet` to open `EditAnalysisParameters`, `ShortcutRegistry` combos, or `UiInputEvent::KeyDown`). |
-| `"ui.invoke_menu"` | Invokes a visible menu bar item by `command_id` or `path` (string or string array), returning `ErrorCode::Conflict` if disabled. |
-| `"ui.switch_tab"` | Switches navigator sheets (`sheet_id` / `nav.sheet.*`), `EditAnalysisParameters` tabs (guarded by `evaluate_edit_params_tab`), `PowerWizardStage` tabs (`can_advance`), or `ResultSheet` sub-tabs. |
+These 7 JSON-lines actions (`"ui.inspect"`, `"ui.screenshot"`, `"ui.pointer_gesture"`, `"ui.type_text"`, `"ui.press_key"`, `"ui.invoke_menu"`, `"ui.switch_tab"`) form the **semantic agent harness** for live desktop inspection and widget automation: widget IDs come from `ui.inspect` nodes synthesized from state. Passing them does not show that a person can operate the drawn GUI; human-operable chrome is gated by `EguiHumanPathDriver` ([`R10`](ROADMAP.md#r10-human-operable-gui--50-workflow-human-completion)).
 
 ## Security Invariants
 

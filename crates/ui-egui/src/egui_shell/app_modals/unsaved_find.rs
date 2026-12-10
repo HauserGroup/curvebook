@@ -314,7 +314,6 @@ pub(super) fn render_find_replace_modal(
         intents.push(UiIntent::CloseFindReplace);
     }
 
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let capture = show_scrolled_modal(
         ctx,
         meta,
@@ -473,7 +472,6 @@ pub(super) fn render_find_replace_modal(
     );
 
     if !state.find_replace.find_query.is_empty()
-        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
     {

@@ -1,9 +1,15 @@
 //! Native `egui` `InfoSheet` workspace (`docs/planning/gui-layout-spec.md` §8.4, `R15.3`):
 //! `38%` structured Key/Value/Hook-Badge constants table + `62%` formatted laboratory notes.
 
-use curvebook_doc::{ConstantValue, InfoConstant, InfoSheet, ProjectDocument, SheetId, extract_template_hooks};
+use std::collections::HashMap;
+
+use curvebook_doc::{
+    AnalysisKind, ConstantValue, HookSource, InfoConstant, InfoSheet, ParameterScope, ProjectDocument, SheetId, TableArchetype, VariableSource,
+    extract_template_hooks,
+};
 use curvebook_math::SafeClamp;
 use curvebook_text::expand_template_hooks;
+use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
 use egui::{CornerRadius, FontId, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Vec2, pos2, vec2};
 use serde_json::json;
 
@@ -76,6 +82,15 @@ pub struct InfoHookReference {
     pub context: String,
 }
 
+/// Unified per-`InfoSheet` downstream-reference index shared between `info_view` and
+/// `trailing_studio::metadata_hooks` (`CB-465`, `CB-487`).
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InfoSheetRefIndex {
+    pub(crate) by_constant: HashMap<String, Vec<InfoHookReference>>,
+    pub(crate) downstream_refs: Vec<super::trailing_studio::InfoDownstreamRef>,
+}
+
 /// Persistent `egui_shell` editor state for `InfoSheet` (`R15.3`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InfoViewEguiState {
@@ -91,6 +106,8 @@ pub struct InfoViewEguiState {
     pub notes_preview_mode: bool,
     pub notes_dirty: bool,
     pub notes_focus_seen: bool,
+    #[doc(hidden)]
+    pub ref_index_cache: Option<(u64, SheetId, InfoSheetRefIndex)>,
 }
 
 impl Default for InfoViewEguiState {
@@ -108,6 +125,7 @@ impl Default for InfoViewEguiState {
             notes_preview_mode: false,
             notes_dirty: false,
             notes_focus_seen: false,
+            ref_index_cache: None,
         }
     }
 }
@@ -134,138 +152,247 @@ pub struct InfoViewFrameReport {
     pub hook_badge_count: usize,
 }
 
-fn matches_info_constant_hook(
-    doc: &ProjectDocument,
-    info_sheet_id: &SheetId,
-    constant_name: &str,
-    hook_info_id: Option<&SheetId>,
-    hook_name: &str,
-    owner_source_data_id: Option<&SheetId>,
-) -> bool {
-    if !hook_name.trim().eq_ignore_ascii_case(constant_name.trim()) {
-        return false;
-    }
+fn matches_info_sheet_owner(doc: &ProjectDocument, info: &InfoSheet, hook_info_id: Option<&SheetId>, owner_source_data_id: Option<&SheetId>) -> bool {
     match hook_info_id {
-        Some(explicit) => explicit == info_sheet_id,
+        Some(explicit) => explicit == &info.id,
         None => {
-            if let Some(ds_id) = owner_source_data_id
-                && let Some(ds) = doc.data_sheet(ds_id)
-                && let Some(bound_info) = ds.info_sheet_id.as_ref()
-            {
-                return bound_info == info_sheet_id;
+            if let Some(ds_id) = owner_source_data_id {
+                if let Some(ds) = doc.data_sheet(ds_id)
+                    && let Some(bound_info) = ds.info_sheet_id.as_ref()
+                {
+                    return bound_info == &info.id;
+                }
+                if info.linked_data_sheets.contains(ds_id) {
+                    return true;
+                }
             }
-            doc.info_sheets.first().is_some_and(|first| &first.id == info_sheet_id)
+            doc.info_sheets.first().is_some_and(|first| first.id == info.id)
         }
     }
 }
 
-/// Discover every downstream analysis, graph annotation, layout callout, and floating note
-/// referencing `constant_name` on `info_sheet_id`.
-#[must_use]
-pub fn count_constant_hook_references(doc: &ProjectDocument, info_sheet_id: &SheetId, constant_name: &str) -> Vec<InfoHookReference> {
-    let mut out = Vec::new();
-    let needle = constant_name.trim();
-    if needle.is_empty() {
-        return out;
-    }
+fn collect_info_data_sheet_refs(doc: &ProjectDocument, info: &InfoSheet, index: &mut InfoSheetRefIndex) {
+    use super::trailing_studio::InfoDownstreamRef;
 
-    for rs in &doc.result_sheets {
-        let mut count = 0usize;
-        for hook in rs.analysis.kind.hooked_sources() {
-            if let curvebook_doc::HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = &hook
-                && matches_info_constant_hook(doc, info_sheet_id, needle, hid.as_ref(), cname, rs.analysis.source_sheet_id.as_ref())
-            {
-                count += 1;
-            }
-        }
-        if count > 0 {
-            out.push(InfoHookReference {
-                target_sheet_id: rs.id.clone(),
-                target_title: rs.title().to_owned(),
-                context: format!("Analysis ({count} hook{})", if count == 1 { "" } else { "s" }),
-            });
-        }
-    }
-
-    for gs in &doc.graph_sheets {
-        let mut texts: Vec<&str> = Vec::new();
-        texts.push(gs.spec.title.as_str());
-        texts.push(gs.spec.x_axis.title.as_str());
-        texts.push(gs.spec.y_axis.title.as_str());
-        if let Some(y2) = &gs.spec.y2_axis {
-            texts.push(y2.title.as_str());
-        }
-        for ann in &gs.spec.annotations {
-            if let curvebook_doc::GraphAnnotation::TextBox { markdown, .. } = ann {
-                texts.push(markdown.as_str());
-            }
-        }
-        for note in &gs.floating_notes {
-            texts.push(note.body_markdown.as_str());
-        }
-        let hits = count_inline_hooks_in_texts(doc, info_sheet_id, needle, &texts, Some(&gs.spec.primary_source_sheet_id));
-        if hits > 0 {
-            out.push(InfoHookReference {
-                target_sheet_id: gs.id.clone(),
-                target_title: gs.title.clone(),
-                context: format!("Graph ({hits} token{})", if hits == 1 { "" } else { "s" }),
-            });
-        }
-    }
-
-    for ls in &doc.layout_sheets {
-        let mut texts: Vec<&str> = Vec::new();
-        for item in &ls.spec.items {
-            if let curvebook_doc::LayoutItem::TextCallout { markdown, .. } = item {
-                texts.push(markdown.as_str());
-            }
-        }
-        for note in &ls.floating_notes {
-            texts.push(note.body_markdown.as_str());
-        }
-        let hits = count_inline_hooks_in_texts(doc, info_sheet_id, needle, &texts, None);
-        if hits > 0 {
-            out.push(InfoHookReference {
-                target_sheet_id: ls.id.clone(),
-                target_title: ls.title.clone(),
-                context: format!("Layout ({hits} token{})", if hits == 1 { "" } else { "s" }),
+    for ds_id in &info.linked_data_sheets {
+        if let Some(ds) = doc.data_sheet(ds_id) {
+            index.downstream_refs.push(InfoDownstreamRef {
+                target_sheet_id: ds.id.clone(),
+                target_title: ds.title.clone(),
+                section_tag: "Data",
+                binding_summary: String::from("Paired info table"),
             });
         }
     }
 
     for ds in &doc.data_sheets {
-        let texts: Vec<&str> = ds.floating_notes.iter().map(|n| n.body_markdown.as_str()).collect();
-        let hits = count_inline_hooks_in_texts(doc, info_sheet_id, needle, &texts, Some(&ds.id));
-        if hits > 0 {
-            out.push(InfoHookReference {
+        if ds.info_sheet_id.as_ref() == Some(&info.id)
+            && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+        {
+            for var in &mv.variables {
+                if let VariableSource::Calculated { formula } = &var.source
+                    && let Ok(expr) = parse_formula(formula)
+                {
+                    let info_keys: Vec<String> = extract_dependencies(&expr)
+                        .into_iter()
+                        .filter_map(|d| match d {
+                            DependencyTarget::InfoConstant(k) if info.get_constant(&k).is_some() => Some(k),
+                            _ => None,
+                        })
+                        .collect();
+                    if !info_keys.is_empty() {
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: ds.id.clone(),
+                            target_title: ds.title.clone(),
+                            section_tag: "Data",
+                            binding_summary: format!("Formula `{}` uses Info({})", var.title, info_keys.join(", ")),
+                        });
+                        for k in info_keys {
+                            let norm = k.trim().to_ascii_lowercase();
+                            if !norm.is_empty() {
+                                index.by_constant.entry(norm).or_default().push(InfoHookReference {
+                                    target_sheet_id: ds.id.clone(),
+                                    target_title: ds.title.clone(),
+                                    context: format!("Formula `{}`", var.title),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut note_counts: HashMap<String, usize> = HashMap::new();
+        for note in &ds.floating_notes {
+            for hook in extract_template_hooks(&note.body_markdown) {
+                if let HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = hook
+                    && matches_info_sheet_owner(doc, info, hid.as_ref(), Some(&ds.id))
+                {
+                    let trimmed = cname.trim();
+                    if !trimmed.is_empty() {
+                        *note_counts.entry(trimmed.to_ascii_lowercase()).or_default() += 1;
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: ds.id.clone(),
+                            target_title: ds.title.clone(),
+                            section_tag: "Data",
+                            binding_summary: format!("Note hook {{{{info:{trimmed}}}}}"),
+                        });
+                    }
+                }
+            }
+        }
+        for (norm, hits) in note_counts {
+            index.by_constant.entry(norm).or_default().push(InfoHookReference {
                 target_sheet_id: ds.id.clone(),
                 target_title: ds.title.clone(),
                 context: format!("Data Note ({hits} token{})", if hits == 1 { "" } else { "s" }),
             });
         }
     }
-
-    out
 }
 
-fn count_inline_hooks_in_texts(
-    doc: &ProjectDocument,
-    info_sheet_id: &SheetId,
-    constant_name: &str,
-    texts: &[&str],
-    owner_data_id: Option<&SheetId>,
-) -> usize {
-    let mut hits = 0usize;
-    for txt in texts {
-        for hook in extract_template_hooks(txt) {
-            if let curvebook_doc::HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = hook
-                && matches_info_constant_hook(doc, info_sheet_id, constant_name, hid.as_ref(), &cname, owner_data_id)
+fn collect_info_result_sheet_refs(doc: &ProjectDocument, info: &InfoSheet, index: &mut InfoSheetRefIndex) {
+    use super::trailing_studio::InfoDownstreamRef;
+
+    for rs in &doc.result_sheets {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut emitted_nl_rules = false;
+        if let AnalysisKind::NonlinearRegression(nl) = &rs.analysis.kind {
+            for rule in &nl.parameter_rules {
+                if let ParameterScope::HookedConstant(HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname }) = &rule.scope
+                    && matches_info_sheet_owner(doc, info, hid.as_ref(), rs.analysis.source_sheet_id.as_ref())
+                {
+                    let trimmed = cname.trim();
+                    if !trimmed.is_empty() {
+                        emitted_nl_rules = true;
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: rs.id.clone(),
+                            target_title: rs.title().to_owned(),
+                            section_tag: "Result",
+                            binding_summary: format!("Constraint `{}` <- {{{{info:{trimmed}}}}}", rule.name),
+                        });
+                    }
+                }
+            }
+        }
+        for hook in rs.analysis.kind.hooked_sources() {
+            if let HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = &hook
+                && matches_info_sheet_owner(doc, info, hid.as_ref(), rs.analysis.source_sheet_id.as_ref())
             {
-                hits += 1;
+                let trimmed = cname.trim();
+                if !trimmed.is_empty() {
+                    *counts.entry(trimmed.to_ascii_lowercase()).or_default() += 1;
+                    if !emitted_nl_rules {
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: rs.id.clone(),
+                            target_title: rs.title().to_owned(),
+                            section_tag: "Result",
+                            binding_summary: format!("Analysis hook {{{{info:{trimmed}}}}}"),
+                        });
+                    }
+                }
+            }
+        }
+        for (norm, count) in counts {
+            index.by_constant.entry(norm).or_default().push(InfoHookReference {
+                target_sheet_id: rs.id.clone(),
+                target_title: rs.title().to_owned(),
+                context: format!("Analysis ({count} hook{})", if count == 1 { "" } else { "s" }),
+            });
+        }
+    }
+}
+
+struct InlineHookTarget<'a> {
+    sheet_id: &'a SheetId,
+    title: &'a str,
+    section_tag: &'static str,
+    context_prefix: &'static str,
+    owner_data_id: Option<&'a SheetId>,
+}
+
+fn record_inline_sheet_hooks(
+    doc: &ProjectDocument,
+    info: &InfoSheet,
+    target: &InlineHookTarget<'_>,
+    hooks: impl IntoIterator<Item = (&'static str, HookSource)>,
+    index: &mut InfoSheetRefIndex,
+) {
+    use super::trailing_studio::InfoDownstreamRef;
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (summary_prefix, hook) in hooks {
+        if let HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = hook
+            && matches_info_sheet_owner(doc, info, hid.as_ref(), target.owner_data_id)
+        {
+            let trimmed = cname.trim();
+            if !trimmed.is_empty() {
+                *counts.entry(trimmed.to_ascii_lowercase()).or_default() += 1;
+                index.downstream_refs.push(InfoDownstreamRef {
+                    target_sheet_id: target.sheet_id.clone(),
+                    target_title: target.title.to_owned(),
+                    section_tag: target.section_tag,
+                    binding_summary: format!("{summary_prefix} {{{{info:{trimmed}}}}}"),
+                });
             }
         }
     }
-    hits
+    for (norm, hits) in counts {
+        index.by_constant.entry(norm).or_default().push(InfoHookReference {
+            target_sheet_id: target.sheet_id.clone(),
+            target_title: target.title.to_owned(),
+            context: format!("{} ({hits} token{})", target.context_prefix, if hits == 1 { "" } else { "s" }),
+        });
+    }
+}
+
+/// Build the unified downstream-reference index for `info` across paired data sheets, MV formulas,
+/// all analysis hooks, graph/layout/data inline template hooks, and floating notes (`CB-465`, `CB-487`).
+#[must_use]
+pub(crate) fn build_info_sheet_ref_index(doc: &ProjectDocument, info: &InfoSheet) -> InfoSheetRefIndex {
+    let mut index = InfoSheetRefIndex::default();
+    collect_info_data_sheet_refs(doc, info, &mut index);
+    collect_info_result_sheet_refs(doc, info, &mut index);
+
+    for gs in &doc.graph_sheets {
+        let mut hooks: Vec<(&'static str, HookSource)> = gs.spec.inline_hooks().into_iter().map(|h| ("Text/title hook", h)).collect();
+        for note in &gs.floating_notes {
+            hooks.extend(extract_template_hooks(&note.body_markdown).into_iter().map(|h| ("Note hook", h)));
+        }
+        let target = InlineHookTarget {
+            sheet_id: &gs.id,
+            title: &gs.title,
+            section_tag: "Graph",
+            context_prefix: "Graph",
+            owner_data_id: Some(&gs.spec.primary_source_sheet_id),
+        };
+        record_inline_sheet_hooks(doc, info, &target, hooks, &mut index);
+    }
+
+    for ls in &doc.layout_sheets {
+        let mut hooks: Vec<(&'static str, HookSource)> = ls.spec.inline_hooks().into_iter().map(|h| ("Callout hook", h)).collect();
+        for note in &ls.floating_notes {
+            hooks.extend(extract_template_hooks(&note.body_markdown).into_iter().map(|h| ("Note hook", h)));
+        }
+        let target = InlineHookTarget { sheet_id: &ls.id, title: &ls.title, section_tag: "Layout", context_prefix: "Layout", owner_data_id: None };
+        record_inline_sheet_hooks(doc, info, &target, hooks, &mut index);
+    }
+
+    index
+}
+
+/// Discover every downstream analysis, MV formula, graph annotation, layout callout, and floating note
+/// referencing `constant_name` on `info_sheet_id`.
+#[must_use]
+pub fn count_constant_hook_references(doc: &ProjectDocument, info_sheet_id: &SheetId, constant_name: &str) -> Vec<InfoHookReference> {
+    let needle = constant_name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let Some(info) = doc.info_sheet(info_sheet_id) else {
+        return Vec::new();
+    };
+    build_info_sheet_ref_index(doc, info).by_constant.remove(&needle).unwrap_or_default()
 }
 
 /// Render the active [`curvebook_doc::InfoSheet`] (`38%` structured constants table + `62%` notes pane).
@@ -494,12 +621,18 @@ fn render_constants_pane(
             paint_ellipsized_cell_text(ui, hdr_badge_rect.shrink2(vec2(4.0, 2.0)), "Type / 🔗", tokens.text_strong, tokens.metrics.font_ui_body_pt);
         ui.add_space(2.0);
 
+        let cache_hit = state.ref_index_cache.as_ref().is_some_and(|(seq, sid, _)| *seq == app.mutation_seq() && sid == &info.id);
+        if !cache_hit {
+            state.ref_index_cache = Some((app.mutation_seq(), info.id.clone(), build_info_sheet_ref_index(doc, info)));
+        }
+
         let scroll_out =
             egui::ScrollArea::vertical().id_salt(("egui_shell.info.constants", info.id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
                 let row_w = ui.available_width().max(80.0);
                 let mut rows_to_render = Vec::with_capacity(info.constants.len());
                 for (idx, c) in info.constants.iter().enumerate() {
-                    let refs = count_constant_hook_references(doc, &info.id, &c.name);
+                    let norm = c.name.trim().to_ascii_lowercase();
+                    let refs = state.ref_index_cache.as_ref().and_then(|(_, _, index)| index.by_constant.get(&norm)).cloned().unwrap_or_default();
                     rows_to_render.push((idx, c, refs));
                 }
 
@@ -744,7 +877,7 @@ fn render_inline_constant_editor(
                 },
             );
 
-            super::ui_kit::input_border_scope(ui, tokens, |ui| {
+            let units_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
                 ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(&mut state.editing_units).hint_text("units").desired_width(48.0))
             });
 
@@ -772,7 +905,7 @@ fn render_inline_constant_editor(
 
             let cancel_resp = ui
                 .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-            let enter_commit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let enter_commit = (edit_resp.lost_focus() || units_resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
             let esc_cancel = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
 
             if esc_cancel || (cancel_resp.clicked() && enabled) {
@@ -822,7 +955,8 @@ fn validate_constant_draft(kind: InfoConstantKind, draft: &str, locale_preset: &
     }
 }
 
-/// Validate strict 10-byte ASCII ISO date shape `YYYY-MM-DD` (`0001..=9999`, `01..=12`, `01..=31`).
+/// Validate strict 10-byte ASCII ISO date shape `YYYY-MM-DD` with per-month max days
+/// (`Feb <= 29`, `Apr/Jun/Sep/Nov <= 30`, others `<= 31`; no leap-year arithmetic per `AGENTS.md`).
 pub(crate) fn is_valid_iso_date(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
@@ -837,7 +971,13 @@ pub(crate) fn is_valid_iso_date(raw: &str) -> bool {
     let Ok(year) = y_str.parse::<u16>() else { return false };
     let Ok(month) = m_str.parse::<u8>() else { return false };
     let Ok(day) = d_str.parse::<u8>() else { return false };
-    (1..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+    let max_day = match month {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    (1..=9999).contains(&year) && (1..=max_day).contains(&day)
 }
 
 fn commit_constant_edit(

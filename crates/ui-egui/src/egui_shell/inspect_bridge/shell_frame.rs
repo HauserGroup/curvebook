@@ -403,6 +403,28 @@ pub(crate) fn map_egui_key_to_shortcut_name(key: Key) -> Option<&'static str> {
         .find_map(|(k, name)| (*k == key).then_some(*name))
         .or_else(|| FUNCTION_KEYS.iter().find_map(|(k, name, _)| (*k == key).then_some(*name)))
         .or_else(|| PUNCT_KEYS.iter().find_map(|(k, name, _)| (*k == key).then_some(*name)))
+        .or(match key {
+            Key::Space => Some("Space"),
+            Key::Tab => Some("Tab"),
+            Key::Enter => Some("Enter"),
+            Key::Backspace => Some("Backspace"),
+            Key::Delete => Some("Delete"),
+            Key::Insert => Some("Insert"),
+            Key::Home => Some("Home"),
+            Key::End => Some("End"),
+            Key::PageUp => Some("PageUp"),
+            Key::PageDown => Some("PageDown"),
+            Key::ArrowUp => Some("ArrowUp"),
+            Key::ArrowDown => Some("ArrowDown"),
+            Key::ArrowLeft => Some("ArrowLeft"),
+            Key::ArrowRight => Some("ArrowRight"),
+            Key::Backslash => Some("\\"),
+            Key::Semicolon => Some(";"),
+            Key::Quote => Some("'"),
+            Key::OpenBracket => Some("["),
+            Key::CloseBracket => Some("]"),
+            _ => None,
+        })
 }
 
 const fn egui_mods_to_key_mods(m: Modifiers) -> KeyModifiers {

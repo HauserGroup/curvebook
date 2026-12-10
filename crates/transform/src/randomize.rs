@@ -8,7 +8,7 @@
 //!   Computation and Simulation*, 46(1-2), 101-110. `doi:10.1080/00949659308811496`.
 
 use curvebook_math::SafeClamp;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
@@ -627,40 +627,16 @@ fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: u
 /// entries with largest exact remainders `(total * w_i) mod sum(weights)`, breaking ties deterministically
 /// in **ascending index order** (`0, 1, ...`).
 fn hamilton_apportion(total: usize, weights: &[usize]) -> Vec<usize> {
-    let k = weights.len();
-    let mut alloc = vec![0_usize; k];
-    if total == 0 || k == 0 {
-        return alloc;
-    }
-    let total_weight: u128 = weights.iter().map(|&w| w as u128).sum();
-    if total_weight == 0 {
-        return alloc;
-    }
-    let total_u128 = total as u128;
-    let mut remainders: Vec<(usize, u128)> = Vec::with_capacity(k);
-    let mut assigned = 0_usize;
-
-    for (idx, &w) in weights.iter().enumerate() {
-        let num = total_u128 * (w as u128);
-        #[allow(clippy::cast_possible_truncation)]
-        let base = (num / total_weight) as usize;
-        let rem = num % total_weight;
-        alloc[idx] = base;
-        assigned += base;
-        remainders.push((idx, rem));
-    }
-
-    let leftover = total.saturating_sub(assigned);
-    remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for &(idx, _) in remainders.iter().take(leftover) {
-        alloc[idx] += 1;
-    }
-    alloc
+    hamilton_apportion_impl(total, weights, None)
 }
 
 /// Largest-remainder (Hamilton) integer apportionment breaking equal-remainder ties uniformly at
 /// random via `rng.shuffle` over each tied-remainder group (Durstenfeld 1964).
 fn hamilton_apportion_unbiased(total: usize, weights: &[usize], rng: &mut DeterministicRng) -> Vec<usize> {
+    hamilton_apportion_impl(total, weights, Some(rng))
+}
+
+fn hamilton_apportion_impl(total: usize, weights: &[usize], rng: Option<&mut DeterministicRng>) -> Vec<usize> {
     let k = weights.len();
     let mut alloc = vec![0_usize; k];
     if total == 0 || k == 0 {
@@ -686,17 +662,19 @@ fn hamilton_apportion_unbiased(total: usize, weights: &[usize], rng: &mut Determ
 
     let leftover = total.saturating_sub(assigned);
     remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut start = 0;
-    while start < remainders.len() {
-        let rem_val = remainders[start].1;
-        let mut end = start + 1;
-        while end < remainders.len() && remainders[end].1 == rem_val {
-            end += 1;
+    if let Some(rng) = rng {
+        let mut start = 0;
+        while start < remainders.len() {
+            let rem_val = remainders[start].1;
+            let mut end = start + 1;
+            while end < remainders.len() && remainders[end].1 == rem_val {
+                end += 1;
+            }
+            if end - start > 1 {
+                rng.shuffle(&mut remainders[start..end]);
+            }
+            start = end;
         }
-        if end - start > 1 {
-            rng.shuffle(&mut remainders[start..end]);
-        }
-        start = end;
     }
     for &(idx, _) in remainders.iter().take(leftover) {
         alloc[idx] += 1;
@@ -923,9 +901,27 @@ pub(crate) fn remap_swapped_error_origins(origins: &mut [PlateCellOrigin], swapp
     if origins.is_empty() || swapped_rows.is_empty() {
         return;
     }
+    let swapped: HashSet<usize> = swapped_rows.iter().copied().collect();
     let mut changed = false;
     for origin in origins.iter_mut() {
-        if origin.coord.col == col && (origin.coord.subcol == 1 || origin.coord.subcol == 2) && swapped_rows.contains(&origin.coord.row) {
+        if origin.coord.col == col && (origin.coord.subcol == 1 || origin.coord.subcol == 2) && swapped.contains(&origin.coord.row) {
+            origin.coord.subcol = if origin.coord.subcol == 1 { 2 } else { 1 };
+            changed = true;
+        }
+    }
+    if changed {
+        origins.sort_by_key(|o| o.coord);
+    }
+}
+
+pub(crate) fn remap_swapped_error_origins_batch(origins: &mut [PlateCellOrigin], swapped: &[(usize, usize)]) {
+    if origins.is_empty() || swapped.is_empty() {
+        return;
+    }
+    let swapped_set: HashSet<(usize, usize)> = swapped.iter().copied().collect();
+    let mut changed = false;
+    for origin in origins.iter_mut() {
+        if (origin.coord.subcol == 1 || origin.coord.subcol == 2) && swapped_set.contains(&(origin.coord.row, origin.coord.col)) {
             origin.coord.subcol = if origin.coord.subcol == 1 { 2 } else { 1 };
             changed = true;
         }

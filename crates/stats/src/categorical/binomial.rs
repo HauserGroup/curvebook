@@ -13,8 +13,8 @@
 
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::norm_two_sided_isf;
-use curvebook_math::special::{ln_choose, reg_beta_inv};
+use curvebook_math::dist::{self, norm_two_sided_isf};
+use curvebook_math::special::ln_choose;
 
 use super::types::ExactBinomialResult;
 use crate::error::StatsError;
@@ -27,15 +27,7 @@ pub fn wilson_score_ci(k: u64, n: u64, confidence: ConfidenceLevel) -> (f64, f64
     if n == 0 {
         return (0.0, 1.0);
     }
-    let nf = n as f64;
-    let kf = (k.min(n)) as f64;
-    let p = kf / nf;
-    let z = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
-    let z2 = z * z;
-    let denom = 1.0 + z2 / nf;
-    let center = (p + z2 / (2.0 * nf)) / denom;
-    let half = (z / denom) * ((p * (1.0 - p) / nf) + z2 / (4.0 * nf * nf)).sqrt();
-    ((center - half).clamp_or_lo(0.0, 1.0), (center + half).clamp_or_lo(0.0, 1.0))
+    dist::wilson_score_ci(k.min(n) as f64, n as f64, confidence.alpha()).unwrap_or((0.0, 1.0))
 }
 
 /// Clopper–Pearson (1934) exact binomial confidence interval via inverse Beta quantiles.
@@ -46,11 +38,7 @@ pub fn clopper_pearson_ci(k: u64, n: u64, confidence: ConfidenceLevel) -> Result
     if k > n {
         return Err(StatsError::InvalidParameter { name: "binomial_successes", value: k as f64 });
     }
-    let alpha = confidence.alpha();
-    let half = 0.5 * alpha;
-    let lo = if k == 0 { 0.0 } else { reg_beta_inv(k as f64, (n - k + 1) as f64, half)? };
-    let hi = if k >= n { 1.0 } else { reg_beta_inv((k + 1) as f64, (n - k) as f64, 1.0 - half)? };
-    Ok((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0)))
+    Ok(dist::clopper_pearson_ci(k as f64, n as f64, confidence.alpha())?)
 }
 
 /// Agresti–Coull (1998) confidence interval for binomial proportion `k / n`.

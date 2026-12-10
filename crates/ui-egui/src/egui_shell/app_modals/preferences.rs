@@ -85,7 +85,6 @@ pub(super) fn render_preferences_modal(
     }
 
     let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let capture = show_scrolled_modal(
         ctx,
         meta,
@@ -178,7 +177,6 @@ pub(super) fn render_preferences_modal(
     );
 
     if !state.preferences.shortcut_capture_armed
-        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
     {
@@ -690,80 +688,29 @@ fn validate_and_queue_shortcut(
 fn capture_keyboard_combo(ctx: &Context) -> Option<String> {
     ctx.input(|input| {
         for ev in &input.events {
-            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev
-                && let Some(key_name) = map_egui_key_name(*key)
-            {
-                let mut parts = Vec::new();
-                if modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl) {
-                    parts.push("Cmd");
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                if *key == Key::Escape && modifiers.is_none() {
+                    return None;
                 }
-                if modifiers.ctrl {
-                    parts.push("Ctrl");
+                if let Some(key_name) = crate::egui_shell::inspect_bridge::map_egui_key_to_shortcut_name(*key) {
+                    let mut parts = Vec::new();
+                    if modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl) {
+                        parts.push("Cmd");
+                    }
+                    if modifiers.ctrl {
+                        parts.push("Ctrl");
+                    }
+                    if modifiers.alt {
+                        parts.push("Alt");
+                    }
+                    if modifiers.shift {
+                        parts.push("Shift");
+                    }
+                    parts.push(key_name);
+                    return Some(parts.join("+"));
                 }
-                if modifiers.alt {
-                    parts.push("Alt");
-                }
-                if modifiers.shift {
-                    parts.push("Shift");
-                }
-                parts.push(key_name);
-                return Some(parts.join("+"));
             }
         }
         None
     })
-}
-
-const fn map_egui_key_name(key: Key) -> Option<&'static str> {
-    match key {
-        Key::A => Some("A"),
-        Key::B => Some("B"),
-        Key::C => Some("C"),
-        Key::D => Some("D"),
-        Key::E => Some("E"),
-        Key::F => Some("F"),
-        Key::G => Some("G"),
-        Key::H => Some("H"),
-        Key::I => Some("I"),
-        Key::J => Some("J"),
-        Key::K => Some("K"),
-        Key::L => Some("L"),
-        Key::M => Some("M"),
-        Key::N => Some("N"),
-        Key::O => Some("O"),
-        Key::P => Some("P"),
-        Key::Q => Some("Q"),
-        Key::R => Some("R"),
-        Key::S => Some("S"),
-        Key::T => Some("T"),
-        Key::U => Some("U"),
-        Key::V => Some("V"),
-        Key::W => Some("W"),
-        Key::X => Some("X"),
-        Key::Y => Some("Y"),
-        Key::Z => Some("Z"),
-        Key::Num0 => Some("0"),
-        Key::Num1 => Some("1"),
-        Key::Num2 => Some("2"),
-        Key::Num3 => Some("3"),
-        Key::Num4 => Some("4"),
-        Key::Num5 => Some("5"),
-        Key::Num6 => Some("6"),
-        Key::Num7 => Some("7"),
-        Key::Num8 => Some("8"),
-        Key::Num9 => Some("9"),
-        Key::F1 => Some("F1"),
-        Key::F2 => Some("F2"),
-        Key::F3 => Some("F3"),
-        Key::F4 => Some("F4"),
-        Key::F5 => Some("F5"),
-        Key::F6 => Some("F6"),
-        Key::F7 => Some("F7"),
-        Key::F8 => Some("F8"),
-        Key::F9 => Some("F9"),
-        Key::F10 => Some("F10"),
-        Key::F11 => Some("F11"),
-        Key::F12 => Some("F12"),
-        _ => None,
-    }
 }

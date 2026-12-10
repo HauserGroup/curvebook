@@ -58,16 +58,46 @@ use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
 
 use super::clustering::{
-    MAX_CLUSTERING_N, compute_mean_silhouette_from_dist, count_distinct_rows, kmeans_pp_from_dist, pairwise_distance_matrix,
-    pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
+    MAX_CLUSTERING_N, compute_mean_silhouette_from_dist, count_distinct_by_dist, count_distinct_rows, kmeans_pp_from_dist, kmeans_pp_lloyd_unchecked,
+    pairwise_distance_matrix, pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
 };
 use super::types::KMeansResult;
 use crate::common::validate_finite_slice;
 use crate::error::StatsError;
 
+/// Maximum number of Monte Carlo reference datasets allowed in [`compute_gap_statistic`].
+const MAX_GAP_REFS: usize = 1_000;
+/// Maximum `b_count * k_max * n` work budget for [`compute_gap_statistic`].
+const MAX_GAP_WORK: usize = 50_000_000;
+
 #[inline]
 fn sq_euclidean(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(&x, &y)| (x - y) * (x - y)).sum()
+}
+
+/// Compute raw-space Euclidean WCSS using arithmetic cluster means of `rows` under `assignments`,
+/// ensuring consistent space with `w1` and [`compute_kmeans_validity_indices`] for all distance metrics.
+fn raw_euclidean_wcss(rows: &[Vec<f64>], assignments: &[usize], k: usize) -> f64 {
+    let p = rows.first().map_or(0, Vec::len);
+    let mut means = vec![vec![0.0_f64; p]; k];
+    let mut counts = vec![0_usize; k];
+    for (r, &c) in rows.iter().zip(assignments.iter()) {
+        if c < k {
+            counts[c] += 1;
+            for j in 0..p {
+                means[c][j] += r[j];
+            }
+        }
+    }
+    for (mean, &cnt) in means.iter_mut().zip(counts.iter()) {
+        if cnt > 0 {
+            let denom = cnt as f64;
+            for slot in mean {
+                *slot /= denom;
+            }
+        }
+    }
+    rows.iter().zip(assignments.iter()).filter_map(|(r, &c)| means.get(c).map(|m| sq_euclidean(r, m))).sum()
 }
 
 fn validate_kmeans_matrix(rows: &[Vec<f64>], k: usize) -> Result<(usize, usize), StatsError> {
@@ -363,6 +393,25 @@ fn run_lloyd(rows: &[Vec<f64>], init_centers: &[Vec<f64>], max_iters: usize) -> 
     (assignments, centroids)
 }
 
+fn kmeans_with_centers_unchecked(rows: &[Vec<f64>], init_centers: &[Vec<f64>], algorithm: KMeansAlgorithm, max_iters: usize) -> KMeansResult {
+    let n = rows.len();
+    let d = rows.first().map_or(0, Vec::len);
+    let k = init_centers.len();
+    if k == 1 {
+        let assignments = vec![0_usize; n];
+        let (centroids, _) = recompute_euclidean_centroids(rows, &assignments, 1, d);
+        let wcss: f64 = rows.iter().map(|r| sq_euclidean(r, &centroids[0])).sum();
+        return KMeansResult { k: 1, assignments, centroids, wcss, mean_silhouette: 0.0 };
+    }
+    let (assignments, centroids) = match algorithm {
+        KMeansAlgorithm::Lloyd => run_lloyd(rows, init_centers, max_iters),
+        KMeansAlgorithm::HartiganWong => run_hartigan_wong(rows, init_centers, max_iters),
+        KMeansAlgorithm::MacQueen => run_macqueen(rows, init_centers, max_iters),
+    };
+    let wcss: f64 = rows.iter().zip(assignments.iter()).map(|(r, &c)| sq_euclidean(r, &centroids[c])).sum();
+    KMeansResult { k, assignments, centroids, wcss, mean_silhouette: 0.0 }
+}
+
 /// Run Euclidean *k*-means starting from explicit initial centers using `Lloyd`, `HartiganWong`
 /// (Hartigan & Wong 1979 AS 136), or `MacQueen` (MacQueen 1967).
 pub fn kmeans_with_centers(
@@ -372,28 +421,19 @@ pub fn kmeans_with_centers(
     max_iters: usize,
 ) -> Result<KMeansResult, StatsError> {
     let k = init_centers.len();
-    let (n, d) = validate_kmeans_matrix(rows, k)?;
+    let (_n, d) = validate_kmeans_matrix(rows, k)?;
     for c in init_centers {
         if c.len() != d {
             return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: d, actual: c.len() }));
         }
         validate_finite_slice(c)?;
     }
-    if k == 1 {
-        let assignments = vec![0_usize; n];
-        let (centroids, _) = recompute_euclidean_centroids(rows, &assignments, 1, d);
-        let wcss: f64 = rows.iter().map(|r| sq_euclidean(r, &centroids[0])).sum();
-        return Ok(KMeansResult { k: 1, assignments, centroids, wcss, mean_silhouette: 0.0 });
+    let mut res = kmeans_with_centers_unchecked(rows, init_centers, algorithm, max_iters);
+    if k > 1 {
+        let dist_mat = pairwise_distance_matrix(rows, ClusterDistance::Euclidean)?;
+        res.mean_silhouette = compute_mean_silhouette_from_dist(&dist_mat, &res.assignments, k);
     }
-    let (assignments, centroids) = match algorithm {
-        KMeansAlgorithm::Lloyd => run_lloyd(rows, init_centers, max_iters),
-        KMeansAlgorithm::HartiganWong => run_hartigan_wong(rows, init_centers, max_iters),
-        KMeansAlgorithm::MacQueen => run_macqueen(rows, init_centers, max_iters),
-    };
-    let wcss: f64 = rows.iter().zip(assignments.iter()).map(|(r, &c)| sq_euclidean(r, &centroids[c])).sum();
-    let dist_mat = pairwise_distance_matrix(rows, ClusterDistance::Euclidean)?;
-    let mean_silhouette = compute_mean_silhouette_from_dist(&dist_mat, &assignments, k);
-    Ok(KMeansResult { k, assignments, centroids, wcss, mean_silhouette })
+    Ok(res)
 }
 
 /// Run *k*-means++ clustering with configurable [`ClusterDistance`] and [`KMeansAlgorithm`]
@@ -414,24 +454,44 @@ pub fn kmeans_with_algorithm(
     kmeans_with_centers(rows, &init, algorithm, 100)
 }
 
-pub(super) fn kmeans_multistart(
+fn kmeans_multistart_core(
     rows: &[Vec<f64>],
     k: usize,
     distance: ClusterDistance,
     algorithm: KMeansAlgorithm,
     n_starts: usize,
     seed: u64,
+    dist_mat: Option<&[Vec<f64>]>,
 ) -> Result<KMeansResult, StatsError> {
+    let (n, _d) = validate_kmeans_matrix(rows, k)?;
+    if let Some(dm) = dist_mat {
+        if dm.len() != n {
+            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: dm.len() }));
+        }
+        if k > count_distinct_by_dist(dm) {
+            return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
+        }
+    }
+    let use_lloyd = distance != ClusterDistance::Euclidean || algorithm == KMeansAlgorithm::Lloyd;
     let mut best: Option<KMeansResult> = None;
     let starts = n_starts.max(1);
     for s in 0..starts {
         let sub_seed = seed.wrapping_add((s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let cand = kmeans_with_algorithm(rows, k, distance, algorithm, sub_seed)?;
+        let cand = if use_lloyd {
+            kmeans_pp_lloyd_unchecked(rows, k, distance, sub_seed)
+        } else {
+            let init = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, sub_seed);
+            kmeans_with_centers_unchecked(rows, &init, algorithm, 100)
+        };
         if best.as_ref().is_none_or(|b| cand.wcss < b.wcss) {
             best = Some(cand);
         }
     }
-    best.ok_or(StatsError::EmptyInput)
+    let mut best = best.ok_or(StatsError::EmptyInput)?;
+    if let Some(dm) = dist_mat {
+        best.mean_silhouette = compute_mean_silhouette_from_dist(dm, &best.assignments, k);
+    }
+    Ok(best)
 }
 
 /// Complete set of internal cluster validity indices evaluated for one partition at cluster count `k`
@@ -941,12 +1001,33 @@ fn compute_gap_statistic_with_distance(
     algorithm: KMeansAlgorithm,
     seed: u64,
 ) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
+    compute_gap_statistic_with_distance_and_fits(rows, k_max, b_refs, distance, algorithm, seed, None)
+}
+
+fn compute_gap_statistic_with_distance_and_fits(
+    rows: &[Vec<f64>],
+    k_max: usize,
+    b_refs: usize,
+    distance: ClusterDistance,
+    algorithm: KMeansAlgorithm,
+    seed: u64,
+    precomputed_fits: Option<&BTreeMap<usize, KMeansResult>>,
+) -> Result<(Vec<GapCurvePoint>, usize), StatsError> {
     let n = rows.len();
     let p = rows.first().map_or(0, Vec::len);
+    if n > MAX_CLUSTERING_N {
+        return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 });
+    }
     if n < 3 || p == 0 || k_max < 2 || k_max >= n {
         return Err(StatsError::InvalidParameter { name: "gap_k_max", value: k_max as f64 });
     }
+    if b_refs > MAX_GAP_REFS {
+        return Err(StatsError::InvalidParameter { name: "gap_b_refs", value: b_refs as f64 });
+    }
     let b_count = b_refs.max(10);
+    if b_count.checked_mul(k_max).and_then(|v| v.checked_mul(n)).is_none_or(|w| w > MAX_GAP_WORK) {
+        return Err(StatsError::InvalidParameter { name: "gap_work", value: (b_count as f64) * (k_max as f64) * (n as f64) });
+    }
     let mut mins = vec![f64::INFINITY; p];
     let mut maxs = vec![f64::NEG_INFINITY; p];
     for r in rows {
@@ -971,8 +1052,12 @@ fn compute_gap_statistic_with_distance(
     }
     obs_log_w.push(w1.max(1e-300).ln());
     for k in 2..=k_max {
-        let fit = kmeans_multistart(rows, k, distance, algorithm, 8, seed.wrapping_add(k as u64))?;
-        let wk = gap_within_dispersion_with_distance(rows, &fit.assignments, k, distance);
+        let wk = if let Some(fit) = precomputed_fits.and_then(|m| m.get(&k)) {
+            gap_within_dispersion_with_distance(rows, &fit.assignments, k, distance)
+        } else {
+            let fit = kmeans_multistart_core(rows, k, distance, algorithm, 8, seed.wrapping_add(k as u64), None)?;
+            gap_within_dispersion_with_distance(rows, &fit.assignments, k, distance)
+        };
         if !wk.is_finite() {
             return Err(StatsError::InvalidParameter { name: "gap_dispersion", value: wk });
         }
@@ -999,7 +1084,7 @@ fn compute_gap_statistic_with_distance(
         ref_log_ws[0].push(rw1.max(1e-300).ln());
         for k in 2..=k_max {
             let sub_seed = seed.wrapping_add(((b_idx + 1) * 131 + k) as u64);
-            let rw = kmeans_multistart(&ref_rows, k, distance, algorithm, 4, sub_seed)
+            let rw = kmeans_multistart_core(&ref_rows, k, distance, algorithm, 4, sub_seed, None)
                 .map_or(rw1, |f| gap_within_dispersion_with_distance(&ref_rows, &f.assignments, k, distance));
             ref_log_ws[k - 1].push(rw.max(1e-300).ln());
         }
@@ -1284,8 +1369,8 @@ pub(super) fn consensus_optimal_k_with_fits(
     let mut fits: BTreeMap<usize, KMeansResult> = BTreeMap::new();
     let mut wcss_by_k: Vec<(usize, f64)> = vec![(1, w1)];
     for k in eval_min.max(2)..=eval_max {
-        let fit = kmeans_multistart(rows, k, distance, algorithm, 8, seed.wrapping_add((k as u64) * 31))?;
-        let w_euclid: f64 = rows.iter().zip(fit.assignments.iter()).map(|(r, &c)| sq_euclidean(r, &fit.centroids[c])).sum();
+        let fit = kmeans_multistart_core(rows, k, distance, algorithm, 8, seed.wrapping_add((k as u64) * 31), Some(&dist_mat))?;
+        let w_euclid = raw_euclidean_wcss(rows, &fit.assignments, k);
         wcss_by_k.push((k, w_euclid));
         fits.insert(k, fit);
     }
@@ -1319,7 +1404,7 @@ pub(super) fn consensus_optimal_k_with_fits(
     let metrics_by_k: Vec<KMeansValidityIndices> = extended_metrics.iter().filter(|m| m.k >= eff_min && m.k <= eff_max).cloned().collect();
 
     // Gap statistic (Tibshirani et al. 2001) with deterministic reference draws.
-    let (gap_curve, gap_k_raw) = compute_gap_statistic_with_distance(rows, eff_max, 25, distance, algorithm, seed)?;
+    let (gap_curve, gap_k_raw) = compute_gap_statistic_with_distance_and_fits(rows, eff_max, 25, distance, algorithm, seed, Some(&fits))?;
     let gap_vote = if gap_k_raw >= eff_min && gap_k_raw <= eff_max {
         ConsensusIndexVote { index_name: String::from("Gap"), voted_k: Some(gap_k_raw), skip_reason: None }
     } else {
@@ -1504,4 +1589,51 @@ pub fn kmeans_feature_anova(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_statistic_rejects_excessive_b_refs_before_allocating() {
+        let rows = vec![vec![0.0, 0.0], vec![0.1, 0.2], vec![5.0, 5.1], vec![5.2, 4.9]];
+        let err = compute_gap_statistic(&rows, 2, MAX_GAP_REFS + 1, KMeansAlgorithm::Lloyd, 7).expect_err("b_refs > MAX_GAP_REFS must be rejected");
+        assert!(matches!(err, StatsError::InvalidParameter { name: "gap_b_refs", .. }));
+    }
+
+    #[test]
+    fn consensus_hartigan_uses_raw_space_wcss_for_non_euclidean_distances() {
+        // Large-magnitude 4D rows with distinct profiles so Cosine, Pearson, and Manhattan all
+        // have >= 5 distinct directions while unit-sphere centroids diverge sharply from raw space.
+        let rows = vec![
+            vec![100.0, 1.0, 10.0, 2.0],
+            vec![102.0, 2.5, 11.0, 1.5],
+            vec![98.0, 0.5, 9.0, 3.0],
+            vec![101.0, 1.8, 12.0, 2.2],
+            vec![1.0, 100.0, 2.0, 10.0],
+            vec![2.5, 102.0, 1.5, 11.0],
+            vec![0.5, 98.0, 3.0, 9.0],
+            vec![1.8, 101.0, 2.2, 12.0],
+            vec![10.0, 2.0, 100.0, 1.0],
+            vec![11.0, 1.5, 102.0, 2.5],
+            vec![9.0, 3.0, 98.0, 0.5],
+            vec![12.0, 2.2, 101.0, 1.8],
+        ];
+        for distance in [ClusterDistance::Cosine, ClusterDistance::Pearson, ClusterDistance::Manhattan] {
+            let (res, fits) = consensus_optimal_k_with_fits(&rows, 2, 4, distance, KMeansAlgorithm::Lloyd, 42)
+                .unwrap_or_else(|e| panic!("consensus failed for {distance:?}: {e:?}"));
+            let m2 = res.metrics_by_k.iter().find(|m| m.k == 2).expect("k=2 metrics");
+            let m3 = res.metrics_by_k.iter().find(|m| m.k == 3).expect("k=3 metrics");
+            let w2 = m2.trace_w.expect("trace_w k=2");
+            let w3 = m3.trace_w.expect("trace_w k=3");
+            let expected_hartigan_2 = (w2 / w3 - 1.0) * ((rows.len() - 2 - 1) as f64);
+            let got_hartigan_2 = m2.hartigan.expect("hartigan k=2");
+            assert!(
+                (got_hartigan_2 - expected_hartigan_2).abs() <= 1e-9 * expected_hartigan_2.abs().max(1.0),
+                "distance={distance:?}: got Hartigan={got_hartigan_2}, expected={expected_hartigan_2}"
+            );
+            assert!(fits.iter().all(|f| f.mean_silhouette.is_finite()));
+        }
+    }
 }

@@ -5,8 +5,8 @@
 //! this module supplies only thumbnail glyphs, display labels/subtitles, and modal state.
 
 use curvebook_doc::{
-    ColumnDesignHint, DataSheet, ErrorBarMetric, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, ProjectDocument, SheetId, SummaryMeasure,
-    SurvivalDisplayMetric, TableArchetype, TableKind,
+    ColumnDesignHint, DataSheet, DiagnosticPlotKind, ErrorBarMetric, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement,
+    ProjectDocument, SheetId, SummaryMeasure, SurvivalDisplayMetric, TableArchetype, TableKind,
 };
 use curvebook_engine::cmd::graph_presets::{GraphPreset, GraphPresetOptions, apply_graph_preset, find_graph_preset, presets as engine_presets};
 use curvebook_tools::ToolCommandIntent;
@@ -260,13 +260,72 @@ impl Default for ChangeGraphTypeState {
     }
 }
 
+/// Resolve the canonical `GRAPH_TYPE_OPTIONS` preset ID currently represented by `gs` (`CB-399`).
+#[must_use]
+pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
+    let first_gdo = gs.spec.series.first().map(|s| &s.gdo);
+    match gs.spec.kind {
+        GraphKind::Xy => match first_gdo {
+            Some(GraphicalDataObject::ScatterAndLine { line: Some(_), .. }) => "xy.scatter_line",
+            _ => "xy.scatter",
+        },
+        GraphKind::Column => match first_gdo {
+            Some(GraphicalDataObject::BeforeAfterLines { .. }) => "col.before_after",
+            Some(GraphicalDataObject::BoxAndWhisker { .. }) => "col.box_whisker",
+            Some(GraphicalDataObject::Violin { half_violin_with_points: true, .. }) => "col.raincloud",
+            Some(GraphicalDataObject::Violin { half_violin_with_points: false, .. }) => "col.violin",
+            Some(GraphicalDataObject::AlignedDotPlot { .. }) => "col.aligned_dot",
+            _ => "col.bar_replicates",
+        },
+        GraphKind::Histogram => {
+            if gs.spec.histogram.cumulative {
+                "hist.cumulative"
+            } else {
+                "hist.bars"
+            }
+        }
+        GraphKind::Grouped => match gs.spec.grouped_arrangement {
+            GroupedArrangement::Stacked => "grouped.stacked",
+            GroupedArrangement::Superimposed => "grouped.superimposed",
+            _ => "grouped.interleaved",
+        },
+        GraphKind::Contingency => match gs.spec.grouped_arrangement {
+            GroupedArrangement::Stacked => "grouped.stacked",
+            _ => "grouped.interleaved",
+        },
+        GraphKind::Survival => "survival.km",
+        GraphKind::PartsOfWhole => "parts.donut",
+        GraphKind::MultipleVariables => "mv.bubble",
+        GraphKind::Diagnostic(diag) => match diag {
+            DiagnosticPlotKind::Heatmap | DiagnosticPlotKind::ParameterCorrelationHeatmap => "diag.heatmap",
+            DiagnosticPlotKind::Volcano => "diag.volcano",
+            DiagnosticPlotKind::BlandAltman => "diag.bland_altman",
+            DiagnosticPlotKind::RocCurve => "diag.roc",
+            DiagnosticPlotKind::ForestPlot => "diag.forest",
+            DiagnosticPlotKind::ResidualPlot
+            | DiagnosticPlotKind::HomoscedasticityPlot
+            | DiagnosticPlotKind::ActualVsPredictedPlot
+            | DiagnosticPlotKind::ResidualVsRowPlot => "diag.residual",
+            DiagnosticPlotKind::NormalQqPlot => "diag.normal_qq",
+            DiagnosticPlotKind::LognormalQqPlot => "diag.lognormal_qq",
+            DiagnosticPlotKind::Dendrogram | DiagnosticPlotKind::GapStatisticPlot => "diag.dendrogram",
+            DiagnosticPlotKind::PcaBiplot => "diag.pca_biplot",
+            DiagnosticPlotKind::EstimationPlot => "diag.estimation_plot",
+        },
+    }
+}
+
+fn resolve_primary_source_data_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a DataSheet> {
+    doc.data_sheet(id).or_else(|| doc.result_sheet(id).and_then(|rs| rs.analyzable_data.as_ref()))
+}
+
 impl ChangeGraphTypeState {
     fn effective_source_table_kind(&self, doc: Option<&ProjectDocument>) -> Option<TableKind> {
         self.source_table_kind.or_else(|| {
             let d = doc?;
             let gid = self.graph_sheet_id.as_ref()?;
             let gs = d.graph_sheet(gid)?;
-            d.data_sheet(&gs.spec.primary_source_sheet_id).map(DataSheet::kind)
+            resolve_primary_source_data_sheet(d, &gs.spec.primary_source_sheet_id).map(DataSheet::kind)
         })
     }
 
@@ -287,18 +346,14 @@ impl ChangeGraphTypeState {
     /// Synchronize chooser state when opening or first visiting `graph`.
     pub fn open_for_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
         self.graph_sheet_id = Some(graph.id.clone());
-        let src = doc.data_sheet(&graph.spec.primary_source_sheet_id);
+        let src = resolve_primary_source_data_sheet(doc, &graph.spec.primary_source_sheet_id);
         self.source_table_kind = src.map(DataSheet::kind);
         self.column_design_hint = src.and_then(|ds| match &ds.archetype {
             TableArchetype::Column(c) => Some(c.design_hint),
             _ => None,
         });
 
-        if graph.spec.kind == GraphKind::Histogram {
-            self.selected_option_id = String::from(if graph.spec.histogram.cumulative { "hist.cumulative" } else { "hist.bars" });
-        } else if let Some(first) = self.recommended_options().first() {
-            self.selected_option_id = String::from(first.id);
-        }
+        self.selected_option_id = String::from(active_graph_type_option_id(graph));
         if let Some((metric, staircase, err_disp)) = graph.spec.series.iter().find_map(|s| match s.gdo {
             GraphicalDataObject::KaplanMeierStep { display_metric, staircase, error_display, show_greenwood_ci, .. } => {
                 let effective_err = error_display.or_else(|| show_greenwood_ci.then_some(ErrorBarMetric::ConfidenceInterval95));
@@ -371,5 +426,46 @@ impl ChangeGraphTypeState {
     #[must_use]
     pub fn commit_intents(&self, doc: &ProjectDocument) -> Vec<ToolCommandIntent> {
         self.commit_intent_for_doc(Some(doc)).into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ColumnTable, ResultSheet, TransformAnalysisSpec};
+
+    #[test]
+    fn open_for_graph_preserves_active_preset_and_resolves_result_sheet_source() {
+        let mut doc = ProjectDocument::new("Graph Type Test").expect("doc");
+        let ds_id = SheetId::try_new("data-col").expect("id");
+        let ds =
+            DataSheet::new(ds_id.clone(), "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col")))
+                .expect("ds");
+        let spec = AnalysisSpec::new(
+            "res-1",
+            ds_id.clone(),
+            AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: false }),
+        )
+        .expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        let rs_id = rs.id.clone();
+        rs.analyzable_data = Some(ds.clone());
+        doc.data_sheets.push(ds);
+        doc.result_sheets.push(rs);
+
+        let mut gs = GraphSheet::new_uninitialized_for_data("graph-1", doc.data_sheet(&ds_id).expect("ds")).expect("gs");
+        gs.spec.primary_source_sheet_id = rs_id;
+        gs.spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: curvebook_doc::WhiskerMethod::Tukey1_5Iqr,
+            fill_color: curvebook_palette::Rgba8::WHITE,
+            stroke_color: curvebook_palette::Rgba8::BLACK,
+            show_all_points: false,
+            show_outliers: true,
+        };
+
+        let mut state = ChangeGraphTypeState::default();
+        state.open_for_graph(&gs, &doc);
+        assert_eq!(state.selected_option_id, "col.box_whisker");
+        assert_eq!(state.source_table_kind, Some(TableKind::Column));
     }
 }

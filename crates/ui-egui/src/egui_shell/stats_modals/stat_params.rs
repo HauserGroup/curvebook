@@ -925,7 +925,7 @@ fn render_stat_design_tab(
                 });
             }
         }
-        AnalysisKind::Survival(surv) => render_survival_design(ui, doc, spec, surv, tokens, meta, intents),
+        AnalysisKind::Survival(surv) => render_survival_design(ui, app, state, spec, surv, tokens, meta, intents),
         AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, tokens, meta, intents),
         AnalysisKind::Multivariate(mv) => {
             render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, tokens, meta, intents);

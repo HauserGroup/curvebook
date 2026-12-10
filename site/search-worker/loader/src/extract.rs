@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::LoaderError;
 use crate::entities::decode;
-use crate::html::{Kind, Tag, Token, tokenize};
+use crate::html::{Kind, SkipStep, SkipTag, Tag, Token, tokenize};
 
 /// Where the published site lives; every section URL is absolute under it.
 pub const ORIGIN: &str = "https://curvebook.org";
@@ -194,28 +194,16 @@ pub fn extract_page(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderEr
     let mut sections = Vec::new();
     let mut open = Open { url: base.clone(), heading: String::new(), body: String::new() };
     let mut capture = Capture::Body;
-    let mut skip: Option<(String, usize)> = None;
+    let mut skip = SkipTag::default();
     let mut skipped_switching = false;
     for t in tokens.get(from..to).unwrap_or(&[]) {
-        if let Some((name, depth)) = skip.as_mut() {
-            match &t.kind {
-                Kind::Start(tag) if tag.name == *name && !tag.is_void() => *depth += 1,
-                Kind::End(end) if end == name => {
-                    *depth -= 1;
-                    if *depth == 0 {
-                        skip = None;
-                    }
-                }
-                _ => {}
-            }
+        if skip.advance(t) != SkipStep::NotSkipping {
             continue;
         }
         match &t.kind {
             Kind::Start(tag) if skipped(tag) => {
                 skipped_switching |= tag.attr("aria-labelledby") == Some(SWITCHING_LABEL);
-                if !tag.is_void() {
-                    skip = Some((tag.name.clone(), 1));
-                }
+                skip.start(tag);
             }
             Kind::Start(tag) if tag.name == "h1" => capture = Capture::Title,
             Kind::Start(tag) if matches!(tag.name.as_str(), "h2" | "h3") && tag.attr("id").is_some_and(|id| !id.is_empty()) => {
@@ -301,26 +289,14 @@ pub fn extract_az(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderErro
     let mut entries = Vec::new();
     let (mut href, mut term, mut badge) = (None::<String>, String::new(), String::new());
     let (mut in_li, mut in_link, mut badge_depth) = (false, false, 0usize);
-    let mut skip: Option<(String, usize)> = None;
+    let mut skip = SkipTag::default();
     for t in tokens.get(from..to).unwrap_or(&[]) {
-        if let Some((name, depth)) = skip.as_mut() {
-            match &t.kind {
-                Kind::Start(tag) if tag.name == *name && !tag.is_void() => *depth += 1,
-                Kind::End(end) if end == name => {
-                    *depth -= 1;
-                    if *depth == 0 {
-                        skip = None;
-                    }
-                }
-                _ => {}
-            }
+        if skip.advance(t) != SkipStep::NotSkipping {
             continue;
         }
         match &t.kind {
             Kind::Start(tag) if skipped(tag) => {
-                if !tag.is_void() {
-                    skip = Some((tag.name.clone(), 1));
-                }
+                skip.start(tag);
             }
             Kind::Start(tag) if tag.name == "li" => {
                 (href, term, badge) = (None, String::new(), String::new());

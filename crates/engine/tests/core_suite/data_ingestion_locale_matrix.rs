@@ -220,16 +220,7 @@ fn compare_column_snapshot(
     Ok(())
 }
 
-/// Strict xfail guard keyed by a `CB-*` ledger ID.
-///
-/// Passes only while the tracked divergence still reproduces; turns red immediately
-/// once the bug is fixed so the xfail entry must be promoted to a hard assertion.
-fn assert_strict_xfail(ledger_id: &str, context: &str, check: Result<(), String>) {
-    assert!(
-        check.is_err(),
-        "STRICT XFAIL UNEXPECTED PASS [{ledger_id}] ({context}): tracked divergence no longer reproduces — promote to hard assertion"
-    );
-}
+use curvebook_testkit::xfail::{XfailEntry, assert_strict_xfail};
 
 /// Build the canonical hostile Column `DataSheet` via typed engine edits in `locale`.
 fn build_canonical_via_typed_edits(session: &mut Session, sheet_id: &str, locale: Locale) -> Result<(), String> {
@@ -394,7 +385,7 @@ fn ingestion_matrix_typed_edit_clipboard_import_csv_and_paste_link_equivalence()
                     // so `"1,234.56"` is stored as text instead of `1234.56` (unlike `de-DE` where `.`
                     // thousands are stripped). Tracked as a strict xfail under CB-125 so the suite
                     // turns red the moment `en-US` typed-edit thousands parsing is unified.
-                    assert_strict_xfail("CB-125", "table.setCell en-US comma thousands separator parsing", res);
+                    assert_strict_xfail(XfailEntry::new("CB-125", "table.setCell en-US comma thousands separator parsing"), || res);
                 }
             }
         }
@@ -568,7 +559,7 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
     // to verify paired subject alignment does not shift rows (CB-115 / R30.6).
     let expected_headers = HOSTILE_HEADERS;
     let expected_subjects = ["Subj_01", "Subj_02", "Subj_03", "Subj_04"];
-    let expected_cells = vec![
+    let expected_cells = [
         vec![Cell::number(12.5), Cell::number(1234.56), Cell::number(0.15), Cell::excluded_number(99.95)],
         vec![Cell::empty(), Cell::number(10_000.0), Cell::number(-8.5), Cell::number(0.0125)],
         vec![Cell::number(1234.5), Cell::number(-2500.25), Cell::excluded_number(0.55), Cell::number(42.0)],
@@ -648,33 +639,41 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
         );
 
         let snap = snapshot_column_sheet(ds(&s, "tidy-col"));
-        let cmp = compare_column_snapshot(&snap, &expected_headers, None, &expected_cells);
         // `table.importTidyLong` sets `thousands_separator: None`, so thousands-grouped values
         // (`1,234.56` in en-US, `1.234,56` in de-DE) are not parsed as numbers.
-        // Tracked via strict xfail (CB-125) so the test turns red once fixed; meanwhile assert
-        // that headers, paired row alignment, non-thousands numbers, and exclusion flags all match!
-        assert_strict_xfail("CB-125", &format!("table.importTidyLong [{tag}] thousands separator parsing"), cmp);
+        // Narrow the CB-125 strict xfail probe exclusively to the thousands-grouped cells so
+        // any unrelated cell regression fails immediately as a hard assertion.
+        const THOUSANDS_CELLS: &[(usize, usize)] = &[(0, 1), (1, 1), (2, 0), (2, 1), (3, 1)];
+        assert_eq!(snap.headers, expected_headers, "tidy-long [{tag}] headers must match +/-/=/@");
+        assert_eq!(snap.cells.len(), expected_cells.len(), "tidy-long [{tag}] row count mismatch");
+        for (r, (act_row, exp_row)) in snap.cells.iter().zip(expected_cells.iter()).enumerate() {
+            assert_eq!(act_row.len(), exp_row.len(), "tidy-long [{tag}] row {r} col count mismatch");
+            for (c, (a, e)) in act_row.iter().zip(exp_row.iter()).enumerate() {
+                if !THOUSANDS_CELLS.contains(&(r, c)) {
+                    assert!(cells_equal(a, e), "tidy-long [{tag}] non-thousands cell ({r}, {c}) mismatch: actual={a:?}, expected={e:?}");
+                }
+            }
+        }
+        assert_strict_xfail(XfailEntry::new("CB-125", "table.importTidyLong thousands separator parsing"), || {
+            for &(r, c) in THOUSANDS_CELLS {
+                if !cells_equal(&snap.cells[r][c], &expected_cells[r][c]) {
+                    return Err(format!(
+                        "tidy-long [{tag}] thousands cell ({r}, {c}) mismatch: actual={:?}, expected={:?}",
+                        snap.cells[r][c], expected_cells[r][c]
+                    ));
+                }
+            }
+            Ok(())
+        });
         // `pivot_tidy_to_column` aligns paired observations on identical row indices (CB-115 / R30.6),
         // but does not copy `replicate_col` labels into `ColumnTable.row_titles`.
-        assert_strict_xfail(
-            "CB-115",
-            &format!("table.importTidyLong [{tag}] populate ColumnTable.row_titles from replicate_col"),
+        assert_strict_xfail(XfailEntry::new("CB-115", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"), || {
             if snap.subjects == expected_subjects.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>() {
                 Ok(())
             } else {
-                Err(format!("row_titles left empty: {:?}", snap.subjects))
-            },
-        );
-        assert_eq!(snap.headers, expected_headers, "tidy-long [{tag}] headers must match +/-/=/@");
-        assert!(cells_equal(&snap.cells[0][0], &Cell::number(12.5)), "tidy-long [{tag}] quoted decimal");
-        assert!(cells_equal(&snap.cells[0][2], &Cell::number(0.15)), "tidy-long [{tag}] decimal");
-        assert!(cells_equal(&snap.cells[0][3], &Cell::excluded_number(99.95)), "tidy-long [{tag}] excluded flag");
-        assert_eq!(snap.cells[1][0], Cell::empty(), "tidy-long [{tag}] omitted Subj_02 +LPS must stay empty (paired alignment)");
-        assert!(cells_equal(&snap.cells[1][2], &Cell::number(-8.5)), "tidy-long [{tag}] negative decimal");
-        assert!(cells_equal(&snap.cells[1][3], &Cell::number(0.0125)), "tidy-long [{tag}] scientific notation");
-        assert!(cells_equal(&snap.cells[2][2], &Cell::excluded_number(0.55)), "tidy-long [{tag}] second excluded flag");
-        assert!(cells_equal(&snap.cells[2][3], &Cell::number(42.0)), "tidy-long [{tag}] integer");
-        assert!(cells_equal(&snap.cells[3][0], &Cell::number(0.0)), "tidy-long [{tag}] zero decimal");
+                Err(format!("tidy-long [{tag}] row_titles left empty: {:?}", snap.subjects))
+            }
+        });
     }
 }
 
@@ -927,7 +926,7 @@ fn ingestion_matrix_cb125_locale_disambiguation_across_paths() {
                 // `table.importCsv` only adopts `thousands_separator` from `CsvOptions::detect(&text)`;
                 // when `100.000` / `1.234` outnumber `0,5`, detection picks dot decimal so explicit
                 // `decimal_separator: ","` falls back to `thousands_separator = None` and parses `100.000` as `100.0`.
-                assert_strict_xfail("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000", csv_check);
+                assert_strict_xfail(XfailEntry::new("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000"), || csv_check);
             }
         }
 

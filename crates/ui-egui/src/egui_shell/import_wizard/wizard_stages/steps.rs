@@ -1,0 +1,707 @@
+//! Stages 2–5 (Preview, Filter/Unstack, Placement/Reshape, Metadata) and wizard draft sync.
+
+use curvebook_doc::{ColumnEqualsFilter, PlacementMode};
+use curvebook_math::SafeClamp;
+use egui::{RichText, Ui};
+
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::widgets;
+use crate::grid_view::ImportOriginKind;
+use crate::i18n::tr;
+use crate::import_state::{ImportState, encoding_display_label, resolve_unstack_value_col};
+
+use super::super::{ImportModalCtx, ImportWizardEguiState, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, choice_pill};
+use super::commit::parse_opt_window;
+use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
+
+pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+    let app = cx.app;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let meta = &mut *cx.meta;
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
+    let preview = &prepared.grid;
+    let rows = preview.len();
+    let cols = preview.iter().map(Vec::len).max().unwrap_or(0);
+    let excluded_count: usize = preview.iter().flatten().filter(|c| c.excluded).count();
+
+    let summary =
+        format!("Parsed Preview: {rows} rows × {cols} cols · {excluded_count} excluded · Encoding: {}", encoding_display_label(&cx.wiz.encoding));
+    let sr = ui.label(RichText::new(&summary).strong().color(tokens.text_primary));
+    FormCtx::modal(ui, tokens, meta).record_modal(&sr, "import_paste.preview.summary", "label", &summary, Some(summary.clone()), true);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
+    if prepared.split_blocks.len() > 1 {
+        let joined = prepared.split_blocks.join(", ");
+        let blk_msg = format!("Split into {} sheets: {joined}", prepared.split_blocks.len());
+        let br = ui.label(RichText::new(&blk_msg).small().color(tokens.text_muted));
+        FormCtx::modal(ui, tokens, meta).record_modal(&br, "import_paste.preview.split_blocks", "label", &blk_msg, Some(blk_msg.clone()), true);
+    }
+    ui.add_space(6.0);
+
+    render_preview_grid_table(ui, app, preview, tokens);
+}
+
+pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+    let app = cx.app;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let wiz = &mut cx.wiz;
+    let meta = &mut *cx.meta;
+    let mut dirty = false;
+
+    ui.horizontal_wrapped(|row| {
+        let mut parse_ast = wiz.filter.parse_asterisk_exclusions;
+        let r = row.checkbox(&mut parse_ast, "Treat * values (e.g. 45.6*) as excluded");
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &r,
+            "import_paste.opt.asterisk_excl",
+            "checkbox",
+            "Parse Asterisk Exclusions",
+            Some(parse_ast.to_string()),
+            true,
+        );
+        if r.changed() {
+            wiz.to_mut().filter.parse_asterisk_exclusions = parse_ast;
+            dirty = true;
+        }
+
+        let mut unstack_on = wiz.filter.unstack_group_column.is_some();
+        let ur = row.checkbox(&mut unstack_on, "Unstack / Pivot by group column");
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &ur,
+            "import_paste.opt.unstack",
+            "checkbox",
+            "Unstack Enabled",
+            Some(unstack_on.to_string()),
+            true,
+        );
+        if ur.changed() {
+            wiz.to_mut().filter.unstack_group_column = if unstack_on { Some(0) } else { None };
+            dirty = true;
+        }
+
+        if let Some(gcol) = wiz.filter.unstack_group_column {
+            let mut next_gcol = gcol;
+            row.label("Group col:");
+            if choice_pill(row, tokens, "-", false, gcol > 0).clicked() {
+                next_gcol = gcol.saturating_sub(1);
+                if state.unstack_value_column == Some(next_gcol) {
+                    state.unstack_value_column = None;
+                }
+                dirty = true;
+            }
+            row.label(format!("C{}", next_gcol + 1));
+            if choice_pill(row, tokens, "+", false, true).clicked() {
+                next_gcol = next_gcol.saturating_add(1);
+                if state.unstack_value_column == Some(next_gcol) {
+                    state.unstack_value_column = None;
+                }
+                dirty = true;
+            }
+            if next_gcol != gcol {
+                wiz.to_mut().filter.unstack_group_column = Some(next_gcol);
+            }
+            let cur_val = resolve_unstack_value_col(next_gcol, state.unstack_value_column);
+            row.separator();
+            row.label("Value col:");
+            let can_dec_v = cur_val > 0 && !(cur_val == 1 && next_gcol == 0);
+            let dec_v = choice_pill(row, tokens, "-", false, can_dec_v);
+            FormCtx::modal(row, tokens, meta).record_modal_button(&dec_v, "import_paste.unstack.val_dec", "-", can_dec_v);
+            if dec_v.clicked() && can_dec_v {
+                let mut next_v = cur_val.saturating_sub(1);
+                if next_v == next_gcol {
+                    next_v = next_v.saturating_sub(1);
+                }
+                state.unstack_value_column = Some(next_v);
+                dirty = true;
+            }
+            row.label(format!("C{}", cur_val + 1));
+            let inc_v = choice_pill(row, tokens, "+", false, true);
+            FormCtx::modal(row, tokens, meta).record_modal_button(&inc_v, "import_paste.unstack.val_inc", "+", true);
+            if inc_v.clicked() {
+                let mut next_v = cur_val.saturating_add(1);
+                if next_v == next_gcol {
+                    next_v = next_v.saturating_add(1);
+                }
+                state.unstack_value_column = Some(next_v);
+                dirty = true;
+            }
+        }
+    });
+
+    ui.add_space(4.0);
+    let col_range_enabled = wiz.filter.unstack_group_column.is_none();
+    ui.horizontal_wrapped(|row| {
+        row.label("Row window:");
+        let r0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_start_draft).hint_text("start").desired_width(48.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &r0,
+            "import_paste.input.row_start",
+            "textbox",
+            "Row Start",
+            Some(state.row_start_draft.clone()),
+            true,
+        );
+        let r1 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_end_draft).hint_text("end").desired_width(48.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &r1,
+            "import_paste.input.row_end",
+            "textbox",
+            "Row End",
+            Some(state.row_end_draft.clone()),
+            true,
+        );
+        if r0.changed() || r1.changed() {
+            wiz.to_mut().filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
+            dirty = true;
+        }
+
+        row.separator();
+        row.label("Col window:");
+        let c0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add_enabled(
+                col_range_enabled,
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.col_start_draft).hint_text("start").desired_width(48.0),
+            )
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &c0,
+            "import_paste.input.col_start",
+            "textbox",
+            "Column Start",
+            Some(state.col_start_draft.clone()),
+            col_range_enabled,
+        );
+        let c1 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add_enabled(
+                col_range_enabled,
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.col_end_draft).hint_text("end").desired_width(48.0),
+            )
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &c1,
+            "import_paste.input.col_end",
+            "textbox",
+            "Column End",
+            Some(state.col_end_draft.clone()),
+            col_range_enabled,
+        );
+        if !col_range_enabled {
+            c0.clone().on_disabled_hover_text("Disabled while Unstack by group column is active");
+        } else if c0.changed() || c1.changed() {
+            wiz.to_mut().filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
+            dirty = true;
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal(|row| {
+        row.label("Keep every K rows:");
+        let dr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.decimate_draft).hint_text("1").desired_width(48.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &dr,
+            "import_paste.input.decimate",
+            "textbox",
+            "Decimate Every K Rows",
+            Some(state.decimate_draft.clone()),
+            true,
+        );
+        if dr.changed() {
+            wiz.to_mut().filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
+            dirty = true;
+        }
+        row.label("Text filter:");
+        let fr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.filter_predicate_draft).hint_text("substring").desired_width(140.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(
+            &fr,
+            "import_paste.input.filter_pattern",
+            "textbox",
+            "Row Filter Pattern",
+            Some(state.filter_predicate_draft.clone()),
+            true,
+        );
+        if fr.changed() {
+            state.preset_saved_feedback = false;
+        }
+    });
+
+    if wiz.is_live_link && wiz.origin_kind != ImportOriginKind::Clipboard && !state.filter_predicate_draft.trim().is_empty() {
+        ui.label(
+            RichText::new("Text substring filter applies to static paste / unlinked import.")
+                .size(tokens.metrics.font_ui_small_pt)
+                .color(tokens.text_muted),
+        );
+    }
+
+    let locale = tokens.locale;
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|row| {
+        row.label(tr(locale, "import.col_split.label"));
+        for (mode, wid, key) in [
+            (WizardColumnSplitMode::None, "import_paste.col_split.none", "import.col_split.none"),
+            (WizardColumnSplitMode::SplitByColumn, "import_paste.col_split.split", "import.col_split.split"),
+            (WizardColumnSplitMode::MatchColumnValue, "import_paste.col_split.match", "import.col_split.match"),
+        ] {
+            let active = state.split_filter_mode == mode;
+            let lbl = tr(locale, key);
+            let r = choice_pill(row, tokens, lbl, active, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(active.to_string()), true);
+            if r.clicked() {
+                state.split_filter_mode = mode;
+                sync_column_split_from_drafts(wiz.to_mut(), state);
+                dirty = true;
+            }
+        }
+    });
+
+    if state.split_filter_mode != WizardColumnSplitMode::None {
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|row| {
+            row.label(tr(locale, "import.col_split.col"));
+            let col_ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.split_filter_col_draft).hint_text("0").desired_width(52.0))
+            });
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &col_ed,
+                "import_paste.input.split_col",
+                "textbox",
+                tr(locale, "import.col_split.col"),
+                Some(state.split_filter_col_draft.clone()),
+                true,
+            );
+            if col_ed.changed() {
+                sync_column_split_from_drafts(wiz.to_mut(), state);
+                dirty = true;
+            }
+            if state.split_filter_mode == WizardColumnSplitMode::MatchColumnValue {
+                row.label(tr(locale, "import.col_split.equals"));
+                let eq_ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                    ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_match_equals_draft).hint_text("Value").desired_width(124.0))
+                });
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &eq_ed,
+                    "import_paste.input.row_match_equals",
+                    "textbox",
+                    tr(locale, "import.col_split.equals"),
+                    Some(state.row_match_equals_draft.clone()),
+                    true,
+                );
+                if eq_ed.changed() {
+                    sync_column_split_from_drafts(wiz.to_mut(), state);
+                    dirty = true;
+                }
+                let drp = row.checkbox(&mut state.row_match_drop_column, tr(locale, "import.col_split.drop"));
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    &drp,
+                    "import_paste.opt.row_match_drop",
+                    "checkbox",
+                    tr(locale, "import.col_split.drop"),
+                    Some(state.row_match_drop_column.to_string()),
+                    true,
+                );
+                if drp.changed() {
+                    sync_column_split_from_drafts(wiz.to_mut(), state);
+                    dirty = true;
+                }
+            }
+        });
+    }
+
+    if dirty {
+        state.preset_saved_feedback = false;
+        cx.wiz_dirty = true;
+    }
+    ui.add_space(6.0);
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
+    if let Some(err) = &prepared.unstack_error {
+        ui.label(RichText::new(err).color(tokens.error).small());
+    }
+    if let Some(warn) = &prepared.unstack_warning {
+        ui.label(RichText::new(warn).color(tokens.warning).small());
+    }
+    if prepared.split_blocks.len() > 1 {
+        let joined = prepared.split_blocks.join(", ");
+        ui.label(RichText::new(format!("Split into {} sheets: {joined}", prepared.split_blocks.len())).small().color(tokens.text_muted));
+        ui.add_space(2.0);
+    }
+    render_preview_grid_table(ui, app, &prepared.grid, tokens);
+}
+
+pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+    let app = cx.app;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let wiz = &mut cx.wiz;
+    let meta = &mut *cx.meta;
+    let mut dirty = false;
+
+    ui.label(RichText::new("Target Table Placement").strong().color(tokens.text_primary));
+    ui.horizontal_wrapped(|row| {
+        for (mode, slug, lbl) in [
+            (PlacementMode::Overwrite, "overwrite", "Overwrite at Anchor"),
+            (PlacementMode::InsertRows, "insert_rows", "Insert Rows"),
+            (PlacementMode::AppendRows, "append_rows", "Append Rows Below"),
+            (PlacementMode::AppendColumns, "append_cols", "Append Columns Right"),
+        ] {
+            let active = wiz.placement.mode == mode;
+            let r = choice_pill(row, tokens, lbl, active, true);
+            FormCtx::modal(row, tokens, meta).record_modal(&r, &format!("import_paste.place.{slug}"), "radio", lbl, Some(active.to_string()), true);
+            if r.clicked() {
+                wiz.to_mut().placement.mode = mode;
+                dirty = true;
+            }
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|row| {
+        row.label(format!(
+            "Anchor: Row {} · Col {} · Subcol {}",
+            wiz.placement.anchor.row + 1,
+            wiz.placement.anchor.col + 1,
+            wiz.placement.anchor.subcol + 1
+        ));
+        if choice_pill(row, tokens, "Row-", false, wiz.placement.anchor.row > 0).clicked() {
+            wiz.to_mut().placement.anchor.row -= 1;
+            dirty = true;
+        }
+        if choice_pill(row, tokens, "Row+", false, true).clicked() {
+            wiz.to_mut().placement.anchor.row += 1;
+            dirty = true;
+        }
+        if choice_pill(row, tokens, "Col-", false, wiz.placement.anchor.col > 0).clicked() {
+            wiz.to_mut().placement.anchor.col -= 1;
+            dirty = true;
+        }
+        if choice_pill(row, tokens, "Col+", false, true).clicked() {
+            wiz.to_mut().placement.anchor.col += 1;
+            dirty = true;
+        }
+        let mut transpose = wiz.placement.transpose;
+        if row.checkbox(&mut transpose, "Transpose rows/cols").changed() {
+            wiz.to_mut().placement.transpose = transpose;
+            dirty = true;
+        }
+        let mut skip_blanks = wiz.placement.skip_contiguous_blanks;
+        if row.checkbox(&mut skip_blanks, "Skip blank rows").changed() {
+            wiz.to_mut().placement.skip_contiguous_blanks = skip_blanks;
+            dirty = true;
+        }
+    });
+
+    ui.add_space(6.0);
+    widgets::divider(ui);
+    ui.add_space(4.0);
+    ui.label(RichText::new("Plate & Row-Wrap Block Reshape").strong().color(tokens.text_primary));
+    ui.horizontal_wrapped(|row| {
+        for (mode, slug, lbl) in [
+            (WizardBlockReshape::None, "none", "Standard Grid"),
+            (WizardBlockReshape::RowWrapBlock, "row_wrap", "Row-Wrap Block"),
+            (WizardBlockReshape::Plate96, "plate96", "96-Well Plate (8×12)"),
+            (WizardBlockReshape::Plate384, "plate384", "384-Well Plate (16×24)"),
+        ] {
+            let r = choice_pill(row, tokens, lbl, state.block_reshape == mode, true);
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &r,
+                &format!("import_paste.reshape.{slug}"),
+                "radio",
+                lbl,
+                Some((state.block_reshape == mode).to_string()),
+                true,
+            );
+            if r.clicked() {
+                state.block_reshape = mode;
+                state.preset_saved_feedback = false;
+                if mode == WizardBlockReshape::Plate96 {
+                    state.plate_values_per_row_draft = String::from("12");
+                    state.plate_rows_per_dataset_draft = String::from("8");
+                } else if mode == WizardBlockReshape::Plate384 {
+                    state.plate_values_per_row_draft = String::from("24");
+                    state.plate_rows_per_dataset_draft = String::from("16");
+                }
+            }
+        }
+    });
+
+    if state.block_reshape != WizardBlockReshape::None {
+        ui.horizontal_wrapped(|row| {
+            row.label("Values/Row:");
+            let vr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.plate_values_per_row_draft).hint_text("12").desired_width(56.0))
+            });
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &vr,
+                "import_paste.input.plate_values_per_row",
+                "textbox",
+                "Values Per Row",
+                Some(state.plate_values_per_row_draft.clone()),
+                true,
+            );
+            row.label("Rows/DataSet:");
+            let rr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.plate_rows_per_dataset_draft).hint_text("8").desired_width(56.0))
+            });
+            FormCtx::modal(row, tokens, meta).record_modal(
+                &rr,
+                "import_paste.input.plate_rows_per_dataset",
+                "textbox",
+                "Rows Per DataSet",
+                Some(state.plate_rows_per_dataset_draft.clone()),
+                true,
+            );
+            if vr.changed() || rr.changed() {
+                state.preset_saved_feedback = false;
+            }
+        });
+    }
+
+    if wiz.is_live_link && wiz.origin_kind != ImportOriginKind::Clipboard && state.block_reshape != WizardBlockReshape::None {
+        ui.label(
+            RichText::new("Block reshape applies to static paste / unlinked import.").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted),
+        );
+    }
+
+    if dirty {
+        state.preset_saved_feedback = false;
+        cx.wiz_dirty = true;
+    }
+    ui.add_space(6.0);
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
+    if let Some(err) = &prepared.unstack_error {
+        ui.label(RichText::new(err).color(tokens.error).small());
+    }
+    if let Some(warn) = &prepared.unstack_warning {
+        ui.label(RichText::new(warn).color(tokens.warning).small());
+    }
+    render_preview_grid_table(ui, app, &prepared.grid, tokens);
+}
+
+pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let wiz = &mut cx.wiz;
+    let meta = &mut *cx.meta;
+    let mut dirty = false;
+
+    ui.label(RichText::new("Provenance & Reproducibility Metadata").strong().color(tokens.text_primary));
+    ui.horizontal_wrapped(|row| {
+        row.label("Link ID:");
+        let mut link_id_draft = wiz.link_id.clone();
+        let lr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut link_id_draft).hint_text("Optional link ID").desired_width(140.0))
+        });
+        FormCtx::modal(row, tokens, meta).record_modal(&lr, "import_paste.input.link_id", "textbox", "Link ID", Some(link_id_draft.clone()), true);
+        if lr.changed() {
+            wiz.to_mut().link_id = link_id_draft;
+            dirty = true;
+        }
+    });
+    ui.label("Audit Note:");
+    let mut note_draft = wiz.provenance_note.clone();
+    let nr = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+        ui.add(
+            egui::TextEdit::multiline(&mut note_draft)
+                .hint_text("Optional provenance note")
+                .desired_rows(3)
+                .desired_width((ui.available_width() - 20.0).clamp_or_lo(180.0, 480.0)),
+        )
+    });
+    FormCtx::modal(ui, tokens, meta).record_modal(&nr, "import_paste.input.notes", "textbox", "Provenance Note", Some(note_draft.clone()), true);
+    if nr.changed() {
+        wiz.to_mut().provenance_note = note_draft;
+        dirty = true;
+    }
+
+    let mut rec_info = wiz.record_in_info_sheet;
+    let rec_chk = ui.checkbox(&mut rec_info, "Record source lineage in project InfoSheet");
+    FormCtx::modal(ui, tokens, meta).record_modal(
+        &rec_chk,
+        "import_paste.opt.record_info",
+        "checkbox",
+        "Record InfoSheet Lineage",
+        Some(rec_info.to_string()),
+        true,
+    );
+    if rec_chk.changed() {
+        wiz.to_mut().record_in_info_sheet = rec_info;
+        dirty = true;
+    }
+
+    let ext_chk = ui.checkbox(&mut state.extract_info_metadata, "Extract key-value header lines into Info constants");
+    FormCtx::modal(ui, tokens, meta).record_modal(
+        &ext_chk,
+        "import_paste.opt.extract_info_metadata",
+        "checkbox",
+        "Extract Header Constants",
+        Some(state.extract_info_metadata.to_string()),
+        true,
+    );
+    if ext_chk.changed() {
+        wiz.to_mut().extract_preamble_info = state.extract_info_metadata;
+        dirty = true;
+    }
+
+    let note_chk = ui.checkbox(&mut state.add_floating_note, "Append import summary note to InfoSheet");
+    FormCtx::modal(ui, tokens, meta).record_modal(
+        &note_chk,
+        "import_paste.opt.add_floating_note",
+        "checkbox",
+        "Attach Summary Note",
+        Some(state.add_floating_note.to_string()),
+        true,
+    );
+    if note_chk.changed() {
+        state.preset_saved_feedback = false;
+    }
+
+    if dirty {
+        state.preset_saved_feedback = false;
+        cx.wiz_dirty = true;
+    }
+
+    ui.add_space(8.0);
+    ui.horizontal(|row| {
+        let (reset_r, reset_clicked) =
+            crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Reset Defaults"));
+        if let Some(r) = reset_r.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(r, "import_paste.btn.reset_defaults", "button", "Reset Defaults", None, true);
+        }
+        if reset_clicked {
+            reset_wizard_defaults(state, cx.wiz.to_mut());
+            cx.wiz_dirty = true;
+            return;
+        }
+        let save_lbl = if state.preset_saved_feedback { "Preset Saved" } else { "Save Preset" };
+        let (save_r, save_clicked) =
+            crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(save_lbl));
+        if let Some(r) = save_r.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(r, "import_paste.btn.save_default", "button", save_lbl, None, true);
+        }
+        if save_clicked {
+            save_wizard_preset(state, &cx.wiz);
+        } else if state.saved_preset.is_some() {
+            row.label(RichText::new("Preset active").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        }
+    });
+}
+
+fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportState) {
+    state.saved_preset = Some(ImportWizardSavedPreset {
+        delimiter: wiz.delimiter,
+        decimal_separator: wiz.decimal_separator,
+        propagate_title_header: wiz.placement.propagate_title_header,
+        parse_asterisk_exclusions: wiz.filter.parse_asterisk_exclusions,
+        encoding_name: encoding_display_label(&wiz.encoding).to_owned(),
+        missing_tokens_draft: state.missing_tokens_draft.clone(),
+        filter_predicate_draft: state.filter_predicate_draft.clone(),
+        placement_mode: wiz.placement.mode,
+        transpose: wiz.placement.transpose,
+        skip_contiguous_blanks: wiz.placement.skip_contiguous_blanks,
+        block_reshape: state.block_reshape,
+        plate_values_per_row_draft: state.plate_values_per_row_draft.clone(),
+        plate_rows_per_dataset_draft: state.plate_rows_per_dataset_draft.clone(),
+        record_in_info_sheet: wiz.record_in_info_sheet,
+        extract_info_metadata: state.extract_info_metadata,
+        add_floating_note: state.add_floating_note,
+        xlsx_skip_rows_draft: state.xlsx_skip_rows_draft.clone(),
+        xlsx_fill_merged_cells: wiz.reshape.fill_merged_cells,
+        split_filter_mode: state.split_filter_mode,
+        split_filter_col_draft: state.split_filter_col_draft.clone(),
+        row_match_equals_draft: state.row_match_equals_draft.clone(),
+        row_match_drop_column: state.row_match_drop_column,
+    });
+    state.preset_saved_feedback = true;
+}
+
+fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportState) {
+    state.saved_preset = None;
+    state.preset_saved_feedback = false;
+    state.missing_tokens_draft = String::from("NA, NaN, .");
+    state.encoding_name = String::from("UTF-8");
+    state.row_start_draft.clear();
+    state.row_end_draft.clear();
+    state.col_start_draft.clear();
+    state.col_end_draft.clear();
+    state.filter_predicate_draft.clear();
+    state.decimate_draft.clear();
+    state.block_reshape = WizardBlockReshape::None;
+    state.plate_values_per_row_draft = String::from("12");
+    state.plate_rows_per_dataset_draft = String::from("8");
+    state.extract_info_metadata = false;
+    state.add_floating_note = false;
+    state.unstack_value_column = None;
+    state.unstack_error = None;
+    state.parse_error = None;
+    state.pending_commit = None;
+    state.xlsx_skip_rows_draft.clear();
+    state.split_filter_mode = WizardColumnSplitMode::None;
+    state.split_filter_col_draft = String::from("0");
+    state.row_match_equals_draft.clear();
+    state.row_match_drop_column = true;
+    *wiz = ImportState {
+        open: true,
+        stage: state.active_step.sync_backend_stage(),
+        raw_text: wiz.raw_text.clone(),
+        target_sheet_id: wiz.target_sheet_id.clone(),
+        ..ImportState::default()
+    };
+}
+
+pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
+    let col = state.split_filter_col_draft.trim().parse::<usize>().unwrap_or(0);
+    match state.split_filter_mode {
+        WizardColumnSplitMode::None => {
+            wiz.split_by_column = None;
+            wiz.filter.row_match = None;
+        }
+        WizardColumnSplitMode::SplitByColumn => {
+            wiz.split_by_column = Some(col);
+            wiz.filter.row_match = None;
+        }
+        WizardColumnSplitMode::MatchColumnValue => {
+            wiz.split_by_column = None;
+            let eq = state.row_match_equals_draft.trim();
+            wiz.filter.row_match =
+                (!eq.is_empty()).then(|| ColumnEqualsFilter { column: col, equals: eq.to_owned(), drop_column: state.row_match_drop_column });
+        }
+    }
+}
+
+pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
+    wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
+    if wiz.filter.unstack_group_column.is_none() {
+        wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
+    }
+    wiz.filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
+    wiz.skip_rows = state.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);
+    wiz.extract_preamble_info = state.extract_info_metadata;
+    sync_column_split_from_drafts(wiz, state);
+    if !state.raw_source_draft.is_empty() {
+        wiz.raw_text = state.raw_source_draft.clone();
+    }
+}
