@@ -203,6 +203,6 @@ case ":${PATH:-}:" in
   *)
     printf '\nNote: %s is not on your current PATH.\n' "$BIN_DIR"
     printf 'To run curvebook-cli from Terminal, add this line to ~/.profile or ~/.bashrc:\n'
-    printf '  export PATH="%s:$PATH"\n' "$BIN_DIR"
+    printf '  export PATH="%s:%s"\n' "$BIN_DIR" "\$PATH"
     ;;
 esac
