@@ -2,7 +2,9 @@ use curvebook_chart::{FillRule, PositionedText};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::metrics::split_rich_text_lines;
-use curvebook_text::{GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text};
+use curvebook_text::{
+    ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text_with_typography,
+};
 
 use super::flatten::{FlattenCtx, push_cubic_points, push_line_point, push_quad_points};
 use super::scanline::{ScanTarget, fill_subpaths_target};
@@ -32,7 +34,16 @@ impl TextTransform {
     }
 }
 
-pub(super) fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64, sy: f64, clip: ClipRectPx, scratch: &mut RasterScratch) {
+pub(super) fn render_text(
+    img: &mut RasterImage,
+    text: &PositionedText,
+    scale: (f64, f64),
+    clip: ClipRectPx,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    scratch: &mut RasterScratch,
+) {
+    let (sx, sy) = scale;
     if !text.font_size_pt.is_finite() || text.font_size_pt <= 0.0 || !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() {
         return;
     }
@@ -47,7 +58,7 @@ pub(super) fn render_text(img: &mut RasterImage, text: &PositionedText, sx: f64,
 
     for (line_idx, line) in lines.iter().enumerate() {
         let y_line = (line_idx as f64) * line_step;
-        let outlines = outline_rich_text(line, 0.0, y_line, text.font_size_pt);
+        let outlines = outline_rich_text_with_typography(line, 0.0, y_line, text.font_size_pt, typography, fallbacks.as_deref_mut());
         if outlines.is_empty() {
             continue;
         }

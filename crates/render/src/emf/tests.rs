@@ -1,7 +1,7 @@
 use super::{EmfWriter, MAX_EMF_BEZIER_CHUNK_POINTS, SceneMetrics};
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, StrokePaint};
 use curvebook_palette::Rgba8;
-use curvebook_text::RichSpan;
+use curvebook_text::{ExportTypography, RichSpan};
 
 #[test]
 fn aud11_11_emf_writer_enforces_budget_before_unbounded_bezier_or_text_buffering() {
@@ -26,7 +26,7 @@ fn aud11_11_emf_writer_enforces_budget_before_unbounded_bezier_or_text_buffering
     text_writer.max_output_bytes = 256;
     let huge_span = RichSpan::plain("A".repeat(10_000));
     let text_err = text_writer
-        .emit_text_span(&huge_span, PointPt::new(10.0, 20.0), 12.0, 0.0, 0, Rgba8::BLACK)
+        .emit_text_span(&huge_span, PointPt::new(10.0, 20.0), 12.0, 0.0, 0, Rgba8::BLACK, ExportTypography::global_default())
         .expect_err("must reject over-budget text span pre-allocation");
     assert!(text_err.to_string().contains("exceeds maximum"));
 }

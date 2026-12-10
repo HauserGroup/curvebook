@@ -2,7 +2,9 @@ use std::fmt::Write;
 
 use curvebook_chart::PointPt;
 
-use super::{DEFAULT_FONT_FAMILY, SvgError, face_allows_svg_embedding};
+use super::SvgError;
+#[cfg(test)]
+use super::{DEFAULT_FONT_FAMILY, face_allows_svg_embedding};
 
 pub(super) fn write_pt(dst: &mut String, pt: PointPt, prec: usize) -> Result<(), SvgError> {
     write_scalar(dst, pt.x, prec)?;
@@ -100,6 +102,7 @@ pub(super) fn escape_xml(raw: &str) -> String {
     out
 }
 
+#[cfg(test)]
 pub(super) fn build_editable_font_family(bundled_fonts: &[(&str, &[u8])], embed_faces: bool) -> String {
     if !embed_faces {
         return String::from(DEFAULT_FONT_FAMILY);

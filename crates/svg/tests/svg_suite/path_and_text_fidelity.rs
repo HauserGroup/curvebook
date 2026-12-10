@@ -270,3 +270,105 @@ fn svg_path_emits_evenodd_fill_rule_and_preserves_nonzero_bytes() {
     validate_svg_structure(&stroke_only).expect("valid stroke-only svg");
     assert!(stroke_only.contains("fill=\"none\"") && !stroke_only.contains("fill-rule=\"evenodd\""), "{stroke_only}");
 }
+
+#[test]
+fn svg_export_typography_font_stack_and_selective_style_embedding() {
+    use curvebook_svg::render_svg_with_typography;
+    use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource, build_minimal_truetype_font};
+
+    let custom_bytes = build_minimal_truetype_font();
+
+    // Build 4 distinct minimal valid SFNT faces by varying the PostScript/name via ExportTypography's
+    // filename classification + distinct byte payloads (padding trailing 4 bytes does not invalidate
+    // SFNT table offsets, and makes each face byte-distinct for deduplication!).
+    let mut reg = build_minimal_truetype_font();
+    reg.extend_from_slice(&[0, 0, 0, 1]);
+    let mut bold = build_minimal_truetype_font();
+    bold.extend_from_slice(&[0, 0, 0, 2]);
+    let mut ital = build_minimal_truetype_font();
+    ital.extend_from_slice(&[0, 0, 0, 3]);
+    let mut bi = build_minimal_truetype_font();
+    bi.extend_from_slice(&[0, 0, 0, 4]);
+
+    let four_face_typo = ExportTypography::from_export_faces(&[
+        ("LiberationSans-Regular.ttf", &reg),
+        ("LiberationSans-Bold.ttf", &bold),
+        ("LiberationSans-Italic.ttf", &ital),
+        ("LiberationSans-BoldItalic.ttf", &bi),
+    ])
+    .without_fallbacks();
+
+    // 1. Regular-only scene with embed_fonts=true: Liberation Sans stack + exactly 1 @font-face (400/normal).
+    let mut reg_scene = ChartScene::new("svg-reg", "Regular", 240.0, 100.0, Some(Rgba8::WHITE));
+    reg_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Regular Label"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 11.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let embed_opts = SvgExportOptions { embed_fonts: true, outline_text: false, ..SvgExportOptions::default() };
+    let reg_svg = render_svg_with_typography(&reg_scene, &embed_opts, &four_face_typo, None).expect("render regular svg");
+    validate_svg_structure(&reg_svg).expect("valid regular svg");
+    assert!(
+        reg_svg.contains("font-family=\"Liberation Sans, Arial, Helvetica, sans-serif\""),
+        "expected Liberation Sans font stack when export faces present:\n{reg_svg}"
+    );
+    assert_eq!(reg_svg.matches("@font-face").count(), 1, "Regular-only scene must embed 1 @font-face:\n{reg_svg}");
+    assert!(
+        reg_svg.contains("@font-face { font-family: \"Liberation Sans\"; font-weight: 400; font-style: normal;"),
+        "expected explicit font-weight: 400 and font-style: normal:\n{reg_svg}"
+    );
+
+    // 2. Regular + Bold + Italic scene with embed_fonts=true: embeds exactly 3 faces (not BoldItalic).
+    let mut styled_scene = ChartScene::new("svg-styled", "Styled", 240.0, 100.0, Some(Rgba8::WHITE));
+    styled_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("Reg <b>Bold</b> <i>Ital</i>"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 11.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let styled_svg = render_svg_with_typography(&styled_scene, &embed_opts, &four_face_typo, None).expect("render styled svg");
+    validate_svg_structure(&styled_svg).expect("valid styled svg");
+    assert_eq!(styled_svg.matches("@font-face").count(), 3, "Regular+Bold+Italic must embed 3 @font-face rules:\n{styled_svg}");
+    assert!(styled_svg.contains("font-weight: 400; font-style: normal;"), "missing Regular descriptor");
+    assert!(styled_svg.contains("font-weight: 700; font-style: normal;"), "missing Bold descriptor");
+    assert!(styled_svg.contains("font-weight: 400; font-style: italic;"), "missing Italic descriptor");
+    assert!(!styled_svg.contains("font-weight: 700; font-style: italic;"), "unused BoldItalic must not be embedded");
+
+    // 3. Empty ExportTypography preserves Helvetica, Arial, sans-serif without @font-face.
+    let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let empty_svg = render_svg_with_typography(&reg_scene, &embed_opts, &empty_typo, None).expect("render empty typo svg");
+    validate_svg_structure(&empty_svg).expect("valid empty typo svg");
+    assert!(empty_svg.contains("font-family=\"Helvetica, Arial, sans-serif\""), "empty typography must preserve Helvetica stack:\n{empty_svg}");
+    assert!(!empty_svg.contains("@font-face"), "empty typography must not emit @font-face");
+
+    // 4. Custom TTF uses custom family name in font-family and @font-face.
+    let custom_typo = ExportTypography::with_custom_ttf(&custom_bytes).expect("custom ttf").without_fallbacks();
+    let custom_svg = render_svg_with_typography(&reg_scene, &embed_opts, &custom_typo, None).expect("render custom svg");
+    validate_svg_structure(&custom_svg).expect("valid custom svg");
+    assert_eq!(custom_svg.matches("@font-face").count(), 1);
+    assert!(custom_svg.contains("CurveBook Sans"), "custom TTF family name must appear in SVG:\n{custom_svg}");
+
+    // 5. Outlined SVG routes through ExportTypography and records fallback events.
+    let mut fb_scene = ChartScene::new("svg-fb", "Fallback", 240.0, 100.0, Some(Rgba8::WHITE));
+    fb_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A∞"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 11.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let outline_opts = SvgExportOptions { outline_text: true, ..SvgExportOptions::default() };
+    let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
+    let outlined_svg = render_svg_with_typography(&fb_scene, &outline_opts, &four_face_typo, Some(&mut fallbacks)).expect("render outlined svg");
+    validate_svg_structure(&outlined_svg).expect("valid outlined svg");
+    assert!(
+        fallbacks.iter().any(|ev| ev.source == FontFallbackSource::CleanroomStrokeOutline && ev.sample_chars.contains(&'∞')),
+        "expected CleanroomStrokeOutline fallback for uncovered '∞', got: {fallbacks:?}"
+    );
+}

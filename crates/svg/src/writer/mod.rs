@@ -13,14 +13,16 @@ use std::fmt::Write;
 use curvebook_chart::{ChartScene, FillRule, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_platform::base64::encode as encode_base64;
-use curvebook_text::{BUNDLED_FONTS, parse_truetype_font_info, sanitize_metadata_text};
+use curvebook_text::{EXPORT_FONTS, ExportFallbackEvent, ExportTypography, SpanSlope, SpanWeight, parse_truetype_font_info, sanitize_metadata_text};
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
 use quick_xml::{Reader as XmlReader, XmlVersion};
 use serde::{Deserialize, Serialize};
 
 use crate::SVG_XMLNS;
 
-use self::format::{build_editable_font_family, escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char, write_scalar};
+#[cfg(test)]
+use self::format::build_editable_font_family;
+use self::format::{escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char, write_scalar};
 use self::image::{encode_rgba_png, write_raster_image_element};
 use self::path::write_path_element;
 use self::text::write_text_element;
@@ -36,6 +38,8 @@ pub const MAX_SVG_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 const MAX_PRECISION: u8 = 6;
 pub(super) const DEFAULT_FONT_FAMILY: &str = "Helvetica, Arial, sans-serif";
+pub(super) const EXPORT_FONT_FAMILY: &str = "Liberation Sans, Arial, Helvetica, sans-serif";
+pub(super) const EXPORT_EMBEDDED_FAMILY_NAME: &str = "Liberation Sans";
 
 /// Configuration controlling SVG figure serialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,8 +171,10 @@ pub(super) struct SvgImageAsset<'a> {
 
 pub(super) struct SvgRenderCtx<'a> {
     pub(super) options: &'a SvgExportOptions,
-    pub(super) embed_faces: bool,
+    pub(super) typography: &'a ExportTypography,
+    pub(super) fallbacks: Option<&'a mut Vec<ExportFallbackEvent>>,
     pub(super) editable_font_family: String,
+    pub(super) used_styles: [bool; 4],
     pub(super) prec: usize,
     pub(super) style_prec: usize,
     pub(super) opacity_prec: usize,
@@ -187,18 +193,20 @@ pub(super) struct SvgRenderCtx<'a> {
 impl<'a> SvgRenderCtx<'a> {
     pub(super) fn new(
         options: &'a SvgExportOptions,
-        bundled_fonts: &'a [(&'a str, &'a [u8])],
-        prec: usize,
+        typography: &'a ExportTypography,
+        fallbacks: Option<&'a mut Vec<ExportFallbackEvent>>,
+        editable_font_family: String,
         max_output_bytes: usize,
         id_prefix: String,
         estimated_body_bytes: usize,
     ) -> Self {
-        let embed_faces = has_embeddable_faces(options, bundled_fonts);
-        let editable_font_family = if options.outline_text { String::new() } else { build_editable_font_family(bundled_fonts, embed_faces) };
+        let prec = usize::from(options.precision.min(MAX_PRECISION));
         Self {
             options,
-            embed_faces,
+            typography,
+            fallbacks,
             editable_font_family,
+            used_styles: [false; 4],
             prec,
             style_prec: prec.max(3),
             opacity_prec: prec.max(3),
@@ -212,6 +220,13 @@ impl<'a> SvgRenderCtx<'a> {
             total_path_commands: 0,
             defs_estimated_bytes: 0,
             max_output_bytes,
+        }
+    }
+
+    pub(super) fn record_style(&mut self, weight: SpanWeight, slope: SpanSlope) {
+        let idx = svg_style_slot_index(weight, slope);
+        if let Some(slot) = self.used_styles.get_mut(idx) {
+            *slot = true;
         }
     }
 
@@ -309,9 +324,25 @@ impl<'a> SvgRenderCtx<'a> {
 /// Returns [`SvgError::InvalidScene`] when scene dimensions, coordinates, or stroke widths are
 /// non-finite or invalid.
 pub fn render_svg(scene: &ChartScene, options: &SvgExportOptions) -> Result<String, SvgError> {
-    render_svg_with_bundled_fonts(scene, options, BUNDLED_FONTS)
+    render_svg_with_typography(scene, options, ExportTypography::global_default(), None)
 }
 
+/// Render a compiled [`ChartScene`] to a deterministic standalone SVG 1.1 XML string using an
+/// explicit [`ExportTypography`] and optional fallback event recorder (`R32.1`).
+///
+/// # Errors
+/// Returns [`SvgError::InvalidScene`] when scene dimensions, coordinates, or stroke widths are
+/// non-finite or invalid.
+pub fn render_svg_with_typography(
+    scene: &ChartScene,
+    options: &SvgExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<String, SvgError> {
+    render_svg_with_limits_and_typography(scene, options, typography, fallbacks, MAX_SVG_OUTPUT_BYTES)
+}
+
+#[cfg(test)]
 fn render_svg_with_bundled_fonts(scene: &ChartScene, options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8])]) -> Result<String, SvgError> {
     render_svg_with_limits(scene, options, bundled_fonts, MAX_SVG_OUTPUT_BYTES)
 }
@@ -410,10 +441,110 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
     format!("cb-{:012x}", hash & 0x0000_ffff_ffff_ffff)
 }
 
+const fn svg_style_slot_index(weight: SpanWeight, slope: SpanSlope) -> usize {
+    match (weight, slope) {
+        (SpanWeight::Regular, SpanSlope::Upright) => 0,
+        (SpanWeight::Bold, SpanSlope::Upright) => 1,
+        (SpanWeight::Regular, SpanSlope::Italic) => 2,
+        (SpanWeight::Bold, SpanSlope::Italic) => 3,
+    }
+}
+
+const SVG_STYLE_SLOTS: [(SpanWeight, SpanSlope, &str, &str); 4] = [
+    (SpanWeight::Regular, SpanSlope::Upright, "400", "normal"),
+    (SpanWeight::Bold, SpanSlope::Upright, "700", "normal"),
+    (SpanWeight::Regular, SpanSlope::Italic, "400", "italic"),
+    (SpanWeight::Bold, SpanSlope::Italic, "700", "italic"),
+];
+
+struct EmbeddedSvgFontFace<'a> {
+    family: String,
+    weight_css: &'static str,
+    style_css: &'static str,
+    bytes: &'a [u8],
+}
+
+fn custom_ttf_family_name(typography: &ExportTypography) -> String {
+    if let Some((bytes, 0)) = typography.primary_face_bytes(SpanWeight::Regular, SpanSlope::Upright)
+        && let Ok(info) = parse_truetype_font_info(bytes)
+        && !info.family_name.is_empty()
+    {
+        return info.family_name;
+    }
+    if let Some(name) = typography.primary_face_name(SpanWeight::Regular, SpanSlope::Upright)
+        && !name.is_empty()
+    {
+        return name.to_owned();
+    }
+    String::from(EXPORT_EMBEDDED_FAMILY_NAME)
+}
+
+fn editable_font_family_for_typography(typography: &ExportTypography) -> String {
+    if !typography.has_primary_face() {
+        return String::from(DEFAULT_FONT_FAMILY);
+    }
+    if typography.is_custom_ttf() {
+        let family = custom_ttf_family_name(typography);
+        let quoted = format!("\"{}\"", escape_css_string(&family));
+        return format!("{}, {EXPORT_FONT_FAMILY}", escape_xml(&quoted));
+    }
+    String::from(EXPORT_FONT_FAMILY)
+}
+
+fn collect_used_embedded_svg_faces<'a>(typography: &'a ExportTypography, used_styles: [bool; 4]) -> Vec<EmbeddedSvgFontFace<'a>> {
+    if !typography.has_primary_face() {
+        return Vec::new();
+    }
+    let family = if typography.is_custom_ttf() { custom_ttf_family_name(typography) } else { String::from(EXPORT_EMBEDDED_FAMILY_NAME) };
+    let mut out: Vec<EmbeddedSvgFontFace<'a>> = Vec::new();
+    for (idx, &(weight, slope, weight_css, style_css)) in SVG_STYLE_SLOTS.iter().enumerate() {
+        if !used_styles.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let Some((bytes, sfnt_offset)) = typography.primary_face_bytes(weight, slope) else {
+            continue;
+        };
+        if sfnt_offset != 0 || !face_allows_svg_embedding(&family, bytes) {
+            continue;
+        }
+        if out.iter().any(|existing| std::ptr::eq(existing.bytes, bytes) || existing.bytes == bytes) {
+            continue;
+        }
+        out.push(EmbeddedSvgFontFace { family: family.clone(), weight_css, style_css, bytes });
+    }
+    out
+}
+
+fn render_svg_with_limits_and_typography(
+    scene: &ChartScene,
+    options: &SvgExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    max_output_bytes: usize,
+) -> Result<String, SvgError> {
+    let editable_font_family = if options.outline_text { String::new() } else { editable_font_family_for_typography(typography) };
+    render_svg_core(scene, options, typography, fallbacks, editable_font_family, None, max_output_bytes)
+}
+
+#[cfg(test)]
 fn render_svg_with_limits(
     scene: &ChartScene,
     options: &SvgExportOptions,
     bundled_fonts: &[(&str, &[u8])],
+    max_output_bytes: usize,
+) -> Result<String, SvgError> {
+    let embed_faces = has_embeddable_faces(options, bundled_fonts);
+    let editable_font_family = if options.outline_text { String::new() } else { build_editable_font_family(bundled_fonts, embed_faces) };
+    render_svg_core(scene, options, ExportTypography::global_default(), None, editable_font_family, Some(bundled_fonts), max_output_bytes)
+}
+
+fn render_svg_core(
+    scene: &ChartScene,
+    options: &SvgExportOptions,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    editable_font_family: String,
+    legacy_bundled_fonts: Option<&[(&str, &[u8])]>,
     max_output_bytes: usize,
 ) -> Result<String, SvgError> {
     if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
@@ -429,7 +560,8 @@ fn render_svg_with_limits(
     let h = format_scalar(scene.height_pt, prec)?;
 
     let estimated_body_bytes = scene.primitives.len().saturating_mul(128);
-    let mut ctx = SvgRenderCtx::new(options, bundled_fonts, prec, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
+    let mut ctx =
+        SvgRenderCtx::new(options, typography, fallbacks, editable_font_family, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
     let skip_first_bg = options.transparent_bg && scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
     let start_idx = usize::from(skip_first_bg);
     for prim in scene.primitives.iter().skip(start_idx) {
@@ -468,6 +600,20 @@ fn render_svg_with_limits(
     }
     ctx.check_output_budget(128)?;
 
+    let embedded_faces: Vec<EmbeddedSvgFontFace<'_>> = if options.embed_fonts && !options.outline_text {
+        if let Some(bundled_fonts) = legacy_bundled_fonts {
+            bundled_fonts
+                .iter()
+                .filter(|(name, bytes)| face_allows_svg_embedding(name, bytes))
+                .map(|&(name, bytes)| EmbeddedSvgFontFace { family: name.to_owned(), weight_css: "400", style_css: "normal", bytes })
+                .collect()
+        } else {
+            collect_used_embedded_svg_faces(typography, ctx.used_styles)
+        }
+    } else {
+        Vec::new()
+    };
+
     let mut out = String::with_capacity(ctx.body.len().saturating_add(ctx.defs_estimated_bytes).min(max_output_bytes));
     if options.include_xml_declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -498,7 +644,7 @@ fn render_svg_with_limits(
         }
     }
 
-    write_defs(&mut out, &ctx.clips.entries, &ctx.image_assets, options, bundled_fonts, ctx.embed_faces);
+    write_defs(&mut out, &ctx.clips.entries, &ctx.image_assets, options, &embedded_faces);
     let final_len = out.len().saturating_add(ctx.body.len()).saturating_add("</svg>\n".len());
     if final_len > max_output_bytes {
         return Err(SvgError::InvalidScene { message: format!("SVG output size {final_len} bytes exceeds maximum {max_output_bytes} bytes") });
@@ -519,11 +665,11 @@ fn has_embeddable_faces(options: &SvgExportOptions, bundled_fonts: &[(&str, &[u8
     options.embed_fonts && !options.outline_text && bundled_fonts.iter().any(|(name, bytes)| face_allows_svg_embedding(name, bytes))
 }
 
-/// Returns `true` iff this build includes at least one licence-embeddable bundled TrueType face
-/// for `SvgExportOptions::embed_fonts`.
+/// Returns `true` iff this build includes at least one licence-embeddable bundled export TrueType
+/// face for `SvgExportOptions::embed_fonts`.
 #[must_use]
 pub fn has_embeddable_bundled_fonts() -> bool {
-    BUNDLED_FONTS.iter().any(|(name, bytes)| face_allows_svg_embedding(name, bytes))
+    EXPORT_FONTS.iter().any(|(name, bytes)| face_allows_svg_embedding(name, bytes))
 }
 
 /// Returns an explanatory warning message if `options.embed_fonts` was requested for editable SVG
@@ -544,10 +690,9 @@ fn write_defs(
     clips: &[ClipEntry],
     images: &[SvgImageAsset<'_>],
     options: &SvgExportOptions,
-    bundled_fonts: &[(&str, &[u8])],
-    embed_faces: bool,
+    embedded_faces: &[EmbeddedSvgFontFace<'_>],
 ) {
-    if clips.is_empty() && images.is_empty() && !embed_faces {
+    if clips.is_empty() && images.is_empty() && embedded_faces.is_empty() {
         return;
     }
 
@@ -571,15 +716,16 @@ fn write_defs(
         );
         let _ = write!(out, "{indent2}</symbol>{nl}");
     }
-    if embed_faces {
+    if !embedded_faces.is_empty() {
         let mut css = String::from(nl);
-        for (name, bytes) in bundled_fonts {
-            if !face_allows_svg_embedding(name, bytes) {
-                continue;
-            }
-            let b64 = encode_base64(bytes);
-            let family = escape_css_string(name);
-            let _ = write!(css, "@font-face {{ font-family: \"{family}\"; src: url(\"data:font/ttf;base64,{b64}\"); }}{nl}");
+        for face in embedded_faces {
+            let b64 = encode_base64(face.bytes);
+            let family = escape_css_string(&face.family);
+            let _ = write!(
+                css,
+                "@font-face {{ font-family: \"{family}\"; font-weight: {}; font-style: {}; src: url(\"data:font/ttf;base64,{b64}\"); }}{nl}",
+                face.weight_css, face.style_css
+            );
         }
         let safe_cdata = escape_cdata_text(&css);
         let _ = write!(out, "{indent2}<style type=\"text/css\"><![CDATA[{safe_cdata}]]></style>{nl}");
