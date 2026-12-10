@@ -101,16 +101,17 @@ pub(super) fn render_middle_new_table(ui: &mut egui::Ui, cx: &mut WelcomeMiddleC
     let content_w = cx.content_w;
     let row_h = tokens.metrics.min_hit_target_pt;
 
+    ui.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
     render_clipped_text_label(
         ui,
         "welcome.section.table_type",
         tr(locale, "welcome.section.table_type"),
-        FontId::proportional(tokens.metrics.font_ui_body_pt),
+        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
         tokens.text_strong,
         z_layer,
         cx.meta,
     );
-    ui.add_space(tokens.metrics.space_xs);
+    ui.add_space(tokens.metrics.space_xxs);
 
     let chip_w = ((content_w - 6.0) * 0.5).max(56.0);
     for pair in WelcomeArchetypeChoice::PRIMARY.chunks(2) {
@@ -133,7 +134,6 @@ pub(super) fn render_middle_new_table(ui: &mut egui::Ui, cx: &mut WelcomeMiddleC
         } else {
             ui.allocate_space(Vec2::new(content_w, row_h));
         }
-        ui.add_space(tokens.metrics.space_xxs);
     }
 
     if render_disclosure_button(
@@ -187,7 +187,7 @@ pub(super) fn render_middle_import_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddl
         ui,
         "welcome.import.heading",
         tr(locale, "welcome.import.heading"),
-        FontId::proportional(tokens.metrics.font_ui_body_pt),
+        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
         tokens.text_strong,
         z_layer,
         cx.meta,
@@ -493,8 +493,8 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.x_column",
                 tr(locale, "welcome.section.x_column"),
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
+                crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+                tokens.text_strong,
                 z_layer,
                 cx.meta,
             );
@@ -508,13 +508,13 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
             if let Some(idx) = render_radio_grid_2col(ui, content_w, tokens, cx.meta, &x_opts, cx.state.schema.x_mode_kind, (enabled, z_layer)) {
                 cx.state.schema.x_mode_kind = idx;
             }
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
             render_clipped_text_label(
                 ui,
                 "welcome.section.y_format",
                 tr(locale, "welcome.section.y_format"),
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
+                crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+                tokens.text_strong,
                 z_layer,
                 cx.meta,
             );
@@ -526,8 +526,8 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.col_design",
                 tr(locale, "welcome.section.col_design"),
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
+                crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+                tokens.text_strong,
                 z_layer,
                 cx.meta,
             );
@@ -559,8 +559,8 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.y_format",
                 tr(locale, "welcome.section.y_format"),
-                FontId::proportional(tokens.metrics.font_ui_small_pt),
-                tokens.text_muted,
+                crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+                tokens.text_strong,
                 z_layer,
                 cx.meta,
             );
@@ -773,8 +773,8 @@ fn render_dimension_steppers(
         ui,
         "welcome.section.dimensions",
         tr(locale, "welcome.section.dimensions"),
-        FontId::proportional(tokens.metrics.font_ui_small_pt),
-        tokens.text_muted,
+        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+        tokens.text_strong,
         z_layer,
         meta,
     );

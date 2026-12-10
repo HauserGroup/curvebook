@@ -85,7 +85,7 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 
   `[Help and secondary actions] [Destructive alternative]        [Cancel] [Apply] [Primary]`
 
-  - Leading side: help and secondary actions such as **Method Reference** and **Save as Default**, then any destructive alternative such as **Don't Save**.
+  - Leading side: help and secondary actions such as **Method Reference**, then any destructive alternative such as **Don't Save**.
   - Trailing side: **Cancel**, then **Apply** when present, then the single primary button.
   - Below `640 pt` of available dialog width, buttons wrap in the same order.
 
@@ -100,7 +100,7 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 - **I5.4 Analysis parameter dialogs** (nonlinear fit, ANOVA, statistics parameters, transforms) share `ui_kit::render_analysis_param_footer`:
   - **Create** mode (new analysis): the primary is **Run Analysis**, and **Apply** is omitted.
   - **Edit** mode (changing an existing results sheet): **Apply**, then the primary **OK**. "OK" is used because the dialog edits the settings of an existing result, the usual meaning of OK in property dialogs on all three platforms.
-  - Widget IDs for inspection: `modal.cancel`, `dialog.button.save_default`, `dialog.button.method_ref`, `modal.apply`, `modal.ok`.
+  - Widget IDs for inspection: `modal.cancel`, `dialog.button.method_ref`, `modal.apply`, `modal.ok`.
 
   *Check: review.*
 - **I5.5 Lightweight panels** (such as **About CurveBook**) have no OK button. They close on `Esc`, a click outside, or the **×** button. *Check: review.*

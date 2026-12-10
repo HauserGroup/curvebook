@@ -54,32 +54,57 @@ fn paint_chevron(ui: &Ui, rect: Rect, down: bool, color: Color32) {
 pub fn choice_width(ui: &Ui, label: &str) -> f32 {
     let t = Tokens::get(ui.ctx());
     let text = tr_text(ui, label);
-    18.0 + ui.painter().layout_no_wrap(text.into_owned(), egui::FontId::proportional(t.metrics.font_ui_body_pt), Color32::PLACEHOLDER).size().x
+    22.0 + ui.painter().layout_no_wrap(text.into_owned(), egui::FontId::proportional(t.metrics.font_ui_body_pt), Color32::PLACEHOLDER).size().x
 }
 
-fn choice_row(ui: &mut Ui, text: &str, enabled: bool) -> (Rect, Response, Color32) {
+fn choice_row(ui: &mut Ui, text: &str, enabled: bool) -> (Rect, Response) {
     let t = Tokens::get(ui.ctx());
     let min_hit = t.metrics.min_hit_target_pt;
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::FontId::proportional(t.metrics.font_ui_body_pt),
-        if enabled { t.text_primary } else { t.text_disabled },
-    );
-    let alloc_w = if text.is_empty() { min_hit } else { (18.0 + galley.size().x).max(min_hit) };
+    let indicator_size = 15.0_f32;
+    let label_gap = 6.0_f32;
+    let fg = if enabled { t.text_primary } else { t.text_disabled };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.metrics.font_ui_body_pt), fg);
+    let alloc_w = if text.is_empty() { min_hit } else { (1.0 + indicator_size + label_gap + galley.size().x).max(min_hit) };
     let (rect, resp) = ui.allocate_exact_size(vec2(alloc_w, min_hit.max(galley.size().y)), if enabled { Sense::click() } else { Sense::hover() });
-    let bx_left = if text.is_empty() { rect.center().x - 6.5 } else { rect.left() };
-    let bx = Rect::from_min_size(pos2(bx_left, rect.center().y - 6.5), Vec2::splat(13.0));
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+    let ppp = ui.painter().pixels_per_point();
+    let bx_left = if text.is_empty() { rect.center().x - indicator_size * 0.5 } else { rect.left() + 1.0 };
+    let bx =
+        super::ui_kit::snap_rect_px(Rect::from_min_size(pos2(bx_left, rect.center().y - indicator_size * 0.5), Vec2::splat(indicator_size)), ppp);
     if !text.is_empty() {
-        ui.painter().galley(pos2(bx.right() + t.metrics.space_xs, rect.center().y - galley.size().y / 2.0), galley, t.text_primary);
+        let text_y = super::ui_kit::centered_singleline_text_y(rect, &galley);
+        ui.painter().galley(pos2(bx.right() + label_gap, text_y), galley, fg);
     }
+    (bx, resp)
+}
+
+fn choice_indicator_colors(t: &Tokens, active: bool, enabled: bool, hovered: bool, pressed: bool) -> (Color32, Color32) {
+    let is_hc = matches!(t.mode, crate::theme::UiThemeMode::HighContrast);
+    let fill = if !enabled {
+        t.input_bg
+    } else if active && (hovered || pressed) {
+        t.accent_hover
+    } else if active {
+        t.accent_strong
+    } else if pressed {
+        t.active_bg
+    } else if hovered {
+        t.hover_bg
+    } else {
+        t.input_bg
+    };
     let border = if !enabled {
         t.divider
-    } else if resp.hovered() {
-        t.text_primary
+    } else if active && (hovered || pressed) {
+        t.accent_hover
+    } else if active {
+        t.accent
+    } else if hovered || pressed {
+        if is_hc { t.text_primary } else { t.hover_border }
     } else {
         t.input_border
     };
-    (bx, resp, border)
+    (fill, border)
 }
 
 /// Panel-style checkbox with a disabled state. Returns `true` when toggled.
@@ -126,22 +151,30 @@ fn check_row_translated(ui: &mut Ui, label: &str, value: Option<bool>, enabled: 
 
 fn check_row_named(ui: &mut Ui, text: &str, name: &str, value: Option<bool>, enabled: bool) -> (bool, Response) {
     let t = Tokens::get(ui.ctx());
-    let (bx, resp, border) = choice_row(ui, text, enabled);
-    let checked = value == Some(true);
-    let box_border = if checked && enabled { t.accent } else { border };
-    ui.painter().rect_filled(bx, CornerRadius::same(2), if checked && enabled { t.accent_strong } else { t.input_bg });
-    ui.painter().rect_stroke(bx, CornerRadius::same(2), Stroke::new(1.0, box_border), StrokeKind::Inside);
+    let (bx, resp) = choice_row(ui, text, enabled);
+    let active = value != Some(false);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let (fill, box_border) = choice_indicator_colors(&t, active, enabled, hovered, pressed);
+    let radius = CornerRadius::same(t.metrics.radius_sm);
+    super::ui_kit::paint_rect_snapped(ui.painter(), bx, radius, fill, Stroke::new(t.metrics.stroke_thin_pt, box_border), StrokeKind::Inside);
     match value {
         Some(true) => {
-            let c = if enabled { Color32::WHITE } else { t.text_disabled };
-            ui.painter().line_segment([bx.left_center() + vec2(3.0, 0.0), bx.center_bottom() + vec2(-1.0, -3.5)], Stroke::new(1.6, c));
-            ui.painter().line_segment([bx.center_bottom() + vec2(-1.0, -3.5), bx.right_top() + vec2(-3.0, 3.0)], Stroke::new(1.6, c));
+            let c = if enabled { t.on_accent } else { t.text_disabled };
+            let p0 = pos2(bx.left() + 3.5, bx.center().y + 0.25);
+            let p1 = pos2(bx.center().x - 1.0, bx.bottom() - 3.75);
+            let p2 = pos2(bx.right() - 3.25, bx.top() + 3.75);
+            ui.painter().line_segment([p0, p1], Stroke::new(1.75, c));
+            ui.painter().line_segment([p1, p2], Stroke::new(1.75, c));
         }
         None => {
-            let c = if enabled { t.text_primary } else { t.text_disabled };
-            ui.painter().line_segment([bx.left_center() + vec2(3.0, 0.0), bx.right_center() - vec2(3.0, 0.0)], Stroke::new(1.6, c));
+            let c = if enabled { t.on_accent } else { t.text_disabled };
+            super::ui_kit::paint_hline_snapped(ui.painter(), bx.left() + 3.5, bx.right() - 3.5, bx.center().y, Stroke::new(1.75, c));
         }
         Some(false) => {}
+    }
+    if enabled && resp.has_focus() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), bx.expand(2.0), CornerRadius::same(t.metrics.radius_sm.saturating_add(2)), &t);
     }
     let accessible_name = name.to_owned();
     let row_enabled = enabled && ui.is_enabled();
@@ -165,11 +198,19 @@ pub fn radio_button(ui: &mut Ui, name: &str, selected: bool, enabled: bool) -> b
 
 fn radio_row(ui: &mut Ui, text: &str, name: &str, selected: bool, enabled: bool) -> bool {
     let t = Tokens::get(ui.ctx());
-    let (bx, resp, border) = choice_row(ui, text, enabled);
-    let c = bx.center();
-    ui.painter().circle(c, 6.0, if selected && enabled { t.accent_strong } else { t.input_bg }, Stroke::new(1.0, border));
+    let (bx, resp) = choice_row(ui, text, enabled);
+    let ppp = ui.painter().pixels_per_point();
+    let c = pos2(super::ui_kit::snap_px(bx.center().x, ppp), super::ui_kit::snap_px(bx.center().y, ppp));
+    let r = 7.0_f32;
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let (fill, border) = choice_indicator_colors(&t, selected, enabled, hovered, pressed);
+    ui.painter().circle(c, r, fill, Stroke::new(super::ui_kit::snap_stroke_px(t.metrics.stroke_thin_pt, ppp), border));
     if selected {
-        ui.painter().circle_filled(c, 2.5, if enabled { Color32::WHITE } else { t.text_disabled });
+        ui.painter().circle_filled(c, 3.0, if enabled { t.on_accent } else { t.text_disabled });
+    }
+    if enabled && resp.has_focus() {
+        ui.painter().circle_stroke(c, r + 2.5, Stroke::new(super::ui_kit::snap_stroke_px(t.metrics.stroke_focus_pt, ppp), t.focus_ring));
     }
     let accessible_name = name.to_owned();
     let row_enabled = enabled && ui.is_enabled();
@@ -521,11 +562,11 @@ pub fn entry_to_focus(opened_from_keys: bool, chosen: impl IntoIterator<Item = b
 pub fn chevron_cell(ui: &mut Ui, h: f32) -> Response {
     let t = Tokens::get(ui.ctx());
     let label = tr_text(ui, "Presets").into_owned();
-    let (dr, dresp) = ui.allocate_exact_size(vec2(20.0, h), Sense::CLICK);
+    let (dr, dresp) = ui.allocate_exact_size(vec2(t.metrics.min_hit_target_pt.max(24.0), h), Sense::CLICK);
     super::ui_kit::paint_rect_snapped(
         ui.painter(),
         dr,
-        CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 },
+        CornerRadius { nw: 0, sw: 0, ne: t.metrics.radius_md, se: t.metrics.radius_md },
         t.input_bg,
         Stroke::new(t.metrics.stroke_thin_pt, t.input_border),
         StrokeKind::Inside,
@@ -569,6 +610,7 @@ pub struct Dropdown<S> {
     height: Option<f32>,
     max_popup_height: f32,
     enabled: bool,
+    emphasized_border: bool,
     accessible_name: Option<String>,
 }
 
@@ -582,6 +624,7 @@ pub fn dropdown<S: std::hash::Hash + std::fmt::Debug>(id_salt: S, selected_text:
         height: None,
         max_popup_height: DEFAULT_DROPDOWN_MAX_HEIGHT,
         enabled: true,
+        emphasized_border: false,
         accessible_name: None,
     }
 }
@@ -615,6 +658,13 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
         self
     }
 
+    /// Use the stronger `input_border` hairline at rest in Light/Dark themes (`V7.8`).
+    #[must_use]
+    pub const fn emphasized_border(mut self, emphasized: bool) -> Self {
+        self.emphasized_border = emphasized;
+        self
+    }
+
     /// Override the AccessKit label exposed on the `Role::ComboBox` trigger button.
     #[must_use]
     pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
@@ -624,9 +674,11 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
 
     /// Render the dropdown trigger button and, when open, its dynamically sized scrollable popup.
     pub fn show_ui<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> DropdownOutput<R> {
-        let Self { id_salt, selected_text, width, height, max_popup_height, enabled, accessible_name } = self;
-        ui.push_id(id_salt, |ui| show_dropdown_inner(ui, selected_text, width, height, max_popup_height, enabled, accessible_name, add_contents))
-            .inner
+        let Self { id_salt, selected_text, width, height, max_popup_height, enabled, emphasized_border, accessible_name } = self;
+        ui.push_id(id_salt, |ui| {
+            show_dropdown_inner(ui, selected_text, width, height, max_popup_height, enabled, emphasized_border, accessible_name, add_contents)
+        })
+        .inner
     }
 }
 
@@ -638,6 +690,7 @@ fn show_dropdown_inner<R>(
     height: Option<f32>,
     max_popup_height: f32,
     enabled: bool,
+    emphasized_border: bool,
     accessible_name: Option<String>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> DropdownOutput<R> {
@@ -656,6 +709,7 @@ fn show_dropdown_inner<R>(
     let button_h = height.unwrap_or_else(|| ui.spacing().interact_size.y.max(galley.size().y + pad_y * 2.0));
 
     let (rect, mut resp) = ui.allocate_exact_size(vec2(button_w, button_h), if row_enabled { Sense::click() } else { Sense::hover() });
+    resp = if row_enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
     let popup_id = egui::Popup::default_response_id(&resp);
     if !row_enabled {
         egui::Popup::close_id(ui.ctx(), popup_id);
@@ -663,7 +717,7 @@ fn show_dropdown_inner<R>(
     let is_open = row_enabled && egui::Popup::is_id_open(ui.ctx(), popup_id);
 
     if ui.is_rect_visible(rect) {
-        paint_dropdown_trigger(ui, &t, rect, &resp, is_open, row_enabled, galley, pad_x, icon_size, icon_gap);
+        paint_dropdown_trigger(ui, &t, rect, &resp, is_open, row_enabled, emphasized_border, galley, pad_x, icon_size, icon_gap);
     }
 
     let accessible = accessible_name
@@ -695,12 +749,14 @@ fn paint_dropdown_trigger(
     resp: &Response,
     is_open: bool,
     row_enabled: bool,
+    emphasized_border: bool,
     galley: std::sync::Arc<egui::Galley>,
     pad_x: f32,
     icon_size: f32,
     icon_gap: f32,
 ) {
     let active_tint = resp.hovered() || is_open || resp.is_pointer_button_down_on();
+    let is_hc = matches!(t.mode, crate::theme::UiThemeMode::HighContrast);
     let bg = if !row_enabled {
         t.panel_bg
     } else if is_open || resp.is_pointer_button_down_on() {
@@ -708,16 +764,18 @@ fn paint_dropdown_trigger(
     } else if resp.hovered() {
         t.hover_bg
     } else {
-        t.surface_card
+        t.input_bg
     };
     let border_col = if !row_enabled {
         t.divider
-    } else if is_open && matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+    } else if is_open && is_hc {
         t.accent
-    } else if resp.hovered() && matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+    } else if resp.hovered() && is_hc {
         t.hover_border
-    } else {
+    } else if is_hc || emphasized_border || active_tint {
         t.input_border
+    } else {
+        t.divider
     };
     let radius = CornerRadius::same(t.metrics.radius_md);
     super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, Stroke::new(t.metrics.stroke_thin_pt, border_col), StrokeKind::Inside);
@@ -733,7 +791,7 @@ fn paint_dropdown_trigger(
     };
     let text_right = (rect.right() - pad_x - icon_size - icon_gap).max(rect.left() + pad_x + 4.0);
     let text_clip = Rect::from_min_max(pos2(rect.left() + pad_x, rect.top() + 1.0), pos2(text_right, rect.bottom() - 1.0));
-    let text_pos = pos2(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
+    let text_pos = pos2(rect.left() + pad_x, super::ui_kit::centered_singleline_text_y(rect, &galley));
     ui.painter().with_clip_rect(text_clip).galley(text_pos, galley, text_color);
 
     let chevron_rect = Rect::from_center_size(pos2(rect.right() - pad_x - icon_size * 0.5, rect.center().y), Vec2::splat(icon_size));
@@ -998,5 +1056,45 @@ mod tests {
             popup_rect.top() >= trigger_rect.bottom() - 1.0,
             "dropdown that fits below must open downward (trigger={trigger_rect:?}, popup={popup_rect:?})"
         );
+    }
+
+    #[test]
+    fn dropdown_rest_uses_input_bg_quiet_divider_hairline_and_chevron_meets_24pt() {
+        fn has_rect_with(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32, stroke_col: egui::Color32) -> bool {
+            fn walk(s: &egui::Shape, fill: egui::Color32, stroke_col: egui::Color32) -> bool {
+                match s {
+                    egui::Shape::Rect(r) => r.fill == fill && r.stroke.color == stroke_col && r.stroke.width > 0.0,
+                    egui::Shape::Vec(v) => v.iter().any(|c| walk(c, fill, stroke_col)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|cs| walk(&cs.shape, fill, stroke_col))
+        }
+
+        for mode in crate::theme::UiThemeMode::ALL {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(test_font_definitions());
+            let tokens = Tokens::for_mode(mode);
+            tokens.apply_to_ctx(&ctx);
+            let mut chev_w = 0.0_f32;
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 200.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = super::dropdown("quiet_dd", "Quiet").width(140.0).show_ui(ui, |_| {});
+                let _ = super::dropdown("emph_dd", "Emphasized").width(140.0).emphasized_border(true).show_ui(ui, |_| {});
+                chev_w = super::chevron_cell(ui, 24.0).rect.width();
+            });
+            let expected_rest_border = if matches!(mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
+            assert!(
+                has_rect_with(&out.shapes, tokens.input_bg, expected_rest_border),
+                "{mode:?}: default dropdown at rest must paint input_bg + quiet hairline"
+            );
+            assert!(
+                has_rect_with(&out.shapes, tokens.input_bg, tokens.input_border),
+                "{mode:?}: emphasized dropdown at rest must paint input_bg + input_border"
+            );
+            assert!(chev_w >= 24.0, "{mode:?}: chevron_cell width must be >= 24 pt (V4.6), got {chev_w}");
+            out.textures_delta.clear();
+        }
     }
 }

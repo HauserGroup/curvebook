@@ -363,8 +363,7 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
         matches!(&driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::GeneralizedLinearModel(g)) if g.predictor_columns.contains(&4) && g.family == GlmFamily::Logistic)
     );
     driver.click_widget_id("dialog.button.method_ref")?;
-    driver.click_widget_id("dialog.button.save_default")?;
-    assert!(driver.state().views.stats_modals.method_saved_as_default);
+    assert!(driver.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
     driver.click_widget_id("modal.cancel")?;
 
     let snap = driver.state().app.document().clone();
@@ -801,7 +800,7 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
     assert!(
         matches!(&df.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules.is_empty())
     );
-    for wid in ["fit.eq.mode.builtin", "fit.tab.output"] {
+    for wid in ["fit.eq.mode.builtin", "fit.tab.output", "fit.output.advanced_toggle"] {
         df.click_widget_id(wid)?;
     }
     let sc = df.state().dialog_rect_pt.ok_or("rect")?.center();
@@ -1282,7 +1281,6 @@ fn aud_10_stat_params_locale_cancel_cox_multirow_and_mi_regressions() -> BoxRes 
 
 #[test]
 fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
-    use crate::common::sync_app_to_driver;
     use crate::helpers::{make_commit_driver, seed_mv_app, seed_xy_app};
     use curvebook_doc::{ContingencyMethod, ContingencySpec, KappaWeighting, ResultStatus, SplineLowessMethod, SplineLowessSpec};
     use curvebook_ui_egui::egui_shell::UiIntent;
@@ -1313,17 +1311,10 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
 
     let (mut adef, sdef) = seed_mv_app(3, 6);
     adef.execute_command("analysis.run", json!({ "sheet_id": "rpca", "source_sheet_id": sdef.as_str(), "kind": "pca" }))?;
-    adef.execute_command("analysis.run", json!({ "sheet_id": "rcor", "source_sheet_id": sdef.as_str(), "kind": "correlation_matrix" }))?;
     assert!(adef.canvas_dialogs.open_edit_parameters(&adef.document().clone(), &SheetId::new("rpca")));
     let mut ddef = make_commit_driver(adef);
-    for wid in ["dialog.button.save_default", "modal.cancel"] {
-        ddef.click_widget_id(wid)?;
-    }
-    let dsnap = ddef.state().app.document().clone();
-    assert!(ddef.state_mut().app.canvas_dialogs.open_edit_parameters(&dsnap, &SheetId::new("rcor")));
-    sync_app_to_driver(&mut ddef);
-    ddef.click_widget_id("dialog.button.save_default")?;
-    assert_eq!(ddef.state().app.egui_views.stats_modals.saved_defaults.len(), 2);
+    assert!(ddef.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
+    ddef.click_widget_id("modal.cancel")?;
 
     let (mut asp, ssp) = seed_xy_app(&[0.0, 1.0, 2.0, 3.0, 4.0], &[0.0, 1.0, 4.0, 9.0, 16.0]);
     let spsp = AnalysisSpec::new(
@@ -2356,8 +2347,7 @@ fn verify_anova_unequal_and_reml(metrics: ViewportMetrics) -> Result<(), Box<dyn
     assert!(u_drv.state().views.anova_modal.show_method_reference);
     u_drv.click_widget_id("dialog.button.method_ref")?;
     assert!(!u_drv.state().views.anova_modal.show_method_reference);
-    u_drv.click_widget_id("dialog.button.save_default")?;
-    assert!(u_drv.state().views.anova_modal.method_saved_as_default);
+    assert!(u_drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
 
     u_drv.click_widget_id("edit.tab.multiple_comparisons")?;
     assert_eq!(u_drv.state().views.anova_modal.active_tab, AnovaModalTab::MultipleComparisons);
@@ -3213,6 +3203,7 @@ fn w7_r36_r1b_complete_rm_reml_toggle_disables_sphericity_and_restricts_post_hoc
     }
 
     h.click("edit.tab.multiple_comparisons")?;
+    h.click("edit.post_hoc.more_toggle")?;
     h.assert_parity_and_layout("reml_mc_tab")?;
     for disallowed in ["edit.post_hoc.tukey", "edit.post_hoc.dunnett", "edit.post_hoc.games_howell", "edit.post_hoc.dunn"] {
         assert_disabled_tooltip_and_noop_click(&mut h, disallowed)?;
@@ -4022,7 +4013,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     });
     sp_driver.set_bleed_policy(TextBleedPolicy::AllowVerticalScrollClip);
     sp_driver.run_settled();
-    sp_driver.click_widget_id("edit.tab.options")?;
+    sp_driver.click_widget_id("edit.tab.repeated_measures")?;
     assert_widget_enabled(&sp_driver, "edit.sphericity.geisser_greenhouse", true)?;
     sp_driver.click_widget_id("edit.sphericity.geisser_greenhouse")?;
     assert!(sp_driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind).is_some_and(
@@ -4030,7 +4021,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     ));
     sp_driver.state_mut().app.canvas_dialogs.edit_params.paired_or_matched = false;
     sync_app_to_driver(&mut sp_driver);
-    assert_widget_enabled(&sp_driver, "edit.sphericity.geisser_greenhouse", false)
+    assert_widget_enabled(&sp_driver, "edit.tab.repeated_measures", false)
 }
 
 // ===========================================================================
@@ -4401,7 +4392,8 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
         .map_err(|e| e.to_string())?;
     app.sync_views();
 
-    // 1. Open create TwoGroupComparison on col-a, choose WelchT + save default -> button relabels cleanly.
+    // 1. Open create TwoGroupComparison on col-a, choose WelchT; Save as Default button is retired so
+    //    subsequent analyses start from clean built-in defaults without leaking across cohorts.
     let mut tg_a = AnalysisSpec::new("Cohort A Stats", col_a.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     tg_a.id = SheetId::new("pending-tg-a");
     tg_a.selected_data_sets = vec![0, 1];
@@ -4411,16 +4403,21 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     let mut drv = make_sync_driver(app, 1120.0, 760.0);
     drv.run_settled();
     drv.click_widget_id("edit.tg.welch_t")?;
-    assert_eq!(
-        drv.frame_meta().find_by_widget_id("dialog.button.save_default").ok_or("missing save_default")?.label,
-        "Save as Default for Future Analyses"
-    );
-    drv.click_widget_id("dialog.button.save_default")?;
-    assert_eq!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").ok_or("missing saved_default")?.label, "Saved for Future Analyses ✓");
-    assert!(drv.state().views.stats_modals.method_saved_as_default);
+    assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none(), "Save as Default footer button must be removed");
     drv.click_widget_id("modal.cancel")?;
 
-    // 2. Open create on col-b with distinct selected_data_sets and custom_title -> only method defaults apply.
+    // 2. Saved defaults still apply (persisted descriptive defaults share this path): seed a WelchT default
+    //    bound to col-a, then open create on col-b with distinct selected_data_sets and custom_title ->
+    //    only the method applies; table bindings and title must not leak.
+    let mut saved_tg = AnalysisSpec::new(
+        "Saved From A",
+        col_a.clone(),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    saved_tg.selected_data_sets = vec![0, 1];
+    saved_tg.custom_title = Some(String::from("Title From A"));
+    drv.state_mut().app.egui_views.stats_modals.saved_defaults.push(saved_tg);
     let mut tg_b = AnalysisSpec::new("Cohort B Stats", col_b.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     tg_b.id = SheetId::new("pending-tg-b");
     tg_b.selected_data_sets = vec![1, 3];
@@ -4435,11 +4432,17 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::WelchT));
     drv.click_widget_id("modal.cancel")?;
 
-    // 3. Edit an existing ResultSheet (UnpairedT != saved WelchT) -> button is NOT marked saved until clicked in edit mode.
+    // 2b. Replacing the persisted descriptive default keeps one saved default per kind and leaves others alone.
+    for _ in 0..2 {
+        drv.state_mut().app.set_saved_descriptive_default(Some(curvebook_doc::DescriptiveSpec::default()));
+    }
+    let saved = &drv.state().app.egui_views.stats_modals.saved_defaults;
+    assert_eq!(saved.iter().filter(|d| matches!(d.kind, AnalysisKind::DescriptiveStats(_))).count(), 1, "one descriptive default");
+    assert_eq!(saved.iter().filter(|d| matches!(d.kind, AnalysisKind::TwoGroupComparison(_))).count(), 1, "two-group default kept");
+
+    // 3. Edit an existing ResultSheet -> no Save as Default button rendered in edit mode either.
     open_edit_params_driver(&mut drv, &SheetId::new("res-a"))?;
-    assert!(!drv.state().views.stats_modals.method_saved_as_default, "existing UnpairedT does not match saved WelchT default");
-    drv.click_widget_id("dialog.button.save_default")?;
-    assert!(drv.state().views.stats_modals.method_saved_as_default);
+    assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
     Ok(())
 }
 
@@ -4522,5 +4525,149 @@ fn edit_params_show_significance_stars_toggle() -> Result<(), Box<dyn std::error
             .collect();
         assert!(p_cells.iter().all(|s| s.is_empty()), "disabling show_significance_stars must clear stars: {p_cells:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_default_edit() -> TestRes {
+    // 1. Fit modal: Advanced disclosures start collapsed on default fit, auto-expand on non-default edit,
+    //    and display a modified count when manually collapsed.
+    let (xy_doc, xy_id) =
+        seed_xy_doc("Fit Disclosure", "xy-disc", "Dose", "X", &[-9.0, -8.0, -7.0, -6.0, -5.0], &[("Y", &[5.0, 12.0, 48.0, 86.0, 96.0])])?;
+    let mut fit_app = new_human_app(xy_doc);
+    let fit_rs_id = run_sheet_cmd(
+        &mut fit_app,
+        "analysis.run",
+        json!({ "source_sheet_id": xy_id.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
+    )?;
+    let snap = fit_app.document().clone();
+    assert!(fit_app.canvas_dialogs.open_edit_parameters(&snap, &fit_rs_id));
+    let mut fit_drv = make_sync_driver(fit_app, 1280.0, 800.0);
+
+    fit_drv.click_widget_id("fit.tab.output")?;
+    assert_eq!(fit_drv.frame_meta().find_by_widget_id("fit.conf.95").map(|n| n.role.as_str()), Some("radio"), "CI level must use radio circles");
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.unstable").is_none(), "duplicate fit.out.unstable must be removed");
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_none(), "Output Advanced must start collapsed");
+    fit_drv.click_widget_id("fit.output.advanced_toggle")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "expanding Output Advanced must reveal cov_tab");
+    fit_drv.click_widget_id("fit.out.cov_tab")?;
+    // Identifiability can be turned on and back off from the segmented row.
+    let ident_of =
+        |drv: &EguiHumanPathDriver<'static, ShellTestState>| match drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
+            Some(AnalysisKind::NonlinearRegression(nl)) => Some((nl.effective_identifiability_mode(), nl.identify_unstable_parameters)),
+            _ => None,
+        };
+    fit_drv.click_widget_id("fit.ident.unstable")?;
+    assert_eq!(ident_of(&fit_drv), Some((Some(curvebook_doc::IdentifiabilityMode::IdentifyUnstableParameters), true)));
+    fit_drv.click_widget_id("fit.ident.off")?;
+    assert_eq!(ident_of(&fit_drv), Some((None, false)), "Off must clear identifiability diagnostics");
+    fit_drv.click_widget_id("fit.output.advanced_toggle")?;
+    let collapsed_out = fit_drv.frame_meta().find_by_widget_id("fit.output.advanced_toggle").ok_or("missing output toggle")?;
+    assert!(collapsed_out.label.contains("1 modified"), "expected modified badge on collapsed Output Advanced, got `{}`", collapsed_out.label);
+
+    fit_drv.click_widget_id("fit.tab.weight")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_none(), "Weight Advanced must start collapsed");
+    fit_drv.click_widget_id("fit.weight.advanced_toggle")?;
+    let wt_sc = fit_drv.state().dialog_rect_pt.ok_or("fit weight rect")?.center();
+    for _ in 0..6 {
+        if fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some() {
+            break;
+        }
+        fit_drv.wheel_at(wt_sc, egui::vec2(0.0, -180.0))?;
+    }
+    fit_drv.click_widget_id("fit.conv.strict")?;
+    fit_drv.click_widget_id("modal.ok")?;
+
+    // Re-open edited fit: both Output and Weight Advanced must auto-expand because non-default options are active.
+    let snap2 = fit_drv.state().app.document().clone();
+    assert!(fit_drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &fit_rs_id));
+    fit_drv.run_settled();
+    fit_drv.click_widget_id("fit.tab.output")?;
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "Output Advanced must auto-expand on non-default edit");
+    fit_drv.click_widget_id("fit.tab.weight")?;
+    assert!(fit_drv.state().views.fit_modal.weight_advanced_open, "Weight Advanced must auto-expand on non-default edit");
+    let wt_sc2 = fit_drv.state().dialog_rect_pt.ok_or("fit weight rect 2")?.center();
+    for _ in 0..6 {
+        if fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some() {
+            break;
+        }
+        fit_drv.wheel_at(wt_sc2, egui::vec2(0.0, -180.0))?;
+    }
+    assert!(fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some(), "Weight Advanced controls must render when auto-expanded");
+    fit_drv.click_widget_id("modal.cancel")?;
+
+    // 2. One-Way ANOVA modal: secondary post-hoc methods start collapsed, auto-expand when editing Scheffe,
+    //    and Options no longer duplicates Greenhouse-Geisser.
+    let mut anova_app = build_three_group_column_app();
+    let col_id = anova_app.document().data_sheets[0].id.clone();
+    let anova_rs_id = run_sheet_cmd(
+        &mut anova_app,
+        "analysis.run",
+        json!({ "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+    )?;
+    let snap_a = anova_app.document().clone();
+    assert!(anova_app.canvas_dialogs.open_edit_parameters(&snap_a, &anova_rs_id));
+    let mut anova_drv = make_sync_driver(anova_app, 1280.0, 800.0);
+    anova_drv.click_widget_id("edit.tab.options")?;
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.sphericity.geisser_greenhouse").is_none(), "Options must not duplicate GG");
+    anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.tukey").is_some());
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_none(), "More methods must start collapsed");
+    anova_drv.click_widget_id("edit.post_hoc.more_toggle")?;
+    anova_drv.click_widget_id("edit.post_hoc.scheffe")?;
+    anova_drv.click_widget_id("modal.ok")?;
+
+    let snap_a2 = anova_drv.state().app.document().clone();
+    assert!(anova_drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap_a2, &anova_rs_id));
+    anova_drv.run_settled();
+    anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
+    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_some(), "More methods must auto-expand for Scheffe");
+    anova_drv.click_widget_id("modal.cancel")?;
+    Ok(())
+}
+
+#[test]
+fn export_figure_disclosure_and_tiff_compression_preserve_state() -> TestRes {
+    let mut exp_app = build_three_group_column_app();
+    let exp_col_id = exp_app.document().data_sheets[0].id.clone();
+    let gid = run_sheet_cmd(&mut exp_app, "graph.create", json!({ "data_sheet_id": exp_col_id.as_str(), "kind": "column" }))?;
+    exp_app.canvas_dialogs.open_export_figure(&gid);
+    exp_app.sync_views();
+    let mut exp_drv = make_sync_driver(exp_app, 1280.0, 800.0);
+    assert!(
+        exp_drv.frame_meta().find_by_widget_id("export.save_as_default").is_none(),
+        "Export Figure should be sticky instead of showing Save as default"
+    );
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff").is_some());
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_none(), "TIFF compression must stay hidden until TIFF is selected");
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_none(), "More options must start collapsed");
+    exp_drv.click_widget_id("export.fmt.tiff")?;
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_some(), "selecting TIFF must reveal compression options");
+    for wid in ["export.fmt.tiff_lzw", "export.fmt.png", "export.fmt.tiff"] {
+        exp_drv.click_widget_id(wid)?;
+    }
+    assert_eq!(
+        exp_drv.state().app.canvas_dialogs.export_figure.format,
+        curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Tiff(curvebook_render::TiffCompression::Lzw)
+    );
+    let disclosure_id = "export.more_options_toggle";
+    for open in [false, true] {
+        if open {
+            exp_drv.click_widget_id(disclosure_id)?;
+        }
+        let id = exp_drv.frame_meta().find_by_widget_id(disclosure_id).ok_or("missing More options disclosure")?.accesskit_id;
+        let tree = exp_drv.accesskit_tree().ok_or("missing AccessKit tree")?;
+        let (_, node) = tree.nodes.iter().find(|(node_id, _)| *node_id == id).ok_or("missing AccessKit disclosure node")?;
+        assert_eq!(node.is_expanded(), Some(open));
+    }
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_some(), "expanding More options must reveal EMF");
+    assert!(exp_drv.frame_meta().find_by_widget_id("export.cs.srgb").is_some(), "expanding More options must reveal Color Space");
+    exp_drv.click_widget_id("export.fmt.svg")?;
+    exp_drv.click_widget_id("modal.ok")?;
+    assert_eq!(
+        exp_drv.state().app.saved_export_figure_default().map(|s| s.format),
+        Some(curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Svg),
+        "committing Export Figure must stick the chosen format automatically"
+    );
     Ok(())
 }

@@ -6,6 +6,7 @@ use egui::Ui;
 
 use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
@@ -36,11 +37,13 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             draft.auto_add_from_analysis(gctx.app.document());
             dirty = true;
         }
-        let mut hide_ns = draft.hide_non_significant;
-        let chk = ui.checkbox(&mut hide_ns, "Hide Non-Significant");
-        gctx.form(ui).record_checkbox(&chk, "pairwise.hide_non_significant", "Hide Non-Significant", hide_ns);
-        if chk.changed() {
-            draft.hide_non_significant = hide_ns;
+        if gctx.form(ui).modal_checkbox(
+            "pairwise.hide_non_significant",
+            "Hide Non-Significant",
+            draft.hide_non_significant,
+            &ControlEnablement::enabled(),
+        ) {
+            draft.hide_non_significant = !draft.hide_non_significant;
             draft.brackets_dirty = true;
             dirty = true;
         }
@@ -163,11 +166,9 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             dirty = true;
         }
 
-        let mut upper = draft.cld_uppercase;
-        let chk = ui.checkbox(&mut upper, "Uppercase CLD Letters (A, AB)");
-        gctx.form(ui).record_checkbox_enabled(&chk, "pairwise.cld_uppercase", "Uppercase CLD Letters", upper, cld_enabled, cld_reason);
-        if cld_enabled && chk.changed() {
-            draft.cld_uppercase = upper;
+        let cld_en = cld_reason.map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
+        if gctx.form(ui).modal_checkbox("pairwise.cld_uppercase", "Uppercase CLD Letters (A, AB)", draft.cld_uppercase, &cld_en) && cld_enabled {
+            draft.cld_uppercase = !draft.cld_uppercase;
             dirty = true;
         }
         let desc = draft.cld_ordering == CldOrdering::DescendingMean;

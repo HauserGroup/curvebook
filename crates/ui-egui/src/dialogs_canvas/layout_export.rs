@@ -216,6 +216,14 @@ pub enum ExportFigureFormat {
     Png,
     Tiff(TiffCompression),
     Jpg,
+    Emf,
+}
+
+impl ExportFigureFormat {
+    #[must_use]
+    pub(crate) const fn is_vector(self) -> bool {
+        matches!(self, Self::Svg | Self::Pdf | Self::Emf)
+    }
 }
 
 fn default_export_color_space() -> String {
@@ -313,13 +321,14 @@ impl ExportFigureState {
         }
     }
 
-    /// Emit engine export intent (`graph.exportSvg`, `graph.exportPdf`, `graph.exportPng`, `export.tiff`, or `export.jpg`).
+    /// Emit the engine export intent for a graph in the chosen format.
     #[must_use]
     pub fn commit_intent(&self, sheet_id: &SheetId) -> ToolCommandIntent {
         let mut params = json!({ "sheet_id": sheet_id.as_str() });
         let is_grayscale = self.color_space.eq_ignore_ascii_case("grayscale");
         let (cmd, supports_transparency) = match self.format {
             ExportFigureFormat::Svg => ("graph.exportSvg", true),
+            ExportFigureFormat::Emf => ("graph.exportEmf", false),
             ExportFigureFormat::Pdf => {
                 if let Some(obj) = params.as_object_mut() {
                     let cs = if self.color_space == "CMYK-Proof" {

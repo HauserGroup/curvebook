@@ -10,6 +10,7 @@ use crate::egui_shell::{FrameInspectMeta, Tokens};
 use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::{ImportModalCtx, ImportWizardEguiState, choice_pill, render_paste_clipboard_button};
 
@@ -55,18 +56,19 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
 
     ui.horizontal(|row| {
         let can_link = !matches!(wiz.origin_kind, ImportOriginKind::Clipboard | ImportOriginKind::XlsxWorkbook);
-        let mut live_link = wiz.is_live_link;
-        let r = row.add_enabled(can_link, egui::Checkbox::new(&mut live_link, "Maintain Live Link (Provenance Badge)"));
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &r,
+        let live_link = wiz.is_live_link;
+        let link_en = if can_link {
+            ControlEnablement::enabled()
+        } else {
+            ControlEnablement::disabled("Live link requires an internal data or result sheet source.")
+        };
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_paste.opt.live_link",
-            "checkbox",
-            "Maintain Live Link",
-            Some(live_link.to_string()),
-            can_link,
-        );
-        if r.changed() {
-            wiz.to_mut().is_live_link = live_link;
+            "Maintain Live Link (Provenance Badge)",
+            live_link,
+            &link_en,
+        ) {
+            wiz.to_mut().is_live_link = !live_link;
             dirty = true;
         }
         if let Some(col) = wiz.preview_border_color(Some(app.document())) {
@@ -257,18 +259,14 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
-            let mut hdr = wiz.placement.propagate_title_header;
-            let hr = row.checkbox(&mut hdr, "First row contains column titles");
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &hr,
+            let hdr = wiz.placement.propagate_title_header;
+            if FormCtx::modal(row, tokens, meta).modal_checkbox(
                 "import_paste.opt.propagate_headers",
-                "checkbox",
-                "Header Row",
-                Some(hdr.to_string()),
-                true,
-            );
-            if hr.changed() {
-                wiz.to_mut().placement.propagate_title_header = hdr;
+                "First row contains column titles",
+                hdr,
+                &ControlEnablement::enabled(),
+            ) {
+                wiz.to_mut().placement.propagate_title_header = !hdr;
                 dirty = true;
             }
             if render_header_rows_selector(row, wiz, tokens, meta) {
@@ -420,33 +418,25 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         row.separator();
-        let mut has_row_titles = wiz.has_row_titles;
-        let r_titles = row.checkbox(&mut has_row_titles, "First col is row titles");
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &r_titles,
+        let has_row_titles = wiz.has_row_titles;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_wizard.xlsx.row_titles",
-            "checkbox",
-            "XLSX First Column Row Titles",
-            Some(has_row_titles.to_string()),
-            true,
-        );
-        if r_titles.changed() {
-            wiz.to_mut().has_row_titles = has_row_titles;
+            "First col is row titles",
+            has_row_titles,
+            &ControlEnablement::enabled(),
+        ) {
+            wiz.to_mut().has_row_titles = !has_row_titles;
             dirty = true;
         }
-        let mut merge = wiz.destination == SpreadsheetImportDestination::AddToCurrentProject;
-        let r_merge = row.checkbox(&mut merge, "Merge into current project");
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &r_merge,
+        let merge = wiz.destination == SpreadsheetImportDestination::AddToCurrentProject;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_wizard.xlsx.merge",
-            "checkbox",
-            "Merge XLSX Worksheets",
-            Some(merge.to_string()),
-            true,
-        );
-        if r_merge.changed() {
+            "Merge into current project",
+            merge,
+            &ControlEnablement::enabled(),
+        ) {
             wiz.to_mut().destination =
-                if merge { SpreadsheetImportDestination::AddToCurrentProject } else { SpreadsheetImportDestination::OpenAsNewProject };
+                if !merge { SpreadsheetImportDestination::AddToCurrentProject } else { SpreadsheetImportDestination::OpenAsNewProject };
             dirty = true;
         }
     });
@@ -489,18 +479,14 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
 
-        let mut fill_merged = wiz.reshape.fill_merged_cells;
-        let fm = row.checkbox(&mut fill_merged, tr(locale, "import.xlsx.fill_merged"));
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &fm,
+        let fill_merged = wiz.reshape.fill_merged_cells;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_wizard.xlsx.fill_merged_cells",
-            "checkbox",
             tr(locale, "import.xlsx.fill_merged"),
-            Some(fill_merged.to_string()),
-            true,
-        );
-        if fm.changed() {
-            wiz.to_mut().reshape.fill_merged_cells = fill_merged;
+            fill_merged,
+            &ControlEnablement::enabled(),
+        ) {
+            wiz.to_mut().reshape.fill_merged_cells = !fill_merged;
             dirty = true;
         }
     });
@@ -552,18 +538,14 @@ fn render_source_xlsx_controls(
             for (pos, sheet) in wiz.xlsx_sheets.iter().enumerate() {
                 let label =
                     if sheet.rows > 0 || sheet.cols > 0 { format!("{} ({} × {})", sheet.name, sheet.rows, sheet.cols) } else { sheet.name.clone() };
-                let mut sel = sheet.selected;
-                let cb = list.checkbox(&mut sel, &label);
-                FormCtx::modal(list, tokens, meta).record_modal(
-                    &cb,
+                let sel = sheet.selected;
+                if FormCtx::modal(list, tokens, meta).modal_checkbox(
                     &format!("import_wizard.xlsx_sheet.{pos}"),
-                    "checkbox",
                     &label,
-                    Some(sel.to_string()),
-                    true,
-                );
-                if cb.changed() {
-                    toggled = Some((pos, sel));
+                    sel,
+                    &ControlEnablement::enabled(),
+                ) {
+                    toggled = Some((pos, !sel));
                 }
             }
         });

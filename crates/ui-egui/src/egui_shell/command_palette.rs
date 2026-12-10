@@ -234,16 +234,17 @@ pub fn render_command_palette(
             let list_h = (ui.available_height() - footer_h).max(54.0);
             const PALETTE_ROW_H: f32 = 32.0;
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
-                super::ui_kit::apply_platform_scroll_style(ui, tokens);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
                     ui.colored_label(tokens.text_muted, "No matching sheets, analyses, or commands.");
                 } else {
+                    let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").auto_shrink([false, false]).show_rows(
                         ui,
                         PALETTE_ROW_H,
                         items.len(),
                         |ui, row_range| {
+                            saved_scroll.restore(ui);
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
                                 let y = ui.min_rect().top() + selected_index as f32 * PALETTE_ROW_H;
@@ -263,6 +264,7 @@ pub fn render_command_palette(
                             );
                         },
                     );
+                    saved_scroll.restore(ui);
                 }
             });
 
@@ -394,39 +396,26 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &To
         ui.spacing_mut().item_spacing.x = 4.0;
         for (scope, label, wid) in SCOPE_PILLS {
             let selected = active_scope == scope;
-            let fill = if selected {
-                tokens.accent_strong
-            } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-                tokens.surface_card
-            } else {
-                Color32::TRANSPARENT
-            };
-            let fg = if selected { tokens.on_accent } else { tokens.text_muted };
-            let stroke = super::ui_kit::control_stroke(tokens, true, selected, false);
-            let resp = ui.add(
-                egui::Button::new(egui::RichText::new(label).size(tokens.metrics.font_ui_small_pt).color(fg))
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(28.0, 20.0)),
-            );
-            meta.record_response(
+            let (_, clicked) = super::ui_kit::toggle_button(
                 ui,
-                &resp,
-                FrameInspectEntryInput {
+                tokens,
+                Some(meta),
+                super::ui_kit::ButtonSpec {
                     widget_id: wid,
                     role: "button",
-                    label,
-                    command_id: None,
-                    value: Some(json!(selected)),
+                    a11y_selectable: true,
+                    width: super::ui_kit::ButtonWidth::FitText { min_w: 32.0, max_w: f32::INFINITY, pad_x: 16.0 },
+                    height: tokens.metrics.min_hit_target_pt,
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    radius: Some(tokens.metrics.radius_md),
+                    selected,
                     enabled: true,
-                    disabled_reason: None,
+                    value: Some(json!(selected)),
                     z_layer: ZLayer::ModalDialog,
-                    ellipsized: false,
-                    full_label: None,
+                    ..super::ui_kit::ButtonSpec::new(label)
                 },
             );
-            if resp.clicked() && !selected {
+            if clicked && !selected {
                 apply_scope_filter_prefix(query, scope);
                 changed = true;
             }

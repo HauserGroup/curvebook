@@ -588,7 +588,6 @@ pub fn render_stat_params_modal(
             active_tab: crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default(),
             open_session_sheet_id: state.open_session_sheet_id.clone(),
             show_method_reference: state.show_method_reference,
-            method_saved_as_default: state.method_saved_as_default,
             custom_title_draft: state.custom_title_draft.clone(),
             ..Default::default()
         };
@@ -596,7 +595,6 @@ pub fn render_stat_params_modal(
         state.active_tab = anova_state.active_tab.slug().to_owned();
         state.open_session_sheet_id = anova_state.open_session_sheet_id;
         state.show_method_reference = anova_state.show_method_reference;
-        state.method_saved_as_default = anova_state.method_saved_as_default;
         state.custom_title_draft = anova_state.custom_title_draft;
         state.last_resolved_banner.clone_from(&rep.resolved_test_banner);
         return StatsModalFrameReport {
@@ -634,9 +632,6 @@ pub fn render_stat_params_modal(
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
             }
             effective_spec = applied;
-            state.method_saved_as_default = true;
-        } else {
-            state.method_saved_as_default = state.saved_defaults.iter().any(|saved| super::saved_default_matches_spec(doc, spec, saved));
         }
         if let AnalysisKind::LinearRegression(lin) = &effective_spec.kind {
             let (lo, hi) = lin.x_range_filter.unwrap_or_default();
@@ -654,7 +649,6 @@ pub fn render_stat_params_modal(
         }
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
     } else {
-        state.method_saved_as_default = state.saved_defaults.iter().any(|saved| super::saved_default_matches_spec(doc, spec, saved));
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();
         }
@@ -688,15 +682,28 @@ pub fn render_stat_params_modal(
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },
         |ui, state, meta, intents| {
-            let mut form = FormCtx::modal(ui, tokens, meta);
-            form.ui.add_space(4.0);
-            if let Some(slug) = form.segmented_row(tabs.iter().map(|tab| {
-                let en = evaluate_edit_params_tab(ep, tab.slug);
-                SegmentItem::new(format!("edit.tab.{}", tab.slug), tab.label, tab.slug, state.active_tab == tab.slug).with_enablement(en)
-            })) {
-                state.active_tab = slug.to_owned();
-                intents.push(UiIntent::SetEditParamsActiveTab { tab: slug.into() });
+            ui.add_space(tokens.metrics.space_xs);
+            let tab_data: Vec<(String, &str, ControlEnablement)> =
+                tabs.iter().map(|tab| (format!("edit.tab.{}", tab.slug), tab.label, evaluate_edit_params_tab(ep, tab.slug))).collect();
+            let tab_specs: Vec<crate::egui_shell::ui_kit::ModalUnderlineTabSpec<'_>> = tab_data
+                .iter()
+                .map(|(wid, label, en)| crate::egui_shell::ui_kit::ModalUnderlineTabSpec {
+                    widget_id: wid.as_str(),
+                    label,
+                    tooltip: None,
+                    enabled: en.enabled,
+                    disabled_reason: en.disabled_reason.as_deref(),
+                })
+                .collect();
+            let current_idx = tabs.iter().position(|t| t.slug == state.active_tab).unwrap_or(0);
+            if let Some(next_idx) =
+                crate::egui_shell::ui_kit::modal_underline_tab_bar(ui, tokens, meta, &tab_specs, current_idx, crate::inspect::ZLayer::ModalDialog)
+                && let Some(tab) = tabs.get(next_idx)
+            {
+                state.active_tab = tab.slug.to_owned();
+                intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.slug.into() });
             }
+            let mut form = FormCtx::modal(ui, tokens, meta);
             if let Some(formula) = build_live_symbolic_formula(spec, doc) {
                 form.ui.add_space(4.0);
                 render_formula_bar(form.ui, form.tokens, form.meta, "edit.formula_bar", "Model Formula", &formula);
@@ -755,8 +762,6 @@ pub fn render_stat_params_modal(
             let footer_spec = crate::egui_shell::ui_kit::AnalysisParamFooterSpec {
                 locale,
                 is_create_mode,
-                show_save_default: true,
-                saved_as_default: state.method_saved_as_default,
                 show_method_reference: true,
                 method_reference_open: state.show_method_reference,
                 ok_enablement: ok_en,
@@ -766,13 +771,6 @@ pub fn render_stat_params_modal(
                 crate::egui_shell::ui_kit::AnalysisParamFooterAction::None => {}
                 crate::egui_shell::ui_kit::AnalysisParamFooterAction::Cancel => {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-                crate::egui_shell::ui_kit::AnalysisParamFooterAction::SaveDefault => {
-                    let key = super::saved_default_kind_key(&spec.kind);
-                    state.saved_defaults.retain(|d| super::saved_default_kind_key(&d.kind) != key);
-                    state.saved_defaults.push(spec.clone());
-                    state.method_saved_as_default = true;
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("__save_edit_params_default") });
                 }
                 crate::egui_shell::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
                     state.show_method_reference = !state.show_method_reference;
@@ -1152,11 +1150,14 @@ fn render_stat_options_tab(
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Confidence Level & Alpha");
     let conf_pct = spec.confidence_level.percent();
-    if let Some(pct) = form.segmented_row([
-        SegmentItem::new("edit.conf.90", "90% CI", 90.0_f64, (conf_pct - 90.0).abs() < 0.05),
-        SegmentItem::new("edit.conf.95", "95% CI", 95.0, (conf_pct - 95.0).abs() < 0.05),
-        SegmentItem::new("edit.conf.99", "99% CI", 99.0, (conf_pct - 99.0).abs() < 0.05),
-    ]) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+    if let Some(pct) = form.radio_grid(
+        [
+            RadioItem::new("edit.conf.90", "90% CI", 90.0_f64),
+            RadioItem::new("edit.conf.95", "95% CI", 95.0),
+            RadioItem::new("edit.conf.99", "99% CI", 99.0),
+        ],
+        |&p| (conf_pct - p).abs() < 0.05,
+    ) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
     {
         intents.push(UiIntent::SetEditParamsConfidence { level });
     }

@@ -145,7 +145,7 @@ pub fn render_graph_modal(
 
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(inner_w);
-            ui.heading(title);
+            ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         });
         ui.add_space(4.0);
 

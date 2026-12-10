@@ -9,6 +9,7 @@ use crate::egui_shell::widgets;
 use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
 use crate::import_state::{ImportState, encoding_display_label, resolve_unstack_value_col};
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::{ImportModalCtx, ImportWizardEguiState, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, choice_pill};
 use super::commit::parse_opt_window;
@@ -55,33 +56,25 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
     let mut dirty = false;
 
     ui.horizontal_wrapped(|row| {
-        let mut parse_ast = wiz.filter.parse_asterisk_exclusions;
-        let r = row.checkbox(&mut parse_ast, "Treat * values (e.g. 45.6*) as excluded");
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &r,
+        let parse_ast = wiz.filter.parse_asterisk_exclusions;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_paste.opt.asterisk_excl",
-            "checkbox",
-            "Parse Asterisk Exclusions",
-            Some(parse_ast.to_string()),
-            true,
-        );
-        if r.changed() {
-            wiz.to_mut().filter.parse_asterisk_exclusions = parse_ast;
+            "Treat * values (e.g. 45.6*) as excluded",
+            parse_ast,
+            &ControlEnablement::enabled(),
+        ) {
+            wiz.to_mut().filter.parse_asterisk_exclusions = !parse_ast;
             dirty = true;
         }
 
-        let mut unstack_on = wiz.filter.unstack_group_column.is_some();
-        let ur = row.checkbox(&mut unstack_on, "Unstack / Pivot by group column");
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &ur,
+        let unstack_on = wiz.filter.unstack_group_column.is_some();
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_paste.opt.unstack",
-            "checkbox",
-            "Unstack Enabled",
-            Some(unstack_on.to_string()),
-            true,
-        );
-        if ur.changed() {
-            wiz.to_mut().filter.unstack_group_column = if unstack_on { Some(0) } else { None };
+            "Unstack / Pivot by group column",
+            unstack_on,
+            &ControlEnablement::enabled(),
+        ) {
+            wiz.to_mut().filter.unstack_group_column = if !unstack_on { Some(0) } else { None };
             dirty = true;
         }
 
@@ -303,16 +296,13 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     sync_column_split_from_drafts(wiz.to_mut(), state);
                     dirty = true;
                 }
-                let drp = row.checkbox(&mut state.row_match_drop_column, tr(locale, "import.col_split.drop"));
-                FormCtx::modal(row, tokens, meta).record_modal(
-                    &drp,
+                if FormCtx::modal(row, tokens, meta).modal_checkbox(
                     "import_paste.opt.row_match_drop",
-                    "checkbox",
                     tr(locale, "import.col_split.drop"),
-                    Some(state.row_match_drop_column.to_string()),
-                    true,
-                );
-                if drp.changed() {
+                    state.row_match_drop_column,
+                    &ControlEnablement::enabled(),
+                ) {
+                    state.row_match_drop_column = !state.row_match_drop_column;
                     sync_column_split_from_drafts(wiz.to_mut(), state);
                     dirty = true;
                 }
@@ -396,14 +386,24 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             wiz.to_mut().placement.anchor.col += 1;
             dirty = true;
         }
-        let mut transpose = wiz.placement.transpose;
-        if row.checkbox(&mut transpose, "Transpose rows/cols").changed() {
-            wiz.to_mut().placement.transpose = transpose;
+        let transpose = wiz.placement.transpose;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+            "import_paste.opt.transpose",
+            "Transpose rows/cols",
+            transpose,
+            &ControlEnablement::enabled(),
+        ) {
+            wiz.to_mut().placement.transpose = !transpose;
             dirty = true;
         }
-        let mut skip_blanks = wiz.placement.skip_contiguous_blanks;
-        if row.checkbox(&mut skip_blanks, "Skip blank rows").changed() {
-            wiz.to_mut().placement.skip_contiguous_blanks = skip_blanks;
+        let skip_blanks = wiz.placement.skip_contiguous_blanks;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+            "import_paste.opt.skip_blank_rows",
+            "Skip blank rows",
+            skip_blanks,
+            &ControlEnablement::enabled(),
+        ) {
+            wiz.to_mut().placement.skip_contiguous_blanks = !skip_blanks;
             dirty = true;
         }
     });
@@ -537,45 +537,35 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         dirty = true;
     }
 
-    let mut rec_info = wiz.record_in_info_sheet;
-    let rec_chk = ui.checkbox(&mut rec_info, "Record source lineage in project InfoSheet");
-    FormCtx::modal(ui, tokens, meta).record_modal(
-        &rec_chk,
+    let rec_info = wiz.record_in_info_sheet;
+    if FormCtx::modal(ui, tokens, meta).modal_checkbox(
         "import_paste.opt.record_info",
-        "checkbox",
-        "Record InfoSheet Lineage",
-        Some(rec_info.to_string()),
-        true,
-    );
-    if rec_chk.changed() {
-        wiz.to_mut().record_in_info_sheet = rec_info;
+        "Record source lineage in project InfoSheet",
+        rec_info,
+        &ControlEnablement::enabled(),
+    ) {
+        wiz.to_mut().record_in_info_sheet = !rec_info;
         dirty = true;
     }
 
-    let ext_chk = ui.checkbox(&mut state.extract_info_metadata, "Extract key-value header lines into Info constants");
-    FormCtx::modal(ui, tokens, meta).record_modal(
-        &ext_chk,
+    if FormCtx::modal(ui, tokens, meta).modal_checkbox(
         "import_paste.opt.extract_info_metadata",
-        "checkbox",
-        "Extract Header Constants",
-        Some(state.extract_info_metadata.to_string()),
-        true,
-    );
-    if ext_chk.changed() {
+        "Extract key-value header lines into Info constants",
+        state.extract_info_metadata,
+        &ControlEnablement::enabled(),
+    ) {
+        state.extract_info_metadata = !state.extract_info_metadata;
         wiz.to_mut().extract_preamble_info = state.extract_info_metadata;
         dirty = true;
     }
 
-    let note_chk = ui.checkbox(&mut state.add_floating_note, "Append import summary note to InfoSheet");
-    FormCtx::modal(ui, tokens, meta).record_modal(
-        &note_chk,
+    if FormCtx::modal(ui, tokens, meta).modal_checkbox(
         "import_paste.opt.add_floating_note",
-        "checkbox",
-        "Attach Summary Note",
-        Some(state.add_floating_note.to_string()),
-        true,
-    );
-    if note_chk.changed() {
+        "Append import summary note to InfoSheet",
+        state.add_floating_note,
+        &ControlEnablement::enabled(),
+    ) {
+        state.add_floating_note = !state.add_floating_note;
         state.preset_saved_feedback = false;
     }
 

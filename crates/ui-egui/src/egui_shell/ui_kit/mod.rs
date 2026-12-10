@@ -66,20 +66,19 @@ pub use buttons::{
 pub(crate) use buttons::{egui_button, role_colors};
 
 pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_tooltip};
-pub use choices_tabs::{SegmentedOption, UnderlineTabSpec, segmented_control, underline_tab_bar};
+pub use choices_tabs::{ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar};
 
 use modal_kit::record_visible_viewport_ranked;
 pub(in crate::egui_shell) use modal_kit::{AnalysisParamFooterAction, AnalysisParamFooterSpec, render_analysis_param_footer};
 pub(crate) use modal_kit::{LinkButtonSpec, link_button};
 pub(super) use modal_kit::{
-    ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke, record_if_visible, record_modal_checkbox,
-    record_modal_checkbox_enabled, record_modal_input, record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal,
-    underline_tab_button,
+    ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke, record_if_visible, record_modal_input,
+    record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal, underline_tab_button,
 };
 
 pub(in crate::egui_shell) use surfaces::{
-    PROSE_MAX_WIDTH_PT, apply_platform_scroll_style, card_edge_color, float_edge_color, show_card_frame, show_elevated_frame, show_float_frame,
-    wrapped_prose,
+    PROSE_MAX_WIDTH_PT, apply_muted_scroll_visuals, apply_platform_scroll_style, card_edge_color, float_edge_color, show_card_frame,
+    show_elevated_frame, show_float_frame, wrapped_prose,
 };
 pub use surfaces::{
     card_surface_shapes, nested_corner_radius, paint_card_surface, paint_elevation_shadows, paint_focus_ring_snapped, paint_hline_snapped,

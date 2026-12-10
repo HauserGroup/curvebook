@@ -318,7 +318,7 @@ pub fn render_import_or_convert_modal(
         ui.set_max_width(inner_w);
         ui.set_max_height(dlg_h);
 
-        ui.heading(RichText::new(title).color(tokens.text_primary));
+        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         ui.add_space(4.0);
 
         let mut modal_cx = ImportModalCtx { app, state, wiz, wiz_dirty, tokens, meta, intents };
@@ -560,6 +560,4 @@ pub(super) fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspect
     }
 }
 
-pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    super::ui_kit::choice_pill(ui, tokens, label, selected, enabled)
-}
+pub(super) use super::ui_kit::choice_pill;

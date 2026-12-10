@@ -1222,9 +1222,9 @@ pub(super) fn studio_section_header(ui: &mut egui::Ui, tokens: &Tokens, title: &
         }
     }
     let clean_title = title.trim_end_matches([':', '：', ' ']);
-    let font = egui::FontId::proportional(m.font_ui_small_pt);
+    let font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
     ui.horizontal(|row| {
-        row.label(egui::RichText::new(clean_title).font(font.clone()).strong().color(tokens.text_primary));
+        row.label(egui::RichText::new(clean_title).font(font).color(tokens.text_strong));
         if let Some(meta_text) = meta_right {
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                 r.label(egui::RichText::new(meta_text).size(m.font_ui_small_pt).color(tokens.text_muted));

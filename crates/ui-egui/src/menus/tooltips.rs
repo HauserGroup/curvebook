@@ -732,13 +732,13 @@ mod tests {
         let emf_out = crate::control_io::dispatch_ui_command(&mut app, "ui.export.figure.open", &json!({ "format": "emf", "dpi": 600 }))?
             .ok_or("missing emf export payload")?;
         assert_eq!(emf_out["format"], "Emf");
-        assert!(app.egui_views.app_modals.export_emf_selected);
+        assert_eq!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Emf);
         assert_eq!(app.canvas_dialogs.export_figure.dpi, 600);
 
         let pdf_out = crate::control_io::dispatch_ui_command(&mut app, "ui.export.figure.open", &json!({ "format": "pdf" }))?
             .ok_or("missing pdf export payload")?;
         assert_eq!(pdf_out["format"], "Pdf");
-        assert!(!app.egui_views.app_modals.export_emf_selected);
+        assert_eq!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf);
         Ok(())
     }
 

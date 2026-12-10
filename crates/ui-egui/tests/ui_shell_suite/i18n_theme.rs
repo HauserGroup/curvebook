@@ -342,8 +342,8 @@ fn gallery_checkbox_and_palette_scope_pills_pass_wcag_contrast_across_all_themes
         pal_shapes = pal_out.shapes.into_iter().map(|c| c.shape).collect();
     }
     let pill_rect = pal_meta.find_by_widget_id("palette.scope.all").expect("selected scope pill inspect entry").clipped_rect;
-    assert!(has_fill_rect_at(&pal_shapes, pill_rect, tokens.accent_strong), "Dark palette selected scope pill must paint accent_strong fill");
-    assert!(!has_fill_rect_at(&pal_shapes, pill_rect, tokens.accent), "Dark palette selected scope pill must not paint accent fill behind on_accent");
+    assert!(has_fill_rect_at(&pal_shapes, pill_rect, tokens.active_bg), "Dark palette selected scope pill must paint active_bg toggle fill");
+    assert!(!has_fill_rect_at(&pal_shapes, pill_rect, tokens.accent), "Dark palette selected scope pill must not paint accent fill");
 }
 
 #[test]

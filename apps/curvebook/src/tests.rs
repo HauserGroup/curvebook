@@ -1184,6 +1184,44 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
 }
 
 #[test]
+fn control_plane_export_default_change_persists_to_preferences() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_ui_egui::ControlPostRequestContext;
+    use curvebook_ui_egui::dialogs_canvas::{ExportFigureFormat, ExportFigureState};
+
+    let dir = TestDir::new("control-export-default")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.config_dir)?;
+    let vp = ViewportMetrics::new(1280.0, 800.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
+    let win = rt.open_window(None, vp)?;
+    super::configure_window_preferences(rt.window_mut(win)?.app_mut(), &app_paths, &LaunchConfig::default(), false);
+    assert!(rt.window(win)?.app().saved_export_figure_default().is_none());
+
+    let emf_default = ExportFigureState { format: ExportFigureFormat::Emf, ..ExportFigureState::default() };
+    super::serve_control_with_pref_persistence(rt.window_mut(win)?, &app_paths, false, |app_ref, hook| {
+        // A successful control-plane export commit updates only the in-memory sticky default.
+        app_ref.set_saved_export_figure_default(Some(emf_default.clone()));
+        let ctx = ControlPostRequestContext {
+            method: "ui.answer_dialog",
+            steps: &[],
+            prev_undo_depth: 0,
+            prev_redo_depth: 0,
+            prev_dirty: false,
+            prev_mutation_seq: 0,
+            rolled_back: false,
+            request_ok: true,
+        };
+        hook(app_ref, &ctx).map_err(std::io::Error::other)
+    })?;
+    rt.close_all_force()?;
+
+    let mut reloaded = UiApp::new();
+    super::configure_window_preferences(&mut reloaded, &app_paths, &LaunchConfig::default(), false);
+    assert_eq!(reloaded.saved_export_figure_default(), Some(&emf_default));
+    Ok(())
+}
+
+#[test]
 fn recent_items_preferences_persist_sync_and_clear() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TestDir::new("recent-items-prefs")?;
     let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;

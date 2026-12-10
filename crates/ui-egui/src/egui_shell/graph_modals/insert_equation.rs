@@ -4,6 +4,8 @@ use curvebook_doc::EquationDisplayMode;
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
+use crate::modal_predicates::ControlEnablement;
+
 use super::super::UiIntent;
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
@@ -86,12 +88,9 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
     }
 
-    let mut bordered = eq.bordered;
-    let brd_chk = ui.checkbox(&mut bordered, "Draw Bordered Callout Box");
-    gctx.form(ui).record_checkbox(&brd_chk, "eq.bordered", "Draw Bordered Callout Box", bordered);
-    if brd_chk.changed() {
+    if gctx.form(ui).modal_checkbox("eq.bordered", "Draw Bordered Callout Box", eq.bordered, &ControlEnablement::enabled()) {
         let mut next = eq.clone();
-        next.bordered = bordered;
+        next.bordered = !eq.bordered;
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
     }
 }

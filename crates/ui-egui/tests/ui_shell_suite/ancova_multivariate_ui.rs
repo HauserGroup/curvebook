@@ -253,6 +253,7 @@ fn curve_calculus_savitzky_golay_lineweaver_burk_and_anova_holm_duncan_ui_work()
     driver2.run_settled();
     driver2.click_widget_id("edit.tab.multiple_comparisons").unwrap();
     driver2.run_settled();
+    // The analysis uses no correction ("None"), which lives under More methods, so the list opens by itself.
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.holm_bonferroni").is_some());
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.hochberg").is_some());
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.hommel").is_some());

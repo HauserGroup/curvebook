@@ -45,7 +45,10 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
     if norm == "cancel" {
         let prev = format!("{:?}", app.canvas_dialogs.active_dialog);
         super::graph_modals::reset_graph_modal_on_close(&mut app.egui_views.graph_modals);
-        app.egui_views.app_modals.export_emf_selected = false;
+        if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
+            app.canvas_dialogs.export_figure = app.saved_export_figure_default().cloned().unwrap_or_default();
+            app.egui_views.app_modals.reset_export_figure();
+        }
         app.egui_views.stats_modals.open_session_sheet_id = None;
         app.egui_views.stats_modals.numeric_field_errors.clear();
         super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
@@ -70,7 +73,6 @@ fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Op
         "__import_wizard_commit" => crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::Wizard).map(Some),
         "__import_project_mode_replace" => commit_import_project_mode_action(app, false).map(Some),
         "__import_project_mode_merge" => commit_import_project_mode_action(app, true).map(Some),
-        "__save_edit_params_default" => Ok(Some(commit_save_edit_params_default_action(app))),
         "__system_print_dialog" => commit_system_print_dialog_action(app).map(Some),
         _ => Ok(None),
     }
@@ -141,43 +143,6 @@ fn commit_import_project_mode_action(app: &mut UiApp, merge: bool) -> Result<Val
     let source_label = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
     app.record_import_warnings(exec_cmd, source_label, &out);
     Ok(json!({ "action": "ok", "command_id": exec_cmd, "merge": merge, "closed": true, "mutated": out.mutated, "payload": out.payload }))
-}
-
-pub(crate) fn save_edit_params_as_default(app: &mut UiApp) {
-    sync_edit_params_text_buffers(app);
-    let _ = crate::dialogs_canvas::sync_fit_parameter_inputs(app);
-    if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
-        match &mut spec.kind {
-            AnalysisKind::OneWayAnova(_) => {
-                app.egui_views.anova_modal.saved_default_spec = Some(spec.clone());
-                app.egui_views.anova_modal.method_saved_as_default = true;
-            }
-            AnalysisKind::NonlinearRegression(_) => {
-                app.egui_views.fit_modal.saved_default_spec = Some(spec.clone());
-                app.egui_views.fit_modal.method_saved_as_default = true;
-            }
-            AnalysisKind::DescriptiveStats(desc) => {
-                desc.save_as_default = false;
-                if !desc.normality_only {
-                    app.set_saved_descriptive_default(Some(desc.clone()));
-                }
-            }
-            _ => {}
-        }
-        let key = super::stats_modals::saved_default_kind_key(&spec.kind);
-        app.egui_views.stats_modals.saved_defaults.retain(|d| super::stats_modals::saved_default_kind_key(&d.kind) != key);
-        app.egui_views.stats_modals.saved_defaults.push(spec);
-        app.egui_views.stats_modals.method_saved_as_default = true;
-    } else {
-        app.egui_views.anova_modal.method_saved_as_default = true;
-        app.egui_views.stats_modals.method_saved_as_default = true;
-        app.egui_views.fit_modal.method_saved_as_default = true;
-    }
-}
-
-fn commit_save_edit_params_default_action(app: &mut UiApp) -> Value {
-    save_edit_params_as_default(app);
-    json!({ "action": "save_default", "saved": true })
 }
 
 fn button_not_found(action: &str) -> EngineError {
@@ -274,20 +239,18 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::ExportFigure { sheet_id } => {
                     let selected_renderables = super::app_modals::gallery_selected_renderable_ids(app);
                     let batch_scope = app.egui_views.app_modals.export_selected_gallery_scope && !selected_renderables.is_empty();
-                    let export_emf = app.egui_views.app_modals.export_emf_selected;
                     let export_opts = &app.canvas_dialogs.export_figure;
                     let opts_snapshot = json!({
                         "transparent_bg": export_opts.transparent_bg,
                         "color_space": export_opts.color_space,
                         "unit": export_opts.unit,
-                        "emf": export_emf,
+                        "emf": export_opts.format == crate::dialogs_canvas::ExportFigureFormat::Emf,
                     });
                     let mut res = if batch_scope {
-                        let is_multi_pdf = !export_emf
-                            && matches!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf)
+                        let is_multi_pdf = matches!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf)
                             && selected_renderables.len() >= 2;
                         if is_multi_pdf {
-                            let (_, mut params) = super::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0], false);
+                            let (_, mut params) = super::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0]);
                             if let Some(obj) = params.as_object_mut() {
                                 obj.remove("sheet_id");
                                 let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
@@ -299,7 +262,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                                 .iter()
                                 .map(|sid| {
                                     let is_layout = app.document().layout_sheet(sid).is_some();
-                                    let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, sid, export_emf);
+                                    let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, sid);
                                     curvebook_tools::ToolCommandIntent::new(cmd, params)
                                 })
                                 .collect();
@@ -307,11 +270,11 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                         }
                     } else {
                         let is_layout = app.document().layout_sheet(&sheet_id).is_some();
-                        let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, &sheet_id, export_emf);
+                        let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, &sheet_id);
                         commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new(cmd, params)), true)?
                     };
-                    app.egui_views.app_modals.export_emf_selected = false;
-                    app.egui_views.app_modals.export_selected_gallery_scope = false;
+                    app.set_saved_export_figure_default(Some(app.canvas_dialogs.export_figure.clone()));
+                    app.egui_views.app_modals.reset_export_figure();
                     if let Some(obj) = res.as_object_mut() {
                         obj.insert(String::from("export_options"), opts_snapshot);
                     }
@@ -1549,9 +1512,12 @@ mod tests {
         assert!(app.canvas_dialogs.open_edit_parameters(&doc, &fit_id));
         let snap_fit = inspect_dialog(&app);
         assert!(dialog_node(&snap_fit, "fit.tab.model").is_some());
-        assert!(dialog_node(&snap_fit, "fit.mv.x.2").is_some());
-        assert!(dialog_node(&snap_fit, "fit.mv.y.3").is_some());
-        assert!(dialog_node(&snap_fit, "fit.mv.group.1").is_some());
+        assert!(dialog_node(&snap_fit, "fit.mv.x.2").is_none(), "MV mapping grid should live on Data tab, not duplicated on Model");
+        app.canvas_dialogs.edit_params.active_tab = String::from("data");
+        let snap_fit_data = inspect_dialog(&app);
+        assert!(dialog_node(&snap_fit_data, "fit.mv.x.2").is_some());
+        assert!(dialog_node(&snap_fit_data, "fit.mv.y.3").is_some());
+        assert!(dialog_node(&snap_fit_data, "fit.mv.group.1").is_some());
         Ok(())
     }
 
