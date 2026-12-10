@@ -11,10 +11,16 @@ disallowed-types = [
   { path = "std::sync::RwLockReadGuard", reason = "use curvebook_platform::sync::RwLockReadGuard via curvebook_platform::sync::RwLock" },
   { path = "std::sync::RwLockWriteGuard", reason = "use curvebook_platform::sync::RwLockWriteGuard via curvebook_platform::sync::RwLock" },
   { path = "egui::ComboBox", reason = "egui::ComboBox traps its open popup at its opening height (egui #5225); use `crate::egui_shell::widgets::dropdown` instead" },
+  { path = "egui::Checkbox", reason = "V3.6 transparent inactive visuals erase raw egui checkbox boxes; use `FormCtx::modal_checkbox` or `ui_kit::choice_row` instead" },
+  { path = "egui::RadioButton", reason = "V3.6 transparent inactive visuals erase raw egui radio rings; use `FormCtx::modal_radio` or `ui_kit::choice_row` instead" },
 ]
 disallowed-methods = [
   { path = "core::cmp::Ord::clamp", reason = "panics if min > max; use SafeClamp::clamp_or_lo" },
   { path = "f64::clamp", reason = "panics if min > max or NaN; use SafeClamp::clamp_or_lo" },
   { path = "f32::clamp", reason = "panics if min > max or NaN; use SafeClamp::clamp_or_lo" },
+  { path = "egui::Ui::checkbox", reason = "V3.6 transparent inactive visuals erase raw egui checkbox boxes; use `FormCtx::modal_checkbox` or `ui_kit::choice_row` instead" },
+  { path = "egui::Ui::radio", reason = "V3.6 transparent inactive visuals erase raw egui radio rings; use `FormCtx::modal_radio` or `ui_kit::choice_row` instead" },
+  { path = "egui::Ui::radio_value", reason = "V3.6 transparent inactive visuals erase raw egui radio rings; use `FormCtx::modal_radio` or `ui_kit::choice_row` instead" },
+  { path = "egui::Ui::heading", reason = "`ui.heading` renders regular weight; use `fonts::title_font_id` for 15 pt Semibold `type.title` headings instead" },
 ]
 cognitive-complexity-threshold = 30

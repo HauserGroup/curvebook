@@ -101,7 +101,11 @@ fn render_specimen_header_and_toolbar(ui: &mut Ui, tokens: &Tokens, meta: &mut F
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = m.space_sm;
-        ui.label(RichText::new("CurveBook Design Language & Hierarchy Specimen").size(m.font_ui_title_pt).strong().color(tokens.text_strong));
+        ui.label(
+            RichText::new("CurveBook Design Language & Hierarchy Specimen")
+                .font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens))
+                .color(tokens.text_strong),
+        );
         paint_pill_badge(ui, tokens, mode_name, tokens.accent_strong, tokens.on_accent);
         let contrast_ok = tokens.contrast_violations().is_empty();
         let wcag_tag = if contrast_ok { "WCAG 2.2 PASS" } else { "WCAG FAIL" };
@@ -687,7 +691,9 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("5. Dialog Chrome: Parameters — Nonlinear Regression").size(m.font_ui_title_pt).strong().color(tokens.text_strong),
+                    RichText::new("5. Dialog Chrome: Parameters — Nonlinear Regression")
+                        .font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens))
+                        .color(tokens.text_strong),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let close_resp = ui_kit::icon_button(ui, crate::egui_shell::icons::IconId::X, "Close dialog", false, m.min_hit_target_pt);

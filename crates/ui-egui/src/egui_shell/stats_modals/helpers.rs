@@ -76,18 +76,23 @@ where
                 let close_side = tokens.metrics.min_hit_target_pt;
                 let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
                 ui.allocate_ui(Vec2::new(title_w, close_side), |ui| {
-                    render_clipped_text(
+                    let _ = crate::egui_shell::ui_kit::clipped_label(
                         ui,
                         meta,
-                        ClippedTextSpec {
+                        crate::egui_shell::ui_kit::ClippedLabelSpec {
                             widget_id: "modal.title",
                             role: "label",
                             text: cfg.title,
-                            font_size: tokens.metrics.font_ui_title_pt,
+                            max_w: ui.available_width().max(24.0),
+                            fixed_width: false,
+                            min_h: 18.0,
+                            font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
                             color: tokens.text_strong,
                             z_layer: ZLayer::ModalDialog,
                             tooltip: None,
                             record_meta: true,
+                            record_value: true,
+                            skip_offscreen: false,
                         },
                     );
                 });

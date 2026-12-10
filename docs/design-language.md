@@ -124,7 +124,7 @@ Each platform's own UI face (V5.8). No font binaries are committed to the reposi
 | Body | `type.body` | `13 pt` regular | `18 pt` | Control labels, menus, body text |
 | Section | `type.section` | `13 pt` Semibold, `text_strong` | `18 pt` | Group headings in panels and dialogs, including Navigator group headers |
 | Numeral | `type.numeral` | `13 pt`, uniform digit width | — | Data-grid and result-table numbers |
-| Title | `type.title` | `15 pt` regular, `text_strong` | `20 pt` | Panel and dialog titles |
+| Title | `type.title` | `15 pt` Semibold, `text_strong` | `20 pt` | Panel and dialog titles |
 | Display | `type.display` | `18 pt` regular | `24 pt` | Welcome and empty-state headlines only |
 
 Single-line controls centre their text on the control's own height, by cap height (V5.8); the line heights apply to wrapped or multi-line text (notes, descriptions, settings-row descriptions, two-line toolbar labels).
@@ -132,7 +132,7 @@ Single-line controls centre their text on the control's own height, by cap heigh
 - **V5.1 Four sizes.** UI text MUST use only `11.5`, `13`, `15`, and `18 pt`, on every platform. The single exception: if the UI face has neither a Semibold or Bold face nor a variable `wght` axis, `type.section` falls back to `14 pt` regular so headings still differ from body text. *Check: review; sizes come from `LayoutMetrics`.*
 - **V5.2 Nothing below `11.5 pt`.** *Check: review.*
 - **V5.3 At most three sizes per panel.** Section headings differ from body by weight, not size. *Check: review (§12).*
-- **V5.4 One job per cue.** Size marks titles; weight marks section headings and the active item in a list; `text_muted` marks secondary text. Whole paragraphs MUST NOT be bold. *Check: review.*
+- **V5.4 One job per cue.** Size and Semibold weight mark titles (`15 pt` Semibold outranks `13 pt` Semibold section headings); Semibold weight marks section headings and the active item in a list; `text_muted` marks secondary text. Whole paragraphs MUST NOT be bold. *Check: review.*
 - **V5.5 Aligned numerals.** Numeric columns MUST be right-aligned with digits of equal width. egui does not apply the OpenType `tnum` feature, so at start-up the app measures the advance widths of `0`–`9` in the primary sans face. If they are equal, numerals use that face; otherwise aligned columns use a uniform-digit system sans or a cap-height-matched system monospace. *Check: review (implemented by `fonts::aligned_numeral_font_id`).*
 - **V5.6 Wording and capitalisation** follow [`interface-design.md` §6](interface-design.md#6-micro-copy-and-labels).
 - **V5.7 Wrap, don't truncate.** Labels on toolbar actions, tabs, buttons, and settings rows MUST wrap to at most two lines rather than truncate. Truncation with "…" is allowed only for user content (sheet names, cell text, file paths), and MUST show the full text in a tooltip and the accessible name ([`interface-design.md` I9.2](interface-design.md#9-non-visual-accessibility)). No label may clip at `ui_scale 2.0`. *Check: ellipsis gate in `verify_egui_frame_parity`, extended to toolbar labels; review.*

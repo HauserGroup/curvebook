@@ -237,7 +237,7 @@ pub fn render_manage_vars_modal(
         ui.set_max_height(max_h);
 
         ui.horizontal(|hdr| {
-            hdr.heading(RichText::new(title).color(tokens.text_primary));
+            hdr.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(hdr.ctx(), tokens)).color(tokens.text_strong));
             hdr.with_layout(Layout::right_to_left(Align::Center), |rhs| {
                 let close_lbl = tr(locale, "btn.close");
                 let (_, close_alloc) = rhs.allocate_exact_size(egui::Vec2::splat(tokens.metrics.min_hit_target_pt), egui::Sense::click());

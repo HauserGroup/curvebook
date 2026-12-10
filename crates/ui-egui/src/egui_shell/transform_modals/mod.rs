@@ -145,7 +145,7 @@ pub fn render_transform_modal(
         ui.set_max_width(inner_w);
         ui.set_max_height(dlg_h);
 
-        ui.heading(RichText::new(title).color(tokens.text_primary));
+        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         ui.add_space(4.0);
         widgets::divider(ui);
 

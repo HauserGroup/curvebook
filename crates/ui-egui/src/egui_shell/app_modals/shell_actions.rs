@@ -375,7 +375,7 @@ pub(crate) fn render_shell_action_modal(
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
-            ui.heading(title);
+            ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
             if render_modal_close_x_button(ui, &format!("{widget_id}.close"), close_lbl, tokens, meta) {
                 close_now = true;
             }

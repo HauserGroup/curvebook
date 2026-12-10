@@ -365,7 +365,7 @@ where
         ui.set_max_height(cfg.max_h);
         apply_platform_scroll_style(ui, cfg.tokens);
 
-        ui.heading(cfg.title);
+        ui.label(egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong));
         ui.add_space(cfg.tokens.metrics.space_md);
         header_extra(ui, meta, shared);
         ui.add_space(cfg.tokens.metrics.space_lg);
