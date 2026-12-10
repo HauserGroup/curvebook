@@ -1,6 +1,6 @@
 # CurveBook Figure Design
 
-> **Scope.** This spec governs how **figures** look: everything drawn on figure paper by `curvebook-chart`, on screen and in every export (graph sheets, layout pages, SVG, PDF, PNG, TIFF, JPEG, EMF, and embedded figures in PPTX/DOCX). It does not govern the app chrome around the paper, which is [`design-language.md`](design-language.md). Figure colour rules `V10.1`–`V10.4` stay in [`design-language.md` §10](design-language.md#10-figures-and-data-colour) and apply here unchanged. How continuous colour maps must behave on figure paper is `F4.10`–`F4.13` below. What each graph family can draw, and how the scene compiler works, is in [`implementation/graphing-and-layouts.md`](implementation/graphing-and-layouts.md); this file says how those figures should look and why.
+> **Scope.** This spec governs how **figures** look: everything drawn on figure paper by `curvebook-chart`, on screen and in every export (graph sheets, layout pages, SVG, PDF, PNG, TIFF, JPEG, EMF, and embedded figures in PPTX/DOCX). It does not govern the app chrome around the paper, which is [`design-language.md`](design-language.md). Figure colour rules `V10.1`–`V10.4` stay in [`design-language.md` §10](design-language.md#10-figures-and-data-colour) and apply here unchanged; continuous colour-map behaviour on figure paper is governed by `F4.10`–`F4.13` below. What each graph family can draw, and how the scene compiler works, is in [`implementation/graphing-and-layouts.md`](implementation/graphing-and-layouts.md); this file says how those figures should look and why.
 
 A CurveBook figure should be ready to submit at its printed size without restyling, look the same in every export, and look like it came from the same hand as every other figure in the project, whichever graph family drew it.
 
@@ -9,14 +9,14 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 - **Rule IDs.** Every rule has an ID (`F2.3`). Cite it in reviews, code comments, and pull requests. IDs are never reused; a retired rule keeps its number and says so.
 - **Strength.** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
 - **Check.** Each rule ends with how it is checked: a named **gate**, a named **test**, or **review**. A check marked *planned* does not exist yet; its gap is listed in [§10 Known deviations](#10-known-deviations).
-- **Final size.** Every size in this file is in points (`pt`) **at the printed size of the figure**: after layout scaling and after the export's own scaling. For vector exports the printed size is the scene size; for raster exports (PNG, TIFF, JPEG) it is `width_px / dpi` by `height_px / dpi` inches, using the smaller of the horizontal and vertical scale factors when aspect ratios differ. A label that is `8 pt` on a `100 %` graph placed at `70 %` in a layout is `5.6 pt`, and a `360 pt` scene exported `750 px` wide at `300 dpi` prints `180 pt` wide, so its `8.5 pt` labels are `4.25 pt`.
+- **Final size.** Every size in this file is in points (`pt`) **at the printed size of the figure**: after layout scaling and after the export's own scaling. For vector exports the printed size is the scene size; for raster exports (PNG, TIFF, JPEG) it is `width_px / dpi` by `height_px / dpi` inches, using the smaller of the horizontal and vertical scale factors when aspect ratios differ. A label that is `8 pt` on a `100%` graph placed at `70%` in a layout is `5.6 pt`, and a `360 pt` scene exported `750 px` wide at `300 dpi` prints `180 pt` wide, so its `8.5 pt` labels are `4.25 pt`.
 - **Source of truth.** The values in [§2](#2-figure-style) are meant to live in one figure-style type in code. **That type does not exist yet** (`FD1`): today the values are spread across literals in each graph family. Until it lands, the tables below are the target, and the *Today* column records what the code does now. Projects saved before it lands keep their look through a legacy profile (`F2.11`).
 
 ---
 
 ## 1. Principles
 
-- **F1.1 The figure is the deliverable.** Defaults MUST produce a figure a scientist could submit at its final size: legible text, visible strokes, data shown honestly, nothing decorative. Restyling is for taste, not repair. *Check: review against [§9](#9-figure-review-checklist).*
+- **F1.1 The figure is the deliverable.** Defaults MUST produce a figure a scientist could submit at its final size: legible text, visible strokes, data shown honestly, nothing decorative (Rougier, Droettboom & Bourne, 2014). Restyling is for taste, not repair. *Check: review against [§9](#9-figure-review-checklist).*
 - **F1.2 One scene, every output.** Screen and every export draw the same `ChartScene`. No backend computes ticks, error bars, curves, or text layout of its own ([`graphing-and-layouts.md` §1](implementation/graphing-and-layouts.md#1-scene-graph-compilation-pipeline)). *Check: review.*
 - **F1.3 One style system.** Every graph family (XY, column, grouped, survival, histogram, multivariate, every diagnostic plot) MUST take sizes, strokes, markers, and spacing from the same figure style ([§2](#2-figure-style)). A volcano plot and a dose–response curve on one layout page must look like siblings. *Check: planned `design-tokens` scope over `crates/chart` (`FD1`).*
 - **F1.4 Data over decoration.** The main comparison is encoded as position on a common scale (`V10.2`), and ink goes to data (`V10.3`). Gridlines, frames, fills, and shading are off or quiet by default ([§5](#5-integrity-ink-and-density)). *Check: review.*
@@ -56,7 +56,7 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 | `fit_curve` | Fitted curves, distribution overlays | `1.5` | varies by family |
 | `reference` | Identity lines, thresholds, zero lines, cut heights, quartile rules | `0.75`, dashed | `0.4`–`0.9` by family |
 | `grid` | Gridlines, when on | `0.5`, dotted, `20%–25%` black on white paper (within `15%–45%`, Heer & Bostock, 2010) | `0.5`, dotted, light grey (only on additional ticks; graphs have no general gridlines) |
-| `arrow` | Arrow annotations, PCA loading vectors | `1.0`; filled head `5.5 × 4.5` stem widths (length × width), at least `3 pt` long and at most `60 %` of the arrow | annotation `1.25` with a fixed `7 × 6 pt` head; PCA `1.35` with a fixed `6.5 × 5.6 pt` head |
+| `arrow` | Arrow annotations, PCA loading vectors | `1.0`; filled head `5.5 × 4.5` stem widths (length × width), at least `3 pt` long and at most `60%` of the arrow | annotation `1.25` with a fixed `7 × 6 pt` head; PCA `1.35` with a fixed `6.5 × 5.6 pt` head |
 | `leader` | Lines from a label to its point | `0.5`, no head | `0.65` (volcano labels) |
 
 - **F2.4 Stroke floor.** No stroke on figure paper is thinner than `0.25 pt` at final size, judged at the resolved export size as in `F2.3`. *Check: `preflight_check_scene` (existing; export scale `FD12`).*
@@ -69,7 +69,7 @@ A CurveBook figure should be ready to submit at its printed size without restyli
 
 ### 2.4 Shared structure and output
 
-These rules follow the layered grammar of graphics (Wickham, 2010): defaults inherit through layers, and guides are the inverse of the scales that map data.
+These rules follow the layered grammar of graphics (Wilkinson, 2005; Wickham, 2010): defaults inherit through layers, and guides are the inverse of the scales that map data.
 
 - **F2.7 Defaults cascade.** Style resolves in one order: built-in default, then project, then graph, then series, then single element. A user overrides only what they care about, and any override can be reset to the value it inherits. *Check: planned (`FD1`).*
 - **F2.8 Guides come from scales.** Axes, tick marks and labels, legends, and colour bars are drawn by shared code from the scale that maps the data. A graph family supplies legend entries and scale settings; it does not draw its own legend, colour bar, or tick labels. *Check: planned (`FD8`).*
@@ -81,7 +81,7 @@ These rules follow the layered grammar of graphics (Wickham, 2010): defaults inh
 - **F2.11 Saved figures keep their look.** Opening a project saved before the figure style existed MUST NOT change how its figures look.
   - **Legacy profile.** Migration gives each such graph the `legacy` style profile: the values each graph family uses today (for example, tick labels at `8.0 pt` in survival graphs and `8.5 pt` in XY graphs), captured from the code family by family before the literals are removed, and frozen under a profile version. New graphs use the `unified` profile from §2.1–§2.3. A legacy graph changes only when the user applies **Update to current figure style**, an undoable engine command.
   - **Stored values win.** Values a file already stores per element (bracket, compact-letter, and equation font sizes, error-bar stroke and cap width, embedded-table font) become explicit overrides at their level of the cascade (`F2.7`) only when they differ from the legacy value for that family. A stored value equal to the legacy value is treated as inherited, so updating the profile moves it (because pre-migration files have no separate override flag, a value the user explicitly set to the legacy default cannot be distinguished from an untouched default and will also move if the user runs **Update to current figure style**).
-  - **Behaviour too.** A legacy graph also keeps today's drawing behaviour where a rule in this file changes it (excluded points under `F4.3`, bubble sizes under `F5.1`) until the user updates the profile.
+  - **Behaviour too.** A legacy graph also keeps today's drawing behaviour where a rule in this file changes it (for example marker sizing under `F2.5`, excluded points under `F4.3`, line gaps under `F4.9`, diverging centring under `F4.13`, heatmap leaf order under `F4.14`, bubble sizes under `F5.1`, and layout panel letters or grid labels under `F6.5`–`F6.6`) until the user updates the profile.
 
   *Check: planned scene-equivalence test (`FD1`): representative graphs from every family and a layout page, saved by the release before the change, compile to the same `ChartScene` (positions and sizes within `1e-9 pt`) before migration, after migration, and after save and reopen.*
 
@@ -168,7 +168,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   - **What can link.** X and Y continuous axes link separately, into named link groups. Axes in one group MUST use the same scale transform (linear, log, logit, and so on) and the same segment structure (no breaks, or identical breaks); linking a mismatched axis fails with a typed error. CurveBook does not check units, so a user links axes only when they show the same quantity in the same unit. Category axes do not link.
   - **When groups form.** Graphs created together with `one_per_data_set` start in one group per axis, because they repeat one design. Other graphs join only when the user links them.
   - **Limits.** Autorange covers the union of every member's data, error bars, and fitted curves. A manual limit set on any member applies to the whole group. A panel can leave the group and keep its own range.
-  - **Updates and lifecycle.** Group ranges recompute whenever any member's data or exclusions change: a new observation that extends one panel's range extends every panel in the group, and removing it shrinks them all. Changing a member's scale transform or axis breaks while linked either propagates to the group when explicitly requested or fails with a typed error until the panel leaves the group (it never silently desynchronizes). Deleting a member removes it from the group and recomputes the remaining members; duplicating a linked graph creates an unlinked copy unless the user opts to join the group.
+  - **Updates and lifecycle.** Group ranges recompute whenever any member's data or exclusions change: a new observation that extends one panel's range extends every panel in the group, and removing it shrinks them all. Changing a member's scale transform or axis breaks while linked either propagates to the group when explicitly requested or fails with a typed error until the panel leaves the group (it never silently desynchronises). Deleting a member removes it from the group and recomputes the remaining members; duplicating a linked graph creates an unlinked copy unless the user opts to join the group.
 
   *Check: planned engine and chart tests (`FD6`): linking refuses mismatched transforms and breaks, a new observation in one panel extends every member, a manual limit propagates, and a panel that left the group is unaffected.*
 - **F5.4 Show what to compare against.** Reference values a reader needs to judge an effect SHOULD be drawn by default. The identity line on actual-vs-predicted and ROC plots and the zero line on residual and estimation plots already do this.
@@ -190,7 +190,15 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 
 ### 5.4 Advice, not enforcement
 
-- **F5.10 Warn, don't block.** CurveBook flags likely design mistakes as advisory `ChartWarning`s with a suggested fix and never changes the graph by itself: too many colour-coded categories in one panel (more than `8`, or more than the active palette's distinct colour count before colours wrap; Wong, 2010a — suggest separate panels or redundant shape/dash encoding), three or more simultaneous non-positional encodings (for example colour, size, and shape) in one panel (Wong, 2010d — suggest separate panels), heavy overplotting (suggest open circles, transparency, or smaller markers; Krzywinski & Wong, 2013), categories in alphabetical order on a summary graph (offer to order by mean or median), angle encodings such as pie and donut graphs (note that bars compare categories with each other more accurately), and a diverging colour map applied to one-sided data (`F4.13`, suggest a sequential map). Advisory warnings look different from error warnings and can be dismissed per graph. *Check: planned (`FD11`).*
+- **F5.10 Warn, don't block.** CurveBook flags likely design mistakes as advisory `ChartWarning`s with a suggested fix and never changes the graph by itself. Advisory warnings look different from error warnings and can be dismissed per graph:
+  - **Too many colour-coded categories:** more than `8`, or more than the active palette's distinct colour count before colours wrap (Wong, 2010a) — suggest separate panels or redundant shape/dash encoding.
+  - **Conjunctive encoding:** three or more simultaneous non-positional encodings (for example colour, size, and shape) in one panel (Wong, 2010d) — suggest separate panels.
+  - **Heavy overplotting:** suggest open circles, transparency, or smaller markers (Krzywinski & Wong, 2013).
+  - **Alphabetical category order** on a summary graph — offer to order by mean or median.
+  - **Angle encodings** such as pie and donut graphs — note that bars compare categories with each other more accurately.
+  - **One-sided diverging colour map** (`F4.13`) — suggest a sequential map.
+
+  *Check: planned (`FD11`).*
 - **F5.11 Say which transform applies.** A log or other nonlinear axis transforms the axis, not the data: fits run on the data values, and fitted curves are sampled in axis space so they stay smooth ([`graphing-and-layouts.md` §3.1](implementation/graphing-and-layouts.md#31-scale-transforms-axisscale)). Methods text and axis labels must not suggest the data were transformed when only the axis was. *Check: review.*
 
 ---
@@ -236,7 +244,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 Before a new family or plot kind lands:
 
 1. Pick the encoding from `V10.2` (position on a common scale first) and say in the pull request why if it uses length without a baseline, angle, area, or colour saturation.
-2. Take every size, stroke, marker, and gap from the figure style (`F2.1`), and draw legends, colour bars, ticks, and mark placement through the shared code (`F2.8`, `F2.9`). Add a missing role to [§2](#2-figure-style) in the same pull request rather than writing a literal.
+2. Take every size, stroke, marker, and gap from the figure style (`F2.1`), and draw legends, colour bars, ticks, mark placement, point labels, and arrows through the shared code (`F2.8`, `F2.9`, `F2.12`, `F3.7`). Add a missing role to [§2](#2-figure-style) in the same pull request rather than writing a literal.
 3. Meet the honest-default and integrity rules in [§4](#4-honest-defaults) and [§5](#5-integrity-ink-and-density), including warnings for points that cannot be drawn and marks proportional to their values.
 4. Add a gallery thumbnail and a reference render ([§8](#8-verification)).
 5. Run the [§9](#9-figure-review-checklist) checklist at final size, in colour and in Monochrome Print.
@@ -249,11 +257,9 @@ Before a new family or plot kind lands:
 |---|---|---|
 | `preflight_check_scene` (graph export, layout export, export dialogs, bottom banner) | No text below `5 pt` and no stroke below `0.25 pt` at final size, after layout scaling; raster export scale *planned* (`FD12`) | F2.3, F2.4, F6.2 |
 | Saved-project scene equivalence (*planned*, `FD1`) | Graphs from every family and a layout page saved by the previous release compile to the same scene before migration, after migration, and after save and reopen | F2.11 |
-| Style-copy, linked-axis, visual-vocabulary, panel-order, gap-break, diverging-centre, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD15`, `FD16`, `FD17`, `FD19`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F6.4, F6.5, F4.9, F4.13, F5.1, F2.10 |
-| Leaf-ordering oracle and heatmap order tests (*planned*, `FD22`) | Optimal leaf order matches an independent implementation; rows, columns, and dendrograms share one order; cluster gaps follow the cut | F4.14 |
-| Grid-label layout tests (*planned*, `FD23`) | Repeated axis labels drop only on linked axes; plot areas keep their size and alignment; opt-out and saved pages are respected | F6.6 |
 | Palette tests (`crates/palette`) | Colour-vision-safe defaults, CVD simulation, and colour-map lightness; full sequential and diverging lightness checks *planned* (`FD18`) | F4.7, F4.10, `V10.1` |
-| Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F3.5, F4.2, F4.3, F4.6 |
+| Chart & layout suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations, and label layout (existing); equal-area markers, shared arrows, excluded points, gap breaks, diverging centring, bubble mapping, visual vocabulary, panel order, and grid edge labels *planned* (`FD5`, `FD13`, `FD14`, `FD15`, `FD16`, `FD17`, `FD19`, `FD20`, `FD21`, `FD23`) | F2.5, F2.12, F3.3, F3.5, F3.7, F4.2, F4.3, F4.6, F4.9, F4.13, F4.14, F5.1, F6.4–F6.6 |
+| Render, engine & stats suites (*planned*, `FD2`, `FD6`, `FD10`, `FD22`) | Raster stroke pixel snapping (`crates/render`), 4-group style copy and axis link groups (`crates/engine`), and SciPy `optimal_leaf_ordering` oracle (`crates/stats`) | F2.10, F4.14, F5.3, F6.1 |
 | `cargo xtask design-tokens` over `crates/chart` (*planned*, `FD1`) | No raw size, stroke, or gap literals in graph-family modules, under a tracked ceiling that only goes down | F1.3, F2.1, F2.6 |
 | Figure reference renders (*planned*, `FD4`) | One canonical figure per graph family at single-column width, regenerated by a command and compared during review. **Not a pass/fail gate.** | F1.1, F1.6, §8 |
 
@@ -263,24 +269,18 @@ Before a new family or plot kind lands:
 
 Look at the changed figures at final size (single-column width, `85–89 mm`), in the default palette and in Monochrome Print:
 
-- [ ] Nothing in the figure would need fixing before submission (F1.1).
+- [ ] Nothing in the figure would need fixing before submission, and building it followed familiar desktop graphing steps (F1.1, F1.7).
 - [ ] Reopening a project saved by the previous release leaves its figures unchanged (F2.11).
-- [ ] Text and strokes match a figure from another graph family on the same page (F1.3, F6.1).
-- [ ] No more than four text sizes; nothing below `6 pt` (F2.2, F2.3).
-- [ ] Axis titles read `Quantity (unit)`; tick labels on each axis share a format (F3.2, F3.3).
-- [ ] The individual data points are visible, or there is a stated reason they are not (F4.1).
-- [ ] The figure or its methods text says what the error bars or box-plot whiskers are (F4.5).
+- [ ] Text and strokes match a figure from another graph family on the same page, with at most four base text sizes and nothing below `6 pt` (F1.3, F2.2, F2.3, F6.1).
+- [ ] Axis titles read `Quantity (unit)`; tick labels share a format on nice steps; straight lines are sharp in a `300 dpi` PNG (F2.10, F3.2, F3.3, F3.5).
+- [ ] Individual data points are visible (or there is a stated reason they are not), and error bars or box-plot whiskers state what they represent (F4.1, F4.5).
 - [ ] Series can be told apart in grayscale (F4.7).
-- [ ] In a colour-mapped figure, the values that matter are the ones that stand out, diverging maps centre on their reference value, and points stay visible at the light end of the map (F4.10–F4.13).
-- [ ] In a clustered heatmap, rows next to each other are close in the tree, and clusters cut from the tree are separated (F4.14).
+- [ ] Colour-mapped figures put visual weight on the values that matter, centre diverging maps on their reference value, and keep points visible at the light end (F4.10–F4.13).
+- [ ] Clustered heatmaps keep tree neighbours adjacent and separate cut clusters (F4.14).
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
-- [ ] Arrowheads appear only where something has a direction; label leaders are plain lines (F5.12), and every arrow has the same proportions (F2.12).
-- [ ] Areas and angles are proportional to the values they show (F5.1).
-- [ ] Where the point is the gap between two curves, the difference has its own panel (F5.4).
-- [ ] Repeated panels of one design share their axis ranges, the same group name keeps the same colour and marker across panels on the page, and panel letters follow reading order (F5.3, F6.4, F6.5).
-- [ ] A grid of panels labels its shared axes, rows, and columns once at the edge, not on every panel (F6.6).
-- [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
-- [ ] Building the graph used the same steps a scientist would expect from other desktop graphing tools (F1.7).
+- [ ] Arrowheads appear only for direction; label leaders are plain lines, and every arrow shares the same proportions (F2.12, F5.12).
+- [ ] Areas and angles are proportional to their values, and curve differences have their own panel when the gap is the point (F5.1, F5.4).
+- [ ] Repeated panels share axis ranges, keep the same colour and marker per group name, follow reading order for panel letters, and label shared grid axes, rows, and columns once at the edge (F5.3, F6.4–F6.6).
 
 ---
 
@@ -292,7 +292,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 |---|---|---|---|
 | `FD1` | F1.3, F2.1, F2.6, F2.11 | There is no figure-style type. `FigureTypography` (`crates/chart/src/fit_summary.rs`) holds the type sizes but only the fit-summary card reads it; every other family writes its own font, stroke, and gap literals in `crates/chart/src`, and `GraphSpec` stores no typography. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) |
 | `FD2` | F6.1 | `GraphSpec::apply_style_from_selective` copies palette and paper fill, canvas size, frame, axis strokes and ticks, error-bar strokes, and legend visibility in three groups, but no type sizes, marker settings, or line strokes, and there is no marks-and-annotations group. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) |
-| `FD3` | F6.2 | The default canvas is `360 × 260 pt` (`127 mm` wide). Placed at a single-column width (`85–89 mm`) it scales to about `68 %`, which brings `7.5 pt` dense labels to about `5.1 pt` and `8.5 pt` tick labels to about `5.8 pt`, below the `6 pt` target. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) (needs decision 1 below) |
+| `FD3` | F6.2 | The default canvas is `360 × 260 pt` (`127 mm` wide). Placed at a single-column width (`85–89 mm`) it scales to about `68%`, which brings `7.5 pt` dense labels to about `5.1 pt` and `8.5 pt` tick labels to about `5.8 pt`, below the `6 pt` target. | [`R24.4`](ROADMAP.md#r244-shared-figure-style-legacy-migration--style-copy) (needs decision 1 below) |
 | `FD4` | §8 | No figure reference renders exist; review compares figures by eye. | [`R24.7`](ROADMAP.md#r247-direct-series-labels-advisory-warnings--figure-reference-renders) |
 | `FD5` | F5.1 | Bubble sizes take the absolute value of signed inputs with no sign cue, substitute `1` for missing or excluded size values, draw every bubble at the midpoint size when all values are zero, and clamp small values to a minimum radius without saying so. There is no size guide yet (planned under [`R24.1`](ROADMAP.md#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 | `FD6` | F5.3 | There are no axis link groups: no command or default shares axis ranges across graphs, and `layout.equalizeScaling` matches plot-area scale only. | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
@@ -320,9 +320,9 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 
 These need a maintainer decision before `R24.4` closes `FD3`. Record the answer here and turn it into a rule.
 
-1. **Default canvas size.** Change the default canvas to a single-column width (about `252 × 180 pt`, `89 × 63.5 mm`) so `100 %` is final size, or keep `360 × 260 pt` and raise the type sizes to survive scaling. Changing it alters every new graph's look; existing files keep their stored size.
+1. **Default canvas size.** Change the default canvas to a single-column width (about `252 × 180 pt`, `89 × 63.5 mm`) so `100%` is final size, or keep `360 × 260 pt` and raise the type sizes to survive scaling. Changing it alters every new graph's look; existing files keep their stored size.
 2. **Text under layout scaling.** Keep uniform scaling (text shrinks with the panel, as today) or hold text and strokes at their final size while the plot area scales.
-3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, keep it with the `F5.10` advisory note, or default to a `100 %` stacked bar. The evidence does not settle it. In a stacked bar only the first segment starts at a common baseline, so readers compare the others as unaligned lengths, which rank one place above angle (Cleveland & McGill, 1984). And when readers judged a part's share of the whole, pie charts were about as accurate as bar charts (Spence & Lewandowsky, 1991).
+3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, keep it with the `F5.10` advisory note, or default to a `100%` stacked bar. The evidence does not settle it. In a stacked bar only the first segment starts at a common baseline, so readers compare the others as unaligned lengths, which rank one place above angle (Cleveland & McGill, 1984). And when readers judged a part's share of the whole, pie charts were about as accurate as bar charts (Spence & Lewandowsky, 1991).
 4. **Graph titles.** Journal figures usually carry their title in the caption. Decide whether new graphs show the `title` role by default.
 
 ---
