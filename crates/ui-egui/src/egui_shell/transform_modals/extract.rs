@@ -1,5 +1,6 @@
 //! Extract & Rearrange modal body, dynamic MV role pickers, live preview, and validation.
 
+use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DataSheet, DerivedColumnFormula, ExtractColumnRef, MultipleVariablesTable, ProjectDocument, TableArchetype,
     TableKind, TransformAnalysisSpec, VariableRole, VariableSource,
@@ -71,18 +72,23 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
         );
         ui.add_space(6.0);
         let prefix_lbl = tr(locale, "transform.extract.include_prefixes");
-        let prefix_changed =
-            modal_checkbox(ui, meta, "edit.transform.extract.include_prefixes", prefix_lbl, prefix_lbl, &mut state.extract_include_prefixes, true)
-                .changed();
+        let prefix_changed = modal_checkbox(
+            ui,
+            meta,
+            "edit.transform.extract.include_prefixes",
+            prefix_lbl,
+            &mut state.extract_include_prefixes,
+            &ControlEnablement::enabled(),
+        )
+        .changed();
         let complete_lbl = tr(locale, "transform.extract.complete_rows_only");
         let complete_changed = modal_checkbox(
             ui,
             meta,
             "edit.transform.extract.complete_rows_only",
             complete_lbl,
-            complete_lbl,
             &mut state.extract_complete_rows_only,
-            true,
+            &ControlEnablement::enabled(),
         )
         .changed();
         if (prefix_changed || complete_changed) && from_edit {
@@ -396,6 +402,7 @@ fn render_role_dropdown(
         let dd = widgets::dropdown(trigger_wid.as_str(), RichText::new(&display_text).size(tokens.metrics.font_ui_small_pt))
             .width(dd_w)
             .height(tokens.metrics.min_hit_target_pt)
+            .emphasized_border(true)
             .accessible_name(a11y)
             .show_ui(row, |popup_ui| {
                 let row_h = tokens.metrics.min_hit_target_pt;

@@ -50,7 +50,7 @@ pub fn render_exclude_with_reason_modal(
         ui.set_width(inner_w);
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
-        ui.heading(RichText::new(title).color(tokens.text_primary));
+        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         ui.add_space(6.0);
         ui.label(format!("Target cells selected: {}", app.canvas_dialogs.exclude_with_reason.coords.len()));
         ui.add_space(4.0);

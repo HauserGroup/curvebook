@@ -145,7 +145,7 @@ pub fn render_transform_modal(
         ui.set_max_width(inner_w);
         ui.set_max_height(dlg_h);
 
-        ui.heading(RichText::new(title).color(tokens.text_primary));
+        ui.label(RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         ui.add_space(4.0);
         widgets::divider(ui);
 
@@ -435,17 +435,13 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
     let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
         locale: tokens.locale,
         is_create_mode,
-        show_save_default: false,
-        saved_as_default: false,
         show_method_reference: false,
         method_reference_open: false,
         ok_enablement: enablement.clone(),
         apply_enablement: enablement,
     };
     match super::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
-        super::ui_kit::AnalysisParamFooterAction::None
-        | super::ui_kit::AnalysisParamFooterAction::SaveDefault
-        | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
+        super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
         super::ui_kit::AnalysisParamFooterAction::Cancel => {
             if from_edit {
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });

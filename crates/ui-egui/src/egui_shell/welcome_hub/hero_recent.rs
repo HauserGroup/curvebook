@@ -11,7 +11,7 @@ use super::gallery::{
 use super::{
     ActionButtonSpec, LabelSpec, TextEditSpec, WelcomeFooterCtx, WelcomeHubEguiState, WelcomeImportSource, WelcomeLeftMode, WelcomeMiddleCtx,
     begin_pending_open, clear_pending_open, render_action_button, render_clipped_text_edit, render_clipped_text_label, render_glyph_row_button,
-    render_pill_button, render_recent_pill_button, render_wrapped_status_text,
+    render_pill_button, render_recent_pill_button, render_wrapped_status_text, show_welcome_scroll,
 };
 use crate::UiApp;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -34,7 +34,7 @@ pub(super) fn render_card_header(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens
                 ui,
                 "welcome.header.title",
                 title_txt,
-                FontId::proportional(tokens.metrics.font_ui_title_pt),
+                crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
                 tokens.text_strong,
                 z_layer,
                 meta,
@@ -81,7 +81,7 @@ pub(super) fn render_left_rail(
 
     let max_w = inner.width().max(72.0);
     let has_data = !app.document().data_sheets.is_empty();
-    egui::ScrollArea::vertical().id_salt("welcome_left_rail_scroll").auto_shrink([false, false]).show(&mut rail_ui, |ui| {
+    let _ = show_welcome_scroll(&mut rail_ui, "welcome_left_rail_scroll", tokens, |ui| {
         let row_w = (ui.available_width() - 12.0).clamp_or_lo(64.0, max_w);
         render_clipped_text_label(
             ui,
@@ -429,7 +429,7 @@ pub(super) fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleC
         ui,
         "welcome.open.heading",
         tr(locale, "menu.file.open"),
-        FontId::proportional(tokens.metrics.font_ui_body_pt),
+        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
         tokens.text_strong,
         z_layer,
         meta,

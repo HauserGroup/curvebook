@@ -26,7 +26,7 @@ use crate::modal_predicates::{
 };
 
 use super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
-use super::ui_kit::{control_stroke, paint_icon_button_named};
+use super::ui_kit::paint_icon_button_named;
 use super::widgets::dropdown;
 use super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -102,11 +102,11 @@ pub struct AnovaModalEguiState {
     pub confidence_percent_draft: f64,
     pub show_method_reference: bool,
     pub last_resolved_banner: String,
-    pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
     pub open_session_sheet_id: Option<String>,
     pub selected_pairs_filter: String,
     pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
+    pub more_post_hoc_open: bool,
 }
 
 impl Default for AnovaModalEguiState {
@@ -117,11 +117,11 @@ impl Default for AnovaModalEguiState {
             confidence_percent_draft: 95.0,
             show_method_reference: false,
             last_resolved_banner: String::new(),
-            method_saved_as_default: false,
             saved_default_spec: None,
             open_session_sheet_id: None,
             selected_pairs_filter: String::new(),
             selected_pairs_cache: None,
+            more_post_hoc_open: false,
         }
     }
 }
@@ -271,18 +271,21 @@ pub fn render_one_way_anova_modal(
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = false;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = false;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
         state.open_session_sheet_id = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = false;
         return AnovaModalFrameReport { resolved_test_banner: banner, ..AnovaModalFrameReport::default() };
     };
 
@@ -318,7 +321,7 @@ pub fn render_one_way_anova_modal(
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let frame = egui::Frame::window(&ctx.global_style())
-        .fill(tokens.surface_bg)
+        .fill(tokens.panel_bg)
         .stroke(Stroke::new(1.5, tokens.accent))
         .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
         .inner_margin(egui::Margin::same(12));
@@ -364,7 +367,7 @@ pub fn render_one_way_anova_modal(
                                 scroll_bar: true,
                                 ..egui::scroll_area::ScrollSource::NONE
                             })
-                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                             .show(form.ui, |ui| {
                                 let scroll_w = (inner_w - 18.0).max(160.0);
                                 ui.set_width(scroll_w);
@@ -395,7 +398,7 @@ pub fn render_one_way_anova_modal(
                         form.ui.add_space(6.0);
                         render_modal_footer(
                             &mut form,
-                            ModalFooterCtx { locale, spec, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
+                            ModalFooterCtx { locale, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
                             state,
                             intents,
                         );
@@ -478,23 +481,21 @@ fn sync_modal_state_from_app(
         state.show_method_reference = false;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.more_post_hoc_open = !is_create_mode
+            && matches!(
+                &spec.kind,
+                AnalysisKind::OneWayAnova(a) if is_non_default_secondary_post_hoc_method(a.multiplicity.method)
+            );
         if is_create_mode && let Some(saved) = &state.saved_default_spec {
             let applied = super::stats_modals::apply_saved_default_to_create_spec(app.document(), spec, saved);
             if applied != *spec {
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
             }
-            state.method_saved_as_default = true;
-        } else {
-            state.method_saved_as_default =
-                state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
         }
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
             state.active_tab =
                 if !ep.paired_or_matched && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
         }
-    } else {
-        state.method_saved_as_default =
-            state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
     }
 
     let prev_ep_tab: Option<String> = ctx.data(|d| d.get_temp(key_last_ep_tab));
@@ -589,30 +590,44 @@ fn render_modal_header_and_banner(form: &mut FormCtx<'_>, locale: &str, banner: 
     let title = localized_modal_title(locale);
     let header_w = form.ui.available_width().max(120.0);
     form.horizontal(|row| {
-        let close_reserve = 28.0;
-        let title_w = (header_w - close_reserve).max(80.0);
+        row.ui.set_min_width(header_w);
         let tokens = row.tokens;
-        let meta = &mut *row.meta;
-        row.ui.allocate_ui(Vec2::new(title_w, 22.0), |ui| {
-            let mut sub = FormCtx::modal(ui, tokens, meta);
-            modal_clipped_text(&mut sub, "modal.title", "label", &title, 14.5, tokens.text_strong, false);
+        let close_side = tokens.metrics.min_hit_target_pt;
+        let title_w = (header_w - close_side - tokens.metrics.space_md).max(80.0);
+        let _ = row.clipped_label(super::ui_kit::ClippedLabelSpec {
+            widget_id: "modal.title",
+            role: "label",
+            text: &title,
+            max_w: title_w,
+            fixed_width: false,
+            min_h: close_side,
+            font: super::fonts::title_font_id(row.ui.ctx(), tokens),
+            color: tokens.text_strong,
+            z_layer: row.z_layer,
+            tooltip: None,
+            record_meta: false,
+            record_value: true,
+            skip_offscreen: false,
         });
-        let (_rect, resp) = row.ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-        let close_lbl = tr(locale, "btn.cancel");
-        let resp = paint_icon_button_named(row.ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-        row.record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
-        if resp.clicked() {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
+        let meta = &mut *row.meta;
+        row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (_rect, resp) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
+            let close_lbl = tr(locale, "btn.cancel");
+            let resp = paint_icon_button_named(ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+            FormCtx::modal(ui, tokens, meta).record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
+            if resp.clicked() {
+                intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+            }
+        });
     });
 
     form.ui.add_space(4.0);
     let prefix = tr(locale, "anova.resolved_prefix");
     let full_banner = format!("{prefix}: {banner}");
     let banner_frame = egui::Frame::NONE
-        .fill(form.tokens.active_bg)
-        .stroke(Stroke::new(1.0, form.tokens.accent))
-        .corner_radius(CornerRadius::same(4))
+        .fill(form.tokens.surface_recessed)
+        .stroke(Stroke::new(form.tokens.metrics.stroke_thin_pt, super::ui_kit::card_edge_color(form.tokens)))
+        .corner_radius(CornerRadius::same(form.tokens.metrics.radius_sm))
         .inner_margin(egui::Margin::symmetric(8, 5));
     let banner_inner_w = (header_w - 16.0).max(120.0);
     let tokens = form.tokens;
@@ -632,103 +647,35 @@ fn render_modal_tab_strip(
     state: &mut AnovaModalEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    let count = AnovaModalTab::ALL.len() as f32;
-    let gap = 4.0;
-    let total_w = form.ui.available_width().clamp_or_lo(220.0, 736.0);
-    let each_w = ((total_w - gap * (count - 1.0)) / count).max(40.0);
-    let tab_h = 26.0;
-
-    form.horizontal(|row| {
-        row.ui.spacing_mut().item_spacing.x = gap;
-        for (idx, &tab) in AnovaModalTab::ALL.iter().enumerate() {
-            let enablement = tab_enablement(ep, tab);
-            let full_label = tab_label(locale, tab).to_owned();
-            let selected = state.active_tab == tab;
-            let (rect, resp) = row.ui.allocate_exact_size(Vec2::new(each_w, tab_h), if enablement.enabled { Sense::click() } else { Sense::hover() });
-
-            let bg = if !enablement.enabled {
-                Color32::TRANSPARENT
-            } else if selected {
-                row.tokens.active_bg
-            } else if resp.hovered() {
-                row.tokens.hover_bg
-            } else if matches!(row.tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-                row.tokens.surface_card
-            } else {
-                Color32::TRANSPARENT
-            };
-            let stroke = control_stroke(row.tokens, enablement.enabled, selected, resp.hovered());
-            let fg = if !enablement.enabled {
-                row.tokens.text_disabled
-            } else if selected {
-                row.tokens.text_strong
-            } else {
-                row.tokens.text_primary
-            };
-
-            let radius = CornerRadius::same(row.tokens.metrics.radius_md);
-            super::ui_kit::paint_rect_snapped(row.ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
-
-            let display_prefix = if enablement.enabled { "" } else { "🔒 " };
-            let text_max_w = (rect.width() - 8.0).max(16.0);
-            let tab_text = format!("{display_prefix}{full_label}");
-            let (galley, ellipsized) = super::ui_kit::elided_galley(
-                row.ui.painter(),
-                &tab_text,
-                FontId::proportional(row.tokens.metrics.font_ui_small_pt),
-                fg,
-                text_max_w,
-                false,
-            );
-            let text_pos = Pos2::new(rect.center().x - (galley.size().x * 0.5).min(text_max_w * 0.5), rect.center().y - galley.size().y * 0.5);
-            row.ui.painter().with_clip_rect(rect.shrink(3.0)).galley(text_pos, galley, fg);
-
-            let a11y_name = full_label.clone();
-            let tab_enabled = enablement.enabled;
-            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, tab_enabled, selected, a11y_name.clone()));
-
-            let tip = if let Some(reason) = enablement.disabled_reason.as_ref() {
-                format!("{full_label}: {reason}")
-            } else if ellipsized {
-                full_label.clone()
-            } else {
-                String::new()
-            };
-            let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
-
-            if enablement.enabled && resp.has_focus() {
-                if row.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
-                    step_enabled_tab(ep, state, 1, intents);
-                } else if row.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
-                    step_enabled_tab(ep, state, -1, intents);
-                } else {
-                    let _ = idx;
-                }
-            }
-
-            if enablement.enabled && resp.clicked() {
-                state.active_tab = tab;
-                intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.legacy_id().to_owned() });
-            }
-
-            let wid = format!("edit.tab.{}", tab.legacy_id());
-            record_widget(
-                row.ui,
-                row.meta,
-                &resp,
-                &wid,
-                "tab",
-                &full_label,
-                None,
-                Some(json!(selected)),
-                enablement.enabled,
-                enablement.disabled_reason.as_deref(),
-                row.z_layer,
-                ellipsized,
-                ellipsized.then_some(full_label.as_str()),
-            );
-        }
+    let tab_data: Vec<(String, &str, ControlEnablement)> =
+        AnovaModalTab::ALL.iter().map(|&tab| (format!("edit.tab.{}", tab.legacy_id()), tab_label(locale, tab), tab_enablement(ep, tab))).collect();
+    let tab_specs: Vec<super::ui_kit::ModalUnderlineTabSpec<'_>> = tab_data
+        .iter()
+        .map(|(wid, label, en)| super::ui_kit::ModalUnderlineTabSpec {
+            widget_id: wid.as_str(),
+            label,
+            tooltip: None,
+            enabled: en.enabled,
+            disabled_reason: en.disabled_reason.as_deref(),
+        })
+        .collect();
+    let current_idx = AnovaModalTab::ALL.iter().position(|&t| t == state.active_tab).unwrap_or(0);
+    if let Some(next_idx) = super::ui_kit::modal_underline_tab_bar(form.ui, form.tokens, form.meta, &tab_specs, current_idx, form.z_layer)
+        && let Some(&tab) = AnovaModalTab::ALL.get(next_idx)
+    {
+        state.active_tab = tab;
+        intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.legacy_id().to_owned() });
+    }
+    let tab_focused = form.ui.ctx().memory(|mem| mem.focused()).is_some_and(|focused_id| {
+        form.meta.entries.iter().rev().take(tab_specs.len()).any(|e| e.widget_id.starts_with("edit.tab.") && e.egui_id == focused_id)
     });
+    if tab_focused {
+        if form.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+            step_enabled_tab(ep, state, 1, intents);
+        } else if form.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+            step_enabled_tab(ep, state, -1, intents);
+        }
+    }
 }
 
 struct TabRenderCtx<'a> {
@@ -1062,306 +1009,337 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
     modal_clipped_text(form, "edit.rm.block_info", "label", &info, 11.5, form.tokens.text_muted, true);
 }
 
+/// `true` when `method` lives only in the collapsed "More methods" list, so the disclosure must
+/// open on reopen and count it as modified. `None` is listed there too, so it counts.
+fn is_non_default_secondary_post_hoc_method(method: MultiplicityMethod) -> bool {
+    !matches!(
+        method,
+        MultiplicityMethod::TukeyHsd
+            | MultiplicityMethod::Dunnett { .. }
+            | MultiplicityMethod::DunnRankSum
+            | MultiplicityMethod::HolmSidak
+            | MultiplicityMethod::GamesHowell
+            | MultiplicityMethod::BenjaminiHochbergFdr
+    )
+}
+
 fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let mult = &rc.anova.multiplicity;
     let gate = |m: MultiplicityMethod| r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, m);
-
-    form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
-    render_multiplicity_dropdown(form, &rc, reml_active, "anova_tab3_mult", intents);
-
+    let tokens = form.tokens;
+    let m = tokens.metrics;
+    let meta = &mut *form.meta;
     let dunnett_method = MultiplicityMethod::Dunnett { control_column: rc.ep.control_column };
-    if let Some((_, wid)) = form.radio_grid(
-        [
-            (MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"),
-            (dunnett_method, "edit.post_hoc.dunnett"),
-            (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn"),
-        ]
-        .into_iter()
-        .map(|(method, wid)| {
-            RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
-                .with_enablement(gate(method))
-                .with_tooltip(multiplicity_hover_help(rc.locale, method))
-        }),
-        |(method, _)| std::mem::discriminant(&mult.method) == std::mem::discriminant(method),
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
-    }
 
-    form.ui.add_space(4.0);
-    let seg_methods: [(&str, &str, MultiplicityMethod); 14] = [
-        ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
-        ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
-        ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
-        ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
-        ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
-        ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
-        ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
-        ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
-        ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
-        ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
-        ("edit.post_hoc.none", "none", MultiplicityMethod::None),
-        ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
-        ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
-        ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
-    ];
-    if let Some(slug) = form.segmented_row(seg_methods.into_iter().map(|(wid, slug, m)| {
-        SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
-            .with_enablement(gate(m))
-            .with_tooltip(multiplicity_hover_help(rc.locale, m))
-    })) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
-    }
-
-    form.ui.add_space(6.0);
-    let threshold_txt = format!("{:.3}", mult.threshold);
-    let step = form.stepper_row(StepperRowSpec::new("edit.mult_threshold", "Familywise Alpha / FDR Q", &threshold_txt));
-    if step != 0 {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepMultiplicityThreshold { delta: 0.01 * f64::from(step) }));
-    }
-
-    let cmp_ctrl_en = gate(dunnett_method);
-    if form.modal_checkbox(
-        "edit.compare_against_control",
-        "Compare all groups against a designated control column",
-        rc.ep.compare_against_control,
-        &cmp_ctrl_en,
-    ) {
-        let next_cmp = !rc.ep.compare_against_control;
-        if next_cmp && rc.ep.assume_gaussian {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: String::from("dunnett") }));
-        } else if !next_cmp {
-            let fallback = if !rc.ep.assume_gaussian {
-                "dunn"
-            } else if gate(MultiplicityMethod::TukeyHsd).enabled {
-                "tukey"
-            } else {
-                "bonferroni"
-            };
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: String::from(fallback) }));
-        } else {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetCompareAgainstControl { enabled: true }));
-        }
-    }
-
-    let ctrl_en = r3_control_column_picker(rc.ep.compare_against_control, mult.method);
-    let titles = column_titles_for_draft(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
-    let ctrl_name = titles.get(rc.ep.control_column).cloned().unwrap_or_else(|| format!("Col {}", rc.ep.control_column + 1));
-    let ctrl_lbl = format!("Control Column: {ctrl_name} (col {})", rc.ep.control_column + 1);
-    if form.modal_seg_btn("edit.control_column", &ctrl_lbl, ctrl_en.enabled, &ctrl_en) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::CycleControlColumn));
-    }
-
-    let sel_pairs_active = mult.selected_pairs.is_some();
-    let sel_pairs_en = if titles.len() >= 2 {
-        ControlEnablement::enabled()
-    } else {
-        ControlEnablement::disabled("Selected-pairs comparisons require at least two columns.")
-    };
-    if form.modal_checkbox("edit.compare_selected_pairs", "Compare only selected pairs of columns", sel_pairs_active, &sel_pairs_en) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetCompareSelectedPairs { enabled: !sel_pairs_active }));
-    }
-    if let Some(chosen) = mult.selected_pairs.as_deref() {
-        let active_cols: Vec<usize> = match rc.ep.draft.as_ref().map(|d| d.selected_data_sets.as_slice()) {
-            Some(sel) if !sel.is_empty() => sel.iter().copied().filter(|&i| i < titles.len()).collect(),
-            _ => (0..titles.len()).collect(),
-        };
-        let total_pairs = active_cols.len().saturating_mul(active_cols.len().saturating_sub(1)) / 2;
-        if total_pairs > 15 {
-            form.ui.label(
-                egui::RichText::new(format!("Selected {} of {total_pairs} column pairs:", chosen.len())).small().color(form.tokens.text_muted),
-            );
-            form.horizontal(|row| {
-                row.ui.label(egui::RichText::new("Filter pairs:").small().color(row.tokens.text_muted));
-                let edit_w = (row.ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
-                let resp = super::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-                    ui.add_sized(
-                        [edit_w, 22.0],
-                        super::ui_kit::singleline_text_edit(&mut state.selected_pairs_filter)
-                            .id_salt("edit.selected_pairs.filter")
-                            .hint_text("Filter column names..."),
-                    )
-                });
-                row.record_input(&resp, "edit.selected_pairs.filter", "Filter pairs", &state.selected_pairs_filter, true);
-                if !state.selected_pairs_filter.is_empty()
-                    && row.modal_seg_btn("edit.selected_pairs.filter_clear", "Clear", false, &ControlEnablement::enabled())
-                {
-                    state.selected_pairs_filter.clear();
-                    state.selected_pairs_cache = None;
-                }
-            });
-        } else if !state.selected_pairs_filter.is_empty() {
-            state.selected_pairs_filter.clear();
-            state.selected_pairs_cache = None;
+    super::ui_kit::settings_card(form.ui, tokens, Some(tr(rc.locale, "stat_params.tab.multiple_comparisons")), |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        if let Some((_, wid)) = card.radio_grid(
+            [
+                (MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"),
+                (dunnett_method, "edit.post_hoc.dunnett"),
+                (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn"),
+            ]
+            .into_iter()
+            .map(|(method, wid)| {
+                RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
+                    .with_enablement(gate(method))
+                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
+            }),
+            |(method, _)| std::mem::discriminant(&mult.method) == std::mem::discriminant(method),
+        ) {
+            intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
         }
 
-        let needle = state.selected_pairs_filter.trim().to_lowercase();
-        let filtered_pairs_active = total_pairs > 15 && !needle.is_empty();
-        let pair_count = if filtered_pairs_active {
-            let fp = titles_fingerprint(&titles, &active_cols);
-            ensure_filtered_pairs_cache(state, &needle, &active_cols, &titles, fp).len()
-        } else {
-            total_pairs
-        };
+        card.ui.add_space(m.space_xs);
+        let primary_seg_methods: [(&str, &str, MultiplicityMethod); 3] = [
+            ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
+            ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
+            ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
+        ];
+        if let Some(slug) = card.segmented_row(primary_seg_methods.into_iter().map(|(wid, slug, m)| {
+            SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
+                .with_enablement(gate(m))
+                .with_tooltip(multiplicity_hover_help(rc.locale, m))
+        })) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+        }
 
-        const PAIRS_PER_ROW: usize = 2;
-        const ROW_H: f32 = 26.0;
-        let num_rows = pair_count.div_ceil(PAIRS_PER_ROW);
-        let chosen_lookup: Option<std::collections::HashSet<(usize, usize)>> =
-            (chosen.len() > 16).then(|| chosen.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect());
-        let is_pair_chosen = |col_a: usize, col_b: usize| -> bool {
-            let key = (col_a.min(col_b), col_a.max(col_b));
-            match &chosen_lookup {
-                Some(set) => set.contains(&key),
-                None => chosen.iter().any(|&(x, y)| (x == col_a && y == col_b) || (x == col_b && y == col_a)),
+        card.ui.add_space(m.space_xs);
+        let secondary_modified = usize::from(is_non_default_secondary_post_hoc_method(mult.method));
+        if card.modal_disclosure(
+            "edit.post_hoc.more_toggle",
+            tr(rc.locale, "stat_params.post_hoc.more_methods"),
+            state.more_post_hoc_open,
+            secondary_modified,
+        ) {
+            state.more_post_hoc_open = !state.more_post_hoc_open;
+        }
+        if state.more_post_hoc_open {
+            card.ui.add_space(m.space_xs);
+            let secondary_seg_methods: [(&str, &str, MultiplicityMethod); 11] = [
+                ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
+                ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
+                ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
+                ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
+                ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
+                ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
+                ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
+                ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
+                ("edit.post_hoc.none", "none", MultiplicityMethod::None),
+                ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
+                ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
+            ];
+            if let Some(slug) = card.segmented_row(secondary_seg_methods.into_iter().map(|(wid, slug, m)| {
+                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
+                    .with_enablement(gate(m))
+                    .with_tooltip(multiplicity_hover_help(rc.locale, m))
+            })) {
+                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
-        };
+        }
+    });
 
-        if pair_count == 0 {
-            form.ui.label(
-                egui::RichText::new(if total_pairs == 0 {
-                    "Need at least 2 selected data columns to form pairs."
+    form.ui.add_space(m.space_md);
+    super::ui_kit::settings_card(form.ui, tokens, Some("Comparison Scope & Threshold"), |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        let threshold_txt = format!("{:.3}", mult.threshold);
+        let step = card.stepper_row(StepperRowSpec::new("edit.mult_threshold", "Familywise Alpha / FDR Q", &threshold_txt));
+        if step != 0 {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::StepMultiplicityThreshold { delta: 0.01 * f64::from(step) }));
+        }
+
+        let cmp_ctrl_en = gate(dunnett_method);
+        if card.modal_checkbox(
+            "edit.compare_against_control",
+            "Compare all groups against a designated control column",
+            rc.ep.compare_against_control,
+            &cmp_ctrl_en,
+        ) {
+            let next_cmp = !rc.ep.compare_against_control;
+            if next_cmp && rc.ep.assume_gaussian {
+                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: String::from("dunnett") }));
+            } else if !next_cmp {
+                let fallback = if !rc.ep.assume_gaussian {
+                    "dunn"
+                } else if gate(MultiplicityMethod::TukeyHsd).enabled {
+                    "tukey"
                 } else {
-                    "No column pairs match the current filter."
-                })
-                .small()
-                .color(form.tokens.text_muted),
-            );
+                    "bonferroni"
+                };
+                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: String::from(fallback) }));
+            } else {
+                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetCompareAgainstControl { enabled: true }));
+            }
+        }
+
+        let ctrl_en = r3_control_column_picker(rc.ep.compare_against_control, mult.method);
+        let titles = column_titles_for_draft(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+        let ctrl_name = titles.get(rc.ep.control_column).cloned().unwrap_or_else(|| format!("Col {}", rc.ep.control_column + 1));
+        let ctrl_lbl = format!("Control Column: {ctrl_name} (col {})", rc.ep.control_column + 1);
+        if card.modal_seg_btn("edit.control_column", &ctrl_lbl, ctrl_en.enabled, &ctrl_en) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::CycleControlColumn));
+        }
+
+        let sel_pairs_active = mult.selected_pairs.is_some();
+        let sel_pairs_en = if titles.len() >= 2 {
+            ControlEnablement::enabled()
         } else {
-            let tokens = form.tokens;
-            let meta = &mut *form.meta;
-            egui::ScrollArea::vertical()
-                .id_salt(("edit_selected_pairs_scroll", active_cols.len()))
-                .max_height(if total_pairs > 15 { 132.0 } else { 200.0 })
-                .auto_shrink([false, true])
-                .show_rows(form.ui, ROW_H, num_rows, |ui, row_range| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    for row_idx in row_range {
-                        let start = row_idx.saturating_mul(PAIRS_PER_ROW);
-                        let end = (start + PAIRS_PER_ROW).min(pair_count);
-                        ui.horizontal(|ui| {
-                            let slot_w = ((ui.available_width() - 6.0) / PAIRS_PER_ROW as f32).max(80.0);
-                            for idx in start..end {
-                                let pair = if filtered_pairs_active {
-                                    state.selected_pairs_cache.as_ref().and_then(|c| c.pairs.get(idx).copied())
-                                } else {
-                                    pair_positions_at(active_cols.len(), idx)
-                                        .and_then(|(pos_a, pos_b)| Some((*active_cols.get(pos_a)?, *active_cols.get(pos_b)?)))
-                                };
-                                let Some((col_a, col_b)) = pair else {
-                                    continue;
-                                };
-                                let is_chosen = is_pair_chosen(col_a, col_b);
-                                let lbl_a = titles.get(col_a).map_or("Col", String::as_str);
-                                let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
-                                let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
-                                let wid = format!("edit.selected_pair.{col_a}.{col_b}");
-                                ui.allocate_ui_with_layout(egui::vec2(slot_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    let mut slot = FormCtx::modal(ui, tokens, meta);
-                                    if slot.modal_seg_btn(&wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
-                                        intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
-                                    }
-                                });
-                            }
-                        });
+            ControlEnablement::disabled("Selected-pairs comparisons require at least two columns.")
+        };
+        if card.modal_checkbox("edit.compare_selected_pairs", "Compare only selected pairs of columns", sel_pairs_active, &sel_pairs_en) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetCompareSelectedPairs { enabled: !sel_pairs_active }));
+        }
+        if let Some(chosen) = mult.selected_pairs.as_deref() {
+            let active_cols: Vec<usize> = match rc.ep.draft.as_ref().map(|d| d.selected_data_sets.as_slice()) {
+                Some(sel) if !sel.is_empty() => sel.iter().copied().filter(|&i| i < titles.len()).collect(),
+                _ => (0..titles.len()).collect(),
+            };
+            let total_pairs = active_cols.len().saturating_mul(active_cols.len().saturating_sub(1)) / 2;
+            if total_pairs > 15 {
+                card.ui.label(
+                    egui::RichText::new(format!("Selected {} of {total_pairs} column pairs:", chosen.len())).small().color(card.tokens.text_muted),
+                );
+                card.horizontal(|row| {
+                    row.ui.label(egui::RichText::new("Filter pairs:").small().color(row.tokens.text_muted));
+                    let edit_w = (row.ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
+                    let resp = super::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                        ui.add_sized(
+                            [edit_w, 22.0],
+                            super::ui_kit::singleline_text_edit(&mut state.selected_pairs_filter)
+                                .id_salt("edit.selected_pairs.filter")
+                                .hint_text("Filter column names..."),
+                        )
+                    });
+                    row.record_input(&resp, "edit.selected_pairs.filter", "Filter pairs", &state.selected_pairs_filter, true);
+                    if !state.selected_pairs_filter.is_empty()
+                        && row.modal_seg_btn("edit.selected_pairs.filter_clear", "Clear", false, &ControlEnablement::enabled())
+                    {
+                        state.selected_pairs_filter.clear();
+                        state.selected_pairs_cache = None;
                     }
                 });
+            } else if !state.selected_pairs_filter.is_empty() {
+                state.selected_pairs_filter.clear();
+                state.selected_pairs_cache = None;
+            }
+
+            let needle = state.selected_pairs_filter.trim().to_lowercase();
+            let filtered_pairs_active = total_pairs > 15 && !needle.is_empty();
+            let pair_count = if filtered_pairs_active {
+                let fp = titles_fingerprint(&titles, &active_cols);
+                ensure_filtered_pairs_cache(state, &needle, &active_cols, &titles, fp).len()
+            } else {
+                total_pairs
+            };
+
+            const PAIRS_PER_ROW: usize = 2;
+            const ROW_H: f32 = 26.0;
+            let num_rows = pair_count.div_ceil(PAIRS_PER_ROW);
+            let chosen_lookup: Option<std::collections::HashSet<(usize, usize)>> =
+                (chosen.len() > 16).then(|| chosen.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect());
+            let is_pair_chosen = |col_a: usize, col_b: usize| -> bool {
+                let key = (col_a.min(col_b), col_a.max(col_b));
+                match &chosen_lookup {
+                    Some(set) => set.contains(&key),
+                    None => chosen.iter().any(|&(x, y)| (x == col_a && y == col_b) || (x == col_b && y == col_a)),
+                }
+            };
+
+            if pair_count == 0 {
+                card.ui.label(
+                    egui::RichText::new(if total_pairs == 0 {
+                        "Need at least 2 selected data columns to form pairs."
+                    } else {
+                        "No column pairs match the current filter."
+                    })
+                    .small()
+                    .color(card.tokens.text_muted),
+                );
+            } else {
+                let card_tokens = card.tokens;
+                let card_meta = &mut *card.meta;
+                egui::ScrollArea::vertical()
+                    .id_salt(("edit_selected_pairs_scroll", active_cols.len()))
+                    .max_height(if total_pairs > 15 { 132.0 } else { 200.0 })
+                    .auto_shrink([false, true])
+                    .show_rows(card.ui, ROW_H, num_rows, |ui, row_range| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for row_idx in row_range {
+                            let start = row_idx.saturating_mul(PAIRS_PER_ROW);
+                            let end = (start + PAIRS_PER_ROW).min(pair_count);
+                            ui.horizontal(|ui| {
+                                let slot_w = ((ui.available_width() - 6.0) / PAIRS_PER_ROW as f32).max(80.0);
+                                for idx in start..end {
+                                    let pair = if filtered_pairs_active {
+                                        state.selected_pairs_cache.as_ref().and_then(|c| c.pairs.get(idx).copied())
+                                    } else {
+                                        pair_positions_at(active_cols.len(), idx)
+                                            .and_then(|(pos_a, pos_b)| Some((*active_cols.get(pos_a)?, *active_cols.get(pos_b)?)))
+                                    };
+                                    let Some((col_a, col_b)) = pair else {
+                                        continue;
+                                    };
+                                    let is_chosen = is_pair_chosen(col_a, col_b);
+                                    let lbl_a = titles.get(col_a).map_or("Col", String::as_str);
+                                    let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
+                                    let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
+                                    let wid = format!("edit.selected_pair.{col_a}.{col_b}");
+                                    ui.allocate_ui_with_layout(egui::vec2(slot_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        let mut slot = FormCtx::modal(ui, card_tokens, card_meta);
+                                        if slot.modal_seg_btn(&wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
+                                            intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+            }
         }
-    }
 
-    if form.modal_checkbox(
-        "edit.mult_report_ci",
-        "Compute confidence intervals for pairwise differences",
-        mult.report_confidence_intervals,
-        &ControlEnablement::enabled(),
-    ) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleMultiplicityReportCi));
-    }
+        if card.modal_checkbox(
+            "edit.mult_report_ci",
+            "Compute confidence intervals for pairwise differences",
+            mult.report_confidence_intervals,
+            &ControlEnablement::enabled(),
+        ) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleMultiplicityReportCi));
+        }
+    });
 
-    form.ui.add_space(4.0);
-    form.section_title(tr(rc.locale, "stat_params.section.cld_compat"));
-    let cld_msg = cld_status_message(mult.method);
-    modal_clipped_text(form, "edit.mc.cld_status", "label", cld_msg, 11.5, form.tokens.text_muted, true);
+    form.ui.add_space(m.space_md);
+    super::ui_kit::settings_card(form.ui, tokens, Some(tr(rc.locale, "stat_params.section.cld_compat")), |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        let cld_msg = cld_status_message(mult.method);
+        modal_clipped_text(&mut card, "edit.mc.cld_status", "label", cld_msg, 11.5, tokens.text_muted, true);
+    });
 }
 
 fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
-    form.section_title("Significance Level & Confidence Intervals");
-    render_alpha_stepper(form, &rc, intents);
+    let tokens = form.tokens;
+    let m = tokens.metrics;
+    let meta = &mut *form.meta;
 
-    if let Some(pct) = form.segmented_row(
-        [("edit.conf.90", 90.0_f64, "90% CI (α=0.10)"), ("edit.conf.95", 95.0, "95% CI (α=0.05)"), ("edit.conf.99", 99.0, "99% CI (α=0.01)")]
-            .into_iter()
-            .map(|(wid, pct, lbl)| SegmentItem::new(wid, lbl, pct, (rc.conf_pct - pct).abs() < 0.05)),
-    ) {
-        state.confidence_percent_draft = pct;
-        if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct) {
-            intents.push(UiIntent::SetEditParamsConfidence { level });
-        }
-    }
+    super::ui_kit::settings_card(form.ui, tokens, Some("Significance Level & Confidence Intervals"), |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        render_alpha_stepper(&mut card, &rc, intents);
 
-    form.ui.add_space(6.0);
-    form.section_title("ANOVA Options");
-    let gg_checked = !matches!(
-        rc.anova.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-    );
-    let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
-    let sph_en = r1b_sphericity_correction(rc.ep.paired_or_matched, reml_active);
-    enum AnovaOption {
-        EffectSizes,
-        GeisserGreenhouse,
-    }
-    form.check_list(
-        [
-            CheckItem::new(
-                "edit.compute_effect_sizes",
-                "Compute effect sizes (eta-squared / omega-squared)",
-                rc.anova.compute_effect_sizes,
-                AnovaOption::EffectSizes,
-            ),
-            CheckItem::new(
-                "edit.sphericity.geisser_greenhouse",
-                "Greenhouse\u{2013}Geisser sphericity correction",
-                gg_checked,
-                AnovaOption::GeisserGreenhouse,
-            )
-            .with_enablement(sph_en),
-        ],
-        |opt| match opt {
-            AnovaOption::EffectSizes => intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleEffectSizes)),
-            AnovaOption::GeisserGreenhouse => {
-                intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
+        if let Some(pct) = card.radio_grid(
+            [("edit.conf.90", 90.0_f64, "90% CI (α=0.10)"), ("edit.conf.95", 95.0, "95% CI (α=0.05)"), ("edit.conf.99", 99.0, "99% CI (α=0.01)")]
+                .into_iter()
+                .map(|(wid, pct, lbl)| RadioItem::new(wid, lbl, pct)),
+            |&p| (rc.conf_pct - p).abs() < 0.05,
+        ) {
+            state.confidence_percent_draft = pct;
+            if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct) {
+                intents.push(UiIntent::SetEditParamsConfidence { level });
             }
-        },
-    );
+        }
+    });
 
-    form.ui.add_space(6.0);
-    form.section_title("P-Value Display Formatting");
-    if let Some(slug) = form.segmented_row([
-        SegmentItem::new("edit.pval.four_decimal", "0.0001", "four_decimal", matches!(rc.spec_p_fmt, PValueFormat::FourDecimal)),
-        SegmentItem::new("edit.pval.apa", "APA", "apa", matches!(rc.spec_p_fmt, PValueFormat::Apa)),
-        SegmentItem::new("edit.pval.nejm", "NEJM", "nejm", matches!(rc.spec_p_fmt, PValueFormat::Nejm)),
-        SegmentItem::new("edit.pval.custom", "Custom", "custom", matches!(rc.spec_p_fmt, PValueFormat::Custom { .. })),
-    ]) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
-    }
+    form.ui.add_space(m.space_md);
+    super::ui_kit::settings_card(form.ui, tokens, Some("ANOVA Options"), |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        if card.modal_checkbox(
+            "edit.compute_effect_sizes",
+            "Compute effect sizes (eta-squared / omega-squared)",
+            rc.anova.compute_effect_sizes,
+            &ControlEnablement::enabled(),
+        ) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleEffectSizes));
+        }
+    });
 
-    let digits = match rc.spec_p_fmt {
-        PValueFormat::FourDecimal => 4,
-        PValueFormat::Apa | PValueFormat::Nejm => 3,
-        PValueFormat::Custom { decimals, .. } => decimals,
-    };
-    let r9_en = r9_pvalue_precision_spinner(&rc.spec_p_fmt);
-    let digits_txt = digits.to_string();
-    let step = form.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_txt).with_enablement(r9_en));
-    if step != 0 {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
-    }
+    form.ui.add_space(m.space_md);
+    super::ui_kit::settings_card(form.ui, tokens, Some("P-Value Display Formatting"), |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        if let Some(slug) = card.segmented_row([
+            SegmentItem::new("edit.pval.four_decimal", "0.0001", "four_decimal", matches!(rc.spec_p_fmt, PValueFormat::FourDecimal)),
+            SegmentItem::new("edit.pval.apa", "APA", "apa", matches!(rc.spec_p_fmt, PValueFormat::Apa)),
+            SegmentItem::new("edit.pval.nejm", "NEJM", "nejm", matches!(rc.spec_p_fmt, PValueFormat::Nejm)),
+            SegmentItem::new("edit.pval.custom", "Custom", "custom", matches!(rc.spec_p_fmt, PValueFormat::Custom { .. })),
+        ]) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+        }
 
-    form.ui.add_space(4.0);
-    if form.modal_checkbox("edit.pval.show_stars", "Show significance stars (* / ns)", rc.spec_show_stars, &ControlEnablement::enabled()) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetShowSignificanceStars { show: !rc.spec_show_stars }));
-    }
+        let digits = match rc.spec_p_fmt {
+            PValueFormat::FourDecimal => 4,
+            PValueFormat::Apa | PValueFormat::Nejm => 3,
+            PValueFormat::Custom { decimals, .. } => decimals,
+        };
+        let r9_en = r9_pvalue_precision_spinner(&rc.spec_p_fmt);
+        let digits_txt = digits.to_string();
+        let step = card.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_txt).with_enablement(r9_en));
+        if step != 0 {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
+        }
+
+        card.ui.add_space(m.space_xs);
+        if card.modal_checkbox("edit.pval.show_stars", "Show significance stars (* / ns)", rc.spec_show_stars, &ControlEnablement::enabled()) {
+            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetShowSignificanceStars { show: !rc.spec_show_stars }));
+        }
+    });
 }
 
 fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
@@ -1487,7 +1465,6 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
 
 struct ModalFooterCtx<'a> {
     locale: &'a str,
-    spec: &'a AnalysisSpec,
     is_create_mode: bool,
     ok_enablement: &'a ControlEnablement,
     apply_enablement: &'a ControlEnablement,
@@ -1499,8 +1476,6 @@ fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &m
     let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
         locale: fc.locale,
         is_create_mode: fc.is_create_mode,
-        show_save_default: true,
-        saved_as_default: state.method_saved_as_default,
         show_method_reference: true,
         method_reference_open: state.show_method_reference,
         ok_enablement: fc.ok_enablement.clone(),
@@ -1510,11 +1485,6 @@ fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &m
         super::ui_kit::AnalysisParamFooterAction::None => {}
         super::ui_kit::AnalysisParamFooterAction::Cancel => {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
-        super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
-            state.saved_default_spec = Some(fc.spec.clone());
-            state.method_saved_as_default = true;
-            intents.push(UiIntent::SaveEditParamsAsDefault);
         }
         super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
             state.show_method_reference = !state.show_method_reference;
@@ -1550,25 +1520,28 @@ fn render_multiplicity_dropdown(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, r
         ("none", MultiplicityMethod::None),
     ];
 
-    let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).show_ui(form.ui, |ui| {
-        for (slug, method) in options {
-            let lbl = post_hoc_banner_name(rc.locale, method);
-            let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
-            let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
-            if !ui.clip_rect().intersects(resp.rect) {
-                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
+    let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).emphasized_border(true).show_ui(
+        form.ui,
+        |ui| {
+            for (slug, method) in options {
+                let lbl = post_hoc_banner_name(rc.locale, method);
+                let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
+                let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
+                if !ui.clip_rect().intersects(resp.rect) {
+                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
+                }
+                let tip = multiplicity_hover_help(rc.locale, method);
+                let resp = if let Some(reason) = en.disabled_reason.as_deref() {
+                    resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
+                } else {
+                    resp.on_hover_text(tip)
+                };
+                if en.enabled && resp.clicked() {
+                    intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+                }
             }
-            let tip = multiplicity_hover_help(rc.locale, method);
-            let resp = if let Some(reason) = en.disabled_reason.as_deref() {
-                resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
-            } else {
-                resp.on_hover_text(tip)
-            };
-            if en.enabled && resp.clicked() {
-                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
-            }
-        }
-    });
+        },
+    );
     if let Some(popup_resp) = &cb.popup_response {
         let popup_rect = popup_resp.rect;
         let clipped = if form.meta.viewport_rect.is_positive() { form.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };

@@ -296,17 +296,28 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.dunnett", "radio", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.more_toggle", "button", true, None);
+    driver.click_widget_id("edit.post_hoc.more_toggle")?;
+    driver.run_settled();
     assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "button", true, None);
     assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
     assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.compare_selected_pairs", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.mult_report_ci", "checkbox", true, None);
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        for _ in 0..6 {
+            if driver.frame_meta().find_by_widget_id("edit.mc.cld_status").is_some() {
+                break;
+            }
+            driver.wheel_at(dlg_rect.center(), egui::vec2(0.0, -180.0))?;
+        }
+    }
     assert_entry_contract(&driver, "edit.mc.cld_status", "label", true, None);
 
     // Options tab
     driver.click_widget_id("edit.tab.options")?;
     driver.run_settled();
-    assert_entry_contract(&driver, "edit.conf.95", "button", true, None);
+    assert_entry_contract(&driver, "edit.conf.95", "radio", true, None);
     assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.pval.apa", "button", true, None);
     assert_entry_contract(&driver, "edit.pvalue.digits.val", "textbox", false, None);

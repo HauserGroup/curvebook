@@ -4,6 +4,7 @@ use egui::{Context, Key};
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
@@ -371,16 +372,23 @@ pub(super) fn render_find_replace_modal(
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
                 let mc_lbl = tr(locale, "find.match_case");
-                let c_chk = ui.checkbox(&mut state.find_replace.match_case, mc_lbl);
-                FormCtx::modal(ui, tokens, meta).record_checkbox(&c_chk, "find_replace.match_case", mc_lbl, state.find_replace.match_case);
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                    "find_replace.match_case",
+                    mc_lbl,
+                    state.find_replace.match_case,
+                    &ControlEnablement::enabled(),
+                ) {
+                    state.find_replace.match_case = !state.find_replace.match_case;
+                }
                 let ec_lbl = tr(locale, "find.match_entire_cell");
-                let e_chk = ui.checkbox(&mut state.find_replace.match_entire_cell, ec_lbl);
-                FormCtx::modal(ui, tokens, meta).record_checkbox(
-                    &e_chk,
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
                     "find_replace.match_entire_cell",
                     ec_lbl,
                     state.find_replace.match_entire_cell,
-                );
+                    &ControlEnablement::enabled(),
+                ) {
+                    state.find_replace.match_entire_cell = !state.find_replace.match_entire_cell;
+                }
             });
             ui.add_space(4.0);
             let status_txt = format!("Matches found: {}", state.find_replace.match_count);

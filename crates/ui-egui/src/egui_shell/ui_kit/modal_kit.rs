@@ -49,9 +49,13 @@ pub(in crate::egui_shell) fn record_if_visible(ui: &Ui, resp: &Response, meta: &
 pub(in crate::egui_shell) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> Response {
     let mut text = egui::RichText::new(label);
     if selected {
-        text = text.color(tokens.text_strong).strong();
+        text = text.font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong);
     }
-    ui.add_enabled(enabled, egui_button(ui, text, ButtonRole::Toggle, selected))
+    let min_h = tokens.metrics.min_hit_target_pt.max(24.0);
+    let btn = egui_button(ui, text, ButtonRole::Toggle, selected)
+        .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+        .min_size(Vec2::new(min_h, min_h));
+    ui.add_enabled(enabled, btn)
 }
 
 /// Configuration for [`modal_button`] (shared by `app_modals` and `graph_modals`).
@@ -240,49 +244,6 @@ pub(in crate::egui_shell) fn modal_tab(
     resp
 }
 
-/// Record a modal checkbox response into `meta` when visible.
-pub(in crate::egui_shell) fn record_modal_checkbox(
-    ui: &Ui,
-    resp: &Response,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    checked: bool,
-) {
-    record_modal_checkbox_enabled(ui, resp, meta, widget_id, label, checked, true, None);
-}
-
-/// Record a modal checkbox response with explicit enablement metadata when visible.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::egui_shell) fn record_modal_checkbox_enabled(
-    ui: &Ui,
-    resp: &Response,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    checked: bool,
-    enabled: bool,
-    disabled_reason: Option<&str>,
-) {
-    record_if_visible(
-        ui,
-        resp,
-        meta,
-        FrameInspectEntryInput {
-            widget_id,
-            role: "checkbox",
-            label,
-            command_id: None,
-            value: Some(Value::Bool(checked)),
-            enabled,
-            disabled_reason,
-            z_layer: ZLayer::ModalDialog,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
-}
-
 /// Record a modal text input response with `Role::TextInput` AccessKit info when visible.
 pub(in crate::egui_shell) fn record_modal_input(
     ui: &Ui,
@@ -391,27 +352,37 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    let modal_resp = egui::Modal::new(cfg.modal_id).backdrop_color(cfg.tokens.scrim).show(ctx, |ui| {
+    #[allow(clippy::cast_possible_truncation)]
+    let frame = egui::Frame::window(&ctx.global_style())
+        .fill(cfg.tokens.panel_bg)
+        .stroke(Stroke::new(cfg.tokens.metrics.stroke_thin_pt, super::float_edge_color(cfg.tokens)))
+        .shadow(cfg.tokens.elevation_modal.ambient)
+        .corner_radius(CornerRadius::same(cfg.tokens.metrics.radius_lg))
+        .inner_margin(egui::Margin::same(cfg.tokens.metrics.space_lg as i8));
+    let modal_resp = egui::Modal::new(cfg.modal_id).backdrop_color(cfg.tokens.scrim).frame(frame).show(ctx, |ui| {
         ui.set_min_width(cfg.inner_w);
         ui.set_max_width(cfg.inner_w);
         ui.set_max_height(cfg.max_h);
         apply_platform_scroll_style(ui, cfg.tokens);
 
-        ui.heading(cfg.title);
+        ui.label(egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong));
         ui.add_space(cfg.tokens.metrics.space_md);
         header_extra(ui, meta, shared);
         ui.add_space(cfg.tokens.metrics.space_lg);
 
+        let saved_scroll = super::apply_muted_scroll_visuals(ui, cfg.tokens);
         egui::ScrollArea::vertical()
             .id_salt(cfg.scroll_id)
             .max_height(cfg.body_max_h)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
+                saved_scroll.restore(ui);
                 ui.set_width(cfg.body_w);
                 ui.set_max_width(cfg.body_w);
                 body_fn(ui, meta, shared);
             });
+        saved_scroll.restore(ui);
 
         if cfg.footer_separator {
             ui.add_space(cfg.tokens.metrics.space_lg);
@@ -568,8 +539,6 @@ pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectM
 pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
     pub locale: &'a str,
     pub is_create_mode: bool,
-    pub show_save_default: bool,
-    pub saved_as_default: bool,
     pub show_method_reference: bool,
     pub method_reference_open: bool,
     pub ok_enablement: ControlEnablement,
@@ -581,7 +550,6 @@ pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
 pub(in crate::egui_shell) enum AnalysisParamFooterAction {
     None,
     Cancel,
-    SaveDefault,
     ToggleMethodReference,
     Apply,
     Commit,
@@ -634,11 +602,11 @@ fn render_analysis_footer_button(
 /// Render the unified analysis parameter dialog footer (`R10.45`, `R10.60`, `I5.1`).
 ///
 /// Canonical left-to-right order (`I5.1`):
-/// `[Save as Default] · [Method Reference]        Cancel · [Apply] · Primary`
+/// `[Method Reference]        Cancel · [Apply] · Primary`
 ///
 /// - Create mode (`is_create_mode == true`): Primary = **Run Analysis**, Apply omitted.
 /// - Edit mode (`is_create_mode == false`): Apply (**Apply**) + Primary (**OK**).
-/// - Wide (`>= 640 pt`): leading `[Save as Default] · [Method Reference]`, trailing `Cancel · [Apply] · Primary`.
+/// - Wide (`>= 640 pt`): leading `[Method Reference]`, trailing `Cancel · [Apply] · Primary`.
 /// - Compact (`< 640 pt`): `horizontal_wrapped` in the exact same order.
 pub(in crate::egui_shell) fn render_analysis_param_footer(
     ui: &mut Ui,
@@ -648,8 +616,6 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
 ) -> AnalysisParamFooterAction {
     let enabled = ControlEnablement::enabled();
     let cancel_lbl = tr(spec.locale, "btn.cancel");
-    let save_lbl = tr(spec.locale, if spec.saved_as_default { "dialog.analysis.saved_default" } else { "dialog.analysis.save_default" });
-    let save_tip = "Saves analysis method, test options, confidence level, and P-value formatting as the default for new future analyses (does not store dataset selections or custom titles).";
     let method_ref_lbl = tr(spec.locale, "dialog.analysis.method_ref");
     let apply_lbl = tr(spec.locale, "btn.apply");
     let primary_lbl = tr(spec.locale, if spec.is_create_mode { "dialog.analysis.run_analysis" } else { "btn.ok" });
@@ -666,30 +632,12 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
     if !spec.is_create_mode {
         needed_w += measure_btn(apply_lbl, false) + gap;
     }
-    if spec.show_save_default {
-        needed_w += measure_btn(save_lbl, false) + gap;
-    }
     if spec.show_method_reference {
         needed_w += measure_btn(method_ref_lbl, false) + gap;
     }
     let avail_w = ui.available_width();
     if avail_w < 640.0 || needed_w + 16.0 > avail_w {
         ui.horizontal_wrapped(|ui| {
-            if spec.show_save_default
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.button.save_default",
-                    save_lbl,
-                    Some(save_tip),
-                    false,
-                    spec.saved_as_default,
-                    &enabled,
-                )
-            {
-                action = AnalysisParamFooterAction::SaveDefault;
-            }
             if spec.show_method_reference
                 && render_analysis_footer_button(
                     ui,
@@ -719,21 +667,6 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
         });
     } else {
         ui.horizontal(|ui| {
-            if spec.show_save_default
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "dialog.button.save_default",
-                    save_lbl,
-                    Some(save_tip),
-                    false,
-                    spec.saved_as_default,
-                    &enabled,
-                )
-            {
-                action = AnalysisParamFooterAction::SaveDefault;
-            }
             if spec.show_method_reference
                 && render_analysis_footer_button(
                     ui,

@@ -427,7 +427,7 @@ fn render_wrapped_status_text(
 fn render_title_field(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, hint: &str) {
     let locale = cx.app.locale.as_str();
     let label = tr(locale, "welcome.field.title");
-    render_plain_clipped_label(ui, label, FontId::proportional(cx.tokens.metrics.font_ui_body_pt), cx.tokens.text_primary);
+    render_plain_clipped_label(ui, label, crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), cx.tokens), cx.tokens.text_strong);
     render_clipped_text_edit(
         ui,
         &mut cx.state.schema.title,
@@ -489,7 +489,6 @@ fn render_radio_grid_2col(
         } else {
             ui.allocate_space(Vec2::new(content_w, row_h));
         }
-        ui.add_space(2.0);
     }
     picked
 }
@@ -748,6 +747,16 @@ pub fn render_welcome_hub(
     report
 }
 
+pub(super) fn show_welcome_scroll<R>(ui: &mut egui::Ui, id_salt: &str, tokens: &Tokens, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    let saved = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
+    let out = egui::ScrollArea::vertical().id_salt(id_salt).auto_shrink([false, false]).show(ui, |ui| {
+        saved.restore(ui);
+        add_contents(ui)
+    });
+    saved.restore(ui);
+    Some(out.inner)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_middle_pane(
     ui: &mut egui::Ui,
@@ -759,7 +768,7 @@ fn render_middle_pane(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    egui::ScrollArea::vertical().id_salt("welcome_mid_pane_scroll").auto_shrink([false, false]).show(ui, |ui| {
+    let _ = show_welcome_scroll(ui, "welcome_mid_pane_scroll", tokens, |ui| {
         let content_w = (ui.available_width() - 12.0).max(120.0);
         ui.set_max_width(content_w);
 
@@ -857,6 +866,7 @@ fn render_glyph_row_button(
     else {
         return false;
     };
+    resp = if spec.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
     let fg = if !spec.enabled {
         tokens.text_disabled
     } else if spec.selected {
@@ -868,25 +878,34 @@ fn render_glyph_row_button(
     let (galley, ellipsized) =
         super::ui_kit::elided_galley(ui.painter(), spec.label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
 
-    let bg = if spec.selected {
-        tokens.active_bg
-    } else if resp.hovered() && spec.enabled {
-        tokens.hover_bg
-    } else if bordered_idle {
-        tokens.button_bg
-    } else {
-        Color32::TRANSPARENT
-    };
     let radius = CornerRadius::same(tokens.metrics.radius_md);
     if bordered_idle {
-        let stroke = super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
-        ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
-    } else {
-        if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, radius, bg);
+        let (bg, mut stroke) = super::ui_kit::role_colors(
+            tokens,
+            super::ui_kit::ButtonRole::Toggle,
+            spec.selected,
+            spec.enabled,
+            spec.enabled && resp.hovered(),
+            spec.enabled && resp.is_pointer_button_down_on(),
+            None,
+        );
+        if spec.enabled && resp.has_focus() {
+            stroke = Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring);
         }
-        if spec.selected {
-            ui.painter().rect_stroke(rect, radius, super::ui_kit::control_stroke(tokens, spec.enabled, true, false), StrokeKind::Inside);
+        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+            super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
+        }
+    } else {
+        let bg = if spec.selected {
+            tokens.active_bg
+        } else if resp.hovered() && spec.enabled {
+            tokens.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        let stroke = if spec.selected { super::ui_kit::control_stroke(tokens, spec.enabled, true, false) } else { Stroke::NONE };
+        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+            super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
         }
     }
 
@@ -895,7 +914,7 @@ fn render_glyph_row_button(
 
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(rect, &galley)),
         galley,
         fg,
     );

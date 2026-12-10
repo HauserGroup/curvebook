@@ -11,6 +11,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
 use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
 
 use super::super::Tokens;
@@ -47,13 +48,10 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
                 state.graph_type_show_all = fam == GraphTypeFamily::All;
             }
         }
-        let mut show_all = state.graph_type_show_all;
         let show_all_lbl = tr(gctx.locale, "cgt.show_all");
-        let chk = ui.checkbox(&mut show_all, show_all_lbl);
-        gctx.form(ui).record_checkbox(&chk, "graph_type.show_all", show_all_lbl, show_all);
-        if chk.changed() {
-            state.graph_type_show_all = show_all;
-            state.graph_type_family = if show_all { GraphTypeFamily::All } else { GraphTypeFamily::Recommended };
+        if gctx.form(ui).modal_checkbox("graph_type.show_all", show_all_lbl, state.graph_type_show_all, &ControlEnablement::enabled()) {
+            state.graph_type_show_all = !state.graph_type_show_all;
+            state.graph_type_family = if state.graph_type_show_all { GraphTypeFamily::All } else { GraphTypeFamily::Recommended };
         }
     });
     ui.add_space(6.0);

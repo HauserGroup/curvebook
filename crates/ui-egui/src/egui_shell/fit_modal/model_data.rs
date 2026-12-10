@@ -116,7 +116,6 @@ pub(super) fn render_fit_data_tab(
 }
 
 pub(super) struct FitModelTabCtx<'a> {
-    pub(super) doc: &'a ProjectDocument,
     pub(super) spec: &'a curvebook_doc::AnalysisSpec,
     pub(super) nl: &'a NonlinearFitSpec,
     pub(super) param_names: &'a [String],
@@ -131,10 +130,7 @@ pub(super) fn render_fit_model_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FitModelTabCtx { doc, spec, nl, param_names } = model_ctx;
-    if render_fit_mv_mapping_grid(ui, &FitMvGridCtx { doc, spec, nl, id_salt: "fit_mv_model_grid" }, tokens, meta, intents) {
-        ui.add_space(4.0);
-    }
+    let FitModelTabCtx { spec, nl, param_names } = model_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     let preview_params: Vec<(String, f64)> = param_names.iter().map(|p| (p.clone(), 1.0)).collect();
     let tex = format_model_equation_tex(&nl.equation_id, nl.custom_dsl.as_deref(), &preview_params, false, 4);

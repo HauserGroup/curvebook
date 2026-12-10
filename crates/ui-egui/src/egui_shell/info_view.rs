@@ -1295,7 +1295,7 @@ fn render_formatted_markdown_preview(ui: &mut egui::Ui, markdown: &str, tokens: 
         if trimmed.is_empty() {
             ui.add_space(4.0);
         } else if let Some(heading) = trimmed.strip_prefix("## ").or_else(|| trimmed.strip_prefix("# ")) {
-            ui.label(RichText::new(heading).strong().size(tokens.metrics.font_ui_title_pt).color(tokens.text_strong));
+            ui.label(RichText::new(heading).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
         } else if let Some(bullet) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
             ui.label(RichText::new(format!("• {bullet}")).color(tokens.text_primary));
         } else if let Some(code) = trimmed.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {

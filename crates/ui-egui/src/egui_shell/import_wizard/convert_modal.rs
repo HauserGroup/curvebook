@@ -8,6 +8,7 @@ use crate::dialogs_canvas::{SUMMARY_SUBCOLUMN_MODES, subcolumn_mode_label, subco
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{UiIntent, widgets};
 use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
 
 use super::{ImportModalCtx, choice_pill};
 
@@ -171,24 +172,21 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
             body.add_space(6.0);
         }
 
-        let mut lossy = ca.allow_lossy;
-        let lr = body.checkbox(&mut lossy, "Allow lossy reshape if structure drops subcolumns or X values");
-        FormCtx::modal(body, tokens, meta).record_modal(
-            &lr,
+        if FormCtx::modal(body, tokens, meta).modal_checkbox(
             "convert.allow_lossy",
-            "checkbox",
-            "Allow Lossy Conversion",
-            Some(lossy.to_string()),
-            true,
-        );
-        if lr.changed() {
+            "Allow lossy reshape if structure drops subcolumns or X values",
+            ca.allow_lossy,
+            &ControlEnablement::enabled(),
+        ) {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("convert.allow_lossy") });
         }
 
-        let mut prev_only = ca.preview_only;
-        let pr = body.checkbox(&mut prev_only, "Preview mapping without mutating table");
-        FormCtx::modal(body, tokens, meta).record_modal(&pr, "convert.preview_only", "checkbox", "Preview Only", Some(prev_only.to_string()), true);
-        if pr.changed() {
+        if FormCtx::modal(body, tokens, meta).modal_checkbox(
+            "convert.preview_only",
+            "Preview mapping without mutating table",
+            ca.preview_only,
+            &ControlEnablement::enabled(),
+        ) {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("convert.preview_only") });
         }
 

@@ -294,6 +294,7 @@ fn render_pvalue_stack_design(
     form.section_title("Multiplicity / FDR Correction Procedure");
     let method_lbl = ps.method.label();
     let method_resp = crate::egui_shell::widgets::dropdown("edit.pvalue_stack.method", method_lbl)
+        .emphasized_border(true)
         .show_ui(form.ui, |ui| {
             for m in PValueStackMethod::ALL {
                 if ui.selectable_label(ps.method == m, m.label()).clicked() {

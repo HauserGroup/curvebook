@@ -1,5 +1,6 @@
 //! Random / Stratified Row Sampling modal body and spec validator.
 
+use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, DataSheet, TransformAnalysisSpec};
 use egui::{RichText, Ui};
 
@@ -68,15 +69,18 @@ pub(super) fn render_random_sample_body(ui: &mut Ui, cx: &mut TransformModalCtx<
     });
 
     ui.add_space(4.0);
-    let has_strat = state.rand_stratify_col.is_some();
+    let proportional_enablement = if state.rand_stratify_col.is_some() {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled("Choose a stratification column to allocate samples across strata.")
+    };
     changed |= modal_checkbox(
         ui,
         meta,
         "edit.transform.random_sample.proportional",
-        "Proportional Allocation",
         "Proportional allocation across strata",
         &mut state.rand_proportional_allocation,
-        has_strat,
+        &proportional_enablement,
     )
     .changed();
 

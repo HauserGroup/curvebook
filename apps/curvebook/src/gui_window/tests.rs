@@ -738,9 +738,13 @@ fn m2_w5_gui_window_live_context_unified_focus_type_key_inspect_switch_tab() -> 
     );
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().set_human_path_only(false);
 
-    // 4. `FitModal` -> `ui.switch_tab("fit.tab.output")` -> `"0.95"` -> Enter -> Enter (`R20.20` defers creation until commit).
+    // 4. `FitModal` -> `ui.switch_tab("fit.tab.output")` -> expand Advanced -> `"0.95"` -> Enter -> Enter (`R20.20` defers creation until commit).
     let _pending_nl_id = h.open_edit_modal("ds-fit-w5", "fit.nonlinear")?;
     h.send_ok(json!({ "id": "ft1", "method": "ui.switch_tab", "params": { "tab_id": "fit.tab.output" } }), "fit.tab.output")?;
+    h.send_ok(
+        json!({ "id": "ft_adv", "method": "ui.pointer_gesture", "params": { "action": "click", "widget_id": "fit.output.advanced_toggle" } }),
+        "fit.output.advanced_toggle",
+    )?;
     h.verify_two_enter_textbox_commit("fit.diagnostics.r2.input", "0.95", false)?;
     let committed_r2 = h.app.runtime().window(h.win_id)?.app().document().result_sheets.last().and_then(|rs| match &rs.analysis.kind {
         curvebook_doc::AnalysisKind::NonlinearRegression(fit) => fit.flag_r_squared_below,

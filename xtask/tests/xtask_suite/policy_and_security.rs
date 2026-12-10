@@ -100,7 +100,7 @@ fn fa_x3_05_06_live_policy_gates_pass_and_ci_rs_hardening_present() -> Result<()
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, feature = "docs-site"))]
 use super::common::TempDirGuard as ScratchDir;
 use super::common::run_xtask_in;
 #[cfg(unix)]
