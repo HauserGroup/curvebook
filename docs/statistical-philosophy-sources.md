@@ -24,6 +24,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
+| Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; the formulas (p. 4) skimmed; the supplement (worked example, choice of distributions) and the per-figure results not read closely. To return to: p. 9 (Brown–Forsythe's *F*\* is not recommended; Welch's *W* loses power when the group with the largest mean has the largest variance) and p. 10 (with skewed data and fewer than about 50 per group, Welch's *W* does not control the Type I error rate either; trimmed-means or rank tests instead) for the register of defaults. | 1–12 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
@@ -132,6 +133,21 @@ A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; c
 | SP3.6 | p. 93; note 6, p. 99 | Rank tests assume the two distributions are the same, so unequal variances alone can lead them to reject; the Mann–Whitney test is not a remedy for unequal variances. | stated (cites Zimmerman, 2000, and others; not read) |
 | SP3.2 | p. 99 | Convention is a weak reason for keeping Student's test as the default. | stated |
 | SP3.1 | p. 99 | Researchers should state which *t* test they used. | stated |
+
+## Delacre, Leys, Mora & Lakens (2019)
+
+The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of authors, with simulations of two to five groups of roughly 20 to 100 each (three groups in the paper, the rest online). Its examples are from psychology, and its claims on robustness rest partly on reviews it cites (Harwell et al., 1992; Glass et al., 1972), not read. It names software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Open question 1 | pp. 2–3 | Normality and equal variances are rarely met: treatments change a distribution's shape and spread, pre-existing groups differ in spread, and bounded measures are skewed. | stated |
+| Open question 1 | p. 3; p. 5 | With more than two groups, the classical *F* test is too liberal under unequal variances even when group sizes are equal; with unequal sizes it is too conservative or too liberal depending on whether the larger group has the larger or the smaller variance. Larger samples do not fix this. | stated (secondary for the reviews cited) |
+| Open question 1 | pp. 6–7, Figs. 2–6; p. 9 | In the simulations, Welch's *W* kept the Type I error rate near the nominal level under unequal variances, and lost little or no power when variances were equal; they recommend *W* instead of *F* by default. | stated; figure |
+| SP4.3 | p. 9 | One reason given: tests of equal variances often fail to detect unequal variances that are present. | stated (already cited to Delacre et al., 2017) |
+| Open question 1 | p. 10 | With skewed data and small groups (fewer than about 50 per group for up to four groups), *W* does not control the Type I error rate either; they then recommend trimmed-means or nonparametric tests unless the distributions are believed to be close to symmetric with light tails. | stated |
+| Open question 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
+| Open question 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
+| Open question 1 | — | CurveBook's heteroscedastic option reports Brown–Forsythe's *F*\* and Welch's *W* together (`OneWayMethod::BrownForsytheAndWelch`), although the paper advises against *F*\*; showing two tests of one hypothesis also lets a user report the one that reached significance. | ours |
 
 ## Gelman & Hennig (2017)
 
@@ -285,7 +301,7 @@ The column uses "uncertainty" for the spread measured by the SD (p. 215), the op
 | SP2.3 | p. 216 | Positively correlated samples (from matched samples or repeated measurements) make the two-sample test conservative; negatively correlated samples raise its actual Type I error. | stated (cites Wiederman & von Eye, 2013) |
 | Open question 1 | p. 216 | Normality is the least burdensome assumption: across a wide range of distributions, the actual Type I error stays between 0.03 and 0.06 at α = 0.05 for *n* ≥ 5. | stated (secondary; Ramsey, 1980, not read) |
 | Open question 1 | p. 216 | With equal group sizes, the pooled *t* test is very robust to unequal variances (actual error below 0.06 at α = 0.05 for *n* ≥ 15); with unequal sizes, a variance difference matters much more and Welch's test is recommended. | stated (secondary; Ramsey, 1980, not read) |
-| Open question 1 | — | The case for a Welch default therefore rests mainly on unbalanced designs. | ours |
+| Open question 1 | — | The case for a Welch default for two groups therefore rests mainly on unbalanced designs; with more than two groups it does not (Delacre et al., 2019). | ours |
 
 ## Krzywinski & Altman (2014b), "Comparing samples—part II"
 
