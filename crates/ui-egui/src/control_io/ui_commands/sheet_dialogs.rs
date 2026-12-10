@@ -215,7 +215,6 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::custom("ui.export.figure.open", "ExportFigure", SheetDialogTarget::Renderable, |a, _, id, params| {
         let Some(sid) = id else { return require_open_ok(false, SheetDialogTarget::Renderable, None) };
         let mut parsed_format = None;
-        let mut emf_selected = false;
         if let Some(raw_fmt) = opt_non_empty_str_param(params, &["format"])? {
             match raw_fmt.trim().to_ascii_lowercase().as_str() {
                 "svg" => parsed_format = Some(ExportFigureFormat::Svg),
@@ -224,7 +223,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
                 "tiff" | "tif" | "tiff_deflate" | "deflate" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Deflate)),
                 "tiff_lzw" | "lzw" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Lzw)),
                 "tiff_none" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::None)),
-                "emf" => emf_selected = true,
+                "emf" => parsed_format = Some(ExportFigureFormat::Emf),
                 other => return Err(format!("unsupported export format `{other}`; expected svg, pdf, png, tiff, or emf")),
             }
         }
@@ -243,19 +242,14 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         if let Some(fmt) = parsed_format {
             a.canvas_dialogs.export_figure.format = fmt;
         }
-        a.egui_views.app_modals.export_emf_selected = emf_selected;
         if let Some(dpi) = parsed_dpi {
             a.canvas_dialogs.export_figure.dpi = dpi;
         }
         a.canvas_dialogs.open_export_figure_for_doc(&doc_snap, sid);
+        a.egui_views.app_modals.reset_export_figure();
         Ok(())
     })
-    .extra(|a| {
-        if a.egui_views.app_modals.export_emf_selected {
-            return json!({ "format": "Emf" });
-        }
-        json!({ "format": a.canvas_dialogs.export_figure.format })
-    }),
+    .extra(|a| json!({ "format": a.canvas_dialogs.export_figure.format })),
     SheetDialogSpec::custom("ui.export.pptx.open", "ExportPptx", SheetDialogTarget::None, |a, d, _, params| {
         let mut preferred: Vec<SheetId> = Vec::new();
         if let Some(arr) = params.get("sheet_ids").and_then(Value::as_array) {

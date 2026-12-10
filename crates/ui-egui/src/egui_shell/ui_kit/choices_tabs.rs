@@ -447,6 +447,9 @@ fn underline_tab_bar_inner(
                     let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
                     paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
                 }
+                if draw_bottom_hairline && tab.enabled && resp.has_focus() {
+                    paint_focus_ring_snapped(ui.painter(), rect, CornerRadius::same(m.radius_sm), tokens);
+                }
                 let a11y_label = tab.label.to_owned();
                 let a11y_enabled = tab.enabled;
                 resp.widget_info(move || WidgetInfo::selected(Role::Tab, a11y_enabled, sel, a11y_label.clone()));

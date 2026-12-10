@@ -1356,3 +1356,32 @@ fn choice_row_enforces_24pt_hit_target_supports_indeterminate_and_paints_focus_r
     let (focused_out, _) = run_pass(Vec::new(), 0.2);
     assert!(has_focus_stroke(&focused_out.shapes, tokens.focus_ring), "focused choice_row must paint focus ring (V7.3)");
 }
+
+#[test]
+fn modal_underline_tabs_draw_focus_on_an_inactive_tab() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let render = || {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let tabs = [ModalUnderlineTabSpec::new("tab.data", "Data"), ModalUnderlineTabSpec::new("tab.output", "Output")];
+                modal_underline_tab_bar(ui, &tokens, &mut meta, &tabs, 0, ZLayer::ModalDialog);
+            });
+        });
+        out.textures_delta.clear();
+        (out, meta)
+    };
+    let (_, meta) = render();
+    let output_tab = meta.find_by_widget_id("tab.output").expect("output tab");
+    ctx.memory_mut(|mem| mem.request_focus(output_tab.egui_id));
+
+    let (focused, _) = render();
+    assert!(focused.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Rect(rect)
+            if rect.stroke.color == tokens.focus_ring && rect.stroke.width >= 1.5 && rect.rect.contains(output_tab.clipped_rect.center()))
+    }));
+}

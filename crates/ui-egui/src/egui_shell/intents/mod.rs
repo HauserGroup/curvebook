@@ -746,7 +746,7 @@ impl PendingUiIntents {
         for intent in pending {
             // Preserve active modal state when a preceding commit intent in the same batch fails
             // (e.g. `ExportFigure` / `CsvExportOptions` queuing `[EngineCommand, CloseAllModals]`; `AUD-10-22`).
-            if matches!(intent, UiIntent::CloseAllModals) && had_error {
+            if had_error && matches!(intent, UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals) {
                 continue;
             }
             let res = executors::apply_single_ui_intent(app, intent);
@@ -869,7 +869,7 @@ impl PendingUiIntents {
         let mut mutated_command_id = None;
         for (idx, intent) in pending.into_iter().enumerate() {
             // Preserve active modal state when a preceding commit intent in the same batch fails (`AUD-10-22`).
-            if matches!(intent, UiIntent::CloseAllModals) && had_error {
+            if had_error && matches!(intent, UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals) {
                 continue;
             }
             if idx == engine_idx {

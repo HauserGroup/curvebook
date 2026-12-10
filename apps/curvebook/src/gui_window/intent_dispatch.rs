@@ -176,7 +176,7 @@ impl CurveBookNativeApp {
         let mut remaining_intents = PendingUiIntents::default();
         let mut host_commands: Vec<(String, serde_json::Value)> = Vec::new();
         let mut spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest> = Vec::new();
-        let mut close_modals_after_host_commands = false;
+        let mut after_host_intents = PendingUiIntents::default();
         let mut host_copy = false;
         let mut host_cut = false;
         let mut host_paste = false;
@@ -225,10 +225,9 @@ impl CurveBookNativeApp {
                 {
                     host_commands.push((command_id.clone(), params.clone()));
                 }
-                UiIntent::CloseAllModals if !host_commands.is_empty() => {
-                    // Defer modal dismissal until after host-routed commands finish cleanly
-                    // (`AUD-10-22` ExportFigure / CsvExportOptions error & cancel preservation).
-                    close_modals_after_host_commands = true;
+                UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals if !host_commands.is_empty() => {
+                    // Keep the draft and persisted defaults intact if a native picker is cancelled or the export fails.
+                    after_host_intents.push(intent);
                 }
                 UiIntent::OpenProjectFile { initial_directory } => {
                     let params = match initial_directory {
@@ -271,7 +270,7 @@ impl CurveBookNativeApp {
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
-        let dialog_before_host = if close_modals_after_host_commands {
+        let dialog_before_host = if !after_host_intents.is_empty() {
             self.runtime.window(window_id).ok().map(|w| w.app().canvas_dialogs.active_dialog.clone())
         } else {
             None
@@ -282,14 +281,16 @@ impl CurveBookNativeApp {
                 all_host_cmds_completed = false;
             }
         }
-        if close_modals_after_host_commands
+        if !after_host_intents.is_empty()
             && all_host_cmds_completed
             && let Ok(win) = self.runtime.window_mut(window_id)
             && dialog_before_host.as_ref().is_none_or(|before| win.app().canvas_dialogs.active_dialog == *before)
         {
-            let mut close_intents = PendingUiIntents::default();
-            close_intents.push(UiIntent::CloseAllModals);
-            let _ = close_intents.commit_all_if_settled(win.app_mut(), false);
+            let prev_export = win.app().saved_export_figure_default().cloned();
+            let _ = after_host_intents.commit_all_if_settled(win.app_mut(), false);
+            if win.app().saved_export_figure_default() != prev_export.as_ref() {
+                self.runtime.notify_preferences_changed(window_id);
+            }
         }
         true
     }

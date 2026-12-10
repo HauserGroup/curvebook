@@ -45,7 +45,10 @@ pub(crate) fn execute_dialog_button_action(app: &mut UiApp, action: &str) -> Res
     if norm == "cancel" {
         let prev = format!("{:?}", app.canvas_dialogs.active_dialog);
         super::graph_modals::reset_graph_modal_on_close(&mut app.egui_views.graph_modals);
-        app.egui_views.app_modals.export_emf_selected = false;
+        if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
+            app.canvas_dialogs.export_figure = app.saved_export_figure_default().cloned().unwrap_or_default();
+            app.egui_views.app_modals.reset_export_figure();
+        }
         app.egui_views.stats_modals.open_session_sheet_id = None;
         app.egui_views.stats_modals.numeric_field_errors.clear();
         super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
@@ -274,20 +277,18 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                 ActiveDialog::ExportFigure { sheet_id } => {
                     let selected_renderables = super::app_modals::gallery_selected_renderable_ids(app);
                     let batch_scope = app.egui_views.app_modals.export_selected_gallery_scope && !selected_renderables.is_empty();
-                    let export_emf = app.egui_views.app_modals.export_emf_selected;
                     let export_opts = &app.canvas_dialogs.export_figure;
                     let opts_snapshot = json!({
                         "transparent_bg": export_opts.transparent_bg,
                         "color_space": export_opts.color_space,
                         "unit": export_opts.unit,
-                        "emf": export_emf,
+                        "emf": export_opts.format == crate::dialogs_canvas::ExportFigureFormat::Emf,
                     });
                     let mut res = if batch_scope {
-                        let is_multi_pdf = !export_emf
-                            && matches!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf)
+                        let is_multi_pdf = matches!(app.canvas_dialogs.export_figure.format, crate::dialogs_canvas::ExportFigureFormat::Pdf)
                             && selected_renderables.len() >= 2;
                         if is_multi_pdf {
-                            let (_, mut params) = super::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0], false);
+                            let (_, mut params) = super::app_modals::export_figure_command_and_params(app, false, &selected_renderables[0]);
                             if let Some(obj) = params.as_object_mut() {
                                 obj.remove("sheet_id");
                                 let ids: Vec<&str> = selected_renderables.iter().map(SheetId::as_str).collect();
@@ -299,7 +300,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                                 .iter()
                                 .map(|sid| {
                                     let is_layout = app.document().layout_sheet(sid).is_some();
-                                    let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, sid, export_emf);
+                                    let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, sid);
                                     curvebook_tools::ToolCommandIntent::new(cmd, params)
                                 })
                                 .collect();
@@ -307,11 +308,11 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                         }
                     } else {
                         let is_layout = app.document().layout_sheet(&sheet_id).is_some();
-                        let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, &sheet_id, export_emf);
+                        let (cmd, params) = super::app_modals::export_figure_command_and_params(app, is_layout, &sheet_id);
                         commit_single_intent(app, Some(curvebook_tools::ToolCommandIntent::new(cmd, params)), true)?
                     };
-                    app.egui_views.app_modals.export_emf_selected = false;
-                    app.egui_views.app_modals.export_selected_gallery_scope = false;
+                    app.set_saved_export_figure_default(Some(app.canvas_dialogs.export_figure.clone()));
+                    app.egui_views.app_modals.reset_export_figure();
                     if let Some(obj) = res.as_object_mut() {
                         obj.insert(String::from("export_options"), opts_snapshot);
                     }

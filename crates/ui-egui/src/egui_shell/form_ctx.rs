@@ -594,7 +594,8 @@ impl<'a> FormCtx<'a> {
         }
 
         let acc_lbl = display_label.to_string();
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, acc_lbl.clone()));
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, acc_lbl.clone()));
+        self.ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
         self.record_modal_ellipsized(
             &resp,
             widget_id,

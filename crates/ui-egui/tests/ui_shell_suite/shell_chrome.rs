@@ -2148,7 +2148,7 @@ fn a3_host_routed_parity_welcome_open_path_and_export_emf_intent() -> TestRes {
     st.intents.clear();
     (st.views.launcher_open, st.app.egui_views.launcher_open) = (false, false);
     st.app.canvas_dialogs.active_dialog = ActiveDialog::ExportFigure { sheet_id: SheetId::from("gs-1") };
-    st.views.app_modals.export_emf_selected = true;
+    st.app.canvas_dialogs.export_figure.format = curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Emf;
     driver.run_settled();
     driver.click_widget_id("modal.ok")?;
     let (emf_cmd, emf_params) = driver

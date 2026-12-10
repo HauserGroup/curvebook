@@ -16,6 +16,7 @@ mod shell_actions;
 mod unsaved_find;
 
 use curvebook_palette::CanvasPreviewFilter;
+use curvebook_render::TiffCompression;
 use egui::{Context, Rect};
 
 use crate::UiApp;
@@ -246,9 +247,9 @@ pub struct AppModalsEguiState {
     pub export_width_spinner: ScrubUnitFieldState,
     pub export_height_spinner: ScrubUnitFieldState,
     pub export_dpi_spinner: ScrubUnitFieldState,
-    pub export_emf_selected: bool,
     pub export_selected_gallery_scope: bool,
-    pub export_more_options_open: bool,
+    export_more_options_open: Option<bool>,
+    export_tiff_compression: TiffCompression,
     pub print_copies_spinner: ScrubUnitFieldState,
     pub print_scale_spinner: ScrubUnitFieldState,
     pub print_bleed_spinner: ScrubUnitFieldState,
@@ -272,9 +273,9 @@ impl Default for AppModalsEguiState {
             export_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             export_height_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             export_dpi_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
-            export_emf_selected: false,
             export_selected_gallery_scope: false,
-            export_more_options_open: false,
+            export_more_options_open: None,
+            export_tiff_compression: TiffCompression::default(),
             print_copies_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             print_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
             print_bleed_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
@@ -285,6 +286,12 @@ impl Default for AppModalsEguiState {
 }
 
 impl AppModalsEguiState {
+    pub(crate) fn reset_export_figure(&mut self) {
+        self.export_selected_gallery_scope = false;
+        self.export_more_options_open = None;
+        self.export_tiff_compression = TiffCompression::default();
+    }
+
     /// Open the `Preferences` modal, snapshotting `shortcuts` into the staged draft.
     pub fn open_preferences(&mut self, shortcuts: &ShortcutRegistry, category: Option<PreferencesCategory>) {
         if let Some(cat) = category {
@@ -322,9 +329,7 @@ impl AppModalsEguiState {
         self.find_replace_open = false;
         self.find_replace.match_count = 0;
         self.find_replace.status_message = None;
-        self.export_emf_selected = false;
-        self.export_selected_gallery_scope = false;
-        self.export_more_options_open = false;
+        self.reset_export_figure();
         self.checkpoint_pending_restore_id = None;
         self.shell_action = None;
     }
@@ -375,8 +380,7 @@ pub fn render_app_modal(
         state.checkpoint_pending_restore_id = None;
     }
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
-        state.export_emf_selected = false;
-        state.export_selected_gallery_scope = false;
+        state.reset_export_figure();
     }
 
     match &app.canvas_dialogs.active_dialog {

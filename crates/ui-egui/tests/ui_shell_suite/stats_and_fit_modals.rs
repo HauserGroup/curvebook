@@ -4594,8 +4594,11 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
     anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
     assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_some(), "More methods must auto-expand for Scheffe");
     anova_drv.click_widget_id("modal.cancel")?;
+    Ok(())
+}
 
-    // 3. Export Figure modal: TIFF compression is conditional on TIFF selection, and More options starts collapsed.
+#[test]
+fn export_figure_disclosure_and_tiff_compression_preserve_state() -> TestRes {
     let mut exp_app = build_three_group_column_app();
     let exp_col_id = exp_app.document().data_sheets[0].id.clone();
     let gid = run_sheet_cmd(&mut exp_app, "graph.create", json!({ "data_sheet_id": exp_col_id.as_str(), "kind": "column" }))?;
@@ -4611,7 +4614,23 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_none(), "More options must start collapsed");
     exp_drv.click_widget_id("export.fmt.tiff")?;
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_some(), "selecting TIFF must reveal compression options");
-    exp_drv.click_widget_id("export.more_options_toggle")?;
+    for wid in ["export.fmt.tiff_lzw", "export.fmt.png", "export.fmt.tiff"] {
+        exp_drv.click_widget_id(wid)?;
+    }
+    assert_eq!(
+        exp_drv.state().app.canvas_dialogs.export_figure.format,
+        curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Tiff(curvebook_render::TiffCompression::Lzw)
+    );
+    let disclosure_id = "export.more_options_toggle";
+    for open in [false, true] {
+        if open {
+            exp_drv.click_widget_id(disclosure_id)?;
+        }
+        let id = exp_drv.frame_meta().find_by_widget_id(disclosure_id).ok_or("missing More options disclosure")?.accesskit_id;
+        let tree = exp_drv.accesskit_tree().ok_or("missing AccessKit tree")?;
+        let (_, node) = tree.nodes.iter().find(|(node_id, _)| *node_id == id).ok_or("missing AccessKit disclosure node")?;
+        assert_eq!(node.is_expanded(), Some(open));
+    }
     assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_some(), "expanding More options must reveal EMF");
     assert!(exp_drv.frame_meta().find_by_widget_id("export.cs.srgb").is_some(), "expanding More options must reveal Color Space");
     exp_drv.click_widget_id("export.fmt.svg")?;

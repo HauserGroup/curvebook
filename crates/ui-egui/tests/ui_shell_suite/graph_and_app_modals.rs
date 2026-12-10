@@ -43,8 +43,8 @@ use curvebook_ui_egui::control_io::host_routing::{
     contextual_command_params, has_non_null_path_param, is_command_read_only, is_read_only_control_method,
 };
 use curvebook_ui_egui::dialogs_canvas::{
-    ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, PairwiseComparisonsState,
-    PrintDialogState,
+    ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, ExportFigureFormat,
+    PairwiseComparisonsState, PrintDialogState,
 };
 use curvebook_ui_egui::dialogs_r9::InsertModelEquationDialogState;
 use curvebook_ui_egui::egui_shell::app_modals::{PreferencesCategory, UnsavedCloseAction};
@@ -638,21 +638,24 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     let ls_id =
         SheetId::new(aexp.execute_command("layout.create", json!({ "sheet_id": "ls-rem", "title": "L" }))?.payload["sheet_id"].as_str().ok_or("id")?);
     aexp.canvas_dialogs.open_export_figure(&SheetId::new("gs-missing"));
-    aexp.egui_views.app_modals.export_emf_selected = true;
+    aexp.canvas_dialogs.export_figure.format = ExportFigureFormat::Emf;
     let mut fi = PendingUiIntents::new();
     fi.push(UiIntent::DialogButtonAction { action: "ok".into() });
     assert!(
         fi.commit_if_settled(&mut aexp, false).is_err()
             && matches!(aexp.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. })
-            && aexp.egui_views.app_modals.export_emf_selected
+            && aexp.canvas_dialogs.export_figure.format == ExportFigureFormat::Emf
+            && aexp.saved_export_figure_default().is_none()
     );
     let mut fi2 = PendingUiIntents::new();
     fi2.push_engine("graph.exportEmf", json!({ "sheet_id": "gs-missing" }));
+    fi2.push(UiIntent::SaveExportFigureDefault);
     fi2.push(UiIntent::CloseAllModals);
     assert!(
         fi2.commit_all_if_settled(&mut aexp, false).first_error().is_some()
             && matches!(aexp.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. })
-            && aexp.egui_views.app_modals.export_emf_selected
+            && aexp.canvas_dialogs.export_figure.format == ExportFigureFormat::Emf
+            && aexp.saved_export_figure_default().is_none()
     );
     aexp.canvas_dialogs.open_export_figure(&ls_id);
     let mut oki = PendingUiIntents::new();
@@ -660,7 +663,7 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     assert!(
         oki.commit_if_settled(&mut aexp, false).is_ok()
             && aexp.canvas_dialogs.active_dialog == ActiveDialog::None
-            && !aexp.egui_views.app_modals.export_emf_selected
+            && aexp.saved_export_figure_default().is_some_and(|saved| saved.format == ExportFigureFormat::Emf)
     );
     Ok(())
 }

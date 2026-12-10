@@ -516,6 +516,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::OpenExportFigure { sheet_id, target_selected } => {
             let doc = app.session.document().clone();
             app.canvas_dialogs.open_export_figure_for_doc(&doc, &sheet_id);
+            app.egui_views.app_modals.reset_export_figure();
             app.egui_views.app_modals.export_selected_gallery_scope = target_selected;
         }
         UiIntent::OpenPrintForSheets { sheet_ids } => {
