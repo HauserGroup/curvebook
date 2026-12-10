@@ -24,10 +24,14 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
 | Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. | 198–218 |
+| Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
+| Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
 | Krzywinski & Altman 2013b | *Nature Methods* 10(10), "Error bars" | 921–922 |
 | Krzywinski & Altman 2013c | *Nature Methods* 10(11), "Significance, *P* values and *t*-tests" | 1041–1042 |
+| Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP5.2, SP5.3, and SP5.5. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
+| Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 
 ---
@@ -110,7 +114,7 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | SP5.1 | pp. 204–205 | In the surveys reviewed, 20 % of psychologists teaching statistics, 39 % of other academic psychologists, and 66 % of students read 1 − *P* as the probability of a successful replication. | figure |
 | SP5.1, SP5.2 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
 | SP5 rationale | p. 212 | In every study reviewed, 56 %–80 % of statistics instructors and 74 %–97 % of other academic psychologists held at least one of these misreadings. | figure |
-| Power (parked) | pp. 210, 212 | Median power to detect a medium-sized effect in psychology is around 50 % or below, unchanged since the 1960s. | figure |
+| SP5.8 (context) | pp. 210, 212 | Median power to detect a medium-sized effect in psychology is around 50 % or below, unchanged since the 1960s. | figure |
 | Open question 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
 | Open question 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
 | Curve fitting (parked) | p. 213 | Step 3: test a hypothesis against its best competitors; models with free parameters are judged by out-of-sample prediction, not fit alone. | stated |
@@ -119,6 +123,30 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | Open question 5 (context) | p. 213 | Preregistration has been gamed, and a stricter threshold (*P* < 0.005) does not remove the misreadings. | stated |
 | SP3.3 (level from the data) | — | CurveBook never derives the significance level from the data. | ours |
 | Open question 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
+
+## Greenland et al. (2016)
+
+Most of the paper's 25 misreadings repeat points already cited to other sources (SP2.2, SP5.1–SP5.4); only the rows below are used.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP5.3 | pp. 343–344 | Misreading 19: a computed 95 % interval does not have a 95 % chance of containing the true value; it either does or does not, and the 95 % describes how often intervals from very many valid studies would. | stated |
+| SP5.8 | p. 345 | Power is a pre-study probability over repetitions of a design. Power calculated from the observed data is a transformation of the null *P* value and tests no alternative. | stated |
+| SP5.8 | p. 345 | Misreading 24: after a non-significant result with 90 % power, the chance of a false negative is not 10 %. | stated |
+| SP5.8 | p. 345 | Misreading 25: a non-significant null *P* value with high power at an alternative does not mean the data support the null over that alternative; the alternative can be more compatible with the data. | stated |
+| SP5.8 | p. 345 | Power remains useful for designing studies, and for seeing why "significance" often fails to replicate even under ideal conditions (two studies at 80 % power both reach *P* ≤ 0.05 only 64 % of the time). | stated |
+| SP5.8 (check) | — | CurveBook's power tools are prospective only; none computes power from a result's observed effect. | ours |
+
+## Hoenig & Heisey (2001)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP5.8 | p. 20 | "Observed power" is a one-to-one function of the *P* value, so it adds nothing to interpreting a result; non-significant *P* values always go with low observed power. | stated |
+| SP5.8 | p. 21 | The "detectable effect size" (the effect that would have given high power, computed from the observed variability) and the power at a "biologically significant" effect are used as bounds on the true effect after a non-significant result. Both make the experiment closer to significance appear to support the null more strongly: the "power approach paradox". | stated |
+| SP5.8 | p. 22 | A value inside the 95 % confidence interval can have computed power near 0.975, so power-based reasoning would wrongly treat it as ruled out. Once the interval is known, power calculations add nothing. | stated |
+| SP5.8 | p. 22 | To show an effect is negligible, test equivalence: reverse the burden of proof and check whether a 1 − 2α interval lies within the bounds of a negligible effect. | stated |
+| Virtue V5 (deferred) | p. 23 | Researchers rarely consider which null hypothesis to test; choosing between "no difference" and "non-equivalence" decides where the burden of proof lies. | stated |
+| SP5.8 (check) | — | CurveBook's power tools include a "Detectable Effect" solve target, worded as a design statement; they do not yet say that they are for planning only. | ours |
 
 ## Krzywinski & Altman (2013a), "Importance of being uncertain"
 
@@ -206,5 +234,7 @@ Checking each citation against its source turned up eight mismatches in the Stat
 6. Open question 8 said SEM bars are "the most often misread", which is stronger than the source.
 7. Gelman and Loken's remedies span their §4.3 and §4.4, not only §4.3.
 8. The DOI for Gelman and Loken (2014), 10.1511/2014.111.460, has been checked against Crossref and is correct.
+
+**A label to review:** CurveBook's power tools label one output "Achieved power". There it means the power at the sample size rounded up to whole subjects, a design quantity, but "achieved power" is also a common name for post-hoc power, which SP5.8 rules out. The label is a question for the power wizard's wording, not for the Statistical Philosophy.
 
 **Still open:** a source for SP2.3's claim about unpaired comparisons of paired data, probably the Points of Significance column on comparing samples.

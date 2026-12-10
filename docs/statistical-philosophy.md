@@ -14,11 +14,11 @@ How requirements are implemented belongs in the roadmap. How results are drawn b
 | File | Holds |
 |---|---|
 | This file | Vision, foundations, principles (statement and rationale), open questions, references |
-| [`%s`](%s) | Requirements (title, rule, strength, check) and the deviations from them |
-| [`%s`](%s) | For each source: the version read, and the passage, figure, or table each item rests on |
+| [`statistical-philosophy-requirements.md`](statistical-philosophy-requirements.md) | Requirements (title, rule, strength, check) and the deviations from them |
+| [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) | For each source: the version read, and the passage, figure, or table each item rests on |
 
 Other files refer to an item only by its ID (`SP1`, `SP1.1`, `SPD1`) or open-question number, never by restating it. These rules keep the files short:
-- **Triage each paper.** In order of preference, a paper (1) strengthens an existing requirement or open question, adding only a citation there; (2) adds a requirement, if it brings a new, checkable rule that no existing requirement can be widened to cover; (3) belongs elsewhere: drawing in the figure spec, interface behaviour in `interface-design.md`, a per-method default in the register of defaults; or (4) becomes a foundation, only if it adds an argument the principles rest on.
+- **Triage each paper.** Every triage begins with a summary of the paper in two or three sentences, whatever the verdict. A paper may then (0) add nothing new, which is always an acceptable verdict: it is then only listed as read in the sources file's table of versions read, so it is not read again. Otherwise, in order of preference, it (1) strengthens an existing requirement or open question, adding only a citation there; (2) adds a requirement, if it brings a new, checkable rule that no existing requirement can be widened to cover; (3) belongs elsewhere: drawing in the figure spec, interface behaviour in `interface-design.md`, a per-method default in the register of defaults; or (4) becomes a foundation, only if it adds an argument the principles rest on.
 - **Sources first.** Record the passage in the sources file before writing the requirement or open question it supports.
 - **Evidence stays in the sources file.** A requirement gives its rule, its strength, a short reason, and a source; figures and worked examples stay with their locators.
 - **A principle holds one idea.** When a principle gathers about ten requirements, check whether it holds two ideas and should be split.
@@ -242,6 +242,8 @@ These need a decision before the Statistical Philosophy becomes a reference.
 - **Gelman, A. & Stern, H. (2006).** The difference between "significant" and "not significant" is not itself statistically significant. *The American Statistician* **60**(4), 328–331. <https://doi.org/10.1198/000313006X152649>
 - **Gelman, A. & Loken, E. (2013).** The garden of forking paths: Why multiple comparisons can be a problem, even when there is no "fishing expedition" or "p-hacking" and the research hypothesis was posited ahead of time. Unpublished manuscript, Department of Statistics, Columbia University, 14 November 2013. A shorter version was published as: Gelman, A. & Loken, E. (2014). The statistical crisis in science. *American Scientist* **102**(6), 460. <https://doi.org/10.1511/2014.111.460>
 - **Gigerenzer, G. (2018).** Statistical rituals: The replication delusion and how we got there. *Advances in Methods and Practices in Psychological Science* **1**(2), 198–218. <https://doi.org/10.1177/2515245918771329>
+- **Greenland, S., Senn, S. J., Rothman, K. J., Carlin, J. B., Poole, C., Goodman, S. N. & Altman, D. G. (2016).** Statistical tests, *P* values, confidence intervals, and power: a guide to misinterpretations. *European Journal of Epidemiology* **31**, 337–350. <https://doi.org/10.1007/s10654-016-0149-3>
+- **Hoenig, J. M. & Heisey, D. M. (2001).** The abuse of power: the pervasive fallacy of power calculations for data analysis. *The American Statistician* **55**(1), 19–24. <https://doi.org/10.1198/000313001300339897>
 - **Krzywinski, M. & Altman, N. (2013a).** Importance of being uncertain. *Nature Methods* **10**(9), 809–810. <https://doi.org/10.1038/nmeth.2613>
 - **Krzywinski, M. & Altman, N. (2013b).** Error bars. *Nature Methods* **10**(10), 921–922. <https://doi.org/10.1038/nmeth.2659>
 - **Krzywinski, M. & Altman, N. (2013c).** Significance, *P* values and *t*-tests. *Nature Methods* **10**(11), 1041–1042. <https://doi.org/10.1038/nmeth.2698>
