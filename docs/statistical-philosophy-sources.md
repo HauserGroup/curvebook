@@ -35,6 +35,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. To return to: p. 213, step 3 (judging models by out-of-sample prediction), for curve fitting. | 198–218 |
+| Gottschalk & Dunn 2005 | Journal version, *Analytical Biochemistry* 343(1), "The five-parameter logistic: A characterization and comparison with the four-parameter logistic", <https://doi.org/10.1016/j.ab.2005.04.035>. Read in full apart from the reference list. Triaged 2026-12-11: already CurveBook's reference for 5PL. | 54–65 |
 | Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
 | Ho et al. 2019 | Correspondence, *Nature Methods* 16, "Moving beyond *P* values: data analysis with estimation graphics", <https://doi.org/10.1038/s41592-019-0470-3>. Read in full; the supplementary notes were not read. Triaged 2026-12-10: CurveBook already draws the estimation plots it describes (Gardner–Altman and shared-control, paired, and multi-group layouts with bootstrap intervals). Its claim that bootstrapping makes the method robust (p. 566) is not qualified for very small groups. To return to: p. 565, Fig. 1 (from bar chart to estimation plot; difference axis aligned with the test group's mean). | 565–566 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
@@ -106,19 +107,6 @@ Argues that simple effect sizes in the data's units are more robust and meaningf
 | SP1.3 (check) | — | Two-group results lead with the mean difference and its interval, and add Cohen's *d* (unpaired, with an interval) or Cohen's *d*<sub>z</sub> and Hedges' *g*<sub>z</sub> (paired); generalized η² is available for ANOVA; no small, medium, or large labels were found. | ours |
 | SP1.1, SPD7 (check) | — | Paired results show Cohen's *d*<sub>z</sub> without an interval, and the one-way ANOVA table shows ω² and Cohen's *f* without intervals. | ours |
 
-## Benjamini et al. (2021), ASA president's task force statement
-
-A two-page statement by a task force the ASA president appointed in 2019, written because the Wasserstein et al. (2019) editorial might be taken as ASA policy. It sets out principles, not evidence, and like the editorial it is one position, not a consensus.
-
-| Used in | Locator | Claim | Kind |
-|---|---|---|---|
-| §2.1 status | p. 1084 | The 2019 editorial is not official ASA policy; *P* values and significance tests, properly applied and interpreted, are important tools that should not be abandoned. | stated |
-| SP8.3 | p. 1084 | Reports should describe the sources of variation their summaries address and, where possible, name those they do not. | stated |
-| SP8.3 | — | Applied to CurveBook: whether the replicates behind an uncertainty capture the variation the question is about (for example technical against biological replicates) is something the data cannot show. | ours |
-| SP4.1 | p. 1085 | Where a threshold is needed for a decision, it should be defined explicitly from the study's goals and the consequences of wrong decisions; conventions vary by discipline and purpose. | stated |
-| SP4.1 | — | A default significance level is a default like any other and needs a stated reason. | ours |
-| SPA14 | p. 1085 | Selective reporting, even highlighting a few persuasive results among those reported, distorts the evidence; adjusting for multiplicity can help in some settings. | stated |
-
 ## Bender & Lange (2001)
 
 Written for clinical trials: a confirmatory study is one with a pre-specified key hypothesis for a final decision. The paper does not discuss false-discovery-rate methods. It treats the arguments against adjusting (Rothman, 1990, among them) as fundamental errors (p. 343). It names commercial software, which CurveBook's documents do not.
@@ -132,6 +120,19 @@ Written for clinical trials: a confirmatory study is one with a pre-specified ke
 | SP8.4 | p. 344, §3 | Which tests form a family must be defined first: for example, comparisons with a control as one family and comparisons among the treatments as another, each adjusted separately. | stated |
 | SP8.4 | p. 344, §3 | Whatever the decision, state why and how the analyses were done, and which error rate is controlled. | stated |
 | §2.1 | p. 344, §3; p. 347, §6 | Data-driven analyses give exploratory results whether or not they are corrected; multiple test procedures cannot protect against the bias of data fishing. | stated |
+
+## Benjamini et al. (2021), ASA president's task force statement
+
+A two-page statement by a task force the ASA president appointed in 2019, written because the Wasserstein et al. (2019) editorial might be taken as ASA policy. It sets out principles, not evidence, and like the editorial it is one position, not a consensus.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §2.1 status | p. 1084 | The 2019 editorial is not official ASA policy; *P* values and significance tests, properly applied and interpreted, are important tools that should not be abandoned. | stated |
+| SP8.3 | p. 1084 | Reports should describe the sources of variation their summaries address and, where possible, name those they do not. | stated |
+| SP8.3 | — | Applied to CurveBook: whether the replicates behind an uncertainty capture the variation the question is about (for example technical against biological replicates) is something the data cannot show. | ours |
+| SP4.1 | p. 1085 | Where a threshold is needed for a decision, it should be defined explicitly from the study's goals and the consequences of wrong decisions; conventions vary by discipline and purpose. | stated |
+| SP4.1 | — | A default significance level is a default like any other and needs a stated reason. | ours |
+| SPA14 | p. 1085 | Selective reporting, even highlighting a few persuasive results among those reported, distorts the evidence; adjusting for multiplicity can help in some settings. | stated |
 
 ## Christopoulos (1998), parameter distributions in ligand–receptor models
 
@@ -309,6 +310,19 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | Virtue V5 (deferred) | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
 | SP3.2 (level from the data) | — | CurveBook never derives the significance level from the data. | ours |
 | Open question 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
+
+## Gottschalk & Dunn (2005), five-parameter logistic (5PL)
+
+Characterizes the 5PL model for asymmetric immunoassays and bioassays, its parameter geometry, ill-conditioning modes, and accuracy compared with 4PL.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP6.5 | p. 55 | Interpolative cubic splines pass through every point (zero degrees of freedom), do not average out pure error, and can oscillate non-monotonically; they yield larger concentration errors than parsimonious parametric curve models. | stated |
+| SP6.5 | pp. 56–57, Eqs. 1–2 | Standard-curve variance commonly spans 3–4 orders of magnitude (*V*(*r*) = *A* · *r*<sup>*B*</sup>, *B* ≈ 1.2–2.0 in immunoassays); unweighted fits can yield concentration errors of hundreds of percent relative to inverse-variance weighted fits. | stated |
+| SP6.2 | pp. 59–60, Table 4 | In 5PL (*g* ≠ 1), parameter *c* is neither the ED50 (*c*(2<sup>1/*g*</sup> − 1)<sup>1/*b*</sup>) nor the inflection point (*c*(1/*g*)<sup>1/*b*</sup>), and *b* is not the sole slope parameter because *g* strongly governs the slope. | stated |
+| SP6.3 | pp. 60–62, Figs. 3–5 | 5PL fits become ill-conditioned when data lie in one asymptotic region or span sparse standards (flat hyperbolic *bg* = const "trenches" or artificial "knees"); returning an incorrect result silently is the most serious solver failure mode. | stated; figure |
+| SP6.3 | pp. 63–64, Fig. 6 | In simulations (101 values of *g* ∈ [0.1, 10] × 200 datasets), 5PL substantially reduced backfit bias over 4PL when curves were asymmetric (especially *g* ∈ [0.2, 0.6]), whereas 4PL was more precise when data fell in only one asymptotic region. | figure; stated |
+| SP6.2, SP6.3 (check) | — | CurveBook's 5PL models (`log_agonist_vs_response_5pl`, `agonist_vs_response_5pl`) already parameterize `LogEC50`/`EC50` directly and report `LogXb`/`Xb` separately, and `IdentifyUnstableParameters` flags ill-conditioned Hessian trenches. | ours |
 
 ## Greenland et al. (2016)
 
