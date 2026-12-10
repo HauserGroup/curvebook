@@ -171,7 +171,10 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
   - **Updates and lifecycle.** Group ranges recompute whenever any member's data or exclusions change: a new observation that extends one panel's range extends every panel in the group, and removing it shrinks them all. Changing a member's scale transform or axis breaks while linked either propagates to the group when explicitly requested or fails with a typed error until the panel leaves the group (it never silently desynchronizes). Deleting a member removes it from the group and recomputes the remaining members; duplicating a linked graph creates an unlinked copy unless the user opts to join the group.
 
   *Check: planned engine and chart tests (`FD6`): linking refuses mismatched transforms and breaks, a new observation in one panel extends every member, a manual limit propagates, and a panel that left the group is unaffected.*
-- **F5.4 Show what to compare against.** Reference values a reader needs to judge an effect SHOULD be drawn by default. The identity line on actual-vs-predicted and ROC plots and the zero line on residual and estimation plots already do this. *Check: review.*
+- **F5.4 Show what to compare against.** Reference values a reader needs to judge an effect SHOULD be drawn by default. The identity line on actual-vs-predicted and ROC plots and the zero line on residual and estimation plots already do this.
+  - **Differences.** When the point of a figure is the gap between two curves, the difference SHOULD be plotted on its own axis, with a zero line. Readers judge the shortest distance between two curves, not the vertical gap, so a constant gap looks narrower where the curves are steep (Cleveland, 1994; Wong, 2010b). Residual plots and the Bland–Altman plot already show the difference this way.
+
+  *Check: review.*
 
 ### 5.2 Data-ink
 
@@ -187,7 +190,7 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 
 ### 5.4 Advice, not enforcement
 
-- **F5.10 Warn, don't block.** CurveBook flags likely design mistakes as advisory `ChartWarning`s with a suggested fix and never changes the graph by itself: too many colour-coded categories in one panel (more than `8`, or more than the active palette's distinct colour count before colours wrap; Wong, 2010a — suggest separate panels or redundant shape/dash encoding), three or more simultaneous non-positional encodings (for example colour, size, and shape) in one panel (Wong, 2010d — suggest separate panels), heavy overplotting (suggest open circles, transparency, or smaller markers; Krzywinski & Wong, 2013), categories in alphabetical order on a summary graph (offer to order by mean or median), angle encodings such as pie and donut graphs (note that bars compare more accurately), and a diverging colour map applied to one-sided data (`F4.13`, suggest a sequential map). Advisory warnings look different from error warnings and can be dismissed per graph. *Check: planned (`FD11`).*
+- **F5.10 Warn, don't block.** CurveBook flags likely design mistakes as advisory `ChartWarning`s with a suggested fix and never changes the graph by itself: too many colour-coded categories in one panel (more than `8`, or more than the active palette's distinct colour count before colours wrap; Wong, 2010a — suggest separate panels or redundant shape/dash encoding), three or more simultaneous non-positional encodings (for example colour, size, and shape) in one panel (Wong, 2010d — suggest separate panels), heavy overplotting (suggest open circles, transparency, or smaller markers; Krzywinski & Wong, 2013), categories in alphabetical order on a summary graph (offer to order by mean or median), angle encodings such as pie and donut graphs (note that bars compare categories with each other more accurately), and a diverging colour map applied to one-sided data (`F4.13`, suggest a sequential map). Advisory warnings look different from error warnings and can be dismissed per graph. *Check: planned (`FD11`).*
 - **F5.11 Say which transform applies.** A log or other nonlinear axis transforms the axis, not the data: fits run on the data values, and fitted curves are sampled in axis space so they stay smooth ([`graphing-and-layouts.md` §3.1](implementation/graphing-and-layouts.md#31-scale-transforms-axisscale)). Methods text and axis labels must not suggest the data were transformed when only the axis was. *Check: review.*
 
 ---
@@ -265,6 +268,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
 - [ ] Arrowheads appear only where something has a direction; label leaders are plain lines (F5.12), and every arrow has the same proportions (F2.12).
 - [ ] Areas and angles are proportional to the values they show (F5.1).
+- [ ] Where the point is the gap between two curves, the difference has its own panel (F5.4).
 - [ ] Repeated panels of one design share their axis ranges, the same group name keeps the same colour and marker across panels on the page, and panel letters follow reading order (F5.3, F6.4, F6.5).
 - [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
 - [ ] Building the graph used the same steps a scientist would expect from other desktop graphing tools (F1.7).
@@ -308,7 +312,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 
 1. **Default canvas size.** Change the default canvas to a single-column width (about `252 × 180 pt`, `89 × 63.5 mm`) so `100 %` is final size, or keep `360 × 260 pt` and raise the type sizes to survive scaling. Changing it alters every new graph's look; existing files keep their stored size.
 2. **Text under layout scaling.** Keep uniform scaling (text shrinks with the panel, as today) or hold text and strokes at their final size while the plot area scales.
-3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, keep it with the `F5.10` advisory note, or default to a `100 %` stacked bar.
+3. **Parts-of-whole default.** The default parts-of-whole graph is a donut, which encodes by angle (`V10.2`). Keep it as the one stated exception, keep it with the `F5.10` advisory note, or default to a `100 %` stacked bar. The evidence does not settle it. In a stacked bar only the first segment starts at a common baseline, so readers compare the others as unaligned lengths, which rank one place above angle (Cleveland & McGill, 1984). And when readers judged a part's share of the whole, pie charts were about as accurate as bar charts (Spence & Lewandowsky, 1991).
 4. **Graph titles.** Journal figures usually carry their title in the caption. Decide whether new graphs show the `title` role by default.
 
 ---
@@ -330,6 +334,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **ISO 80000-2:2019.** *Quantities and units — Part 2: Mathematics.* International Organization for Standardization.
 - **Krzywinski, M. & Wong, B. (2013).** Points of view: Plotting symbols. *Nature Methods* **10**(6), 451. <https://doi.org/10.1038/nmeth.2490>
 - **Rougier, N. P., Droettboom, M. & Bourne, P. E. (2014).** Ten simple rules for better figures. *PLOS Computational Biology* **10**(9), e1003833. <https://doi.org/10.1371/journal.pcbi.1003833>
+- **Spence, I. & Lewandowsky, S. (1991).** Displaying proportions and percentages. *Applied Cognitive Psychology* **5**(1), 61–77. <https://doi.org/10.1002/acp.2350050106>
 - **Streit, M. & Gehlenborg, N. (2014).** Points of view: Bar charts and box plots. *Nature Methods* **11**(2), 117. <https://doi.org/10.1038/nmeth.2807>
 - **Tufte, E. R. (1990).** *Envisioning Information.* Graphics Press.
 - **Tufte, E. R. (2001).** *The Visual Display of Quantitative Information* (2nd ed.). Graphics Press.
