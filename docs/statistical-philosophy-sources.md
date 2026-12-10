@@ -97,7 +97,8 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP1.4 | p. 921, Fig. 2b | A 95 % CI is about 4 SEM at *n* = 3 and about 2 SEM once *n* > 15. | figure |
 | SP1.4 | p. 922 | Error bars for small samples are not robust; at *n* = 3, show the individual values. | stated |
 | SP5.3 | p. 922 | A CI captures the mean of a second sample less often than its confidence level. | stated |
-| SP2.3 | p. 922 | Related (paired) samples need other kinds of error bars, deferred to a later column. | stated (see finding 2) |
+| SP2.3 | p. 922 | Related (paired) samples need other kinds of error bars, deferred to a later column. | stated |
+| SP2.3 | — | An unpaired comparison of paired data can hide a clear effect. | **no source yet** |
 | Open question 8 | pp. 921–922 | SD bars show the spread of the data; SEM bars the uncertainty of the mean; CI bars are more intuitive. | stated |
 
 ## Krzywinski & Altman (2013c), "Significance, *P* values and *t*-tests"
@@ -107,17 +108,16 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP5.1 | p. 1041, Fig. 1c | A *P* value is the probability of a value at least as far from the reference as the one observed, under the null distribution. | stated |
 | SP5.1 | p. 1041 | Reading a *P* value as the probability that the null hypothesis is true is the "prosecutor's fallacy". | stated |
 | SP5.2 | p. 1041 | Statistical significance suggests but does not imply biological significance. | stated |
-| SP3.7 | p. 1041 | The test assumes independent measurements, a normal null distribution, and equal variances. | stated |
+| SP3.5, SP3.7 | p. 1041 | The test assumes independent measurements, a normal null distribution, and equal variances. | stated |
 | SP3.6 | p. 1042, Fig. 3b | At *n* = 5 and *t* = 1.98, the *t* distribution gives *P* = 0.119 and the normal 0.048; at *n* = 50, *P* = 0.054. | figure |
 | SP1.4 | p. 1042, Fig. 3b | At small *n*, *P* values from the *t* distribution vary greatly as *n* changes. | stated |
 | SP5.3 | p. 1042 | A 95 % CI is the range of reference values a test at *P* = 0.05 would not reject. | stated |
-| SP3.4 | p. 1041 | One-sided tests use one tail of the null distribution. | stated (see finding 3) |
 
 ## Wasserstein, Schirm & Lazar (2019)
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| §2.4 | §1, p. 1 | The list of "don'ts", including not reading *P* as the probability that chance alone produced the result. | stated |
+| §2.4, SP5.1 | §1, p. 1 | The list of "don'ts", including not reading *P* as the probability that chance alone produced the result. | stated |
 | §2.4 status | §1, p. 1; §3, p. 2 | The editors present the ideas as their own distillation, open to debate; the field has not converged on one approach. | stated |
 | §2.4, open question 5 | §2, p. 2 | Stop saying "statistically significant", in words or as asterisks; do not dichotomise intervals by the null. | stated |
 | SP5.4 | §2, p. 2 | Report *P* values as continuous quantities (for example *P* = 0.08), described in context. | stated |
@@ -134,13 +134,14 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 ## Findings from building this file
 
-Checking each citation against its source turned up the following. None has been changed in the Statistical Philosophy yet.
+Checking each citation against its source turned up eight mismatches in the Statistical Philosophy. All were fixed in the same commit that added these findings:
+1. "Science of defaults" was cited to Gelman and Hennig's §2.1; it is in their §2.2.
+2. SP2.3 credited Krzywinski and Altman (2013b) with showing that an unpaired comparison can hide a paired effect, which the column does not say. The requirement now says a source is still needed.
+3. SP3.4 cited Krzywinski and Altman (2013c), which describes one-sided tests but not fixing their direction in advance; that citation was dropped.
+4. SP5.1's "due to chance" warning is from Wasserstein et al. (2019, §1), not 2013c, which itself uses that phrasing.
+5. SP3.5 cited 2013a for independence, which only covers sampling; independence is now cited to 2013c.
+6. Open question 8 said SEM bars are "the most often misread", which is stronger than the source.
+7. Gelman and Loken's remedies span their §4.3 and §4.4, not only §4.3.
+8. The DOI for Gelman and Loken (2014), 10.1511/2014.111.460, has been checked against Crossref and is correct.
 
-1. **"Science of defaults" is in their §2.2, not §2.1.** §1.1 cites "their §2.1" for it. The one-click passage is §2.1 (p. 969); the science-of-defaults remark and "no need for tuning" as a criterion are §2.2 (p. 971).
-2. **SP2.3 over-attributes Krzywinski & Altman (2013b).** The column only says that paired samples need other kinds of error bars and defers them to a later column (p. 922). It does not say that an unpaired comparison can hide a paired effect. That claim needs a source: probably the later Points of Significance column on comparing samples.
-3. **SP3.4 cites 2013c for something it does not say.** The column describes one-sided tests (p. 1041) but says nothing about fixing the direction in advance. The requirement rests on pitfall #10 and Gelman & Loken; 2013c could be dropped from SP3.4.
-4. **SP5.1's "due to chance" is not from 2013c.** The column itself uses that phrasing in its introduction. The warning comes from Wasserstein et al. (2019, §1, p. 1); cite that instead.
-5. **SP3.5 cites 2013a for independence, but only sampling is there.** 2013a covers representative and random sampling (pp. 809–810). Independence of measurements appears in 2013c as an assumption of the test (p. 1041).
-6. **Open question 8's "SEM bars are … the most often misread" is stronger than the source.** 2013b says a common belief about SEM bars is wrong (p. 921), not that they are misread more than the other types.
-7. **Gelman & Loken's remedies span §4.3 and §4.4.** §2.3 cites §4.3 for all three; separating exploratory from confirmatory analysis is in §4.4 (p. 15).
-8. **Not yet verified.** The DOI given for Gelman & Loken (2014), 10.1511/2014.111.460, has not been checked against Crossref.
+**Still open:** a source for SP2.3's claim about unpaired comparisons of paired data, probably the Points of Significance column on comparing samples.
