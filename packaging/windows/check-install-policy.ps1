@@ -163,6 +163,26 @@ try {
     $wanted = if ($scope -eq '1') { $machineFolder } else { (Join-Path $env:LOCALAPPDATA "Programs\$($policy.name)") + '\' }
     if ($folder -ine $wanted) { throw "Wizard default folder for ALLUSERS='$scope' is '$folder', expected '$wanted'." }
   }
+  if ($env:ProgramW6432 -and $env:ProgramFiles) {
+    $savedProgramW6432 = $env:ProgramW6432
+    try {
+      $env:ProgramW6432 = $null
+      Set-SessionProperty $session 'ALLUSERS' '1'
+      Set-SessionProperty $session 'INSTALLFOLDER' ''
+      Set-SessionProperty $session 'CURVEBOOK_MACHINE_DIR' ''
+      Set-SessionProperty $session 'CURVEBOOK_USER_DIR' ''
+      foreach ($row in @($defaults | Sort-Object { [int]$_[1] })) {
+        if ($session.EvaluateCondition($row[2]) -eq 1 -and $session.DoAction($row[0]) -ne 1) { throw "$($row[0]) fallback failed." }
+      }
+      $fallbackFolder = Get-SessionProperty $session 'INSTALLFOLDER'
+      $expectedFallback = (Join-Path $env:ProgramFiles $policy.name) + '\'
+      if ($fallbackFolder -ine $expectedFallback) {
+        throw "Wizard fallback machine folder is '$fallbackFolder', expected '$expectedFallback'."
+      }
+    } finally {
+      $env:ProgramW6432 = $savedProgramW6432
+    }
+  }
   $registry = @(Read-Rows $database 'SELECT `Root`, `Key`, `Name`, `Value` FROM `Registry`' 4)
   if (@($registry | Where-Object { $_[0] -in '1', '2' }).Count) { throw 'Registration must follow the selected context, not force HKCU or HKLM.' }
   foreach ($entry in $policy.registry) {
