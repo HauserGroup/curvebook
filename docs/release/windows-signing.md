@@ -5,7 +5,7 @@
 | Channel | Signing & trust | Status |
 |---|---|---|
 | **Microsoft Store MSIX** ([`9PJ2H7W5LDWJ`](https://apps.microsoft.com/detail/9PJ2H7W5LDWJ), `x64`) | Signed by Microsoft after Partner Center certification; no Azure subscription or CA certificate required. | **Live & recommended** (`#252`, `R8.9`) |
-| **Standalone `.msi` installers** (`x64`, `arm64`) | Ship **unsigned** on GitHub Releases, covered by `SHA256SUMS.txt` and Sigstore attestations ([verifying downloads](../reference/get-started.md#verifying-downloads)). | Secondary download; SmartScreen **More info → Run anyway** (may be blocked by Smart App Control or managed PCs) |
+| **Standalone `.msi` installers** (`x64`, `arm64`) | Authenticode-signed with RFC 3161 timestamps via Certum Cloud (`R8.11`) on GitHub Releases from `v0.1.0-beta.4` onward, covered by `SHA256SUMS.txt` and Sigstore attestations ([verifying downloads](../reference/get-started.md#verifying-downloads)). | Secondary download (`#290`, `#300`, `R8.11`); Microsoft Store remains recommended for automatic updates and managed PCs |
 
 ## Microsoft Store MSIX workflow
 
