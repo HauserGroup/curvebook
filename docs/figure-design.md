@@ -105,7 +105,7 @@ These rules follow the layered grammar of graphics (Wickham, 2010): defaults inh
 - **F4.2 Stable placement.** Jitter and beeswarm placement are deterministic: the same data draws the same figure every time. *Check: chart suite tests.*
 - **F4.3 No silent loss.** Points that cannot be drawn (non-positive values on a log axis, values outside a broken axis) MUST raise a `ChartWarning`. Points the user excluded from analysis SHOULD stay visible as distinct marks (open, grey) that stay out of summaries, error bars, and fits, unless the user hides them; ROUT fit outliers keep their own marker. *Check: chart suite tests for warnings (existing); excluded-point display planned (`FD13`).*
 - **F4.4 Bars start at their baseline.** A bar's length encodes its value, so the value axis of a bar graph includes the bar baseline. A broken axis always shows its break mark. *Check: review.*
-- **F4.5 Error bars say what they are.** Whether error bars show SD, SEM, or a confidence interval MUST be recoverable from the figure's legend or the methods report, because the reading differs (Cumming, Fidler & Vaux, 2007). *Check: review.*
+- **F4.5 Error bars and whiskers say what they are.** Whether error bars show SD, SEM, or a confidence interval, and what box-plot whiskers span (for example Tukey `1.5 × IQR`, min–max, or percentiles), MUST be recoverable from the figure's legend or the methods report, because the reading differs (Cumming, Fidler & Vaux, 2007; Streit & Gehlenborg, 2014). *Check: review.*
 - **F4.6 Generated labels come from results.** Labels CurveBook generates (significance stars and *p* or *q* values on brackets, compact letters, and model-equation callouts) show values from a live result sheet and update when the data changes. A user MAY type a custom bracket label (`BracketLabelMode::Custom`): it is kept as typed, and only the live `{{result:…}}` hooks inside it update. Because custom text can state a result the analysis did not produce, the app MUST show that a label is custom: the inspector marks it as typed text, and the methods report and export preflight list it. *Check: existing bracket and equation tests, including custom labels kept as typed; marking custom labels planned (`FD14`).*
 - **F4.7 Not by colour alone.** Series stay distinguishable in grayscale and under colour-vision deficiency: markers differ by shape (`F2.5`), and lines SHOULD differ by dash when more than one line series shares a graph in the Monochrome Print palette (Wong, 2010a). *Check: palette CVD tests (`V10.1`); review.*
 - **F4.8 Connect only ordered or paired points.** Connecting lines join points only when the axis is ordered (numeric, time, or ordinal) or the observations are paired (`BeforeAfterLines` on repeated measures), because a line implies continuity or a trajectory (Wong, 2010c). Default column and grouped graphs MUST NOT connect summaries across unordered categories. *Check: `default_gdo_for_archetype` in `crates/doc/src/graph.rs` and `column_grouped/items.rs`; review.*
@@ -251,7 +251,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] No more than four text sizes; nothing below `6 pt` (F2.2, F2.3).
 - [ ] Axis titles read `Quantity (unit)`; tick labels on each axis share a format (F3.2, F3.3).
 - [ ] The individual data points are visible, or there is a stated reason they are not (F4.1).
-- [ ] The figure or its methods text says what the error bars are (F4.5).
+- [ ] The figure or its methods text says what the error bars or box-plot whiskers are (F4.5).
 - [ ] Series can be told apart in grayscale (F4.7).
 - [ ] In a colour-mapped figure, the values that matter are the ones that stand out, diverging maps centre on their reference value, and points stay visible at the light end of the map (F4.10–F4.13).
 - [ ] No decorative fills, 3-D effects, or heavy gridlines (`V10.3`); gridlines and reference lines sit behind the data (F5.6).
@@ -319,6 +319,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **ISO 80000-2:2019.** *Quantities and units — Part 2: Mathematics.* International Organization for Standardization.
 - **Krzywinski, M. & Wong, B. (2013).** Points of view: Plotting symbols. *Nature Methods* **10**(6), 451. <https://doi.org/10.1038/nmeth.2490>
 - **Rougier, N. P., Droettboom, M. & Bourne, P. E. (2014).** Ten simple rules for better figures. *PLOS Computational Biology* **10**(9), e1003833. <https://doi.org/10.1371/journal.pcbi.1003833>
+- **Streit, M. & Gehlenborg, N. (2014).** Points of view: Bar charts and box plots. *Nature Methods* **11**(2), 117. <https://doi.org/10.1038/nmeth.2807>
 - **Tufte, E. R. (1990).** *Envisioning Information.* Graphics Press.
 - **Tufte, E. R. (2001).** *The Visual Display of Quantitative Information* (2nd ed.). Graphics Press.
 - **Tufte, E. R. (2006).** *Beautiful Evidence.* Graphics Press.
