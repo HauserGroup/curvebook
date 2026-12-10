@@ -2,7 +2,7 @@
 //! import/export, `ImportLinkSpec` pipeline execution, tidy `ResultSheet` exports, and
 //! clean-room `.pzfx` / `.prism` adapters.
 //!
-//! Layer L3 file-format crate. Governing spec: `docs/evidence/file-formats.md` and
+//! Layer L3 file-format crate. Governing spec: `docs/file-formats.md` and
 //! `docs/implementation/data-tables-and-transforms.md`.
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
@@ -65,18 +65,17 @@ pub use plate::{
 };
 pub use preamble::{PreambleInfo, build_preamble_info_sheet, extract_preamble_info, parse_preamble_constant_value, try_parse_preamble_kv};
 pub use prism::{
-    ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisMappingRow, AnalysisVerificationStatus, ArchiveExportOptions, ArchiveExportReport,
-    CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS, CachedAnalysisReference, CachedBound, CachedPairwiseLink, CachedPairwiseRef, CachedResultDiagnostic,
-    CachedScalarDiff, CachedScalarLink, CachedScalarRef, CachedTransformTable, CorpusDesignEvidence, CrosswalkComparison, DesignTail,
-    ExternalDataSetPositions, ImportedAnalysisFallback, MAX_EXTERNAL_INDEX_SHEET_ATTRS, MAX_EXTERNAL_INDEX_SHEET_REFS,
-    MIN_VERIFIED_DESIGN_AGREEMENT_DEN, MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES,
-    PromotedAnalysisRef, REBUILT_GRAPH_WARNING_LABEL, TranslatedAnalysis, VERIFIED_ANALYSIS_DESIGNS, VerifiedAnalysisDesign, cached_values_for_link,
-    check_control_in_selection, check_source_sheet_option_compatibility, compare_recomputed_against_cached_results,
-    compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, export_prism_bytes,
-    export_prism_bytes_experimental, export_prism_bytes_with_options, extract_analysis_design_key, extract_cached_analysis_reference,
-    extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes,
-    import_prism_bytes_with_limits, load_cached_transform_table, preflight_archive_export, primary_input_data_sheet_uid, resolve_selected_data_sets,
-    translate_analysis_parameters,
+    ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisMappingRow, AnalysisVerificationStatus, ArchiveExportReport, CACHED_PAIRWISE_LINKS,
+    CACHED_SCALAR_LINKS, CachedAnalysisReference, CachedBound, CachedPairwiseLink, CachedPairwiseRef, CachedResultDiagnostic, CachedScalarDiff,
+    CachedScalarLink, CachedScalarRef, CachedTransformTable, CorpusDesignEvidence, CrosswalkComparison, DesignTail, ExternalDataSetPositions,
+    ImportedAnalysisFallback, MAX_EXTERNAL_INDEX_SHEET_ATTRS, MAX_EXTERNAL_INDEX_SHEET_REFS, MIN_VERIFIED_DESIGN_AGREEMENT_DEN,
+    MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES, PromotedAnalysisRef, REBUILT_GRAPH_WARNING_LABEL,
+    TranslatedAnalysis, VERIFIED_ANALYSIS_DESIGNS, VerifiedAnalysisDesign, cached_values_for_link, check_control_in_selection,
+    check_source_sheet_option_compatibility, compare_recomputed_against_cached_results, compare_recomputed_against_reference,
+    compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, export_prism_bytes, extract_analysis_design_key,
+    extract_cached_analysis_reference, extract_cached_analysis_reference_with_params, find_analysis_mapping, find_verified_analysis_design,
+    import_prism_bytes, import_prism_bytes_with_limits, load_cached_transform_table, preflight_archive_export, primary_input_data_sheet_uid,
+    resolve_selected_data_sets, translate_analysis_parameters,
 };
 pub use pzfx::export_pzfx_file;
 pub use pzfx::{

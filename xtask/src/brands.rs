@@ -110,7 +110,7 @@ const COMPARISON_ALLOWED_TEXT_PHRASES: &[(&str, usize)] = &[
 ];
 const COMPARISON_ALLOWED_META_PHRASES: &[(&str, usize)] =
     &[("CurveBook vs. GraphPad Prism", 1), ("free, open-source, offline alternative to GraphPad Prism", 2)];
-const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export.rs";
+const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export/mod.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
     "png jpg jpeg gif webp bmp tif tiff ico icns avif svgz pdf eps icc icm cur ani ase aco ttf otf ttc woff woff2 eot pfb mp4 wav mp3";
@@ -899,11 +899,15 @@ pub(crate) fn scan_binary_or_svg_asset_metadata_checked(display_path: &str, byte
     Ok(hits)
 }
 
+fn strip_prism_format_module_leaf(path: &str) -> Option<&str> {
+    let leaf = path.strip_prefix("crates/format/src/prism/")?;
+    let leaf = leaf.strip_prefix("export/").unwrap_or(leaf);
+    (!leaf.is_empty() && !leaf.contains('/') && leaf.ends_with(".rs") && leaf != ".rs").then_some(leaf)
+}
+
 fn is_prism_format_module_path(path: &str) -> bool {
     let t = norm_rel(path);
-    t == "crates/format/src/prism.rs"
-        || t.strip_prefix("crates/format/src/prism/")
-            .is_some_and(|leaf| !leaf.is_empty() && !leaf.contains('/') && leaf.ends_with(".rs") && leaf != ".rs")
+    t == "crates/format/src/prism.rs" || strip_prism_format_module_leaf(&t).is_some()
 }
 
 fn scan_tracked_path_name(path: &str, out: &mut Vec<BrandHit>) {
@@ -916,12 +920,7 @@ fn scan_tracked_path_name(path: &str, out: &mut Vec<BrandHit>) {
     if is_crates_or_apps_path(&norm) {
         collect_line_words(path, 1, &norm, &ADAPTED_WORDS, PrismPolicy::Strict, &mut scratch, out);
     }
-    if let Some(leaf) = norm.strip_prefix("crates/format/src/prism/")
-        && !leaf.is_empty()
-        && !leaf.contains('/')
-        && leaf.ends_with(".rs")
-        && leaf != ".rs"
-    {
+    if let Some(leaf) = strip_prism_format_module_leaf(&norm) {
         collect_line_words(path, 1, leaf, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
     } else {
         let pol = if norm == "crates/format/src/prism.rs" { PrismPolicy::AllowExactBarePrism } else { PrismPolicy::Strict };
@@ -2573,7 +2572,7 @@ mod tests {
             pub fn export_prism_bytes() -> &'static str { exporter_by_format(\"prism\") }\n\
             pub const CMD_KEY: &str = \"cmd.project.exportPrism\";\n\
             pub const TEST_OP: &str = \"export_prism_bytes failed\";\n";
-        assert!(scan("crates/format/src/prism/export.rs", export_rust).is_empty(), "canonical exportPrism Rust code must pass");
+        assert!(scan("crates/format/src/prism/export/mod.rs", export_rust).is_empty(), "canonical exportPrism Rust code must pass");
         assert!(
             !scan("crates/format/src/prism/import.rs", "const K: &str = \"minPrismVersion\";\n").is_empty(),
             "minPrismVersion wire key must be restricted to prism/export.rs"

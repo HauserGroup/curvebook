@@ -8,7 +8,7 @@ use curvebook_doc::MAX_ROWS;
 use curvebook_palette::Rgba8;
 
 use crate::error::FormatError;
-use crate::richtext::{escape_inline_markup_text, parse_hex_color, parse_iso8601_calendar_date};
+use crate::richtext::{escape_inline_markup_text, parse_color_with_palette, parse_iso8601_calendar_date};
 use crate::zip::ZipIndex;
 
 /// Maximum cumulative `(start, end)` row-index intervals accepted from `cellAttributes` within a
@@ -1229,53 +1229,7 @@ pub(crate) fn parse_note_position(val: Option<&serde_json::Value>) -> Option<(f6
 /// Parse neutral hex, `rgb(...)`, `rgba(...)`, or W3C named color tags into [`Rgba8`].
 #[must_use]
 pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("transparent")
-        || trimmed.eq_ignore_ascii_case("auto")
-        || trimmed.eq_ignore_ascii_case("clear")
-    {
-        return None;
-    }
-    if let Some(hex) = trimmed.strip_prefix('#').or_else(|| trimmed.strip_prefix("0x")).or_else(|| trimmed.strip_prefix("0X")) {
-        return parse_hex_color(hex);
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if let Some(inner) = lower.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<u8> = inner.split(',').filter_map(|p| p.trim().parse::<u8>().ok()).collect();
-        if let (Some(&r), Some(&g), Some(&b)) = (parts.first(), parts.get(1), parts.get(2))
-            && parts.len() == 3
-        {
-            return Some(Rgba8::rgb(r, g, b));
-        }
-        return None;
-    }
-    if let Some(inner) = lower.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 4
-            && let (Ok(r), Ok(g), Ok(b)) = (
-                parts.first().copied().unwrap_or("").parse::<u8>(),
-                parts.get(1).copied().unwrap_or("").parse::<u8>(),
-                parts.get(2).copied().unwrap_or("").parse::<u8>(),
-            )
-        {
-            let a_str = parts.get(3).copied().unwrap_or("");
-            let a = if let Ok(a_f) = a_str.parse::<f64>()
-                && a_f.is_finite()
-                && (0.0..=1.0).contains(&a_f)
-            {
-                (a_f * 255.0).round() as u8
-            } else if let Ok(a_u8) = a_str.parse::<u8>() {
-                a_u8
-            } else {
-                return None;
-            };
-            return Some(Rgba8::rgba(r, g, b, a));
-        }
-        return None;
-    }
-    match lower.as_str() {
+    parse_color_with_palette(raw, true, |key| match key {
         "red" => Some(Rgba8::rgb(220, 38, 38)),
         "orange" => Some(Rgba8::rgb(234, 88, 12)),
         "yellow" => Some(Rgba8::rgb(234, 179, 8)),
@@ -1288,5 +1242,5 @@ pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
         "black" => Some(Rgba8::rgb(0, 0, 0)),
         "white" => Some(Rgba8::rgb(255, 255, 255)),
         _ => None,
-    }
+    })
 }

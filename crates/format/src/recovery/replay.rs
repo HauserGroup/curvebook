@@ -273,7 +273,7 @@ pub(super) fn recover_journal_contents<B: JournalBackend>(backend: &mut B, limit
 
     let total_discarded = parsed.discarded_corrupt_tail_lines.saturating_add(parsed.discarded_corrupt_interior_lines);
     let remaining_journal_bytes = if total_discarded > 0 || stripped_covered_records {
-        let cleaned_bytes = build_cleaned_journal_bytes(&seqs, &kept_crcs, &commands)?;
+        let cleaned_bytes = build_cleaned_journal_bytes(&seqs, &kept_crcs, &commands, parsed.total_bytes)?;
         let len = cleaned_bytes.len();
         backend.replace_journal_bytes_atomic(&cleaned_bytes)?;
         len

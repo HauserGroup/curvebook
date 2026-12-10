@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    AnalysisKind, CURRENT_SCHEMA_VERSION, DataSheet, GraphAnnotation, HookSource, LayoutItem, NamedCheckpoint, NormalizeAnchor, ParameterScope,
-    ProjectDocument, SheetId, TransformAnalysisSpec, ValidationMode, error::MAX_SHEET_ID_BYTES, extract_template_hooks, sha256_bytes,
-    truncate_utf8_to_bytes, validate_title, validate_title_with_mode,
+    AnalysisKind, AxisSpec, BracketLabelMode, CURRENT_SCHEMA_VERSION, DataSheet, GraphAnnotation, HookSource, LayoutItem, NamedCheckpoint,
+    NormalizeAnchor, ParameterScope, ProjectDocument, SheetId, SimulationMode, TransformAnalysisSpec, ValidationMode, error::MAX_SHEET_ID_BYTES,
+    extract_template_hooks, sha256_bytes, truncate_utf8_to_bytes, validate_title, validate_title_with_mode,
 };
 
 use crate::error::FormatError;
@@ -373,6 +373,17 @@ fn break_hook_edge_in_result_sheets(doc: &mut ProjectDocument, src_id: &SheetId,
             }
             None
         }
+        AnalysisKind::Transform(TransformAnalysisSpec::Simulate { simulation_mode: Some(SimulationMode::Column(col_sim)), .. }) => {
+            for (idx, slot) in col_sim.hooked_means.iter_mut().enumerate() {
+                if let Some(hook) = slot.as_ref()
+                    && resolve_hook_target(hook, paired_info.as_ref()).as_ref() == Some(dst_id)
+                {
+                    *slot = None;
+                    return Some(format!("broke circular ColumnSimulationSpec::hooked_means[{idx}] HookSource from `{src_id}` to `{dst_id}`"));
+                }
+            }
+            None
+        }
         AnalysisKind::NonlinearRegression(fit) => {
             for rule in &mut fit.parameter_rules {
                 if let ParameterScope::HookedConstant(hook) = &rule.scope
@@ -383,24 +394,66 @@ fn break_hook_edge_in_result_sheets(doc: &mut ProjectDocument, src_id: &SheetId,
                     return Some(format!("broke circular ParameterScope::HookedConstant(`{param_name}`) HookSource from `{src_id}` to `{dst_id}`"));
                 }
             }
+            if let Some(dist) = &mut fit.plot_distribution {
+                for (idx, slot) in dist.parameter_hooks.iter_mut().enumerate() {
+                    if let Some(hook) = slot.as_ref()
+                        && resolve_hook_target(hook, paired_info.as_ref()).as_ref() == Some(dst_id)
+                    {
+                        *slot = None;
+                        return Some(format!(
+                            "broke circular TheoreticalDistributionSpec::parameter_hooks[{idx}] HookSource from `{src_id}` to `{dst_id}`"
+                        ));
+                    }
+                }
+            }
             None
         }
         _ => None,
     }
 }
 
+fn strip_axis_hooks_targeting(axis: &mut AxisSpec, target_id: &SheetId, info_id: Option<&SheetId>) -> usize {
+    let mut removed = strip_template_hooks_targeting(&mut axis.title, target_id, info_id);
+    for tick in &mut axis.additional_ticks {
+        if let Some(label) = &mut tick.label {
+            removed += strip_template_hooks_targeting(label, target_id, info_id);
+        }
+    }
+    for thr in &mut axis.thresholds {
+        if let Some(label) = &mut thr.label {
+            removed += strip_template_hooks_targeting(label, target_id, info_id);
+        }
+    }
+    removed
+}
+
 fn break_hook_edge_in_graph_sheets(doc: &mut ProjectDocument, src_id: &SheetId, dst_id: &SheetId, default_info: Option<&SheetId>) -> Option<String> {
+    let paired_info = {
+        let gs = doc.graph_sheets.iter().find(|g| &g.id == src_id)?;
+        paired_info_for_result(doc, Some(&gs.spec.primary_source_sheet_id), default_info)
+    };
     let gs = doc.graph_sheets.iter_mut().find(|g| &g.id == src_id)?;
+    let info_ref = paired_info.as_ref();
     let mut removed = 0usize;
-    removed += strip_template_hooks_targeting(&mut gs.spec.title, dst_id, default_info);
-    removed += strip_template_hooks_targeting(&mut gs.spec.x_axis.title, dst_id, default_info);
-    removed += strip_template_hooks_targeting(&mut gs.spec.y_axis.title, dst_id, default_info);
+    removed += strip_template_hooks_targeting(&mut gs.spec.title, dst_id, info_ref);
+    removed += strip_axis_hooks_targeting(&mut gs.spec.x_axis, dst_id, info_ref);
+    removed += strip_axis_hooks_targeting(&mut gs.spec.y_axis, dst_id, info_ref);
     if let Some(y2) = &mut gs.spec.y2_axis {
-        removed += strip_template_hooks_targeting(&mut y2.title, dst_id, default_info);
+        removed += strip_axis_hooks_targeting(y2, dst_id, info_ref);
+    }
+    for series in &mut gs.spec.series {
+        if let Some(label) = &mut series.legend_label {
+            removed += strip_template_hooks_targeting(label, dst_id, info_ref);
+        }
+    }
+    for cmp in &mut gs.spec.comparisons {
+        if let BracketLabelMode::Custom(label) = &mut cmp.label_mode {
+            removed += strip_template_hooks_targeting(label, dst_id, info_ref);
+        }
     }
     for ann in &mut gs.spec.annotations {
         if let GraphAnnotation::TextBox { markdown, .. } = ann {
-            removed += strip_template_hooks_targeting(markdown, dst_id, default_info);
+            removed += strip_template_hooks_targeting(markdown, dst_id, info_ref);
         }
     }
     if removed > 0 { Some(format!("removed {removed} circular inline HookSource token(s) in graph `{src_id}` targeting `{dst_id}`")) } else { None }

@@ -105,12 +105,25 @@ pub(super) fn encode_journal_op_ndjson_line(seq: u64, command_json: &serde_json:
     Ok(line)
 }
 
-pub(super) fn build_cleaned_journal_bytes(seqs: &[u64], crcs: &[u32], commands: &[serde_json::Value]) -> Result<Vec<u8>, FormatError> {
-    let mut out = Vec::new();
+#[derive(Serialize)]
+struct BorrowedJournalOpRecord<'a> {
+    format_version: u32,
+    seq: u64,
+    crc32: u32,
+    command_json: &'a serde_json::Value,
+}
+
+pub(super) fn build_cleaned_journal_bytes(
+    seqs: &[u64],
+    crcs: &[u32],
+    commands: &[serde_json::Value],
+    capacity_hint: usize,
+) -> Result<Vec<u8>, FormatError> {
+    let mut out = Vec::with_capacity(capacity_hint);
     for ((&seq, &crc32), command_json) in seqs.iter().zip(crcs.iter()).zip(commands.iter()) {
-        let record = JournalOpRecord { format_version: CURRENT_JOURNAL_VERSION, seq, crc32, command_json: command_json.clone() };
-        let line = record.to_ndjson_line()?;
-        out.extend_from_slice(line.as_bytes());
+        let record = BorrowedJournalOpRecord { format_version: CURRENT_JOURNAL_VERSION, seq, crc32, command_json };
+        serde_json::to_writer(&mut out, &record)?;
+        out.push(b'\n');
     }
     Ok(out)
 }

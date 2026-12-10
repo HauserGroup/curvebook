@@ -15,7 +15,10 @@ use curvebook_doc::{ConstantValue, FloatingNote};
 use curvebook_palette::Rgba8;
 
 use crate::error::FormatError;
-use crate::richtext::{parse_hex_color, parse_iso8601_calendar_date, push_escaped_markup_text};
+use crate::richtext::{
+    contains_curvebook_markup_tag, escape_literal_curvebook_tags, nearest_named_color, parse_color_with_palette, parse_iso8601_calendar_date,
+    push_escaped_markup_text,
+};
 use crate::xml::{XmlElement, XmlNode, XmlWriter, normalize_xml10_line_endings};
 
 const MAX_RICHTEXT_DEPTH: usize = 128;
@@ -185,84 +188,104 @@ pub(crate) struct ConvertedRichText {
 
 /// Convert a `.pzfx` XML rich-text element (such as `<Title>`, `<d>`, or `<Note>`) into both
 /// `curvebook-text` inline markup and an unstyled Unicode plain-text fallback.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn convert_pzfx_rich_text(el: &XmlElement) -> ConvertedRichText {
-    let mut star_count = 0_usize;
-    let mut dollar_count = 0_usize;
-    count_trigger_chars(el, false, 0, &mut star_count, &mut dollar_count);
+    convert_pzfx_rich_text_inner(el, true)
+}
+
+fn convert_pzfx_rich_text_inner(el: &XmlElement, build_markup_when_unformatted: bool) -> ConvertedRichText {
+    if el.children.is_empty() {
+        return ConvertedRichText { markup: String::new(), plain: String::new(), has_formatting: false };
+    }
+    if !build_markup_when_unformatted && let [XmlNode::Text(raw)] = el.children.as_slice() {
+        return ConvertedRichText { markup: String::new(), plain: raw.clone(), has_formatting: false };
+    }
 
     let mut conv = RichTextConverter { tokens: Vec::new(), plain: String::new(), has_formatting: false };
     let initial = FontContext::default();
     conv.visit_children(&el.children, initial, 0);
 
-    let escape_stars = star_count >= 2;
-    let escape_dollars = dollar_count >= 2;
-    let mut markup = String::new();
-    for (idx, token) in conv.tokens.iter().enumerate() {
-        match token {
-            RtToken::Open(tag) | RtToken::Close(tag) => markup.push_str(tag),
-            RtToken::Text(text) => {
-                let has_following =
-                    conv.tokens.get(idx + 1..).is_some_and(|rest| rest.iter().any(|next| matches!(next, RtToken::Open(_) | RtToken::Text(_))));
-                push_escaped_markup_text(&mut markup, text, escape_stars, escape_dollars, has_following);
+    // Defer building `markup` unless formatting tags were actually encountered or caller requested it (`CB-561`).
+    let markup = if conv.has_formatting || build_markup_when_unformatted {
+        let mut star_count = 0_usize;
+        let mut dollar_count = 0_usize;
+        count_trigger_chars(el, false, 0, &mut star_count, &mut dollar_count);
+        let escape_stars = star_count >= 2;
+        let escape_dollars = dollar_count >= 2;
+        let mut buf = String::with_capacity(conv.plain.len());
+        for (idx, token) in conv.tokens.iter().enumerate() {
+            match token {
+                RtToken::Open(tag) | RtToken::Close(tag) => buf.push_str(tag),
+                RtToken::Text(text) => {
+                    let has_following =
+                        conv.tokens.get(idx + 1..).is_some_and(|rest| rest.iter().any(|next| matches!(next, RtToken::Open(_) | RtToken::Text(_))));
+                    push_escaped_markup_text(&mut buf, text, escape_stars, escape_dollars, has_following);
+                }
             }
         }
-    }
+        buf
+    } else {
+        String::new()
+    };
 
     ConvertedRichText { markup, plain: conv.plain, has_formatting: conv.has_formatting }
 }
 
+/// Convert a `.pzfx` XML rich-text element into `(plain_text, markup_text)` in a single pass (`CB-561`).
+#[must_use]
+pub(crate) fn pzfx_element_to_plain_and_markup(el: &XmlElement) -> (String, String) {
+    if el.children.is_empty() {
+        return (String::new(), String::new());
+    }
+    if let [XmlNode::Text(raw)] = el.children.as_slice() {
+        let markup = if contains_curvebook_markup_tag(raw) { escape_literal_curvebook_tags(raw) } else { raw.clone() };
+        return (raw.clone(), markup);
+    }
+    let converted = convert_pzfx_rich_text_inner(el, false);
+    let markup = if converted.has_formatting {
+        converted.markup
+    } else if contains_curvebook_markup_tag(&converted.plain) {
+        escape_literal_curvebook_tags(&converted.plain)
+    } else {
+        converted.plain.clone()
+    };
+    (converted.plain, markup)
+}
+
 /// Convert a `.pzfx` XML rich-text element into `curvebook-text` inline markup when formatting
 /// is present, or clean Unicode plain text otherwise (escaping literal CurveBook inline tags so
-/// unformatted text like `a<b>x</b>` never promotes to formatting on export).
+/// unformatted text like `a<b>x</b>`, `<u>flag</u>`, or `<color=#FF0000>alert</color>` never
+/// promotes to formatting on render/export, `CB-519`, `CB-561`).
 #[must_use]
 pub(crate) fn pzfx_element_to_markup(el: &XmlElement) -> String {
-    let converted = convert_pzfx_rich_text(el);
+    if el.children.is_empty() {
+        return String::new();
+    }
+    if let [XmlNode::Text(raw)] = el.children.as_slice() {
+        return if contains_curvebook_markup_tag(raw) { escape_literal_curvebook_tags(raw) } else { raw.clone() };
+    }
+    let converted = convert_pzfx_rich_text_inner(el, false);
     if converted.has_formatting {
         converted.markup
-    } else if tokenize_balanced_inline_markup(&converted.plain).is_some() {
-        escape_literal_inline_tags(&converted.plain)
+    } else if contains_curvebook_markup_tag(&converted.plain) {
+        escape_literal_curvebook_tags(&converted.plain)
     } else {
         converted.plain
     }
-}
-
-fn escape_literal_inline_tags(plain: &str) -> String {
-    let mut out = String::with_capacity(plain.len());
-    let mut pos = 0_usize;
-    while pos < plain.len() {
-        let Some(rest) = plain.get(pos..) else {
-            break;
-        };
-        if let Some(after_slash) = rest.strip_prefix('\\')
-            && (after_slash.starts_with('\\') || parse_inline_tag_prefix(after_slash).is_some())
-        {
-            out.push_str(r"\\");
-            pos += 1;
-            continue;
-        }
-        if let Some((_, _, tag_len)) = parse_inline_tag_prefix(rest)
-            && let Some(tag_text) = rest.get(..tag_len)
-        {
-            out.push('\\');
-            out.push_str(tag_text);
-            pos += tag_len;
-            continue;
-        }
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
-        out.push(ch);
-        pos += ch.len_utf8();
-    }
-    out
 }
 
 /// Convert a `.pzfx` XML rich-text element into unstyled Unicode plain text (decoding
 /// `<Font Face="Symbol">` runs and converting `<br/>` to `\n`).
 #[must_use]
 pub(crate) fn pzfx_element_to_plain_text(el: &XmlElement) -> String {
-    convert_pzfx_rich_text(el).plain
+    if el.children.is_empty() {
+        return String::new();
+    }
+    if let [XmlNode::Text(raw)] = el.children.as_slice() {
+        return raw.clone();
+    }
+    convert_pzfx_rich_text_inner(el, false).plain
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -683,23 +706,7 @@ pub(crate) fn parse_pzfx_constant_date(raw: &str) -> Option<ConstantValue> {
 /// `rgba(r,g,b,a)`, and neutral W3C CSS / X11 colour names.
 #[must_use]
 pub(crate) fn parse_pzfx_color(raw: &str) -> Option<Rgba8> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        return parse_hex_color(hex);
-    }
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-        return parse_hex_color(hex);
-    }
-    if let Some(rgba) = parse_rgb_functional(trimmed) {
-        return Some(rgba);
-    }
-
-    let key: String = trimmed.chars().filter(|ch| ch.is_ascii_alphanumeric()).map(|ch| ch.to_ascii_lowercase()).collect();
-    lookup_named_color(&key)
+    parse_color_with_palette(raw, false, lookup_named_color)
 }
 
 /// Extract an optional colour (`ColorTag` or `Color` attribute) from a `.pzfx` XML element.
@@ -732,16 +739,7 @@ pub(crate) fn color_to_pzfx_highlighted(color: Rgba8) -> (&'static str, bool) {
     if let Some((idx, _)) = HIGHLIGHT_PALETTE.iter().find(|(_, swatch)| *swatch == color) {
         return (*idx, true);
     }
-    let mut best_idx = "1";
-    let mut best_dist = u32::MAX;
-    for &(idx, swatch) in &HIGHLIGHT_PALETTE {
-        let dist = rgb_distance_sq(color, swatch);
-        if dist < best_dist {
-            best_dist = dist;
-            best_idx = idx;
-        }
-    }
-    (best_idx, false)
+    (nearest_named_color(color, &HIGHLIGHT_PALETTE, "1"), false)
 }
 
 /// Map a [`FloatingNote::fill_color`] to one of the four corpus-observed `FloatingNote@Color`
@@ -751,44 +749,7 @@ pub(crate) fn color_to_pzfx_floating_note_name(color: Rgba8) -> &'static str {
     if color == FloatingNote::DEFAULT_FILL {
         return "Yellow";
     }
-    let mut best_name = "Yellow";
-    let mut best_dist = u32::MAX;
-    for &(name, swatch) in &FLOATING_NOTE_COLORS {
-        let dist = rgb_distance_sq(color, swatch);
-        if dist < best_dist {
-            best_dist = dist;
-            best_name = name;
-        }
-    }
-    best_name
-}
-
-fn rgb_distance_sq(a: Rgba8, b: Rgba8) -> u32 {
-    let dr = i32::from(a.r) - i32::from(b.r);
-    let dg = i32::from(a.g) - i32::from(b.g);
-    let db = i32::from(a.b) - i32::from(b.b);
-    (dr * dr + dg * dg + db * db) as u32
-}
-
-fn parse_rgb_functional(trimmed: &str) -> Option<Rgba8> {
-    let lower = trimmed.to_ascii_lowercase();
-    if let Some(inner) = lower.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-        let mut parts = inner.split(',').map(|p| p.trim().parse::<u8>().ok());
-        let (r, g, b) = (parts.next()??, parts.next()??, parts.next()??);
-        if parts.next().is_some() {
-            return None;
-        }
-        return Some(Rgba8::rgb(r, g, b));
-    }
-    if let Some(inner) = lower.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
-        let mut parts = inner.split(',').map(|p| p.trim().parse::<u8>().ok());
-        let (r, g, b, a) = (parts.next()??, parts.next()??, parts.next()??, parts.next()??);
-        if parts.next().is_some() {
-            return None;
-        }
-        return Some(Rgba8::rgba(r, g, b, a));
-    }
-    None
+    nearest_named_color(color, &FLOATING_NOTE_COLORS, "Yellow")
 }
 
 fn lookup_named_color(key: &str) -> Option<Rgba8> {
