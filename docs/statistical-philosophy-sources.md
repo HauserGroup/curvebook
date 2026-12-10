@@ -26,6 +26,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Cumming et al. 2007 | Journal version, *Journal of Cell Biology* 177(1), feature article. Read in full apart from the reference list. To return to: p. 8 (rule 1, legends say what the bars are), p. 9 (rule 3, no error bars or *P* values on a single "representative" experiment), and pp. 9–11, Figs. 5–6 (overlap rules) for the figure spec. | 7–11 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; formulas and per-figure results skimmed, supplement not read. To return to: pp. 9–10 (against Brown–Forsythe's *F*\*; when Welch's *W* loses power; small skewed samples) for the register of defaults. | 1–12 |
+| Gelman & Carlin 2014 | Journal version, *Perspectives on Psychological Science* 9(6). Read in full, including the notes and appendix code. | 641–651 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
@@ -168,6 +169,17 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 | Open question 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
 | Open question 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
 | Open question 1 | — | CurveBook's heteroscedastic option reports Brown–Forsythe's *F*\* and Welch's *W* together (`OneWayMethod::BrownForsytheAndWelch`), although the paper advises against *F*\*; showing two tests of one hypothesis also lets a user report the one that reached significance. | ours |
+
+## Gelman & Carlin (2014), "Beyond power calculations"
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP5.8 | pp. 642–643, Fig. 1 | A design analysis takes an effect size from outside the data and computes the power, the probability that a significant estimate has the wrong sign (Type S), and the expected factor by which it overstates the effect (exaggeration ratio). | stated |
+| SP5.8 | p. 642; p. 649 | The analysis can be run after the data are in, and is most informative then for significant results, but only with an effect size from external information; one estimated from the same data adds nothing. | stated |
+| SP5.8, SPA16 | p. 642 | Effect sizes from pilot data or earlier small studies tend to be overestimates, so planning with them leads to studies that are too small. | stated |
+| SP1.4, SPA16 | pp. 643–644, Fig. 2 | Well below 50 % power, significant estimates are greatly exaggerated; below about 10 %, their sign is unreliable. At 80 % power the exaggeration is about 1.12. | figure |
+| SP1.4 | — | With 4 points per group and a true difference of 1 SD, power is under 20 % and significant estimates overstate the difference more than twofold on average (the paper's normal-approximation method, computed with SciPy). | ours |
+| Virtue V5 (deferred) | p. 648; p. 650, note 4 | Design calculations are one of the few places classical inference formally uses outside information; a Bayesian calculation would be more direct, but the benefit does not require Bayesian inference. | stated |
 
 ## Gelman & Hennig (2017)
 

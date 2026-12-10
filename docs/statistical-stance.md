@@ -157,7 +157,7 @@ Each position says what CurveBook believes, what that means in the program, what
 **Costs.** Generated text is more hedged than some users would like. A design analysis needs a plausible effect size from outside the data, which is the hard part and is the user's to supply. Gelman & Carlin offer their calculation as a demonstration rather than for routine use, which is why CurveBook puts it in planning and not on every result.
 
 **Grounds.** §1.2 ("Modest"); `SP1.3`, `SP1.4`, `SP3.4`, `SP5.2`; Benjamini et al. (2021); Cumming et al. (2007); Gelman & Carlin (2014), pp. 642–643 (design analysis, Type S and M, use after the data only with an external effect size) and p. 649 (an effect size taken from the same data adds nothing).
-**Today.** The power tool gives exact power, sample size, and minimum detectable effect for nine test families, but no Type S error or exaggeration ratio (roadmap `R26.15`). No "observed power" computed from a result was found. Gelman & Carlin (2014) has been read but not yet triaged into the Statistical Philosophy.
+**Today.** The power tool gives exact power, sample size, and minimum detectable effect for nine test families, but no Type S error or exaggeration ratio (roadmap `R26.15`). No "observed power" computed from a result was found. Gelman & Carlin (2014) is triaged into the Statistical Philosophy (`SP1.4`, `SP5.8`, `SPA16`).
 
 ### P8 Every result is a record
 

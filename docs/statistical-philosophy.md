@@ -172,6 +172,7 @@ The papers behind these foundations describe practices that weaken published res
 | `SPA13` | Removing outlying points before establishing that they are errors, then testing what is left | Aguinis et al. (2013); Gelman & Loken (2013) | `SP4.2`, `SP6.3`, `SP6.4`; open question 3 |
 | `SPA14` | Reporting only the comparisons that reached significance | Gelman & Loken (2013); Benjamini et al. (2021) | `SP3.8` |
 | `SPA15` | Reading a non-significant result as evidence of no effect, including through power computed afterwards | Gigerenzer (2018); Hoenig & Heisey (2001); Greenland et al. (2016) | `SP5.2`, `SP5.8` |
+| `SPA16` | Taking a significant estimate from a small study at face value, or using it as the effect size to plan the next study | Gelman & Carlin (2014) | `SP1.4`, `SP5.8` |
 
 ---
 
@@ -265,6 +266,7 @@ These need a decision before the Statistical Philosophy becomes a reference. Eac
 - **Cumming, G., Fidler, F. & Vaux, D. L. (2007).** Error bars in experimental biology. *Journal of Cell Biology* **177**(1), 7–11. <https://doi.org/10.1083/jcb.200611141>
 - **Delacre, M., Lakens, D. & Leys, C. (2017).** Why psychologists should by default use Welch's *t*-test instead of Student's *t*-test. *International Review of Social Psychology* **30**(1), 92–101. <https://doi.org/10.5334/irsp.82>
 - **Delacre, M., Leys, C., Mora, Y. L. & Lakens, D. (2019).** Taking parametric assumptions seriously: arguments for the use of Welch's *F*-test instead of the classical *F*-test in one-way ANOVA. *International Review of Social Psychology* **32**(1), 13. <https://doi.org/10.5334/irsp.198>
+- **Gelman, A. & Carlin, J. (2014).** Beyond power calculations: assessing Type S (sign) and Type M (magnitude) errors. *Perspectives on Psychological Science* **9**(6), 641–651. <https://doi.org/10.1177/1745691614551642>
 - **Gelman, A. & Hennig, C. (2017).** Beyond subjective and objective in statistics (with discussion). *Journal of the Royal Statistical Society: Series A (Statistics in Society)* **180**(4), 967–1033. <https://doi.org/10.1111/rssa.12276>
 - **Gelman, A. & Stern, H. (2006).** The difference between "significant" and "not significant" is not itself statistically significant. *The American Statistician* **60**(4), 328–331. <https://doi.org/10.1198/000313006X152649>
 - **Gelman, A. & Loken, E. (2013).** The garden of forking paths: Why multiple comparisons can be a problem, even when there is no "fishing expedition" or "p-hacking" and the research hypothesis was posited ahead of time. Unpublished manuscript, Department of Statistics, Columbia University, 14 November 2013. A shorter version was published as: Gelman, A. & Loken, E. (2014). The statistical crisis in science. *American Scientist* **102**(6), 460. <https://doi.org/10.1511/2014.111.460>
