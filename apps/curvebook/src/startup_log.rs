@@ -175,6 +175,16 @@ pub fn init_startup_log(path: PathBuf) {
     }
 }
 
+/// Return the parent directory of the configured startup log, or `None` when
+/// [`init_startup_log`] has not been called (for example under `CURVEBOOK_NO_PREFS=1`,
+/// `--headless-once`, or unit tests).
+#[must_use]
+pub fn log_dir() -> Option<PathBuf> {
+    let guard = log_state().lock_or_recover().ok()?;
+    let parent = guard.as_deref()?.parent()?;
+    (!parent.as_os_str().is_empty()).then(|| parent.to_path_buf())
+}
+
 /// Append a single timestamped diagnostic line `[<epoch_ms>] [<category>] <message>` to the
 /// configured startup log.
 ///
@@ -327,6 +337,7 @@ mod tests {
         clear_startup_log();
 
         // Must not panic or create any files.
+        assert_eq!(log_dir(), None);
         log_line("startup", "should be ignored when uninitialized");
     }
 
@@ -340,6 +351,7 @@ mod tests {
         assert!(!log_path.exists());
 
         init_startup_log(log_path.clone());
+        assert_eq!(log_dir(), log_path.parent().map(Path::to_path_buf));
         log_line("gpu", "line one\nline two\r\n\tline three");
 
         #[cfg(unix)]

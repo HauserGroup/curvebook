@@ -26,10 +26,16 @@ pub use crate::desktop_host::{
 };
 
 mod file_dialog_adapter;
+mod gpu_startup;
 mod intent_dispatch;
 mod scale_and_app;
 
 pub use file_dialog_adapter::RfdNativeFileDialogAdapter;
+#[cfg(test)]
+use gpu_startup::{
+    CURRENT_GPU_STARTUP_STATE_VERSION, GPU_STARTUP_STATE_FILE, GpuFallbackRung, GpuStartupLoadOutcome, GpuStartupSentinel, GpuStartupState,
+    load_gpu_startup_state, plan_gpu_startup, resolve_wgpu_backends, resolve_windows_wgpu_backends,
+};
 #[cfg(test)]
 pub(crate) use scale_and_app::configure_native_viewport_builder;
 use scale_and_app::show_native_graphics_error_dialog;
@@ -37,7 +43,8 @@ use scale_and_app::show_native_graphics_error_dialog;
 use scale_and_app::{
     AdapterCandidate, app_icon, build_wgpu_configuration, classify_wgpu_surface_status, format_graphics_init_diagnostic_for_platform,
     format_graphics_init_error, format_graphics_runtime_diagnostic, format_graphics_runtime_diagnostic_for_platform,
-    format_no_compatible_windows_adapter_error, is_macos_app_bundle_exe, queue_runtime_graphics_error, select_windows_adapter_index,
+    format_no_compatible_windows_adapter_error, is_macos_app_bundle_exe, queue_runtime_graphics_error, rank_windows_adapter_indices,
+    select_windows_adapter_index_with,
 };
 pub use scale_and_app::{
     NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,
@@ -90,6 +97,7 @@ pub struct CurveBookNativeApp {
     pending_workspace_layout_persist: bool,
     logic_ran_for_pass: bool,
     pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
+    gpu_startup_sentinel: Option<Arc<gpu_startup::GpuStartupSentinel>>,
     interactive_graphics_dialogs: bool,
     pending_os_open_files: crate::mac_menu::OsOpenFileQueue,
     #[cfg(target_os = "macos")]
@@ -198,6 +206,7 @@ impl CurveBookNativeApp {
             pending_workspace_layout_persist: false,
             logic_ran_for_pass: false,
             pending_device_lost: None,
+            gpu_startup_sentinel: None,
             interactive_graphics_dialogs: false,
             pending_os_open_files: crate::mac_menu::OsOpenFileQueue::new(),
             #[cfg(target_os = "macos")]
@@ -248,6 +257,15 @@ impl CurveBookNativeApp {
     fn with_device_lost_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>, interactive_dialogs: bool) -> Self {
         self.pending_device_lost = Some(slot);
         self.interactive_graphics_dialogs = interactive_dialogs;
+        self
+    }
+
+    fn with_gpu_startup_sentinel(mut self, sentinel: Arc<gpu_startup::GpuStartupSentinel>) -> Self {
+        if let Some(msg) = sentinel.compatibility_notice() {
+            self.graphics_device_notice =
+                Some(StatusNotice::new(NoticeSeverity::Warning, msg, None, Some(NoticeKey::Operation(String::from("graphics.compatibility_mode")))));
+        }
+        self.gpu_startup_sentinel = Some(sentinel);
         self
     }
 
