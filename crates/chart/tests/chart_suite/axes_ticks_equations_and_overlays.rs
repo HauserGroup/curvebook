@@ -7,8 +7,8 @@ use curvebook_chart::scales::{
     AxisOrientation, MAX_TICKS_PER_SEGMENT, ResolvedAxis, TickComputeConfig, TickKind, compute_axis_ticks_with_warnings, format_tick_rich,
 };
 use curvebook_chart::{
-    ChartScene, CompileOptions, PathCmd, ScenePrimitive, compile_graph, compile_graph_with_options, compile_layout, resolve_data_sheet,
-    resolve_data_sheet_or_upstream,
+    ChartScene, CompileOptions, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph, compile_graph_with_options, compile_layout,
+    resolve_data_sheet, resolve_data_sheet_or_upstream, resolve_data_sheet_or_upstream_with_warnings,
 };
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisSegment, AxisSpec, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle,
@@ -286,6 +286,74 @@ fn gap_01_03_dirty_embedded_result_tables_and_analyzable_data_omitted_with_warni
     assert!(resolve_data_sheet_or_upstream(&doc, &tr_id).is_some());
     let ok_scene = compile_graph(&xy_from_dirty, &doc).unwrap();
     assert_eq!(ok_scene.plotted_points.len(), 2);
+}
+
+#[test]
+fn resolve_upstream_warnings_imported_provenance_and_path2d_helpers() {
+    let mut doc = ProjectDocument::new("Upstream Resolve & Path2D").unwrap();
+    let mut col_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+    col_tbl.data_sets[0].cells[0][0] = Cell::number(5.0);
+    col_tbl.data_sets[0].cells[1][0] = Cell::number(7.0);
+    let col_ds = DataSheet::new("d-col", "Data", TableArchetype::Column(col_tbl)).unwrap();
+    doc.add_data_sheet(col_ds.clone()).unwrap();
+
+    let dirty_spec = AnalysisSpec::new("res-col-dirty", "d-col", AnalysisKind::DescriptiveStats(Default::default())).unwrap();
+    let mut dirty_res = ResultSheet::new(dirty_spec).unwrap();
+    dirty_res.status = ResultStatus::Dirty;
+    dirty_res.analyzable_data = Some(col_ds.clone());
+    doc.add_result_sheet(dirty_res).unwrap();
+
+    let mut warnings = Vec::new();
+    let dirty_id = SheetId::new("res-col-dirty");
+    assert!(resolve_data_sheet_or_upstream_with_warnings(&doc, &dirty_id, Some(&mut warnings)).is_none());
+    assert!(resolve_data_sheet_or_upstream_with_warnings(&doc, &dirty_id, Some(&mut warnings)).is_none());
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "pending_analysis_result");
+    assert!(warnings[0].message.contains("omitted stale analysis results"), "unexpected message: {}", warnings[0].message);
+
+    doc.result_sheet_mut(&dirty_id).unwrap().status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("bad") };
+    assert!(resolve_data_sheet_or_upstream_with_warnings(&doc, &dirty_id, Some(&mut warnings)).is_none());
+    assert!(resolve_data_sheet_or_upstream_with_warnings(&doc, &dirty_id, Some(&mut warnings)).is_none());
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings[1].code, "failed_result_sheet");
+    assert!(warnings[1].message.contains("omitted stale analysis results"), "unexpected message: {}", warnings[1].message);
+
+    let imported_spec = AnalysisSpec::new("res-imported-up", "d-col", AnalysisKind::DescriptiveStats(Default::default())).unwrap();
+    let mut imported_res = ResultSheet::new(imported_spec).unwrap();
+    imported_res.status = ResultStatus::UpToDate;
+    imported_res.provenance = curvebook_doc::ResultProvenance::Imported {
+        source_format: String::from("pzfx"),
+        original_kind_label: String::from("Descriptive"),
+        reason: String::from("imported"),
+    };
+    imported_res.analyzable_data = Some(col_ds);
+    doc.add_result_sheet(imported_res).unwrap();
+    let imported_id = SheetId::new("res-imported-up");
+    let before_warn_count = warnings.len();
+    assert!(
+        resolve_data_sheet_or_upstream_with_warnings(&doc, &imported_id, Some(&mut warnings)).is_none(),
+        "imported-provenance ResultSheet must be rejected even when status is UpToDate"
+    );
+    assert_eq!(warnings.len(), before_warn_count);
+
+    let poly_pt = Path2D::polygon(&[PointPt::new(1.0, 2.0), PointPt::new(4.0, 2.0), PointPt::new(2.5, 5.0)]);
+    let poly_xy = Path2D::polygon_xy(&[(1.0, 2.0), (4.0, 2.0), (2.5, 5.0)]);
+    assert_eq!(poly_pt, poly_xy);
+    assert!(Path2D::polygon(&[]).is_empty());
+    assert!(Path2D::polygon_xy(&[]).is_empty());
+    let shifted = poly_pt.translated(10.0, -3.0);
+    let mut in_place = poly_pt;
+    in_place.translate_in_place(10.0, -3.0);
+    assert_eq!(shifted, in_place);
+    assert_eq!(
+        shifted.commands,
+        vec![
+            PathCmd::MoveTo(PointPt::new(11.0, -1.0)),
+            PathCmd::LineTo(PointPt::new(14.0, -1.0)),
+            PathCmd::LineTo(PointPt::new(12.5, 2.0)),
+            PathCmd::Close,
+        ]
+    );
 }
 
 #[test]

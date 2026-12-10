@@ -328,8 +328,38 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, conf_
     }
 }
 
+fn spec_uses_predicted_y_irls(s: &NonlinearFitSpec) -> bool {
+    s.weighting_source == WeightingSource::PredictedY
+        && matches!(s.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
+        && matches!(s.method, FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. })
+}
+
+fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec, res: &ResultSheet) -> bool {
+    if !res.is_computed_up_to_date() {
+        return false;
+    }
+    if res
+        .checklist
+        .iter()
+        .any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m == "WithheldInPredictedYIrls" || m == "NotApplicableInPredictedYIrls"))
+    {
+        return true;
+    }
+    if spec_uses_predicted_y_irls(s) {
+        let has_numeric_ic = res.tabs.iter().find(|t| t.id == "nonlinear_gof").is_some_and(|gof| {
+            gof.row_labels
+                .iter()
+                .zip(&gof.rows)
+                .any(|(lbl, row)| (lbl == "AICc" || lbl == "BIC") && row.iter().any(|cell| matches!(cell, curvebook_doc::ResultCell::Number { .. })))
+        });
+        return !has_numeric_ic;
+    }
+    false
+}
+
 pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let mut blocks = Vec::new();
+    let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
     let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
     let mut fit_runs = vec![
         plain(format!("Data were fitted to the {model_name} model (")),
@@ -339,6 +369,11 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
     append_nonlinear_method_runs(&mut fit_runs, s, true);
     fit_runs.push(plain(". "));
     fit_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
+    if withheld_py_irls {
+        fit_runs.push(plain(
+            " Because fixed-weight IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld while GLS parameter standard errors and confidence intervals were retained.",
+        ));
+    }
     if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         fit_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
     }
@@ -368,7 +403,13 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
         && s.method != FitMethod::RobustCauchy
     {
         push_sep(&mut details);
-        details.extend(describe_model_comparison_question_manuscript(method, &question));
+        if withheld_py_irls {
+            details.push(plain(
+                "Model comparison was withheld because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood and uses model-dependent weights.",
+            ));
+        } else {
+            details.extend(describe_model_comparison_question_manuscript(method, &question));
+        }
     }
     if let Some((x_lo, x_hi)) = s.x_range_filter {
         push_sep(&mut details);
@@ -571,6 +612,7 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
     )));
 
     // 2. Objective function, ROUT outlier settings, weighting, and iterations
+    let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
     let mut obj_runs = Vec::new();
     append_nonlinear_method_runs(&mut obj_runs, s, false);
     let strictness_note = match s.convergence_strictness {
@@ -581,6 +623,11 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
     };
     obj_runs.push(plain(format!(" (maximum iterations = {}{strictness_note}). ", s.clamped_max_iters())));
     obj_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
+    if withheld_py_irls {
+        obj_runs.push(plain(
+            " Because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld (WithheldInPredictedYIrls) while GLS parameter standard errors and confidence intervals remain reported.",
+        ));
+    }
     if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         obj_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
     }
@@ -621,6 +668,10 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
         if s.method == FitMethod::RobustCauchy {
             extras.push(vec![plain(
                 "Model comparison was marked Not applicable (NotApplicableInRobustMode) because Robust (Cauchy) regression does not support least-squares F, AICc, or likelihood-ratio tests.",
+            )]);
+        } else if withheld_py_irls {
+            extras.push(vec![plain(
+                "Model comparison was withheld (NotApplicableInPredictedYIrls) because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood and uses model-dependent weights; F, AICc, and likelihood-ratio comparisons were not computed.",
             )]);
         } else {
             extras.push(describe_model_comparison_question_runs(method, &question, s.prefer_well_defined_fit));
@@ -663,7 +714,7 @@ fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) 
     match weighting {
         WeightingScheme::None => vec![plain("Equal weighting (unweighted, assuming uniform residual SD) was used.")],
         WeightingScheme::RelativeSquare if predicted => weighted(
-            "Observations were weighted by curve-predicted IRLS ",
+            "Observations were weighted by fixed-weight curve-predicted IRLS ",
             math_pm("1 / Y_curve^2", "1 / \\hat{Y}^2"),
             " (Carroll & Ruppert 1988; starting from an unweighted pass).",
         ),
@@ -671,7 +722,7 @@ fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) 
             weighted("Observations were weighted by ", math_same("1 / Y^2"), " (minimizing relative squared residuals for constant %CV scatter).")
         }
         WeightingScheme::Relative if predicted => weighted(
-            "Observations were weighted by curve-predicted IRLS ",
+            "Observations were weighted by fixed-weight curve-predicted IRLS ",
             math_pm("1 / |Y_curve|", "1 / |\\hat{Y}|"),
             " (Carroll & Ruppert 1988; starting from an unweighted pass).",
         ),
@@ -681,7 +732,7 @@ fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) 
         WeightingScheme::GeneralPowerY(k) if predicted => {
             let ks = format_exact_float(k);
             weighted(
-                "Observations were weighted by curve-predicted IRLS ",
+                "Observations were weighted by fixed-weight curve-predicted IRLS ",
                 math_pm(format!("1 / |Y_curve|^{ks}"), format!("1 / |\\hat{{Y}}|^{{{ks}}}")),
                 " (Carroll & Ruppert 1988).",
             )

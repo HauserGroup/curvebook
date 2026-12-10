@@ -1,6 +1,6 @@
 //! `cargo xtask bundle`: build release binaries and assemble `dist/CurveBook.app` on macOS.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use curvebook_platform::process::ProcessCommand;
@@ -63,10 +63,7 @@ fn assemble_validate_and_sign(root: &Path, app_dir: &Path, version: &str, sha: &
     let plist_path = contents.join("Info.plist");
     write_atomic(&plist_path, render_info_plist(&plist_tpl, version, sha).as_bytes()).map_err(|e| format!("write Info.plist: {e}"))?;
     validate_info_plist(&plist_path)?;
-    let release_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .map_or_else(|| root.join("target"), |p| if p.is_absolute() { p } else { root.join(p) })
-        .join("release");
+    let release_dir = crate::resolve_target_dir_from_env(root).join("release");
     for bin in ["curvebook", "curvebook-cli"] {
         let (src, dst) = (release_dir.join(bin), macos_dir.join(bin));
         std::fs::copy(&src, &dst).map_err(|e| format!("copy {}: {e}", src.display()))?;

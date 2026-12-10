@@ -422,8 +422,6 @@ fn rout_outlier_cells_migrate_v5_and_round_trip() {
 
 #[test]
 fn gap_06_05_levene_test_schema_v8_upgrades_v7_and_rejects_future_before_serde() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
-
     // 1. Persisting `AnalysisKind::LeveneTest` stamps both manifest and document with CURRENT_SCHEMA_VERSION and round-trips cleanly.
     let mut doc = ProjectDocument::new("Levene Schema V8").unwrap();
     doc.add_data_sheet(col_sheet("data-col", 3, 4)).unwrap();
@@ -471,7 +469,7 @@ fn gap_06_05_levene_test_schema_v8_upgrades_v7_and_rejects_future_before_serde()
         "expected UnsupportedSchemaVersion(8, 7), got {v7_reader_err:?}"
     );
 
-    // 3. A schema-v7 fixture (no LeveneTest) upgrades cleanly through `v7 -> v8` to `CURRENT_SCHEMA_VERSION == 8`.
+    // 3. A schema-v7 fixture (no LeveneTest) upgrades cleanly through `v7 -> v8..CURRENT_SCHEMA_VERSION`.
     let base_v7 = sample_dose_project();
     let mut v7_val = serde_json::to_value(&base_v7).unwrap();
     v7_val["schema_version"] = json!(7_u32);
@@ -480,19 +478,21 @@ fn gap_06_05_levene_test_schema_v8_upgrades_v7_and_rejects_future_before_serde()
     assert_eq!(upgraded_v7.data_sheets.len(), base_v7.data_sheets.len());
     assert_eq!(upgraded_v7.result_sheets.len(), base_v7.result_sheets.len());
 
-    // 4. Forward-compat guard on current v8 reader: a v9 archive carrying an unknown future `AnalysisKind`
-    //    variant must fail with `UnsupportedSchemaVersion { version: 9, max_supported: 8 }`, NOT raw serde `unknown variant`.
-    let mut v9_val = doc_val;
-    v9_val["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
-    v9_val["result_sheets"][0]["analysis"]["kind"] = json!({ "FutureAnalysisV9": { "option": true } });
-    let future_err = open_project_bytes(&build_archive_zip_from_value(&v9_val, CURRENT_SCHEMA_VERSION + 1)).unwrap_err();
+    // 4. Forward-compat guard on current reader: a `CURRENT_SCHEMA_VERSION + 1` archive carrying an unknown future `AnalysisKind`
+    //    variant must fail with `UnsupportedSchemaVersion`, NOT raw serde `unknown variant`.
+    let mut future_val = doc_val;
+    future_val["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
+    future_val["result_sheets"][0]["analysis"]["kind"] = json!({ "FutureAnalysis": { "option": true } });
+    let future_err = open_project_bytes(&build_archive_zip_from_value(&future_val, CURRENT_SCHEMA_VERSION + 1)).unwrap_err();
     assert!(
         matches!(
             future_err,
             FormatError::UnsupportedSchemaVersion { version, max_supported }
                 if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
         ),
-        "expected UnsupportedSchemaVersion(9, 8) before serde, got {future_err:?}"
+        "expected UnsupportedSchemaVersion({}, {}) before serde, got {future_err:?}",
+        CURRENT_SCHEMA_VERSION + 1,
+        CURRENT_SCHEMA_VERSION
     );
 }
 

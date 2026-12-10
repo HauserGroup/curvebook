@@ -1,6 +1,5 @@
 //! Filesystem safety primitives: crash-safe atomic writes and bounded regular-file reads.
 
-use std::collections::HashMap;
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
@@ -8,11 +7,11 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::PlatformError;
 use crate::sha256::{Sha256, sha256_bytes};
-use crate::sync::{Mutex, MutexGuard};
+use crate::sync::{KeyedLockGuard, KeyedLockTable};
 
 pub(crate) static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -157,8 +156,22 @@ pub(crate) const fn file_identity_from_meta(_meta: &Metadata) -> Option<FileIden
     None
 }
 
+fn normalized_path_for_compare(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    if let Some(name) = path.file_name() {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return Some(canon_parent.join(name));
+        }
+    }
+    std::path::absolute(path).ok()
+}
+
 /// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative
-/// segments, and OS file identity where available).
+/// segments, non-existent leaves under canonicalizable parents, and OS file identity where
+/// available).
 #[must_use]
 pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -170,10 +183,8 @@ pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     {
         return true;
     }
-    let ca = std::fs::canonicalize(a).or_else(|_| std::path::absolute(a));
-    let cb = std::fs::canonicalize(b).or_else(|_| std::path::absolute(b));
-    match (ca, cb) {
-        (Ok(pa), Ok(pb)) => pa == pb,
+    match (normalized_path_for_compare(a), normalized_path_for_compare(b)) {
+        (Some(pa), Some(pb)) => pa == pb,
         _ => false,
     }
 }
@@ -337,7 +348,7 @@ where
 
     before_rename(staged.path()).map_err(|err| io_err(&format!("pre-rename hook for `{}`", resolved_target.display()), &err))?;
 
-    let _write_lock = acquire_target_write_lock(&resolved_target);
+    let _write_lock = acquire_path_write_lock(&resolved_target)?;
     if guard.refuse_readonly
         && let Ok(meta) = std::fs::metadata(&resolved_target)
         && meta.permissions().readonly()
@@ -364,14 +375,58 @@ where
     Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, bytes))
 }
 
-pub(crate) struct TargetWriteLockGuard {
-    _in_process: MutexGuard<'static, ()>,
-    _os_lock: Option<File>,
+const DEFAULT_WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// RAII guard holding both the in-process keyed write lock and the cross-process OS advisory
+/// file lock for a canonicalized filesystem path (`CB-268`, `CB-269`, `CB-304`, `CB-307`).
+#[derive(Debug)]
+pub struct PathWriteLockGuard {
+    // Field order is load-bearing: release the OS advisory lock before dropping `_in_process` so
+    // waiting threads in this process wake only after the OS flock has been unlocked.
+    os_lock: Option<File>,
+    _in_process: KeyedLockGuard<'static>,
 }
 
-fn target_write_lock_key(resolved_target: &Path) -> [u8; 32] {
-    let canonical = std::fs::canonicalize(resolved_target).or_else(|_| std::path::absolute(resolved_target));
-    let path_for_key = canonical.as_deref().unwrap_or(resolved_target);
+impl Drop for PathWriteLockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.os_lock.take() {
+            let _ = file.unlock();
+            drop(file);
+        }
+    }
+}
+
+fn canonicalize_for_lock_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(canon) = std::fs::canonicalize(&abs) {
+        return canon;
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur: &Path = &abs;
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(mut canon_parent) = std::fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canon_parent.push(part);
+            }
+            return canon_parent;
+        }
+        cur = parent;
+    }
+    abs
+}
+
+pub(crate) fn target_write_lock_key(resolved_target: &Path) -> [u8; 32] {
+    let path_for_key = canonicalize_for_lock_key(resolved_target);
     sha256_bytes(path_for_key.as_os_str().as_encoded_bytes())
 }
 
@@ -385,29 +440,214 @@ fn hex_digest_lower(digest: &[u8; 32]) -> String {
     out
 }
 
-pub(crate) fn acquire_target_write_lock(resolved_target: &Path) -> Option<TargetWriteLockGuard> {
-    static LOCK_TABLE: OnceLock<Mutex<HashMap<[u8; 32], &'static Mutex<()>>>> = OnceLock::new();
-    let key = target_write_lock_key(resolved_target);
-    let table = LOCK_TABLE.get_or_init(|| Mutex::new(HashMap::new()));
-    let entry_mutex: &'static Mutex<()> = {
-        let mut guard = table.lock().ok()?;
-        let &mut m = guard.entry(key).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))));
-        m
+#[cfg(unix)]
+fn resolve_unix_write_lock_dir_with_env(env_get: &impl Fn(&str) -> Option<std::ffi::OsString>, temp_dir: &Path) -> Result<PathBuf, PlatformError> {
+    let uid = crate::private_fs::current_unix_uid()?;
+    let base_root = if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let rt_dir = PathBuf::from(raw_xdg_rt);
+        if crate::private_fs::verify_unix_dir(&rt_dir, uid, "XDG_RUNTIME_DIR", true, 0o077).is_ok() {
+            rt_dir.join("curvebook")
+        } else {
+            temp_dir.join(format!("curvebook-uid-{uid}"))
+        }
+    } else {
+        temp_dir.join(format!("curvebook-uid-{uid}"))
     };
-    let in_process = entry_mutex.lock().ok()?;
+    crate::private_fs::ensure_unix_strict_private_dir(&base_root, uid, "per-user write-lock root")?;
+    let lock_dir = base_root.join("write-locks");
+    crate::private_fs::ensure_unix_strict_private_dir(&lock_dir, uid, "per-user write-lock directory")?;
+    Ok(lock_dir)
+}
 
-    // Best-effort cross-process OS advisory lock stored outside the user's target directory
-    // so user folders remain clean and the lock file is never unlinked while held.
-    let os_lock = (|| -> Option<File> {
+fn resolve_write_lock_dir() -> Result<PathBuf, PlatformError> {
+    #[cfg(unix)]
+    {
+        resolve_unix_write_lock_dir_with_env(&|key| std::env::var_os(key), &std::env::temp_dir())
+    }
+
+    #[cfg(windows)]
+    {
         let lock_dir = std::env::temp_dir().join("curvebook-write-locks");
-        std::fs::create_dir_all(&lock_dir).ok()?;
-        let lock_path = lock_dir.join(format!("{}.lock", hex_digest_lower(&key)));
-        let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(lock_path).ok()?;
-        file.lock().ok()?;
-        Some(file)
-    })();
+        match std::fs::symlink_metadata(&lock_dir) {
+            Ok(meta) => {
+                if crate::private_fs::is_unsafe_symlink_or_reparse(&meta) || !meta.is_dir() {
+                    return Err(PlatformError::InvalidPath {
+                        reason: format!("refusing unsafe symlink, reparse-point, or non-directory write-lock directory `{}`", lock_dir.display()),
+                    });
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                match std::fs::create_dir(&lock_dir) {
+                    Ok(()) => {}
+                    Err(create_err) if create_err.kind() == ErrorKind::AlreadyExists => {}
+                    Err(create_err) => {
+                        return Err(io_err(&format!("create write-lock directory `{}`", lock_dir.display()), &create_err));
+                    }
+                }
+                let meta = std::fs::symlink_metadata(&lock_dir)
+                    .map_err(|e| io_err(&format!("inspect write-lock directory `{}`", lock_dir.display()), &e))?;
+                if crate::private_fs::is_unsafe_symlink_or_reparse(&meta) || !meta.is_dir() {
+                    return Err(PlatformError::InvalidPath {
+                        reason: format!("refusing unsafe symlink, reparse-point, or non-directory write-lock directory `{}`", lock_dir.display()),
+                    });
+                }
+            }
+            Err(err) => return Err(io_err(&format!("inspect write-lock directory `{}`", lock_dir.display()), &err)),
+        }
+        Ok(lock_dir)
+    }
 
-    Some(TargetWriteLockGuard { _in_process: in_process, _os_lock: os_lock })
+    #[cfg(not(any(unix, windows)))]
+    {
+        let lock_dir = std::env::temp_dir().join("curvebook-write-locks");
+        std::fs::create_dir_all(&lock_dir).map_err(|err| io_err(&format!("create write-lock directory `{}`", lock_dir.display()), &err))?;
+        Ok(lock_dir)
+    }
+}
+
+pub(crate) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Result<File, PlatformError> {
+    #[cfg(feature = "confined-fs")]
+    {
+        #[cfg(unix)]
+        let confined = {
+            let uid = crate::private_fs::current_unix_uid()?;
+            let lmeta =
+                std::fs::symlink_metadata(lock_dir).map_err(|err| io_err(&format!("inspect write-lock directory `{}`", lock_dir.display()), &err))?;
+            if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!("refusing unsafe symlink or non-directory write-lock directory `{}`", lock_dir.display()),
+                });
+            }
+            let dir = crate::confined_fs::ConfinedDir::open_ambient(lock_dir)?;
+            dir.verify_unix_dir_handle(uid, 0o077, Some((lmeta.dev(), lmeta.ino())), "per-user write-lock directory")?;
+            dir
+        };
+        #[cfg(not(unix))]
+        let confined = crate::confined_fs::ConfinedDir::open_ambient(lock_dir)?;
+        confined.open_lock_file(file_name)
+    }
+
+    #[cfg(not(feature = "confined-fs"))]
+    {
+        #[cfg(unix)]
+        {
+            let expected_uid = crate::private_fs::current_unix_uid()?;
+            crate::private_fs::verify_unix_dir(lock_dir, expected_uid, "per-user write-lock directory", true, 0o077)?;
+        }
+        let lock_path = lock_dir.join(file_name);
+        match std::fs::symlink_metadata(&lock_path) {
+            Ok(meta) if crate::private_fs::is_unsafe_symlink_or_reparse(&meta) || !meta.file_type().is_file() => {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!("refusing unsafe symlink or non-regular write lock file `{}`", lock_path.display()),
+                });
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(io_err(&format!("inspect write lock file `{}`", lock_path.display()), &err)),
+        }
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+            if let Some(flag) = unix_o_nofollow() {
+                opts.custom_flags(flag);
+            }
+        }
+        let file = opts.open(&lock_path).map_err(|err| {
+            if is_unix_eloop(&err) {
+                PlatformError::InvalidPath { reason: format!("refusing unsafe symlink write lock file `{}`", lock_path.display()) }
+            } else {
+                io_err(&format!("open write lock file `{}`", lock_path.display()), &err)
+            }
+        })?;
+        let fmeta = file.metadata().map_err(|err| io_err(&format!("inspect write lock file `{}`", lock_path.display()), &err))?;
+        if !fmeta.file_type().is_file() {
+            return Err(PlatformError::InvalidPath { reason: format!("refusing non-regular write lock file `{}`", lock_path.display()) });
+        }
+        #[cfg(unix)]
+        {
+            let expected_uid = crate::private_fs::current_unix_uid()?;
+            if fmeta.uid() != expected_uid || (fmeta.mode() & 0o077) != 0 {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!(
+                        "refusing write lock file `{}` (uid {}, mode {:04o}; expected uid {expected_uid}, mode 0600)",
+                        lock_path.display(),
+                        fmeta.uid(),
+                        fmeta.mode() & 0o777
+                    ),
+                });
+            }
+        }
+        #[cfg(windows)]
+        if crate::private_fs::is_unsafe_symlink_or_reparse(&fmeta) {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("refusing symlink or reparse-point write lock file `{}`", lock_path.display()),
+            });
+        }
+        Ok(file)
+    }
+}
+
+pub(crate) fn acquire_os_flock_with_timeout(file: &File, display_path: &Path, timeout: Duration) -> Result<bool, PlatformError> {
+    let started = Instant::now();
+    let deadline = started.checked_add(timeout);
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let remaining = match deadline {
+                    Some(end) => end.saturating_duration_since(Instant::now()),
+                    None => timeout,
+                };
+                if remaining.is_zero() {
+                    return Err(PlatformError::Io {
+                        context: format!("acquire OS write lock `{}`", display_path.display()),
+                        message: format!("timed out waiting {}ms for exclusive file lock", started.elapsed().as_millis()),
+                    });
+                }
+                std::thread::sleep(backoff.min(remaining));
+                backoff = backoff.saturating_mul(2).min(Duration::from_millis(25));
+            }
+            Err(std::fs::TryLockError::Error(err)) if err.kind() == ErrorKind::Unsupported => return Ok(false),
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(io_err(&format!("acquire OS write lock `{}`", display_path.display()), &err));
+            }
+        }
+    }
+}
+
+/// Acquire an exclusive in-process and cross-process advisory write lock for `path`.
+///
+/// The lock key canonicalizes the deepest existing ancestor and rejoins non-existent tail
+/// components so pre-creation and post-creation writes across symlinked ancestors serialize on
+/// the same key (`CB-269`). OS advisory lockfiles live inside a UID-verified `0o700` per-user
+/// directory (not shared `/tmp/curvebook-write-locks`) and use bounded `File::try_lock()` polling
+/// (`CB-304`) with a leak-free, unstriped in-process `KeyedLockTable` (`CB-307`).
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] if `path` is empty or the per-user lock directory/file
+/// fails ownership/symlink/mode checks, or [`PlatformError::Io`] on deadlock, timeout, or OS I/O
+/// failure.
+pub fn acquire_path_write_lock(path: &Path) -> Result<PathWriteLockGuard, PlatformError> {
+    if path.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath { reason: String::from("write lock target path must not be empty") });
+    }
+    static LOCK_TABLE: OnceLock<KeyedLockTable> = OnceLock::new();
+    let key = target_write_lock_key(path);
+    let table = LOCK_TABLE.get_or_init(|| KeyedLockTable::new("platform.path_write_lock"));
+    let in_process = table
+        .lock_with_timeout(key, DEFAULT_WRITE_LOCK_TIMEOUT)
+        .map_err(|err| PlatformError::Io { context: format!("acquire write lock for `{}`", path.display()), message: err.to_string() })?;
+
+    let lock_dir = resolve_write_lock_dir()?;
+    let lock_file_name = format!("{}.lock", hex_digest_lower(&key));
+    let lock_path = lock_dir.join(&lock_file_name);
+    let file = open_verified_lock_file_in(&lock_dir, &lock_file_name)?;
+    let os_lock = if acquire_os_flock_with_timeout(&file, &lock_path, DEFAULT_WRITE_LOCK_TIMEOUT)? { Some(file) } else { None };
+
+    Ok(PathWriteLockGuard { os_lock, _in_process: in_process })
 }
 
 #[cfg(target_os = "macos")]
@@ -796,10 +1036,43 @@ fn sweep_stale_temp_files_with(
 /// file, [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
 /// [`PlatformError::Io`] on OS inspection, open, or read failure.
 pub fn read_regular_file_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
-    let Some(bytes) = read_regular_file_inner(path, max_bytes, false)? else {
+    let Some((bytes, _)) = read_regular_file_inner(path, max_bytes, false)? else {
         return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
     };
     Ok(bytes)
+}
+
+/// Read all bytes from an existing regular file at `path`, enforcing a hard `max_bytes` cap, and
+/// derive a [`FileFingerprint`] from the exact opened descriptor metadata and bytes read in a
+/// single pass (`R30.13`, `AUD-05`).
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular
+/// file, [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
+/// [`PlatformError::Io`] on OS inspection, open, or read failure.
+pub fn read_regular_file_bytes_with_fingerprint(path: &Path, max_bytes: usize) -> Result<(Vec<u8>, FileFingerprint), PlatformError> {
+    let Some((bytes, fd_meta)) = read_regular_file_inner(path, max_bytes, false)? else {
+        return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
+    };
+    let fingerprint = FileFingerprint::from_metadata_and_bytes(&fd_meta, &bytes);
+    Ok((bytes, fingerprint))
+}
+
+/// Read all bytes from `path` if it exists, deriving a [`FileFingerprint`] from the exact opened
+/// descriptor metadata and bytes read in a single pass.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] when `path` is empty or non-regular,
+/// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
+/// non-`NotFound` OS failures.
+pub fn read_regular_file_bytes_with_fingerprint_if_exists(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<(Vec<u8>, FileFingerprint)>, PlatformError> {
+    Ok(read_regular_file_inner(path, max_bytes, true)?.map(|(bytes, fd_meta)| {
+        let fingerprint = FileFingerprint::from_metadata_and_bytes(&fd_meta, &bytes);
+        (bytes, fingerprint)
+    }))
 }
 
 /// Open an existing regular file for reading (e.g. to pass a read-only descriptor to an OS portal).
@@ -854,7 +1127,7 @@ pub fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<(File,
 /// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
 /// non-`NotFound` OS failures.
 pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
-    read_regular_file_inner(path, max_bytes, true)
+    Ok(read_regular_file_inner(path, max_bytes, true)?.map(|(bytes, _)| bytes))
 }
 
 /// Read valid UTF-8 text from an existing regular file at `path`, bounded by `max_bytes`.
@@ -933,6 +1206,108 @@ pub(crate) const fn unix_o_nonblock() -> Option<i32> {
     }
 }
 
+/// Target-exact `O_NOFOLLOW` flag for safe `OpenOptionsExt::custom_flags` without `unsafe` or
+/// extra crate dependencies (`CB-304`, `CB-305`).
+#[cfg(unix)]
+pub(crate) const fn unix_o_nofollow() -> Option<i32> {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        Some(0x0100)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")
+    ))]
+    {
+        Some(0x0001_0000)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        )
+    ))]
+    {
+        Some(0x0002_0000)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        )
+    )))]
+    {
+        None
+    }
+}
+
+/// Return `true` if `err` is Unix `ELOOP` (for example from `O_NOFOLLOW` hitting a symlink).
+pub(crate) fn is_unix_eloop(err: &std::io::Error) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "mips", target_arch = "mips64")))]
+    {
+        err.raw_os_error() == Some(90)
+    }
+    #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
+    {
+        err.raw_os_error() == Some(62)
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(target_arch = "mips", target_arch = "mips64", target_arch = "sparc", target_arch = "sparc64"))
+    ))]
+    {
+        err.raw_os_error() == Some(40)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
 fn open_nonblocking_regular_file(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(File, Metadata)>, PlatformError> {
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -950,7 +1325,7 @@ fn open_nonblocking_regular_file(path: &Path, max_bytes: usize, allow_missing: b
     Ok(Some((file, fd_meta)))
 }
 
-fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<Vec<u8>>, PlatformError> {
+fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(Vec<u8>, Metadata)>, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
     }
@@ -972,7 +1347,7 @@ fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -
     if bytes.len() > max_bytes {
         return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, fd_meta)))
 }
 
 pub(crate) fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) -> Result<(), PlatformError> {
@@ -1534,6 +1909,153 @@ mod tests {
         std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(ancient).unwrap();
         assert_eq!(sweep_stale_temp_files_with(&dir, None, Duration::ZERO, 1024, &|_| Some(true)).unwrap(), 1);
         assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn target_write_lock_key_matches_before_and_after_creation_across_symlinked_ancestor() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("lock-key-symlink");
+        let real_sub = dir.join("real");
+        std::fs::create_dir_all(&real_sub).unwrap();
+        let alias_sub = dir.join("alias");
+        symlink(&real_sub, &alias_sub).unwrap();
+
+        let alias_target = alias_sub.join("brand_new.curvebook");
+        let real_target = real_sub.join("brand_new.curvebook");
+        let key_alias_pre = super::target_write_lock_key(&alias_target);
+        let key_real_pre = super::target_write_lock_key(&real_target);
+        assert_eq!(key_alias_pre, key_real_pre, "pre-creation lock keys must match across symlinked ancestor");
+
+        let alias_deep = alias_sub.join("missing_a").join("missing_b").join("deep.curvebook");
+        let real_deep = real_sub.join("missing_a").join("missing_b").join("deep.curvebook");
+        assert_eq!(super::target_write_lock_key(&alias_deep), super::target_write_lock_key(&real_deep));
+
+        write_atomic(&alias_target, b"created").unwrap();
+        let key_alias_post = super::target_write_lock_key(&alias_target);
+        let key_real_post = super::target_write_lock_key(&real_target);
+        assert_eq!(key_alias_pre, key_alias_post, "pre- and post-creation keys must match");
+        assert_eq!(key_alias_post, key_real_post);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_lock_dir_and_file_refuse_symlinks_permissive_modes_and_honor_timeout() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+        use std::time::{Duration, Instant};
+
+        assert!(super::unix_o_nofollow().is_some());
+
+        let root = temp_dir("lock-hardening");
+        let xdg_ok = root.join("xdg_ok");
+        std::fs::create_dir(&xdg_ok).unwrap();
+        std::fs::set_permissions(&xdg_ok, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tmp_fallback = root.join("tmp_fallback");
+        std::fs::create_dir(&tmp_fallback).unwrap();
+
+        // 1. Verified XDG_RUNTIME_DIR -> `<xdg>/curvebook/write-locks` (0o700).
+        let xdg_lock_dir =
+            super::resolve_unix_write_lock_dir_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg_ok.as_os_str().to_os_string()), &tmp_fallback)
+                .unwrap();
+        assert_eq!(xdg_lock_dir, xdg_ok.join("curvebook").join("write-locks"));
+        assert_eq!(std::fs::symlink_metadata(&xdg_lock_dir).unwrap().mode() & 0o777, 0o700);
+
+        // 2. Permissive or symlink XDG_RUNTIME_DIR falls back to `<tmp>/curvebook-uid-<uid>/write-locks` (0o700).
+        let xdg_open = root.join("xdg_open");
+        std::fs::create_dir(&xdg_open).unwrap();
+        std::fs::set_permissions(&xdg_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let uid = crate::private_fs::current_unix_uid().unwrap();
+        let fallback_lock_dir =
+            super::resolve_unix_write_lock_dir_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg_open.as_os_str().to_os_string()), &tmp_fallback)
+                .unwrap();
+        assert_eq!(fallback_lock_dir, tmp_fallback.join(format!("curvebook-uid-{uid}")).join("write-locks"));
+        assert_eq!(std::fs::symlink_metadata(&fallback_lock_dir).unwrap().mode() & 0o777, 0o700);
+
+        // 3. Compromised fallback root (symlink or permissive) fails closed.
+        let poisoned_tmp = root.join("poisoned_tmp");
+        std::fs::create_dir(&poisoned_tmp).unwrap();
+        let victim = root.join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        symlink(&victim, poisoned_tmp.join(format!("curvebook-uid-{uid}"))).unwrap();
+        assert!(matches!(super::resolve_unix_write_lock_dir_with_env(&|_| None, &poisoned_tmp), Err(PlatformError::InvalidPath { .. })));
+
+        // 4. Lockfile open enforces 0o600 and refuses symlink, directory, and permissive lockfiles/dirs.
+        let lock_file = super::open_verified_lock_file_in(&xdg_lock_dir, "valid.lock").unwrap();
+        assert_eq!(lock_file.metadata().unwrap().mode() & 0o777, 0o600);
+
+        let outside_victim = root.join("outside.txt");
+        std::fs::write(&outside_victim, b"untouched").unwrap();
+        symlink(&outside_victim, xdg_lock_dir.join("sym.lock")).unwrap();
+        assert!(matches!(super::open_verified_lock_file_in(&xdg_lock_dir, "sym.lock"), Err(PlatformError::InvalidPath { .. })));
+
+        std::fs::create_dir(xdg_lock_dir.join("dir.lock")).unwrap();
+        assert!(matches!(super::open_verified_lock_file_in(&xdg_lock_dir, "dir.lock"), Err(PlatformError::InvalidPath { .. })));
+
+        let perm_lock = xdg_lock_dir.join("perm.lock");
+        std::fs::write(&perm_lock, b"").unwrap();
+        std::fs::set_permissions(&perm_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(super::open_verified_lock_file_in(&xdg_lock_dir, "perm.lock"), Err(PlatformError::InvalidPath { .. })));
+
+        let open_dir = root.join("open_lock_dir");
+        std::fs::create_dir(&open_dir).unwrap();
+        std::fs::set_permissions(&open_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(super::open_verified_lock_file_in(&open_dir, "x.lock"), Err(PlatformError::InvalidPath { .. })));
+
+        // 5. Bounded OS flock polling times out promptly while another descriptor holds the lock.
+        let lock_path = xdg_lock_dir.join("valid.lock");
+        let second_fd = super::open_verified_lock_file_in(&xdg_lock_dir, "valid.lock").unwrap();
+        assert!(super::acquire_os_flock_with_timeout(&lock_file, &lock_path, Duration::from_secs(1)).unwrap());
+        let start = Instant::now();
+        let timeout_err = super::acquire_os_flock_with_timeout(&second_fd, &lock_path, Duration::from_millis(40)).unwrap_err();
+        assert!(matches!(timeout_err, PlatformError::Io { .. }));
+        assert!(start.elapsed() < Duration::from_secs(2), "OS lock timeout must be bounded");
+        lock_file.unlock().unwrap();
+        drop(lock_file);
+        assert!(super::acquire_os_flock_with_timeout(&second_fd, &lock_path, Duration::from_secs(1)).unwrap());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_regular_file_bytes_with_fingerprint_matches_capture_and_handles_missing() {
+        let dir = temp_dir("read-with-fp");
+        let file = dir.join("payload.bin");
+        let missing = dir.join("missing.bin");
+        let payload = b"single-pass-fingerprint-payload";
+        write_atomic(&file, payload).unwrap();
+
+        let (bytes, fp) = super::read_regular_file_bytes_with_fingerprint(&file, 1024).unwrap();
+        assert_eq!(bytes, payload);
+        assert_eq!(Some(fp.clone()), super::FileFingerprint::capture(&file).unwrap());
+        assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&file, 1024).unwrap(), Some((payload.to_vec(), fp)));
+        assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&missing, 1024).unwrap(), None);
+        assert!(matches!(super::read_regular_file_bytes_with_fingerprint(&file, payload.len() - 1), Err(PlatformError::FileTooLarge { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_refer_to_same_file_canonicalizes_parent_for_nonexistent_leaves() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("same-file-parent-canon");
+        let real_sub = dir.join("real");
+        std::fs::create_dir(&real_sub).unwrap();
+        let link_sub = dir.join("alias");
+        symlink(&real_sub, &link_sub).unwrap();
+
+        let missing_via_real = real_sub.join("future.csv");
+        let missing_via_link = link_sub.join("future.csv");
+        let other_via_link = link_sub.join("other.csv");
+
+        assert!(super::paths_refer_to_same_file(&missing_via_real, &missing_via_link));
+        assert!(!super::paths_refer_to_same_file(&missing_via_real, &other_via_link));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

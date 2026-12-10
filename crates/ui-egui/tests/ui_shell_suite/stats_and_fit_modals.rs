@@ -10,8 +10,8 @@ use crate::common::{
 };
 use crate::helpers::{
     add_init_graph, assert_widget_enabled, assert_widgets, build_mv_sheet, click_all, ensure_inspector_advanced, inspector_click,
-    make_human_sync_driver, make_sync_driver, new_human_app, new_shell_app, open_edit_params_driver, open_graph_inspector, run_sheet_cmd,
-    scroll_inspector_to,
+    make_human_sync_driver, make_result_sheet, make_sync_driver, new_human_app, new_shell_app, open_edit_params_driver, open_graph_inspector,
+    run_sheet_cmd, scroll_inspector_to,
 };
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, default_viewport};
 use curvebook_doc::{
@@ -57,12 +57,6 @@ type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
 pub(super) fn make_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
     ShellFixture::driver_at(app, w, h)
-}
-
-fn make_result_sheet(id: SheetId, title: &str, src: SheetId, kind: AnalysisKind) -> Result<ResultSheet, Box<dyn std::error::Error>> {
-    let mut spec = AnalysisSpec::new(title, src, kind)?;
-    spec.id = id;
-    Ok(ResultSheet::new(spec)?)
 }
 
 pub(super) fn seed_rich_project_app() -> Result<(UiApp, SheetId, SheetId, SheetId), Box<dyn std::error::Error>> {
@@ -283,9 +277,9 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
     let mut doc = app.document().clone();
     let glm_id = SheetId::try_new("res-glm")?;
     doc.result_sheets.push(make_result_sheet(
-        glm_id.clone(),
-        "Clinical GLM",
-        mv_id.clone(),
+        glm_id.as_str(),
+        mv_id.as_str(),
+        None,
         AnalysisKind::GeneralizedLinearModel(GlmSpec {
             family: GlmFamily::Linear,
             response_column: 1,
@@ -297,9 +291,9 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
     )?);
     let cox_id = SheetId::try_new("res-cox")?;
     doc.result_sheets.push(make_result_sheet(
-        cox_id.clone(),
-        "Cox PH",
-        mv_id,
+        cox_id.as_str(),
+        mv_id.as_str(),
+        None,
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column: 0,
             status_column: 1,
@@ -320,9 +314,9 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
     doc.data_sheets.push(DataSheet::new(surv2_id.clone(), "Survival 2-Cohort", TableArchetype::Survival(curvebook_doc::SurvivalTable::new(2, 4)?))?);
     let km_id = SheetId::try_new("res-km")?;
     doc.result_sheets.push(make_result_sheet(
-        km_id.clone(),
-        "KM",
-        surv2_id,
+        km_id.as_str(),
+        surv2_id.as_str(),
+        None,
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
             log_rank_mantel_cox: true,
             gehan_breslow_wilcoxon: false,
@@ -349,7 +343,7 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
         TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 3)?),
     )?);
     let tg_id = SheetId::try_new("res-tg")?;
-    doc.result_sheets.push(make_result_sheet(tg_id.clone(), "PreSum TwoGroup", pre_id, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))?);
+    doc.result_sheets.push(make_result_sheet(tg_id.as_str(), pre_id.as_str(), None, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))?);
     *app.session_mut() = Session::from_document(doc);
     app.sync_views();
 
@@ -409,9 +403,9 @@ fn seven_tab_nonlinear_fit_and_three_branch_hook_browser() -> BoxRes {
     let fit_id = SheetId::try_new("res-nlf")?;
     let mut doc = app.document().clone();
     doc.result_sheets.push(make_result_sheet(
-        fit_id.clone(),
-        "Dose Curve Fit",
-        xy_id,
+        fit_id.as_str(),
+        xy_id.as_str(),
+        None,
         AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )?);
     *app.session_mut() = Session::from_document(doc);
@@ -521,9 +515,9 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
     let mut doc = template_app.document().clone();
     let glm_id = SheetId::try_new("res-loc-glm")?;
     doc.result_sheets.push(make_result_sheet(
-        glm_id.clone(),
-        "Loc GLM",
-        mv_id,
+        glm_id.as_str(),
+        mv_id.as_str(),
+        None,
         AnalysisKind::GeneralizedLinearModel(GlmSpec {
             family: GlmFamily::Logistic,
             response_column: 1,
@@ -535,9 +529,9 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
     )?);
     let fit_id = SheetId::try_new("res-loc-fit")?;
     doc.result_sheets.push(make_result_sheet(
-        fit_id.clone(),
-        "Loc Fit",
-        xy_id,
+        fit_id.as_str(),
+        xy_id.as_str(),
+        None,
         AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )?);
     *template_app.session_mut() = Session::from_document(doc);
@@ -921,6 +915,80 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
 }
 
 #[test]
+fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::helpers::{make_commit_driver, seed_xy_app};
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, WeightingScheme, WeightingSource};
+
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys = [1.2, 4.8, 3.5, 10.2, 6.4, 15.8, 9.1, 22.0, 12.6, 28.5];
+    let (mut app, sheet_id) = seed_xy_app(&xs, &ys);
+    let rs_id = SheetId::new(
+        app.execute_command(
+            "analysis.run",
+            json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "straight_line" }),
+        )?
+        .payload["sheet_id"]
+            .as_str()
+            .ok_or("missing result sheet id")?,
+    );
+    assert!(app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &rs_id));
+
+    // Seed RelativeSquare + PredictedY IRLS paired with AICc model comparison (`straight_line` vs `quadratic`).
+    if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
+        && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
+    {
+        nl.weighting = WeightingScheme::RelativeSquare;
+        nl.weighting_source = WeightingSource::PredictedY;
+        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("quadratic") });
+        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("quadratic") });
+        nl.comparison_method = Some(ModelComparisonMethod::Aicc);
+    }
+
+    let mut driver = make_commit_driver(app);
+    driver.click_widget_id("fit.tab.compare")?;
+
+    // Modal OK and all three comparison method radios must be disabled under Predicted-Y IRLS,
+    // while `fit.cmp.none` remains enabled so the user can clear comparison.
+    let ok_blocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(!ok_blocked.enabled, "modal.ok must be disabled when Predicted-Y IRLS is paired with model comparison");
+    for wid in ["fit.cmp.extra_f", "fit.cmp.aicc", "fit.cmp.lrt"] {
+        let w = driver.frame_meta().find_by_widget_id(wid).ok_or(wid)?;
+        assert!(!w.enabled, "{wid} must be disabled under Predicted-Y IRLS");
+        assert!(
+            w.disabled_reason.as_deref().is_some_and(|r| r.contains("Predicted-Y IRLS")),
+            "{wid} disabled_reason must explain Predicted-Y IRLS withholding: {:?}",
+            w.disabled_reason
+        );
+    }
+    let none_radio = driver.frame_meta().find_by_widget_id("fit.cmp.none").ok_or("fit.cmp.none")?;
+    assert!(none_radio.enabled, "fit.cmp.none must stay enabled to let users clear comparison");
+
+    // Clicking `fit.cmp.none` clears comparison and unblocks modal.ok while keeping Predicted-Y IRLS active.
+    driver.click_widget_id("fit.cmp.none")?;
+    let ok_cleared = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(ok_cleared.enabled, "modal.ok must be enabled once comparison is disabled under Predicted-Y IRLS");
+
+    // Switching WeightingSource to ObservedY on the Weight tab re-enables all comparison method radios.
+    driver.click_widget_id("fit.tab.weight")?;
+    driver.click_widget_id("fit.wt.src.observed")?;
+    driver.click_widget_id("fit.tab.compare")?;
+    for wid in ["fit.cmp.extra_f", "fit.cmp.aicc", "fit.cmp.lrt"] {
+        let w = driver.frame_meta().find_by_widget_id(wid).ok_or(wid)?;
+        assert!(w.enabled, "{wid} must be re-enabled under Observed-Y weighting");
+    }
+    driver.click_widget_id("fit.cmp.lrt")?;
+    let ok_obs_lrt = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(ok_obs_lrt.enabled, "modal.ok must stay enabled for Observed-Y nested LRT");
+
+    // Switching back to Predicted-Y on the Weight tab immediately blocks modal.ok again while LRT is active.
+    driver.click_widget_id("fit.tab.weight")?;
+    driver.click_widget_id("fit.wt.src.predicted")?;
+    let ok_reblocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
+    assert!(!ok_reblocked.enabled, "modal.ok must re-block when switching back to Predicted-Y with active LRT");
+    Ok(())
+}
+
+#[test]
 fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes {
     use crate::common::set_textbox;
     use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app};
@@ -979,7 +1047,7 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
     dmv.click_widget_id("analyze.entry.stats.pcr")?;
     dmv.click_widget_id("analyze.pca.pred.1")?;
     assert_eq!(
-        (&dmv.state().app.canvas_dialogs.analyze.pca_predictors, &dmv.state().app.canvas_dialogs.analyze.selected_data_sets),
+        (&dmv.state().app.canvas_dialogs.analyze.mv_corr.pca_predictors, &dmv.state().app.canvas_dialogs.analyze.selected_data_sets),
         (&vec![1], &vec![1])
     );
     assert!(
@@ -3869,11 +3937,11 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     assert_modal_parity(&driver, "AnalyzeSheet Correlation")?;
     assert_widget_enabled(&driver, "analyze.correlation_all_pairs", true)?;
     assert_widget_enabled(&driver, "analyze.correlation.heatmap", true)?;
-    let before_heat = driver.state().app.canvas_dialogs.analyze.correlation_heatmap;
+    let before_heat = driver.state().app.canvas_dialogs.analyze.mv_corr.correlation_heatmap;
     driver.click_widget_id("analyze.correlation.heatmap")?;
-    assert_eq!(driver.state().app.canvas_dialogs.analyze.correlation_heatmap, !before_heat);
+    assert_eq!(driver.state().app.canvas_dialogs.analyze.mv_corr.correlation_heatmap, !before_heat);
     driver.click_widget_id("analyze.correlation_all_pairs")?;
-    assert!(!driver.state().app.canvas_dialogs.analyze.correlation_all_pairs);
+    assert!(!driver.state().app.canvas_dialogs.analyze.mv_corr.correlation_all_pairs);
     assert_widget_enabled(&driver, "analyze.correlation.heatmap", false)?;
     driver.click_widget_id("analyze.correlation_all_pairs")?;
     assert_widget_enabled(&driver, "analyze.correlation.heatmap", true)?;
@@ -3889,11 +3957,11 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     assert_modal_parity(&driver, "EditParams CorrelationMatrix")?;
     assert_widget_enabled(&driver, "edit.corr.all_pairs", true)?;
     assert_widget_enabled(&driver, "edit.corr.heatmap", true)?;
-    let ep_heat0 = driver.state().app.canvas_dialogs.edit_params.correlation_heatmap;
+    let ep_heat0 = driver.state().app.canvas_dialogs.edit_params.mv_corr.correlation_heatmap;
     driver.click_widget_id("edit.corr.heatmap")?;
-    assert_eq!(driver.state().app.canvas_dialogs.edit_params.correlation_heatmap, !ep_heat0);
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.mv_corr.correlation_heatmap, !ep_heat0);
     driver.click_widget_id("edit.corr.all_pairs")?;
-    assert!(!driver.state().app.canvas_dialogs.edit_params.correlation_all_pairs);
+    assert!(!driver.state().app.canvas_dialogs.edit_params.mv_corr.correlation_all_pairs);
     assert_widget_enabled(&driver, "edit.corr.heatmap", false)?;
     driver.click_widget_id("modal.cancel")?;
 

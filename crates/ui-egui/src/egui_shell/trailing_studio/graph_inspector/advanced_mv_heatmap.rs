@@ -14,12 +14,12 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32, widgets};
-use crate::i18n::tr;
+use crate::i18n::{format_localized_draft_f64, tr};
 
 use super::super::helpers::{
     StudioChipOption, StudioChipSpec, StudioRangeFieldSpec, StudioRangePairSpec, StudioSegmentedOption, StudioSimpleSpinnerSpec,
-    StudioSwitchPatchSpec, format_localized_draft_f64, handle_studio_spinner_outcome, parse_studio_range_pair, studio_chip, studio_chip_wrap_row,
-    studio_range_pair_inputs, studio_segmented_patch_row, studio_simple_numeric_spinner, studio_switch_patch_row,
+    StudioSwitchPatchSpec, handle_studio_spinner_outcome, parse_studio_range_pair, studio_chip, studio_chip_wrap_row, studio_range_pair_inputs,
+    studio_segmented_patch_row, studio_simple_numeric_spinner, studio_switch_patch_row,
 };
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
 use super::InspectorMvOorPolicy;

@@ -324,40 +324,7 @@ pub(super) fn resolve_source_data_sheet_checked<'a>(
     doc: &'a ProjectDocument,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<&'a DataSheet> {
-    resolve_fresh_data_sheet_or_upstream(doc, &graph.spec.primary_source_sheet_id, warnings)
-}
-
-fn resolve_fresh_data_sheet_or_upstream<'a>(doc: &'a ProjectDocument, id: &SheetId, warnings: &mut Vec<ChartWarning>) -> Option<&'a DataSheet> {
-    let mut visited = std::collections::HashSet::new();
-    let mut cursor = id;
-    while visited.insert(cursor) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return Some(ds);
-        }
-        let res = doc.result_sheet(cursor)?;
-        match &res.status {
-            ResultStatus::UpToDate => {}
-            ResultStatus::Failed { .. } => {
-                push_unique_warning(warnings, "failed_result_sheet", format!("result sheet '{}' failed; omitted stale analysis results", res.id));
-                return None;
-            }
-            ResultStatus::Dirty => {
-                push_unique_warning(
-                    warnings,
-                    "pending_analysis_result",
-                    format!("result sheet '{}' is pending recalculation; omitted stale analysis results", res.id),
-                );
-                return None;
-            }
-            ResultStatus::Imported | ResultStatus::ImportedStale => return None,
-        }
-        if let Some(analyzable) = res.analyzable_data.as_ref() {
-            return Some(analyzable);
-        }
-        let next = res.analysis.source_sheet_id.as_ref()?;
-        cursor = next;
-    }
-    None
+    crate::resolve_data_sheet_or_upstream_with_warnings(doc, &graph.spec.primary_source_sheet_id, Some(warnings))
 }
 
 fn resolve_analysis_source_data_sheet<'a>(res: &ResultSheet, graph: &GraphSheet, doc: &'a ProjectDocument) -> Option<&'a DataSheet> {

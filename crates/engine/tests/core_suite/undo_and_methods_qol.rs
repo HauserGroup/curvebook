@@ -254,3 +254,183 @@ fn cb113_methods_report_for_imported_snapshot_omits_curvebook_performed_and_defa
         assert!(text.contains("imported") && text.contains("not computed by CurveBook"), "must state results were imported ({fmt}):\n{text}");
     }
 }
+
+fn minimal_png_base64(r: u8, g: u8, b: u8) -> String {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let img = RgbaImage::from_pixel(2, 2, Rgba([r, g, b, 255]));
+    let mut png = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).unwrap();
+    let mut out = String::with_capacity(png.len().div_ceil(3) * 4);
+    for chunk in png.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[test]
+fn undo_redo_and_rollback_preserve_checkpoints_and_image_assets_across_modified_and_unmodified_commands() {
+    use std::sync::atomic::AtomicBool;
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::Caller;
+
+    let mut session = session_with("Asset & Checkpoint Undo", vec![col_sheet("d1", "Groups", &[("A", &[1.0, 2.0]), ("B", &[3.0, 4.0])])]);
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "Plot" }));
+    ok_cmd(&mut session, "layout.create", json!({ "sheet_id": "l1", "title": "Figure 1" }));
+    ok_cmd(
+        &mut session,
+        "graph.insertImage",
+        json!({ "sheet_id": "g1", "bytes_base64": minimal_png_base64(200, 40, 20), "bounds_pt": { "x": 10.0, "y": 10.0, "width": 40.0, "height": 40.0 } }),
+    );
+    ok_cmd(&mut session, "project.createCheckpoint", json!({ "id": "cp-1", "name": "Milestone 1", "timestamp_utc": "unix:100" }));
+    assert_eq!((session.document().checkpoints.len(), session.document().image_assets.len()), (1, 1));
+    let state_0 = session.document().clone();
+
+    // 1. Unmodified-checkpoints/assets command (`table.setCells`) omits both from snapshot yet preserves them in place.
+    ok_cmd(
+        &mut session,
+        "table.setCells",
+        json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }] }),
+    );
+    assert_eq!(session.document().checkpoints, state_0.checkpoints);
+    assert_eq!(session.document().image_assets, state_0.image_assets);
+    let state_1 = session.document().clone();
+
+    // 2. Checkpoint-modifying command (`project.createCheckpoint`) captures checkpoints while omitting image assets.
+    ok_cmd(&mut session, "project.createCheckpoint", json!({ "id": "cp-2", "name": "Milestone 2", "timestamp_utc": "unix:200" }));
+    assert_eq!((session.document().checkpoints.len(), session.document().image_assets.len()), (2, 1));
+    let state_2 = session.document().clone();
+
+    // 3. Image-asset-modifying command (`layout.insertImage`) captures image assets while omitting checkpoints.
+    ok_cmd(
+        &mut session,
+        "layout.insertImage",
+        json!({ "sheet_id": "l1", "bytes_base64": minimal_png_base64(20, 180, 90), "bounds_pt": { "x": 5.0, "y": 5.0, "width": 30.0, "height": 30.0 } }),
+    );
+    assert_eq!((session.document().checkpoints.len(), session.document().image_assets.len()), (2, 2));
+    let state_3 = session.document().clone();
+
+    // 4. Another unmodified command (`sheet.rename`), followed by error rollback and cancellation rollback.
+    ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": "d1", "title": "Groups Renamed" }));
+    let state_4 = session.document().clone();
+
+    let oob_err = err_cmd(&mut session, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 999, "col": 0, "value": 1.0 }] }));
+    assert_eq!(oob_err.code, ErrorCode::BadInput);
+    assert_eq!(session.document(), &state_4, "error rollback must retain omitted checkpoints and image_assets");
+
+    let cancel = AtomicBool::new(true);
+    let cancel_err = session
+        .execute_with_caller("sheet.rename", json!({ "sheet_id": "d1", "title": "Should Cancel" }), Caller::Ui, &cancel)
+        .expect_err("pre-cancelled command must fail");
+    assert_eq!(cancel_err.code, ErrorCode::Cancelled);
+    assert_eq!(session.document(), &state_4, "cancelled rollback must retain omitted checkpoints and image_assets");
+
+    // 5. Full 4-step UNDO walk must reconstruct exact `state_3 -> state_2 -> state_1 -> state_0`.
+    for (step, expected) in [&state_3, &state_2, &state_1, &state_0].into_iter().enumerate() {
+        assert!(session.undo().unwrap(), "undo step {step} must succeed");
+        assert_eq!(session.document(), expected, "undo step {step} document mismatch");
+    }
+
+    // 6. Full 4-step REDO walk must reconstruct exact `state_1 -> state_2 -> state_3 -> state_4`.
+    for (step, expected) in [&state_1, &state_2, &state_3, &state_4].into_iter().enumerate() {
+        assert!(session.redo().unwrap(), "redo step {step} must succeed");
+        assert_eq!(session.document(), expected, "redo step {step} document mismatch");
+    }
+
+    // 7. Deleting a checkpoint then undoing/redoing restores exact checkpoint list alongside untouched image assets.
+    ok_cmd(&mut session, "project.deleteCheckpoint", json!({ "id": "cp-2" }));
+    assert_eq!((session.document().checkpoints.len(), session.document().image_assets.len()), (1, 2));
+    assert!(session.undo().unwrap());
+    assert_eq!(session.document(), &state_4);
+    assert!(session.redo().unwrap());
+    assert_eq!((session.document().checkpoints.len(), session.document().image_assets.len()), (1, 2));
+}
+
+#[test]
+fn recalculate_scoped_marks_direct_and_chained_imported_snapshots_stale_without_touching_unrelated_branches() {
+    use curvebook_doc::{AnalysisSpec, ImportedSnapshotSpec, NormalizeAnchor, ProjectDocument, ResultSheet, TransformAnalysisSpec};
+
+    let mut doc = ProjectDocument::new("Scoped Imported Staleness").unwrap();
+    doc.add_data_sheet(col_sheet("d-imp", "Imp Source", &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])])).unwrap();
+    doc.add_data_sheet(col_sheet("d-live", "Live Branch", &[("X", &[10.0, 20.0, 30.0])])).unwrap();
+    doc.add_data_sheet(col_sheet("d-other", "Other Imp Source", &[("Z", &[7.0, 8.0, 9.0])])).unwrap();
+
+    let norm_spec = AnalysisSpec::new(
+        SheetId::new("t-imp"),
+        SheetId::new("d-imp"),
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::ColumnMin,
+            hundred_anchor: NormalizeAnchor::ColumnMax,
+            output_percent: true,
+            per_data_set: true,
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(norm_spec).unwrap()).unwrap();
+
+    let live_spec = AnalysisSpec::new(SheetId::new("r-live"), SheetId::new("d-live"), AnalysisKind::DescriptiveStats(Default::default())).unwrap();
+    doc.add_result_sheet(ResultSheet::new(live_spec).unwrap()).unwrap();
+
+    // Pre-compute live `t-imp` and `r-live` before attaching the imported snapshots so the initial
+    // project reflects a freshly-imported baseline (`t-imp` already `UpToDate`).
+    let mut session = Session::from_document(doc);
+    session.recalculate_all().unwrap();
+    let mut baseline_doc = session.document().clone();
+
+    let imp_direct_spec = AnalysisSpec::new(
+        SheetId::new("r-imp-direct"),
+        SheetId::new("d-imp"),
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("TTest") }),
+    )
+    .unwrap();
+    baseline_doc.add_result_sheet(ResultSheet::new_imported(imp_direct_spec, "pzfx", "TTest", "Imported snapshot").unwrap()).unwrap();
+
+    let imp_chained_spec = AnalysisSpec::new(
+        SheetId::new("r-imp-chained"),
+        SheetId::new("t-imp"),
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("NestedFit") }),
+    )
+    .unwrap();
+    baseline_doc.add_result_sheet(ResultSheet::new_imported(imp_chained_spec, "pzfx", "NestedFit", "Imported chained snapshot").unwrap()).unwrap();
+
+    let imp_other_spec = AnalysisSpec::new(
+        SheetId::new("r-imp-other"),
+        SheetId::new("d-other"),
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("Other") }),
+    )
+    .unwrap();
+    baseline_doc.add_result_sheet(ResultSheet::new_imported(imp_other_spec, "pzfx", "Other", "Unrelated imported snapshot").unwrap()).unwrap();
+
+    let mut session = Session::from_document(baseline_doc);
+    session.recalculate_all().unwrap();
+    assert_eq!(rs(&session, "t-imp").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "r-live").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "r-imp-direct").status, ResultStatus::Imported);
+    assert_eq!(rs(&session, "r-imp-chained").status, ResultStatus::Imported);
+    assert_eq!(rs(&session, "r-imp-other").status, ResultStatus::Imported);
+
+    // Editing unrelated `d-live` recomputes `r-live` while leaving every imported snapshot untouched.
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "d-live", "edits": [{ "row": 0, "col": 0, "value": 99.0 }] }));
+    assert_eq!(rs(&session, "r-live").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "r-imp-direct").status, ResultStatus::Imported);
+    assert_eq!(rs(&session, "r-imp-chained").status, ResultStatus::Imported);
+    assert_eq!(rs(&session, "r-imp-other").status, ResultStatus::Imported);
+
+    // Editing `d-imp` marks both direct (`r-imp-direct`) and downstream-transform-chained (`r-imp-chained`)
+    // snapshots stale while leaving unrelated `r-imp-other` intact.
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "d-imp", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] }));
+    assert_eq!(rs(&session, "t-imp").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "r-imp-direct").status, ResultStatus::ImportedStale);
+    assert_eq!(rs(&session, "r-imp-chained").status, ResultStatus::ImportedStale);
+    assert_eq!(rs(&session, "r-imp-other").status, ResultStatus::Imported);
+}

@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use curvebook_engine::cmd::{Caller, CommandGroup, CommandSpec, registry};
+use curvebook_engine::services::has_unpacked_dir_suffix;
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::registry::{ExportOptions, ExportSource, FormatKind, FormatRegistry};
 use serde_json::{Map, Value, json};
 
 use crate::cmd_convert::{
-    ExportFormat, ExportRequest, detect_export_format_from_path, is_unpacked_project_path, load_project_from_path, run_guarded_cli,
+    ExportFormat, ExportRequest, detect_export_format_from_path_with_policy, load_project_from_path_with_policy, run_guarded_cli,
 };
 use crate::error::CliError;
 use crate::sandbox::{PathResolver, WorkdirGuard};
@@ -126,6 +127,7 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
         None => PathResolver::Unconstrained { base_dir: PathBuf::from(".") },
     };
 
+    let policy = resolver.to_engine_policy();
     let resolved_in = parsed.in_path.as_deref().map(|raw| resolver.resolve(raw)).transpose()?;
     let out_target = parsed.out_path.as_deref().map(|raw| resolve_and_validate_out_target(&resolver, raw)).transpose()?;
 
@@ -133,13 +135,14 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
 
     let mut session = match resolved_in {
         Some(ref path) => {
-            let (loaded, _) = load_project_from_path(path, true)?;
+            let raw_in = path.to_string_lossy();
+            let (loaded, _) = load_project_from_path_with_policy(&policy, &raw_in, true, None)?;
             Session::from_document(loaded.doc)
         }
         None => Session::new(),
     };
 
-    session.set_path_policy(resolver.to_engine_policy());
+    session.set_path_policy(policy);
 
     let outcome = session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled)?;
     let warnings = outcome.warnings;
@@ -653,48 +656,65 @@ fn merge_param_value(params: &mut Map<String, Value>, prop: &PropertySchema, inc
 
 fn resolve_and_validate_out_target(resolver: &PathResolver, raw_out: &str) -> Result<(PathBuf, Option<ExportFormat>), CliError> {
     let out_path = resolver.resolve(raw_out)?;
-    if out_path.is_dir() && !is_unpacked_project_path(&out_path) {
+    let policy = resolver.to_engine_policy();
+    let out_str = out_path.to_string_lossy();
+    let is_unpacked_dir = policy.is_unpacked_project_dir(&out_str)?;
+    let is_unpacked = has_unpacked_dir_suffix(&out_path) || is_unpacked_dir;
+    let is_dir = if is_unpacked_dir { true } else { policy.is_dir(&out_str)? };
+    if is_dir && !is_unpacked {
         return Err(CliError::Usage(format!("output path `{}` is a directory without a `.curvebook.d` suffix", out_path.display())));
     }
-    if let Some(exporter) = FormatRegistry::default_registry().exporter_for_path(&out_path)
+    if let Some(exporter) = FormatRegistry::default_registry().exporter_for_path_with_dir_state(&out_path, is_unpacked_dir, is_dir)
         && exporter.descriptor().kind == FormatKind::Template
     {
         return Ok((out_path, None));
     }
-    let fmt = detect_export_format_from_path(&out_path)?;
+    let fmt = detect_export_format_from_path_with_policy(&policy, &out_str)?;
     Ok((out_path, Some(fmt)))
 }
 
 fn persist_session_output(session: &Session, out_path: &Path, format: Option<ExportFormat>) -> Result<(), CliError> {
+    let policy = session.path_policy();
     let out_str = out_path.to_string_lossy();
-    if is_unpacked_project_path(out_path) || format == Some(ExportFormat::CurveBookDir) {
-        if let ExternalPathPolicy::Workdir(guard) = session.path_policy() {
-            let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
-            curvebook_format::save_project_unpacked_dir_in(session.document(), &dir)?;
-            return Ok(());
+    let is_unpacked_dir = policy.is_unpacked_project_dir(&out_str)?;
+    let is_unpacked = has_unpacked_dir_suffix(out_path) || is_unpacked_dir;
+    if is_unpacked || format == Some(ExportFormat::CurveBookDir) {
+        match policy {
+            ExternalPathPolicy::Workdir(guard) => {
+                let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
+                policy.guard_unpacked_project_write_in(&dir, &out_str, &curvebook_engine::WriteGuardContext::default())?;
+                curvebook_format::save_project_unpacked_dir_in(session.document(), &dir)?;
+                return Ok(());
+            }
+            ExternalPathPolicy::RejectExternal => {
+                return Err(CliError::PathEscape(format!("external filesystem path `{out_str}` is disabled by path policy")));
+            }
+            ExternalPathPolicy::Unconstrained => {
+                let reg = FormatRegistry::default_registry();
+                let exporter = reg
+                    .exporter_by_format("curvebook.d")
+                    .ok_or_else(|| CliError::Runtime(String::from("missing `curvebook.d` exporter in FormatRegistry")))?;
+                exporter.export_path(ExportSource::Document(session.document()), out_path, &ExportOptions::default())?;
+                return Ok(());
+            }
         }
-        let reg = FormatRegistry::default_registry();
-        let exporter = reg
-            .exporter_by_format("curvebook.d")
-            .ok_or_else(|| CliError::Runtime(String::from("missing `curvebook.d` exporter in FormatRegistry")))?;
-        exporter.export_path(ExportSource::Document(session.document()), out_path, &ExportOptions::default())?;
-        return Ok(());
     }
 
+    let is_dir = policy.is_dir(&out_str)?;
     let reg = FormatRegistry::default_registry();
-    if let Some(exporter) = reg.exporter_for_path(out_path)
+    if let Some(exporter) = reg.exporter_for_path_with_dir_state(out_path, is_unpacked_dir, is_dir)
         && exporter.descriptor().id != "curvebook.d"
         && matches!(exporter.descriptor().kind, FormatKind::Archive | FormatKind::Template | FormatKind::DelimitedText | FormatKind::ResultTable)
     {
         let opts = ExportOptions { pretty: true, ..ExportOptions::default() };
-        if session.path_policy().is_constrained() {
+        if policy.is_constrained() {
             let bytes = exporter.export_bytes(ExportSource::Document(session.document()), &opts)?;
             let kind = match exporter.descriptor().id {
                 "curvebook" => curvebook_engine::WriteTargetKind::ProjectArchive,
                 "cbtemplate" => curvebook_engine::WriteTargetKind::TemplateArchive,
                 other => curvebook_engine::WriteTargetKind::Export(other),
             };
-            let _ = session.path_policy().write_guarded_bytes(&out_str, &bytes, kind, &curvebook_engine::WriteGuardContext::default())?;
+            let _ = policy.write_guarded_bytes(&out_str, &bytes, kind, &curvebook_engine::WriteGuardContext::default())?;
         } else {
             exporter.export_path(ExportSource::Document(session.document()), out_path, &opts)?;
         }

@@ -59,12 +59,6 @@ pub fn list_gui_tools() -> Vec<ToolDefinition> {
         def_ui_invoke_menu(),
         def_ui_switch_tab(),
     ]
-    .into_iter()
-    .map(|mut def| {
-        def.input_schema = crate::toolsets::compact_json_schema(def.input_schema);
-        def
-    })
-    .collect()
 }
 
 fn strict_schema<T: JsonSchema>() -> Value {
@@ -92,6 +86,7 @@ fn normalize_gui_schema(schema: &mut Value, defs: &Map<String, Value>, depth: us
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
+    obj.remove("$schema");
 
     if let Some(def_name) = obj.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/$defs/")).map(str::to_owned)
         && let Some(mut resolved) = defs.get(&def_name).cloned()

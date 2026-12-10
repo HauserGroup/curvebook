@@ -145,9 +145,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&output_dir).map_err(|e| format!("create output directory: {e}"))?;
     let scratch = output_dir.join(format!(".stage-{}-{}", options.arch, std::process::id()));
     std::fs::create_dir(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .map_or_else(|| root.join("target"), |p| if p.is_absolute() { p } else { root.join(p) });
+    let target_dir = crate::resolve_target_dir_from_env(root);
     let result = (|| {
         let (payload, packed) = (scratch.join("payload"), scratch.join("submission.msix"));
         stage(root, &payload, &target_dir.join(options.target()?.0).join("release"), &options)?;
@@ -279,12 +277,10 @@ fn downscale_rgba_lanczos3(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
 /// dependency graph stays free of `curvebook-math` and its `serde` derive stack (`R0.32`).
 fn clamp_f64_or_lo(v: f64, lo: f64, hi: f64) -> f64 {
     if lo.is_nan() || hi.is_nan() || lo > hi {
-        return lo;
-    }
-    if v.is_nan() {
-        return v;
-    }
-    if v < lo {
+        lo
+    } else if v.is_nan() {
+        v
+    } else if v < lo {
         lo
     } else if v > hi {
         hi

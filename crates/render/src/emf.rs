@@ -10,8 +10,8 @@ use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 
 use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage,
+    StrokePaint, TextAnchor,
 };
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{
@@ -83,6 +83,7 @@ const ENHMETA_VERSION: u32 = 0x0001_0000;
 const EMR_HEADER_BASE_BYTES: usize = 88;
 const MM_ANISOTROPIC: u32 = 8;
 const BKMODE_TRANSPARENT: u32 = 1;
+const POLYFILL_ALTERNATE: u32 = 1;
 const POLYFILL_WINDING: u32 = 2;
 const TA_LEFT_BASELINE: u32 = 24; // TA_LEFT (0) | TA_BASELINE (24)
 const GM_COMPATIBLE: u32 = 1;
@@ -293,6 +294,8 @@ struct EmfWriter {
     handles: HandlePool,
     bounds: BoundsRect,
     clip_depth: usize,
+    polyfill_mode: u32,
+    saved_polyfill_modes: Vec<u32>,
     max_output_bytes: usize,
 }
 
@@ -317,6 +320,8 @@ impl EmfWriter {
             handles: HandlePool::new(),
             bounds: BoundsRect::empty(),
             clip_depth: 0,
+            polyfill_mode: POLYFILL_WINDING,
+            saved_polyfill_modes: Vec::new(),
             max_output_bytes: MAX_EMF_OUTPUT_BYTES,
         };
         writer.patch_header(0, EMR_HEADER_BASE_BYTES as u32, 1, 1)?;
@@ -345,11 +350,20 @@ impl EmfWriter {
         }
     }
 
+    fn set_polyfill_mode(&mut self, mode: u32) -> Result<(), RenderError> {
+        if self.polyfill_mode != mode {
+            self.emit_u32_record(EMR_SETPOLYFILLMODE, &[mode])?;
+            self.polyfill_mode = mode;
+        }
+        Ok(())
+    }
+
     fn push_clip(&mut self, rect: RectPt) -> Result<(), RenderError> {
         if !rect_is_finite(rect) {
             return Ok(());
         }
         self.emit_empty_record(EMR_SAVEDC)?;
+        self.saved_polyfill_modes.push(self.polyfill_mode);
         self.emit_rect_record(EMR_INTERSECTCLIPRECT, rect_to_logical(rect))?;
         self.clip_depth += 1;
         Ok(())
@@ -358,6 +372,9 @@ impl EmfWriter {
     fn pop_clip(&mut self) -> Result<(), RenderError> {
         if self.clip_depth > 0 {
             self.emit_i32_record(EMR_RESTOREDC, -1)?;
+            if let Some(restored_mode) = self.saved_polyfill_modes.pop() {
+                self.polyfill_mode = restored_mode;
+            }
             self.clip_depth -= 1;
         }
         Ok(())
@@ -423,6 +440,13 @@ impl EmfWriter {
                 (false, false) => 0,
             };
             if action != 0 {
+                if let Some(fill_paint) = active_fill {
+                    let desired_mode = match fill_paint.fill_rule {
+                        FillRule::NonZero => POLYFILL_WINDING,
+                        FillRule::EvenOdd => POLYFILL_ALTERNATE,
+                    };
+                    self.set_polyfill_mode(desired_mode)?;
+                }
                 let b = path_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h);
                 self.emit_rect_record(action, b)?;
             }

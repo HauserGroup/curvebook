@@ -51,16 +51,7 @@ fn ds_mv_table_mut(ds: &mut DataSheet) -> Result<&mut MultipleVariablesTable, En
     }
 }
 
-pub(super) fn parse_variable_role(raw: &str) -> Result<VariableRole, EngineError> {
-    let norm: String = raw.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    match norm.as_str() {
-        "continuous" | "numeric" => Ok(VariableRole::Continuous),
-        "categorical" | "category" | "factor" => Ok(VariableRole::Categorical),
-        "label" | "identifier" | "id" | "text" => Ok(VariableRole::Label),
-        "calculated" | "formula" => Ok(VariableRole::Calculated),
-        _ => Err(bad_input(format!("unknown variable role `{raw}`")).with_remediation("Use continuous, categorical, label, calculated, or auto.")),
-    }
-}
+pub(super) use crate::cmd::helpers::parse_variable_role;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -8,13 +8,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::{ErrorCode, LinkSource, ProjectDocument};
+use curvebook_format::archive::{
+    open_project_file_with_warnings_and_fingerprint, open_project_unpacked_dir_in_with_warnings_and_bytes,
+    open_project_unpacked_dir_in_with_warnings_and_fingerprint, open_project_unpacked_dir_with_warnings_and_bytes,
+    open_project_unpacked_dir_with_warnings_and_fingerprint,
+};
 use curvebook_format::{
     ArchiveKind, ArchiveManifest, FormatError, MAX_ARCHIVE_FILE_BYTES, ZipArchive, ensure_existing_archive_not_newer,
     ensure_existing_archive_not_newer_bytes, ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in,
     is_unpacked_project_dir, is_unpacked_project_dir_in, native_archive_zip_limits, open_archive_bytes_with_warnings,
-    open_project_bytes_with_warnings, open_project_file_with_warnings, open_project_unpacked_dir_in_with_warnings,
-    open_project_unpacked_dir_with_warnings, save_project_bytes, save_project_unpacked_dir, save_project_unpacked_dir_in,
-    strip_project_data_for_template,
+    open_project_bytes_with_warnings, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_with_warnings, save_project_bytes,
+    save_project_unpacked_dir, save_project_unpacked_dir_in, strip_project_data_for_template,
 };
 use curvebook_platform::{
     AtomicWriteGuard, ConfinedDir, FileFingerprint, PlatformError, WorkdirGuard, ensure_regular_file, paths_refer_to_same_file,
@@ -58,6 +62,15 @@ pub struct WriteGuardContext<'a> {
     pub expected_fingerprint: Option<&'a FileFingerprint>,
     /// Whether the caller explicitly confirmed overwriting an externally modified file.
     pub allow_overwrite_conflict: bool,
+}
+
+/// Structured outcome of [`ExternalPathPolicy::open_project_via_policy`].
+pub(crate) struct OpenedProjectViaPolicy {
+    pub(crate) doc: ProjectDocument,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) used_unpacked: bool,
+    pub(crate) resolved_path: PathBuf,
+    pub(crate) fingerprint: Option<FileFingerprint>,
 }
 
 /// Capture the on-disk [`FileFingerprint`] for a project archive or unpacked `.curvebook.d`
@@ -313,16 +326,7 @@ impl ExternalPathPolicy {
     /// Read delimited text from a regular file if it exists, returning `Ok(None)` when the path
     /// is missing after full path-policy validation.
     pub(crate) fn read_delimited_text_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<String>, EngineError> {
-        validate_raw_path(raw_path, label)?;
-        let bytes = match self {
-            Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes_if_exists(Path::new(raw_path), max_bytes)
-                .map_err(|err| map_read_platform_err(err, raw_path, label))?,
-            Self::Workdir(guard) => {
-                guard.read_regular_file_bytes_if_exists(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))?
-            }
-            Self::RejectExternal => return Err(reject_external_err(raw_path)),
-        };
-        let Some(bytes) = bytes else {
+        let Some(bytes) = self.read_binary_file_if_exists(raw_path, label, max_bytes)? else {
             return Ok(None);
         };
         curvebook_format::decode_delimited_text_bytes(&bytes, label).map(Some).map_err(EngineError::from)
@@ -332,15 +336,174 @@ impl ExternalPathPolicy {
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] for empty paths or non-regular files, [`ErrorCode::ResourceLimit`]
-    /// if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
-    pub(crate) fn read_binary_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Vec<u8>, EngineError> {
+    /// [`ErrorCode::BadInput`] for empty paths, NUL bytes, or non-regular files,
+    /// [`ErrorCode::ResourceLimit`] if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
+    pub fn read_binary_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Vec<u8>, EngineError> {
         validate_raw_path(raw_path, label)?;
         match self {
             Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes(Path::new(raw_path), max_bytes)
                 .map_err(|err| map_read_platform_err(err, raw_path, label)),
             Self::Workdir(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label)),
             Self::RejectExternal => Err(reject_external_err(raw_path)),
+        }
+    }
+
+    /// Read raw bytes from a regular file if it exists, returning `Ok(None)` when the path
+    /// is missing after full path-policy validation, regular-file validation, and `max_bytes` cap.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
+    /// [`ErrorCode::BadInput`] for empty paths, NUL bytes, or non-regular files,
+    /// [`ErrorCode::ResourceLimit`] if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
+    pub fn read_binary_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, EngineError> {
+        validate_raw_path(raw_path, label)?;
+        match self {
+            Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes_if_exists(Path::new(raw_path), max_bytes)
+                .map_err(|err| map_read_platform_err(err, raw_path, label)),
+            Self::Workdir(guard) => {
+                guard.read_regular_file_bytes_if_exists(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))
+            }
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+        }
+    }
+
+    /// Return `Ok(true)` when `raw_path` resolves to an existing directory subject to this policy.
+    ///
+    /// Under [`Self::Workdir`], probing runs through the anchored `cap-std` directory handle without
+    /// ambient `std::fs` path lookups.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if `raw_path` escapes confinement or
+    /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
+    pub fn is_dir(&self, raw_path: &str) -> Result<bool, EngineError> {
+        validate_raw_path(raw_path, "path")?;
+        match self {
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => guard.is_dir(raw_path).map_err(EngineError::from),
+            Self::Unconstrained => Ok(Path::new(raw_path).is_dir()),
+        }
+    }
+
+    /// Return `Ok(true)` when `raw_path` names an existing unpacked `.curvebook.d` directory
+    /// (containing a `manifest.json` marker) subject to this policy.
+    ///
+    /// Under [`Self::Workdir`], probing runs through the anchored `cap-std` directory handle so
+    /// escaping symlinks fail closed with [`ErrorCode::PathEscape`].
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if `raw_path` escapes confinement or
+    /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
+    pub fn is_unpacked_project_dir(&self, raw_path: &str) -> Result<bool, EngineError> {
+        validate_raw_path(raw_path, "path")?;
+        match self {
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => match guard.open_dir(raw_path) {
+                Ok(dir) => Ok(is_unpacked_project_dir_in(&dir)),
+                Err(err @ PlatformError::PathEscape { .. }) => Err(EngineError::from(err)),
+                Err(_) => Ok(false),
+            },
+            Self::Unconstrained => Ok(is_unpacked_project_dir(Path::new(raw_path))),
+        }
+    }
+
+    /// Return `Ok(true)` when `raw_path` refers to an unpacked `.curvebook.d` project (either as an
+    /// existing unpacked directory or via a `.curvebook.d` suffix) while enforcing this policy.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if `raw_path` escapes confinement or
+    /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
+    pub fn is_unpacked_project_path(&self, raw_path: &str) -> Result<bool, EngineError> {
+        if self.is_unpacked_project_dir(raw_path)? {
+            return Ok(true);
+        }
+        Ok(has_unpacked_dir_suffix(Path::new(raw_path)))
+    }
+
+    /// Refuse to overwrite an existing native `.curvebook`/`.cbtemplate` archive saved by a newer
+    /// schema release (`AGENTS.md` §3.5), inspecting the target strictly through this policy.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations,
+    /// [`ErrorCode::UnsupportedVersion`] if the existing archive has a newer schema version,
+    /// [`ErrorCode::BadInput`] for invalid paths, or [`ErrorCode::IoError`] on I/O failure.
+    pub fn ensure_existing_archive_not_newer(&self, raw_path: &str) -> Result<(), EngineError> {
+        validate_raw_path(raw_path, "output path")?;
+        match self {
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => ensure_existing_archive_not_newer_confined(guard, raw_path),
+            Self::Unconstrained => ensure_existing_archive_not_newer(Path::new(raw_path)).map_err(EngineError::from),
+        }
+    }
+
+    /// Refuse to overwrite an existing native archive or unpacked `.curvebook.d` project saved by a
+    /// newer schema release (`AGENTS.md` §3.5), inspecting the target strictly through this policy.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations,
+    /// [`ErrorCode::UnsupportedVersion`] if the existing target has a newer schema version,
+    /// [`ErrorCode::BadInput`] for invalid paths, or [`ErrorCode::IoError`] on I/O failure.
+    pub fn ensure_existing_native_target_not_newer(&self, raw_path: &str, is_unpacked_dir: bool) -> Result<(), EngineError> {
+        if !is_unpacked_dir {
+            return self.ensure_existing_archive_not_newer(raw_path);
+        }
+        validate_raw_path(raw_path, "output path")?;
+        match self {
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => match guard.open_dir(raw_path) {
+                Ok(dir) => ensure_existing_unpacked_dir_not_newer_in(&dir).map_err(EngineError::from),
+                Err(err @ PlatformError::PathEscape { .. }) => Err(EngineError::from(err)),
+                Err(_) => Ok(()),
+            },
+            Self::Unconstrained => ensure_existing_unpacked_dir_not_newer(Path::new(raw_path)).map_err(EngineError::from),
+        }
+    }
+
+    /// Enforce cross-format native archive and active-project overwrite refusal (`CB-180`, `CB-308`)
+    /// strictly through this path policy without ambient `std::fs` lookups under [`Self::Workdir`].
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations,
+    /// [`ErrorCode::UnsupportedVersion`] if an existing native archive is from a newer release, or
+    /// [`ErrorCode::BadInput`] if writing `kind` to `raw_path` would overwrite an active project,
+    /// unpacked project directory, or mismatched native archive.
+    pub fn guard_non_project_write_target(
+        &self,
+        raw_path: &str,
+        kind: WriteTargetKind,
+        active_project_path: Option<&Path>,
+    ) -> Result<(), EngineError> {
+        validate_raw_path(raw_path, "output path")?;
+        match self {
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => {
+                let rel = guard.relative_path(raw_path)?;
+                let display_resolved = guard.canonical_root().join(&rel);
+                guard_non_project_write_target_confined(guard, raw_path, &display_resolved, kind, active_project_path)
+            }
+            Self::Unconstrained => guard_non_project_write_target(Path::new(raw_path), raw_path, kind, active_project_path),
+        }
+    }
+
+    /// Open an unpacked `.curvebook.d` project directory strictly through this policy, returning
+    /// `(document, warnings, total_bytes_read)`.
+    pub(crate) fn open_unpacked_project_via_policy(&self, raw_path: &str) -> Result<(ProjectDocument, Vec<String>, usize), EngineError> {
+        validate_raw_path(raw_path, "project directory")?;
+        match self {
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => {
+                let rel = guard.relative_path(raw_path)?;
+                if let Some(meta) =
+                    guard.root_dir().symlink_metadata_if_exists(&rel).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?
+                    && !meta.is_dir
+                    && !meta.is_symlink
+                {
+                    return Err(EngineError::with_code(ErrorCode::BadInput, format!("unpacked project path `{raw_path}` must be a directory"))
+                        .with_details(json!({ "path": raw_path })));
+                }
+                let dir = guard.open_dir(raw_path).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?;
+                open_project_unpacked_dir_in_with_warnings_and_bytes(&dir).map_err(EngineError::from)
+            }
+            Self::Unconstrained => open_project_unpacked_dir_with_warnings_and_bytes(Path::new(raw_path)).map_err(EngineError::from),
         }
     }
 
@@ -454,12 +617,9 @@ impl ExternalPathPolicy {
     }
 
     /// Open a project (`.curvebook` archive or `.curvebook.d/` unpacked directory) strictly through
-    /// this path policy, returning `(document, warnings, used_unpacked, display_path)`.
-    pub(crate) fn open_project_via_policy(
-        &self,
-        raw_path: &str,
-        explicit_unpacked: bool,
-    ) -> Result<(ProjectDocument, Vec<String>, bool, PathBuf), EngineError> {
+    /// this path policy, returning the opened document, warnings, unpacked flag, display path, and
+    /// baseline [`FileFingerprint`] derived directly from the opened snapshot (`R30.13`, `AUD-05`).
+    pub(crate) fn open_project_via_policy(&self, raw_path: &str, explicit_unpacked: bool) -> Result<OpenedProjectViaPolicy, EngineError> {
         validate_raw_path(raw_path, "project")?;
         match self {
             Self::RejectExternal => Err(reject_external_err(raw_path)),
@@ -479,21 +639,25 @@ impl ExternalPathPolicy {
                             .with_details(json!({ "path": raw_path })));
                     }
                     let dir = guard.open_dir(raw_path).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?;
-                    let (doc, warnings) = open_project_unpacked_dir_in_with_warnings(&dir)?;
-                    Ok((doc, warnings, true, dir.display_root().to_path_buf()))
+                    let (doc, warnings, fingerprint) = open_project_unpacked_dir_in_with_warnings_and_fingerprint(&dir)?;
+                    Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked: true, resolved_path: dir.display_root().to_path_buf(), fingerprint })
                 } else {
-                    let bytes = guard
-                        .read_regular_file_bytes(raw_path, MAX_ARCHIVE_FILE_BYTES)
+                    let (bytes, fp) = guard
+                        .read_regular_file_bytes_with_fingerprint(raw_path, MAX_ARCHIVE_FILE_BYTES)
                         .map_err(|err| map_read_platform_err(err, raw_path, "project file"))?;
                     let (doc, warnings) = open_project_bytes_with_warnings(&bytes)?;
-                    Ok((doc, warnings, false, display_path))
+                    Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked: false, resolved_path: display_path, fingerprint: Some(fp) })
                 }
             }
             Self::Unconstrained => {
-                let (resolved, use_unpacked) = self.resolve_project_open_target(raw_path, explicit_unpacked)?;
-                let (doc, warnings) =
-                    if use_unpacked { open_project_unpacked_dir_with_warnings(&resolved)? } else { open_project_file_with_warnings(&resolved)? };
-                Ok((doc, warnings, use_unpacked, resolved))
+                let (resolved_path, used_unpacked) = self.resolve_project_open_target(raw_path, explicit_unpacked)?;
+                let (doc, warnings, fingerprint) = if used_unpacked {
+                    open_project_unpacked_dir_with_warnings_and_fingerprint(&resolved_path)?
+                } else {
+                    let (doc, warnings, fp) = open_project_file_with_warnings_and_fingerprint(&resolved_path)?;
+                    (doc, warnings, Some(fp))
+                };
+                Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked, resolved_path, fingerprint })
             }
         }
     }
@@ -554,12 +718,16 @@ impl ExternalPathPolicy {
 
     /// Save `doc` (`.curvebook` archive or `.curvebook.d/` unpacked directory) strictly through
     /// this path policy, returning `(used_unpacked, archive_bytes, saved_path, saved_fingerprint)`.
+    ///
+    /// When `pre_serialized` is `Some(bytes)`, packed saves reuse those serialized archive bytes
+    /// without re-serializing and unpacked saves return them verbatim; when `None`, unpacked saves
+    /// skip archive serialization and return an empty `Vec`.
     pub(crate) fn save_project_via_policy(
         &self,
         doc: &ProjectDocument,
         raw_path: &str,
         explicit_unpacked: bool,
-        return_bytes: bool,
+        pre_serialized: Option<Vec<u8>>,
         guard: &WriteGuardContext<'_>,
     ) -> Result<(bool, Vec<u8>, PathBuf, Option<FileFingerprint>), EngineError> {
         validate_raw_path(raw_path, "output path")?;
@@ -583,7 +751,7 @@ impl ExternalPathPolicy {
                     self.guard_unpacked_project_write_in(&dir, raw_path, guard)?;
                     save_project_unpacked_dir_in(doc, &dir)?;
                     let fp = capture_unpacked_project_fingerprint_in(&dir).ok().flatten();
-                    let bytes = if return_bytes { save_project_bytes(doc)? } else { Vec::new() };
+                    let bytes = pre_serialized.unwrap_or_default();
                     Ok((true, bytes, dir.display_root().to_path_buf(), fp))
                 } else {
                     if wg.is_dir(raw_path).map_err(|err| map_write_platform_err(err, raw_path))? {
@@ -600,7 +768,10 @@ impl ExternalPathPolicy {
                         )
                         .with_details(json!({ "path": raw_path })));
                     }
-                    let bytes = save_project_bytes(doc)?;
+                    let bytes = match pre_serialized {
+                        Some(bytes) => bytes,
+                        None => save_project_bytes(doc)?,
+                    };
                     let fp = self.write_guarded_bytes(raw_path, &bytes, WriteTargetKind::ProjectArchive, guard)?;
                     Ok((false, bytes, display_path, Some(fp)))
                 }
@@ -611,10 +782,13 @@ impl ExternalPathPolicy {
                     self.guard_unpacked_project_write(&resolved, raw_path, guard)?;
                     save_project_unpacked_dir(doc, &resolved)?;
                     let fp = capture_project_fingerprint(&resolved, true);
-                    let bytes = if return_bytes { save_project_bytes(doc)? } else { Vec::new() };
+                    let bytes = pre_serialized.unwrap_or_default();
                     Ok((true, bytes, resolved, fp))
                 } else {
-                    let bytes = save_project_bytes(doc)?;
+                    let bytes = match pre_serialized {
+                        Some(bytes) => bytes,
+                        None => save_project_bytes(doc)?,
+                    };
                     let fp = self.write_guarded_bytes(raw_path, &bytes, WriteTargetKind::ProjectArchive, guard)?;
                     Ok((false, bytes, resolved, Some(fp)))
                 }

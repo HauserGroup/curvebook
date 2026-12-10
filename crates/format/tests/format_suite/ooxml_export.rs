@@ -457,6 +457,20 @@ fn ooxml_rejects_empty_invalid_and_oversized_inputs() {
     let doc_input =
         DocxDocumentInput { title: Some(String::from("Tight")), items: vec![DocxItem::Heading { level: 1, text: String::from("Intro") }] };
     assert!(matches!(export_docx_bytes(&doc_input, &tight_docx), Err(FormatError::ExportRefused { .. })));
+
+    // CB-264: tables exceeding CONTENT_WIDTH_TWIPS (9,360) columns must fail cleanly with ExportRefused instead of hanging.
+    let too_wide_docx = DocxDocumentInput {
+        title: None,
+        items: vec![DocxItem::ResultTable {
+            title: String::from("Too Wide"),
+            tabs: vec![DocxTable { subtitle: None, headers: vec![String::from("c"); 9_361], rows: Vec::new() }],
+        }],
+    };
+    let wide_err = export_docx_bytes(&too_wide_docx, &DocxExportOptions::default()).unwrap_err();
+    assert!(
+        matches!(wide_err, FormatError::ExportRefused { ref reason } if reason.contains("9361") && reason.contains("9360")),
+        "expected ExportRefused for 9,361-column DOCX table, got {wide_err:?}"
+    );
 }
 
 #[test]

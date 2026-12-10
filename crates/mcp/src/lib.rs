@@ -12,6 +12,7 @@ pub mod completions;
 pub mod errors;
 pub mod formats;
 pub mod gui_tools;
+pub(crate) mod live_inspect;
 pub mod prompts;
 pub mod protocol;
 pub mod resources;

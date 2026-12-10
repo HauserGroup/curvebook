@@ -1,21 +1,28 @@
 //! Five-stage `Import & Paste Special` wizard steps, preview table, and atomic commit pipeline.
 
-use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, CiBound, ColumnEqualsFilter, ConstantValue, LinkBorderColor, PlacementMode, ResultCell, infer_number_separators,
+    Cell, CellCoord, CellValue, CiBound, ColumnEqualsFilter, ConstantValue, ImportFilterSpec, LinkBorderColor, PlacementMode, ResultCell,
+    SheetCellRange, SheetId, infer_number_separators,
 };
-use curvebook_format::{CsvOptions, collapse_merged_header_rows, extract_preamble_info, parse_delimited_records, write_delimited_records};
+use curvebook_format::{CsvOptions, collapse_merged_header_rows, extract_preamble_info, write_delimited_records};
 use curvebook_math::SafeClamp;
-use egui::{RichText, Stroke, Ui, vec2};
+use egui::{Context, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, Tokens, UiIntent, widgets};
-use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, format_cell_display};
+use crate::grid_view::{ImportOriginKind, format_cell_display};
 use crate::i18n::tr;
-use crate::import_state::SpreadsheetImportDestination;
+use crate::import_state::{
+    ImportState, MAX_PREVIEW_PARSE_BYTES, MAX_PREVIEW_PARSE_ROWS, SpreadsheetImportDestination, SpreadsheetRowFilterOptions, UnstackGridOptions,
+    UnstackGroupOrder, canonical_encoding_id, encoding_display_label, normalize_text_for_encoding, parse_delimited_records_bounded,
+    resolve_unstack_value_col, slice_delimited_preview_prefix, unstack_cell_grid,
+};
 
 use super::{
     ImportModalCtx, ImportWizardEguiState, ImportWizardSavedPreset, ImportWizardStep, PendingImportWizardCommit, WizardBlockReshape,
@@ -45,7 +52,7 @@ pub(super) fn render_five_stage_wizard_body(ui: &mut Ui, cx: &mut ImportModalCtx
     egui::ScrollArea::vertical().id_salt("import_wizard_body_scroll").max_height(scroll_h).auto_shrink([false, false]).show(ui, |body| {
         match cx.state.active_step {
             ImportWizardStep::Source => render_step_source(body, cx, avail_w),
-            ImportWizardStep::Preview => render_step_preview(body, cx.app, &cx.wiz, cx.state, cx.tokens, cx.meta),
+            ImportWizardStep::Preview => render_step_preview(body, cx),
             ImportWizardStep::FilterAndUnstack => render_step_filter_unstack(body, cx),
             ImportWizardStep::PlacementAndReshape => render_step_placement(body, cx),
             ImportWizardStep::Metadata => render_step_metadata(body, cx),
@@ -310,20 +317,21 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
                 dirty = true;
             }
             row.label("Encoding:");
-            for (enc, slug) in [("UTF-8", "utf8"), ("UTF-16", "utf16"), ("Latin-1", "latin1")] {
-                let active = state.encoding_name == enc;
-                let er = choice_pill(row, tokens, enc, active, true);
+            for (enc_id, enc_lbl, slug) in [("utf-8", "UTF-8", "utf8"), ("utf-16", "UTF-16", "utf16"), ("latin-1", "Latin-1", "latin1")] {
+                let active = canonical_encoding_id(&wiz.encoding) == enc_id;
+                let er = choice_pill(row, tokens, enc_lbl, active, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &er,
                     &format!("import_paste.encoding.{slug}"),
                     "radio",
-                    enc,
+                    enc_lbl,
                     Some(active.to_string()),
                     true,
                 );
                 if er.clicked() {
-                    state.encoding_name = enc.to_owned();
-                    state.preset_saved_feedback = false;
+                    wiz.encoding = enc_id.to_owned();
+                    state.encoding_name = enc_lbl.to_owned();
+                    dirty = true;
                 }
             }
             row.label("Missing sentinels:");
@@ -346,11 +354,17 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
 
     if dirty {
         state.preset_saved_feedback = false;
+        state.parse_error = None;
         cx.wiz_dirty = true;
+    }
+    if let Some(err) = &state.parse_error {
+        ui.add_space(4.0);
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
 }
 
-fn render_header_rows_selector(row: &mut Ui, wiz: &mut ImportPasteWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+fn render_header_rows_selector(row: &mut Ui, wiz: &mut ImportState, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
     let mut dirty = false;
     row.label("Header rows:");
     for n in [0_usize, 1, 2, 3] {
@@ -376,7 +390,7 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut ImportPasteWizardState, t
 
 const MAX_XLSX_INSPECT_BYTES: u64 = 64 * 1024 * 1024;
 
-fn validate_and_load_xlsx_path(wiz: &mut ImportPasteWizardState, path_policy: &curvebook_engine::ExternalPathPolicy) {
+fn validate_and_load_xlsx_path(wiz: &mut ImportState, path_policy: &curvebook_engine::ExternalPathPolicy) {
     let trimmed = wiz.file_path.trim().to_owned();
     if trimmed.is_empty() {
         wiz.load_error = Some(String::from("Enter an `.xlsx` file path before loading worksheets."));
@@ -426,7 +440,7 @@ fn validate_regular_xlsx_file(path: &std::path::Path) -> Result<(), String> {
 
 fn render_source_xlsx_controls(
     ui: &mut Ui,
-    wiz: &mut ImportPasteWizardState,
+    wiz: &mut ImportState,
     state: &mut ImportWizardEguiState,
     path_policy: &curvebook_engine::ExternalPathPolicy,
     tokens: &Tokens,
@@ -623,23 +637,27 @@ fn render_source_xlsx_controls(
     dirty
 }
 
-fn render_step_preview(
-    ui: &mut Ui,
-    app: &UiApp,
-    wiz: &ImportPasteWizardState,
-    state: &ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-) {
-    let prepared = prepare_wizard_import_data(app, wiz, state, true);
+fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+    let app = cx.app;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let meta = &mut *cx.meta;
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
     let preview = &prepared.grid;
     let rows = preview.len();
     let cols = preview.iter().map(Vec::len).max().unwrap_or(0);
     let excluded_count: usize = preview.iter().flatten().filter(|c| c.excluded).count();
 
-    let summary = format!("Parsed Preview: {rows} rows × {cols} cols · {excluded_count} excluded · Encoding: {}", state.encoding_name);
+    let summary =
+        format!("Parsed Preview: {rows} rows × {cols} cols · {excluded_count} excluded · Encoding: {}", encoding_display_label(&cx.wiz.encoding));
     let sr = ui.label(RichText::new(&summary).strong().color(tokens.text_primary));
     FormCtx::modal(ui, tokens, meta).record_modal(&sr, "import_paste.preview.summary", "label", &summary, Some(summary.clone()), true);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
     if prepared.split_blocks.len() > 1 {
         let joined = prepared.split_blocks.join(", ");
         let blk_msg = format!("Split into {} sheets: {joined}", prepared.split_blocks.len());
@@ -924,8 +942,13 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
-    let prepared = prepare_wizard_import_data(app, &cx.wiz, state, true);
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
     state.unstack_error.clone_from(&prepared.unstack_error);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
     if let Some(err) = &prepared.unstack_error {
         ui.label(RichText::new(err).color(tokens.error).small());
     }
@@ -1075,8 +1098,13 @@ fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
-    let prepared = prepare_wizard_import_data(app, &cx.wiz, state, true);
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
     state.unstack_error.clone_from(&prepared.unstack_error);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
     if let Some(err) = &prepared.unstack_error {
         ui.label(RichText::new(err).color(tokens.error).small());
     }
@@ -1196,13 +1224,13 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     });
 }
 
-fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportPasteWizardState) {
+fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportState) {
     state.saved_preset = Some(ImportWizardSavedPreset {
         delimiter: wiz.delimiter,
         decimal_separator: wiz.decimal_separator,
         propagate_title_header: wiz.placement.propagate_title_header,
         parse_asterisk_exclusions: wiz.filter.parse_asterisk_exclusions,
-        encoding_name: state.encoding_name.clone(),
+        encoding_name: encoding_display_label(&wiz.encoding).to_owned(),
         missing_tokens_draft: state.missing_tokens_draft.clone(),
         filter_predicate_draft: state.filter_predicate_draft.clone(),
         placement_mode: wiz.placement.mode,
@@ -1224,7 +1252,7 @@ fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportPasteWizard
     state.preset_saved_feedback = true;
 }
 
-fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportPasteWizardState) {
+fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportState) {
     state.saved_preset = None;
     state.preset_saved_feedback = false;
     state.missing_tokens_draft = String::from("NA, NaN, .");
@@ -1242,22 +1270,23 @@ fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportPast
     state.add_floating_note = false;
     state.unstack_value_column = None;
     state.unstack_error = None;
+    state.parse_error = None;
     state.pending_commit = None;
     state.xlsx_skip_rows_draft.clear();
     state.split_filter_mode = WizardColumnSplitMode::None;
     state.split_filter_col_draft = String::from("0");
     state.row_match_equals_draft.clear();
     state.row_match_drop_column = true;
-    *wiz = ImportPasteWizardState {
+    *wiz = ImportState {
         open: true,
         stage: state.active_step.sync_backend_stage(),
         raw_text: wiz.raw_text.clone(),
         target_sheet_id: wiz.target_sheet_id.clone(),
-        ..ImportPasteWizardState::default()
+        ..ImportState::default()
     };
 }
 
-pub(super) fn sync_column_split_from_drafts(wiz: &mut ImportPasteWizardState, state: &ImportWizardEguiState) {
+pub(super) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
     let col = state.split_filter_col_draft.trim().parse::<usize>().unwrap_or(0);
     match state.split_filter_mode {
         WizardColumnSplitMode::None => {
@@ -1277,7 +1306,7 @@ pub(super) fn sync_column_split_from_drafts(wiz: &mut ImportPasteWizardState, st
     }
 }
 
-fn sync_wizard_filter_from_drafts(wiz: &mut ImportPasteWizardState, state: &ImportWizardEguiState) {
+fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
     wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
     if wiz.filter.unstack_group_column.is_none() {
         wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
@@ -1309,15 +1338,23 @@ pub(super) fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
     if is_split_csv {
         let mut commit_wiz = cx.wiz.clone();
         if !commit_wiz.raw_text.is_empty() {
-            commit_wiz.raw_text = normalize_source_text(&commit_wiz.raw_text, &cx.state.encoding_name);
+            commit_wiz.raw_text = normalize_text_for_encoding(&commit_wiz.raw_text, &commit_wiz.encoding);
             if commit_wiz.extract_preamble_info && commit_wiz.filter.row_window.is_none() {
                 let delim = if commit_wiz.delimiter == '\0' { '\t' } else { commit_wiz.delimiter };
-                let leading = count_leading_preamble_rows(&commit_wiz.raw_text, delim, commit_wiz.decimal_separator);
-                if leading > 0 {
-                    commit_wiz.filter.row_window = Some((leading, usize::MAX / 2));
+                match count_leading_preamble_rows(&commit_wiz.raw_text, delim, commit_wiz.decimal_separator) {
+                    Ok(leading) => {
+                        if leading > 0 {
+                            commit_wiz.filter.row_window = Some((leading, usize::MAX / 2));
+                        }
+                    }
+                    Err(err) => {
+                        cx.state.parse_error = Some(err);
+                        return;
+                    }
                 }
             }
         }
+        cx.state.parse_error = None;
         cx.state.pending_commit = None;
         cx.intents.push(UiIntent::UpdateImportWizard(Box::new(commit_wiz)));
         cx.intents.push(UiIntent::DialogButtonAction { action: String::from("__import_wizard_commit") });
@@ -1327,6 +1364,11 @@ pub(super) fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
 
     let doc = cx.app.document();
     let prepared = prepare_wizard_import_data(cx.app, &cx.wiz, cx.state, false);
+    if let Some(err) = prepared.parse_error {
+        cx.state.parse_error = Some(err);
+        return;
+    }
+    cx.state.parse_error = None;
     if let Some(err) = prepared.unstack_error {
         cx.state.unstack_error = Some(err);
         return;
@@ -1372,7 +1414,9 @@ pub(super) fn commit_wizard_import(cx: &mut ImportModalCtx<'_>) {
     if cx.state.add_floating_note {
         let mut summary = format!(
             "[Import Summary] {row_count} rows x {col_count} cols · Origin: {:?} · Encoding: {} · Reshape: {:?}",
-            cx.wiz.origin_kind, cx.state.encoding_name, cx.state.block_reshape
+            cx.wiz.origin_kind,
+            encoding_display_label(&cx.wiz.encoding),
+            cx.state.block_reshape
         );
         if !cx.wiz.provenance_note.trim().is_empty() && note_parts.is_empty() {
             summary.push_str(&format!(" · Note: {}", cx.wiz.provenance_note.trim()));
@@ -1398,6 +1442,7 @@ fn parse_opt_window(start_s: &str, end_s: &str) -> Option<(usize, usize)> {
     }
 }
 
+#[derive(Clone, Default)]
 struct PreparedWizardImport {
     grid: Vec<Vec<Cell>>,
     extracted_kv: Vec<(String, Value)>,
@@ -1405,27 +1450,182 @@ struct PreparedWizardImport {
     split_blocks: Vec<String>,
     unstack_warning: Option<String>,
     unstack_error: Option<String>,
+    parse_error: Option<String>,
 }
 
-fn normalize_source_text(raw: &str, encoding_name: &str) -> String {
-    let mut text = raw.replace("\r\n", "\n").replace('\r', "\n");
-    if let Some(stripped) = text.strip_prefix('\u{FEFF}') {
-        text = stripped.to_owned();
+const WIZARD_PREVIEW_CACHE_KEY: &str = "cb_import_wizard_prepared_preview_v1";
+const WIZARD_PREVIEW_BUILD_COUNT_KEY: &str = "cb_import_wizard_preview_build_count_v1";
+
+#[derive(Clone, PartialEq, Eq, Default)]
+struct WizardPreviewCacheKey {
+    mutation_seq: u64,
+    locale: String,
+    locale_decimal: char,
+    locale_thousands: Option<char>,
+    wiz_revision: u64,
+    origin_kind: ImportOriginKind,
+    encoding: &'static str,
+    delimiter: char,
+    decimal_separator: char,
+    header_rows: usize,
+    has_row_titles: bool,
+    skip_rows: usize,
+    cell_range: String,
+    extract_preamble_info: bool,
+    source_sheet_id: Option<SheetId>,
+    source_tab_id: Option<String>,
+    source_range: SheetCellRange,
+    split_by_column: Option<usize>,
+    filter: ImportFilterSpec,
+    row_filter: SpreadsheetRowFilterOptions,
+    propagate_title_header: bool,
+    transpose: bool,
+    skip_contiguous_blanks: bool,
+    fill_merged_cells: bool,
+    xlsx_sheets: Vec<(usize, String, bool)>,
+    source_fingerprint: (usize, u64, u64),
+    missing_tokens_draft: String,
+    extract_info_metadata: bool,
+    filter_predicate_draft: String,
+    unstack_value_column: Option<usize>,
+    block_reshape: WizardBlockReshape,
+    plate_values_per_row_draft: String,
+    plate_rows_per_dataset_draft: String,
+}
+
+#[derive(Clone, Default)]
+struct CachedWizardPreview {
+    key: WizardPreviewCacheKey,
+    prepared: Arc<PreparedWizardImport>,
+}
+
+pub(super) fn clear_wizard_preview_cache(ctx: &Context) {
+    ctx.data_mut(|d| d.remove_temp::<CachedWizardPreview>(egui::Id::unique(WIZARD_PREVIEW_CACHE_KEY)));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn wizard_preview_cache_builds(ctx: &Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(WIZARD_PREVIEW_BUILD_COUNT_KEY))).unwrap_or(0)
+}
+
+fn hash_slice_pair(bytes: &[u8]) -> (u64, u64) {
+    let mut h1 = DefaultHasher::new();
+    0x517c_c1b7_2722_0a95u64.hash(&mut h1);
+    bytes.hash(&mut h1);
+    let mut h2 = DefaultHasher::new();
+    0x9e37_79b9_7f4a_7c15u64.hash(&mut h2);
+    bytes.hash(&mut h2);
+    (h1.finish(), h2.finish())
+}
+
+fn fingerprint_xlsx_bytes(bytes: &[u8]) -> (usize, u64, u64) {
+    const SAMPLE: usize = 1024;
+    if bytes.len() <= SAMPLE * 4 {
+        let (h1, h2) = hash_slice_pair(bytes);
+        return (bytes.len(), h1, h2);
     }
-    match encoding_name {
-        "UTF-16" => {
-            text.retain(|c| c != '\0' && c != '\u{FFFD}' && c != '\u{FEFF}');
-        }
-        "Latin-1" => {
-            text = text
-                .replace('\u{00A0}', " ")
-                .replace(['\u{2018}', '\u{2019}'], "'")
-                .replace(['\u{201C}', '\u{201D}'], "\"")
-                .replace(['\u{2013}', '\u{2014}'], "-");
-        }
-        _ => {}
+    let mid = bytes.len() / 2;
+    let mut h1 = DefaultHasher::new();
+    let mut h2 = DefaultHasher::new();
+    0x517c_c1b7_2722_0a95u64.hash(&mut h1);
+    0x9e37_79b9_7f4a_7c15u64.hash(&mut h2);
+    bytes.len().hash(&mut h1);
+    bytes.len().hash(&mut h2);
+    for chunk in [
+        bytes.get(..SAMPLE).unwrap_or(&[]),
+        bytes.get(mid..mid.saturating_add(SAMPLE).min(bytes.len())).unwrap_or(&[]),
+        bytes.get(bytes.len().saturating_sub(SAMPLE)..).unwrap_or(&[]),
+    ] {
+        chunk.hash(&mut h1);
+        chunk.hash(&mut h2);
     }
-    text
+    (bytes.len(), h1.finish(), h2.finish())
+}
+
+fn preview_row_budget(wiz: &ImportState) -> usize {
+    MAX_PREVIEW_PARSE_ROWS.saturating_add(wiz.header_rows.min(16)).saturating_add(64)
+}
+
+fn fingerprint_wizard_source(wiz: &ImportState, state: &ImportWizardEguiState) -> (usize, u64, u64) {
+    match wiz.origin_kind {
+        ImportOriginKind::XlsxWorkbook => fingerprint_xlsx_bytes(&wiz.raw_bytes_cache),
+        ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
+            let src_raw = if !state.raw_source_draft.is_empty() { state.raw_source_draft.as_str() } else { wiz.raw_text.as_str() };
+            let delim = if wiz.delimiter == '\0' { '\t' } else { wiz.delimiter };
+            match slice_delimited_preview_prefix(src_raw, delim, '"', preview_row_budget(wiz), MAX_PREVIEW_PARSE_BYTES) {
+                Ok(prefix) => {
+                    let (h1, h2) = hash_slice_pair(prefix.as_bytes());
+                    (src_raw.len(), h1, h2)
+                }
+                Err(err) => {
+                    let (h1, h2) = hash_slice_pair(err.as_bytes());
+                    (src_raw.len(), h1 ^ 0xdead_beef, h2 ^ 0xbeef_dead)
+                }
+            }
+        }
+        ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet => (0, 0, 0),
+    }
+}
+
+fn build_wizard_preview_cache_key(app: &UiApp, wiz: &ImportState, state: &ImportWizardEguiState) -> WizardPreviewCacheKey {
+    let xlsx_sheets = if wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
+        wiz.xlsx_sheets.iter().map(|s| (s.index, s.name.clone(), s.selected)).collect()
+    } else {
+        Vec::new()
+    };
+    WizardPreviewCacheKey {
+        mutation_seq: app.mutation_seq(),
+        locale: app.locale.clone(),
+        locale_decimal: app.locale_preset.decimal_separator,
+        locale_thousands: app.locale_preset.thousands_separator,
+        wiz_revision: wiz.revision,
+        origin_kind: wiz.origin_kind,
+        encoding: canonical_encoding_id(&wiz.encoding),
+        delimiter: wiz.delimiter,
+        decimal_separator: wiz.decimal_separator,
+        header_rows: wiz.header_rows,
+        has_row_titles: wiz.has_row_titles,
+        skip_rows: wiz.skip_rows,
+        cell_range: wiz.cell_range.clone(),
+        extract_preamble_info: wiz.extract_preamble_info,
+        source_sheet_id: wiz.source_sheet_id.clone(),
+        source_tab_id: wiz.source_tab_id.clone(),
+        source_range: wiz.source_range,
+        split_by_column: wiz.split_by_column,
+        filter: wiz.filter.clone(),
+        row_filter: wiz.row_filter.clone(),
+        propagate_title_header: wiz.placement.propagate_title_header,
+        transpose: wiz.placement.transpose,
+        skip_contiguous_blanks: wiz.placement.skip_contiguous_blanks,
+        fill_merged_cells: wiz.reshape.fill_merged_cells,
+        xlsx_sheets,
+        source_fingerprint: fingerprint_wizard_source(wiz, state),
+        missing_tokens_draft: state.missing_tokens_draft.clone(),
+        extract_info_metadata: state.extract_info_metadata,
+        filter_predicate_draft: state.filter_predicate_draft.clone(),
+        unstack_value_column: state.unstack_value_column,
+        block_reshape: state.block_reshape,
+        plate_values_per_row_draft: state.plate_values_per_row_draft.clone(),
+        plate_rows_per_dataset_draft: state.plate_rows_per_dataset_draft.clone(),
+    }
+}
+
+fn prepare_wizard_import_preview_cached(ctx: &Context, app: &UiApp, wiz: &ImportState, state: &ImportWizardEguiState) -> Arc<PreparedWizardImport> {
+    let key = build_wizard_preview_cache_key(app, wiz, state);
+    let cache_id = egui::Id::unique(WIZARD_PREVIEW_CACHE_KEY);
+    if let Some(cached) = ctx.data(|d| d.get_temp::<CachedWizardPreview>(cache_id))
+        && cached.key == key
+    {
+        return cached.prepared;
+    }
+    let prepared = Arc::new(prepare_wizard_import_data(app, wiz, state, true));
+    let count_id = egui::Id::unique(WIZARD_PREVIEW_BUILD_COUNT_KEY);
+    ctx.data_mut(|d| {
+        let next = d.get_temp::<u64>(count_id).unwrap_or(0).saturating_add(1);
+        d.insert_temp(count_id, next);
+        d.insert_temp(cache_id, CachedWizardPreview { key, prepared: Arc::clone(&prepared) });
+    });
+    prepared
 }
 
 fn constant_value_to_json(val: &ConstantValue) -> Value {
@@ -1437,8 +1637,8 @@ fn constant_value_to_json(val: &ConstantValue) -> Value {
     }
 }
 
-fn parse_raw_delimited_records(src: &str, delim: char, decimal_sep: char) -> Vec<Vec<String>> {
-    let opts = CsvOptions {
+fn wizard_csv_options(delim: char, decimal_sep: char) -> CsvOptions {
+    CsvOptions {
         delimiter: delim,
         quote_char: '"',
         decimal_separator: decimal_sep,
@@ -1447,12 +1647,12 @@ fn parse_raw_delimited_records(src: &str, delim: char, decimal_sep: char) -> Vec
         has_row_titles: false,
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
-    };
-    parse_delimited_records(src, &opts).unwrap_or_else(|_| src.split('\n').map(|line| line.split(delim).map(str::to_owned).collect()).collect())
+    }
 }
 
-fn count_leading_preamble_rows(src: &str, delim: char, decimal_sep: char) -> usize {
-    let records = parse_raw_delimited_records(src, delim, decimal_sep);
+fn count_leading_preamble_rows(src: &str, delim: char, decimal_sep: char) -> Result<usize, String> {
+    let opts = wizard_csv_options(delim, decimal_sep);
+    let records = parse_delimited_records_bounded(src, "utf-8", &opts, Some(MAX_PREVIEW_PARSE_ROWS))?;
     let mut count = 0usize;
     for row in &records {
         let all_empty = row.iter().all(|c| c.trim().is_empty());
@@ -1462,7 +1662,7 @@ fn count_leading_preamble_rows(src: &str, delim: char, decimal_sep: char) -> usi
             break;
         }
     }
-    count
+    Ok(count)
 }
 
 fn extract_delimited_preamble(
@@ -1497,21 +1697,29 @@ fn extract_delimited_preamble(
     (kvs, preamble.notes_markdown)
 }
 
-const MAX_PREVIEW_PARSE_ROWS: usize = 512;
 const MAX_UNSTACK_PREVIEW_CELLS: usize = 50_000;
 const MAX_UNSTACK_COMMIT_CELLS: usize = 500_000;
 
-fn resolve_unstack_value_col(group_col: usize, explicit: Option<usize>) -> usize {
-    explicit.filter(|&c| c != group_col).unwrap_or(if group_col == 0 { 1 } else { 0 })
-}
-
-fn prepare_wizard_import_data(app: &UiApp, wiz: &ImportPasteWizardState, state: &ImportWizardEguiState, preview_cap: bool) -> PreparedWizardImport {
+fn prepare_wizard_import_data(app: &UiApp, wiz: &ImportState, state: &ImportWizardEguiState, preview_cap: bool) -> PreparedWizardImport {
     let missing_tokens: Vec<&str> = state.missing_tokens_draft.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let mut extracted_kv = Vec::new();
     let mut extracted_notes = String::new();
     let mut split_blocks = Vec::new();
     if wiz.origin_kind == ImportOriginKind::XlsxWorkbook {
-        let mut grid = wiz.preview_grid(Some(app.document()));
+        let (mut grid, titles) = match wiz.preview_xlsx_grid_and_titles() {
+            Ok(res) => res,
+            Err(err) => {
+                return PreparedWizardImport {
+                    grid: Vec::new(),
+                    extracted_kv,
+                    extracted_notes,
+                    split_blocks,
+                    unstack_warning: None,
+                    unstack_error: None,
+                    parse_error: Some(err),
+                };
+            }
+        };
         if !missing_tokens.is_empty() {
             for row in &mut grid {
                 for cell in row.iter_mut() {
@@ -1524,16 +1732,37 @@ fn prepare_wizard_import_data(app: &UiApp, wiz: &ImportPasteWizardState, state: 
             }
         }
         if wiz.split_by_column.is_some() {
-            split_blocks = wiz.preview_xlsx_sheet_titles().unwrap_or_default();
+            split_blocks = titles;
         }
-        return PreparedWizardImport { grid, extracted_kv, extracted_notes, split_blocks, unstack_warning: None, unstack_error: None };
+        return PreparedWizardImport {
+            grid,
+            extracted_kv,
+            extracted_notes,
+            split_blocks,
+            unstack_warning: None,
+            unstack_error: None,
+            parse_error: None,
+        };
     }
     let mut grid = match wiz.origin_kind {
         ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
             let src_raw = if !state.raw_source_draft.is_empty() { state.raw_source_draft.as_str() } else { wiz.raw_text.as_str() };
-            let normalized = normalize_source_text(src_raw, &state.encoding_name);
             let delim = if wiz.delimiter == '\0' { '\t' } else { wiz.delimiter };
-            let mut records = parse_raw_delimited_records(&normalized, delim, wiz.decimal_separator);
+            let opts = wizard_csv_options(delim, wiz.decimal_separator);
+            let mut records = match parse_delimited_records_bounded(src_raw, &wiz.encoding, &opts, preview_cap.then(|| preview_row_budget(wiz))) {
+                Ok(r) => r,
+                Err(err) => {
+                    return PreparedWizardImport {
+                        grid: Vec::new(),
+                        extracted_kv,
+                        extracted_notes,
+                        split_blocks,
+                        unstack_warning: None,
+                        unstack_error: None,
+                        parse_error: Some(err),
+                    };
+                }
+            };
             let row_start = wiz.filter.row_window.map_or(0, |(s, _)| s);
             let (kvs, notes) = extract_delimited_preamble(&mut records, row_start, state.extract_info_metadata, wiz.decimal_separator);
             extracted_kv = kvs;
@@ -1546,13 +1775,13 @@ fn prepare_wizard_import_data(app: &UiApp, wiz: &ImportPasteWizardState, state: 
     };
 
     let (unstack_warning, unstack_error) = apply_wizard_grid_transforms(&mut grid, &mut split_blocks, app, wiz, state, preview_cap);
-    PreparedWizardImport { grid, extracted_kv, extracted_notes, split_blocks, unstack_warning, unstack_error }
+    PreparedWizardImport { grid, extracted_kv, extracted_notes, split_blocks, unstack_warning, unstack_error, parse_error: None }
 }
 
 fn build_wizard_grid_from_records(
     mut records: Vec<Vec<String>>,
     delim: char,
-    wiz: &ImportPasteWizardState,
+    wiz: &ImportState,
     missing_tokens: &[&str],
     preview_cap: bool,
 ) -> Vec<Vec<Cell>> {
@@ -1640,7 +1869,7 @@ fn extract_full_datasheet_grid(ds: &curvebook_doc::DataSheet, missing_tokens: &[
     rows
 }
 
-fn read_internal_data_sheet_grid(app: &UiApp, wiz: &ImportPasteWizardState, missing_tokens: &[&str], preview_cap: bool) -> Vec<Vec<Cell>> {
+fn read_internal_data_sheet_grid(app: &UiApp, wiz: &ImportState, missing_tokens: &[&str], preview_cap: bool) -> Vec<Vec<Cell>> {
     let Some(sid) = wiz.source_sheet_id.as_ref() else {
         return Vec::new();
     };
@@ -1650,7 +1879,7 @@ fn read_internal_data_sheet_grid(app: &UiApp, wiz: &ImportPasteWizardState, miss
     extract_full_datasheet_grid(ds, missing_tokens, preview_cap)
 }
 
-fn read_internal_result_sheet_grid(app: &UiApp, wiz: &ImportPasteWizardState, missing_tokens: &[&str], preview_cap: bool) -> Vec<Vec<Cell>> {
+fn read_internal_result_sheet_grid(app: &UiApp, wiz: &ImportState, missing_tokens: &[&str], preview_cap: bool) -> Vec<Vec<Cell>> {
     let Some(sid) = wiz.source_sheet_id.as_ref() else {
         return Vec::new();
     };
@@ -1705,7 +1934,7 @@ fn apply_wizard_grid_transforms(
     grid: &mut Vec<Vec<Cell>>,
     split_blocks: &mut Vec<String>,
     app: &UiApp,
-    wiz: &ImportPasteWizardState,
+    wiz: &ImportState,
     state: &ImportWizardEguiState,
     preview_cap: bool,
 ) -> (Option<String>, Option<String>) {
@@ -1781,7 +2010,7 @@ fn apply_wizard_grid_transforms(
     if let Some(gcol) = wiz.filter.unstack_group_column {
         let skip_header = wiz.header_rows >= 1 || wiz.placement.propagate_title_header;
         let max_cells = if preview_cap { MAX_UNSTACK_PREVIEW_CELLS } else { MAX_UNSTACK_COMMIT_CELLS };
-        match unstack_preview(grid, gcol, state.unstack_value_column, skip_header, max_cells, &app.locale_preset) {
+        match unstack_wizard_grid(grid, gcol, state.unstack_value_column, skip_header, max_cells, &app.locale_preset) {
             Ok((pivoted, warn)) => {
                 *grid = pivoted;
                 unstack_warning = warn;
@@ -1885,60 +2114,33 @@ fn serialize_grid_for_import(grid: &[Vec<Cell>], delimiter: char, decimal_sep: c
     write_delimited_records(&rows, &opts)
 }
 
-fn unstack_preview(
+fn unstack_wizard_grid(
     grid: &[Vec<Cell>],
     group_col: usize,
-    value_col_opt: Option<usize>,
+    value_col: Option<usize>,
     skip_header_row: bool,
     max_cells: usize,
     preset: &crate::i18n::LocalePreset,
 ) -> Result<(Vec<Vec<Cell>>, Option<String>), String> {
-    if grid.is_empty() {
-        return Ok((Vec::new(), None));
-    }
-    let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
-    let val_col = resolve_unstack_value_col(group_col, value_col_opt);
-    let data_rows = if skip_header_row { grid.get(1..).unwrap_or(&[]) } else { grid };
-    let mut grouped: BTreeMap<String, Vec<Cell>> = BTreeMap::new();
-    for row in data_rows {
-        let key = row.get(group_col).map(|c| format_cell_display(c, preset)).unwrap_or_default();
-        if let Some(val) = row.get(val_col) {
-            grouped.entry(key).or_default().push(val.clone());
-        }
-    }
-    let warning = if max_cols > 2 {
-        Some(format!(
-            "Unstack pivots Group C{} and Value C{}; {} other column(s) are omitted from the output.",
-            group_col + 1,
-            val_col + 1,
-            max_cols - 2
-        ))
-    } else {
-        None
+    let opts = UnstackGridOptions {
+        group_col,
+        value_col,
+        skip_header_row,
+        trim_and_skip_empty_keys: false,
+        fill_missing_value_with_empty: false,
+        group_order: UnstackGroupOrder::Lexicographic,
+        max_groups: None,
+        max_cells,
+        include_header_row_in_cell_budget: true,
     };
-    if grouped.is_empty() {
-        return Ok((Vec::new(), warning));
+    let unstacked = unstack_cell_grid(grid, opts, preset)?;
+    let mut pivoted = Vec::new();
+    if !unstacked.headers.is_empty() {
+        pivoted.reserve(unstacked.body_rows.len() + 1);
+        pivoted.push(unstacked.headers.into_iter().map(Cell::text).collect());
+        pivoted.extend(unstacked.body_rows);
     }
-    let max_rows = grouped.values().map(Vec::len).max().unwrap_or(0);
-    let total_cells = max_rows.saturating_add(1).checked_mul(grouped.len());
-    if total_cells.is_none_or(|c| c > max_cells) {
-        return Err(format!(
-            "Unstack output ({} groups x {} rows) exceeds the safe limit of {max_cells} cells; narrow Row Window or pick a categorical group column.",
-            grouped.len(),
-            max_rows.saturating_add(1)
-        ));
-    }
-    let headers: Vec<Cell> = grouped.keys().map(|k| Cell { value: CellValue::Text(k.clone()), excluded: false }).collect();
-    let mut out = Vec::with_capacity(max_rows + 1);
-    out.push(headers);
-    for r in 0..max_rows {
-        let mut row_cells = Vec::with_capacity(grouped.len());
-        for col_vec in grouped.values() {
-            row_cells.push(col_vec.get(r).cloned().unwrap_or_else(Cell::empty));
-        }
-        out.push(row_cells);
-    }
-    Ok((out, warning))
+    Ok((pivoted, unstacked.omitted_columns_warning))
 }
 
 fn render_preview_grid_table(ui: &mut Ui, app: &UiApp, grid: &[Vec<Cell>], tokens: &Tokens) {

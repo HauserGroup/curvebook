@@ -1,11 +1,11 @@
 //! Publication-quality SVG 1.1 serializer and structural validator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 use curvebook_chart::{
-    ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
-    TextAnchor,
+    ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage,
+    StrokePaint, TextAnchor,
 };
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_palette::Rgba8;
@@ -93,11 +93,13 @@ struct ClipEntry {
 struct ClipRegistry {
     id_prefix: String,
     entries: Vec<ClipEntry>,
+    index: HashMap<String, usize>,
+    scratch: String,
 }
 
 impl ClipRegistry {
     fn with_prefix(id_prefix: String) -> Self {
-        Self { id_prefix, entries: Vec::new() }
+        Self { id_prefix, entries: Vec::new(), index: HashMap::new(), scratch: String::with_capacity(64) }
     }
 
     fn validate_rect(rect: RectPt) -> Result<(), SvgError> {
@@ -110,23 +112,44 @@ impl ClipRegistry {
         Ok(())
     }
 
-    fn register(&mut self, rect: RectPt, prec: usize) -> Result<String, SvgError> {
-        Self::validate_rect(rect)?;
-        let x = format_scalar(rect.x, prec)?;
-        let y = format_scalar(rect.y, prec)?;
-        let width = format_scalar(rect.width, prec)?;
-        let height = format_scalar(rect.height, prec)?;
+    fn id(&self, idx: usize) -> Result<&str, SvgError> {
+        self.entries
+            .get(idx)
+            .map(|e| e.id.as_str())
+            .ok_or_else(|| SvgError::InvalidScene { message: String::from("missing registered SVG clip path") })
+    }
 
-        if let Some(existing) = self.entries.iter().find(|e| e.x == x && e.y == y && e.width == width && e.height == height) {
-            return Ok(existing.id.clone());
+    fn register(&mut self, rect: RectPt, prec: usize) -> Result<usize, SvgError> {
+        Self::validate_rect(rect)?;
+        self.scratch.clear();
+        write_scalar(&mut self.scratch, rect.x, prec)?;
+        let x_end = self.scratch.len();
+        self.scratch.push('\0');
+        let y_start = self.scratch.len();
+        write_scalar(&mut self.scratch, rect.y, prec)?;
+        let y_end = self.scratch.len();
+        self.scratch.push('\0');
+        let w_start = self.scratch.len();
+        write_scalar(&mut self.scratch, rect.width, prec)?;
+        let w_end = self.scratch.len();
+        self.scratch.push('\0');
+        let h_start = self.scratch.len();
+        write_scalar(&mut self.scratch, rect.height, prec)?;
+
+        if let Some(&existing_idx) = self.index.get(self.scratch.as_str()) {
+            return Ok(existing_idx);
         }
-        let id = if self.id_prefix.is_empty() {
-            format!("clip-{}", self.entries.len())
-        } else {
-            format!("{}-clip-{}", self.id_prefix, self.entries.len())
-        };
-        self.entries.push(ClipEntry { id: id.clone(), x, y, width, height });
-        Ok(id)
+
+        let idx = self.entries.len();
+        let id = if self.id_prefix.is_empty() { format!("clip-{idx}") } else { format!("{}-clip-{idx}", self.id_prefix) };
+        let x = self.scratch.get(..x_end).unwrap_or("").to_owned();
+        let y = self.scratch.get(y_start..y_end).unwrap_or("").to_owned();
+        let width = self.scratch.get(w_start..w_end).unwrap_or("").to_owned();
+        let height = self.scratch.get(h_start..).unwrap_or("").to_owned();
+        let key = self.scratch.clone();
+        self.entries.push(ClipEntry { id, x, y, width, height });
+        self.index.insert(key, idx);
+        Ok(idx)
     }
 }
 
@@ -326,6 +349,9 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
                 feed(&path.commands.len().to_le_bytes());
                 if let Some(f) = fill {
                     feed(&[f.color.r, f.color.g, f.color.b, f.color.a]);
+                    if f.fill_rule == FillRule::EvenOdd {
+                        feed(&[1]);
+                    }
                 }
                 if let Some(s) = stroke {
                     feed(&[s.color.r, s.color.g, s.color.b, s.color.a]);
@@ -422,8 +448,9 @@ fn render_svg_with_limits(
             ScenePrimitive::Text(text) => write_text_element(&mut ctx, text)?,
             ScenePrimitive::RasterImage(raster) => write_raster_image_element(&mut ctx, raster)?,
             ScenePrimitive::PushClip { rect } => {
-                let clip_id = ctx.clips.register(*rect, ctx.prec)?;
+                let clip_idx = ctx.clips.register(*rect, ctx.prec)?;
                 ctx.push_indent(0);
+                let clip_id = ctx.clips.id(clip_idx)?;
                 let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
                 ctx.push_newline();
                 ctx.clip_depth += 1;
@@ -597,7 +624,7 @@ fn write_path_element(
         }
         return Ok(());
     }
-    let clip_id = match clip {
+    let clip_idx = match clip {
         Some(rect) => Some(ctx.clips.register(rect, ctx.prec)?),
         None => None,
     };
@@ -607,7 +634,7 @@ fn write_path_element(
     ctx.body.push_str("<path d=\"");
     write_path_d_into(&mut ctx.body, path, ctx.prec, remaining_budget)?;
     ctx.body.push('"');
-    ctx.check_output_budget(64)?;
+    ctx.check_output_budget(88)?;
 
     if let Some(f) = active_fill {
         let fill_hex = f.color.to_hex_rgb();
@@ -616,6 +643,9 @@ fn write_path_element(
             ctx.body.push_str(" fill-opacity=\"");
             write_opacity(&mut ctx.body, f.color.a, ctx.opacity_prec)?;
             ctx.body.push('"');
+        }
+        if f.fill_rule == FillRule::EvenOdd {
+            ctx.body.push_str(" fill-rule=\"evenodd\"");
         }
     } else {
         ctx.body.push_str(" fill=\"none\"");
@@ -627,7 +657,8 @@ fn write_path_element(
         ctx.body.push_str(" stroke=\"none\"");
     }
 
-    if let Some(id) = clip_id {
+    if let Some(idx) = clip_idx {
+        let id = ctx.clips.id(idx)?;
         let _ = write!(ctx.body, " clip-path=\"url(#{id})\"");
     }
     ctx.body.push_str("/>");
@@ -682,12 +713,13 @@ fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster: &'a SceneR
         .map(|a| a.id.clone())
         .ok_or_else(|| SvgError::InvalidScene { message: String::from("missing registered SVG image asset") })?;
 
-    let outer_clip_id = match raster.clip {
+    let outer_clip_idx = match raster.clip {
         Some(rect) => Some(ctx.clips.register(rect, ctx.prec)?),
         None => None,
     };
-    if let Some(ref clip_id) = outer_clip_id {
+    if let Some(idx) = outer_clip_idx {
         ctx.push_indent(0);
+        let clip_id = ctx.clips.id(idx)?;
         let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
         ctx.push_newline();
         ctx.clip_depth += 1;
@@ -705,7 +737,7 @@ fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster: &'a SceneR
     }
 
     let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
-    let crop_clip_id = if is_cropped { Some(ctx.clips.register(vis, ctx.prec)?) } else { None };
+    let crop_clip_idx = if is_cropped { Some(ctx.clips.register(vis, ctx.prec)?) } else { None };
 
     let x_s = format_scalar(b.x, ctx.prec)?;
     let y_s = format_scalar(b.y, ctx.prec)?;
@@ -714,7 +746,8 @@ fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster: &'a SceneR
     ctx.has_images = true;
     ctx.push_indent(0);
     let _ = write!(ctx.body, "<use x=\"{x_s}\" y=\"{y_s}\" width=\"{w_s}\" height=\"{h_s}\"");
-    if let Some(ref cid) = crop_clip_id {
+    if let Some(idx) = crop_clip_idx {
+        let cid = ctx.clips.id(idx)?;
         let _ = write!(ctx.body, " clip-path=\"url(#{cid})\"");
     }
     let _ = write!(ctx.body, " xlink:href=\"#{img_id}\" href=\"#{img_id}\"/>");
@@ -726,7 +759,7 @@ fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster: &'a SceneR
         ctx.body.push_str("</g>");
         ctx.push_newline();
     }
-    if outer_clip_id.is_some() {
+    if outer_clip_idx.is_some() {
         ctx.clip_depth -= 1;
         ctx.push_indent(0);
         ctx.body.push_str("</g>");

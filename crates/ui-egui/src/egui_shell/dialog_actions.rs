@@ -12,8 +12,8 @@ use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, AnalyzeDuplicateChoice};
 use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers};
 use crate::modal_predicates::{
-    evaluate_dialog_button_for_app, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control,
-    r1b_post_hoc_option_enabled, r1b_sphericity_correction, r2_assume_gaussian_allowed, sync_format_points_fallback_targets,
+    evaluate_dialog_button_for_app, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed,
+    sync_format_points_fallback_targets,
 };
 
 fn bad_input(msg: impl Into<String>) -> EngineError {
@@ -529,11 +529,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
     let mut spec = AnalysisSpec::new(seed_id, src_id, kind).map_err(|e| bad_input(e.to_string()))?;
     spec.selected_data_sets.clone_from(&app.canvas_dialogs.analyze.selected_data_sets);
 
-    let az_corr_all_pairs = app.canvas_dialogs.analyze.correlation_all_pairs;
-    let az_corr_heatmap = app.canvas_dialogs.analyze.correlation_heatmap;
-    let az_pca_biplot = app.canvas_dialogs.analyze.pca_biplot;
-    let az_clustering_dendrogram = app.canvas_dialogs.analyze.clustering_dendrogram;
-    let az_curve_calculus_create_graph = app.canvas_dialogs.analyze.curve_calculus_create_graph;
+    let az_mv_corr = app.canvas_dialogs.analyze.mv_corr.clone();
 
     super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
     clear_modal_text_buffers(app);
@@ -546,11 +542,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
     let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(&doc, spec, pending_extract);
-    app.canvas_dialogs.edit_params.correlation_all_pairs = az_corr_all_pairs;
-    app.canvas_dialogs.edit_params.correlation_heatmap = az_corr_heatmap;
-    app.canvas_dialogs.edit_params.pca_biplot = az_pca_biplot;
-    app.canvas_dialogs.edit_params.clustering_dendrogram = az_clustering_dendrogram;
-    app.canvas_dialogs.edit_params.curve_calculus_create_graph = az_curve_calculus_create_graph;
+    app.canvas_dialogs.edit_params.mv_corr.copy_graph_flags_from(&az_mv_corr);
     Ok(json!({
         "action": "ok",
         "mutated": false,
@@ -588,23 +580,21 @@ pub(crate) struct AnalyzeAutoGraphFlags {
     pub(crate) curve_calculus_xy: bool,
 }
 
-fn collect_analyze_auto_graph_flags(app: &UiApp) -> AnalyzeAutoGraphFlags {
-    let az = &app.canvas_dialogs.analyze;
+fn auto_graph_flags_from_mv_corr(mv_corr: &crate::dialogs_canvas::MvCorrelationOptions) -> AnalyzeAutoGraphFlags {
     AnalyzeAutoGraphFlags {
-        corr_heatmap: az.correlation_all_pairs && az.correlation_heatmap,
-        pca_biplot: az.pca_biplot,
-        clustering_dendrogram: az.clustering_dendrogram,
-        curve_calculus_xy: az.curve_calculus_create_graph,
+        corr_heatmap: mv_corr.correlation_all_pairs && mv_corr.correlation_heatmap,
+        pca_biplot: mv_corr.pca_biplot,
+        clustering_dendrogram: mv_corr.clustering_dendrogram,
+        curve_calculus_xy: mv_corr.curve_calculus_create_graph,
     }
 }
 
+fn collect_analyze_auto_graph_flags(app: &UiApp) -> AnalyzeAutoGraphFlags {
+    auto_graph_flags_from_mv_corr(&app.canvas_dialogs.analyze.mv_corr)
+}
+
 pub(crate) fn collect_edit_params_auto_graph_flags(ep: &crate::dialogs_canvas::EditAnalysisParametersState) -> AnalyzeAutoGraphFlags {
-    AnalyzeAutoGraphFlags {
-        corr_heatmap: ep.correlation_all_pairs && ep.correlation_heatmap,
-        pca_biplot: ep.pca_biplot,
-        clustering_dendrogram: ep.clustering_dendrogram,
-        curve_calculus_xy: ep.curve_calculus_create_graph,
-    }
+    auto_graph_flags_from_mv_corr(&ep.mv_corr)
 }
 
 fn spawn_auto_graph_if_missing(app: &mut UiApp, res_id: &SheetId, kind: GraphKind) -> Result<(), EngineError> {
@@ -1082,6 +1072,37 @@ fn guard_dirty_palette_replacement(app: &mut UiApp, selected_id: &str, command_i
     None
 }
 
+fn execute_palette_engine_cmd(app: &mut UiApp, selected_id: &str, command_id: &str, params: Value) -> Result<Value, EngineError> {
+    if let Some(guarded) = guard_dirty_palette_replacement(app, selected_id, command_id, &params) {
+        return guarded;
+    }
+    let out = app.execute_command(command_id, params)?;
+    Ok(json!({ "action": "ok", "command_id": selected_id, "mutated": out.mutated, "payload": out.payload }))
+}
+
+fn execute_palette_ui_cmd(
+    app: &mut UiApp,
+    selected_id: &str,
+    command_id: &str,
+    params: Value,
+    allow_engine_fallback: bool,
+) -> Result<Value, EngineError> {
+    if let Some(guarded) = guard_dirty_palette_replacement(app, selected_id, command_id, &params) {
+        return guarded;
+    }
+    if let Some(res) = dispatch_ui_command_as_ui(app, command_id, &params)? {
+        return Ok(json!({ "action": "ok", "command_id": selected_id, "result": res }));
+    }
+    if !allow_engine_fallback {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported palette UI command `{command_id}`")));
+    }
+    if crate::menus::is_desktop_host_routed_command(command_id) {
+        return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{command_id}` requires desktop host confirmation or file dialog")));
+    }
+    let out = app.execute_command(command_id, params)?;
+    Ok(json!({ "action": "ok", "command_id": selected_id, "mutated": out.mutated, "payload": out.payload }))
+}
+
 pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, EngineError> {
     let hits = app.canvas_dialogs.command_palette.matches_for_session(app.session());
     let selected = hits
@@ -1097,7 +1118,7 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
     }
     let is_ui = matches!(selected.origin, crate::dialogs_canvas::CommandOrigin::Ui);
     if let Some(route) = super::command_palette::resolve_shell_command_route(app, selected.id, is_ui) {
-        match route {
+        return match route {
             super::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
                 match &intent {
                     super::UiIntent::Exec(cmd) => {
@@ -1121,49 +1142,22 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
                     Some(super::UiIntentOutcome::Ui { result, .. }) => (false, result.unwrap_or(Value::Null)),
                     _ => (false, Value::Null),
                 };
-                return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": mutated, "payload": payload }));
+                Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": mutated, "payload": payload }))
             }
             super::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
-                if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &command_id, &params) {
-                    return guarded;
-                }
-                if let Some(res) = dispatch_ui_command_as_ui(app, &command_id, &params)? {
-                    return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
-                }
-                if crate::menus::is_desktop_host_routed_command(&command_id) {
-                    return Err(EngineError::with_code(
-                        ErrorCode::Conflict,
-                        format!("command `{command_id}` requires desktop host confirmation or file dialog"),
-                    ));
-                }
-                let out = app.execute_command(&command_id, params)?;
-                return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }));
+                execute_palette_ui_cmd(app, selected.id, &command_id, params, true)
             }
             super::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
-                if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &command_id, &params) {
-                    return guarded;
-                }
-                let out = app.execute_command(&command_id, params)?;
-                return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }));
+                execute_palette_engine_cmd(app, selected.id, &command_id, params)
             }
-        }
+        };
     }
     match crate::control_io::host_routing::resolve_host_command_route(app, app.session().file_path(), selected.id) {
         Ok(crate::control_io::host_routing::HostCommandRoute::UiCommand { ui_command_id, params }) => {
-            if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &ui_command_id, &params) {
-                return guarded;
-            }
-            if let Some(res) = dispatch_ui_command_as_ui(app, &ui_command_id, &params)? {
-                return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
-            }
-            Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported palette UI command `{ui_command_id}`")))
+            execute_palette_ui_cmd(app, selected.id, &ui_command_id, params, false)
         }
         Ok(crate::control_io::host_routing::HostCommandRoute::EngineCommand { engine_command_id, params }) => {
-            if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &engine_command_id, &params) {
-                return guarded;
-            }
-            let out = app.execute_command(&engine_command_id, params)?;
-            Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }))
+            execute_palette_engine_cmd(app, selected.id, &engine_command_id, params)
         }
         Ok(
             crate::control_io::host_routing::HostCommandRoute::UiDialogOpener { .. }
@@ -1298,11 +1292,11 @@ fn try_toggle_dialog_widget_click(app: &mut UiApp, wid: &str) -> Result<Option<V
                     az.corr_spearman_rank = false;
                     az.corr_method = Some(curvebook_doc::CorrelationMethod::KendallTauB);
                 }
-                "analyze.correlation_all_pairs" => az.set_correlation_all_pairs(!az.correlation_all_pairs),
-                "analyze.correlation.heatmap" => az.set_correlation_heatmap(!az.correlation_heatmap).map_err(disabled_err)?,
-                "analyze.pca.biplot" => az.pca_biplot = !az.pca_biplot,
-                "analyze.cluster.dendrogram" => az.clustering_dendrogram = !az.clustering_dendrogram,
-                "analyze.curve_calculus.create_graph" => az.curve_calculus_create_graph = !az.curve_calculus_create_graph,
+                "analyze.correlation_all_pairs" => az.set_correlation_all_pairs(!az.mv_corr.correlation_all_pairs),
+                "analyze.correlation.heatmap" => az.set_correlation_heatmap(!az.mv_corr.correlation_heatmap).map_err(disabled_err)?,
+                "analyze.pca.biplot" => az.mv_corr.pca_biplot = !az.mv_corr.pca_biplot,
+                "analyze.cluster.dendrogram" => az.mv_corr.clustering_dendrogram = !az.mv_corr.clustering_dendrogram,
+                "analyze.curve_calculus.create_graph" => az.mv_corr.curve_calculus_create_graph = !az.mv_corr.curve_calculus_create_graph,
                 "analyze.factorial.residual_covariance" => {
                     az.factorial_residual_covariance = match az.factorial_residual_covariance {
                         ResidualCovariance::CompoundSymmetry => ResidualCovariance::Unstructured,
@@ -1357,11 +1351,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
                 "edit.post_hoc.scheffe" => MultiplicityMethod::Scheffe,
                 _ => MultiplicityMethod::DunnRankSum,
             };
-            let gate = r1b_post_hoc_option_enabled(ep.assume_gaussian, is_reml_mixed_effects_active(ep, app.document()), method);
-            if !gate.enabled {
-                return Err(disabled_err(gate.disabled_reason.unwrap_or_else(|| String::from("Post-hoc method is disabled."))));
-            }
-            app.canvas_dialogs.edit_params.set_multiplicity_method(method).map_err(disabled_err)?;
+            app.canvas_dialogs.edit_params.set_multiplicity_method_for_doc(app.session.document(), method).map_err(disabled_err)?;
         }
         "edit.assume_gaussian" => {
             if ep.assume_gaussian {
@@ -1389,22 +1379,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
             app.canvas_dialogs.edit_params.set_paired_or_matched(next);
         }
         "edit.sphericity.geisser_greenhouse" => {
-            let gate = r1b_sphericity_correction(ep.paired_or_matched, is_reml_mixed_effects_active(ep, app.document()));
-            if !gate.enabled {
-                return Err(disabled_err(gate.disabled_reason.unwrap_or_else(|| String::from("Sphericity control is disabled."))));
-            }
-            let gg_checked = ep.draft.as_ref().is_none_or(|d| {
-                !matches!(
-                    d.kind,
-                    AnalysisKind::OneWayAnova(ref a)
-                        if matches!(
-                            a.method,
-                            OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }
-                                | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-                        )
-                )
-            });
-            app.canvas_dialogs.edit_params.set_geisser_greenhouse(!gg_checked).map_err(disabled_err)?;
+            app.canvas_dialogs.edit_params.toggle_geisser_greenhouse_for_doc(app.session.document()).map_err(disabled_err)?;
         }
         "edit.anova.lognormal" => {
             let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
@@ -1664,7 +1639,7 @@ mod tests {
         let graphs_before = app.document().graph_sheets.len();
         let doc = app.document().clone();
         assert!(app.canvas_dialogs.open_edit_parameters(&doc, &corr_id));
-        app.canvas_dialogs.edit_params.correlation_heatmap = true;
+        app.canvas_dialogs.edit_params.mv_corr.correlation_heatmap = true;
         commit_edit_params_action(&mut app, "ok").map_err(|e| e.to_string())?;
         assert_eq!(app.document().graph_sheets.len(), graphs_before + 1);
         assert!(app.document().graph_sheets.iter().any(|g| {

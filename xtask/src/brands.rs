@@ -8,18 +8,80 @@ use std::path::Path;
 use crate::rust_lex::{ExtractedLiteral, RustLexer, count_newlines};
 pub use crate::scan_util::DistScanStats;
 use crate::scan_util::{
-    MAX_DIST_SCAN_BYTES, TomlEntry, ZipOpenError, archive_leaf_name, decode_text_or_skip, extract_html_tag_name, find_html_comment_end,
+    MAX_DIST_SCAN_BYTES, TomlEntry, archive_leaf_name, decode_text_or_skip, extract_html_tag_name, find_html_comment_end,
     find_html_raw_close_tag_start, find_html_tag_close, inflate_gzip_bounded, inflate_zlib_bounded, is_zip_container, lower_ext, norm_rel,
-    open_zip_at_depth, parse_html_tag_attributes, parse_toml_entries, path_contains_dir, run_repo_and_dist_gate, visit_ascii_graphic_runs,
-    visit_ascii_runs_with_nul_fallback, visit_zip_comments, walk_dist_entries, words_has,
+    parse_html_tag_attributes, parse_toml_entries, path_contains_dir, run_repo_and_dist_gate, visit_ascii_graphic_runs,
+    visit_ascii_runs_with_nul_fallback, visit_zip_comments, words_has,
 };
 use crate::text_decode::{decode_utf8_or_utf16, decode_utf16, decode_xml_html_entities};
 
 pub(crate) const BRANDS: &str = "graphpad dotmatics prism instat statmate jmp spss minitab originlab originpro sigmaplot systat statistica xlstat";
 pub(crate) const PRE_RENAME_ASSET_BRANDS: &str = "lumencraft";
-const SUITE_BRANDS: &str = "artcraft getartcraft storytold storyteller craft-fonts craft_fonts craft_fonts_dir craft-common-actions craft-contrib craft-house-rules craft-ui craft_ui craft-keymap craft-update craft-window";
 pub(crate) const ADAPTED_UPSTREAM_REPO_URL: &str = "https://github.com/storytold/vectorcraft";
 pub(crate) const ADAPTED_UPSTREAM_BRAND: &str = "vectorcraft";
+
+#[derive(Clone, Copy)]
+struct WordList {
+    plain: &'static str,
+    hyphenated: &'static str,
+    first_mask: u32,
+    min_len: usize,
+    max_len: usize,
+}
+
+impl WordList {
+    const fn new(plain: &'static str, hyphenated: &'static str) -> Self {
+        let (b, mut mask, mut min_l, mut max_l, mut i) = (plain.as_bytes(), 0u32, usize::MAX, 0usize, 0usize);
+        while i < b.len() {
+            while i < b.len() && b[i] == b' ' {
+                i += 1;
+            }
+            let s = i;
+            while i < b.len() && b[i] != b' ' {
+                i += 1;
+            }
+            if i > s {
+                let len = i - s;
+                mask |= 1u32 << (b[s] - b'a');
+                if len < min_l {
+                    min_l = len;
+                }
+                if len > max_l {
+                    max_l = len;
+                }
+            }
+        }
+        Self { plain, hyphenated, first_mask: mask, min_len: min_l, max_len: max_l }
+    }
+    #[inline]
+    fn may_start_with(&self, b: u8) -> bool {
+        let lc = b.to_ascii_lowercase();
+        lc.is_ascii_lowercase() && (self.first_mask & (1u32 << (lc - b'a'))) != 0
+    }
+    #[inline]
+    fn find_plain(&self, bytes: &[u8]) -> Option<&'static str> {
+        let n = bytes.len();
+        (n >= self.min_len && n <= self.max_len && self.may_start_with(bytes[0]))
+            .then(|| self.plain.split_ascii_whitespace().find(|w| w.len() == n && w.as_bytes().eq_ignore_ascii_case(bytes)))
+            .flatten()
+    }
+}
+
+const SUITE_PLAIN: &str = "artcraft getartcraft storytold storyteller";
+const SUITE_HYPHENATED: &str = "craft-fonts craft_fonts craft_fonts_dir craft-common-actions craft-contrib craft-house-rules craft-ui craft_ui craft-keymap craft-update craft-window";
+const BRAND_WORDS: WordList = WordList::new(BRANDS, "");
+const BRAND_WORDS_STRICT_DISC: WordList = WordList::new(BRANDS.split_at("graphpad dotmatics ".len()).1, "");
+const SUITE_WORDS: WordList = WordList::new(SUITE_PLAIN, SUITE_HYPHENATED);
+const SUITE_WORDS_STRICT: WordList = WordList::new(SUITE_PLAIN.split_at("artcraft ".len()).1, SUITE_HYPHENATED);
+const PRE_RENAME_WORDS: WordList = WordList::new(PRE_RENAME_ASSET_BRANDS, "");
+const ADAPTED_WORDS: WordList = WordList::new(ADAPTED_UPSTREAM_BRAND, "");
+
+#[derive(Default)]
+struct TokenScratch {
+    parts: Vec<(usize, usize)>,
+    subs: Vec<(usize, usize)>,
+    seen: BTreeSet<(usize, &'static str)>,
+}
 
 const OPTICAL_PRISM_MODIFIERS: &str = "optical refractive triangular glass crystal dispersive dispersion dichroic achromatic";
 const ATTRIBUTED_HEADING: &str = "## Attributed Source Code";
@@ -32,10 +94,10 @@ const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
 const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 const HOMEPAGE_HTML_PATH: &str = "docs/index.html";
-const HOMEPAGE_ALLOWED_PHRASES: &[&str] = &[
-    "Coming from GraphPad Prism",
-    "an independent, open-source alternative to GraphPad Prism",
-    "not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics",
+const HOMEPAGE_ALLOWED_PHRASES: &[(&str, usize)] = &[
+    ("Coming from GraphPad Prism", 1),
+    ("an independent, open-source alternative to GraphPad Prism", 1),
+    ("not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics", 1),
 ];
 const COMPARISON_HTML_PATH: &str = "docs/compare.html";
 const COMPARISON_DISCLAIMER_PHRASE: &str = "not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics";
@@ -89,8 +151,9 @@ pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>,
         let ext = lower_ext(path);
         let handled = try_scan_doc_binary_metadata(path, &ext, &bytes, false, &mut hits).unwrap_or_else(|e| (errs.push(e), true).1);
         if is_zip_container(path, &bytes, &[]) {
-            if let Err(e) = scan_zip_container_bytes(path, &bytes, 0, &mut DistScanStats::default(), &mut hits) {
-                errs.push(e);
+            match crate::release_scan::scan_bytes_for(path, &bytes, 0, (true, false, true), true) {
+                Ok(r) => hits.extend(r.brand_hits),
+                Err(e) => errs.push(e),
             }
         } else if !handled {
             match decode_text_or_skip(path, &bytes, is_binary_asset_ext(path)) {
@@ -119,12 +182,9 @@ pub(crate) fn is_corpus_path(path: &str) -> bool {
 }
 #[cfg(feature = "interop-corpus")]
 pub(crate) fn contains_vendor_brand_word(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    BRANDS.split_ascii_whitespace().any(|brand| {
-        let mut found = false;
-        collect_word_matches(text, &lower, brand, PrismPolicy::Strict, |_| found = true);
-        found
-    })
+    let (mut found, mut parts, mut subs) = (false, Vec::new(), Vec::new());
+    collect_word_matches(text, &BRAND_WORDS, PrismPolicy::Strict, &mut parts, &mut subs, |_, _| found = true);
+    found
 }
 pub(crate) fn is_forbidden_bundled_dir(rel: &str) -> bool {
     let t = norm_rel(rel);
@@ -206,38 +266,33 @@ fn is_macos_ds_store(path: &str, bytes: &[u8]) -> bool {
     matches!(archive_leaf_name(path), "DS_Store" | ".DS_Store") && bytes.starts_with(b"\x00\x00\x00\x01Bud1")
 }
 
-fn detect_icon_magic(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"icns") && bytes.len() >= 8 {
-        return Some("icns");
-    }
-    (bytes.len() >= 6 && matches!(&bytes[..4], [0, 0, 1, 0] | [0, 0, 2, 0])).then_some("ico")
-}
-
-fn detect_raster_format_magic(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("jpg");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("webp");
-    }
-    if bytes.starts_with(b"II\x2A\x00") || bytes.starts_with(b"MM\x00\x2A") || bytes.starts_with(b"II\x2B\x00") || bytes.starts_with(b"MM\x00\x2B") {
-        return Some("tif");
-    }
-    (bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"avif" | b"avis")).then_some("avif")
-}
-
 /// Detect raster, icon, or document asset formats by magic header bytes (for extension-mismatched files).
 pub(crate) fn detect_binary_asset_magic(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("png");
+        Some("png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.get(..bytes.len().min(1024)).is_some_and(|h| h.windows(5).any(|w| w == b"%PDF-")) {
+        Some("pdf")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"II\x2A\x00")
+        || bytes.starts_with(b"MM\x00\x2A")
+        || bytes.starts_with(b"II\x2B\x00")
+        || bytes.starts_with(b"MM\x00\x2B")
+    {
+        Some("tif")
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"avif" | b"avis") {
+        Some("avif")
+    } else if bytes.starts_with(b"icns") && bytes.len() >= 8 {
+        Some("icns")
+    } else if bytes.len() >= 6 && matches!(&bytes[..4], [0, 0, 1, 0] | [0, 0, 2, 0]) {
+        Some("ico")
+    } else {
+        None
     }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("gif");
-    }
-    if bytes.get(..bytes.len().min(1024)).is_some_and(|h| h.windows(5).any(|w| w == b"%PDF-")) {
-        return Some("pdf");
-    }
-    detect_raster_format_magic(bytes).or_else(|| detect_icon_magic(bytes))
 }
 
 fn latin1_to_string(bytes: &[u8]) -> String {
@@ -300,28 +355,30 @@ pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Resu
 }
 
 fn check_png_itxt_chunk(source: &str, chunk_idx: usize, cdata: &[u8], out: &mut Vec<BrandHit>) -> Result<(), String> {
-    let nul1 = cdata.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG iTXt chunk {chunk_idx}"))?;
+    let err = |m: &str| format!("cannot scan {source}: {m} PNG iTXt chunk {chunk_idx}");
+    let nul1 = cdata.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
     check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&cdata[..nul1]), PrismPolicy::Strict, true, out);
-    let comp_flag = *cdata.get(nul1 + 1).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
-    let comp_method = *cdata.get(nul1 + 2).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
-    let rest_lang = cdata.get(nul1 + 3..).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
-    let nul2 = rest_lang.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG iTXt chunk {chunk_idx}"))?;
-    let rest_trans = rest_lang.get(nul2 + 1..).ok_or_else(|| format!("cannot scan {source}: truncated PNG iTXt chunk {chunk_idx}"))?;
-    let nul3 = rest_trans.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG iTXt chunk {chunk_idx}"))?;
+    let (&comp_flag, &comp_method) = (cdata.get(nul1 + 1).ok_or_else(|| err("truncated"))?, cdata.get(nul1 + 2).ok_or_else(|| err("truncated"))?);
+    let rest_lang = cdata.get(nul1 + 3..).ok_or_else(|| err("truncated"))?;
+    let nul2 = rest_lang.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
+    let rest_trans = rest_lang.get(nul2 + 1..).ok_or_else(|| err("truncated"))?;
+    let nul3 = rest_trans.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
     check_single_string_with_extra(source, chunk_idx, &String::from_utf8_lossy(&rest_trans[..nul3]), PrismPolicy::Strict, true, out);
     let payload = rest_trans.get(nul3 + 1..).unwrap_or(&[]);
-    let decoded = match comp_flag {
-        0 => None,
-        1 => {
-            if comp_method != 0 {
-                return Err(format!("cannot scan {source}: unsupported PNG iTXt compression method {comp_method} in chunk {chunk_idx}"));
-            }
-            Some(inflate_zlib_bounded(payload).map_err(|()| format!("cannot scan {source}: corrupt or oversized PNG iTXt chunk {chunk_idx}"))?)
-        }
-        _ => return Err(format!("cannot scan {source}: invalid PNG iTXt compression flag {comp_flag} in chunk {chunk_idx}")),
+    let decoded = match (comp_flag, comp_method) {
+        (0, _) => None,
+        (1, 0) => Some(inflate_zlib_bounded(payload).map_err(|()| err("corrupt or oversized"))?),
+        (1, m) => return Err(format!("cannot scan {source}: unsupported PNG iTXt compression method {m} in chunk {chunk_idx}")),
+        (f, _) => return Err(format!("cannot scan {source}: invalid PNG iTXt compression flag {f} in chunk {chunk_idx}")),
     };
-    let text = String::from_utf8_lossy(decoded.as_deref().unwrap_or(payload));
-    check_single_string_with_extra(source, chunk_idx, &text, PrismPolicy::Strict, true, out);
+    check_single_string_with_extra(
+        source,
+        chunk_idx,
+        &String::from_utf8_lossy(decoded.as_deref().unwrap_or(payload)),
+        PrismPolicy::Strict,
+        true,
+        out,
+    );
     Ok(())
 }
 
@@ -556,15 +613,11 @@ fn check_tiff_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
                 let off = ifd + 2 + idx * 12;
                 let (Some(tag), Some(ty), Some(cnt)) = (u16_at(off), u16_at(off + 2), u32_at(off + 4)) else { break };
                 if matches!(tag, 330 | 34665 | 34853 | 40965) && matches!(ty, 4 | 13) && (1..=16).contains(&cnt) {
-                    if cnt == 1 {
-                        if let Some(sub) = u32_at(off + 8) {
-                            queue.push(sub as usize);
-                        }
-                    } else if let Some(arr) = u32_at(off + 8).map(|v| v as usize) {
-                        for k in 0..cnt as usize {
-                            if let Some(sub) = u32_at(arr + k * 4) {
-                                queue.push(sub as usize);
-                            }
+                    if let Some(v) = u32_at(off + 8) {
+                        if cnt == 1 {
+                            queue.push(v as usize);
+                        } else {
+                            queue.extend((0..cnt as usize).filter_map(|k| u32_at(v as usize + k * 4).map(|s| s as usize)));
                         }
                     }
                     continue;
@@ -676,78 +729,71 @@ fn scan_iloc_metadata_items(
     out: &mut Vec<BrandHit>,
 ) -> Result<(), String> {
     const MAX_ILOC_ITEMS: u32 = 4096;
+    const MAX_ILOC_EXTENTS: usize = 65_536;
     const MAX_ILOC_ITEM_BYTES: usize = 16 * 1024 * 1024;
+    let err = |m: &str| format!("cannot scan {source}: {m}");
     if iloc.len() < 8 {
-        return Err(format!("cannot scan {source}: truncated ISOBMFF `iloc` box"));
+        return Err(err("truncated ISOBMFF `iloc` box"));
     }
     let (ver, off_sz, len_sz, base_sz) = (iloc[0], (iloc[4] >> 4) & 0xF, iloc[4] & 0xF, (iloc[5] >> 4) & 0xF);
     let idx_sz = if ver == 1 || ver == 2 { iloc[5] & 0xF } else { 0 };
     if ![off_sz, len_sz, base_sz, idx_sz].iter().all(|s| matches!(s, 0 | 4 | 8)) {
-        return Err(format!("cannot scan {source}: invalid ISOBMFF `iloc` field sizes"));
+        return Err(err("invalid ISOBMFF `iloc` field sizes"));
     }
-    let mut pos = 6usize;
-    let take_u16_or_u32 = |p: &mut usize, is32: bool, what: &str| -> Result<u32, String> {
-        if is32 {
-            let s = iloc.get(*p..*p + 4).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` {what}"))?;
-            *p += 4;
-            Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
-        } else {
-            let s = iloc.get(*p..*p + 2).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` {what}"))?;
-            *p += 2;
-            Ok(u32::from(u16::from_be_bytes([s[0], s[1]])))
-        }
+    let (per_ext_bytes, mut total_extents, mut pos) = (usize::from(idx_sz) + usize::from(off_sz) + usize::from(len_sz), 0usize, 6usize);
+    let take_u = |p: &mut usize, is32: bool, what: &str| -> Result<u32, String> {
+        let n = if is32 { 4 } else { 2 };
+        let s = iloc.get(*p..*p + n).ok_or_else(|| err(&format!("truncated `iloc` {what}")))?;
+        *p += n;
+        Ok(if is32 { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from(u16::from_be_bytes([s[0], s[1]])) })
     };
-    let item_count = take_u16_or_u32(&mut pos, ver >= 2, "item_count")?;
+    let item_count = take_u(&mut pos, ver >= 2, "item_count")?;
     if item_count > MAX_ILOC_ITEMS {
-        return Err(format!("cannot scan {source}: ISOBMFF `iloc` item_count {item_count} exceeds limit {MAX_ILOC_ITEMS}"));
+        return Err(err(&format!("ISOBMFF `iloc` item_count {item_count} exceeds limit {MAX_ILOC_ITEMS}")));
     }
     for _ in 0..item_count {
-        let item_id = take_u16_or_u32(&mut pos, ver >= 2, "item_id")?;
-        let method = if ver == 1 || ver == 2 {
-            let s = iloc.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` method"))?;
-            pos += 2;
-            u16::from_be_bytes([s[0], s[1]]) & 0xF
-        } else {
-            0
-        };
-        if iloc.get(pos..pos + 2).is_none() {
-            return Err(format!("cannot scan {source}: truncated `iloc` data_reference_index"));
+        let item_id = take_u(&mut pos, ver >= 2, "item_id")?;
+        let method = if ver == 1 || ver == 2 { take_u(&mut pos, false, "method")? & 0xF } else { 0 };
+        let _ = take_u(&mut pos, false, "data_reference_index")?;
+        let base_off = read_be_uint(iloc, &mut pos, base_sz).ok_or_else(|| err("truncated `iloc` base_offset"))?;
+        let ext_cnt = take_u(&mut pos, false, "extent_count")? as usize;
+        total_extents = total_extents.saturating_add(ext_cnt);
+        if total_extents > MAX_ILOC_EXTENTS {
+            return Err(err(&format!("ISOBMFF `iloc` total extent_count {total_extents} exceeds limit {MAX_ILOC_EXTENTS}")));
         }
-        pos += 2;
-        let base_off = read_be_uint(iloc, &mut pos, base_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` base_offset"))?;
-        let ext_cnt_b = iloc.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_count"))?;
-        pos += 2;
+        if ext_cnt.checked_mul(per_ext_bytes).is_none_or(|need| need > iloc.len().saturating_sub(pos)) {
+            return Err(err(&format!("truncated ISOBMFF `iloc` extent table for item {item_id}")));
+        }
         let wanted = meta_items.get(&item_id).copied();
         let backing = match (wanted.is_some(), method) {
             (false, _) => None,
             (true, 0) => Some(full_file),
-            (true, 1) => Some(idat_body.ok_or_else(|| format!("cannot scan {source}: `iloc` references missing `idat` box"))?),
-            (true, other) => return Err(format!("cannot scan {source}: unsupported ISOBMFF `iloc` construction_method {other} for item {item_id}")),
+            (true, 1) => Some(idat_body.ok_or_else(|| err("`iloc` references missing `idat` box"))?),
+            (true, other) => return Err(err(&format!("unsupported ISOBMFF `iloc` construction_method {other} for item {item_id}"))),
         };
         let mut payload = Vec::new();
-        for _ in 0..u16::from_be_bytes([ext_cnt_b[0], ext_cnt_b[1]]) {
+        for _ in 0..ext_cnt {
             if ver == 1 || ver == 2 {
-                let _ = read_be_uint(iloc, &mut pos, idx_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_index"))?;
+                read_be_uint(iloc, &mut pos, idx_sz).ok_or_else(|| err("truncated `iloc` extent_index"))?;
             }
-            let ext_off = read_be_uint(iloc, &mut pos, off_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_offset"))?;
-            let ext_len = read_be_uint(iloc, &mut pos, len_sz).ok_or_else(|| format!("cannot scan {source}: truncated `iloc` extent_length"))?;
+            let ext_off = read_be_uint(iloc, &mut pos, off_sz).ok_or_else(|| err("truncated `iloc` extent_offset"))?;
+            let ext_len = read_be_uint(iloc, &mut pos, len_sz).ok_or_else(|| err("truncated `iloc` extent_length"))?;
             if let Some(bk) = backing {
-                let abs_off = usize::try_from(base_off.checked_add(ext_off).ok_or_else(|| format!("cannot scan {source}: `iloc` offset overflow"))?)
-                    .map_err(|_| format!("cannot scan {source}: `iloc` offset overflow"))?;
+                let abs_off = base_off.checked_add(ext_off).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| err("`iloc` offset overflow"))?;
                 if abs_off > bk.len() {
-                    return Err(format!("cannot scan {source}: out-of-bounds ISOBMFF `iloc` offset for item {item_id}"));
+                    return Err(err(&format!("out-of-bounds ISOBMFF `iloc` offset for item {item_id}")));
                 }
                 let end = if len_sz == 0 || ext_len == 0 {
                     bk.len()
                 } else {
-                    let len = usize::try_from(ext_len).map_err(|_| format!("cannot scan {source}: `iloc` extent too large"))?;
+                    let len = usize::try_from(ext_len).map_err(|_| err("`iloc` extent too large"))?;
                     abs_off
                         .checked_add(len)
                         .filter(|&e| e <= bk.len())
-                        .ok_or_else(|| format!("cannot scan {source}: out-of-bounds ISOBMFF `iloc` extent for item {item_id}"))?
+                        .ok_or_else(|| err(&format!("out-of-bounds ISOBMFF `iloc` extent for item {item_id}")))?
                 };
                 if payload.len().saturating_add(end - abs_off) > MAX_ILOC_ITEM_BYTES {
-                    return Err(format!("cannot scan {source}: ISOBMFF `iloc` item {item_id} exceeds {MAX_ILOC_ITEM_BYTES} B limit"));
+                    return Err(err(&format!("ISOBMFF `iloc` item {item_id} exceeds {MAX_ILOC_ITEM_BYTES} B limit")));
                 }
                 payload.extend_from_slice(&bk[abs_off..end]);
             }
@@ -757,8 +803,10 @@ fn scan_iloc_metadata_items(
         {
             let item_src = format!("{source}#avif_item{item_id}");
             scan_metadata_blob(&item_src, item_id as usize, &payload, out);
-            if &itype == b"Exif" && payload.len() >= 4 {
-                let tiff_off = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+            if &itype == b"Exif"
+                && let Some(hdr) = payload.get(..4)
+            {
+                let tiff_off = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
                 if let Some(tiff_bytes) = 4usize.checked_add(tiff_off).and_then(|s| payload.get(s..))
                     && tiff_bytes.len() >= 8
                 {
@@ -863,10 +911,10 @@ fn scan_tracked_path_name(path: &str, out: &mut Vec<BrandHit>) {
     if norm == PLAN_PRISM_SCOPE || norm.starts_with("plan/prism/") {
         return out.push(BrandHit { path: path.to_owned(), line: 1, brand: "prism" });
     }
-    let from = out.len();
-    collect_line_words(path, 1, &norm, SUITE_BRANDS, PrismPolicy::Strict, out);
+    let (from, mut scratch) = (out.len(), TokenScratch::default());
+    collect_line_words(path, 1, &norm, &SUITE_WORDS, PrismPolicy::Strict, &mut scratch, out);
     if is_crates_or_apps_path(&norm) {
-        collect_line_words(path, 1, &norm, ADAPTED_UPSTREAM_BRAND, PrismPolicy::Strict, out);
+        collect_line_words(path, 1, &norm, &ADAPTED_WORDS, PrismPolicy::Strict, &mut scratch, out);
     }
     if let Some(leaf) = norm.strip_prefix("crates/format/src/prism/")
         && !leaf.is_empty()
@@ -874,10 +922,10 @@ fn scan_tracked_path_name(path: &str, out: &mut Vec<BrandHit>) {
         && leaf.ends_with(".rs")
         && leaf != ".rs"
     {
-        collect_line_words(path, 1, leaf, BRANDS, PrismPolicy::Strict, out);
+        collect_line_words(path, 1, leaf, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
     } else {
         let pol = if norm == "crates/format/src/prism.rs" { PrismPolicy::AllowExactBarePrism } else { PrismPolicy::Strict };
-        collect_line_words(path, 1, &norm, BRANDS, pol, out);
+        collect_line_words(path, 1, &norm, &BRAND_WORDS, pol, &mut scratch, out);
     }
     dedup_tail_hits(out, from);
 }
@@ -913,86 +961,66 @@ fn scan_common_surface_text_checked(path: &str, ext: &str, text: &str, allow_pac
 }
 
 fn scan_wxs(path: &str, text: &str, out: &mut Vec<BrandHit>) {
-    let mask_extension_tag = |tag: &str| -> String {
-        let mut work = tag.to_owned();
-        for exact_attr in [r#"Id="prism""#, r#"ContentType="application/x-prism-project""#, r#"ContentType="application/x-prism-xml""#] {
-            if work.contains(exact_attr) {
-                work = work.replace(exact_attr, r#"Attr="format_ext""#);
-            }
-        }
-        work
+    let mask_ext = |tag: &str| {
+        [r#"Id="prism""#, r#"ContentType="application/x-prism-project""#, r#"ContentType="application/x-prism-xml""#]
+            .into_iter()
+            .fold(tag.to_owned(), |w, a| if w.contains(a) { w.replace(a, r#"Attr="format_ext""#) } else { w })
     };
-    let (mut in_comment, mut ext_start_ln, mut ext_buf) = (false, 0usize, String::new());
+    let (mut in_comment, mut ext_start_ln, mut ext_buf, mut scratch) = (false, 0usize, String::new(), TokenScratch::default());
     for (idx, line) in text.lines().enumerate() {
-        let ln = idx + 1;
-        collect_line_words(path, ln, line, PRE_RENAME_ASSET_BRANDS, PrismPolicy::Strict, out);
-        if in_comment {
-            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
-            if line.contains("-->") {
-                in_comment = false;
-            }
-            continue;
-        }
-        let t = line.trim();
-        if t.starts_with("<!--") {
-            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
-            if !line.contains("-->") {
-                in_comment = true;
-            }
-            continue;
-        }
-        if !ext_buf.is_empty() {
+        let (ln, t) = (idx + 1, line.trim());
+        collect_line_words(path, ln, line, &PRE_RENAME_WORDS, PrismPolicy::Strict, &mut scratch, out);
+        if in_comment || t.starts_with("<!--") {
+            collect_line_words(path, ln, line, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
+            in_comment = !line.contains("-->");
+        } else if !ext_buf.is_empty() {
             ext_buf.push(' ');
             ext_buf.push_str(t);
             if t.contains('>') {
-                let masked = mask_extension_tag(&ext_buf);
-                collect_line_words(path, ext_start_ln, &masked, BRANDS, PrismPolicy::Strict, out);
+                collect_line_words(path, ext_start_ln, &mask_ext(&ext_buf), &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
                 ext_buf.clear();
             }
-            continue;
-        }
-        if t.starts_with("<Extension ") {
+        } else if t.starts_with("<Extension ") {
             if t.ends_with('>') {
-                let masked = mask_extension_tag(t);
-                collect_line_words(path, ln, &masked, BRANDS, PrismPolicy::Strict, out);
+                collect_line_words(path, ln, &mask_ext(t), &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
             } else {
-                ext_start_ln = ln;
-                ext_buf = t.to_owned();
+                (ext_start_ln, ext_buf) = (ln, t.to_owned());
             }
         } else {
-            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
+            collect_line_words(path, ln, line, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
         }
     }
     if !ext_buf.is_empty() {
-        collect_line_words(path, ext_start_ln, &ext_buf, BRANDS, PrismPolicy::Strict, out);
+        collect_line_words(path, ext_start_ln, &ext_buf, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
     }
 }
 
 fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<BrandHit>) {
     let (is_plist, is_desktop, mut in_key, mut in_arr) =
         (lp.ends_with(".plist") || lp.ends_with(".plist.in"), lp.ends_with(".desktop"), false, false);
+    let mut scratch = TokenScratch::default();
     for (idx, line) in text.lines().enumerate() {
         let (t, ln) = (line.trim(), idx + 1);
-        collect_line_words(path, ln, line, PRE_RENAME_ASSET_BRANDS, PrismPolicy::Strict, out);
+        collect_line_words(path, ln, line, &PRE_RENAME_WORDS, PrismPolicy::Strict, &mut scratch, out);
         if is_plist {
             match t {
                 "<key>CFBundleTypeExtensions</key>" => (in_key, in_arr) = (true, false),
                 "<array>" if in_key => (in_key, in_arr) = (false, true),
                 "</array>" if in_arr => in_arr = false,
                 "<string>prism</string>" if in_arr => {}
-                _ => (in_key, ()) = (false, collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out)),
+                _ => (in_key, ()) = (false, collect_line_words(path, ln, line, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out)),
             }
         } else if is_desktop && let Some(vals) = t.strip_prefix("MimeType=") {
             vals.split(';')
                 .filter(|x| !matches!(x.trim(), "application/x-prism-project" | "application/x-prism-xml"))
-                .for_each(|tok| collect_line_words(path, ln, tok, BRANDS, PrismPolicy::Strict, out));
+                .for_each(|tok| collect_line_words(path, ln, tok, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out));
         } else if is_desktop
             || !matches!(
                 t,
                 "<mime-type type=\"application/x-prism-project\">" | "<mime-type type=\"application/x-prism-xml\">" | "<glob pattern=\"*.prism\"/>"
             )
         {
-            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
+            collect_line_words(path, ln, line, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
         }
     }
 }
@@ -1016,14 +1044,14 @@ fn scan_file_checked(path: &str, text: &str, out: &mut Vec<BrandHit>) -> Result<
 }
 
 fn scan_locale_catalog_tsv(path: &str, text: &str, out: &mut Vec<BrandHit>) {
-    let (mut it_col, mut saw_header) = (None, false);
+    let (mut it_col, mut saw_header, mut scratch) = (None, false, TokenScratch::default());
     for (idx, line) in text.lines().enumerate() {
         let (t, ln) = (line.trim(), idx + 1);
         if t.is_empty() || t.starts_with('#') || !saw_header {
             if !t.is_empty() && !t.starts_with('#') {
                 (saw_header, it_col) = (true, line.split('\t').position(|h| h.trim() == "it"));
             }
-            collect_line_words(path, ln, line, BRANDS, PrismPolicy::Strict, out);
+            collect_line_words(path, ln, line, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out);
             continue;
         }
         for (col, cell) in line.split('\t').enumerate() {
@@ -1032,7 +1060,7 @@ fn scan_locale_catalog_tsv(path: &str, text: &str, out: &mut Vec<BrandHit>) {
             } else {
                 PrismPolicy::Strict
             };
-            collect_line_words(path, ln, cell, BRANDS, pol, out);
+            collect_line_words(path, ln, cell, &BRAND_WORDS, pol, &mut scratch, out);
         }
     }
 }
@@ -1052,19 +1080,18 @@ fn scan_suite_lines_with_scope(path: &str, text: &str, allow_packaged: bool, out
     let masked = mask_attributed_upstream_url(path, text, allow_packaged);
     let check_adapted =
         is_crates_or_apps_path(path) || (allow_packaged && !is_attribution_or_notice_path(path, true) && !is_legal_policy_doc_path(path));
-    let is_readme = matches_root_or_packaged(path, allow_packaged, &["README.md"]);
-    let strict_suite = SUITE_BRANDS.strip_prefix("artcraft ").unwrap_or(SUITE_BRANDS);
+    let (is_readme, mut scratch) = (matches_root_or_packaged(path, allow_packaged, &["README.md"]), TokenScratch::default());
     for (idx, line) in masked.lines().enumerate() {
-        let words = if is_readme && line.contains(ALLOW_MARKER) { strict_suite } else { SUITE_BRANDS };
-        collect_line_words(path, idx + 1, line, words, PrismPolicy::Strict, out);
+        let words = if is_readme && line.contains(ALLOW_MARKER) { &SUITE_WORDS_STRICT } else { &SUITE_WORDS };
+        collect_line_words(path, idx + 1, line, words, PrismPolicy::Strict, &mut scratch, out);
         if check_adapted {
-            collect_line_words(path, idx + 1, line, ADAPTED_UPSTREAM_BRAND, PrismPolicy::Strict, out);
+            collect_line_words(path, idx + 1, line, &ADAPTED_WORDS, PrismPolicy::Strict, &mut scratch, out);
         }
     }
 }
 
 fn scan_cargo_toml(path: &str, text: &str, out: &mut Vec<BrandHit>) {
-    let mut cur_sec_len = 0usize;
+    let (mut cur_sec_len, mut scratch) = (0usize, TokenScratch::default());
     for entry in parse_toml_entries(text) {
         let (line, segs, skip, val) = match &entry {
             TomlEntry::Section { line, path } => {
@@ -1078,12 +1105,15 @@ fn scan_cargo_toml(path: &str, text: &str, out: &mut Vec<BrandHit>) {
         if first != Some("package") && !(first == Some("workspace") && matches!(segs.get(1).map(String::as_str), Some("package" | "metadata"))) {
             continue;
         }
-        segs.iter().skip(skip).for_each(|seg| collect_line_words(path, line, seg, BRANDS, PrismPolicy::Strict, out));
+        segs.iter().skip(skip).for_each(|seg| collect_line_words(path, line, seg, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out));
         if let Some(value) = val {
             let mut vals = Vec::new();
             value.collect_strings(&mut vals);
-            vals.into_iter()
-                .for_each(|s| s.lines().enumerate().for_each(|(off, l)| collect_line_words(path, line + off, l, BRANDS, PrismPolicy::Strict, out)));
+            vals.into_iter().for_each(|s| {
+                s.lines()
+                    .enumerate()
+                    .for_each(|(off, l)| collect_line_words(path, line + off, l, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out))
+            });
         }
     }
 }
@@ -1116,23 +1146,6 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
     changed.then_some(work)
 }
 
-fn mask_homepage_html_phrases(source: &str, line: &str, used: &mut [usize; HOMEPAGE_ALLOWED_PHRASES.len()]) -> Option<String> {
-    if norm_rel(source) != HOMEPAGE_HTML_PATH {
-        return None;
-    }
-    let (mut work, mut changed) = (line.to_owned(), false);
-    for (idx, &phrase) in HOMEPAGE_ALLOWED_PHRASES.iter().enumerate() {
-        if used[idx] == 0
-            && let Some((before, after)) = work.split_once(phrase)
-        {
-            used[idx] += 1;
-            work = format!("{before}homepage_allowed_phrase{after}");
-            changed = true;
-        }
-    }
-    changed.then_some(work)
-}
-
 fn mask_capped_phrases(line: &str, allowed: &[(&str, usize)], used: &mut [usize], marker: &str) -> Option<String> {
     let (mut work, mut changed) = (line.to_owned(), false);
     for (idx, &(phrase, cap)) in allowed.iter().enumerate() {
@@ -1146,50 +1159,40 @@ fn mask_capped_phrases(line: &str, allowed: &[(&str, usize)], used: &mut [usize]
     changed.then_some(work)
 }
 
-fn mask_comparison_text_phrases(source: &str, line: &str, used: &mut [usize; COMPARISON_ALLOWED_TEXT_PHRASES.len()]) -> Option<String> {
-    if norm_rel(source) != COMPARISON_HTML_PATH {
-        return None;
-    }
-    mask_capped_phrases(line, COMPARISON_ALLOWED_TEXT_PHRASES, used, "comparison_allowed_phrase")
-}
-
-fn mask_comparison_meta_phrases(source: &str, line: &str, used: &mut [usize; COMPARISON_ALLOWED_META_PHRASES.len()]) -> Option<String> {
-    if norm_rel(source) != COMPARISON_HTML_PATH {
-        return None;
-    }
-    mask_capped_phrases(line, COMPARISON_ALLOWED_META_PHRASES, used, "comparison_allowed_meta")
+fn mask_page_phrases(source: &str, target: &str, line: &str, allowed: &[(&str, usize)], used: &mut [usize], marker: &str) -> Option<String> {
+    (norm_rel(source) == target).then(|| mask_capped_phrases(line, allowed, used, marker)).flatten()
 }
 
 fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, out: &mut Vec<BrandHit>) {
     let (is_readme, is_gen_docs) = (matches_root_or_packaged(path, allow_packaged, &["README.md"]), !is_md && is_generated_docs_html_path(path));
-    let is_dev = is_md && matches!(path, "docs/commands.md" | "docs/development.md" | "docs/extending.md");
-    let strict_disc = BRANDS.strip_prefix("graphpad dotmatics ").unwrap_or(BRANDS);
+    let (is_dev, mut scratch) = (is_md && matches!(path, "docs/commands.md" | "docs/development.md" | "docs/extending.md"), TokenScratch::default());
     for (idx, line) in text.lines().enumerate() {
-        let brands = if is_readme && line.contains(ALLOW_MARKER) { strict_disc } else { BRANDS };
+        let brands = if is_readme && line.contains(ALLOW_MARKER) { &BRAND_WORDS_STRICT_DISC } else { &BRAND_WORDS };
         let mut work = Cow::Borrowed(line);
         if is_gen_docs && let Some(m) = mask_generated_docs_html_tokens(path, line) {
             work = Cow::Owned(m);
         } else if path == "docs/schemas/batch-v1.schema.json" && work.trim() == "\"prism\"," {
             work = Cow::Owned(work.replace("\"prism\",", "\"fmt\","));
         } else if is_md {
-            if work.contains(ROADMAP_R24_ANCHOR) {
-                work = Cow::Owned(work.replace(ROADMAP_R24_ANCHOR, "r24-clean-room-interchange"));
+            let mut rep = |from: &str, to: &str| {
+                if work.contains(from) {
+                    work = Cow::Owned(work.replace(from, to));
+                }
+            };
+            rep(ROADMAP_R24_ANCHOR, "r24-clean-room-interchange");
+            if matches!(path, "AGENTS.md" | "docs/clean-room.md") && line.contains("Scope:") {
+                rep(PLAN_PRISM_SCOPE, "plan/ref_frames");
             }
-            if matches!(path, "AGENTS.md" | "docs/clean-room.md") && line.contains("Scope:") && line.contains(PLAN_PRISM_SCOPE) {
-                work = Cow::Owned(work.replace(PLAN_PRISM_SCOPE, "plan/ref_frames"));
-            }
-            if work.contains("crates/format/src/prism/") {
-                work = Cow::Owned(work.replace("crates/format/src/prism/", "crates/format/src/format_mod/"));
-            }
+            rep("crates/format/src/prism/", "crates/format/src/format_mod/");
             for tok in
                 ["table.importPrism", "project.exportPrism", "import_prism_bytes", "export_prism_bytes", "prism.rs", "{pzfx,prism,", "{pzfx,prism}"]
             {
-                if work.contains(tok) && (is_dev || matches!(tok, "table.importPrism" | "project.exportPrism")) {
-                    work = Cow::Owned(work.replace(tok, "format_importer"));
+                if is_dev || matches!(tok, "table.importPrism" | "project.exportPrism") {
+                    rep(tok, "format_importer");
                 }
             }
         }
-        collect_line_words(path, idx + 1, &work, brands, PrismPolicy::Strict, out);
+        collect_line_words(path, idx + 1, &work, brands, PrismPolicy::Strict, &mut scratch, out);
     }
 }
 
@@ -1209,7 +1212,7 @@ fn is_negative_brand_guard_literal(path: &str, src: &str, lit: &ExtractedLiteral
 
 fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
     const FMT_TOKS: &str = "table.importPrism importPrism import_prism_bytes project.exportPrism exportPrism export_prism_bytes project_export_prism ExportPrismParams run_project_export_prism <PrismFile </PrismFile> PrismXMLVersion PrismTableMeta";
-    let (lines, mut lexer, mut seen) = (text.lines().collect::<Vec<_>>(), RustLexer::new(text), BTreeSet::new());
+    let (lines, mut lexer, mut scratch) = (text.lines().collect::<Vec<_>>(), RustLexer::new(text), TokenScratch::default());
     let (strict_ui, is_fmt) = (
         path.starts_with("crates/ui-egui/src/") || path.starts_with("apps/"),
         ["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p)),
@@ -1229,7 +1232,7 @@ fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
                         work = Cow::Owned(work.replace("`prism`", "`fmt`"));
                     }
                 }
-                emit_words(path, &work, BRANDS, PrismPolicy::RustComment(allow_it), |_| start_line + off, &mut seen, out);
+                emit_words(path, &work, &BRAND_WORDS, PrismPolicy::RustComment(allow_it), |_| start_line + off, &mut scratch, out);
             }
         } else if lexer.try_skip_char_literal() {
         } else if let Some(lit) = lexer.try_read_raw_string().or_else(|| lexer.try_read_quoted_string()) {
@@ -1256,17 +1259,17 @@ fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
                 test_op: is_format_test_container_literal(path, &lit.text),
             };
             let line_of = |pos: usize| lit.byte_lines.get(pos).copied().unwrap_or(lit.start_line);
-            emit_words(path, &lit.text, BRANDS, pol, line_of, &mut seen, out);
-            emit_words(path, &lit.text, SUITE_BRANDS, PrismPolicy::Strict, line_of, &mut seen, out);
+            emit_words(path, &lit.text, &BRAND_WORDS, pol, line_of, &mut scratch, out);
+            emit_words(path, &lit.text, &SUITE_WORDS, PrismPolicy::Strict, line_of, &mut scratch, out);
             if is_crates_or_apps_path(path) {
-                emit_words(path, &lit.text, ADAPTED_UPSTREAM_BRAND, PrismPolicy::Strict, line_of, &mut seen, out);
+                emit_words(path, &lit.text, &ADAPTED_WORDS, PrismPolicy::Strict, line_of, &mut scratch, out);
             }
         } else if let Some((line, ident)) = lexer.try_read_identifier() {
             let pol = PrismPolicy::RustIdent {
                 dsl_jmp: path == "crates/fit/src/dsl.rs" && ident == "jmp_end",
                 canonical_prism: is_canonical_format_rust_ident(path, ident),
             };
-            emit_words(path, ident, BRANDS, pol, |_| line, &mut seen, out);
+            emit_words(path, ident, &BRAND_WORDS, pol, |_| line, &mut scratch, out);
         } else {
             lexer.advance_one();
         }
@@ -1325,39 +1328,122 @@ enum PrismPolicy<'a> {
 fn emit_words(
     path: &str,
     raw: &str,
-    words: &'static str,
+    words: &WordList,
     policy: PrismPolicy<'_>,
     line_of: impl Fn(usize) -> usize,
-    seen: &mut BTreeSet<(usize, &'static str)>,
+    scratch: &mut TokenScratch,
     out: &mut Vec<BrandHit>,
 ) {
-    let lower = raw.to_ascii_lowercase();
-    for brand in words.split_ascii_whitespace() {
-        collect_word_matches(raw, &lower, brand, policy, |pos| {
-            let line = line_of(pos);
-            if seen.insert((line, brand)) {
-                out.push(BrandHit { path: path.to_owned(), line, brand });
+    let TokenScratch { parts, subs, seen } = scratch;
+    collect_word_matches(raw, words, policy, parts, subs, |pos, brand| {
+        let line = line_of(pos);
+        if seen.insert((line, brand)) {
+            out.push(BrandHit { path: path.to_owned(), line, brand });
+        }
+    });
+}
+
+fn collect_line_words(
+    path: &str,
+    line_no: usize,
+    haystack: &str,
+    words: &WordList,
+    policy: PrismPolicy<'_>,
+    scratch: &mut TokenScratch,
+    out: &mut Vec<BrandHit>,
+) {
+    scratch.seen.clear();
+    emit_words(path, haystack, words, policy, |_| line_no, scratch, out);
+}
+
+fn scan_part_subs(
+    raw: &str,
+    (rs, re): (usize, usize),
+    list: &WordList,
+    policy: PrismPolicy<'_>,
+    subs: &mut Vec<(usize, usize)>,
+    on_match: &mut impl FnMut(usize, &'static str),
+) {
+    let (bytes, mut sub_s) = (raw.as_bytes(), rs);
+    subs.clear();
+    for i in (rs + 1)..re {
+        let (p, c, n) = (bytes[i - 1], bytes[i], bytes.get(i + 1).copied());
+        if ((p.is_ascii_lowercase() || p.is_ascii_digit()) && c.is_ascii_uppercase())
+            || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && n.is_some_and(|x| x.is_ascii_lowercase()))
+            || (p.is_ascii_digit() != c.is_ascii_digit())
+        {
+            subs.push((sub_s, i));
+            sub_s = i;
+        }
+    }
+    if subs.is_empty() {
+        if let Some(w) = list.find_plain(&bytes[rs..re]).filter(|&w| !is_token_match_exempt(raw, w, rs, re, policy)) {
+            on_match(rs, w);
+        }
+        return;
+    }
+    subs.push((sub_s, re));
+    for s in 0..subs.len() {
+        let a = subs[s].0;
+        if !list.may_start_with(bytes[a]) {
+            continue;
+        }
+        for count in 1..=3.min(subs.len() - s) {
+            let b = subs[s + count - 1].1;
+            if let Some(w) = list.find_plain(&bytes[a..b]).filter(|&w| !is_token_match_exempt(raw, w, a, b, policy)) {
+                on_match(a, w);
             }
-        });
+        }
     }
 }
 
-fn collect_line_words(path: &str, line_no: usize, haystack: &str, words: &'static str, policy: PrismPolicy<'_>, out: &mut Vec<BrandHit>) {
-    emit_words(path, haystack, words, policy, |_| line_no, &mut BTreeSet::new(), out);
+fn scan_joined_parts(raw: &str, parts: &[(usize, usize)], list: &WordList, policy: PrismPolicy<'_>, on_match: &mut impl FnMut(usize, &'static str)) {
+    let (bytes, mut buf) = (raw.as_bytes(), [0u8; 16]);
+    for i in 0..parts.len() {
+        let p0 = parts[i];
+        if !list.may_start_with(bytes[p0.0]) {
+            continue;
+        }
+        let mut len = 0usize;
+        for (k, &(ps, pe)) in parts[i..(i + 3).min(parts.len())].iter().enumerate() {
+            let Some(next) = len.checked_add(pe - ps).filter(|&n| n <= list.max_len && n <= buf.len()) else { break };
+            buf[len..next].copy_from_slice(&bytes[ps..pe]);
+            len = next;
+            if k > 0
+                && len >= 4
+                && let Some(w) = list.find_plain(&buf[..len]).filter(|&w| !is_token_match_exempt(raw, w, p0.0, pe, policy))
+            {
+                on_match(p0.0, w);
+            }
+        }
+    }
 }
 
-fn collect_word_matches(raw: &str, lower: &str, word: &'static str, policy: PrismPolicy<'_>, mut on_match: impl FnMut(usize)) {
+fn collect_word_matches(
+    raw: &str,
+    list: &WordList,
+    policy: PrismPolicy<'_>,
+    parts: &mut Vec<(usize, usize)>,
+    subs: &mut Vec<(usize, usize)>,
+    mut on_match: impl FnMut(usize, &'static str),
+) {
     let bytes = raw.as_bytes();
-    if word.contains(['-', '_']) {
-        let (lb, mut start) = (lower.as_bytes(), 0usize);
-        while let Some(rel) = lower.get(start..).and_then(|s| s.find(word)) {
-            let (pos, end) = (start + rel, start + rel + word.len());
-            if (pos == 0 || !lb[pos - 1].is_ascii_alphanumeric()) && (end == lb.len() || !lb[end].is_ascii_alphanumeric()) {
-                on_match(pos);
-            }
-            start = pos + 1;
-        }
+    if bytes.len() < list.min_len {
         return;
+    }
+    if !list.hyphenated.is_empty() && bytes.windows(5).any(|w| w.eq_ignore_ascii_case(b"craft")) {
+        let lower = raw.to_ascii_lowercase();
+        let lb = lower.as_bytes();
+        for word in list.hyphenated.split_ascii_whitespace() {
+            let mut start = 0usize;
+            while let Some(rel) = lower.get(start..).and_then(|s| s.find(word)) {
+                let (pos, end) = (start + rel, start + rel + word.len());
+                if (pos == 0 || !lb[pos - 1].is_ascii_alphanumeric()) && (end == lb.len() || !lb[end].is_ascii_alphanumeric()) {
+                    on_match(pos, word);
+                }
+                start = pos + 1;
+            }
+        }
     }
     let mut idx = 0usize;
     while idx < bytes.len() {
@@ -1365,60 +1451,33 @@ fn collect_word_matches(raw: &str, lower: &str, word: &'static str, policy: Pris
             idx += 1;
             continue;
         }
-        let mut parts = Vec::new();
-        while idx < bytes.len() {
+        let s0 = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+            idx += 1;
+        }
+        if !(idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric)) {
+            scan_part_subs(raw, (s0, idx), list, policy, subs, &mut on_match);
+            continue;
+        }
+        parts.clear();
+        parts.push((s0, idx));
+        while idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric) {
+            idx += 1;
             let s = idx;
             while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
                 idx += 1;
             }
             parts.push((s, idx));
-            if idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric) {
-                idx += 1;
-            } else {
-                break;
-            }
         }
-        for &(rs, re) in &parts {
-            let (mut subs, mut sub_s) = (Vec::new(), rs);
-            for i in (rs + 1)..re {
-                let (p, c, n) = (bytes[i - 1], bytes[i], bytes.get(i + 1).copied());
-                if ((p.is_ascii_lowercase() || p.is_ascii_digit()) && c.is_ascii_uppercase())
-                    || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && n.is_some_and(|x| x.is_ascii_lowercase()))
-                    || (p.is_ascii_digit() != c.is_ascii_digit())
-                {
-                    subs.push((sub_s, i));
-                    sub_s = i;
-                }
-            }
-            subs.push((sub_s, re));
-            for s in 0..subs.len() {
-                for count in 1..=3.min(subs.len() - s) {
-                    let (a, b) = (subs[s].0, subs[s + count - 1].1);
-                    if lower.get(a..b) == Some(word) && !is_token_match_exempt(raw, lower, word, a, b, policy) {
-                        on_match(a);
-                    }
-                }
-            }
-        }
-        if word.len() >= 4 && parts.len() > 1 {
-            for i in 0..parts.len() {
-                let mut joined = String::new();
-                for &(ps, pe) in &parts[i..(i + 3).min(parts.len())] {
-                    let prev = joined.len();
-                    joined.push_str(lower.get(ps..pe).unwrap_or(""));
-                    if prev > 0 && joined == word && !is_token_match_exempt(raw, lower, word, parts[i].0, pe, policy) {
-                        on_match(parts[i].0);
-                    }
-                }
-            }
-        }
+        parts.iter().for_each(|&span| scan_part_subs(raw, span, list, policy, subs, &mut on_match));
+        scan_joined_parts(raw, parts, list, policy, &mut on_match);
     }
 }
 
-fn is_token_match_exempt(raw: &str, lower: &str, word: &'static str, pos: usize, end: usize, policy: PrismPolicy<'_>) -> bool {
+fn is_token_match_exempt(raw: &str, word: &'static str, pos: usize, end: usize, policy: PrismPolicy<'_>) -> bool {
     match word {
         "prism" => {
-            if raw.as_bytes().get(pos..end) == Some(b"prism") && is_prism_extension_token(lower.as_bytes(), pos, end) {
+            if raw.as_bytes().get(pos..end) == Some(b"prism") && is_prism_extension_token(raw.as_bytes(), pos, end) {
                 return true;
             }
             let is_cmd = raw.get(pos.saturating_sub(12)..end) == Some("table.importPrism")
@@ -1435,8 +1494,10 @@ fn is_token_match_exempt(raw: &str, lower: &str, word: &'static str, pos: usize,
                 }
                 PrismPolicy::UiTextRun { cmd_id, .. } => cmd_id && is_cmd,
                 PrismPolicy::SvgTitleOrDesc(prev) => {
-                    let t = lower.get(..pos).unwrap_or("").trim_end();
-                    words_has(OPTICAL_PRISM_MODIFIERS, if t.is_empty() { prev.unwrap_or("") } else { trailing_ascii_word(t) })
+                    let t = raw.get(..pos).unwrap_or("").trim_end();
+                    let prev_word =
+                        if t.is_empty() { Cow::Borrowed(prev.unwrap_or("")) } else { Cow::Owned(trailing_ascii_word(t).to_ascii_lowercase()) };
+                    words_has(OPTICAL_PRISM_MODIFIERS, &prev_word)
                 }
             }
         }
@@ -1528,15 +1589,15 @@ fn check_single_string_with_extra(
     include_pre_rename: bool,
     out: &mut Vec<BrandHit>,
 ) {
-    let mut seen = BTreeSet::new();
-    emit_words(path, text, SUITE_BRANDS, PrismPolicy::Strict, |_| line, &mut seen, out);
+    let mut scratch = TokenScratch::default();
+    emit_words(path, text, &SUITE_WORDS, PrismPolicy::Strict, |_| line, &mut scratch, out);
     if !is_legal_policy_doc_path(path) && !is_attribution_or_notice_path(path, true) {
-        emit_words(path, text, ADAPTED_UPSTREAM_BRAND, PrismPolicy::Strict, |_| line, &mut seen, out);
+        emit_words(path, text, &ADAPTED_WORDS, PrismPolicy::Strict, |_| line, &mut scratch, out);
     }
     if include_pre_rename {
-        emit_words(path, text, PRE_RENAME_ASSET_BRANDS, PrismPolicy::Strict, |_| line, &mut seen, out);
+        emit_words(path, text, &PRE_RENAME_WORDS, PrismPolicy::Strict, |_| line, &mut scratch, out);
     }
-    emit_words(path, text, BRANDS, prism_policy, |_| line, &mut seen, out);
+    emit_words(path, text, &BRAND_WORDS, prism_policy, |_| line, &mut scratch, out);
 }
 
 pub fn check_ui_text_run(path: &str, line: usize, text: &str, it_stat: bool, cmd_id: bool, out: &mut Vec<BrandHit>) {
@@ -1659,23 +1720,24 @@ fn inspect_data_uri_payload(
     out: &mut Vec<BrandHit>,
 ) -> Result<(), String> {
     let MarkupDataUriCtx { path, line_no, depth, fail_hard } = ctx;
-    if !is_base64 && mime == "svg+xml" {
+    let mut scan_svg = |svg_text: &str| -> Result<(), String> {
         if depth >= MAX_SVG_DATA_URI_DEPTH {
             return Err(format!("cannot scan {path}:{line_no}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
         }
-        let svg_text = percent_decode_utf8_lossy(raw_payload);
-        scan_suite_lines_with_scope(path, &svg_text, true, out);
-        out.extend(scan_markup_metadata_checked(path, &svg_text, false, depth + 1, fail_hard)?);
-        return Ok(());
-    }
+        scan_suite_lines_with_scope(path, svg_text, true, out);
+        out.extend(scan_markup_metadata_checked(path, svg_text, false, depth + 1, fail_hard)?);
+        Ok(())
+    };
     if !is_base64 {
-        return Err(format!("cannot scan {path}:{line_no}: unsupported non-base64 data:image/{mime} URI"));
+        return if mime == "svg+xml" {
+            scan_svg(&percent_decode_utf8_lossy(raw_payload))
+        } else {
+            Err(format!("cannot scan {path}:{line_no}: unsupported non-base64 data:image/{mime} URI"))
+        };
     }
     let decoded = decode_base64_for_data_uri(raw_payload)
-        .ok_or_else(|| format!("cannot scan {path}:{line_no}: malformed base64 payload in data:image/{mime} URI"))?;
-    if decoded.is_empty() {
-        return Err(format!("cannot scan {path}:{line_no}: empty base64 payload in data:image/{mime} URI"));
-    }
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| format!("cannot scan {path}:{line_no}: malformed or empty base64 payload in data:image/{mime} URI"))?;
     if mime == "png" || decoded.starts_with(b"\x89PNG\r\n\x1a\n") {
         out.extend(check_png_metadata_checked(path, &decoded)?);
     } else if mime == "gif" || decoded.starts_with(b"GIF87a") || decoded.starts_with(b"GIF89a") {
@@ -1690,13 +1752,9 @@ fn inspect_data_uri_payload(
         };
         out.extend(check_raster_metadata_checked(path, ext, &decoded)?);
     } else if mime == "svg+xml" {
-        if depth >= MAX_SVG_DATA_URI_DEPTH {
-            return Err(format!("cannot scan {path}:{line_no}: nested SVG data:image/ URI depth exceeded (max {MAX_SVG_DATA_URI_DEPTH})"));
-        }
-        let svg_text = decode_utf8_or_utf16(&decoded)?
+        let svg = decode_utf8_or_utf16(&decoded)?
             .ok_or_else(|| format!("cannot scan {path}:{line_no}: base64 data:image/svg+xml payload is not valid UTF-8/UTF-16"))?;
-        scan_suite_lines_with_scope(path, &svg_text, true, out);
-        out.extend(scan_markup_metadata_checked(path, &svg_text, false, depth + 1, fail_hard)?);
+        scan_svg(&svg)?;
     } else {
         return Err(format!("cannot scan {path}:{line_no}: unrecognized data:image/{mime} payload"));
     }
@@ -1796,7 +1854,7 @@ fn scan_markup_tag_attrs(
                 continue;
             }
             let masked = if is_comparison_seo_meta && al == "content" {
-                mask_comparison_meta_phrases(source, val, comparison_meta_used)
+                mask_page_phrases(source, COMPARISON_HTML_PATH, val, COMPARISON_ALLOWED_META_PHRASES, comparison_meta_used, "comparison_allowed_meta")
             } else {
                 (!strict && is_gen_docs).then(|| mask_generated_docs_html_tokens(source, val)).flatten()
             };
@@ -1815,36 +1873,43 @@ fn scan_markup_metadata_checked(source: &str, doc: &str, is_html: bool, depth: u
     let mut homepage_phrase_used = [0usize; HOMEPAGE_ALLOWED_PHRASES.len()];
     let mut comparison_text_used = [0usize; COMPARISON_ALLOWED_TEXT_PHRASES.len()];
     let mut comparison_meta_used = [0usize; COMPARISON_ALLOWED_META_PHRASES.len()];
-    let mut flush =
-        |sl: usize, raw: &str, allow_mask: bool, allow_comparison_title: bool, include_pre: bool, out: &mut Vec<BrandHit>| -> Result<(), String> {
-            if raw.trim().is_empty() {
-                return Ok(());
-            }
-            let decoded = decode_xml_html_entities(raw);
-            let ctx = MarkupDataUriCtx { path: source, line_no: sl, depth, fail_hard };
-            let stripped = inspect_and_strip_data_uris(ctx, &decoded, false, out)?;
-            let effective = stripped.as_deref().unwrap_or(decoded.as_str());
-            if !is_html {
-                scan_xml_text_fragment(source, sl, effective, include_pre, out);
-                return Ok(());
-            }
-            for (off, l) in effective.lines().enumerate() {
-                let masked = if allow_mask {
-                    if is_gen_docs {
-                        mask_generated_docs_html_tokens(source, l)
-                    } else {
-                        mask_homepage_html_phrases(source, l, &mut homepage_phrase_used)
-                            .or_else(|| mask_comparison_text_phrases(source, l, &mut comparison_text_used))
-                    }
-                } else if allow_comparison_title {
-                    mask_comparison_text_phrases(source, l, &mut comparison_text_used)
+    let mut flush = |sl: usize,
+                     raw: &str,
+                     allow_mask: bool,
+                     allow_comparison_title: bool,
+                     include_pre: bool,
+                     out: &mut Vec<BrandHit>|
+     -> Result<(), String> {
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        let decoded = decode_xml_html_entities(raw);
+        let ctx = MarkupDataUriCtx { path: source, line_no: sl, depth, fail_hard };
+        let stripped = inspect_and_strip_data_uris(ctx, &decoded, false, out)?;
+        let effective = stripped.as_deref().unwrap_or(decoded.as_str());
+        if !is_html {
+            scan_xml_text_fragment(source, sl, effective, include_pre, out);
+            return Ok(());
+        }
+        for (off, l) in effective.lines().enumerate() {
+            let cmp_text =
+                |u: &mut [usize]| mask_page_phrases(source, COMPARISON_HTML_PATH, l, COMPARISON_ALLOWED_TEXT_PHRASES, u, "comparison_allowed_phrase");
+            let masked = if allow_mask {
+                if is_gen_docs {
+                    mask_generated_docs_html_tokens(source, l)
                 } else {
-                    None
-                };
-                check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, include_pre, out);
-            }
-            Ok(())
-        };
+                    mask_page_phrases(source, HOMEPAGE_HTML_PATH, l, HOMEPAGE_ALLOWED_PHRASES, &mut homepage_phrase_used, "homepage_allowed_phrase")
+                        .or_else(|| cmp_text(&mut comparison_text_used))
+                }
+            } else if allow_comparison_title {
+                cmp_text(&mut comparison_text_used)
+            } else {
+                None
+            };
+            check_single_string_with_extra(source, sl + off, masked.as_deref().unwrap_or(l), PrismPolicy::Strict, include_pre, out);
+        }
+        Ok(())
+    };
     while let Some(rest) = doc.get(pos..).filter(|s| !s.is_empty()) {
         if let Some(tag) = raw_close {
             let cp = find_html_raw_close_tag_start(doc, pos, tag);
@@ -2155,11 +2220,11 @@ pub fn scan_dist_artefacts(dist_dir: &Path) -> Result<Vec<BrandHit>, String> {
     Ok(scan_dist_artefacts_with_stats(dist_dir)?.1)
 }
 pub fn scan_dist_artefacts_with_stats(dist_dir: &Path) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    scan_dir_files(dist_dir, None, true, true)
+    scan_dir_files(dist_dir, None, true)
 }
 #[cfg(feature = "docs-site")]
 fn scan_docs_dir_dedup(dir: &Path, prefix: &str) -> Result<Vec<BrandHit>, String> {
-    let mut hits = scan_dir_files(dir, Some(prefix), false, false)?.1;
+    let mut hits = scan_dir_files(dir, Some(prefix), false)?.1;
     hits.sort();
     hits.dedup();
     Ok(hits)
@@ -2173,34 +2238,54 @@ pub fn check_manual_build_dir(dir: &Path) -> Result<Vec<BrandHit>, String> {
     scan_docs_dir_dedup(dir, "docs-site/manual")
 }
 
-fn scan_dir_files(
-    dir: &Path,
-    display_prefix: Option<&str>,
-    include_adapted: bool,
-    check_forbidden: bool,
-) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    let (mut stats, mut hits) = (DistScanStats::default(), Vec::new());
-    stats.files = walk_dist_entries(dir, |rel, full| {
-        let display = display_prefix.map_or_else(|| rel.to_owned(), |p| format!("{p}/{rel}"));
-        if check_forbidden && is_forbidden_bundled_dir(rel) {
-            let brand = if is_corpus_path(rel) { "corpus" } else { "prism" };
-            hits.push(BrandHit { path: display, line: 1, brand });
-            return Ok(());
-        }
-        scan_strict_label_words(&display, rel, include_adapted, &mut hits);
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES).map_err(|e| format!("read file {rel}: {e}"))?;
-        scan_dist_bytes(&display, &bytes, 0, &mut stats, &mut hits)
-    })?;
-    Ok((stats, hits))
+pub(crate) fn scan_dist_file_head(display: &str, rel: &str, strict: bool, hits: &mut Vec<BrandHit>) -> bool {
+    if strict && is_forbidden_bundled_dir(rel) {
+        hits.push(BrandHit { path: display.to_owned(), line: 1, brand: if is_corpus_path(rel) { "corpus" } else { "prism" } });
+        return false;
+    }
+    scan_strict_label_words(display, rel, strict, hits);
+    true
+}
+
+pub(crate) fn scan_dist_zip_comments(display_path: &str, zip: &crate::zip_read::ZipArchive, hits: &mut Vec<BrandHit>) {
+    visit_zip_comments(display_path, zip, |cpath, comment| {
+        scan_strict_label_words(cpath, &String::from_utf8_lossy(comment), true, hits);
+    });
+}
+
+pub(crate) fn scan_dist_leaf_bytes(display_path: &str, bytes: &[u8], is_zip: bool, hits: &mut Vec<BrandHit>) -> Result<(), String> {
+    let ext = lower_ext(display_path);
+    let scanned_doc = try_scan_doc_binary_metadata(display_path, &ext, bytes, true, hits)?;
+    if scanned_doc || is_zip {
+        return Ok(());
+    }
+    let text = match decode_text_or_skip(display_path, bytes, is_binary_asset_ext(display_path)) {
+        Ok(Some(s)) => s,
+        Ok(None) => return Ok(()),
+        Err(err) => return if is_native_binary_blob(display_path, bytes) { Ok(()) } else { Err(err) },
+    };
+    let from = hits.len();
+    scan_suite_lines_with_scope(display_path, &text, true, hits);
+    if !scan_common_surface_text_checked(display_path, &ext, &text, true, hits)? {
+        scan_text_lines(display_path, &text, true, false, hits);
+    }
+    dedup_tail_hits(hits, from);
+    Ok(())
+}
+
+fn scan_dir_files(dir: &Path, brand_display_prefix: Option<&str>, strict_dist_brands: bool) -> Result<(DistScanStats, Vec<BrandHit>), String> {
+    let cfg = crate::release_scan::CombinedDistConfig { run_brands: true, brand_display_prefix, strict_dist_brands, ..Default::default() };
+    let res = crate::release_scan::scan_dist_tree_combined(None, dir, &cfg, |_| true)?;
+    Ok((res.stats, res.brand_hits))
 }
 
 fn scan_strict_label_words(source: &str, text: &str, include_adapted: bool, hits: &mut Vec<BrandHit>) {
-    let mut seen = BTreeSet::new();
-    for words in [SUITE_BRANDS, BRANDS, PRE_RENAME_ASSET_BRANDS] {
-        emit_words(source, text, words, PrismPolicy::Strict, |_| 1, &mut seen, hits);
+    let mut scratch = TokenScratch::default();
+    for words in [&SUITE_WORDS, &BRAND_WORDS, &PRE_RENAME_WORDS] {
+        emit_words(source, text, words, PrismPolicy::Strict, |_| 1, &mut scratch, hits);
     }
     if include_adapted {
-        emit_words(source, text, ADAPTED_UPSTREAM_BRAND, PrismPolicy::Strict, |_| 1, &mut seen, hits);
+        emit_words(source, text, &ADAPTED_WORDS, PrismPolicy::Strict, |_| 1, &mut scratch, hits);
     }
 }
 
@@ -2222,58 +2307,6 @@ fn is_native_binary_blob(display_path: &str, bytes: &[u8]) -> bool {
         || bytes.starts_with(b"!<arch>\n");
     let is_ticket = bytes.starts_with(b"s8ch") && display_path.replace('\\', "/").ends_with(".app/Contents/CodeResources");
     words_has(EXTS, &lower_ext(display_path)) || is_ticket || is_magic
-}
-
-fn scan_zip_container_bytes(
-    display_path: &str,
-    bytes: &[u8],
-    depth: usize,
-    stats: &mut DistScanStats,
-    hits: &mut Vec<BrandHit>,
-) -> Result<(), String> {
-    let zip = open_zip_at_depth(bytes, depth).map_err(|err| match err {
-        ZipOpenError::MaxDepth => format!("{display_path}: nested archive depth exceeded (max depth 2)"),
-        ZipOpenError::Invalid(e) => format!("cannot inspect archive `{display_path}`: {e}"),
-    })?;
-    visit_zip_comments(display_path, &zip, |cpath, comment| {
-        scan_strict_label_words(cpath, &String::from_utf8_lossy(comment), true, hits);
-    });
-    for (name, entry_bytes) in zip.iter() {
-        stats.archive_entries += 1;
-        let entry_path = format!("{display_path}!{name}");
-        if is_forbidden_bundled_dir(name) {
-            let brand = if is_corpus_path(name) { "corpus" } else { "prism" };
-            hits.push(BrandHit { path: entry_path, line: 1, brand });
-            continue;
-        }
-        scan_strict_label_words(&entry_path, name, true, hits);
-        scan_dist_bytes(&entry_path, entry_bytes, depth + 1, stats, hits)?;
-    }
-    Ok(())
-}
-
-fn scan_dist_bytes(display_path: &str, bytes: &[u8], depth: usize, stats: &mut DistScanStats, hits: &mut Vec<BrandHit>) -> Result<(), String> {
-    let ext = lower_ext(display_path);
-    let scanned_doc = try_scan_doc_binary_metadata(display_path, &ext, bytes, true, hits)?;
-    let is_zip = is_zip_container(display_path, bytes, &[]);
-    if is_zip {
-        scan_zip_container_bytes(display_path, bytes, depth, stats, hits)?;
-    }
-    if scanned_doc || is_zip {
-        return Ok(());
-    }
-    let text = match decode_text_or_skip(display_path, bytes, is_binary_asset_ext(display_path)) {
-        Ok(Some(s)) => s,
-        Ok(None) => return Ok(()),
-        Err(err) => return if is_native_binary_blob(display_path, bytes) { Ok(()) } else { Err(err) },
-    };
-    let from = hits.len();
-    scan_suite_lines_with_scope(display_path, &text, true, hits);
-    if !scan_common_surface_text_checked(display_path, &ext, &text, true, hits)? {
-        scan_text_lines(display_path, &text, true, false, hits);
-    }
-    dedup_tail_hits(hits, from);
-    Ok(())
 }
 
 #[must_use]
@@ -2654,8 +2687,8 @@ mod tests {
             </Wix>\n";
         assert!(scan("packaging/windows/curvebook.wxs", ok_wxs).is_empty(), "valid .wxs extension registration must pass");
 
-        let mut wxs_dist_hits = Vec::new();
-        super::scan_dist_bytes("installer/curvebook.wxs", ok_wxs.as_bytes(), 0, &mut super::DistScanStats::default(), &mut wxs_dist_hits).unwrap();
+        let wxs_dist_hits =
+            crate::release_scan::scan_bytes_for("installer/curvebook.wxs", ok_wxs.as_bytes(), 0, (true, false, true), false).unwrap().brand_hits;
         assert!(wxs_dist_hits.is_empty(), "valid dist .wxs must pass: {wxs_dist_hits:?}");
 
         let bad_wxs = "\
@@ -2750,13 +2783,11 @@ mod tests {
         let hits = scan_repo_checked(dir.path(), &[String::from("packaging/macos/dmg/DS_Store")]).unwrap();
         assert!(hits.is_empty(), "clean macOS DS_Store should pass: {hits:?}");
 
-        let mut dist_hits = Vec::new();
-        super::scan_dist_bytes("dmg/.DS_Store", &clean, 0, &mut super::DistScanStats::default(), &mut dist_hits).unwrap();
+        let dist_hits = crate::release_scan::scan_bytes_for("dmg/.DS_Store", &clean, 0, (true, false, true), false).unwrap().brand_hits;
         assert!(dist_hits.is_empty(), "clean dist .DS_Store should pass: {dist_hits:?}");
 
         let bad = b"\x00\x00\x00\x01Bud1\x00\x00\xff/Volumes/LumenCraft/.background/background.tiff";
-        let mut bad_hits = Vec::new();
-        super::scan_dist_bytes("dmg/.DS_Store", bad, 0, &mut super::DistScanStats::default(), &mut bad_hits).unwrap();
+        let bad_hits = crate::release_scan::scan_bytes_for("dmg/.DS_Store", bad, 0, (true, false, true), false).unwrap().brand_hits;
         assert!(bad_hits.iter().any(|h| h.brand == "lumencraft"), "leaked brand inside DS_Store must be caught: {bad_hits:?}");
     }
 
@@ -2885,8 +2916,7 @@ mod tests {
         assert!(super::check_raster_metadata_checked("bad.avif", "avif", &avif).unwrap().iter().any(|h| h.brand == "minitab"));
 
         // 5. Polyglot / renamed image binary detected by magic in dist scan.
-        let mut dist_poly = Vec::new();
-        super::scan_dist_bytes("app/renamed.bin", &bad_png_text, 0, &mut super::DistScanStats::default(), &mut dist_poly).unwrap();
+        let dist_poly = crate::release_scan::scan_bytes_for("app/renamed.bin", &bad_png_text, 0, (true, false, true), false).unwrap().brand_hits;
         assert!(dist_poly.iter().any(|h| h.brand == "graphpad"), "{dist_poly:?}");
 
         // 6. SVG/HTML base64 + entity-encoded `data:image/` payloads (catch dirty, pass clean without false base64 hits, fail closed on corrupt).
@@ -2927,5 +2957,27 @@ mod tests {
         let mut bad_hits = Vec::new();
         super::scan_file_checked("docs/audit/2026-12-03-ledger.md", "Do not mention bare prism here.\n", &mut bad_hits).unwrap();
         assert!(bad_hits.iter().any(|h| h.brand == "prism"), "bare prism must still be rejected, got {bad_hits:?}");
+    }
+
+    #[test]
+    fn avif_iloc_zero_size_extent_bomb_and_word_list_parity() {
+        const { assert!(BRAND_WORDS.max_len <= 16 && SUITE_WORDS.max_len <= 16) };
+        let hits: Vec<&str> = scan("docs/note.md", "craft-ui craft_fonts_dir graph_pad Origin-Pro\n").into_iter().map(|h| h.brand).collect();
+        assert_eq!(hits, vec!["craft_fonts", "craft_fonts_dir", "craft-ui", "graphpad", "originpro"]);
+
+        // CB-314: 4096 non-metadata items x 65535 zero-byte extents in a ~24 KiB `iloc` box must fail fast.
+        let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
+        let infe = isobmff_box(b"infe", b"\x02\x00\x00\x00\x27\x0F\x00\x00mimeapplication/rdf+xml\x00"); // item_id=9999
+        let iinf = isobmff_box(b"iinf", &[vec![0, 0, 0, 0, 0, 1], infe].concat());
+        let mut iloc_body = vec![0, 0, 0, 0, 0x00, 0x00, 0x10, 0x00]; // ver=0, all sizes=0, item_count=4096
+        for id in 1u16..=4096 {
+            iloc_body.extend_from_slice(&id.to_be_bytes());
+            iloc_body.extend_from_slice(&0u16.to_be_bytes()); // data_reference_index
+            iloc_body.extend_from_slice(&u16::MAX.to_be_bytes()); // extent_count = 65535
+        }
+        let iloc = isobmff_box(b"iloc", &iloc_body);
+        let avif = [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf, iloc].concat())].concat();
+        let err = super::check_raster_metadata_checked("bomb.avif", "avif", &avif).unwrap_err();
+        assert!(err.contains("extent_count"), "expected bounded extent_count error, got: {err}");
     }
 }

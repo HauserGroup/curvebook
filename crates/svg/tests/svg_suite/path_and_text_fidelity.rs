@@ -1,6 +1,6 @@
 //! SVG path geometry, escaping, and text-anchor fidelity tests.
 
-use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+use curvebook_chart::{ChartScene, FillPaint, FillRule, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use curvebook_palette::Rgba8;
 use curvebook_svg::{SvgExportOptions, render_svg, validate_svg_structure};
 use curvebook_text::{RichSpan, RichText, parse_markup};
@@ -208,4 +208,65 @@ fn svg_strips_invisible_ignorable_chars_and_title_controls() {
     assert!(svg.contains("<title>CO2 uptake</title>"), "title must strip markup and controls: {svg}");
     assert!(svg.contains(">Fluorescence</tspan>"), "soft hyphen must be stripped from editable SVG text: {svg}");
     assert!(!svg.contains('\u{00AD}'));
+}
+
+fn compound_same_winding_hole_path() -> Path2D {
+    let mut path = Path2D::new();
+    for (x0, y0, x1, y1) in [(10.0, 10.0, 90.0, 90.0), (30.0, 30.0, 70.0, 70.0)] {
+        path.commands.push(PathCmd::MoveTo(PointPt::new(x0, y0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(x1, y0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(x1, y1)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(x0, y1)));
+        path.commands.push(PathCmd::Close);
+    }
+    path
+}
+
+#[test]
+fn svg_path_emits_evenodd_fill_rule_and_preserves_nonzero_bytes() {
+    let path = compound_same_winding_hole_path();
+    let clip = Some(RectPt::new(5.0, 5.0, 90.0, 90.0));
+    let color = Rgba8::rgb(24, 92, 168);
+
+    let build_scene = |fill: Option<FillPaint>, stroke: Option<StrokePaint>| {
+        let mut s = ChartScene::new("fill-rule", "FillRule", 100.0, 100.0, None);
+        s.primitives.push(ScenePrimitive::Path { path: path.clone(), fill, stroke, clip });
+        s
+    };
+
+    let opts = SvgExportOptions::default();
+
+    // 1. EvenOdd fill-only emits `fill-rule="evenodd"` and remains valid XML.
+    let eo_svg = render_svg(&build_scene(Some(FillPaint::with_rule(color, FillRule::EvenOdd)), None), &opts).expect("render evenodd svg");
+    validate_svg_structure(&eo_svg).expect("valid evenodd svg");
+    assert!(eo_svg.contains("fill=\"#185CA8\" fill-rule=\"evenodd\""), "expected fill-rule=\"evenodd\": {eo_svg}");
+
+    // 2. EvenOdd translucent fill + stroke preserves fill-opacity and emits fill-rule="evenodd".
+    let eo_translucent = render_svg(
+        &build_scene(Some(FillPaint::with_rule(color.with_alpha(128), FillRule::EvenOdd)), Some(StrokePaint::solid(Rgba8::BLACK, 1.0))),
+        &opts,
+    )
+    .expect("render translucent evenodd svg");
+    validate_svg_structure(&eo_translucent).expect("valid translucent evenodd svg");
+    assert!(eo_translucent.contains("fill-opacity=\"") && eo_translucent.contains(" fill-rule=\"evenodd\""), "{eo_translucent}");
+
+    // 3. NonZero omits fill-rule (keeping NonZero SVGs byte-identical) and differs in clipPath ID prefix from EvenOdd.
+    let nz_solid = render_svg(&build_scene(Some(FillPaint::solid(color)), None), &opts).expect("render solid svg");
+    let nz_explicit = render_svg(&build_scene(Some(FillPaint::with_rule(color, FillRule::NonZero)), None), &opts).expect("render nonzero svg");
+    assert_eq!(nz_solid, nz_explicit, "FillPaint::solid and FillRule::NonZero must be byte-identical");
+    assert!(!nz_solid.contains("fill-rule="), "NonZero <path> must omit fill-rule attribute: {nz_solid}");
+
+    let extract_clip_id = |svg: &str| -> String {
+        svg.split("<clipPath id=\"").nth(1).and_then(|rest| rest.split_once('"')).map(|(id, _)| id.to_owned()).expect("clipPath id present")
+    };
+    assert_ne!(extract_clip_id(&eo_svg), extract_clip_id(&nz_solid), "scene_id_prefix must distinguish EvenOdd scenes from NonZero scenes");
+
+    // 4. Transparent EvenOdd fill with active stroke emits fill="none" without fill-rule="evenodd".
+    let stroke_only = render_svg(
+        &build_scene(Some(FillPaint::with_rule(Rgba8::TRANSPARENT, FillRule::EvenOdd)), Some(StrokePaint::solid(Rgba8::BLACK, 1.0))),
+        &opts,
+    )
+    .expect("render stroke-only svg");
+    validate_svg_structure(&stroke_only).expect("valid stroke-only svg");
+    assert!(stroke_only.contains("fill=\"none\"") && !stroke_only.contains("fill-rule=\"evenodd\""), "{stroke_only}");
 }

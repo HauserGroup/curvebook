@@ -8,7 +8,10 @@
 //! validated with a pure-Rust parser before trusting directories or writing/reading secret bytes.
 
 use std::ffi::OsString;
-use std::fs::{Metadata, OpenOptions};
+#[cfg(any(windows, not(feature = "confined-fs")))]
+use std::fs::Metadata;
+#[cfg(any(unix, not(feature = "confined-fs")))]
+use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -17,6 +20,7 @@ use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 #[cfg(any(unix, windows))]
 use std::sync::OnceLock;
+#[cfg(any(test, not(feature = "confined-fs")))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use std::time::Duration;
@@ -25,8 +29,10 @@ use crate::PlatformError;
 #[cfg(any(unix, windows))]
 use crate::process::ProcessCommand;
 
+#[cfg(not(feature = "confined-fs"))]
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
 
+#[cfg(not(feature = "confined-fs"))]
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(windows)]
@@ -236,6 +242,75 @@ pub fn write_private_secret_file(path: &Path, secret: &[u8]) -> Result<(), Platf
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     ensure_private_secret_dir(parent)?;
 
+    #[cfg(feature = "confined-fs")]
+    {
+        write_private_secret_file_confined(parent, raw_name, path, secret)
+    }
+
+    #[cfg(not(feature = "confined-fs"))]
+    {
+        write_private_secret_file_unconfined(parent, raw_name, path, secret)
+    }
+}
+
+#[cfg(feature = "confined-fs")]
+fn reject_unsafe_confined_target(
+    parent_dir: &crate::confined_fs::ConfinedDir,
+    raw_name: &std::ffi::OsStr,
+    display_path: &Path,
+) -> Result<(), PlatformError> {
+    if let Some(meta) = parent_dir.symlink_metadata_if_exists(Path::new(raw_name))?
+        && (meta.is_symlink || !meta.is_file)
+    {
+        return Err(PlatformError::InvalidPath {
+            reason: format!("refusing to overwrite symlink, reparse-point, or non-regular control token path `{}`", display_path.display()),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "confined-fs")]
+fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
+    #[cfg(unix)]
+    let parent_dir = {
+        let uid = current_unix_uid()?;
+        let lmeta =
+            std::fs::symlink_metadata(parent).map_err(|err| io_err(&format!("inspect control token directory `{}`", parent.display()), &err))?;
+        if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("refusing unsafe non-directory or symlink control token directory `{}`", parent.display()),
+            });
+        }
+        let dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
+        dir.verify_unix_dir_handle(uid, 0o022, Some((lmeta.dev(), lmeta.ino())), "control token directory")?;
+        dir
+    };
+    #[cfg(not(unix))]
+    let parent_dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
+
+    reject_unsafe_confined_target(&parent_dir, raw_name, path)?;
+    let (mut file, staged) = parent_dir.stage_private_sibling_empty(raw_name)?;
+
+    #[cfg(windows)]
+    {
+        let sid = current_windows_user_sid()?;
+        let tmp_path = staged.display_path();
+        apply_windows_private_file_acl(&tmp_path, &sid)?;
+        verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
+    }
+
+    file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
+    file.sync_all().map_err(|err| io_err(&format!("sync control token file `{}`", path.display()), &err))?;
+    drop(file);
+
+    reject_unsafe_confined_target(&parent_dir, raw_name, path)?;
+    staged.persist_to(raw_name)?;
+    let _ = parent_dir.sync_all();
+    Ok(())
+}
+
+#[cfg(not(feature = "confined-fs"))]
+fn write_private_secret_file_unconfined(parent: &Path, raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
     reject_unsafe_target_file(path, "inspect control token file")?;
 
     let file_name = raw_name.to_str().unwrap_or("control.token");
@@ -317,6 +392,33 @@ pub fn read_private_secret_file(path: &Path, max_bytes: usize) -> Result<Option<
     {
         crate::fs::read_regular_file_bytes_if_exists(path, max_bytes)
     }
+}
+
+/// Maximum byte length permitted when reading an explicit `--control-token-file` or
+/// `control-<port>.token` file (`4 KiB`).
+pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
+
+/// Verify parent directory safety, read a bounded private control token file at `path`,
+/// validate UTF-8 and control-token syntax, and return a [`crate::ControlAuth`].
+///
+/// # Errors
+/// Returns a descriptive error string when the parent directory or file fails private-secret
+/// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
+/// contents are invalid UTF-8 / invalid control-token syntax.
+pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        verify_private_secret_dir(parent, "--control-token-file directory", true)
+            .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
+    }
+    let Some(buf) = read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
+        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
+    else {
+        return Err(format!("--control-token-file `{}` does not exist", path.display()));
+    };
+    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
+    crate::ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
 }
 
 /// Parse the current user's Windows SID from `whoami /user /fo csv /nh` stdout.
@@ -426,11 +528,13 @@ pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: W
     Ok(())
 }
 
+#[cfg(not(feature = "confined-fs"))]
 struct TempSecretCleanupGuard {
     path: PathBuf,
     armed: bool,
 }
 
+#[cfg(not(feature = "confined-fs"))]
 impl Drop for TempSecretCleanupGuard {
     fn drop(&mut self) {
         if self.armed {
@@ -443,7 +547,8 @@ fn io_err(context: &str, err: &std::io::Error) -> PlatformError {
     PlatformError::Io { context: context.to_owned(), message: err.to_string() }
 }
 
-fn is_unsafe_symlink_or_reparse(meta: &Metadata) -> bool {
+#[cfg(any(windows, not(feature = "confined-fs")))]
+pub(crate) fn is_unsafe_symlink_or_reparse(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
@@ -454,6 +559,7 @@ fn is_unsafe_symlink_or_reparse(meta: &Metadata) -> bool {
     }
 }
 
+#[cfg(not(feature = "confined-fs"))]
 fn reject_unsafe_target_file(path: &Path, context: &str) -> Result<(), PlatformError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if is_unsafe_symlink_or_reparse(&meta) || !meta.file_type().is_file() => Err(PlatformError::InvalidPath {
@@ -470,7 +576,7 @@ fn reject_unsafe_target_file(path: &Path, context: &str) -> Result<(), PlatformE
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
-fn current_unix_uid() -> Result<u32, PlatformError> {
+pub(crate) fn current_unix_uid() -> Result<u32, PlatformError> {
     static CACHED_UID: OnceLock<Result<u32, String>> = OnceLock::new();
     CACHED_UID
         .get_or_init(|| {
@@ -521,7 +627,11 @@ fn verify_unix_dir_checked(
         ));
     }
     if (meta.mode() & forbidden_mode_bits) != 0 {
-        let requirement = if forbidden_mode_bits == 0o077 { "must be private 0700" } else { "must not be group/world-writable" };
+        let requirement = match forbidden_mode_bits {
+            0o077 => "must be private 0700",
+            0o002 => "must not be world-writable",
+            _ => "must not be group/world-writable",
+        };
         return Err((
             false,
             PlatformError::InvalidPath {
@@ -533,8 +643,65 @@ fn verify_unix_dir_checked(
 }
 
 #[cfg(unix)]
-fn verify_unix_dir(path: &Path, expected_uid: u32, label: &str, must_exist: bool, forbidden_mode_bits: u32) -> Result<(), PlatformError> {
+pub(crate) fn verify_unix_dir(path: &Path, expected_uid: u32, label: &str, must_exist: bool, forbidden_mode_bits: u32) -> Result<(), PlatformError> {
     verify_unix_dir_checked(path, expected_uid, label, must_exist, forbidden_mode_bits).map_err(|(_, err)| err)
+}
+
+#[cfg(unix)]
+pub(crate) fn ensure_unix_strict_private_dir(dir: &Path, uid: u32, label: &str) -> Result<(), PlatformError> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => return verify_unix_dir(dir, uid, label, true, 0o077),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(io_err(&format!("inspect {label} `{}`", dir.display()), &err)),
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(dir) {
+        Ok(()) => {
+            if let Err(err) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|perm_err| io_err(&format!("set private permissions on {label} `{}`", dir.display()), &perm_err))
+                .and_then(|()| verify_unix_dir(dir, uid, label, true, 0o077))
+            {
+                let _ = std::fs::remove_dir(dir);
+                return Err(err);
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => verify_unix_dir(dir, uid, label, true, 0o077),
+        Err(err) => Err(io_err(&format!("create {label} `{}`", dir.display()), &err)),
+    }
+}
+
+#[cfg(unix)]
+fn is_unix_system_ancestor(path: &Path) -> bool {
+    if matches!(
+        path.to_str(),
+        Some(
+            "/" | "/tmp"
+                | "/private"
+                | "/private/tmp"
+                | "/var"
+                | "/private/var"
+                | "/var/tmp"
+                | "/private/var/tmp"
+                | "/run"
+                | "/run/user"
+                | "/home"
+                | "/Users"
+        )
+    ) {
+        return true;
+    }
+    let tmp = std::env::temp_dir();
+    if path == tmp {
+        return true;
+    }
+    if let Ok(canon_tmp) = std::fs::canonicalize(&tmp)
+        && path == canon_tmp
+    {
+        return true;
+    }
+    false
 }
 
 #[cfg(unix)]
@@ -555,12 +722,27 @@ fn resolve_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString
 
 #[cfg(unix)]
 fn ensure_private_secret_dir_unix(parent: &Path) -> Result<(), PlatformError> {
+    ensure_private_secret_dir_unix_with_hook(parent, &mut |_| {})
+}
+
+#[cfg(unix)]
+fn ensure_private_secret_dir_unix_with_hook(parent: &Path, before_create: &mut dyn FnMut(&Path)) -> Result<(), PlatformError> {
     let uid = current_unix_uid()?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(_) => return verify_unix_dir(parent, uid, "control token directory", true, 0o022),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(io_err(&format!("inspect control token directory `{}`", parent.display()), &err)),
+    }
+
     let mut missing_dirs: Vec<PathBuf> = Vec::new();
+    let mut existing_ancestor: Option<PathBuf> = None;
     let mut cur = parent;
     loop {
         match std::fs::symlink_metadata(cur) {
-            Ok(_) => break,
+            Ok(_) => {
+                existing_ancestor = Some(cur.to_path_buf());
+                break;
+            }
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 missing_dirs.push(cur.to_path_buf());
                 match cur.parent() {
@@ -571,20 +753,55 @@ fn ensure_private_secret_dir_unix(parent: &Path) -> Result<(), PlatformError> {
             Err(err) => return Err(io_err(&format!("inspect control token directory `{}`", cur.display()), &err)),
         }
     }
+
+    if let Some(ancestor) = existing_ancestor.as_deref()
+        && !is_unix_system_ancestor(ancestor)
+    {
+        verify_unix_dir(ancestor, uid, "control token parent directory", true, 0o002)?;
+    }
+
+    let mut created_dirs: Vec<PathBuf> = Vec::new();
+    let cleanup_created = |dirs: &[PathBuf]| {
+        for d in dirs.iter().rev() {
+            if !is_unix_system_ancestor(d) {
+                let _ = std::fs::remove_dir(d);
+            }
+        }
+    };
+
     for dir in missing_dirs.into_iter().rev() {
+        before_create(&dir);
         let mut builder = std::fs::DirBuilder::new();
         builder.mode(0o700);
         match builder.create(&dir) {
             Ok(()) => {
-                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                    .map_err(|err| io_err(&format!("set private permissions on control token directory `{}`", dir.display()), &err))?;
+                created_dirs.push(dir.clone());
+                let res = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|err| io_err(&format!("set private permissions on control token directory `{}`", dir.display()), &err))
+                    .and_then(|()| verify_unix_dir(&dir, uid, "control token directory", true, 0o077));
+                if let Err(err) = res {
+                    cleanup_created(&created_dirs);
+                    return Err(err);
+                }
             }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(io_err(&format!("create control token directory `{}`", dir.display()), &err)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                if let Err(verify_err) = verify_unix_dir(&dir, uid, "control token directory", true, 0o022) {
+                    cleanup_created(&created_dirs);
+                    return Err(verify_err);
+                }
+            }
+            Err(err) => {
+                cleanup_created(&created_dirs);
+                return Err(io_err(&format!("create control token directory `{}`", dir.display()), &err));
+            }
         }
     }
 
-    verify_unix_dir(parent, uid, "control token directory", true, 0o022)
+    if let Err(err) = verify_unix_dir(parent, uid, "control token directory", true, 0o022) {
+        cleanup_created(&created_dirs);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -619,8 +836,15 @@ fn read_private_secret_file_unix(path: &Path, max_bytes: usize) -> Result<Option
 
     let mut opts = OpenOptions::new();
     opts.read(true);
+    let mut custom_flags = 0_i32;
     if let Some(nonblock) = crate::fs::unix_o_nonblock() {
-        opts.custom_flags(nonblock);
+        custom_flags |= nonblock;
+    }
+    if let Some(nofollow) = crate::fs::unix_o_nofollow() {
+        custom_flags |= nofollow;
+    }
+    if custom_flags != 0 {
+        opts.custom_flags(custom_flags);
     }
     let file = opts.open(path).map_err(|err| io_err(&format!("open control token file `{}`", path.display()), &err))?;
     let fmeta = file.metadata().map_err(|err| io_err(&format!("inspect opened control token file `{}`", path.display()), &err))?;
@@ -1392,6 +1616,90 @@ mod tests {
             })
             .unwrap();
             assert!(resolved_home.is_implicit_home);
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn ensure_private_secret_dir_unix_verifies_already_exists_races_and_rolls_back() {
+            let root = unique_test_dir("unix-race-verify");
+
+            // 1. Existing intermediate symlink or permissive ancestor is rejected before creating child.
+            let real_other = root.join("real_other");
+            std::fs::create_dir(&real_other).unwrap();
+            std::fs::set_permissions(&real_other, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let link_mid = root.join("link_mid");
+            symlink(&real_other, &link_mid).unwrap();
+            assert!(matches!(ensure_private_secret_dir(&link_mid.join("leaf")), Err(PlatformError::InvalidPath { .. })));
+            assert!(!real_other.join("leaf").exists());
+
+            let open_mid = root.join("open_mid");
+            std::fs::create_dir(&open_mid).unwrap();
+            std::fs::set_permissions(&open_mid, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert!(matches!(ensure_private_secret_dir(&open_mid.join("leaf")), Err(PlatformError::InvalidPath { .. })));
+            assert!(!open_mid.join("leaf").exists());
+
+            // 1b. User-owned 0o775 existing parent (standard Linux UPG umask 0002) is allowed,
+            // and the newly created missing child is still strictly 0o700.
+            let upg_mid = root.join("upg_mid");
+            std::fs::create_dir(&upg_mid).unwrap();
+            std::fs::set_permissions(&upg_mid, std::fs::Permissions::from_mode(0o775)).unwrap();
+            let upg_leaf = upg_mid.join("nested").join("leaf");
+            ensure_private_secret_dir(&upg_leaf).unwrap();
+            assert_eq!(std::fs::symlink_metadata(upg_mid.join("nested")).unwrap().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::symlink_metadata(&upg_leaf).unwrap().mode() & 0o777, 0o700);
+
+            // 2. Deterministic AlreadyExists race loser: symlink planted at intermediate component is rejected.
+            let target_sym = root.join("race_sym").join("mid").join("leaf");
+            let mid_sym = root.join("race_sym").join("mid");
+            let err_sym = ensure_private_secret_dir_unix_with_hook(&target_sym, &mut |dir| {
+                if dir == mid_sym {
+                    let _ = symlink(&real_other, dir);
+                }
+            })
+            .unwrap_err();
+            assert!(matches!(err_sym, PlatformError::InvalidPath { .. }));
+            assert!(!real_other.join("leaf").exists());
+
+            // 3. Deterministic AlreadyExists race loser: permissive 0o777 dir at intermediate component is rejected.
+            let target_perm = root.join("race_perm").join("mid").join("leaf");
+            let mid_perm = root.join("race_perm").join("mid");
+            let err_perm = ensure_private_secret_dir_unix_with_hook(&target_perm, &mut |dir| {
+                if dir == mid_perm {
+                    let _ = std::fs::create_dir(dir);
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777));
+                }
+            })
+            .unwrap_err();
+            assert!(matches!(err_perm, PlatformError::InvalidPath { .. }));
+            assert!(!target_perm.exists());
+
+            // 4. Deterministic AlreadyExists race loser: valid 0o700 dir passes and continues cleanly.
+            let target_ok = root.join("race_ok").join("mid").join("leaf");
+            let mid_ok = root.join("race_ok").join("mid");
+            ensure_private_secret_dir_unix_with_hook(&target_ok, &mut |dir| {
+                if dir == mid_ok {
+                    let _ = std::fs::create_dir(dir);
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+                }
+            })
+            .unwrap();
+            assert_eq!(std::fs::symlink_metadata(&target_ok).unwrap().mode() & 0o777, 0o700);
+
+            // 5. Mid-creation failure rolls back newly created empty parent directories without touching `root`.
+            let target_rb = root.join("rb_parent").join("rb_child");
+            let rb_parent = root.join("rb_parent");
+            let rb_child = root.join("rb_parent").join("rb_child");
+            let err_rb = ensure_private_secret_dir_unix_with_hook(&target_rb, &mut |dir| {
+                if dir == rb_child {
+                    let _ = std::fs::set_permissions(&rb_parent, std::fs::Permissions::from_mode(0o500));
+                }
+            })
+            .unwrap_err();
+            assert!(matches!(err_rb, PlatformError::Io { .. }));
+            // Restore write permission if rollback couldn't remove read-only parent (Unix allows removing an empty 0o500 dir from writable `root`!).
+            assert!(!rb_parent.exists(), "rollback must remove newly created empty parent directory");
+            assert!(root.exists(), "existing ancestor root must be preserved");
 
             let _ = std::fs::remove_dir_all(&root);
         }

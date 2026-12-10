@@ -471,16 +471,6 @@ pub(super) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, id: &Sheet
     doc.data_sheet(id).or_else(|| doc.result_sheet(id).and_then(|rs| rs.analyzable_data.as_ref()))
 }
 
-/// Toggle `idx` in a sorted column-index list while maintaining ascending order.
-pub(super) fn toggle_sorted_col(cols: &mut Vec<usize>, idx: usize) {
-    if let Some(pos) = cols.iter().position(|&c| c == idx) {
-        cols.remove(pos);
-    } else {
-        cols.push(idx);
-        cols.sort_unstable();
-    }
-}
-
 pub(super) fn df_method_label(m: MixedModelDfMethod) -> &'static str {
     match m {
         MixedModelDfMethod::KenwardRoger => "Kenward-Roger df",

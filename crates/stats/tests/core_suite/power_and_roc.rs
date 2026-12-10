@@ -5,8 +5,8 @@ use curvebook_doc::{AnalysisKind, ChecklistStatus, PowerAnalysisSpec, RocCiMetho
 use curvebook_math::{ConfidenceLevel, MathError};
 use curvebook_stats::StatsError;
 use curvebook_stats::power::{
-    CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, TailMode,
-    TwoProportionsMethod, compute_power_curve, compute_sensitivity_table, solve_power,
+    CorrelationPowerMethod, MAX_POWER_CURVE_POINTS, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily,
+    TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table, solve_power,
 };
 use curvebook_stats::roc::{compare_roc_delong_paired, roc_curve_analysis};
 use std::f64::consts::PI;
@@ -834,5 +834,261 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
         assert_eq!(ci_m, expected_ci);
         assert_eq!(p_m, expected_p);
         assert!(foot.contains(&format!("CI estimator: {expected_ci};")), "unexpected footnote: {foot}");
+    }
+}
+
+fn welch_effect(mean_diff: f64, sd1: f64, sd2: f64) -> PowerEffectSpec {
+    PowerEffectSpec::MeanDiffAndSd { mean_diff, sd: sd1, sd_group2: Some(sd2), within_pair_correlation: None }
+}
+
+#[test]
+fn welch_exact_power_sample_size_bounds_and_sub_two_rejection() {
+    // 1. Large mean_diff Welch SampleSize solve: clamps cleanly at n1 = n2 = 2.0 (nu1 = nu2 = 1).
+    let large_req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+        .with_alpha(0.05)
+        .with_target_power(0.80)
+        .with_effect(welch_effect(50.0, 1.0, 2.0));
+    let large_res = solve_power(&large_req).unwrap();
+    assert_close(large_res.continuous_n, 2.0, 1e-12, "large mean_diff Welch continuous_n");
+    assert_eq!((large_res.n_per_group, large_res.n_group2, large_res.total_n), (2, Some(2), 4));
+    assert!(large_res.power_at_continuous_n >= 0.80 && large_res.achieved_power >= 0.80);
+    assert_close(large_res.power_curve[0].n, 2.0, 1e-12, "large mean_diff Welch curve start");
+    assert!(!large_res.sensitivity_table.is_empty());
+
+    let large_gt = solve_power(&large_req.clone().with_tail(TailMode::ONE_SIDED_GREATER)).unwrap();
+    assert_eq!((large_gt.n_per_group, large_gt.n_group2), (2, Some(2)));
+    assert!(large_gt.achieved_power >= 0.80);
+
+    let large_lt = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_tail(TailMode::OneSided(OneSidedDirection::Less))
+            .with_effect(welch_effect(-50.0, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert_eq!((large_lt.n_per_group, large_lt.n_group2), (2, Some(2)));
+    assert!(large_lt.achieved_power >= 0.80);
+
+    // 2. Small target_power just above alpha where initial lo = 0.25 * guess > n_min and f(lo) > 0,
+    //    exercising the lo = n_min clamp branch in solve_continuous_n (both floor-hit and interior root).
+    let small_tp_floor = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_tail(TailMode::ONE_SIDED_GREATER)
+            .with_alpha(0.20)
+            .with_target_power(0.21)
+            .with_effect(welch_effect(0.30, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert_close(small_tp_floor.continuous_n, 2.0, 1e-12, "small target_power floor Welch continuous_n");
+    assert!(small_tp_floor.power_at_continuous_n >= 0.21 && small_tp_floor.achieved_power >= 0.21);
+
+    let small_tp_root = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.052)
+            .with_effect(welch_effect(0.10, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert!(
+        small_tp_root.continuous_n > 2.0 && small_tp_root.continuous_n < 31.25,
+        "expected interior root in (2, 31.25) after lo=n_min clamp, got {}",
+        small_tp_root.continuous_n
+    );
+    assert_close(small_tp_root.power_at_continuous_n, 0.052, 1e-7, "small target_power Welch interior root");
+    assert!(small_tp_root.achieved_power >= 0.052 - 1e-9);
+
+    // 3. Direct n1 / n2 in (1.0, 2.0) rejected consistently across Power, DetectableEffect,
+    //    SampleSize, and sensitivity table entry points.
+    for bad_n in [1.0 + 1e-6, 1.5, 1.999_999] {
+        for target in [PowerSolveTarget::Power, PowerSolveTarget::DetectableEffect] {
+            let mut single_arm = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+                .with_target(target)
+                .with_alpha(0.05)
+                .with_target_power(0.80)
+                .with_sample_size(bad_n)
+                .with_effect(welch_effect(1.5, 1.0, 2.0));
+            assert!(
+                matches!(solve_power(&single_arm), Err(StatsError::InvalidParameter { name: "sample_size", .. })),
+                "expected sample_size rejection for target={target:?}, n1={bad_n}"
+            );
+
+            single_arm.sample_size_group2 = Some(10.0);
+            assert!(
+                matches!(solve_power(&single_arm), Err(StatsError::InvalidParameter { name: "sample_size", .. })),
+                "expected paired n1 rejection for target={target:?}, n1={bad_n}"
+            );
+
+            let bad_n2_req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+                .with_target(target)
+                .with_alpha(0.05)
+                .with_target_power(0.80)
+                .with_sample_size(10.0)
+                .with_sample_size_group2(bad_n)
+                .with_effect(welch_effect(1.5, 1.0, 2.0));
+            assert!(
+                matches!(solve_power(&bad_n2_req), Err(StatsError::InvalidParameter { name: "sample_size_group2", .. })),
+                "expected n2 rejection for target={target:?}, n2={bad_n}"
+            );
+        }
+
+        let fixed_bad_n2 = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_sample_size_group2(bad_n)
+            .with_effect(welch_effect(1.5, 1.0, 2.0));
+        assert!(matches!(solve_power(&fixed_bad_n2), Err(StatsError::InvalidParameter { name: "sample_size_group2", .. })));
+
+        let paired_bad_n1 = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_sample_size(bad_n)
+            .with_sample_size_group2(10.0)
+            .with_effect(welch_effect(1.5, 1.0, 2.0));
+        assert!(matches!(solve_power(&paired_bad_n1), Err(StatsError::InvalidParameter { name: "sample_size", .. })));
+        assert!(matches!(compute_sensitivity_table(&paired_bad_n1, &[0.05], &[0.80]), Err(StatsError::InvalidParameter { name: "sample_size", .. })));
+
+        let paired_bad_n2 = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_sample_size(10.0)
+            .with_sample_size_group2(bad_n)
+            .with_effect(welch_effect(1.5, 1.0, 2.0));
+        assert!(matches!(
+            compute_sensitivity_table(&paired_bad_n2, &[0.05], &[0.80]),
+            Err(StatsError::InvalidParameter { name: "sample_size_group2", .. })
+        ));
+    }
+
+    // Exact boundary n1 = 2.0, n2 = 2.0 succeeds in fixed-n2 SampleSize and DetectableEffect.
+    let fixed_n2_eq_2 = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_sample_size_group2(2.0)
+            .with_effect(welch_effect(50.0, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert_eq!((fixed_n2_eq_2.n_per_group, fixed_n2_eq_2.n_group2, fixed_n2_eq_2.total_n), (2, Some(2), 4));
+
+    let mde_2_2 = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::DetectableEffect)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_sample_size(2.0)
+            .with_sample_size_group2(2.0)
+            .with_effect(welch_effect(0.0, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert_close(mde_2_2.achieved_power, 0.80, 1e-8, "Welch MDE at boundary (2, 2)");
+}
+
+#[test]
+fn welch_exact_power_allocation_ratio_below_one_consistency() {
+    // 1. Allocation ratio k < 1: n2_cont = k * n1_cont >= 2.0 and min_curve_integer_n aligns.
+    let k05_req = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+        .with_alpha(0.05)
+        .with_target_power(0.80)
+        .with_allocation_ratio(0.5)
+        .with_effect(welch_effect(50.0, 1.0, 2.0));
+    let k05_res = solve_power(&k05_req).unwrap();
+    assert_close(k05_res.continuous_n, 4.0, 1e-12, "Welch k=0.5 continuous_n");
+    assert_eq!((k05_res.n_per_group, k05_res.n_group2, k05_res.total_n), (4, Some(2), 6));
+    assert_close(k05_res.power_curve[0].n, 4.0, 1e-12, "Welch k=0.5 curve min n");
+    assert_close(k05_res.power_curve[0].total_n, 6.0, 1e-12, "Welch k=0.5 curve min total_n");
+
+    // n1 = 3.5 with k = 0.5 implies n2 = 1.75 < 2.0 -> rejected; n1 = 4.0 matches explicit (4, 2).
+    assert!(matches!(
+        solve_power(&k05_req.clone().with_target(PowerSolveTarget::Power).with_sample_size(3.5)),
+        Err(StatsError::InvalidParameter { name: "sample_size", .. })
+    ));
+    let k05_p4 = solve_power(&k05_req.clone().with_target(PowerSolveTarget::Power).with_sample_size(4.0)).unwrap();
+    let explicit_4_2 = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_alpha(0.05)
+            .with_sample_size(4.0)
+            .with_sample_size_group2(2.0)
+            .with_effect(welch_effect(50.0, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert_close(k05_p4.achieved_power, explicit_4_2.achieved_power, 1e-12, "Welch k=0.5 n1=4 matches (4, 2)");
+
+    // Curve for k = 0.5 rejects n_max = 3 (< min_curve_integer_n = 4) and starts at 4 for n_min = 2.
+    assert!(matches!(compute_power_curve(&k05_req, 2, 3, 5), Err(StatsError::InvalidParameter { name: "n_max", .. })));
+    let k05_curve = compute_power_curve(&k05_req, 2, 10, 10).unwrap();
+    assert_close(k05_curve[0].n, 4.0, 1e-12, "Welch k=0.5 direct curve start");
+    assert_close(k05_curve[0].total_n, 6.0, 1e-12, "Welch k=0.5 direct curve total_n");
+
+    // 2. Non-dyadic k < 1 including IEEE-754 rounding edge cases (2/93, 2/161) and explicit (49, 2).
+    for k in [0.3, 2.0 / 93.0, 2.0 / 161.0] {
+        let req_k = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_alpha(0.05)
+            .with_target_power(0.80)
+            .with_allocation_ratio(k)
+            .with_effect(welch_effect(50.0, 1.0, 2.0));
+        let res_k = solve_power(&req_k).unwrap();
+        assert!(res_k.continuous_n >= 2.0 && res_k.continuous_n * k >= 2.0, "k={k}: continuous_n={}", res_k.continuous_n);
+        assert!(res_k.n_group2.unwrap() >= 2 && res_k.achieved_power >= 0.80);
+        assert!(res_k.power_curve[0].n * k >= 2.0, "k={k}: curve start={}", res_k.power_curve[0].n);
+    }
+
+    let explicit_49_2 = solve_power(
+        &PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+            .with_target(PowerSolveTarget::Power)
+            .with_alpha(0.05)
+            .with_sample_size(49.0)
+            .with_sample_size_group2(2.0)
+            .with_effect(welch_effect(1.5, 1.0, 2.0)),
+    )
+    .unwrap();
+    assert_eq!((explicit_49_2.n_per_group, explicit_49_2.n_group2, explicit_49_2.total_n), (49, Some(2), 51));
+    assert!(explicit_49_2.achieved_power.is_finite() && (0.0..=1.0).contains(&explicit_49_2.achieved_power));
+
+    // 3. Moderate k = 0.5 Welch SampleSize -> Power round-trip.
+    let mod_k05 = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+        .with_alpha(0.05)
+        .with_target_power(0.80)
+        .with_allocation_ratio(0.5)
+        .with_effect(welch_effect(1.5, 1.0, 3.0));
+    let sol_n = solve_power(&mod_k05).unwrap();
+    assert!(sol_n.continuous_n >= 4.0 && sol_n.continuous_n * 0.5 >= 2.0);
+    assert_close(sol_n.power_at_continuous_n, 0.80, 1e-6, "Welch k=0.5 moderate power_at_continuous_n");
+    assert!(sol_n.achieved_power >= 0.80);
+    let sol_p = solve_power(&mod_k05.clone().with_target(PowerSolveTarget::Power).with_sample_size(sol_n.continuous_n)).unwrap();
+    assert_close(sol_p.power_at_continuous_n, 0.80, 1e-6, "Welch k=0.5 power roundtrip");
+}
+
+#[test]
+fn compute_power_curve_rejects_hostile_point_counts_and_n_max() {
+    let unpaired = PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80);
+    let one_sample = PowerAnalysisRequest::one_sample_t(0.5, 0.05, 0.80);
+
+    // Hostile num_points > MAX_POWER_CURVE_POINTS rejected without panic or OOM.
+    for bad_points in [MAX_POWER_CURVE_POINTS + 1, usize::MAX / 2, usize::MAX] {
+        assert!(
+            matches!(compute_power_curve(&unpaired, 5, 100, bad_points), Err(StatsError::InvalidParameter { name: "num_points", .. })),
+            "expected num_points rejection for {bad_points}"
+        );
+    }
+
+    // Exact MAX_POWER_CURVE_POINTS cap accepted (and small span stays compact).
+    let at_cap = compute_power_curve(&unpaired, 5, 10, MAX_POWER_CURVE_POINTS).unwrap();
+    assert_eq!(at_cap.len(), 6);
+    assert_close(at_cap[0].n, 5.0, 1e-12, "at_cap start");
+    assert_close(at_cap[5].n, 10.0, 1e-12, "at_cap end");
+
+    // Zero points returns empty curve cleanly when bounds are valid.
+    assert!(compute_power_curve(&unpaired, 5, 100, 0).unwrap().is_empty());
+
+    // Hostile n_max exceeding MAX_CONTINUOUS_N (1e12) or below lo rejected across single- and two-arm families.
+    for req in [&unpaired, &one_sample] {
+        if let Ok(over_cap) = usize::try_from(1_000_000_000_001_u64) {
+            assert!(matches!(compute_power_curve(req, 5, over_cap, 10), Err(StatsError::InvalidParameter { name: "n_max", .. })));
+            assert!(matches!(compute_power_curve(req, 5, usize::MAX, 10), Err(StatsError::InvalidParameter { name: "n_max", .. })));
+            assert!(matches!(compute_power_curve(req, usize::MAX, usize::MAX, 10), Err(StatsError::InvalidParameter { name: "n_max", .. })));
+        }
+        assert!(matches!(compute_power_curve(req, 100, 10, 10), Err(StatsError::InvalidParameter { name: "n_max", .. })));
     }
 }

@@ -43,6 +43,19 @@ pub const DEFAULT_EXPORT_DPI: u16 = 300;
 /// Maximum TrueType SFNT font file read size (`64 MiB`).
 pub const MAX_FONT_FILE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Maximum number of slides allowed in a single PowerPoint (`.pptx`) export (aligned with [`MAX_PDF_PAGES`]).
+pub(crate) const MAX_PPTX_SLIDES: usize = MAX_PDF_PAGES;
+
+/// Maximum number of embedded figures allowed in a single Word (`.docx`) export (aligned with [`MAX_PDF_PAGES`]).
+pub(crate) const MAX_DOCX_FIGURES: usize = MAX_PDF_PAGES;
+
+/// Maximum number of result tables allowed in a single Word (`.docx`) export (aligned with [`MAX_PDF_PAGES`]).
+pub(crate) const MAX_DOCX_RESULT_TABLES: usize = MAX_PDF_PAGES;
+
+/// Maximum cumulative compiled scene primitives across all figures in a single PowerPoint or Word export
+/// (aligned with [`MAX_PDF_TOTAL_PRIMITIVES`]).
+pub(crate) const MAX_OOXML_TOTAL_PRIMITIVES: usize = MAX_PDF_TOTAL_PRIMITIVES;
+
 /// Honest data-only scope copy for `.pzfx` export dialogs, CLI, MCP, and docs (§4.2).
 pub const PZFX_EXPORT_DATA_ONLY_NOTICE: &str =
     "`.pzfx` export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your `.curvebook` project.";
@@ -612,24 +625,6 @@ impl ExportedArtifact {
     pub fn into_utf8_string(self) -> Result<String, EngineError> {
         String::from_utf8(self.bytes)
             .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("exported UTF-8 artifact was invalid: {err}")))
-    }
-
-    /// Atomically write `self.bytes` to `path` under `policy` when `path` is `Some`.
-    ///
-    /// # Errors
-    /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for blank paths or protected native
-    /// archive targets, [`ErrorCode::PathEscape`] on policy violations, [`ErrorCode::Conflict`] on
-    /// read-only targets, or [`ErrorCode::IoError`] on write failure.
-    pub fn write_if_requested(&self, policy: &ExternalPathPolicy, path: Option<&str>) -> Result<(), EngineError> {
-        let Some(dest) = path else {
-            return Ok(());
-        };
-        if dest.trim().is_empty() {
-            return Err(EngineError::with_code(ErrorCode::BadInput, "`path` must not be empty")
-                .with_remediation("Provide a non-empty destination file path or omit `path` to return exported bytes inline.")
-                .with_details(json!({ "pointer": "/path" })));
-        }
-        policy.write_atomic_bytes(dest, &self.bytes)
     }
 
     /// Atomically write `self.bytes` to `path` through `session`'s shared write guard when `path`
@@ -1879,11 +1874,87 @@ fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
     tables
 }
 
+struct OoxmlFigureBatchOpts<'a> {
+    vector_format: OoxmlVectorFormat,
+    outline_text: bool,
+    dpi: u16,
+    pointer_prefix: &'a str,
+    format_label: &'a str,
+    context: &'a str,
+}
+
+struct RenderedOoxmlFigures {
+    figures: Vec<(String, OoxmlFigure)>,
+    warnings: Vec<ChartWarning>,
+    first_dims: Option<(f64, f64)>,
+}
+
+fn compile_and_render_ooxml_figures(
+    doc: &ProjectDocument,
+    sheet_ids: &[SheetId],
+    opts: &OoxmlFigureBatchOpts<'_>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<RenderedOoxmlFigures, EngineError> {
+    let mut compiled_by_id: BTreeMap<SheetId, (String, ChartScene)> = BTreeMap::new();
+    for (idx, sid) in sheet_ids.iter().enumerate() {
+        check_cancelled(cancelled, opts.context)?;
+        if !compiled_by_id.contains_key(sid) {
+            let ptr = format!("{}/{idx}", opts.pointer_prefix);
+            compiled_by_id.insert(sid.clone(), compile_ooxml_visual_sheet(doc, sid, &ptr)?);
+        }
+    }
+
+    let mut total_primitives: usize = 0;
+    for sid in sheet_ids {
+        let (_, scene) =
+            compiled_by_id.get(sid).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
+        total_primitives = total_primitives.saturating_add(scene.primitives.len());
+        if total_primitives > MAX_OOXML_TOTAL_PRIMITIVES {
+            return Err(EngineError::with_code(
+                ErrorCode::ResourceLimit,
+                format!("{} primitive count {total_primitives} exceeds maximum {MAX_OOXML_TOTAL_PRIMITIVES}", opts.format_label),
+            )
+            .with_remediation("Reduce chart complexity or split the export into fewer figures.")
+            .with_details(json!({
+                "pointer": opts.pointer_prefix,
+                "primitive_count": total_primitives,
+                "max_primitives": MAX_OOXML_TOTAL_PRIMITIVES,
+                "figure_count": sheet_ids.len(),
+            })));
+        }
+    }
+
+    let mut rendered_by_id: BTreeMap<SheetId, (OoxmlFigure, Vec<ChartWarning>)> = BTreeMap::new();
+    let mut figures: Vec<(String, OoxmlFigure)> = Vec::with_capacity(sheet_ids.len());
+    let mut warnings: Vec<ChartWarning> = Vec::new();
+    let mut first_dims: Option<(f64, f64)> = None;
+
+    for sid in sheet_ids {
+        check_cancelled(cancelled, opts.context)?;
+        let (sheet_title, scene) =
+            compiled_by_id.get(sid).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
+        if first_dims.is_none() {
+            first_dims = Some((scene.width_pt, scene.height_pt));
+        }
+        if !rendered_by_id.contains_key(sid) {
+            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi)?;
+            rendered_by_id.insert(sid.clone(), rendered);
+        }
+        let (figure, fig_warnings) = rendered_by_id
+            .get(sid)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("rendered figure missing for `{sid}`")))?;
+        warnings.extend(fig_warnings.iter().cloned());
+        figures.push((sheet_title.clone(), figure.clone()));
+    }
+
+    Ok(RenderedOoxmlFigures { figures, warnings, first_dims })
+}
+
 /// Export ordered graph/layout sheets to a PowerPoint (`.pptx`) presentation.
 ///
 /// # Errors
 /// Returns [`EngineError`] on empty selection, missing or non-visual sheets, invalid DPI,
-/// cancellation, or OOXML packaging failure.
+/// slide or primitive resource-limit violations, cancellation, or OOXML packaging failure.
 pub fn export_pptx_artifact(
     doc: &ProjectDocument,
     req: &PptxExportRequest,
@@ -1895,22 +1966,34 @@ pub fn export_pptx_artifact(
             .with_remediation("Pass one or more graph or layout sheet IDs in `sheet_ids`.")
             .with_details(json!({ "pointer": "/sheet_ids" })));
     }
-    let dpi = validate_dpi(req.dpi)?;
-    let mut slides = Vec::with_capacity(req.sheet_ids.len());
-    let mut warnings = Vec::new();
-    let mut first_dims: Option<(f64, f64)> = None;
-
-    for (idx, sid) in req.sheet_ids.iter().enumerate() {
-        check_cancelled(cancelled, context)?;
-        let ptr = format!("/sheet_ids/{idx}");
-        let (sheet_title, scene) = compile_ooxml_visual_sheet(doc, sid, &ptr)?;
-        if first_dims.is_none() {
-            first_dims = Some((scene.width_pt, scene.height_pt));
-        }
-        let (figure, fig_warnings) = render_ooxml_figure(sheet_title.clone(), &scene, req.vector_format, req.outline_text, dpi)?;
-        warnings.extend(fig_warnings);
-        slides.push(PptxSlide { title: req.include_titles.then_some(sheet_title), figure });
+    if req.sheet_ids.len() > MAX_PPTX_SLIDES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("PowerPoint slide count {} exceeds maximum {MAX_PPTX_SLIDES}", req.sheet_ids.len()),
+        )
+        .with_remediation("Export fewer slides or split into multiple `.pptx` presentations.")
+        .with_details(json!({
+            "pointer": "/sheet_ids",
+            "slide_count": req.sheet_ids.len(),
+            "max_slides": MAX_PPTX_SLIDES,
+        })));
     }
+    let dpi = validate_dpi(req.dpi)?;
+    let batch = compile_and_render_ooxml_figures(
+        doc,
+        &req.sheet_ids,
+        &OoxmlFigureBatchOpts {
+            vector_format: req.vector_format,
+            outline_text: req.outline_text,
+            dpi,
+            pointer_prefix: "/sheet_ids",
+            format_label: "PowerPoint",
+            context,
+        },
+        cancelled,
+    )?;
+    let slides: Vec<PptxSlide> =
+        batch.figures.into_iter().map(|(sheet_title, figure)| PptxSlide { title: req.include_titles.then_some(sheet_title), figure }).collect();
 
     let opts = PptxExportOptions {
         slide_size: req.slide_size,
@@ -1923,9 +2006,9 @@ pub fn export_pptx_artifact(
         target_id,
         bytes,
         page_count: slides.len(),
-        width_pt: first_dims.map(|(w, _)| w),
-        height_pt: first_dims.map(|(_, h)| h),
-        warnings,
+        width_pt: batch.first_dims.map(|(w, _)| w),
+        height_pt: batch.first_dims.map(|(_, h)| h),
+        warnings: batch.warnings,
         raster: None,
     })
 }
@@ -1934,7 +2017,7 @@ pub fn export_pptx_artifact(
 ///
 /// # Errors
 /// Returns [`EngineError`] on empty selection, missing or wrong-kind sheets, failed result sheets,
-/// invalid DPI, cancellation, or OOXML packaging failure.
+/// invalid DPI, figure/table/primitive resource-limit violations, cancellation, or OOXML packaging failure.
 pub fn export_docx_artifact(
     doc: &ProjectDocument,
     req: &DocxExportRequest,
@@ -1949,6 +2032,30 @@ pub fn export_docx_artifact(
         .with_remediation("Specify `figure_sheet_ids`, `result_sheet_ids`, or set `include_methods: true`.")
         .with_details(json!({ "pointer": "/figure_sheet_ids" })));
     }
+    if req.figure_sheet_ids.len() > MAX_DOCX_FIGURES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("Word figure count {} exceeds maximum {MAX_DOCX_FIGURES}", req.figure_sheet_ids.len()),
+        )
+        .with_remediation("Export fewer figures or split into multiple `.docx` documents.")
+        .with_details(json!({
+            "pointer": "/figure_sheet_ids",
+            "figure_count": req.figure_sheet_ids.len(),
+            "max_figures": MAX_DOCX_FIGURES,
+        })));
+    }
+    if req.result_sheet_ids.len() > MAX_DOCX_RESULT_TABLES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("Word result table count {} exceeds maximum {MAX_DOCX_RESULT_TABLES}", req.result_sheet_ids.len()),
+        )
+        .with_remediation("Export fewer result tables or split into multiple `.docx` documents.")
+        .with_details(json!({
+            "pointer": "/result_sheet_ids",
+            "result_table_count": req.result_sheet_ids.len(),
+            "max_result_tables": MAX_DOCX_RESULT_TABLES,
+        })));
+    }
     let dpi = validate_dpi(req.dpi)?;
 
     let methods_target_ids: Vec<SheetId> = if req.include_methods {
@@ -1956,6 +2063,18 @@ pub fn export_docx_artifact(
     } else {
         Vec::new()
     };
+    if methods_target_ids.len() > MAX_DOCX_RESULT_TABLES {
+        return Err(EngineError::with_code(
+            ErrorCode::ResourceLimit,
+            format!("Word methods result sheet count {} exceeds maximum {MAX_DOCX_RESULT_TABLES}", methods_target_ids.len()),
+        )
+        .with_remediation("Select fewer result sheets in `result_sheet_ids` or split into multiple `.docx` documents.")
+        .with_details(json!({
+            "pointer": "/result_sheet_ids",
+            "result_table_count": methods_target_ids.len(),
+            "max_result_tables": MAX_DOCX_RESULT_TABLES,
+        })));
+    }
     if req.figure_sheet_ids.is_empty() && req.result_sheet_ids.is_empty() && methods_target_ids.is_empty() {
         return Err(EngineError::with_code(
             ErrorCode::BadInput,
@@ -1965,25 +2084,36 @@ pub fn export_docx_artifact(
         .with_details(json!({ "pointer": "/result_sheet_ids" })));
     }
 
-    let mut items = Vec::new();
-    let mut warnings = Vec::new();
-    let mut first_dims: Option<(f64, f64)> = None;
-    let mut warned_result_ids: Vec<SheetId> = Vec::new();
+    let fig_batch = compile_and_render_ooxml_figures(
+        doc,
+        &req.figure_sheet_ids,
+        &OoxmlFigureBatchOpts {
+            vector_format: req.vector_format,
+            outline_text: req.outline_text,
+            dpi,
+            pointer_prefix: "/figure_sheet_ids",
+            format_label: "Word",
+            context,
+        },
+        cancelled,
+    )?;
 
-    for (idx, sid) in req.figure_sheet_ids.iter().enumerate() {
-        check_cancelled(cancelled, context)?;
-        let ptr = format!("/figure_sheet_ids/{idx}");
-        let (sheet_title, scene) = compile_ooxml_visual_sheet(doc, sid, &ptr)?;
-        if first_dims.is_none() {
-            first_dims = Some((scene.width_pt, scene.height_pt));
-        }
-        let (figure, fig_warnings) = render_ooxml_figure(sheet_title.clone(), &scene, req.vector_format, req.outline_text, dpi)?;
-        warnings.extend(fig_warnings);
+    let mut items = Vec::with_capacity(fig_batch.figures.len().saturating_add(req.result_sheet_ids.len()));
+    let mut warnings = fig_batch.warnings;
+    let first_dims = fig_batch.first_dims;
+    let mut warned_result_ids: Vec<SheetId> = Vec::new();
+    let mut cached_result_tabs: BTreeMap<SheetId, (String, Vec<DocxTable>)> = BTreeMap::new();
+
+    for (sheet_title, figure) in fig_batch.figures {
         items.push(DocxItem::Figure { caption: Some(sheet_title), figure });
     }
 
     for (idx, sid) in req.result_sheet_ids.iter().enumerate() {
         check_cancelled(cancelled, context)?;
+        if let Some((title, tabs)) = cached_result_tabs.get(sid) {
+            items.push(DocxItem::ResultTable { title: title.clone(), tabs: tabs.clone() });
+            continue;
+        }
         let ptr = format!("/result_sheet_ids/{idx}");
         let rs = match doc.result_sheet(sid) {
             Some(rs) => rs,
@@ -2009,8 +2139,10 @@ pub fn export_docx_artifact(
                 format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id),
             ));
         }
+        let title = rs.title().to_owned();
         let tabs = result_sheet_to_docx_tabs(rs);
-        items.push(DocxItem::ResultTable { title: rs.title().to_owned(), tabs });
+        cached_result_tabs.insert(sid.clone(), (title.clone(), tabs.clone()));
+        items.push(DocxItem::ResultTable { title, tabs });
     }
 
     if req.include_methods && !methods_target_ids.is_empty() {

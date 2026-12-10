@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
-use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_doc::{ErrorCode, ProjectDocument, SheetId, SheetSection};
 use curvebook_engine::services::{
     DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
     compile_visual_scene_for_sheet, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space,
@@ -360,8 +360,38 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     }
 
     let tab_id = opt_non_empty_str_param(params, &["tab_id", "tabId"])?;
+    let require_section = opt_non_empty_str_param(params, &["require_section"])?;
     let mut spec = ExportOptionsSpec::new(format);
     spec.sheet_id = opt_non_empty_str_param(params, &["sheet_id", "sheetId"])?.map(SheetId::new);
+    if let Some(req_sec) = require_section {
+        let matches_section = |sec: SheetSection| -> Result<bool, ControlCallError> {
+            match req_sec.to_ascii_lowercase().as_str() {
+                "results" | "analyses" => Ok(sec == SheetSection::Analyses),
+                "graphs" | "layouts" | "visual" => Ok(matches!(sec, SheetSection::Graphs | SheetSection::Layouts)),
+                "data" => Ok(sec == SheetSection::Data),
+                "info" => Ok(sec == SheetSection::Info),
+                _ => Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!("unsupported doc.export `require_section` '{req_sec}'; expected 'results', 'analyses', 'graphs', 'layouts', 'visual', 'data', or 'info'"),
+                )
+                .into()),
+            }
+        };
+        // Validate the requested section name even if `sheet_id` was omitted.
+        let _ = matches_section(SheetSection::Data)?;
+        if let Some(ref target_id) = spec.sheet_id {
+            let actual = app.document().sheet_section(target_id);
+            let ok = match actual {
+                Some(sec) => matches_section(sec)?,
+                None => false,
+            };
+            if !ok {
+                return Err(
+                    EngineError::with_code(ErrorCode::NotFound, format!("sheet '{}' not found in section '{req_sec}'", target_id.as_str())).into()
+                );
+            }
+        }
+    }
     spec.pretty = opt_bool_param(params, &["pretty"])?.unwrap_or(true);
     spec.tidy = resolve_tidy_flag(opt_bool_param(params, &["tidy"])?, tab_id)?;
     spec.tab_id = tab_id.map(str::to_owned);
@@ -424,12 +454,21 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         }
     })?;
 
+    let section_label = app.document().sheet_section(&SheetId::new(&artifact.target_id)).map(|sec| match sec {
+        SheetSection::Data => "data",
+        SheetSection::Info => "info",
+        SheetSection::Analyses => "results",
+        SheetSection::Graphs => "graphs",
+        SheetSection::Layouts => "layouts",
+    });
+
     if let Some(dest_path) = validated_out_path {
         app.session().write_host_file_atomic(&dest_path, &artifact.bytes)?;
         return Ok(json!({
             "exported": true,
             "format": format.as_str(),
             "sheet_id": artifact.target_id,
+            "section": section_label,
             "path": dest_path,
             "bytes_written": artifact.bytes.len(),
             "width_px": artifact.raster.map(|r| r.width_px),
@@ -443,6 +482,7 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     Ok(json!({
         "format": format.as_str(),
         "sheet_id": artifact.target_id,
+        "section": section_label,
         "width_px": artifact.raster.map(|r| r.width_px),
         "height_px": artifact.raster.map(|r| r.height_px),
         "dpi": artifact.raster.map(|r| r.dpi),
@@ -625,4 +665,40 @@ fn compute_uniform_pdf_boxes(trim_sizes: &[(f64, f64)], outer_margin: f64, bleed
         trim_box
     };
     (Some(trim_box), Some(bleed_box))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::ErrorCode;
+    use serde_json::json;
+
+    use super::handle_doc_export;
+    use crate::UiApp;
+
+    #[test]
+    fn doc_export_require_section_enforces_result_vs_data_in_single_call() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
+            .expect("create data");
+        app.execute_command("table.setCells", json!({ "sheet_id": "d1", "rows": [[1.0], [2.0], [3.0]] })).expect("set cells");
+        app.execute_command("stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive" })).expect("run stats");
+
+        let ok_res = handle_doc_export(&app, &json!({ "format": "json", "sheet_id": "r1", "require_section": "results" }))
+            .map_err(|e| e.message)
+            .expect("result sheet export with require_section=results must succeed");
+        assert_eq!(ok_res["section"], json!("results"));
+        assert_eq!(ok_res["sheet_id"], json!("r1"));
+
+        let err_data = match handle_doc_export(&app, &json!({ "format": "json", "sheet_id": "d1", "require_section": "results" })) {
+            Err(e) => e,
+            Ok(v) => panic!("data sheet with require_section=results must return NotFound, got {v}"),
+        };
+        assert_eq!(err_data.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::NotFound)));
+
+        let err_bad = match handle_doc_export(&app, &json!({ "format": "json", "sheet_id": "r1", "require_section": "bogus" })) {
+            Err(e) => e,
+            Ok(v) => panic!("unknown require_section must return BadInput, got {v}"),
+        };
+        assert_eq!(err_bad.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
+    }
 }

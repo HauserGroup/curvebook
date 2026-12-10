@@ -993,3 +993,77 @@ fn sheet_index_matches_direct_lookups_and_cycle_detection_on_450_sheet_project()
     assert!(cycle.contains(&SheetId::new("res-140")) && cycle.contains(&SheetId::new("res-149")));
     Ok(())
 }
+
+#[test]
+fn set_excluded_batch_and_linked_region_box_and_sparse_helpers() -> TestRes {
+    use curvebook_doc::{ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, SheetCellRange};
+
+    let tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    let mut ds = DataSheet::new("ds-batch", "Batch", TableArchetype::Column(tbl))?;
+
+    // Frozen sheet refusal is atomic and leaves cells untouched.
+    ds.frozen = true;
+    assert!(matches!(ds.set_excluded_batch([CellCoord::new(0, 0, 0)], true), Err(DocError::SheetFrozen { .. })));
+    assert!(!ds.cell(CellCoord::new(0, 0, 0)).unwrap().excluded);
+    ds.frozen = false;
+
+    // Out-of-bounds validation happens upfront before any cell in the batch is mutated.
+    assert!(matches!(
+        ds.set_excluded_batch([CellCoord::new(0, 0, 0), CellCoord::new(99, 0, 0)], true),
+        Err(DocError::CellOutOfBounds { row: 99, .. })
+    ));
+    assert!(!ds.cell(CellCoord::new(0, 0, 0)).unwrap().excluded);
+
+    // Exclude a batch, attach notes, then unexclude a subset in one batch and verify note pruning.
+    let all_coords = [CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0), CellCoord::new(2, 1, 0), CellCoord::new(3, 2, 0)];
+    assert_eq!(ds.set_excluded_batch(all_coords, true)?, 4);
+    for &c in &all_coords {
+        ds.set_excluded_with_reason(c, "outlier", "flagged", "unix:1")?;
+    }
+    assert_eq!(ds.exclusion_notes.len(), 4);
+
+    assert_eq!(ds.set_excluded_batch([CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)], false)?, 2);
+    assert!(!ds.cell(CellCoord::new(0, 0, 0)).unwrap().excluded);
+    assert!(ds.cell(CellCoord::new(1, 0, 0)).unwrap().excluded);
+    assert!(!ds.cell(CellCoord::new(2, 1, 0)).unwrap().excluded);
+    assert!(ds.cell(CellCoord::new(3, 2, 0)).unwrap().excluded);
+    let remaining_notes: Vec<CellCoord> = ds.exclusion_notes.iter().map(|n| n.coord).collect();
+    assert_eq!(remaining_notes, vec![CellCoord::new(1, 0, 0), CellCoord::new(3, 2, 0)]);
+
+    // Dense multi-subcolumn box overlap vs lexicographic `(col, subcol)` ordering.
+    let make_region = |target_range, owned_cells| LinkedDataRegion {
+        id: String::from("lnk-1"),
+        spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+        target_range,
+        provenance_summary: String::from("test"),
+        owned_cells,
+    };
+    let dense = make_region(SheetCellRange::new(CellCoord::new(0, 0, 2), CellCoord::new(0, 1, 0)), None);
+    // Box `(0,0,1)..=(0,1,1)` touches only `(0,0,1)` and `(0,1,1)` — neither is in `(0,0,2)..=(0,1,0)`.
+    assert!(!dense.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 1), CellCoord::new(0, 1, 1))));
+    assert!(dense.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 2), CellCoord::new(0, 0, 2))));
+    assert!(dense.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 1, 0), CellCoord::new(0, 1, 0))));
+    // Dense spanning across an interior column `(0,0,2)..=(0,2,0)` overlaps `(0,0,1)..=(0,2,1)` at `(0,1,1)`.
+    let wide_dense = make_region(SheetCellRange::new(CellCoord::new(0, 0, 2), CellCoord::new(0, 2, 0)), None);
+    assert!(wide_dense.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 1), CellCoord::new(0, 2, 1))));
+
+    // Sparse and empty `owned_cells` footprints agree across `owns_coord`, `owns_coord_with_set`, and `overlaps_cell_box`.
+    let sparse = make_region(
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(5, 5, 0)),
+        Some(vec![CellCoord::new(1, 2, 0), CellCoord::new(4, 1, 0)]),
+    );
+    let owned_set = sparse.owned_cells_set();
+    assert!(owned_set.is_some());
+    for r in 0..6 {
+        for c in 0..6 {
+            let coord = CellCoord::new(r, c, 0);
+            assert_eq!(sparse.owns_coord(coord), sparse.owns_coord_with_set(coord, owned_set.as_ref()));
+        }
+    }
+    assert!(!sparse.overlaps_cell_box(SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(3, 5, 0))));
+    assert!(sparse.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 2, 0), CellCoord::new(2, 2, 0))));
+
+    let empty = make_region(SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(5, 5, 0)), Some(Vec::new()));
+    assert!(!empty.overlaps_cell_box(SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(5, 5, 0))));
+    Ok(())
+}

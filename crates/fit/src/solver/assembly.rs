@@ -636,6 +636,7 @@ pub(in crate::solver) fn assemble_dataset_results(
             weighted_ss: ds_weighted_ss,
             aic_c: None,
             bic: None,
+            likelihood_criteria_availability: cfg.solver.likelihood_criteria_availability(),
             normality: None,
             normality_anderson_darling: None,
             normality_lilliefors_ks: None,

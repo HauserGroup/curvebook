@@ -183,7 +183,7 @@ pub(super) fn render_curve_calculus_design(
     if form.modal_checkbox(
         "edit.curve_calc.create_graph",
         tr(locale, "curve_calc.create_graph"),
-        app.canvas_dialogs.edit_params.curve_calculus_create_graph,
+        app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph,
         &ControlEnablement::enabled(),
     ) {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleCurveCalculusGraph));

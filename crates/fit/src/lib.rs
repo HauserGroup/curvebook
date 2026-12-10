@@ -81,11 +81,11 @@ pub use result::{
 pub use solver::{
     FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, GreedyHessianReduction, HorizontalLineClassification,
     HorizontalLineComparisonReport, HorizontalLineDatasetDiagnostic, HorizontalLineModel, InferenceAvailability, InterpolatedUnknown,
-    MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS, ModelComparisonOutcome, ModelComparisonQuestionResult,
-    ModelComparisonResult, NonlinearFitResult, PoissonNonlinearGof, SolverConfig, SynchronizedComparisonRequest, assemble_objective_hessian,
-    compare_models, compare_models_checked, compare_models_question, compare_models_synchronized, compare_vs_horizontal_line, evaluate_fit_flags,
-    fit_nonlinear, fit_nonlinear_cancellable, greedy_hessian_reduction, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
-    ordered_nested_roles,
+    LikelihoodCriteriaAvailability, MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS, ModelComparisonOutcome,
+    ModelComparisonQuestionResult, ModelComparisonResult, NonlinearFitResult, PoissonNonlinearGof, SolverConfig, SynchronizedComparisonRequest,
+    assemble_objective_hessian, compare_models, compare_models_checked, compare_models_question, compare_models_synchronized,
+    compare_vs_horizontal_line, evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable, greedy_hessian_reduction, hessian_condition_number,
+    hessian_kappa_threshold, is_fit_well_defined, ordered_nested_roles,
 };
 pub use tex_format::{
     format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs,

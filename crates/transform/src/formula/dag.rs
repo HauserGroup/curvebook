@@ -9,8 +9,8 @@ use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, TableArc
 
 use crate::error::TransformError;
 use crate::formula::eval::{
-    FormulaContext, FormulaEvalBudget, FormulaValue, MultipleVariablesContext, estimate_formula_row_ops, eval_column_expr_with_budget,
-    is_builtin_constant, resolve_ident_mv_column, resolve_mv_column,
+    ColumnTitleIndex, FormulaContext, FormulaEvalBudget, FormulaValue, MultipleVariablesContext, estimate_formula_row_ops,
+    eval_column_expr_with_budget, is_builtin_constant,
 };
 use crate::formula::parser::{Expr, FrameBound, VarRef, parse_formula};
 
@@ -110,7 +110,8 @@ pub fn validate_no_formula_cycle(mv: &MultipleVariablesTable, target_col: usize,
         });
     }
     let target_expr = parse_formula(formula)?;
-    let _ = plan_calculated_variables(mv, Some((target_col, target_expr)))?;
+    let title_index = ColumnTitleIndex::from_mv(mv);
+    let _ = plan_calculated_variables(mv, &title_index, Some((target_col, target_expr)))?;
     Ok(())
 }
 
@@ -140,6 +141,7 @@ pub fn evaluate_calculated_variables_cancellable(
 struct StagedMultipleVariablesContext<'a> {
     table: &'a MultipleVariablesTable,
     info_sheet: Option<&'a InfoSheet>,
+    title_index: &'a ColumnTitleIndex<'a>,
     staged: &'a HashMap<usize, Vec<Cell>>,
 }
 
@@ -153,11 +155,11 @@ impl FormulaContext for StagedMultipleVariablesContext<'_> {
     }
 
     fn resolve_column_index(&self, name: &str) -> Option<usize> {
-        resolve_mv_column(self.table, name)
+        self.title_index.resolve(name)
     }
 
     fn resolve_column_index_exact(&self, name: &str) -> Option<usize> {
-        resolve_ident_mv_column(self.table, name)
+        self.title_index.resolve_ident(name)
     }
 
     fn column_count(&self) -> usize {
@@ -189,49 +191,53 @@ pub fn evaluate_calculated_variables_with_budget(
     if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(TransformError::Cancelled);
     }
-    let (order, expr_by_col) = plan_calculated_variables(table, None)?;
-    if order.is_empty() {
-        return Ok(Vec::new());
-    }
+    let (order, mut staged) = {
+        let title_index = ColumnTitleIndex::from_mv(table);
+        let (order, expr_by_col) = plan_calculated_variables(table, &title_index, None)?;
+        if order.is_empty() {
+            return Ok(Vec::new());
+        }
 
-    let row_count = table.row_count();
-    let mut total_estimated_ops = budget.ops_used();
-    for &col_idx in &order {
-        if let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) {
-            total_estimated_ops = total_estimated_ops.saturating_add(estimate_formula_row_ops(expr, row_count));
+        let row_count = table.row_count();
+        let mut total_estimated_ops = budget.ops_used();
+        for &col_idx in &order {
+            if let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) {
+                total_estimated_ops = total_estimated_ops.saturating_add(estimate_formula_row_ops(expr, row_count));
+            }
         }
-    }
-    if total_estimated_ops > budget.max_row_ops {
-        return Err(TransformError::FormulaWorkLimitExceeded { ops: total_estimated_ops, limit: budget.max_row_ops });
-    }
+        if total_estimated_ops > budget.max_row_ops {
+            return Err(TransformError::FormulaWorkLimitExceeded { ops: total_estimated_ops, limit: budget.max_row_ops });
+        }
 
-    let mut staged: HashMap<usize, Vec<Cell>> = HashMap::with_capacity(order.len());
-    for &col_idx in &order {
-        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            return Err(TransformError::Cancelled);
+        let mut staged: HashMap<usize, Vec<Cell>> = HashMap::with_capacity(order.len());
+        for &col_idx in &order {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(TransformError::Cancelled);
+            }
+            let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) else {
+                continue;
+            };
+            let evaluated = {
+                let ctx = StagedMultipleVariablesContext { table, info_sheet, title_index: &title_index, staged: &staged };
+                eval_column_expr_with_budget(expr, &ctx, cancelled, budget)?
+            };
+            if let Some(var) = table.variables.get(col_idx) {
+                let cells: Vec<Cell> = evaluated
+                    .into_iter()
+                    .enumerate()
+                    .map(|(r, val)| {
+                        let mut cell = val.into_cell();
+                        if var.cells.get(r).is_some_and(|prev| prev.excluded) {
+                            cell.excluded = true;
+                        }
+                        cell
+                    })
+                    .collect();
+                staged.insert(col_idx, cells);
+            }
         }
-        let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) else {
-            continue;
-        };
-        let evaluated = {
-            let ctx = StagedMultipleVariablesContext { table, info_sheet, staged: &staged };
-            eval_column_expr_with_budget(expr, &ctx, cancelled, budget)?
-        };
-        if let Some(var) = table.variables.get(col_idx) {
-            let cells: Vec<Cell> = evaluated
-                .into_iter()
-                .enumerate()
-                .map(|(r, val)| {
-                    let mut cell = val.into_cell();
-                    if var.cells.get(r).is_some_and(|prev| prev.excluded) {
-                        cell.excluded = true;
-                    }
-                    cell
-                })
-                .collect();
-            staged.insert(col_idx, cells);
-        }
-    }
+        (order, staged)
+    };
 
     for &col_idx in &order {
         if let Some(cells) = staged.remove(&col_idx)
@@ -246,6 +252,7 @@ pub fn evaluate_calculated_variables_with_budget(
 
 fn plan_calculated_variables(
     table: &MultipleVariablesTable,
+    title_index: &ColumnTitleIndex<'_>,
     override_col: Option<(usize, Expr)>,
 ) -> Result<(Vec<usize>, Vec<Option<Expr>>), TransformError> {
     let n_cols = table.variables.len();
@@ -275,7 +282,7 @@ fn plan_calculated_variables(
         return Ok((Vec::new(), expr_by_col));
     }
 
-    let (dependents, mut in_degree) = build_dependency_graph(table, &parsed_cols, &expr_by_col, &is_calc)?;
+    let (dependents, mut in_degree) = build_dependency_graph(table, title_index, &parsed_cols, &expr_by_col, &is_calc)?;
     let order = topo_sort_columns(table, &parsed_cols, &dependents, &mut in_degree)?;
     Ok((order, expr_by_col))
 }
@@ -348,6 +355,7 @@ fn col_display_name(table: &MultipleVariablesTable, idx: usize) -> String {
 
 fn build_dependency_graph(
     table: &MultipleVariablesTable,
+    title_index: &ColumnTitleIndex<'_>,
     parsed_cols: &[usize],
     expr_by_col: &[Option<Expr>],
     is_calc: &[bool],
@@ -360,13 +368,13 @@ fn build_dependency_graph(
         let Some(expr) = expr_by_col.get(col_idx).and_then(Option::as_ref) else {
             continue;
         };
-        let deps = resolve_col_deps(table, expr);
+        let deps = resolve_col_deps(n_cols, title_index, expr);
         for dep in deps {
             if dep == col_idx {
                 let name = col_display_name(table, col_idx);
                 return Err(TransformError::CircularDependency { cycle: vec![name.clone(), name] });
             }
-            if is_calc[dep] && !dependents[dep].contains(&col_idx) {
+            if is_calc[dep] {
                 dependents[dep].push(col_idx);
                 in_degree[col_idx] += 1;
             }
@@ -376,23 +384,23 @@ fn build_dependency_graph(
     Ok((dependents, in_degree))
 }
 
-fn resolve_col_deps(table: &MultipleVariablesTable, expr: &Expr) -> BTreeSet<usize> {
+fn resolve_col_deps(col_count: usize, title_index: &ColumnTitleIndex<'_>, expr: &Expr) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
     walk_expr_vars(expr, |vref| match vref {
         VarRef::Ident(name) => {
             if !is_builtin_constant(name)
-                && let Some(idx) = crate::formula::eval::resolve_ident_mv_column(table, name)
+                && let Some(idx) = title_index.resolve_ident(name)
             {
                 out.insert(idx);
             }
         }
         VarRef::Bracketed(name) | VarRef::ColumnByName(name) => {
-            if let Some(idx) = resolve_mv_column(table, name) {
+            if let Some(idx) = title_index.resolve(name) {
                 out.insert(idx);
             }
         }
         VarRef::ColumnByIndex(idx) => {
-            if *idx < table.variables.len() {
+            if *idx < col_count {
                 out.insert(*idx);
             }
         }

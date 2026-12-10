@@ -8,9 +8,9 @@ use egui::Ui;
 use crate::dialogs_canvas::FormatImageDialogState;
 use crate::egui_shell::UiIntent;
 use crate::grid_view::parse_localized_number_input;
-use crate::i18n::{LocalePreset, tr};
+use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 
-use super::helpers::{ButtonEntry, GraphModalCtx, format_localized_draft_f64, record_button};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
 /// Format a numeric value for an `egui::DragValue` respecting `preset.decimal_separator` (`AUD-10-52`).
 pub(super) fn format_drag_value_localized(val: f64, preset: &LocalePreset) -> String {

@@ -124,8 +124,11 @@ pub(in crate::solver) fn unscaled_cov_for_stable_subspace(
     Some(mat)
 }
 
-/// Exact heteroscedastic Gaussian log-weight normalizing sum `-sum_i n_i ln(w_i)` for
+/// Converged IRLS log-weight normalizing diagnostic sum `-sum_i n_i ln(w_i)` for
 /// `WeightingSource::PredictedY` (`w_i = 1 / |y_hat_i|^k`, `sqrt_weight = sqrt(w_i * rep_n)`).
+///
+/// Retained as an explicit IRLS weight-vector diagnostic while Gaussian likelihood criteria
+/// (`AICc`, `BIC`, `LRT`) are withheld under fixed-weight `PredictedY` IRLS (`R30.11`).
 pub(in crate::solver) fn predicted_y_neg_log_weight_sum(obs: &[ObsRecord]) -> Option<f64> {
     let mut acc = NeumaierSum::new();
     for rec in obs {

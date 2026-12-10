@@ -350,23 +350,41 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
     let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(0.0);
+    let ax = x.abs();
     for k in 0..MAX_HYPER_ITERS {
         charge_math_work_step()?;
         let kf = k as f64;
-        let denom = (b + kf) * (kf + 1.0);
+        let b_k = b + kf;
+        let denom = b_k * (kf + 1.0);
         if denom == 0.0 {
             return Err(MathError::InvalidParameter { name: "b", value: b });
         }
+        // For b + k > 0, every subsequent |factor(j)| (j >= k) is uniformly bounded above by:
+        // |x| * min(max(|a+k|/(b+k), 1)/(k+1), max(|a+k|/(k+1), 1)/(b+k)) (DLMF §13.2.2).
+        let future_bound = if b_k > 0.0 {
+            let a_abs = (a + kf).abs();
+            let bound1 = (a_abs / b_k).max(1.0) * (ax / (kf + 1.0));
+            let bound2 = (a_abs / (kf + 1.0)).max(1.0) * (ax / b_k);
+            bound1.min(bound2)
+        } else {
+            f64::INFINITY
+        };
         term *= ((a + kf) / denom) * x;
         if !term.is_finite() {
             return Ok(term);
         }
+        if term == 0.0 {
+            let exact_zero = (a + kf) == 0.0;
+            if !exact_zero && !(b_k > 0.0 && future_bound < 0.9) {
+                return Err(MathError::NotConverged { algorithm: "hyp1f1_series_underflow", iterations: k });
+            }
+        }
         max_term = max_term.max(term.abs());
         let next = sum + term;
-        let converged = term == 0.0
-            || (kf > min_k
-                && (((a + kf + 1.0) / ((b + kf + 1.0) * (kf + 2.0))) * x).abs() < 1.0
-                && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE));
+        let past_growth = b_k > 0.0
+            && future_bound < 1.0
+            && term.abs() * future_bound <= 0.25 * f64::EPSILON * (1.0 - future_bound) * next.abs().max(f64::MIN_POSITIVE);
+        let converged = term == 0.0 || (kf > min_k && past_growth && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE));
         if converged {
             let canc = if next == 0.0 { f64::INFINITY } else { max_term / next.abs() };
             if canc <= CANC_F64_SWITCH {
@@ -433,7 +451,10 @@ fn hyp1f1_laguerre_dd(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<Option<
         }
     }
     let abs_val = f_curr.abs_hi();
-    if abs_val == 0.0 || max_amp / abs_val > CANC_DD_REJECT {
+    if abs_val == 0.0 {
+        return Ok((f_curr.lo == 0.0 && max_amp <= CANC_F64_SWITCH).then_some(0.0));
+    }
+    if max_amp / abs_val > CANC_DD_REJECT {
         return Ok(None);
     }
     Ok(Some(signed_exp(ln_pre + ln_sc + abs_val.ln(), f_curr.hi.signum())))
@@ -1177,8 +1198,25 @@ pub fn hyp2f1(a: f64, b: f64, c: f64, x: f64) -> Result<f64, MathError> {
 }
 
 fn hyp2f1_polynomial_scaled(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
+    if other == c {
+        // Exact binomial reduction `2F1(-deg, c; c; x) = (1 - x)^deg` (DLMF §15.4.6),
+        // eliminating catastrophic alternating cancellation near `x = 1` (e.g. `2F1(-20, 1; 1; 0.99)`).
+        if deg == 0 {
+            return Ok(signed_exp(ln_pre, 1.0));
+        }
+        if x == 1.0 {
+            return Ok(0.0);
+        }
+        let d = deg as f64;
+        if x < 1.0 {
+            return Ok(signed_exp(ln_pre + d * (-x).ln_1p(), 1.0));
+        }
+        let sign = if (deg & 1) == 0 { 1.0 } else { -1.0 };
+        return Ok(signed_exp(ln_pre + d * (x - 1.0).ln(), sign));
+    }
     let mut term = 1.0_f64;
     let mut sum = 1.0_f64;
+    let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let a = -(deg as f64);
     for k in 0..deg {
@@ -1192,13 +1230,70 @@ fn hyp2f1_polynomial_scaled(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64)
         if !term.is_finite() {
             return Err(MathError::DomainError { name: "x", value: x });
         }
+        max_term = max_term.max(term.abs());
         sum += term;
-        rescale_pair(&mut term, &mut sum, &mut ln_scale);
+        rescale_triple(&mut term, &mut sum, &mut max_term, &mut ln_scale);
     }
-    if sum == 0.0 {
-        return Ok(0.0);
+    let canc = if sum == 0.0 { f64::INFINITY } else { max_term / sum.abs() };
+    if canc <= CANC_F64_SWITCH {
+        if sum == 0.0 {
+            return Ok(0.0);
+        }
+        return Ok(signed_exp(ln_pre + ln_scale + sum.abs().ln(), sum.signum()));
     }
-    Ok(signed_exp(ln_pre + ln_scale + sum.abs().ln(), sum.signum()))
+    if let Some(val) = hyp2f1_polynomial_dd(deg, other, c, x, ln_pre)? {
+        return Ok(val);
+    }
+    if canc <= CANC_F64_REJECT {
+        if sum == 0.0 {
+            return Ok(0.0);
+        }
+        return Ok(signed_exp(ln_pre + ln_scale + sum.abs().ln(), sum.signum()));
+    }
+    Err(MathError::NotConverged { algorithm: "hyp2f1_polynomial_cancellation", iterations: deg })
+}
+
+/// Evaluate terminating polynomial `exp(ln_pre) * 2F1(-deg, other; c; x)` in 106-bit double-double
+/// precision to resolve moderate alternating cancellation or verify exact zeros.
+fn hyp2f1_polynomial_dd(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64) -> Result<Option<f64>, MathError> {
+    let a_dd = Dd::from_f64(-(deg as f64));
+    let b_dd = Dd::from_f64(other);
+    let c_dd = Dd::from_f64(c);
+    let x_dd = Dd::from_f64(x);
+    let mut term = Dd::ONE;
+    let mut sum = Dd::ONE;
+    let mut max_term = 1.0_f64;
+    let mut ln_scale = 0.0_f64;
+    for k in 0..deg {
+        charge_math_work_step()?;
+        let k_dd = Dd::from_f64(k as f64);
+        let denom = c_dd.add(k_dd).mul_f64((k + 1) as f64);
+        if denom.hi == 0.0 {
+            return Err(MathError::InvalidParameter { name: "c", value: c });
+        }
+        let num = a_dd.add(k_dd).mul(b_dd.add(k_dd)).mul(x_dd);
+        term = term.mul(num).div(denom);
+        if !term.is_finite() {
+            return Ok(None);
+        }
+        max_term = max_term.max(term.abs_hi());
+        sum = sum.add(term);
+        let old_ln = ln_scale;
+        rescale_dd_pair(&mut term, &mut sum, &mut ln_scale);
+        if ln_scale > old_ln {
+            max_term *= SCALE_DN;
+        } else if ln_scale < old_ln {
+            max_term *= SCALE_UP;
+        }
+    }
+    let abs_val = sum.abs_hi();
+    if abs_val == 0.0 {
+        return Ok((sum.lo == 0.0 && max_term <= CANC_F64_SWITCH).then_some(0.0));
+    }
+    if max_term / abs_val > CANC_DD_REJECT {
+        return Ok(None);
+    }
+    Ok(Some(signed_exp(ln_pre + ln_scale + abs_val.ln(), sum.hi.signum())))
 }
 
 fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f64, MathError> {
@@ -1207,20 +1302,43 @@ fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f
     let mut max_term = 1.0_f64;
     let mut ln_scale = 0.0_f64;
     let min_k = (-a).max(-b).max(-c).max(0.0);
+    let ax = x.abs();
     for k in 0..MAX_HYPER_ITERS {
         charge_math_work_step()?;
         let kf = k as f64;
-        let denom = (c + kf) * (kf + 1.0);
+        let c_k = c + kf;
+        let kp1 = kf + 1.0;
+        let denom = c_k * kp1;
         if denom == 0.0 {
             return Err(MathError::InvalidParameter { name: "c", value: c });
         }
+        // For c + k > 0, every subsequent |factor(j)| (j >= k) is uniformly bounded by:
+        // |x| * min(max(|a+k|/(c+k), 1)*max(|b+k|/(k+1), 1), max(|b+k|/(c+k), 1)*max(|a+k|/(k+1), 1)) (DLMF §15.2.1).
+        let future_bound = if c_k > 0.0 {
+            let a_abs = (a + kf).abs();
+            let b_abs = (b + kf).abs();
+            let bound1 = (a_abs / c_k).max(1.0) * (b_abs / kp1).max(1.0) * ax;
+            let bound2 = (b_abs / c_k).max(1.0) * (a_abs / kp1).max(1.0) * ax;
+            bound1.min(bound2)
+        } else {
+            f64::INFINITY
+        };
         term *= ((a + kf) * (b + kf) / denom) * x;
         if !term.is_finite() {
             return Ok(term);
         }
+        if term == 0.0 {
+            let exact_zero = (a + kf) == 0.0 || (b + kf) == 0.0;
+            if !exact_zero && !(c_k > 0.0 && future_bound < 1.0) {
+                return Err(MathError::NotConverged { algorithm: "hyp2f1_series_underflow", iterations: k });
+            }
+        }
         max_term = max_term.max(term.abs());
         let next = sum + term;
-        if term == 0.0 || (kf > min_k && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE)) {
+        let past_growth = c_k > 0.0
+            && future_bound < 1.0
+            && term.abs() * future_bound <= 0.25 * f64::EPSILON * (1.0 - future_bound) * next.abs().max(f64::MIN_POSITIVE);
+        if term == 0.0 || (kf > min_k && past_growth && term.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE)) {
             let canc = if next == 0.0 { f64::INFINITY } else { max_term / next.abs() };
             if canc <= CANC_F64_SWITCH {
                 if next == 0.0 {
@@ -1332,7 +1450,10 @@ fn hyp2f1_recur_b_dd(a: f64, b_target: f64, c: f64, w: Dd, ln_pre: f64) -> Resul
         }
     }
     let abs_val = f_curr.abs_hi();
-    if abs_val == 0.0 || max_amp / abs_val > CANC_DD_REJECT {
+    if abs_val == 0.0 {
+        return Ok((f_curr.lo == 0.0 && max_amp <= CANC_F64_SWITCH).then_some(0.0));
+    }
+    if max_amp / abs_val > CANC_DD_REJECT {
         return Ok(None);
     }
     Ok(Some(signed_exp(ln_pre + ln_sc + abs_val.ln(), f_curr.hi.signum())))
@@ -1901,5 +2022,38 @@ mod tests {
         assert!(hyp2f1(1.0, 1.0, 2.0, 1.0).is_err());
         assert!(hyp2f1(0.5, 0.5, 2.0, 1.5).is_err());
         assert!(hyp2f1(1.0, 1.0, 0.0, 0.2).is_err());
+    }
+
+    #[test]
+    fn hyp1f1_and_hyp2f1_guard_subnormal_underflow_and_exact_polynomial_cancellation() {
+        // oracle: analytical (DLMF §13.2.2, §15.2.1, §15.4.6)
+        // Subnormal term underflow before the growth peak must return Err rather than silently 1.0.
+        assert!(
+            matches!(hyp1f1(1e-321, 1000.0, 3000.0), Err(crate::error::MathError::NotConverged { .. })),
+            "hyp1f1(1e-321, 1000, 3000) must reject premature subnormal underflow"
+        );
+        assert!(
+            matches!(hyp2f1(1e-170, 1e-170, 1e-300, 0.5), Err(crate::error::MathError::NotConverged { .. })),
+            "hyp2f1(1e-170, 1e-170, 1e-300, 0.5) must reject premature subnormal underflow"
+        );
+        // Subnormal underflow strictly past growth peak (future_bound < 0.9 / 1.0) legitimately converges to 1.0.
+        assert_eq!(hyp1f1(1e-322, 10.0, 1.0).unwrap(), 1.0);
+        assert_eq!(hyp2f1(1e-322, 1.0, 10.0, 0.5).unwrap(), 1.0);
+
+        // Exact terminating polynomial zeros must return 0.0 rather than failing cancellation checks.
+        assert_eq!(hyp1f1(-1.0, 2.0, 2.0).unwrap(), 0.0);
+        assert_eq!(hyp2f1(-1.0, 2.0, 1.0, 0.5).unwrap(), 0.0);
+
+        // Exact binomial reduction 2F1(-20, 1; 1; 0.99) = (1 - 0.99)^20 (DLMF §15.4.6).
+        let expected_binom = (1.0 - 0.99_f64).powi(20);
+        let got_binom = hyp2f1(-20.0, 1.0, 1.0, 0.99).unwrap();
+        assert!((got_binom - expected_binom).abs() <= 1e-13 * expected_binom, "hyp2f1(-20, 1, 1, 0.99): got {got_binom:e} vs {expected_binom:e}");
+
+        // Near-root Laguerre polynomial M(-2, 1, x) = 1 - 2x + x^2/2 evaluated at IEEE-754 x = 2 - sqrt(2).
+        // Exact rational value at x_f64 = 0.5857864376269049 is 1.3671617315323846e-16.
+        let x_root = 2.0 - 2.0_f64.sqrt();
+        let expected_lag = 1.367_161_731_532_384_6e-16;
+        let got_lag = hyp1f1(-2.0, 1.0, x_root).unwrap();
+        assert!((got_lag - expected_lag).abs() <= 1e-13 * expected_lag, "hyp1f1(-2, 1, 2-sqrt(2)): got {got_lag:e} vs {expected_lag:e}");
     }
 }

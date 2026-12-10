@@ -31,15 +31,17 @@ pub(crate) use streaming::{
 pub use unpacked::{
     ensure_existing_unpacked_dir_not_newer, ensure_existing_unpacked_dir_not_newer_in, is_unpacked_project_dir, is_unpacked_project_dir_in,
     open_project_unpacked_dir, open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings,
-    open_project_unpacked_dir_in_with_warnings_and_bytes, open_project_unpacked_dir_with_warnings, open_project_unpacked_dir_with_warnings_and_bytes,
-    save_project_unpacked_dir, save_project_unpacked_dir_in, save_project_unpacked_dir_in_with_hook,
+    open_project_unpacked_dir_in_with_warnings_and_bytes, open_project_unpacked_dir_in_with_warnings_and_fingerprint,
+    open_project_unpacked_dir_with_warnings, open_project_unpacked_dir_with_warnings_and_bytes,
+    open_project_unpacked_dir_with_warnings_and_fingerprint, save_project_unpacked_dir, save_project_unpacked_dir_in,
+    save_project_unpacked_dir_in_with_hook,
 };
 pub use validation::{detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints};
 pub(crate) use validation::{validate_data_sheet_floats, validate_project_document_with_mode};
 
 use io::{
-    ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options, save_archive_bytes,
-    save_archive_file,
+    ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
+    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_file,
 };
 
 pub(super) const MANIFEST_PATH: &str = "manifest.json";
@@ -236,6 +238,16 @@ pub fn open_project_file(path: &Path) -> Result<ProjectDocument, FormatError> {
 /// Read a `.curvebook` archive from disk, returning non-fatal load and migration warnings.
 pub fn open_project_file_with_warnings(path: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
     open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project)).map(|(_, doc, warnings)| (doc, warnings))
+}
+
+/// Read a `.curvebook` archive from disk, returning the validated [`ProjectDocument`], non-fatal
+/// load/migration warnings, and the exact [`curvebook_platform::FileFingerprint`] derived from
+/// the opened file descriptor and bytes in a single pass (`R30.13`, `AUD-05`).
+pub fn open_project_file_with_warnings_and_fingerprint(
+    path: &Path,
+) -> Result<(ProjectDocument, Vec<String>, curvebook_platform::FileFingerprint), FormatError> {
+    open_archive_file_with_options_and_fingerprint(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Project))
+        .map(|(_, doc, warnings, fp)| (doc, warnings, fp))
 }
 
 /// Write a `.cbtemplate` archive to disk.
