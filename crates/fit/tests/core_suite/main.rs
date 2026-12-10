@@ -9,6 +9,7 @@ mod d1_core_gap_oracles;
 mod d1_custom_equations;
 mod d1_edge_matrix;
 mod d1_fit_uncertainty;
+mod d1_hougaard_skewness;
 mod d1_nist_and_pharma_oracles;
 mod d1_nist_reparam_builtins;
 mod d1_non_nist_fitting;

@@ -1349,8 +1349,9 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
     let frey_vote = cons.index_votes.iter().find(|v| v.index_name == "Frey").unwrap();
     assert_eq!(frey_vote.voted_k, Some(3), "Frey & van Groenewoud rule must vote k = 3 on points_30x2");
 
-    // Exact numeric production Frey & van Groenewoud (1972) oracle on 4 well-separated clusters
-    // at x = {0, 4, 16, 50} where k=2, 3, 4 partitions are unique (`stats_blackbox_python_oracles.py` §7).
+    // Production Frey & van Groenewoud (1972) values on 4 well-separated clusters at x = {0, 4, 16, 50},
+    // where the k = 2, 3, 4 partitions are unique (regression pin from
+    // `crates/stats/tests/reference/clustering_validity.R` section 6).
     let pts_frey: Vec<Vec<f64>> = vec![
         vec![0.0, 0.0],
         vec![0.2, 0.1],
@@ -1370,8 +1371,11 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
         vec![50.1, -0.2],
     ];
     let cons_frey = consensus_optimal_k(&pts_frey, 2, 4, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 42).unwrap();
-    assert_approx_eq(cons_frey.metrics_by_k[0].frey.unwrap(), 2.159_543_277_677_499, 1e-9, 1e-9, "production Frey k=2 unique");
-    assert_approx_eq(cons_frey.metrics_by_k[1].frey.unwrap(), 3.096_117_932_640_469, 1e-9, 1e-9, "production Frey k=3 unique");
+    let frey_oracles = CaseFile::from_json_str("clustering_validity.json", include_str!("../oracles/clustering_validity.json")).unwrap();
+    frey_oracles.assert_case(
+        "frey_four_separated_clusters",
+        &[("frey_k2", cons_frey.metrics_by_k[0].frey.unwrap().into()), ("frey_k3", cons_frey.metrics_by_k[1].frey.unwrap().into())],
+    );
 
     let mq = kmeans_with_algorithm(&points, 3, ClusterDistance::Euclidean, KMeansAlgorithm::MacQueen, 42).unwrap();
     assert_eq!(mq.k, 3);

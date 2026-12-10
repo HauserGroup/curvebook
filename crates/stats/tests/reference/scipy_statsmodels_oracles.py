@@ -1,6 +1,7 @@
 # /// script
 # requires-python = "==3.13.*"
 # dependencies = [
+#   "mpmath==1.4.1",
 #   "numpy==2.5.5",
 #   "scipy==1.18.1",
 #   "statsmodels==0.15.0",
@@ -8,12 +9,13 @@
 # [tool.uv]
 # exclude-newer = "2026-12-04"
 # ///
-"""Independent black-box SciPy 1.18.1 + statsmodels 0.15.0 D1 reference generator.
+"""Independent black-box SciPy 1.18.1 + statsmodels 0.15.0 (+ mpmath 1.4.1) D1 reference generator.
 
 Updates:
   - crates/stats/tests/oracles/scipy_statsmodels_oracles.json
-  - crates/stats/tests/oracles/reference_python_and_exact_oracles.json (tool cases only; exact cases preserved)
-  - crates/stats/tests/oracles/barnard_pb_mi.json (tool cases only; regression cases preserved)
+  - crates/stats/tests/oracles/reference_python_and_exact_oracles.json (Brunner-Munzel via SciPy; Newcombe ROC
+    score interval, BCa quantiles and JZS Bayes factors from their published formulas in 50-digit mpmath)
+  - crates/stats/tests/oracles/barnard_pb_mi.json (tool cases only; regression and published cases preserved)
 
 Run via:
     uv run --script crates/stats/tests/reference/scipy_statsmodels_oracles.py
@@ -26,6 +28,7 @@ import math
 import pathlib
 import sys
 
+import mpmath as mp
 import numpy as np
 import scipy
 from scipy import integrate, optimize, stats
@@ -403,6 +406,174 @@ def update_scipy_statsmodels_oracles() -> None:
     print(f"Updated {path} ({len(cf['cases'])} cases)")
 
 
+# ---------------------------------------------------------------------------
+# 50-digit mpmath evaluations of published closed forms (kind: exact)
+# ---------------------------------------------------------------------------
+
+MP_DPS = 50
+
+
+def mw_auc(ctrl: list[float], case: list[float]) -> mp.mpf:
+    """Mann-Whitney AUC = P(case > control) + 0.5 P(case == control)."""
+    s = mp.mpf(0)
+    for y in case:
+        for x in ctrl:
+            s += 1 if y > x else (mp.mpf(1) / 2 if y == x else 0)
+    return s / (len(ctrl) * len(case))
+
+
+def newcombe_bracket(theta: mp.mpf, m: int, n: int) -> mp.mpf:
+    """Newcombe (2006) Method 4: Hanley-McNeil (1982) variance with both sample sizes replaced by N* = (m+n)/2.
+
+    With Q1 = theta/(2-theta) and Q2 = 2 theta^2/(1+theta), the variance simplifies to
+    theta (1-theta) / (m n) * [2N* - 1 - (3N* - 3) / ((2-theta)(1+theta))]; this returns the bracket.
+    """
+    nstar = mp.mpf(m + n) / 2
+    return 2 * nstar - 1 - (3 * nstar - 3) / ((2 - theta) * (1 + theta))
+
+
+def newcombe_score_ci(ctrl: list[float], case: list[float], conf_pct: float) -> dict[str, float]:
+    """Newcombe (2006) Method 5: score-type interval {theta : (theta_hat - theta)^2 <= z^2 V4(theta)}."""
+    m, n = len(ctrl), len(case)
+    th = mw_auc(ctrl, case)
+    z = mp.sqrt(2) * mp.erfinv(mp.mpf(conf_pct) / 100)
+    var4 = lambda t: t * (1 - t) / (m * n) * newcombe_bracket(t, m, n)  # noqa: E731
+    f = lambda t: (th - t) ** 2 - z**2 * var4(t)  # noqa: E731
+    if th == 1:  # theta = 1 is a root of f: solve (1 - t) = z^2 t B(t) / (mn) instead
+        lo = mp.findroot(lambda t: (1 - t) - z**2 * t * newcombe_bracket(t, m, n) / (m * n), (mp.mpf(0), mp.mpf(1)), solver="anderson")
+    elif th == 0:
+        lo = mp.mpf(0)
+    else:
+        lo = mp.findroot(f, (mp.mpf(0), th), solver="anderson")
+    if th == 0:  # theta = 0 is a root of f: solve t = z^2 (1 - t) B(t) / (mn) instead
+        hi = mp.findroot(lambda t: t - z**2 * (1 - t) * newcombe_bracket(t, m, n) / (m * n), (mp.mpf(0), mp.mpf(1)), solver="anderson")
+    elif th == 1:
+        hi = mp.mpf(1)
+    else:
+        hi = mp.findroot(f, (th, mp.mpf(1)), solver="anderson")
+    return {"auc": float(th), "se": float(mp.sqrt(var4(th))), "lo": float(lo), "hi": float(hi)}
+
+
+NEWCOMBE_SETS: dict[str, tuple[list[float], list[float], float]] = {
+    "nc95": ([1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1], [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4], 95.0),
+    "nc99": ([1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1], [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4], 99.0),
+    "nc50": ([float(i) for i in range(50)], [100.0] * 45 + [-1.0] * 5, 95.0),
+    "nc10": ([float(i) for i in range(10)], [100.0] * 8 + [-1.0] * 2, 95.0),
+    "nc_asym": ([float(i) for i in range(20)], [100.0] * 4 + [-1.0], 95.0),
+    "nc_sep": ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0], 95.0),
+    "nc_rev": ([10.0, 20.0, 30.0, 40.0, 50.0], [1.0, 2.0, 3.0, 4.0, 5.0], 95.0),
+    "nc_tied": ([5.0] * 5, [5.0] * 5, 95.0),
+    "nc_ties": ([1.0, 1.0, 1.0, 2.0, 2.0, 2.0], [1.0, 2.0, 2.0, 2.0, 3.0, 3.0], 95.0),
+    "nc_single": ([float(i) for i in range(1, 11)], [9.5], 95.0),
+    "nc_1_1": ([1.0], [2.0], 95.0),
+}
+
+
+def mp_norm_ppf(p: mp.mpf) -> mp.mpf:
+    return mp.sqrt(2) * mp.erfinv(2 * mp.mpf(p) - 1)
+
+
+def bca_exact(x: list[float], p0s: dict[str, str], conf_pct: str) -> dict[str, float]:
+    """Efron (1987) / Efron & Tibshirani (1993, eqs. 14.10 and 14.15): jackknife acceleration and BCa levels.
+
+    z0 = Phi^-1(p0), where p0 is the proportion of bootstrap replicates below theta_hat;
+    alpha_i = Phi(z0 + (z0 + z_q) / (1 - a (z0 + z_q))) for q = (1 -/+ conf) / 2.
+    """
+    xs = [mp.mpf(repr(v)) for v in x]
+    theta = sum(xs) / len(xs)
+    jack = [(sum(xs) - xi) / (len(xs) - 1) for xi in xs]
+    jbar = sum(jack) / len(jack)
+    accel = sum((jbar - j) ** 3 for j in jack) / (6 * sum((jbar - j) ** 2 for j in jack) ** mp.mpf("1.5"))
+    tail = (1 - mp.mpf(conf_pct) / 100) / 2
+    out = {"theta_hat": float(theta), "accel": float(accel)}
+    for label, p0 in p0s.items():
+        z0 = mp_norm_ppf(mp.mpf(p0))
+        out[f"{label}_z0"] = float(z0)
+        for name, q in (("alpha1", tail), ("alpha2", 1 - tail)):
+            zq = mp_norm_ppf(q)
+            out[f"{label}_{name}"] = float(mp.ncdf(z0 + (z0 + zq) / (1 - accel * (z0 + zq))))
+    return out
+
+
+def jzs_log_bf10(t: float, n_eff: float, df: float, r: mp.mpf) -> mp.mpf:
+    """Rouder et al. (2009, Psychon Bull Rev 16:225-237) Eq. 1 with Cauchy prior scale r (N g -> N g r^2)."""
+    t, n_eff, df = mp.mpf(repr(t)), mp.mpf(repr(n_eff)), mp.mpf(repr(df))
+
+    def integrand(g: mp.mpf) -> mp.mpf:
+        s = 1 + n_eff * g * r**2
+        return s ** (-mp.mpf(1) / 2) * (1 + t**2 / (s * df)) ** (-(df + 1) / 2) * (2 * mp.pi) ** (-mp.mpf(1) / 2) * g ** (-mp.mpf(3) / 2) * mp.exp(-1 / (2 * g))
+
+    num = mp.quad(integrand, [0, mp.mpf(1) / 100, 1, 100, mp.inf])
+    return mp.log(num) + (df + 1) / 2 * mp.log(1 + t**2 / df)
+
+
+def update_mpmath_exact_cases(cf: dict) -> None:
+    mp.mp.dps = MP_DPS
+    # Newcombe (2006) Method 5 score interval on 11 two-sample data sets.
+    case = oracle_io.get_case(cf, "roc_newcombe_score_ci_mpmath")
+    case["source"] = (
+        f"{GENERATOR_REL} §newcombe (mpmath 1.4.1, 50 digits): Newcombe (2006, Stat Med 25(4):559-573) Method 5 score interval, "
+        "solving (theta_hat - theta)^2 = z^2 V4(theta) with the Method 4 variance (Hanley & McNeil 1982 with N* = (m+n)/2)"
+    )
+    inputs: dict = {}
+    expected: dict = {}
+    for name, (ctrl, cases, conf) in NEWCOMBE_SETS.items():
+        inputs[f"{name}_control"] = ctrl
+        inputs[f"{name}_case"] = cases
+        inputs[f"{name}_confidence"] = conf
+        for key, val in newcombe_score_ci(ctrl, cases, conf).items():
+            if any(a["name"] == f"{name}_{key}" for a in case["assertions"]):
+                expected[f"{name}_{key}"] = val
+    case["inputs"] = inputs
+    oracle_io.set_expected_many(cf, "roc_newcombe_score_ci_mpmath", expected)
+
+    # BCa: exact jackknife acceleration and adjusted levels, plus SciPy's seeded two-sample intervals.
+    x = [1.2, 1.5, 2.1, 2.8, 3.4, 5.0, 7.2, 12.5, 18.0, 31.4]
+    g1 = [10.1, 11.3, 9.8, 12.4, 10.9, 11.7, 10.2, 13.0, 9.5, 11.8]
+    g2 = [12.5, 14.1, 13.2, 15.8, 14.0, 13.9, 16.2, 14.7, 13.5, 15.1]
+    p0s = {"case_a": "0.5", "case_b": "0.65"}
+    resamples, seed = 9999, 2026
+    case = oracle_io.get_case(cf, "bootstrap_bca_mpmath_and_scipy")
+    case["source"] = (
+        f"{GENERATOR_REL} §bca (mpmath 1.4.1, 50 digits): Efron (1987) / Efron & Tibshirani (1993, eqs. 14.10, 14.15) jackknife "
+        f"acceleration and BCa levels; SciPy {scipy.__version__} scipy.stats.bootstrap(method='percentile'|'BCa', "
+        f"n_resamples={resamples}, rng=default_rng({seed})) for the two-sample mean difference"
+    )
+    case["inputs"] = {"x": x, "case_a_p0": float(p0s["case_a"]), "case_b_p0": float(p0s["case_b"]), "confidence": 95.0, "g1": g1, "g2": g2}
+    case["settings"] = {"resamples": resamples, "scipy_seed": seed}
+    vals = bca_exact(x, p0s, "95")
+    a2, a1 = np.array(g2), np.array(g1)
+    vals["two_group_diff"] = float(np.mean(a2) - np.mean(a1))
+    diff = lambda u, v, axis=-1: np.mean(u, axis=axis) - np.mean(v, axis=axis)  # noqa: E731
+    for method, tag in (("percentile", "perc"), ("BCa", "bca")):
+        res = stats.bootstrap((a2, a1), diff, n_resamples=resamples, method=method, vectorized=True, rng=np.random.default_rng(seed))
+        vals[f"scipy_{tag}_lo"] = float(res.confidence_interval.low)
+        vals[f"scipy_{tag}_hi"] = float(res.confidence_interval.high)
+    oracle_io.set_expected_many(cf, "bootstrap_bca_mpmath_and_scipy", vals)
+
+    # JZS Bayes factors (Rouder et al. 2009 Eq. 1) by 50-digit quadrature.
+    r_default, r_wide, r_ultra = 1 / mp.sqrt(2), mp.mpf(1), mp.sqrt(2)
+    jzs = [
+        (0.0, 20.0, 19.0, r_default), (2.0, 20.0, 19.0, r_default), (2.0, 20.0, 19.0, r_wide), (2.0, 20.0, 19.0, r_ultra),
+        (2.03, 80.0, 79.0, r_wide), (3.2, 9.375, 38.0, r_default), (25.0, 30.0, 29.0, r_default), (50.0, 50.0, 49.0, r_default),
+        (1.5, 2.0, 1.0, r_default),
+    ]
+    case = oracle_io.get_case(cf, "jzs_bayes_factors_mpmath_and_rouder")
+    case["source"] = (
+        f"{GENERATOR_REL} §jzs (mpmath 1.4.1, 50 digits): Rouder et al. (2009, Psychon Bull Rev 16(2):225-237) Eq. 1 "
+        "with Cauchy prior scale r, by adaptive quadrature"
+    )
+    case["inputs"] = {
+        "t": [j[0] for j in jzs], "n_eff": [j[1] for j in jzs], "df": [j[2] for j in jzs], "prior_scale_r": [float(j[3]) for j in jzs],
+    }
+    logs = [jzs_log_bf10(t, ne, df, r) for t, ne, df, r in jzs]
+    vals = {"bf10": [float(mp.exp(lb)) for lb in logs], "bf01": [float(mp.exp(-lb)) for lb in logs]}
+    for i in (0, 1, 2, 3, 5, 6, 7):
+        vals[f"log10_bf10_{i}"] = float(logs[i] / mp.log(10))
+    vals["log_bf10_25"], vals["log_bf10_50"] = float(logs[6]), float(logs[7])
+    oracle_io.set_expected_many(cf, "jzs_bayes_factors_mpmath_and_rouder", vals)
+
+
 def update_reference_python_and_exact_oracles() -> None:
     path = ORACLES_DIR / "reference_python_and_exact_oracles.json"
     cf = oracle_io.load_case_file(path)
@@ -490,9 +661,77 @@ def update_reference_python_and_exact_oracles() -> None:
         },
     )
 
-    oracle_io.record_versions(cf, packages=("numpy", "scipy", "statsmodels"))
+    update_mpmath_exact_cases(cf)
+    cf["notes"] = (
+        "Brunner-Munzel from SciPy (tool); Newcombe (2006) Method 5 ROC score interval, BCa jackknife acceleration and levels "
+        "(Efron 1987), and JZS Bayes factors (Rouder et al. 2009) evaluated from their published formulas in 50-digit mpmath (exact)."
+    )
+    oracle_io.record_versions(cf, packages=("mpmath", "numpy", "scipy", "statsmodels"))
     oracle_io.save_case_file(path, cf)
-    print(f"Updated {path} ({len(cf['cases'])} cases; exact cases preserved)")
+    print(f"Updated {path} ({len(cf['cases'])} cases)")
+
+
+def passing_bablok_kendall_root(x: np.ndarray, y: np.ndarray) -> float:
+    """Classic Passing-Bablok (1983) slope as the root of Kendall's tau.
+
+    Dufey (2020, Int J Biostat 16(2):20190157, Table 1) shows the 1983 estimator solves
+    tau(X + Y, Y - m X) = 0. Kendall's tau is a decreasing step function of m, so bisect for
+    the lower and upper edges of its zero set and return their midpoint (the paper's arithmetic
+    mean of the two middle slopes when their count is even; a single point when it is odd).
+    """
+
+    def tau(m: float) -> float:
+        t = float(stats.kendalltau(x + y, y - m * x).statistic)
+        return 0.0 if math.isnan(t) else t
+
+    lo, hi = -1.0, 1.0
+    while tau(lo) <= 0.0:
+        lo *= 2.0
+    while tau(hi) >= 0.0:
+        hi *= 2.0
+
+    def edge(lower_edge: bool) -> float:
+        a, b = lo, hi
+        while True:
+            mid = 0.5 * (a + b)
+            if mid in (a, b):
+                return b if lower_edge else a
+            t = tau(mid)
+            if lower_edge:
+                a, b = (a, mid) if t <= 0.0 else (mid, b)
+            else:
+                a, b = (mid, b) if t >= 0.0 else (a, mid)
+
+    return 0.5 * (edge(True) + edge(False))
+
+
+def passing_bablok_ks_cusum(x: np.ndarray, y: np.ndarray, a: float, b: float) -> tuple[float, float]:
+    """Passing & Bablok (1983, pp. 719-720) linearity statistic as a two-sample Kolmogorov-Smirnov test.
+
+    Points above and below the line are ordered by their projection D onto it (p. 713); the cusum
+    statistic is the two-sample KS distance scaled by sqrt(l L / (l + L)), with its asymptotic
+    Kolmogorov p-value.
+    """
+    r = y - (a + b * x)
+    tol = 1e-12 * (1.0 + float(np.max(np.abs(y))) + abs(b) * float(np.max(np.abs(x))))
+    d = (y + x / b - a) / math.sqrt(1.0 + 1.0 / (b * b))
+    above, below = d[r > tol], d[r < -tol]
+    l_count, big_l = len(above), len(below)
+    ks = float(stats.ks_2samp(above, below).statistic)
+    statistic = math.sqrt(l_count * big_l / (l_count + big_l)) * ks
+    return statistic, float(stats.kstwobign.sf(statistic))
+
+
+def update_passing_bablok_tool_cases(cf: dict) -> None:
+    for case in cf["cases"]:
+        if not case["id"].startswith("passing_bablok_tau_"):
+            continue
+        x = np.array(case["inputs"]["xs"], dtype=float)
+        y = np.array(case["inputs"]["ys"], dtype=float)
+        b = passing_bablok_kendall_root(x, y)
+        a = float(np.median(y - b * x))
+        statistic, p_value = passing_bablok_ks_cusum(x, y, a, b)
+        oracle_io.set_expected_many(cf, case["id"], {"slope": b, "intercept": a, "cusum_statistic": statistic, "cusum_p": p_value})
 
 
 def update_barnard_pb_mi() -> None:
@@ -500,10 +739,11 @@ def update_barnard_pb_mi() -> None:
     cf = oracle_io.load_case_file(path)
     cf["generator"] = GENERATOR_REL
     cf["notes"] = (
-        "Barnard exact (Suissa & Shuster 1985 / scipy.stats.barnard_exact) and "
-        "Rubin/Barnard-Rubin pooling (scipy.stats.t) regenerated via scipy_statsmodels_oracles.py; "
-        "Passing-Bablok regression cases preserved verbatim."
+        "Barnard exact (Suissa & Shuster 1985 / scipy.stats.barnard_exact), Rubin/Barnard-Rubin pooling "
+        "(scipy.stats.t), and Passing-Bablok tool cases (scipy.stats.kendalltau root, ks_2samp, kstwobign) "
+        "regenerated via scipy_statsmodels_oracles.py; Passing-Bablok regression and published cases preserved verbatim."
     )
+    update_passing_bablok_tool_cases(cf)
 
     # 1. Barnard exact score tables
     b_inp = oracle_io.get_inputs(cf, "barnard_exact_score_tables")

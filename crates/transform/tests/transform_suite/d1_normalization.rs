@@ -5,7 +5,7 @@
 //! - Exact rational arithmetic (`fractions.Fraction`) for affine normalization and linear
 //!   windowed/row-wise baseline removal.
 //! - High-precision nonlinear evaluations and analytical derivatives (`JCGM 100:2008` / GUM §5.1.2)
-//!   via `mpmath 1.3.0` at 80 and 120 decimal digits (agreeing within `7.05e-80`), corroborated
+//!   via `mpmath 1.4.1` at 80 and 120 decimal digits (agreeing within `7.05e-80`), corroborated
 //!   with `R 4.5.2` to full IEEE-754 binary64 precision.
 //! - Reproduce all stored reference constants with `reference/normalization.py`.
 //!

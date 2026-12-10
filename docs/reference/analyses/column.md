@@ -41,7 +41,7 @@ This analysis summarizes the distribution of each column, tests for Gaussian or 
   - For a zero-variance column, the analysis reports the constant summaries and leaves out the *t* statistics. A column with no finite numeric values returns an empty-input error.
 - **References and verification:**
   - References: Hyndman & Fan (1996) Type-6 quantiles; Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Royston (1995) AS R94; D'Agostino, Belanger & D'Agostino (1990); Anscombe & Glynn (1983); Stephens (1986); Lilliefors (1967) & Dallal & Wilkinson (1986); Pratt (1959) & Hollander, Wolfe & Chicken (2014); Kirkwood (1979).
-  - Verified against: NIST StRD Univariate benchmarks, `R 4.6.1` (`boot::boot.ci`), `SciPy 1.18.1` (`normaltest`, `anderson`, `scipy.stats.bootstrap`), `mpmath` exact BCa formulas, and `statsmodels 0.15.0` (`normal_ad`, `lilliefors`) ([verification overview](../../evidence/overview.md)).
+  - Verified against: NIST StRD Univariate benchmarks, `R 4.6.1` (percentile and BCa bootstrap intervals, $B = 9999$), `SciPy 1.18.1` (`normaltest`, `anderson`, `scipy.stats.bootstrap`), `mpmath` exact BCa formulas, and `statsmodels 0.15.0` (`normal_ad`, `lilliefors`) ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -98,7 +98,7 @@ This analysis compares two independent groups, two matched sets of values, or on
   - Exact Wilcoxon signed-rank distributions run for small zero- and tie-free samples. When $m \cdot n > 40000$, Hodges–Lehmann selection switches to $O((m+n)\log(mn))$. Incomplete paired rows are dropped listwise, and the omission is recorded in the audit notes.
 - **References and verification:**
   - References: Student (1908); Welch (1947); Satterthwaite (1946); Schuirmann (1987) & Lakens (2017) (TOST equivalence); Efron (1987), Efron & Tibshirani (1993) & DiCiccio & Efron (1996) (Percentile and BCa bootstrap); Rouder et al. (2009), Jeffreys (1961) & Ly, Verhagen & Wagenmakers (2016) (JZS Bayes factors); Mann & Whitney (1947); Streitberg & Röhmel (1986); Brunner & Munzel (2000) & Neubert & Brunner (2007); Wilcoxon (1945); Pratt (1959); Hodges & Lehmann (1963); Smirnov (1948) & Hodges (1958); Dixon & Mood (1946); Cohen (1988), Hedges (1981) & Steiger & Fouladi (1997); Cliff (1993) & Wendt (1972) / Kerby (2014); Levene (1960) & Brown & Forsythe (1974a).
-  - Verified against: `R 4.6.1` (`stats::ks.test`, `stats::t.test`, `boot::boot.ci`, `pt`, `pf`), `SciPy 1.18.1` (`scipy.stats.nct`, `scipy.stats.bootstrap`), 30-digit `mpmath.quad` log-space JZS integrals and exact BCa formulas, and published exact rank benchmarks ([verification overview](../../evidence/overview.md)).
+  - Verified against: `R 4.6.1` (`stats::ks.test`, `stats::t.test`, `pt`, `pf`, and percentile and BCa bootstrap intervals), `SciPy 1.18.1` (`scipy.stats.nct`, `scipy.stats.bootstrap`), 30-digit `mpmath.quad` log-space JZS integrals and exact BCa formulas, and published exact rank benchmarks ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -293,4 +293,4 @@ Power analysis plans sample sizes ($n_1$, $n_2$, $N$) before a study, computes t
 - **Edge cases and limits:** The calculations use noncentral $t$, $F$, and $\chi^2$ distribution functions that stay accurate in the tails, with Brent–Dekker root finding. Solving for sample size fails when the effect is zero or when $p_1 = p_2$. `r_squared` must lie in $[0, 1)$, and proportions must lie in $[0, 1]$.
 - **References and verification:**
   - References: Cohen (1988); Owen (1965) noncentral-$t$; Fleiss, Tytun & Ury (1980) & Fleiss, Levin & Paik (2003); Chow, Shao & Wang (2008); Fisher (1921).
-  - Verified against: `R 4.6.1` (`pwr` package) and exact noncentral distributions ([verification overview](../../evidence/overview.md)).
+  - Verified against: `R 4.6.1` (`power.t.test`, `power.prop.test`, `power.anova.test`) and exact noncentral distributions ([verification overview](../../evidence/overview.md)).

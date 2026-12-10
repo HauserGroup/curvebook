@@ -1,6 +1,6 @@
 //! Independent D1 numerical oracles for custom implicit and ODE equations (`R4.3`).
 //!
-//! Reference constants: `reference/custom_equations.py` (`mpmath` 1.3.0, 80/120 digits,
+//! Reference constants: `reference/custom_equations.py` (`mpmath` 1.4.1, 80/120 digits,
 //! corroborated with R 4.5.2 `stats::uniroot` and `stats::nls`).
 //! References: Brent (1973); Dormand & Prince (1980); Hairer, Nørsett & Wanner (1993); Bates & Watts (1988).
 

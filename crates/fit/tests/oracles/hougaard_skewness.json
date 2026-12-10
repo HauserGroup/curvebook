@@ -1,0 +1,357 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/hougaard_skewness.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1"
+  },
+  "notes": "Per-parameter Hougaard skewness g1 for multi-parameter models (R28.24). Hougaard (1985) defines g1 as the leading-order (O(sigma)) skewness of the least-squares estimate under Gaussian errors. The generator computes that quantity from its definition: at the noiseless fitted curve it refits the model in 60-digit arithmetic after perturbing the data, takes the estimate's gradient a and its second directional derivative along C a (C = error covariance) by central differences, and returns g1 = 3 sigma (u' B u) / (a' D a)^{3/2}. It never forms Hougaard's array of model derivatives or his closed-form combination of them, which is what CurveBook implements. A seeded Monte Carlo of refitted estimates checks that the value is the skewness seen in repeated experiments, to within simulation error.",
+  "cases": [
+    {
+      "id": "hougaard_one_phase_decay",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/hougaard_skewness.py (60-digit mpmath refits: leading-order skewness of the least-squares estimator from its first and second derivatives with respect to the data; Hougaard 1985 definition, not his closed form)",
+      "inputs": {
+        "x": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0,
+          6.0,
+          8.0,
+          10.0,
+          12.0
+        ],
+        "y": [
+          108.9,
+          82.3,
+          60.1,
+          44.6,
+          35.2,
+          27.1,
+          21.0,
+          16.4,
+          12.2,
+          11.7
+        ]
+      },
+      "settings": {
+        "model": "one_phase_decay",
+        "weighting": "None"
+      },
+      "notes": "Three-parameter exponential decay, unweighted. Tolerances: estimates approx 1e-7; g1 abs 1e-6 and rel 1e-5, because CurveBook takes the model's second derivatives by central differences with step 1e-4 * max(|theta|, 1) (observed differences at most 3.3e-7). The generator's own 80- and 100-digit runs agree to 1e-12.",
+      "assertions": [
+        {
+          "name": "Y0",
+          "expected": 109.78155994524829,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Plateau",
+          "expected": 9.2740870562004893,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "K",
+          "expected": 0.34204516576723271,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Y0.g1",
+          "expected": 0.0052303322581644801,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "Plateau.g1",
+          "expected": -0.060888385289499879,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "K.g1",
+          "expected": 0.049068894613989313,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "hougaard_4pl_unweighted",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/hougaard_skewness.py (60-digit mpmath refits: leading-order skewness of the least-squares estimator from its first and second derivatives with respect to the data; Hougaard 1985 definition, not his closed form)",
+      "inputs": {
+        "x": [
+          -9.0,
+          -8.5,
+          -8.0,
+          -7.5,
+          -7.0,
+          -6.5,
+          -6.0,
+          -5.5,
+          -5.0,
+          -9.0,
+          -8.5,
+          -8.0,
+          -7.5,
+          -7.0,
+          -6.5,
+          -6.0,
+          -5.5,
+          -5.0
+        ],
+        "y": [
+          7.9,
+          8.6,
+          19.4,
+          35.1,
+          64.8,
+          82.9,
+          95.6,
+          97.1,
+          100.6,
+          5.2,
+          10.8,
+          16.9,
+          38.4,
+          61.5,
+          86.0,
+          93.1,
+          99.5,
+          98.7
+        ]
+      },
+      "settings": {
+        "model": "log_agonist_vs_response_4pl",
+        "weighting": "None"
+      },
+      "notes": "Four-parameter log(agonist) dose-response curve with duplicate responses, unweighted. Tolerances: estimates approx 1e-7; g1 abs 1e-6 and rel 1e-5, because CurveBook takes the model's second derivatives by central differences with step 1e-4 * max(|theta|, 1) (observed differences at most 3.3e-7). The generator's own 80- and 100-digit runs agree to 1e-12.",
+      "assertions": [
+        {
+          "name": "Bottom",
+          "expected": 5.1218729670375778,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Top",
+          "expected": 100.20774928347717,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "LogEC50",
+          "expected": -7.1970972724845677,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "HillSlope",
+          "expected": 0.99774059521774661,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Bottom.g1",
+          "expected": -0.116577762164651,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "Top.g1",
+          "expected": 0.083043170823954002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "LogEC50.g1",
+          "expected": -0.019097748570550677,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "HillSlope.g1",
+          "expected": 0.11803733102048582,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "hougaard_4pl_relative_square",
+      "kind": "exact",
+      "source": "crates/fit/tests/reference/hougaard_skewness.py (60-digit mpmath refits: leading-order skewness of the least-squares estimator from its first and second derivatives with respect to the data; Hougaard 1985 definition, not his closed form)",
+      "inputs": {
+        "x": [
+          -9.0,
+          -8.5,
+          -8.0,
+          -7.5,
+          -7.0,
+          -6.5,
+          -6.0,
+          -5.5,
+          -5.0,
+          -9.0,
+          -8.5,
+          -8.0,
+          -7.5,
+          -7.0,
+          -6.5,
+          -6.0,
+          -5.5,
+          -5.0
+        ],
+        "y": [
+          7.9,
+          8.6,
+          19.4,
+          35.1,
+          64.8,
+          82.9,
+          95.6,
+          97.1,
+          100.6,
+          5.2,
+          10.8,
+          16.9,
+          38.4,
+          61.5,
+          86.0,
+          93.1,
+          99.5,
+          98.7
+        ]
+      },
+      "settings": {
+        "model": "log_agonist_vs_response_4pl",
+        "weighting": "RelativeSquare"
+      },
+      "notes": "Same data weighted by 1/Y^2 of the observed responses; the weights stay fixed when the data are perturbed, as in Hougaard's derivation for known weights. Tolerances: estimates approx 1e-7; g1 abs 1e-6 and rel 1e-5, because CurveBook takes the model's second derivatives by central differences with step 1e-4 * max(|theta|, 1) (observed differences at most 3.3e-7). The generator's own 80- and 100-digit runs agree to 1e-12.",
+      "assertions": [
+        {
+          "name": "Bottom",
+          "expected": 4.3506152495707511,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Top",
+          "expected": 100.66258457179285,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "LogEC50",
+          "expected": -7.1953871318775082,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "HillSlope",
+          "expected": 0.96765883801730956,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-07,
+            "rel_tol": 1e-07
+          }
+        },
+        {
+          "name": "Bottom.g1",
+          "expected": -0.3714401953198474,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "Top.g1",
+          "expected": 0.1766207882771153,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "LogEC50.g1",
+          "expected": 0.26377055089266788,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "HillSlope.g1",
+          "expected": 0.20590762137641663,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    }
+  ]
+}

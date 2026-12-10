@@ -5,7 +5,7 @@
 //! and generated offline prior to checking CurveBook output.
 //!
 //! Reproduce exact quotas, CDFs, moments, and per-comparison tail probabilities with:
-//! `crates/transform/tests/reference/randomization.py` (mpmath 1.3.0 at 120 digits, verified
+//! `crates/transform/tests/reference/randomization.py` (mpmath 1.4.1 at 120 digits, verified
 //! bit-for-bit identical at 80 digits) and corroborated by R 4.6.1 `stats::pbinom`/`ppois`
 //! (R 4.5.2 `stats::pbinom` / `stats::ppois`, max relative difference `4.40e-15`).
 //!
