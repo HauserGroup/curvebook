@@ -154,7 +154,7 @@ fn pdf17_embeds_truetype_font_descriptor_and_roundtrips_flate2_fontfile2() {
         expected_info.postscript_name
     );
     assert!(all_objs.contains(&expected_cid), "missing /Subtype /CIDFontType2 descendant dictionary: {expected_cid}");
-    assert!(all_objs.contains("/CIDToGIDMap /Identity"), "missing /CIDToGIDMap /Identity");
+    assert!(all_objs.contains("/CIDToGIDMap ") && !all_objs.contains("/CIDToGIDMap /Identity"), "expected /CIDToGIDMap stream reference");
     assert!(all_objs.contains("/ToUnicode "), "missing /ToUnicode reference");
 
     let expected_fd = format!(
@@ -286,19 +286,102 @@ fn rtl_arabic_and_hebrew_labels_shape_in_visual_order() {
     // Selectable mode must NEVER silently replace non-WinAnsi glyphs with `?`.
     assert!(!sel_decoded.contains('?'), "non-WinAnsi characters must never produce `?` placeholders in PDF:\n{sel_decoded}");
 
-    // Visual RTL ordering: "2026" precedes "12.5", which precedes "IC", "50", " = ", with outlined RTL glyphs between.
+    // Decode each Type0 `<hex> Tj` run together with its exact byte span inside `sel_stream` so we
+    // verify both relative visual order AND intervening vector glyph outlines between runs.
+    let tu_maps = sel_parsed.tounicode_maps_by_font_obj();
+    let page_dict = sel_parsed
+        .objects
+        .values()
+        .find_map(|b| {
+            let t = String::from_utf8_lossy(b);
+            ((t.contains("/Type /Page\n") || t.contains("/Type /Page ")) && !t.contains("/Type /Pages")).then(|| t.into_owned())
+        })
+        .expect("page dict");
+    let mut tag_to_cmap = std::collections::BTreeMap::new();
+    if let Some((_, after_font)) = page_dict.split_once("/Font <<")
+        && let Some((font_block, _)) = after_font.split_once(">>")
+    {
+        let toks: Vec<&str> = font_block.split_whitespace().collect();
+        let mut i = 0;
+        while i + 3 < toks.len() {
+            if let Some(tag) = toks[i].strip_prefix('/')
+                && toks[i + 2] == "0"
+                && toks[i + 3] == "R"
+                && let Ok(obj_id) = toks[i + 1].parse::<usize>()
+            {
+                if let Some(cmap) = tu_maps.get(&obj_id) {
+                    tag_to_cmap.insert(tag.to_owned(), cmap);
+                }
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    let mut tj_runs: Vec<(usize, usize, String)> = Vec::new();
+    let mut active_tag = String::new();
+    let mut byte_off = 0usize;
+    for line in sel_stream.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let start = byte_off;
+        let end = byte_off + line.len();
+        byte_off = end;
+        if let Some(rest) = trimmed.strip_prefix('/')
+            && trimmed.ends_with(" Tf")
+            && let Some((tag, _)) = rest.split_once(' ')
+        {
+            active_tag = tag.to_owned();
+        } else if let Some(hex_body) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix("> Tj"))
+            && let Some(cmap) = tag_to_cmap.get(&active_tag)
+        {
+            let mut decoded_run = String::new();
+            for chunk in hex_body.as_bytes().chunks(4) {
+                if let Ok(h) = std::str::from_utf8(chunk)
+                    && let Ok(cid) = u16::from_str_radix(h, 16)
+                    && let Some(s) = cmap.get(&cid)
+                {
+                    decoded_run.push_str(s);
+                }
+            }
+            tj_runs.push((start, end, decoded_run));
+        }
+    }
+    let find_run = |needle: &str, after_byte: usize| -> (usize, usize) {
+        tj_runs
+            .iter()
+            .find(|&&(s, _, ref txt)| s >= after_byte && txt == needle)
+            .map(|&(s, e, _)| (s, e))
+            .unwrap_or_else(|| panic!("expected decoded Type0 Tj run {needle:?} after byte {after_byte}; runs={tj_runs:?}"))
+    };
+
+    // In "שלום 2026" (RTL base), "2026" renders visually to the left of the outlined Hebrew glyphs.
+    let (pos_2026, end_2026) = find_run("2026", 0);
+    let (pos_12_5, end_12_5) = find_run("12.5", end_2026);
+    assert!(pos_2026 < pos_12_5, "2026 must precede 12.5 in stream order");
+    assert!(sel_stream.get(end_2026..pos_12_5).is_some_and(|s| s.contains(" m\n")), "Hebrew word after 2026 must emit vector glyph outlines");
+
+    // Between "12.5" and "IC", we have outlined Arabic glyphs for "مرحبا", then the
+    // "<b>שלום</b> <i>עולם</i>" line at y=140.0 (PDF y=120.000) containing outlined "עולם",
+    // selectable separating space, and outlined "שלום".
+    let (pos_ic, end_ic) = find_run("IC", end_12_5);
+    assert!(pos_12_5 < pos_ic, "12.5 must precede IC in stream order");
+    let mid_seg = sel_stream.get(end_12_5..pos_ic).expect("mid_seg slice");
+    let tm_rel = mid_seg.find("120.000 Tm").expect("space Tm at PDF y=120");
+    let tm_abs = end_12_5 + tm_rel;
+    let before_space = sel_stream.get(end_12_5..tm_abs).expect("before_space slice");
+    assert!(before_space.contains(" m\n"), "outlined glyphs for Arabic and italic Hebrew word must precede separating space");
+    let (pos_space, end_space) = find_run(" ", tm_abs);
+    assert!(pos_space < pos_ic, "separating space between visual RTL words must precede IC");
     assert!(
-        sel_decoded.contains("2026|")
-            && sel_decoded.contains("12.5|")
-            && sel_decoded.contains("IC|")
-            && sel_decoded.contains("50|")
-            && sel_decoded.contains(" = |"),
-        "decoded selectable RTL segments: {sel_decoded}"
+        sel_stream.get(end_space..pos_ic).is_some_and(|s| s.contains(" m\n")),
+        "bold Hebrew word must emit outlined glyphs after separating space"
     );
-    assert!(
-        sel_stream.contains("120.000 Tm") && sel_stream.contains(" m\n"),
-        "RTL stream must emit positioned selectable runs and outlined Hebrew/Arabic paths"
-    );
+
+    // In "IC<sub>50</sub> = שלום", "IC", subscript "50", and " = " stay selectable while Hebrew outlines follow.
+    let (pos_50, end_50) = find_run("50", end_ic);
+    let (pos_eq, end_eq) = find_run(" = ", end_50);
+    assert!(pos_ic < pos_50 && pos_50 < pos_eq, "IC, 50, and ' = ' must appear in visual order");
+    assert!(sel_stream.get(end_eq..).is_some_and(|s| s.contains(" m\n")), "Hebrew word after `IC_50 = ` must emit outlined glyphs");
 
     // Outlined text mode: with `TextAnchor::Start` at x=20, visual RTL reordering places `"2026"` at x=20
     // (identical to rendering `"2026"` alone) followed to the right by the 4 Hebrew glyphs.
@@ -573,6 +656,20 @@ fn pdf_selectable_invisible_midline_span_preserves_cursor_advance() {
 }
 
 fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], is_bold: bool, is_italic: bool) -> Vec<u8> {
+    let glyph_advances: Vec<u16> = entries.iter().map(|&(_, adv)| adv).collect();
+    let cmap_entries: Vec<(u16, u16)> = entries.iter().enumerate().map(|(idx, &(cp, _))| (cp, u16::try_from(idx + 1).expect("gid"))).collect();
+    build_synthetic_sfnt_ex(family, postscript, 1000, &glyph_advances, &cmap_entries, is_bold, is_italic)
+}
+
+fn build_synthetic_sfnt_ex(
+    family: &str,
+    postscript: &str,
+    units_per_em: u16,
+    glyph_advances: &[u16],
+    cmap_entries: &[(u16, u16)],
+    is_bold: bool,
+    is_italic: bool,
+) -> Vec<u8> {
     fn push_u16(buf: &mut Vec<u8>, v: u16) {
         buf.extend_from_slice(&v.to_be_bytes());
     }
@@ -588,11 +685,11 @@ fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], 
         }
     }
 
-    let num_glyphs = u16::try_from(entries.len() + 1).expect("glyph count");
+    let num_glyphs = u16::try_from(glyph_advances.len() + 1).expect("glyph count");
     let mut head = vec![0u8; 54];
     put(&mut head, 0, &0x0001_0000u32.to_be_bytes());
     put(&mut head, 12, &0x5F0F_3CF5u32.to_be_bytes());
-    put(&mut head, 18, &1000u16.to_be_bytes());
+    put(&mut head, 18, &units_per_em.to_be_bytes());
     put(&mut head, 36, &0i16.to_be_bytes());
     put(&mut head, 38, &(-200i16).to_be_bytes());
     put(&mut head, 40, &900i16.to_be_bytes());
@@ -614,9 +711,9 @@ fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], 
     put(&mut maxp, 8, &1u16.to_be_bytes());
 
     let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
-    push_u16(&mut hmtx, 500);
+    push_u16(&mut hmtx, units_per_em / 2);
     push_i16(&mut hmtx, 0);
-    for &(_, adv) in entries {
+    for &adv in glyph_advances {
         push_u16(&mut hmtx, adv);
         push_i16(&mut hmtx, 20);
     }
@@ -624,7 +721,7 @@ fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], 
     let mut glyf = Vec::new();
     let mut loca = Vec::with_capacity((usize::from(num_glyphs) + 1) * 2);
     push_u16(&mut loca, 0);
-    for _ in entries {
+    for _ in glyph_advances {
         push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("loca"));
         for v in [1i16, 10, 0, 500, 700] {
             push_i16(&mut glyf, v);
@@ -640,7 +737,7 @@ fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], 
     }
     push_u16(&mut loca, u16::try_from(glyf.len() / 2).expect("loca end"));
 
-    let seg_count = u16::try_from(entries.len() + 1).expect("seg count");
+    let seg_count = u16::try_from(cmap_entries.len() + 1).expect("seg count");
     let seg_count_x2 = seg_count * 2;
     let mut search_range = 2u16;
     let mut entry_selector = 0u16;
@@ -657,18 +754,17 @@ fn build_synthetic_sfnt(family: &str, postscript: &str, entries: &[(u16, u16)], 
     push_u16(&mut sub4, search_range);
     push_u16(&mut sub4, entry_selector);
     push_u16(&mut sub4, range_shift);
-    for &(cp, _) in entries {
+    for &(cp, _) in cmap_entries {
         push_u16(&mut sub4, cp);
     }
     push_u16(&mut sub4, 0xFFFF);
     push_u16(&mut sub4, 0);
-    for &(cp, _) in entries {
+    for &(cp, _) in cmap_entries {
         push_u16(&mut sub4, cp);
     }
     push_u16(&mut sub4, 0xFFFF);
-    for (idx, &(cp, _)) in entries.iter().enumerate() {
-        let gid = i32::try_from(idx + 1).expect("gid");
-        let delta = u16::try_from((gid - i32::from(cp)).rem_euclid(65_536)).expect("delta");
+    for &(cp, gid) in cmap_entries {
+        let delta = u16::try_from((i32::from(gid) - i32::from(cp)).rem_euclid(65_536)).expect("delta");
         push_u16(&mut sub4, delta);
     }
     push_u16(&mut sub4, 1);
@@ -1025,7 +1121,8 @@ fn r32_2_unicode_type0_cidfont_tounicode_multipage_and_four_styles() {
     assert_eq!(all_objs.matches("/Subtype /Type0").count(), 4, "all 4 used styles must emit /Subtype /Type0");
     assert_eq!(all_objs.matches("/Subtype /CIDFontType2").count(), 4, "all 4 used styles must emit /Subtype /CIDFontType2");
     assert_eq!(all_objs.matches("/Encoding /Identity-H").count(), 4);
-    assert_eq!(all_objs.matches("/CIDToGIDMap /Identity").count(), 4);
+    assert_eq!(all_objs.matches("/CIDToGIDMap ").count(), 4);
+    assert!(!all_objs.contains("/CIDToGIDMap /Identity"), "Type0 faces must emit stream /CIDToGIDMap, not /Identity");
     assert_eq!(parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count(), 4, "all 4 /FontFile2 streams present");
 
     let p1_stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("p1 stream");
@@ -1053,7 +1150,7 @@ fn r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction() {
         return;
     }
 
-    const SAMPLE: &str = "α-synuclein β ≤ 5 µM ± 2 Ω Δ χ ∞ ≈ ≠ ≥ ° × ÷";
+    const SAMPLE: &str = "α-synuclein β ≤ 5 µM (μ) ± 2 Ω Δ χ ∞ ≈ ≠ ≥ ° × ÷";
     let mut scene = ChartScene::new("r32-2-liberation", "Liberation Sans Unicode PDF", 480.0, 180.0, Some(Rgba8::WHITE));
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain(SAMPLE),
@@ -1080,7 +1177,7 @@ fn r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction() {
     assert!(all_objs.contains("/Subtype /Type0") && all_objs.contains("/Subtype /CIDFontType2") && all_objs.contains("/Encoding /Identity-H"));
 
     let decoded = parsed.decode_page_text(0);
-    assert!(decoded.contains("α-synuclein β ≤ 5 µM ± 2 Ω"), "ToUnicode CMap must decode staged PDF text:\n{decoded}");
+    assert!(decoded.contains("α-synuclein β ≤ 5 \u{00B5}M (\u{03BC}) ± 2 Ω"), "ToUnicode CMap must decode staged PDF text:\n{decoded}");
 
     // If poppler's `pdftotext` is installed, verify real external text extraction!
     if let Ok(check) = std::process::Command::new("pdftotext").arg("-v").output()
@@ -1093,9 +1190,144 @@ fn r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction() {
         assert!(out.status.success(), "pdftotext failed: {}", String::from_utf8_lossy(&out.stderr));
         let extracted = String::from_utf8_lossy(&out.stdout);
         assert!(
-            extracted.contains("α-synuclein β ≤ 5 µM ± 2 Ω"),
-            "pdftotext must extract exact Unicode string from staged Liberation Sans PDF; got:\n{extracted}"
+            extracted.contains("α-synuclein β ≤ 5 \u{00B5}M (\u{03BC}) ± 2 Ω"),
+            "pdftotext must extract exact Unicode string (preserving both U+00B5 and U+03BC) from staged Liberation Sans PDF; got:\n{extracted}"
         );
     }
 }
->>>>>>> 56a2c259 (Emit whole-font Type0 CIDFontType2 and ToUnicode CMap for Unicode PDFs (R32.2))
+
+#[test]
+fn r32_2_shared_glyph_preserves_distinct_micro_and_greek_mu_across_pages() {
+    use curvebook_pdf::render_pdf_pages_with_typography;
+    use curvebook_text::ExportTypography;
+
+    // Synthetic font where BOTH U+00B5 ('µ' MICRO SIGN) and U+03BC ('μ' GREEK SMALL LETTER MU)
+    // map to the exact same TrueType GID (GID 3).
+    let glyph_advances = [278u16, 600, 580, 722]; // GID 1=' ', GID 2='5', GID 3=shared µ/μ, GID 4='M'
+    let cmap_entries = [(0x0020u16, 1u16), (0x0035, 2), (0x004D, 4), (0x00B5, 3), (0x03BC, 3)];
+    let font_bytes = build_synthetic_sfnt_ex("SharedMu", "SharedMu-Regular", 1000, &glyph_advances, &cmap_entries, false, false);
+    let typo = ExportTypography::with_custom_ttf(&font_bytes).expect("shared mu ttf").without_fallbacks();
+
+    let mut page1 = ChartScene::new("shared-mu-p1", "Page 1", 320.0, 120.0, Some(Rgba8::WHITE));
+    page1.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("5 \u{00B5}M 5 \u{03BC}M"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let mut page2 = ChartScene::new("shared-mu-p2", "Page 2", 320.0, 120.0, Some(Rgba8::WHITE));
+    page2.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("5 \u{03BC}M 5 \u{00B5}M"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf_pages_with_typography(&[page1, page2], &PdfExportOptions::default(), &typo, None).expect("render shared-glyph PDF");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse shared-glyph PDF");
+
+    // Verify /CIDToGIDMap stream maps two distinct CIDs to the same GID (3).
+    let cid_dict = parsed
+        .objects
+        .values()
+        .find_map(|b| {
+            let s = String::from_utf8_lossy(b);
+            s.contains("/Subtype /CIDFontType2").then(|| s.into_owned())
+        })
+        .expect("CIDFontType2 dict");
+    let ctg_after = cid_dict.split_once("/CIDToGIDMap ").expect("CIDToGIDMap ref").1;
+    let ctg_id: usize = ctg_after.split_whitespace().next().expect("ctg id").parse().expect("ctg id int");
+    let (_, _, ctg_bytes) = parsed.streams.iter().find(|(id, _, _)| *id == ctg_id).expect("CIDToGIDMap stream");
+    assert_eq!(ctg_bytes.len() % 2, 0);
+    assert_eq!(&ctg_bytes[0..2], &[0x00, 0x00], "CID 0 must map to GID 0");
+    let gids_mapped_to_3: Vec<usize> =
+        ctg_bytes.as_chunks::<2>().0.iter().enumerate().skip(1).filter_map(|(cid, &pair)| (u16::from_be_bytes(pair) == 3).then_some(cid)).collect();
+    assert_eq!(gids_mapped_to_3.len(), 2, "expected 2 distinct CIDs pointing to shared GID 3, got: {gids_mapped_to_3:?}");
+
+    // Verify CMap decoding preserves BOTH distinct scalars across both pages.
+    let p1_text = parsed.decode_page_text(0);
+    let p2_text = parsed.decode_page_text(1);
+    assert!(p1_text.contains("5 \u{00B5}M 5 \u{03BC}M"), "page 1 must preserve both U+00B5 and U+03BC: {p1_text:?}");
+    assert!(p2_text.contains("5 \u{03BC}M 5 \u{00B5}M"), "page 2 must preserve both U+03BC and U+00B5: {p2_text:?}");
+
+    // Verify external `/usr/bin/pdftotext` (or PATH `pdftotext`) preserves BOTH distinct characters!
+    let pdftotext_bin = if std::path::Path::new("/usr/bin/pdftotext").is_file() { "/usr/bin/pdftotext" } else { "pdftotext" };
+    if let Ok(check) = std::process::Command::new(pdftotext_bin).arg("-v").output()
+        && (check.status.success() || !check.stderr.is_empty())
+    {
+        let tmp = std::env::temp_dir().join(format!("cb-r32-2-shared-mu-{}.pdf", std::process::id()));
+        std::fs::write(&tmp, &pdf).expect("write temp pdf for pdftotext");
+        let out = std::process::Command::new(pdftotext_bin).arg(&tmp).arg("-").output().expect("run pdftotext");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.status.success(), "pdftotext failed: {}", String::from_utf8_lossy(&out.stderr));
+        let extracted = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            extracted.contains("5 \u{00B5}M 5 \u{03BC}M") && extracted.contains("5 \u{03BC}M 5 \u{00B5}M"),
+            "pdftotext must preserve both U+00B5 and U+03BC across pages; got: {extracted:?}"
+        );
+    }
+}
+
+#[test]
+fn r32_2_fractional_w_advances_match_pdf_placement_without_drift() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::ExportTypography;
+
+    // 2048-UPEM SFNT font with 1025-unit advance for 'A' -> 1025 / 2048 * 1000 = 500.48828125.
+    // Over 256 characters at 12 pt, integer rounding to 500 would drift by ~1.5 pt!
+    let font_bytes = build_synthetic_sfnt_ex("FracAdv", "FracAdv-Regular", 2048, &[1025], &[(u16::from(b'A'), 1)], false, false);
+    let typo = ExportTypography::with_custom_ttf(&font_bytes).expect("frac adv ttf").without_fallbacks();
+
+    const RUN_LEN: usize = 256;
+    const FONT_SIZE_PT: f64 = 12.0;
+    const ANCHOR_X: f64 = 1800.0;
+    let run = "A".repeat(RUN_LEN);
+
+    let mut scene = ChartScene::new("frac-adv", "Fractional Advance", 2000.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(&run),
+        anchor_pt: PointPt::new(ANCHOR_X, 60.0),
+        anchor: TextAnchor::End,
+        font_size_pt: FONT_SIZE_PT,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf_with_typography(&scene, &PdfExportOptions::default(), &typo, None).expect("render frac-adv PDF");
+    let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse frac-adv PDF");
+
+    // Extract the emitted /W width for CID 1 ('A').
+    let cid_dict = parsed
+        .objects
+        .values()
+        .find_map(|b| {
+            let s = String::from_utf8_lossy(b);
+            s.contains("/Subtype /CIDFontType2").then(|| s.into_owned())
+        })
+        .expect("CIDFontType2 dict");
+    let w_section = cid_dict.split_once("/W [").expect("/W array").1.split_once("] >>").expect("end of /W").0;
+    // Format is "1 [500.488]"
+    let w_val_str = w_section.split_once('[').expect("w open").1.split_once(']').expect("w close").0.trim();
+    let emitted_w_1000: f64 = w_val_str.parse().expect("parse fractional /W value");
+    assert!(
+        (emitted_w_1000 - 500.488).abs() < 1e-6,
+        "expected fractional /W width ~500.488 for 1025/2048 advance, got {w_val_str:?} in /W [{w_section}]"
+    );
+
+    // Extract the emitted Tm x-coordinate for TextAnchor::End at ANCHOR_X.
+    let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
+    let tm_line = stream.lines().find(|l| l.ends_with(" Tm")).expect("Tm line");
+    let tm_tokens: Vec<&str> = tm_line.split_whitespace().collect();
+    let tm_x: f64 = tm_tokens[4].parse().expect("parse Tm x");
+    let pdf_cursor_width_pt = ANCHOR_X - tm_x;
+    let viewer_painted_width_pt = (emitted_w_1000 / 1000.0) * FONT_SIZE_PT * (RUN_LEN as f64);
+
+    assert!(
+        (viewer_painted_width_pt - pdf_cursor_width_pt).abs() < 0.01,
+        "PDF /W painted width ({viewer_painted_width_pt:.4} pt) drifted from cursor/anchor width ({pdf_cursor_width_pt:.4} pt)"
+    );
+}

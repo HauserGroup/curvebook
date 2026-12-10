@@ -14,8 +14,8 @@ use curvebook_text::{
 };
 
 use super::fonts::{
-    EmbeddedPdfFonts, PdfFontId, PdfTextEncoding, PreparedPdfSegment, PreparedSpan, effective_span_font_size, prepare_selectable_span,
-    write_pdf_bytes_literal,
+    EmbeddedFaceUsage, EmbeddedPdfFonts, PdfFontId, PdfTextEncoding, PreparedPdfSegment, PreparedSpan, effective_span_font_size,
+    prepare_selectable_span, write_pdf_bytes_literal,
 };
 use super::images::PdfImageRegistry;
 use super::{
@@ -23,10 +23,12 @@ use super::{
     rect_to_pdf_box,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn encode_page_stream<'a, 'b>(
     scene: &'a ChartScene,
     options: &'b PdfExportOptions,
     embedded_fonts: &'b EmbeddedPdfFonts<'b>,
+    doc_face_usage: &'b mut [EmbeddedFaceUsage],
     typography: &'b ExportTypography,
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
@@ -41,6 +43,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
         outline_text: options.outline_text,
         options,
         embedded_fonts,
+        doc_face_usage,
         typography,
         fallbacks,
         images,
@@ -93,6 +96,7 @@ struct StreamCtx<'a, 'b> {
     outline_text: bool,
     options: &'b PdfExportOptions,
     embedded_fonts: &'b EmbeddedPdfFonts<'b>,
+    doc_face_usage: &'b mut [EmbeddedFaceUsage],
     typography: &'b ExportTypography,
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
@@ -508,14 +512,9 @@ impl<'a> StreamCtx<'a, '_> {
             return Ok(());
         }
         self.used.fonts.insert(font);
-        if let Some(face_idx) = self.embedded_fonts.face_index_for_font_id(font) {
+        let embedded_face_idx = self.embedded_fonts.face_index_for_font_id(font);
+        if let Some(face_idx) = embedded_face_idx {
             self.used.embedded_faces.insert(face_idx);
-            if let PdfTextEncoding::IdentityGids(gids) = encoding {
-                let usage = self.used.embedded_face_usage.entry(face_idx).or_default();
-                for &(gid, w_1000, ch) in gids {
-                    usage.record(gid, w_1000, ch);
-                }
-            }
         }
         if state.in_text_block && style.color.a != state.active_alpha {
             self.close_selectable_block(state);
@@ -570,9 +569,13 @@ impl<'a> StreamCtx<'a, '_> {
                 self.buf.push_str(" Tj\n");
             }
             PdfTextEncoding::IdentityGids(gids) => {
+                let usage = embedded_face_idx
+                    .and_then(|idx| self.doc_face_usage.get_mut(idx))
+                    .ok_or_else(|| PdfError::InvalidScene { message: String::from("missing embedded font CID table for Type0 text run") })?;
                 self.buf.push('<');
-                for &(gid, _, _) in gids {
-                    let _ = write!(self.buf, "{gid:04X}");
+                for &(gid, w_1000, ch) in gids {
+                    let cid = usage.allocate(gid, w_1000, ch)?;
+                    let _ = write!(self.buf, "{cid:04X}");
                 }
                 self.buf.push_str("> Tj\n");
             }

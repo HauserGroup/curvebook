@@ -101,44 +101,83 @@ impl EmbeddedTrueTypeFace<'_> {
         self.precompressed
     }
 
-    /// Look up the TrueType glyph ID, advance width in ems, and 1000-unit PDF `/W` width for `ch`.
+    /// Look up the TrueType glyph ID, quantized advance width in ems, and 1000-unit PDF `/W` width
+    /// (rounded to 3 decimal places in glyph space) for `ch`.
+    ///
+    /// Both PDF `/W` entries and cursor/anchor placement use the exact same quantized width so
+    /// layout never drifts from PDF viewer glyph painting across long runs.
     /// Returns `None` when `ch` is unmapped (`.notdef` / GID 0) in this face's Unicode `cmap`.
-    pub(super) fn lookup_unicode_glyph(&self, ch: char) -> Option<(u16, f64, u32)> {
+    pub(super) fn lookup_unicode_glyph(&self, ch: char) -> Option<(u16, f64, f64)> {
         let ttf = TrueTypeFont::parse(self.raw_bytes)?;
         let gid = ttf.glyph_id(ch)?;
         let adv_em = ttf.advance_em_for_gid(gid)?;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let w_1000 = (adv_em * 1000.0).round().clamp_or_lo(0.0, 65_535.0) as u32;
-        Some((gid, adv_em, w_1000))
+        let w_1000 = quantize_pdf_width_1000(adv_em);
+        Some((gid, w_1000 / 1000.0, w_1000))
     }
 
     /// Default 1000-unit advance width (`/DW`) for CIDFontType2 (`.notdef` advance or `556` fallback).
-    pub(super) fn default_width_1000(&self) -> u32 {
-        TrueTypeFont::parse(self.raw_bytes).and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556, |adv_em| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                (adv_em * 1000.0).round().clamp_or_lo(0.0, 65_535.0) as u32
-            }
-        })
+    pub(super) fn default_width_1000(&self) -> f64 {
+        TrueTypeFont::parse(self.raw_bytes).and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556.0, quantize_pdf_width_1000)
     }
 }
 
-/// Per-face glyph usage recorded across pages for emitting `/W` and `/ToUnicode` (`R32.2`).
-#[derive(Default)]
+fn quantize_pdf_width_1000(adv_em: f64) -> f64 {
+    ((adv_em * 1000.0).clamp_or_lo(0.0, 65_535.0) * 1000.0).round() / 1000.0
+}
+
+fn format_pdf_width_1000(out: &mut String, w_1000: f64) {
+    let millis = (w_1000 * 1000.0).round();
+    if !millis.is_finite() || millis <= 0.0 {
+        out.push('0');
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = millis as u64;
+    let int_part = m / 1000;
+    let frac_part = m % 1000;
+    if frac_part == 0 {
+        let _ = write!(out, "{int_part}");
+    } else if frac_part.is_multiple_of(100) {
+        let _ = write!(out, "{int_part}.{}", frac_part / 100);
+    } else if frac_part.is_multiple_of(10) {
+        let _ = write!(out, "{int_part}.{:02}", frac_part / 10);
+    } else {
+        let _ = write!(out, "{int_part}.{frac_part:03}");
+    }
+}
+
+/// Per-face CID allocation recorded across pages for emitting `/CIDToGIDMap`, `/W`, and
+/// `/ToUnicode` (`R32.2`).
+///
+/// Sequential 16-bit CIDs starting at `1` are keyed by `(gid, char)` so distinct Unicode scalars
+/// sharing a single TrueType glyph (such as `µ` U+00B5 and `μ` U+03BC) receive distinct CIDs,
+/// map to the same GID in `/CIDToGIDMap`, and preserve their exact Unicode scalar in `/ToUnicode`.
 pub(super) struct EmbeddedFaceUsage {
-    /// Sorted map from TrueType GID -> `(width_1000, first_seen_unicode_scalar)`.
-    pub(super) gid_map: BTreeMap<u16, (u32, char)>,
+    key_to_cid: BTreeMap<(u16, char), u16>,
+    /// Sorted map from allocated `cid` (`>= 1`) -> `(gid, width_1000, unicode_scalar)`.
+    pub(super) cid_map: BTreeMap<u16, (u16, f64, char)>,
+    next_cid: u16,
+}
+
+impl Default for EmbeddedFaceUsage {
+    fn default() -> Self {
+        Self { key_to_cid: BTreeMap::new(), cid_map: BTreeMap::new(), next_cid: 1 }
+    }
 }
 
 impl EmbeddedFaceUsage {
-    pub(super) fn record(&mut self, gid: u16, width_1000: u32, ch: char) {
-        self.gid_map.entry(gid).or_insert((width_1000, ch));
-    }
-
-    pub(super) fn merge_from(&mut self, other: &Self) {
-        for (&gid, &entry) in &other.gid_map {
-            self.gid_map.entry(gid).or_insert(entry);
+    pub(super) fn allocate(&mut self, gid: u16, width_1000: f64, ch: char) -> Result<u16, PdfError> {
+        if let Some(&cid) = self.key_to_cid.get(&(gid, ch)) {
+            return Ok(cid);
         }
+        if self.next_cid == 0 {
+            return Err(PdfError::ResourceLimit { message: String::from("embedded PDF font exceeded 65,535 distinct (glyph, Unicode) CID entries") });
+        }
+        let cid = self.next_cid;
+        self.next_cid = self.next_cid.wrapping_add(1);
+        self.key_to_cid.insert((gid, ch), cid);
+        self.cid_map.insert(cid, (gid, width_1000, ch));
+        Ok(cid)
     }
 }
 
@@ -365,11 +404,26 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
     resolve_embedded_pdf_fonts_uncached(typography, max_raw_bytes)
 }
 
+/// Build the raw big-endian `/CIDToGIDMap` stream (ISO 32000-1 §9.7.4.2) of `2 * (max_cid + 1)`
+/// bytes where entry `cid` holds the 2-byte big-endian TrueType GID (CID 0 -> GID 0).
+pub(super) fn build_cid_to_gid_map(usage: &EmbeddedFaceUsage) -> Vec<u8> {
+    let max_cid = usage.cid_map.keys().next_back().copied().unwrap_or(0);
+    let entry_count = usize::from(max_cid) + 1;
+    let mut bytes = vec![0u8; entry_count * 2];
+    for (&cid, &(gid, _, _)) in &usage.cid_map {
+        let offset = usize::from(cid) * 2;
+        if let Some(dst) = bytes.get_mut(offset..offset + 2) {
+            dst.copy_from_slice(&gid.to_be_bytes());
+        }
+    }
+    bytes
+}
+
 /// Build the uncompressed Adobe `/ToUnicode` CMap stream (ISO 32000-1 §9.10.3) mapping every used
-/// 2-byte big-endian GID (`<GGGG>`) to its UTF-16BE Unicode scalar value(s) (`<UUUU>` / surrogate
+/// 2-byte big-endian CID (`<CCCC>`) to its UTF-16BE Unicode scalar value(s) (`<UUUU>` / surrogate
 /// pair for non-BMP), chunked into `<= 100` entries per `beginbfchar` block.
 pub(super) fn build_tounicode_cmap(usage: &EmbeddedFaceUsage) -> String {
-    let mut cmap = String::with_capacity(512 + usage.gid_map.len() * 18);
+    let mut cmap = String::with_capacity(512 + usage.cid_map.len() * 18);
     cmap.push_str(
         "/CIDInit /ProcSet findresource begin\n\
          12 dict begin\n\
@@ -381,13 +435,13 @@ pub(super) fn build_tounicode_cmap(usage: &EmbeddedFaceUsage) -> String {
          <0000> <FFFF>\n\
          endcodespacerange\n",
     );
-    let entries: Vec<(u16, char)> = usage.gid_map.iter().map(|(&gid, &(_, ch))| (gid, ch)).collect();
+    let entries: Vec<(u16, char)> = usage.cid_map.iter().map(|(&cid, &(_, _, ch))| (cid, ch)).collect();
     for chunk in entries.chunks(100) {
         let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
-        for &(gid, ch) in chunk {
+        for &(cid, ch) in chunk {
             let mut utf16 = [0u16; 2];
             let units = ch.encode_utf16(&mut utf16);
-            let _ = write!(cmap, "<{gid:04X}> <");
+            let _ = write!(cmap, "<{cid:04X}> <");
             for &u in units.iter() {
                 let _ = write!(cmap, "{u:04X}");
             }
@@ -405,20 +459,22 @@ pub(super) fn build_tounicode_cmap(usage: &EmbeddedFaceUsage) -> String {
 }
 
 fn format_cid_widths_array(usage: &EmbeddedFaceUsage) -> String {
-    let mut out = String::with_capacity(usage.gid_map.len() * 8 + 4);
-    let mut iter = usage.gid_map.iter().peekable();
+    let mut out = String::with_capacity(usage.cid_map.len() * 10 + 4);
+    let mut iter = usage.cid_map.iter().peekable();
     let mut first_run = true;
-    while let Some((&start_gid, &(first_w, _))) = iter.next() {
+    while let Some((&start_cid, &(_, first_w, _))) = iter.next() {
         if !first_run {
             out.push(' ');
         }
         first_run = false;
-        let _ = write!(out, "{start_gid} [{first_w}");
-        let mut prev_gid = start_gid;
-        while let Some(&(&next_gid, &(next_w, _))) = iter.peek() {
-            if next_gid == prev_gid.saturating_add(1) {
-                let _ = write!(out, " {next_w}");
-                prev_gid = next_gid;
+        let _ = write!(out, "{start_cid} [");
+        format_pdf_width_1000(&mut out, first_w);
+        let mut prev_cid = start_cid;
+        while let Some(&(&next_cid, &(_, next_w, _))) = iter.peek() {
+            if next_cid == prev_cid.saturating_add(1) {
+                out.push(' ');
+                format_pdf_width_1000(&mut out, next_w);
+                prev_cid = next_cid;
                 let _ = iter.next();
             } else {
                 break;
@@ -436,18 +492,21 @@ pub(super) struct Type0FontObjIds {
     pub(super) cid_id: usize,
     pub(super) desc_id: usize,
     pub(super) stream_id: usize,
+    pub(super) cid_to_gid_id: usize,
     pub(super) tounicode_id: usize,
 }
 
-/// Emit the 5 PDF objects for a whole-font composite `Type0` / `CIDFontType2` TrueType face
-/// (`Type0` Font, `CIDFontType2` descendant, `FontDescriptor`, compressed `FontFile2`, and
-/// compressed `ToUnicode` CMap).
+/// Emit the 6 PDF objects for a whole-font composite `Type0` / `CIDFontType2` TrueType face
+/// (`Type0` Font, `CIDFontType2` descendant, `FontDescriptor`, compressed `FontFile2`, compressed
+/// `CIDToGIDMap`, and compressed `ToUnicode` CMap).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn write_type0_truetype_font_objects(
     pdf: &mut Vec<u8>,
     offsets: &mut [usize],
     face: &EmbeddedTrueTypeFace<'_>,
     usage: &EmbeddedFaceUsage,
     compressed_font_bytes: &[u8],
+    compressed_cid_to_gid_bytes: &[u8],
     compressed_tounicode_bytes: &[u8],
     ids: Type0FontObjIds,
 ) {
@@ -460,11 +519,12 @@ pub(super) fn write_type0_truetype_font_objects(
     );
     write_pdf_obj(pdf, offsets, ids.type0_id, type0_dict.as_bytes());
 
-    let default_w = face.default_width_1000();
+    let mut default_w_str = String::with_capacity(12);
+    format_pdf_width_1000(&mut default_w_str, face.default_width_1000());
     let widths_str = format_cid_widths_array(usage);
     let cid_dict = format!(
-        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /CIDToGIDMap /Identity /DW {} /W [{}] >>\n",
-        ps_name, ids.desc_id, default_w, widths_str
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /CIDToGIDMap {} 0 R /DW {} /W [{}] >>\n",
+        ps_name, ids.desc_id, ids.cid_to_gid_id, default_w_str, widths_str
     );
     write_pdf_obj(pdf, offsets, ids.cid_id, cid_dict.as_bytes());
 
@@ -480,6 +540,9 @@ pub(super) fn write_type0_truetype_font_objects(
 
     let font_header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_font_bytes.len(), face.raw_bytes().len());
     write_pdf_stream_obj(pdf, offsets, ids.stream_id, &font_header, compressed_font_bytes);
+
+    let ctg_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_cid_to_gid_bytes.len());
+    write_pdf_stream_obj(pdf, offsets, ids.cid_to_gid_id, &ctg_header, compressed_cid_to_gid_bytes);
 
     let cmap_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_tounicode_bytes.len());
     write_pdf_stream_obj(pdf, offsets, ids.tounicode_id, &cmap_header, compressed_tounicode_bytes);
@@ -531,9 +594,9 @@ impl PdfFontId {
 pub(super) enum PdfTextEncoding {
     /// Standard-14 Type1 single-byte string (WinAnsi or Symbol), emitted as `(...) Tj`.
     SingleByte(Vec<u8>),
-    /// Composite Type0 `/Identity-H` 2-byte big-endian GIDs, emitted as `<GGGG...> Tj`,
-    /// carrying `(gid, width_1000, unicode_char)` for `/W` and `/ToUnicode`.
-    IdentityGids(Vec<(u16, u32, char)>),
+    /// Composite Type0 `/Identity-H` 2-byte big-endian CIDs, emitted as `<CCCC...> Tj`,
+    /// carrying `(gid, width_1000, unicode_char)` for `/CIDToGIDMap`, `/W`, and `/ToUnicode`.
+    IdentityGids(Vec<(u16, f64, char)>),
 }
 
 impl PdfTextEncoding {
@@ -637,7 +700,7 @@ fn push_pdf_segment_byte(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, by
     }
 }
 
-fn push_pdf_segment_gid(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, gid: u16, w_1000: u32, ch: char, char_width_pt: f64) {
+fn push_pdf_segment_gid(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, gid: u16, w_1000: f64, ch: char, char_width_pt: f64) {
     if let Some(SpanPdfSegment::PdfText { font: prev_font, encoding: PdfTextEncoding::IdentityGids(gids), width_pt }) = segments.last_mut()
         && *prev_font == font
     {
