@@ -3,12 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use curvebook_doc::ErrorCode;
-use curvebook_engine::services::command_step_writes_filesystem;
+use curvebook_engine::services::{command_step_writes_filesystem, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, Session};
 use serde_json::{Map, Value, json};
 
-use super::dispatch::{build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result};
-use super::{McpServerState, ToolCallError, ToolCallResult};
+use super::batch::{
+    MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result,
+};
+use super::{MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult};
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
 use crate::ui_catalog::UI_COMMANDS;
@@ -124,7 +126,9 @@ pub(super) fn execute_live_command_batch(
         }
     }
 
+    let total = items.len() as u64;
     let commands_json: Vec<Value> = items.iter().map(|(cmd_id, params)| json!({ "command_id": cmd_id, "params": params })).collect();
+    state.emit_progress(0, Some(total), Some("batch:start"));
 
     match state.send_live_control("command.batch", json!({ "atomic": atomic, "commands": commands_json })) {
         Ok(remote) => {
@@ -133,11 +137,31 @@ pub(super) fn execute_live_command_batch(
             if let Some(entries) = raw_results {
                 push_normalized_live_batch_entries(entries, &items, &mut outcomes);
             }
-            ToolCallResult::ok_json(&json!({
+            let count = outcomes.len();
+            state.emit_progress(count as u64, Some(total), Some("batch:done"));
+            let envelope = json!({
                 "atomic": atomic,
-                "count": outcomes.len(),
+                "count": count,
                 "results": outcomes,
-            }))
+            });
+            if let Some(res) = ToolCallResult::ok_json_bounded(envelope, MAX_MCP_BATCH_RESULT_BYTES, MAX_TOOL_RESULT_WIRE_BYTES)? {
+                return Ok(res);
+            }
+            let payload = StructuredErrorPayload::new(
+                ErrorCode::ResourceLimit,
+                format!(
+                    "live command_batch response exceeds maximum MCP budget ({MAX_MCP_BATCH_RESULT_BYTES} bytes raw / {MAX_TOOL_RESULT_WIRE_BYTES} bytes wire)"
+                ),
+            )
+            .with_remediation("Split the batch into smaller chunks or write large artifacts to a guarded `path` with `return_bytes: false`.")
+            .with_details(json!({
+                "atomic": atomic,
+                "count": count,
+                "live_attach": true,
+                "max_batch_result_bytes": MAX_MCP_BATCH_RESULT_BYTES,
+                "max_wire_bytes": MAX_TOOL_RESULT_WIRE_BYTES,
+            }));
+            Ok(errors::result_from_payload(&payload))
         }
         Err(err_payload) => {
             let parsed_header = parse_batch_failure_header(&err_payload.message);
@@ -221,16 +245,23 @@ pub(super) fn execute_live_command_batch(
             if let Some(completed_entries) = err_payload.details.as_ref().and_then(|d| d.get("completed_results")).and_then(Value::as_array) {
                 push_normalized_live_batch_entries(completed_entries, &items, &mut step_results);
             }
-            step_results.push(json!({
+            let failed_entry = json!({
                 "index": failed_index,
                 "ok": false,
                 "command_id": failed_command_id,
                 "error": err_payload.message,
                 "code": err_payload.code,
-            }));
+            });
+            step_results.push(failed_entry.clone());
             extra.insert(String::from("completed"), json!(fs_scan_len));
+            let mut compact_extra = extra.clone();
             extra.insert(String::from("results"), Value::Array(step_results));
-            Ok(errors::result_from_payload_with_extra(&err_payload, extra))
+            let res = errors::result_from_payload_with_extra(&err_payload, extra);
+            if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some() {
+                return Ok(res);
+            }
+            compact_extra.insert(String::from("results"), Value::Array(vec![failed_entry]));
+            Ok(errors::result_from_payload_with_extra(&err_payload, compact_extra))
         }
     }
 }
@@ -271,11 +302,13 @@ pub(super) const fn is_attached(state: &McpServerState) -> bool {
 
 pub(super) mod live_control {
     use std::ffi::OsString;
-    use std::io::{BufRead, BufReader, Read, Write};
+    #[cfg(test)]
+    use std::io::Read;
+    use std::io::{self, BufRead, BufReader, Write};
     use std::net::{SocketAddr, TcpStream};
     #[cfg(test)]
     use std::path::PathBuf;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use curvebook_doc::ErrorCode;
     use curvebook_engine::EngineError;
@@ -289,6 +322,8 @@ pub(super) mod live_control {
     const HEAVY_IO_TIMEOUT: Duration = Duration::from_secs(120);
     const MIN_CONFIGURED_IO_TIMEOUT_MS: u64 = 100;
     const MAX_CONFIGURED_IO_TIMEOUT_MS: u64 = 600_000;
+    /// Proactively recycle idle pooled sockets below the server's `2s` `CONTROL_CLIENT_IDLE_TIMEOUT`.
+    pub(crate) const POOL_IDLE_RECYCLE: Duration = Duration::from_millis(1_500);
     pub(crate) const MAX_CONTROL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
     const MAX_CONTROL_TOKEN_BYTES: usize = 512;
     const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 1024;
@@ -432,24 +467,314 @@ pub(super) mod live_control {
         Ok(Some(tok))
     }
 
-    pub fn send_control_detailed_with_token(port: u16, token: Option<&str>, method: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
+    /// Persistent keep-alive loopback control connection with upfront `"auth"` handshake and
+    /// proactive idle recycling (`POOL_IDLE_RECYCLE < 2s` server timeout).
+    pub(crate) struct PooledControlConnection {
+        port: u16,
+        stream: TcpStream,
+        reader: BufReader<TcpStream>,
+        last_used: Instant,
+        next_req_seq: u64,
+        authenticated_token: Option<String>,
+    }
+
+    enum SendRpcError {
+        PreWriteIo(StructuredErrorPayload),
+        PreReadReset(StructuredErrorPayload),
+        PostWriteIo(StructuredErrorPayload),
+        Protocol(StructuredErrorPayload),
+        Application(StructuredErrorPayload),
+    }
+
+    enum ReadLineError {
+        /// Peer reset the connection before any response bytes arrived (RFC 1122 §4.2.2.13:
+        /// peer closed before reading our request, e.g., idle timeout or one-shot server).
+        PreReadReset(String),
+        /// Clean EOF before any response bytes arrived (peer may have read the request).
+        Eof(String),
+        Io(String),
+        Oversized(String),
+    }
+
+    impl ReadLineError {
+        fn into_message(self) -> String {
+            match self {
+                Self::PreReadReset(msg) | Self::Eof(msg) | Self::Io(msg) | Self::Oversized(msg) => msg,
+            }
+        }
+    }
+
+    pub(crate) fn is_unauthorized_error(payload: &StructuredErrorPayload) -> bool {
+        let lower = payload.message.to_ascii_lowercase();
+        lower.contains("unauthorized") || lower.contains("invalid or missing control authentication token")
+    }
+
+    fn is_read_only_control_method(method: &str, params: &Value) -> bool {
+        match method {
+            "ping" | "doc.inspect" | "ui.inspect" | "ui.state" | "command.list" | "state.snapshot" => true,
+            "doc.export" | "ui.screenshot" => {
+                !["path", "output_path"].iter().any(|key| params.get(*key).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_quit_control_method(method: &str, params: &Value) -> bool {
+        method == "app.quit" || (method == "engine.execute" && params.get("command_id").and_then(Value::as_str) == Some("app.quit"))
+    }
+
+    impl PooledControlConnection {
+        fn connect(port: u16, token: Option<&str>, io_timeout: Duration) -> Result<Self, StructuredErrorPayload> {
+            if port == 0 {
+                return Err(StructuredErrorPayload::new(ErrorCode::BadInput, "control port must be in 1..=65535"));
+            }
+            let validated_token =
+                token.map(validate_control_token).transpose().map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err))?;
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|err| {
+                StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to connect to desktop control port 127.0.0.1:{port}: {err}"))
+                    .with_retryable(true)
+                    .with_remediation("Ensure the desktop control server is running and reachable on 127.0.0.1.")
+            })?;
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(io_timeout));
+            let _ = stream.set_write_timeout(Some(io_timeout));
+
+            let reader_stream = stream
+                .try_clone()
+                .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control stream clone failed: {err}")).with_retryable(true))?;
+            let mut reader = BufReader::new(reader_stream);
+
+            if let Some(ref tok) = validated_token {
+                let auth_env = serde_json::json!({
+                    "id": "mcp-auth",
+                    "method": "auth",
+                    "params": { "token": tok },
+                });
+                let auth_bytes = serde_json::to_vec(&auth_env)
+                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control auth: {err}")))?;
+                stream.write_all(&auth_bytes).and_then(|()| stream.write_all(b"\n")).and_then(|()| stream.flush()).map_err(|err| {
+                    StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true)
+                })?;
+                let auth_line = read_bounded_line(&mut reader, MAX_CONTROL_RESPONSE_BYTES)
+                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, err.into_message()).with_retryable(true))?;
+                let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
+                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
+                if auth_resp.id != "mcp-auth" {
+                    return Err(StructuredErrorPayload::new(
+                        ErrorCode::CorruptData,
+                        format!("mismatched control auth response id '{}'", auth_resp.id),
+                    ));
+                }
+                if !auth_resp.ok {
+                    return Err(parse_control_error(auth_resp.error, auth_resp.error_detail));
+                }
+            }
+
+            Ok(Self { port, stream, reader, last_used: Instant::now(), next_req_seq: 1, authenticated_token: validated_token })
+        }
+
+        fn is_reusable(&self, port: u16, token: Option<&str>) -> bool {
+            self.port == port
+                && self.authenticated_token.as_deref() == token
+                && self.last_used.elapsed() < POOL_IDLE_RECYCLE
+                && self.reader.buffer().is_empty()
+        }
+
+        fn probe_peer_open(&self) -> bool {
+            if self.stream.set_nonblocking(true).is_err() {
+                return false;
+            }
+            let mut probe = [0_u8; 1];
+            let alive = matches!(self.stream.peek(&mut probe), Err(ref err) if err.kind() == io::ErrorKind::WouldBlock);
+            if self.stream.set_nonblocking(false).is_err() {
+                return false;
+            }
+            alive
+        }
+
+        fn send_request(
+            &mut self,
+            method: &str,
+            params: &Value,
+            io_timeout: Duration,
+            max_response_bytes: usize,
+            probe_before_write: bool,
+        ) -> Result<Value, SendRpcError> {
+            let _ = self.stream.set_read_timeout(Some(io_timeout));
+            let _ = self.stream.set_write_timeout(Some(io_timeout));
+
+            let req_id = format!("mcp-{}", self.next_req_seq);
+            self.next_req_seq = self.next_req_seq.saturating_add(1);
+
+            let mut envelope = Map::with_capacity(3);
+            envelope.insert(String::from("id"), Value::String(req_id.clone()));
+            envelope.insert(String::from("method"), Value::String(method.to_owned()));
+            envelope.insert(String::from("params"), params.clone());
+            let mut payload = serde_json::to_vec(&Value::Object(envelope)).map_err(|err| {
+                SendRpcError::Protocol(StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control request: {err}")))
+            })?;
+            payload.push(b'\n');
+
+            // Probe right before `write` (after serialization/timeouts) to minimize the TOCTOU
+            // window against peers that closed an idle or single-request socket.
+            if probe_before_write && !self.probe_peer_open() {
+                return Err(SendRpcError::PreWriteIo(
+                    StructuredErrorPayload::new(ErrorCode::IoError, "pooled control connection closed before write").with_retryable(true),
+                ));
+            }
+
+            // Distinguish a zero-byte pre-write socket failure (safe to retry even for mutating
+            // RPCs) from post-write / read failures (retryable only for known read-only methods).
+            let written = match self.stream.write(&payload) {
+                Ok(0) => {
+                    return Err(SendRpcError::PreWriteIo(
+                        StructuredErrorPayload::new(ErrorCode::IoError, "control write failed: closed connection").with_retryable(true),
+                    ));
+                }
+                Ok(n) => n,
+                Err(err) => {
+                    return Err(SendRpcError::PreWriteIo(
+                        StructuredErrorPayload::new(ErrorCode::IoError, format!("control write failed: {err}")).with_retryable(true),
+                    ));
+                }
+            };
+            if let Some(rest) = payload.get(written..)
+                && !rest.is_empty()
+                && let Err(err) = self.stream.write_all(rest)
+            {
+                return Err(SendRpcError::PostWriteIo(
+                    StructuredErrorPayload::new(ErrorCode::IoError, format!("control write failed: {err}")).with_retryable(true),
+                ));
+            }
+            if let Err(err) = self.stream.flush() {
+                return Err(SendRpcError::PostWriteIo(
+                    StructuredErrorPayload::new(ErrorCode::IoError, format!("control flush failed: {err}")).with_retryable(true),
+                ));
+            }
+
+            let line_bytes = read_bounded_line(&mut self.reader, max_response_bytes).map_err(|err| match err {
+                ReadLineError::PreReadReset(msg) => {
+                    SendRpcError::PreReadReset(StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))
+                }
+                ReadLineError::Eof(msg) | ReadLineError::Io(msg) => {
+                    SendRpcError::PostWriteIo(StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))
+                }
+                ReadLineError::Oversized(msg) => SendRpcError::Protocol(StructuredErrorPayload::new(ErrorCode::IoError, msg)),
+            })?;
+            let resp: ControlResponse = serde_json::from_slice(&line_bytes).map_err(|err| {
+                SendRpcError::Protocol(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control response JSON: {err}")))
+            })?;
+            if resp.id != req_id {
+                return Err(SendRpcError::Protocol(StructuredErrorPayload::new(
+                    ErrorCode::CorruptData,
+                    format!("mismatched control response id '{}'", resp.id),
+                )));
+            }
+            self.last_used = Instant::now();
+            if !resp.ok {
+                return Err(SendRpcError::Application(parse_control_error(resp.error, resp.error_detail)));
+            }
+            Ok(resp.result)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn backdate_last_used(&mut self, ago: Duration) {
+            self.last_used = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+        }
+    }
+
+    fn retry_on_fresh_connection(
+        conn_slot: &mut Option<PooledControlConnection>,
+        port: u16,
+        token: Option<&str>,
+        method: &str,
+        params: &Value,
+        io_timeout: Duration,
+        is_quit: bool,
+    ) -> Result<Value, StructuredErrorPayload> {
+        let mut fresh = PooledControlConnection::connect(port, token, io_timeout)?;
+        match fresh.send_request(method, params, io_timeout, MAX_CONTROL_RESPONSE_BYTES, false) {
+            Ok(result) => {
+                if !is_quit {
+                    *conn_slot = Some(fresh);
+                }
+                Ok(result)
+            }
+            Err(SendRpcError::Application(app_err)) => {
+                if !is_quit && !is_unauthorized_error(&app_err) {
+                    *conn_slot = Some(fresh);
+                }
+                Err(app_err)
+            }
+            Err(SendRpcError::PreWriteIo(err) | SendRpcError::PreReadReset(err) | SendRpcError::PostWriteIo(err) | SendRpcError::Protocol(err)) => {
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) fn send_control_pooled(
+        conn_slot: &mut Option<PooledControlConnection>,
+        port: u16,
+        token: Option<&str>,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, StructuredErrorPayload> {
         if port == 0 {
             return Err(StructuredErrorPayload::new(ErrorCode::BadInput, "control port must be in 1..=65535"));
         }
         let io_timeout = io_timeout_for_method_with_env(method, &|key| std::env::var_os(key))?;
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|err| {
-            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to connect to desktop control port 127.0.0.1:{port}: {err}"))
-                .with_retryable(true)
-                .with_remediation("Ensure the desktop control server is running and reachable on 127.0.0.1.")
-        })?;
-        let _ = stream.set_read_timeout(Some(io_timeout));
-        let _ = stream.set_write_timeout(Some(io_timeout));
+        let is_quit = is_quit_control_method(method, params);
+        let read_only = is_read_only_control_method(method, params);
 
-        let mut writer = stream
-            .try_clone()
-            .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control stream clone failed: {err}")).with_retryable(true))?;
-        send_control_envelope_on_io(&mut stream, &mut writer, token, method, params, MAX_CONTROL_RESPONSE_BYTES)
+        let was_reused = if conn_slot.as_ref().is_some_and(|c| c.is_reusable(port, token)) {
+            true
+        } else {
+            *conn_slot = None;
+            false
+        };
+
+        if conn_slot.is_none() {
+            *conn_slot = Some(PooledControlConnection::connect(port, token, io_timeout)?);
+        }
+
+        let first_attempt = match conn_slot.as_mut() {
+            Some(conn) => conn.send_request(method, params, io_timeout, MAX_CONTROL_RESPONSE_BYTES, was_reused),
+            None => return Err(StructuredErrorPayload::new(ErrorCode::InternalError, "pooled control connection missing")),
+        };
+
+        match first_attempt {
+            Ok(result) => {
+                if is_quit {
+                    *conn_slot = None;
+                }
+                Ok(result)
+            }
+            Err(SendRpcError::Application(payload)) => {
+                if is_quit || is_unauthorized_error(&payload) {
+                    *conn_slot = None;
+                }
+                Err(payload)
+            }
+            Err(SendRpcError::Protocol(payload)) => {
+                *conn_slot = None;
+                Err(payload)
+            }
+            Err(SendRpcError::PreWriteIo(payload) | SendRpcError::PreReadReset(payload)) => {
+                *conn_slot = None;
+                if !was_reused {
+                    return Err(payload);
+                }
+                retry_on_fresh_connection(conn_slot, port, token, method, params, io_timeout, is_quit)
+            }
+            Err(SendRpcError::PostWriteIo(payload)) => {
+                *conn_slot = None;
+                if !(was_reused && read_only) {
+                    return Err(payload);
+                }
+                retry_on_fresh_connection(conn_slot, port, token, method, params, io_timeout, is_quit)
+            }
+        }
     }
 
     #[cfg(test)]
@@ -475,6 +800,7 @@ pub(super) mod live_control {
         send_control_envelope_on_io(reader_io, writer_io, token, method, params, max_response_bytes)
     }
 
+    #[cfg(test)]
     pub(crate) fn send_control_envelope_on_io<R: Read, W: Write>(
         reader_io: &mut R,
         writer_io: &mut W,
@@ -514,7 +840,7 @@ pub(super) mod live_control {
                 .and_then(|()| writer_io.flush())
                 .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true))?;
             let auth_line = read_bounded_line(&mut reader, max_response_bytes)
-                .map_err(|msg| StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))?;
+                .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, err.into_message()).with_retryable(true))?;
             let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
                 .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
             if auth_resp.id != "mcp-auth" {
@@ -532,7 +858,7 @@ pub(super) mod live_control {
             .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control write failed: {err}")).with_retryable(true))?;
 
         let line_bytes = read_bounded_line(&mut reader, max_response_bytes)
-            .map_err(|msg| StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))?;
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, err.into_message()).with_retryable(true))?;
         let resp: ControlResponse = serde_json::from_slice(&line_bytes)
             .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control response JSON: {err}")))?;
         if resp.id != req_id {
@@ -615,32 +941,188 @@ pub(super) mod live_control {
         StructuredErrorPayload::from_message(msg)
     }
 
-    fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, String> {
+    fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, ReadLineError> {
         let mut buf = Vec::new();
         loop {
-            let avail = reader.fill_buf().map_err(|err| format!("control read failed: {err}"))?;
+            let avail = reader.fill_buf().map_err(|err| {
+                let msg = format!("control read failed: {err}");
+                if buf.is_empty()
+                    && matches!(err.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionAborted)
+                {
+                    ReadLineError::PreReadReset(msg)
+                } else {
+                    ReadLineError::Io(msg)
+                }
+            })?;
             if avail.is_empty() {
                 if buf.is_empty() {
-                    return Err(String::from("desktop control connection closed without response"));
+                    return Err(ReadLineError::Eof(String::from("desktop control connection closed without response")));
                 }
                 return Ok(buf);
             }
             if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
                 let take = pos + 1;
                 if buf.len().saturating_add(take) > max_bytes {
-                    return Err(format!("control response exceeds {max_bytes} bytes"));
+                    return Err(ReadLineError::Oversized(format!("control response exceeds {max_bytes} bytes")));
                 }
-                let chunk = avail.get(..take).ok_or_else(|| String::from("short control read buffer"))?;
+                let chunk = avail.get(..take).ok_or_else(|| ReadLineError::Io(String::from("short control read buffer")))?;
                 buf.extend_from_slice(chunk);
                 reader.consume(take);
                 return Ok(buf);
             }
             if buf.len().saturating_add(avail.len()) > max_bytes {
-                return Err(format!("control response exceeds {max_bytes} bytes"));
+                return Err(ReadLineError::Oversized(format!("control response exceeds {max_bytes} bytes")));
             }
             let take = avail.len();
             buf.extend_from_slice(avail);
             reader.consume(take);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    use super::live_control::POOL_IDLE_RECYCLE;
+    use crate::tools::McpServerState;
+
+    #[test]
+    fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and_refreshes_stale_token() {
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(l) => l,
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
+            Err(err) => panic!("bind loopback: {err}"),
+        };
+        let addr = listener.local_addr().expect("local_addr");
+        let port = addr.port();
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+            Ok(s) => {
+                drop(s);
+                let _ = listener.accept();
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
+            Err(err) => panic!("probe connect: {err}"),
+        }
+
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let auth_count = Arc::new(AtomicUsize::new(0));
+        let accept_c = Arc::clone(&accept_count);
+        let auth_c = Arc::clone(&auth_count);
+
+        let server = thread::spawn(move || {
+            // Expect 4 accepted connections:
+            // 1) initial keep-alive conn serving 3 RPCs (ping, doc.inspect, ui.state) -> client recycles after idle
+            // 2) recycled conn serving 1 RPC (ping) + app.quit -> client drops on quit
+            // 3) stale-token conn rejected with unauthorized
+            // 4) refreshed-token conn serving 1 RPC (ping) + drop-after-write mutating test (drops without reply)
+            // 5) read-only mid-flight EOF retry test (drops first conn after read, succeeds on reconnect)
+            let mut conn_idx = 0_usize;
+            while let Ok((mut stream, _)) = listener.accept() {
+                conn_idx += 1;
+                accept_c.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut authed = false;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    let req: Value = serde_json::from_str(&line).expect("req json");
+                    let id = req["id"].as_str().unwrap_or("").to_owned();
+                    let method = req["method"].as_str().unwrap_or("");
+                    if method == "auth" {
+                        auth_c.fetch_add(1, Ordering::SeqCst);
+                        let tok = req["params"]["token"].as_str().unwrap_or("");
+                        if tok == "fresh-tok" {
+                            authed = true;
+                            let resp = json!({ "id": id, "ok": true, "result": { "authenticated": true } });
+                            let _ = writeln!(stream, "{resp}");
+                            let _ = stream.flush();
+                            continue;
+                        }
+                        let resp = json!({
+                            "id": id,
+                            "ok": false,
+                            "error": "unauthorized: invalid control token",
+                            "error_detail": { "code": "unauthorized", "message": "unauthorized: invalid control token" }
+                        });
+                        let _ = writeln!(stream, "{resp}");
+                        let _ = stream.flush();
+                        break;
+                    }
+                    assert!(authed, "every request on conn #{conn_idx} must arrive after upfront auth handshake");
+                    if method == "drop.mutating" || (method == "ping" && req["params"]["drop_once"] == json!(true) && conn_idx == 5) {
+                        // Simulate server dropping connection AFTER reading request bytes.
+                        break;
+                    }
+                    let resp = json!({ "id": id, "ok": true, "result": { "method": method, "id": id, "conn": conn_idx } });
+                    let _ = writeln!(stream, "{resp}");
+                    let _ = stream.flush();
+                    if method == "app.quit" || method == "test.stop" {
+                        return;
+                    }
+                }
+            }
+        });
+
+        let mut state = McpServerState::with_control_port(port).expect("port");
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_c = Arc::clone(&resolve_calls);
+        let mut resolver = move |_p: u16| {
+            resolve_c.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(String::from("fresh-tok")))
+        };
+
+        // 1. Three sequential RPCs reuse ONE TCP connection, ONE upfront auth handshake, ONE token resolution, monotonic IDs.
+        let r1 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r1");
+        let r2 = state.send_live_control_with_resolver("doc.inspect", json!({}), &mut resolver).expect("r2");
+        let r3 = state.send_live_control_with_resolver("ui.state", json!({}), &mut resolver).expect("r3");
+        assert_eq!((&r1["conn"], &r2["conn"], &r3["conn"]), (&json!(1), &json!(1), &json!(1)));
+        assert_eq!((&r1["id"], &r2["id"], &r3["id"]), (&json!("mcp-1"), &json!("mcp-2"), &json!("mcp-3")));
+        assert_eq!(resolve_calls.load(Ordering::SeqCst), 1, "default token must be cached across RPCs");
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+        assert_eq!(auth_count.load(Ordering::SeqCst), 1);
+        assert!(state.has_pooled_control_connection());
+
+        // 2. Proactive idle recycle (>= 1.5s) opens conn #2 before server's 2s idle timeout.
+        state.backdate_pooled_control_connection(POOL_IDLE_RECYCLE + Duration::from_millis(50));
+        let r4 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r4");
+        assert_eq!(r4["conn"], json!(2));
+        assert_eq!(r4["id"], json!("mcp-1"), "recycled connection resets req sequence");
+
+        // 3. `app.quit` drops the pooled connection immediately.
+        // Use a non-terminating quit check? Wait: server exits on app.quit above — let's test quit at the end!
+        // Instead first test stale-token invalidation + 1-shot refresh!
+        state.seed_cached_default_token_for_test(Some(String::from("stale-tok")));
+        let r5 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("stale token must refresh once and succeed");
+        assert_eq!(r5["conn"], json!(4), "conn #3 rejected stale token, conn #4 authenticated refreshed token");
+        assert_eq!(resolve_calls.load(Ordering::SeqCst), 2, "unauthorized must re-read default token exactly once");
+
+        // 4. Mutating RPC that gets EOF AFTER write must NOT retry!
+        let mut_err = state.send_live_control_with_resolver("drop.mutating", json!({}), &mut resolver).expect_err("mutating EOF must fail");
+        assert_eq!(mut_err.code, curvebook_doc::ErrorCode::IoError);
+        assert!(!state.has_pooled_control_connection(), "IO error must drop pooled connection");
+
+        // 5. Read-only RPC on a reused connection that gets EOF AFTER write auto-reconnects and succeeds!
+        let prime = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("prime conn #5");
+        assert_eq!(prime["conn"], json!(5));
+        let retried = state.send_live_control_with_resolver("ping", json!({ "drop_once": true }), &mut resolver).expect("read-only must retry");
+        assert_eq!(retried["conn"], json!(6), "read-only EOF on reused conn must reconnect to conn #6");
+
+        // 6. `app.quit` drops pooled connection and cleanly terminates server.
+        let quit = state.send_live_control_with_resolver("app.quit", json!({}), &mut resolver).expect("quit");
+        assert_eq!(quit["method"], json!("app.quit"));
+        assert!(!state.has_pooled_control_connection(), "app.quit must drop pooled connection");
+
+        server.join().expect("server thread");
     }
 }

@@ -14,16 +14,19 @@ pub use self::atomic::{
 };
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_stem, sanitize_temp_tag};
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::locks::acquire_target_write_lock;
+pub use self::locks::{PathWriteLockGuard, acquire_path_write_lock};
+#[cfg(all(test, unix))]
+use self::locks::{acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_unix_write_lock_dir_with_env, target_write_lock_key};
+pub(crate) use self::read::is_unix_eloop;
 use self::read::open_nonblocking_regular_file;
-#[cfg(unix)]
-pub(crate) use self::read::unix_o_nonblock;
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::read::validate_regular_file_meta;
 pub use self::read::{
-    open_regular_file_bounded, open_regular_file_readonly, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,
+    open_regular_file_bounded, open_regular_file_readonly, read_regular_file_bytes, read_regular_file_bytes_if_exists,
+    read_regular_file_bytes_with_fingerprint, read_regular_file_bytes_with_fingerprint_if_exists, read_regular_file_utf8,
 };
+#[cfg(unix)]
+pub(crate) use self::read::{unix_o_nofollow, unix_o_nonblock};
 pub use self::sweep::sweep_stale_temp_files;
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::sweep::{is_pid_alive, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid};
@@ -34,7 +37,7 @@ use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime};
 
@@ -156,8 +159,22 @@ pub(crate) const fn file_identity_from_meta(_meta: &Metadata) -> Option<FileIden
     None
 }
 
+fn normalized_path_for_compare(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    if let Some(name) = path.file_name() {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return Some(canon_parent.join(name));
+        }
+    }
+    std::path::absolute(path).ok()
+}
+
 /// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative
-/// segments, and OS file identity where available).
+/// segments, non-existent leaves under canonicalizable parents, and OS file identity where
+/// available).
 #[must_use]
 pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -169,10 +186,8 @@ pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     {
         return true;
     }
-    let ca = std::fs::canonicalize(a).or_else(|_| std::path::absolute(a));
-    let cb = std::fs::canonicalize(b).or_else(|_| std::path::absolute(b));
-    match (ca, cb) {
-        (Ok(pa), Ok(pb)) => pa == pb,
+    match (normalized_path_for_compare(a), normalized_path_for_compare(b)) {
+        (Some(pa), Some(pb)) => pa == pb,
         _ => false,
     }
 }

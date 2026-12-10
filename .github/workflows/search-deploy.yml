@@ -86,6 +86,7 @@ jobs:
           )
           PAGES_EXACT = {
               "xtask/src/pages_site.rs",
+              "skills/curvebook/SKILL.md",
               "xtask/src/brands.rs",
               "xtask/Cargo.toml",
               "crates/format/src/registry.rs",

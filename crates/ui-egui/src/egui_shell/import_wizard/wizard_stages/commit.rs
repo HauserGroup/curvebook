@@ -1,11 +1,12 @@
 //! Atomic commit pipeline and text/preamble preparation for the five-stage import wizard.
 
 use curvebook_doc::{Cell, ConstantValue};
-use curvebook_format::{CsvOptions, extract_preamble_info, parse_delimited_records};
+use curvebook_format::extract_preamble_info;
 use serde_json::{Value, json};
 
 use crate::egui_shell::UiIntent;
 use crate::grid_view::ImportOriginKind;
+use crate::import_state::encoding_display_label;
 
 use super::super::{ImportModalCtx, PendingImportWizardCommit};
 use super::preview::{prepare_wizard_import_data, serialize_grid_for_import};
@@ -37,6 +38,11 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
     } else {
         prepare_wizard_import_data(cx.app, &cx.wiz, cx.state, false)
     };
+    if let Some(err) = prepared.parse_error {
+        cx.state.parse_error = Some(err);
+        return;
+    }
+    cx.state.parse_error = None;
     if let Some(err) = prepared.unstack_error {
         cx.state.unstack_error = Some(err);
         return;
@@ -92,7 +98,9 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
     if cx.state.add_floating_note {
         let mut summary = format!(
             "[Import Summary] {row_count} rows x {col_count} cols · Origin: {:?} · Encoding: {} · Reshape: {:?}",
-            cx.wiz.origin_kind, cx.state.encoding_name, cx.state.block_reshape
+            cx.wiz.origin_kind,
+            encoding_display_label(&cx.wiz.encoding),
+            cx.state.block_reshape
         );
         if !cx.wiz.provenance_note.trim().is_empty() && note_parts.is_empty() {
             summary.push_str(&format!(" · Note: {}", cx.wiz.provenance_note.trim()));
@@ -118,6 +126,7 @@ pub(super) fn parse_opt_window(start_s: &str, end_s: &str) -> Option<(usize, usi
     }
 }
 
+#[derive(Clone, Default)]
 pub(super) struct PreparedWizardImport {
     pub(super) grid: Vec<Vec<Cell>>,
     pub(super) extracted_kv: Vec<(String, Value)>,
@@ -125,27 +134,7 @@ pub(super) struct PreparedWizardImport {
     pub(super) split_blocks: Vec<String>,
     pub(super) unstack_warning: Option<String>,
     pub(super) unstack_error: Option<String>,
-}
-
-pub(super) fn normalize_source_text(raw: &str, encoding_name: &str) -> String {
-    let mut text = raw.replace("\r\n", "\n").replace('\r', "\n");
-    if let Some(stripped) = text.strip_prefix('\u{FEFF}') {
-        text = stripped.to_owned();
-    }
-    match encoding_name {
-        "UTF-16" => {
-            text.retain(|c| c != '\0' && c != '\u{FFFD}' && c != '\u{FEFF}');
-        }
-        "Latin-1" => {
-            text = text
-                .replace('\u{00A0}', " ")
-                .replace(['\u{2018}', '\u{2019}'], "'")
-                .replace(['\u{201C}', '\u{201D}'], "\"")
-                .replace(['\u{2013}', '\u{2014}'], "-");
-        }
-        _ => {}
-    }
-    text
+    pub(super) parse_error: Option<String>,
 }
 
 fn constant_value_to_json(val: &ConstantValue) -> Value {
@@ -155,20 +144,6 @@ fn constant_value_to_json(val: &ConstantValue) -> Value {
         ConstantValue::Number(_) => Value::Null,
         ConstantValue::Text(s) | ConstantValue::Date(s) => Value::String(s.clone()),
     }
-}
-
-pub(super) fn parse_raw_delimited_records(src: &str, delim: char, decimal_sep: char) -> Vec<Vec<String>> {
-    let opts = CsvOptions {
-        delimiter: delim,
-        quote_char: '"',
-        decimal_separator: decimal_sep,
-        thousands_separator: None,
-        header_rows: 0,
-        has_row_titles: false,
-        parse_asterisk_exclusions: false,
-        missing_sentinels: Vec::new(),
-    };
-    parse_delimited_records(src, &opts).unwrap_or_else(|_| src.split('\n').map(|line| line.split(delim).map(str::to_owned).collect()).collect())
 }
 
 pub(super) fn extract_delimited_preamble(

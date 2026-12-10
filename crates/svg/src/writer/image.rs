@@ -27,12 +27,13 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
         .map(|a| a.id.clone())
         .ok_or_else(|| SvgError::InvalidScene { message: String::from("missing registered SVG image asset") })?;
 
-    let outer_clip_id = match raster.clip {
+    let outer_clip_idx = match raster.clip {
         Some(rect) => Some(ctx.clips.register(rect, ctx.prec)?),
         None => None,
     };
-    if let Some(ref clip_id) = outer_clip_id {
+    if let Some(idx) = outer_clip_idx {
         ctx.push_indent(0);
+        let clip_id = ctx.clips.id(idx)?;
         let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
         ctx.push_newline();
         ctx.clip_depth += 1;
@@ -50,7 +51,7 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
     }
 
     let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
-    let crop_clip_id = if is_cropped { Some(ctx.clips.register(vis, ctx.prec)?) } else { None };
+    let crop_clip_idx = if is_cropped { Some(ctx.clips.register(vis, ctx.prec)?) } else { None };
 
     let x_s = format_scalar(b.x, ctx.prec)?;
     let y_s = format_scalar(b.y, ctx.prec)?;
@@ -59,7 +60,8 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
     ctx.has_images = true;
     ctx.push_indent(0);
     let _ = write!(ctx.body, "<use x=\"{x_s}\" y=\"{y_s}\" width=\"{w_s}\" height=\"{h_s}\"");
-    if let Some(ref cid) = crop_clip_id {
+    if let Some(idx) = crop_clip_idx {
+        let cid = ctx.clips.id(idx)?;
         let _ = write!(ctx.body, " clip-path=\"url(#{cid})\"");
     }
     let _ = write!(ctx.body, " xlink:href=\"#{img_id}\" href=\"#{img_id}\"/>");
@@ -71,7 +73,7 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
         ctx.body.push_str("</g>");
         ctx.push_newline();
     }
-    if outer_clip_id.is_some() {
+    if outer_clip_idx.is_some() {
         ctx.clip_depth -= 1;
         ctx.push_indent(0);
         ctx.body.push_str("</g>");

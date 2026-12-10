@@ -8,7 +8,7 @@ The authoritative generated list of all current engine commands is maintained at
 
 ## 1. Canonical Format: `<area>.<camelCaseAction>`
 
-- **Syntax:** `<area>.<camelCaseAction>` matching `^[a-z]+\.[a-z][a-zA-Z0-9]*$` (single dot separator, no underscores, no hyphens, no spaces). This applies to engine commands and is enforced by `is_valid_command_id_format` in `crates/engine/tests/registry_and_errors.rs`; UI-only IDs follow the dotted form described in the `ui` / `app` row below.
+- **Syntax:** `<area>.<camelCaseAction>` matching `^[a-z]+\.[a-z][a-zA-Z0-9]*$` (single dot separator, no underscores, no hyphens, no spaces). This applies to engine commands and is enforced by `is_valid_command_id_format` in `crates/engine/tests/core_suite/registry_and_errors.rs`; UI-only IDs follow the dotted form described in the `ui` / `app` row below.
 - **`<area>`:** Lowercase domain prefix identifying the subsystem owning the command.
 - **`<camelCaseAction>`:** Verb-first (or established action noun/verb) in strict lowerCamelCase starting with a lowercase ASCII letter.
 
@@ -56,7 +56,7 @@ When deriving a command ID from Rust identifiers or CLI/JSON names:
 **Once a command ID ships in a release, it MUST NOT be renamed, deleted without compatibility handling, or reassigned to different semantics.**
 
 Reasons:
-1. **Crash recovery (`ops.journal`):** `crates/format/src/recovery.rs` logs executed engine commands verbatim to NDJSON (`command_json`) and replays them through `Session::execute` after an unclean exit. Renaming an ID breaks recovery of existing user journals.
+1. **Crash recovery (`ops.journal`):** `crates/format/src/recovery/` logs executed engine commands verbatim to NDJSON (`command_json`) and replays them through `Session::execute` after an unclean exit. Renaming an ID breaks recovery of existing user journals.
 2. **Batch automation (`curvebook.batch.v1`):** Headless CLI manifests (`apps/curvebook-cli/src/cmd_run_batch.rs`) execute serialized command arrays in production pipelines.
 3. **Keybindings & MCP tooling:** User `shortcuts.json` bindings and external MCP workflows (`curvebook-mcp`) persist IDs across upgrades.
 

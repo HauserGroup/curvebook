@@ -139,7 +139,7 @@ impl AnalyzeDialogState {
             }
             AnalysisKind::Multivariate(MultivariateSpec::Pca { standardize, pcr_outcome_column, .. }) => {
                 *standardize = self.pca_standardize;
-                *pcr_outcome_column = self.pcr_outcome_column;
+                *pcr_outcome_column = self.mv_corr.pcr_outcome_column;
             }
             AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank, method }) => {
                 *method = self.corr_method;

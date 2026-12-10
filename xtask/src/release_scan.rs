@@ -9,7 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use crate::scan_util::{
-    ScratchDir, ensure_non_symlink_regular_file, has_ext_ci, read_dir_paths_sorted, read_non_symlink_regular_bytes, rel_slash, walk_tree_entries,
+    DistScanStats, MAX_DIST_SCAN_BYTES, ScratchDir, ZipOpenError, ensure_non_symlink_regular_file, has_ext_ci, is_zip_container, open_zip_at_depth,
+    read_dir_paths_sorted, read_non_symlink_regular_bytes, rel_slash, visit_zip_comments, walk_dist_entries, walk_tree_entries,
 };
 use crate::zip_read::{ZipArchive, ZipLimits};
 use curvebook_platform::process::ProcessCommand;
@@ -277,8 +278,10 @@ pub(crate) fn expected_beta_asset_names(version: &str) -> Vec<String> {
         format!("curvebook-{version}-windows-arm64.msi"),
         format!("curvebook-{version}-windows-arm64.mcpb"),
         format!("curvebook-{version}-linux-x86_64.AppImage"),
+        format!("curvebook-{version}-linux-x86_64-cli.tar.gz"),
         format!("curvebook-{version}-linux-x86_64.mcpb"),
         format!("curvebook-{version}-linux-aarch64.AppImage"),
+        format!("curvebook-{version}-linux-aarch64-cli.tar.gz"),
         format!("curvebook-{version}-linux-aarch64.mcpb"),
         format!("curvebook-{version}-freebsd-x86_64.tar.gz"),
         format!("curvebook-{version}{SBOM_EXT}"),
@@ -347,33 +350,25 @@ impl CrossOsReportCatalog {
 }
 
 fn parse_cross_os_report_file(path: &Path, out: &mut Vec<CrossOsRecord>) -> Result<(), String> {
+    let p = path.display();
     let raw = String::from_utf8(read_non_symlink_regular_bytes(path, MAX_REPORT_JSON_BYTES, "cross-OS report")?)
-        .map_err(|_| format!("cross-OS report `{}` is not valid UTF-8", path.display()))?;
-    let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("parse report `{}`: {e}", path.display()))?;
+        .map_err(|_| format!("cross-OS report `{p}` is not valid UTF-8"))?;
+    let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("parse report `{p}`: {e}"))?;
     if val.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err(format!("cross-OS report `{}` is not marked `ok: true`", path.display()));
+        return Err(format!("cross-OS report `{p}` is not marked `ok: true`"));
     }
     let host_os = val
         .get("host_os")
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("cross-OS report `{}` missing `host_os`", path.display()))?;
-    let assets = val
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("cross-OS report `{}` missing `assets` array", path.display()))?;
+        .ok_or_else(|| format!("cross-OS report `{p}` missing `host_os`"))?;
+    let assets = val.get("assets").and_then(serde_json::Value::as_array).ok_or_else(|| format!("cross-OS report `{p}` missing `assets` array"))?;
     for e in assets {
-        let name = e
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("cross-OS report `{}` has asset entry missing `name`", path.display()))?;
-        let req_s = |k: &str| {
-            e.get(k).and_then(serde_json::Value::as_str).ok_or_else(|| format!("cross-OS report `{}` asset `{name}` missing `{k}`", path.display()))
-        };
-        let req_u = |k: &str| {
-            e.get(k).and_then(serde_json::Value::as_u64).ok_or_else(|| format!("cross-OS report `{}` asset `{name}` missing `{k}`", path.display()))
-        };
-        let opt_z = |k: &str| usize::try_from(e.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0)).unwrap_or(usize::MAX);
+        let name =
+            e.get("name").and_then(serde_json::Value::as_str).ok_or_else(|| format!("cross-OS report `{p}` has asset entry missing `name`"))?;
+        let req_s = |k| e.get(k).and_then(serde_json::Value::as_str).ok_or_else(|| format!("cross-OS report `{p}` asset `{name}` missing `{k}`"));
+        let req_u = |k| e.get(k).and_then(serde_json::Value::as_u64).ok_or_else(|| format!("cross-OS report `{p}` asset `{name}` missing `{k}`"));
+        let opt_z = |k| usize::try_from(e.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0)).unwrap_or(usize::MAX);
         out.push(CrossOsRecord {
             host_os: host_os.to_owned(),
             kind: req_s("kind")?.to_owned(),
@@ -459,17 +454,17 @@ fn discover_release_assets(assets_dir: &Path, expect_beta_set: Option<&str>) -> 
         let name =
             path.file_name().and_then(|n| n.to_str()).ok_or_else(|| format!("non-UTF-8 asset filename under `{}`", assets_dir.display()))?.to_owned();
         let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat `{}`: {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("`{name}`: symlinks are forbidden in release assets directory"));
-        }
-        if meta.is_dir() {
-            return Err(format!("`{name}`: unexpected subdirectory in flat release assets directory"));
-        }
-        if !meta.is_file() {
-            return Err(format!("`{name}`: non-regular file is forbidden in release assets directory"));
-        }
-        if meta.len() == 0 {
-            return Err(format!("`{name}`: release asset is empty (0 bytes)"));
+        let bad = if meta.file_type().is_symlink() {
+            Some("symlinks are forbidden in release assets directory")
+        } else if meta.is_dir() {
+            Some("unexpected subdirectory in flat release assets directory")
+        } else if !meta.is_file() {
+            Some("non-regular file is forbidden in release assets directory")
+        } else {
+            (meta.len() == 0).then_some("release asset is empty (0 bytes)")
+        };
+        if let Some(reason) = bad {
+            return Err(format!("`{name}`: {reason}"));
         }
         raw_entries.push((name, path, meta.len()));
     }
@@ -521,8 +516,8 @@ fn verify_checksum_manifest(assets_dir: &Path, discovered: &[DiscoveredAsset]) -
     let actual: BTreeMap<&str, &str> =
         discovered.iter().filter(|i| i.kind != AssetKind::Checksums).map(|i| (i.name.as_str(), i.sha256.as_str())).collect();
     let mut errors = Vec::new();
-    for (&name, &actual_hex) in &actual {
-        match expected.get(name) {
+    for (name, actual_hex) in &actual {
+        match expected.get(*name) {
             None => errors.push(format!("`{name}` is present on disk but missing from `{CHECKSUMS_FILE}`")),
             Some(exp_hex) if exp_hex != actual_hex => {
                 errors.push(format!("`{name}` SHA-256 mismatch: `{CHECKSUMS_FILE}` has {exp_hex}, computed {actual_hex}"))
@@ -530,9 +525,12 @@ fn verify_checksum_manifest(assets_dir: &Path, discovered: &[DiscoveredAsset]) -
             Some(_) => {}
         }
     }
-    for name in expected.keys().filter(|n| !actual.contains_key(n.as_str())) {
-        errors.push(format!("`{CHECKSUMS_FILE}` lists `{name}`, which does not exist in `{}`", assets_dir.display()));
-    }
+    errors.extend(
+        expected
+            .keys()
+            .filter(|n| !actual.contains_key(n.as_str()))
+            .map(|n| format!("`{CHECKSUMS_FILE}` lists `{n}`, which does not exist in `{}`", assets_dir.display())),
+    );
     if errors.is_empty() {
         Ok(())
     } else {
@@ -661,111 +659,245 @@ fn is_valid_cyclonedx_serial_number(s: &str) -> bool {
 }
 
 fn validate_cyclonedx_sbom_json(asset_name: &str, text: &str, expected_version: Option<&str>) -> Result<(), String> {
-    let val: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("`{asset_name}`: invalid CycloneDX JSON: {e}"))?;
-    let obj = val.as_object().ok_or_else(|| format!("`{asset_name}`: CycloneDX SBOM root must be a JSON object"))?;
+    let err = |msg: &str| format!("`{asset_name}`: {msg}");
+    let val: serde_json::Value = serde_json::from_str(text).map_err(|e| err(&format!("invalid CycloneDX JSON: {e}")))?;
+    let obj = val.as_object().ok_or_else(|| err("CycloneDX SBOM root must be a JSON object"))?;
     if obj.get("bomFormat").and_then(serde_json::Value::as_str) != Some("CycloneDX") {
-        return Err(format!("`{asset_name}`: expected CycloneDX SBOM with `\"bomFormat\": \"CycloneDX\"`"));
+        return Err(err("expected CycloneDX SBOM with `\"bomFormat\": \"CycloneDX\"`"));
     }
     if str_trim(obj, "specVersion").is_none() {
-        return Err(format!("`{asset_name}`: CycloneDX SBOM is missing non-empty `specVersion`"));
+        return Err(err("CycloneDX SBOM is missing non-empty `specVersion`"));
     }
     if !str_trim(obj, "serialNumber").is_some_and(is_valid_cyclonedx_serial_number) {
-        return Err(format!("`{asset_name}`: CycloneDX SBOM is missing valid `serialNumber` (`urn:uuid:...`) required by `actions/attest`"));
+        return Err(err("CycloneDX SBOM is missing valid `serialNumber` (`urn:uuid:...`) required by `actions/attest`"));
     }
-    let components = obj
-        .get("components")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("`{asset_name}`: CycloneDX SBOM is missing `components` array"))?;
+    let components =
+        obj.get("components").and_then(serde_json::Value::as_array).ok_or_else(|| err("CycloneDX SBOM is missing `components` array"))?;
     if components.is_empty() {
-        return Err(format!("`{asset_name}`: CycloneDX SBOM has empty `components` array"));
+        return Err(err("CycloneDX SBOM has empty `components` array"));
     }
     // Map each component name to every declared version (`None` when missing/empty) so duplicates fail closed (`R0.36`).
     let mut comp_versions: BTreeMap<&str, Vec<Option<&str>>> = BTreeMap::new();
     for (idx, comp) in components.iter().enumerate() {
-        let co = comp.as_object().ok_or_else(|| format!("`{asset_name}`: CycloneDX `components[{idx}]` must be a JSON object"))?;
-        let name =
-            str_trim(co, "name").ok_or_else(|| format!("`{asset_name}`: CycloneDX `components[{idx}]` is missing a non-empty string `name`"))?;
+        let co = comp.as_object().ok_or_else(|| err(&format!("CycloneDX `components[{idx}]` must be a JSON object")))?;
+        let name = str_trim(co, "name").ok_or_else(|| err(&format!("CycloneDX `components[{idx}]` is missing a non-empty string `name`")))?;
         comp_versions.entry(name).or_default().push(str_trim(co, "version"));
     }
     let meta_comp = obj
         .get("metadata")
         .and_then(|m| m.get("component"))
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| format!("`{asset_name}`: CycloneDX SBOM is missing `metadata.component` object"))?;
+        .ok_or_else(|| err("CycloneDX SBOM is missing `metadata.component` object"))?;
     let root_name = str_trim(meta_comp, "name").unwrap_or("");
     if root_name != "curvebook" {
-        return Err(format!("`{asset_name}`: CycloneDX `metadata.component.name` must be `\"curvebook\"`, found `{root_name}`"));
+        return Err(err(&format!("CycloneDX `metadata.component.name` must be `\"curvebook\"`, found `{root_name}`")));
     }
-    let root_ver =
-        str_trim(meta_comp, "version").ok_or_else(|| format!("`{asset_name}`: CycloneDX `metadata.component.version` is missing or empty"))?;
-    semver::Version::parse(root_ver)
-        .map_err(|err| format!("`{asset_name}`: CycloneDX `metadata.component.version` `{root_ver}` is not valid SemVer: {err}"))?;
-    if let Some(fv) = filename_sbom_version(asset_name)
-        && root_ver != fv
-    {
-        return Err(format!("`{asset_name}`: CycloneDX `metadata.component.version` `{root_ver}` does not match SBOM filename version `{fv}`"));
+    let root_ver = str_trim(meta_comp, "version").ok_or_else(|| err("CycloneDX `metadata.component.version` is missing or empty"))?;
+    semver::Version::parse(root_ver).map_err(|e| err(&format!("CycloneDX `metadata.component.version` `{root_ver}` is not valid SemVer: {e}")))?;
+    if let Some(fv) = filename_sbom_version(asset_name).filter(|&v| v != root_ver) {
+        return Err(err(&format!("CycloneDX `metadata.component.version` `{root_ver}` does not match SBOM filename version `{fv}`")));
     }
-    if let Some(ev) = expected_version.map(str::trim).filter(|v| !v.is_empty())
-        && root_ver != ev
-    {
-        return Err(format!("`{asset_name}`: CycloneDX `metadata.component.version` `{root_ver}` does not match expected version `{ev}`"));
+    if let Some(ev) = expected_version.map(str::trim).filter(|v| !v.is_empty() && *v != root_ver) {
+        return Err(err(&format!("CycloneDX `metadata.component.version` `{root_ver}` does not match expected version `{ev}`")));
     }
-    // Exactly one versioned `curvebook-cli` entry is accepted (`R0.36`): missing version or duplicate entries fail closed.
-    let cli_versions = comp_versions.get("curvebook-cli").map(Vec::as_slice).unwrap_or_default();
-    let cli_ver = match cli_versions {
-        [] => return Err(format!("`{asset_name}`: CycloneDX SBOM `components` is missing shipped binary component `curvebook-cli`")),
-        [single] => *single,
-        many => {
-            return Err(format!(
-                "`{asset_name}`: CycloneDX SBOM `components` lists shipped binary component `curvebook-cli` {} times; expected exactly one",
-                many.len()
-            ));
+    match comp_versions.get("curvebook-cli").map(Vec::as_slice).unwrap_or_default() {
+        [] => Err(err("CycloneDX SBOM `components` is missing shipped binary component `curvebook-cli`")),
+        [None] => Err(err("CycloneDX component `curvebook-cli` is missing a non-empty `version`")),
+        [Some(ver)] if *ver != root_ver => {
+            Err(err(&format!("CycloneDX component `curvebook-cli` version `{ver}` does not match root version `{root_ver}`")))
         }
-    };
-    let Some(ver) = cli_ver else {
-        return Err(format!("`{asset_name}`: CycloneDX component `curvebook-cli` is missing a non-empty `version`"));
-    };
-    if ver != root_ver {
-        return Err(format!("`{asset_name}`: CycloneDX component `curvebook-cli` version `{ver}` does not match root version `{root_ver}`"));
+        [Some(_)] => Ok(()),
+        many => Err(err(&format!(
+            "CycloneDX SBOM `components` lists shipped binary component `curvebook-cli` {} times; expected exactly one",
+            many.len()
+        ))),
+    }
+}
+
+fn validate_unpacked_mcpb(asset_name: &str, stage_dir: &Path, expected_version: Option<&str>) -> Result<(), String> {
+    let label = format!("{asset_name}!manifest.json");
+    let err = |msg: &str| format!("`{label}`: {msg}");
+    let raw = read_non_symlink_regular_bytes(&stage_dir.join("manifest.json"), MAX_COMPLIANCE_TEXT_BYTES, &label)?;
+    let text = String::from_utf8(raw).map_err(|_| format!("`{label}` is not valid UTF-8"))?;
+    let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| err(&format!("invalid JSON: {e}")))?;
+    let obj = val.as_object().ok_or_else(|| err("root must be a JSON object"))?;
+    if str_trim(obj, "manifest_version").is_none() {
+        return Err(err("missing non-empty `manifest_version`"));
+    }
+    let name = str_trim(obj, "name").unwrap_or("");
+    if name != "curvebook" {
+        return Err(err(&format!("`name` must be `\"curvebook\"`, found `{name}`")));
+    }
+    let ver = str_trim(obj, "version").ok_or_else(|| err("missing non-empty `version`"))?;
+    semver::Version::parse(ver).map_err(|e| err(&format!("`version` `{ver}` is not valid SemVer: {e}")))?;
+    if let Some(ev) = expected_version.map(str::trim).filter(|v| !v.is_empty() && *v != ver) {
+        return Err(err(&format!("`version` `{ver}` does not match expected version `{ev}`")));
+    }
+    let server = obj.get("server").and_then(serde_json::Value::as_object).ok_or_else(|| err("missing `server` object"))?;
+    let server_type = str_trim(server, "type").unwrap_or("");
+    if server_type != "binary" {
+        return Err(err(&format!("`server.type` must be `\"binary\"`, found `{server_type}`")));
+    }
+    let entry_point = str_trim(server, "entry_point").ok_or_else(|| err("missing `server.entry_point`"))?;
+    for (field, rel_raw) in [("server.entry_point", Some(entry_point)), ("icon", str_trim(obj, "icon"))] {
+        if let Some(raw_rel) = rel_raw
+            && !stage_dir.join(validate_safe_archive_member_path(asset_name, raw_rel)?).is_file()
+        {
+            return Err(format!("`{asset_name}`: `{field}` `{raw_rel}` not found in unpacked bundle"));
+        }
     }
     Ok(())
 }
 
-fn validate_unpacked_mcpb(asset_name: &str, stage_dir: &Path, expected_version: Option<&str>) -> Result<(), String> {
-    let manifest_path = stage_dir.join("manifest.json");
-    let raw = read_non_symlink_regular_bytes(&manifest_path, MAX_COMPLIANCE_TEXT_BYTES, &format!("{asset_name}!manifest.json"))?;
-    let text = String::from_utf8(raw).map_err(|_| format!("`{asset_name}!manifest.json` is not valid UTF-8"))?;
-    let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("`{asset_name}!manifest.json`: invalid JSON: {e}"))?;
-    let obj = val.as_object().ok_or_else(|| format!("`{asset_name}!manifest.json`: root must be a JSON object"))?;
-    if str_trim(obj, "manifest_version").is_none() {
-        return Err(format!("`{asset_name}!manifest.json`: missing non-empty `manifest_version`"));
+#[derive(Default)]
+pub(crate) struct CombinedDistConfig<'a> {
+    pub run_brands: bool,
+    pub run_cleanroom: bool,
+    pub brand_display_prefix: Option<&'a str>,
+    pub strict_dist_brands: bool,
+    pub scan_secrets_text: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct CombinedDistResult {
+    pub stats: DistScanStats,
+    pub checked_assets: usize,
+    pub brand_hits: Vec<crate::brands::BrandHit>,
+    pub cleanroom_hits: Vec<crate::cleanroom::CleanroomHit>,
+    pub asset_violations: Vec<String>,
+    pub secret_hits: Vec<crate::secrets::SecretHit>,
+}
+
+fn format_brands_zip_err(display: &str, err: ZipOpenError) -> String {
+    match err {
+        ZipOpenError::MaxDepth => format!("{display}: nested archive depth exceeded (max depth 2)"),
+        ZipOpenError::Invalid(e) => format!("cannot inspect archive `{display}`: {e}"),
     }
-    let name = str_trim(obj, "name").unwrap_or("");
-    if name != "curvebook" {
-        return Err(format!("`{asset_name}!manifest.json`: `name` must be `\"curvebook\"`, found `{name}`"));
+}
+
+pub(crate) fn scan_bytes_for(
+    display: &str,
+    bytes: &[u8],
+    depth: usize,
+    (brands, cleanroom, allow_pkg): (bool, bool, bool),
+    zip_only: bool,
+) -> Result<CombinedDistResult, String> {
+    let mut res = CombinedDistResult::default();
+    if zip_only {
+        let zip = open_zip_at_depth(bytes, depth).map_err(|e| format_brands_zip_err(display, e))?;
+        scan_combined_zip_children(None, (display, display), &zip, depth, (brands, cleanroom, false, allow_pkg), &mut res)?;
+    } else {
+        scan_combined_bytes(None, (display, display), bytes, depth, (brands, cleanroom, false, allow_pkg), &mut res)?;
     }
-    let ver = str_trim(obj, "version").ok_or_else(|| format!("`{asset_name}!manifest.json`: missing non-empty `version`"))?;
-    semver::Version::parse(ver).map_err(|e| format!("`{asset_name}!manifest.json`: `version` `{ver}` is not valid SemVer: {e}"))?;
-    if let Some(ev) = expected_version.map(str::trim).filter(|v| !v.is_empty())
-        && ver != ev
-    {
-        return Err(format!("`{asset_name}!manifest.json`: `version` `{ver}` does not match expected version `{ev}`"));
+    Ok(res)
+}
+
+pub(crate) fn scan_dist_tree_combined(
+    catalog: Option<&crate::assets::RepoAssetCatalog>,
+    dist_dir: &Path,
+    cfg: &CombinedDistConfig<'_>,
+    include_rel: impl Fn(&str) -> bool,
+) -> Result<CombinedDistResult, String> {
+    let mut res = CombinedDistResult::default();
+    walk_dist_entries(dist_dir, |rel, full| {
+        if !include_rel(rel) {
+            return Ok(());
+        }
+        res.stats.files += 1;
+        let bd = cfg.brand_display_prefix.map_or_else(|| rel.to_owned(), |p| format!("{p}/{rel}"));
+        let b_ok = cfg.run_brands && crate::brands::scan_dist_file_head(&bd, rel, cfg.strict_dist_brands, &mut res.brand_hits);
+        let c_ok = cfg.run_cleanroom && !crate::cleanroom::check_dist_forbidden_dir(rel, rel, false, &mut res.cleanroom_hits);
+        let a_ok = catalog.is_some() && !crate::assets::check_dist_forbidden_dir(rel, rel, &mut res.asset_violations);
+        let s_ok = cfg.scan_secrets_text && has_ext_ci(Path::new(rel), &["html", "htm", "css", "json", "txt", "xml"]);
+        if !(b_ok || c_ok || a_ok || s_ok) {
+            return Ok(());
+        }
+        let bytes = match curvebook_platform::fs::read_regular_file_bytes(full, MAX_DIST_SCAN_BYTES) {
+            Ok(b) => b,
+            Err(_) if !b_ok && !a_ok && !s_ok => {
+                crate::cleanroom::push_hit(&mut res.cleanroom_hits, rel, 1, "unreadable or oversized file");
+                return Ok(());
+            }
+            Err(e) => return Err(format!("read file `{rel}`: {e}")),
+        };
+        if s_ok {
+            let text = std::str::from_utf8(&bytes).map_err(|e| format!("read {}: {e}", full.display()))?;
+            crate::secrets::scan_text(rel, text, &mut res.secret_hits);
+        }
+        scan_combined_bytes(catalog, (&bd, rel), &bytes, 0, (b_ok, c_ok, a_ok, true), &mut res)
+    })?;
+    res.asset_violations.sort();
+    res.asset_violations.dedup();
+    Ok(res)
+}
+
+fn scan_combined_zip_children(
+    catalog: Option<&crate::assets::RepoAssetCatalog>,
+    (bd, rd): (&str, &str),
+    zip: &ZipArchive,
+    depth: usize,
+    (b_ok, c_ok, a_ok, allow_pkg): (bool, bool, bool, bool),
+    res: &mut CombinedDistResult,
+) -> Result<(), String> {
+    if b_ok {
+        crate::brands::scan_dist_zip_comments(bd, zip, &mut res.brand_hits);
     }
-    let server =
-        obj.get("server").and_then(serde_json::Value::as_object).ok_or_else(|| format!("`{asset_name}!manifest.json`: missing `server` object"))?;
-    let server_type = str_trim(server, "type").unwrap_or("");
-    if server_type != "binary" {
-        return Err(format!("`{asset_name}!manifest.json`: `server.type` must be `\"binary\"`, found `{server_type}`"));
+    if c_ok {
+        visit_zip_comments(rd, zip, |cp, cm| crate::cleanroom::scan_text_bytes(cp, cm, allow_pkg, &mut res.cleanroom_hits));
     }
-    let entry_point = str_trim(server, "entry_point").ok_or_else(|| format!("`{asset_name}!manifest.json`: missing `server.entry_point`"))?;
-    let entry_rel = validate_safe_archive_member_path(asset_name, entry_point)?;
-    if !stage_dir.join(&entry_rel).is_file() {
-        return Err(format!("`{asset_name}`: `server.entry_point` `{entry_point}` not found in unpacked bundle"));
+    for (name, entry_bytes) in zip.iter() {
+        res.stats.archive_entries += usize::from(b_ok || c_ok);
+        let be = format!("{bd}!{name}");
+        let re = if bd == rd { be.clone() } else { format!("{rd}!{name}") };
+        let cb = b_ok && crate::brands::scan_dist_file_head(&be, name, true, &mut res.brand_hits);
+        let cc = c_ok && !crate::cleanroom::check_dist_forbidden_dir(&re, name, true, &mut res.cleanroom_hits);
+        let ca = a_ok && !crate::assets::check_dist_forbidden_dir(name, &re, &mut res.asset_violations);
+        if cc {
+            crate::cleanroom::scan_text(&re, name, allow_pkg, &mut res.cleanroom_hits, &mut std::collections::HashSet::new());
+        }
+        if cb || cc || ca {
+            scan_combined_bytes(catalog, (&be, &re), entry_bytes, depth + 1, (cb, cc, ca, allow_pkg), res)?;
+        }
     }
-    if let Some(icon) = str_trim(obj, "icon") {
-        let icon_rel = validate_safe_archive_member_path(asset_name, icon)?;
-        if !stage_dir.join(&icon_rel).is_file() {
-            return Err(format!("`{asset_name}`: `icon` `{icon}` not found in unpacked bundle"));
+    Ok(())
+}
+
+fn scan_combined_bytes(
+    catalog: Option<&crate::assets::RepoAssetCatalog>,
+    (bd, rd): (&str, &str),
+    bytes: &[u8],
+    depth: usize,
+    (b_ok, c_ok, a_ok, allow_pkg): (bool, bool, bool, bool),
+    res: &mut CombinedDistResult,
+) -> Result<(), String> {
+    let is_zip = is_zip_container(rd, bytes, &[]);
+    if b_ok {
+        crate::brands::scan_dist_leaf_bytes(bd, bytes, is_zip, &mut res.brand_hits)?;
+    }
+    let a_zip =
+        a_ok && catalog.is_some_and(|c| crate::assets::scan_dist_leaf_bytes(c, rd, bytes, &mut res.checked_assets, &mut res.asset_violations));
+    if is_zip {
+        match open_zip_at_depth(bytes, depth) {
+            Ok(zip) => scan_combined_zip_children(catalog, (bd, rd), &zip, depth, (b_ok, c_ok, a_zip, allow_pkg), res)?,
+            Err(err) if b_ok => return Err(format_brands_zip_err(bd, err)),
+            Err(err) => {
+                if c_ok {
+                    crate::cleanroom::handle_zip_error(rd, bytes, allow_pkg, &err, &mut res.cleanroom_hits);
+                }
+                if a_zip {
+                    crate::assets::handle_dist_zip_error(rd, &err, &mut res.asset_violations);
+                }
+            }
+        }
+        return Ok(());
+    }
+    if c_ok {
+        crate::cleanroom::scan_non_zip_bytes(rd, bytes, depth, allow_pkg, &mut res.cleanroom_hits);
+    }
+    if a_zip && crate::assets::is_extra_zip_ext(rd) {
+        match open_zip_at_depth(bytes, depth) {
+            Ok(zip) => scan_combined_zip_children(catalog, (bd, rd), &zip, depth, (false, false, true, allow_pkg), res)?,
+            Err(err) => crate::assets::handle_dist_zip_error(rd, &err, &mut res.asset_violations),
         }
     }
     Ok(())
@@ -778,26 +910,24 @@ fn scan_unpacked_tree(
     violations: &mut Vec<String>,
 ) -> Result<ScannedAssetRecord, String> {
     scan_tree_symlinks(&item.name, stage_dir, stage_dir, violations)?;
-    let (brand_stats, brand_hits) =
-        crate::brands::scan_dist_artefacts_with_stats(stage_dir).map_err(|e| format!("`{}` brands scan failed: {e}", item.name))?;
-    if brand_stats.files == 0 {
+    let cfg = CombinedDistConfig { run_brands: true, run_cleanroom: true, strict_dist_brands: true, ..Default::default() };
+    let combined =
+        scan_dist_tree_combined(Some(asset_catalog), stage_dir, &cfg, |_| true).map_err(|e| format!("`{}` hygiene scan failed: {e}", item.name))?;
+    if combined.stats.files == 0 {
         return Err(format!("`{}` unpacked to zero regular files (failing closed)", item.name));
     }
-    let (_, _, cleanroom_hits) =
-        crate::cleanroom::scan_dist_artefacts_with_stats(stage_dir).map_err(|e| format!("`{}` cleanroom scan failed: {e}", item.name))?;
-    let (checked_assets, asset_violations) =
-        crate::assets::scan_dist_artefacts(asset_catalog, stage_dir).map_err(|e| format!("`{}` assets scan failed: {e}", item.name))?;
-    violations.extend(brand_hits.into_iter().map(|h| format!("{}!{}:{}: [brands] `{}`", item.name, h.path, h.line, h.brand)));
-    violations.extend(cleanroom_hits.into_iter().map(|h| format!("{}!{}:{}: [cleanroom] matched `{}`", item.name, h.path, h.line, h.signature)));
-    violations.extend(asset_violations.into_iter().map(|v| format!("{}!{v}", item.name)));
+    violations.extend(combined.brand_hits.into_iter().map(|h| format!("{}!{}:{}: [brands] `{}`", item.name, h.path, h.line, h.brand)));
+    violations
+        .extend(combined.cleanroom_hits.into_iter().map(|h| format!("{}!{}:{}: [cleanroom] matched `{}`", item.name, h.path, h.line, h.signature)));
+    violations.extend(combined.asset_violations.into_iter().map(|v| format!("{}!{v}", item.name)));
     Ok(ScannedAssetRecord {
         name: item.name.clone(),
         kind: item.kind.label(),
         size_bytes: item.size_bytes,
         sha256: item.sha256.clone(),
-        unpacked_files: brand_stats.files,
-        nested_archive_entries: brand_stats.archive_entries,
-        checked_assets,
+        unpacked_files: combined.stats.files,
+        nested_archive_entries: combined.stats.archive_entries,
+        checked_assets: combined.checked_assets,
     })
 }
 
@@ -822,6 +952,12 @@ fn scan_tree_symlinks(asset_name: &str, root: &Path, dir: &Path, violations: &mu
     })
 }
 
+fn write_staged_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)
+}
+
 fn unpack_zip(asset_name: &str, path: &Path, stage_dir: &Path) -> Result<(), String> {
     let bytes = read_non_symlink_regular_bytes(path, MAX_CONTAINER_FILE_BYTES, asset_name)?;
     let zip = ZipArchive::from_bytes_with_limits(&bytes, RELEASE_ZIP_LIMITS).map_err(|e| format!("unpack `{asset_name}`: {e}"))?;
@@ -838,7 +974,7 @@ fn unpack_zip(asset_name: &str, path: &Path, stage_dir: &Path) -> Result<(), Str
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir for `{asset_name}!{entry_rel}`: {e}"))?;
         }
-        write_atomic(&out_path, payload).map_err(|e| format!("write `{asset_name}!{entry_rel}`: {e}"))?;
+        write_staged_file(&out_path, payload).map_err(|e| format!("write `{asset_name}!{entry_rel}`: {e}"))?;
         expected_files += 1;
     }
     verify_unpacked_regular_file_count(asset_name, stage_dir, expected_files)
@@ -919,15 +1055,12 @@ fn unpack_appimage(tools: &ToolConfig, asset_name: &str, appimage_path: &Path, s
     if off > 0 {
         cmd = cmd.args(["-o", off_s.as_str()]);
     }
-    match cmd.args(["-d", dest_s.as_ref(), app_s.as_ref()]).run() {
-        Ok(out) if out.success => Ok(()),
-        Ok(out) => Err(format!(
-            "`{asset_name}`: cannot unpack `.AppImage` (unsquashfs: exit {:?}: {}; `--appimage-extract` execution is disabled)",
-            out.status_code,
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-        Err(err) => Err(format!("`{asset_name}`: cannot unpack `.AppImage` (unsquashfs: {err}; `--appimage-extract` execution is disabled)")),
-    }
+    let detail = match cmd.args(["-d", dest_s.as_ref(), app_s.as_ref()]).run() {
+        Ok(out) if out.success => return Ok(()),
+        Ok(out) => format!("exit {:?}: {}", out.status_code, String::from_utf8_lossy(&out.stderr).trim()),
+        Err(err) => err.to_string(),
+    };
+    Err(format!("`{asset_name}`: cannot unpack `.AppImage` (unsquashfs: {detail}; `--appimage-extract` execution is disabled)"))
 }
 
 fn unpack_dmg(
@@ -977,7 +1110,7 @@ fn copy_mounted_tree_no_symlinks(
                 std::fs::create_dir_all(parent).map_err(|e| format!("mkdir parent `{asset_name}!{rel_norm}`: {e}"))?;
             }
             let bytes = read_non_symlink_regular_bytes(path, MAX_MOUNTED_FILE_BYTES, &format!("{asset_name}!{rel_norm}"))?;
-            write_atomic(&dst, &bytes).map_err(|e| format!("stage mounted `{asset_name}!{rel_norm}`: {e}"))?;
+            write_staged_file(&dst, &bytes).map_err(|e| format!("stage mounted `{asset_name}!{rel_norm}`: {e}"))?;
         }
         Ok(meta.is_dir())
     })
@@ -1105,11 +1238,10 @@ fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str) -> Result<(b
     let (sz, path_off) =
         locate_listing_path_anchor(&tokens).ok_or_else(|| format!("`{asset_name}`: cannot locate archive member path in listing `{line}`"))?;
     let rest = line.get(path_off..).ok_or_else(|| format!("`{asset_name}`: invalid path slice in `{line}`"))?;
-    if rest.contains(" -> ") {
-        return Err(format!("`{asset_name}`: symbolic link archive member rejected: `{line}`"));
-    }
-    if rest.contains(" link to ") {
-        return Err(format!("`{asset_name}`: hard link archive member rejected: `{line}`"));
+    for (needle, kind) in [(" -> ", "symbolic"), (" link to ", "hard")] {
+        if rest.contains(needle) {
+            return Err(format!("`{asset_name}`: {kind} link archive member rejected: `{line}`"));
+        }
     }
     Ok((is_regular, sz, rest))
 }
@@ -1463,8 +1595,10 @@ mod tests {
             (arm_n.as_str(), &arm_b[..]),
             (&format!("curvebook-{ver}-windows-arm64.mcpb"), &mcpb_win[..]),
             (&format!("curvebook-{ver}-linux-x86_64.AppImage"), &app_bytes[..]),
+            (&format!("curvebook-{ver}-linux-x86_64-cli.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}-linux-x86_64.mcpb"), &mcpb_unix[..]),
             (&format!("curvebook-{ver}-linux-aarch64.AppImage"), &app_bytes[..]),
+            (&format!("curvebook-{ver}-linux-aarch64-cli.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}-linux-aarch64.mcpb"), &mcpb_unix[..]),
             (&format!("curvebook-{ver}-freebsd-x86_64.tar.gz"), &tgz[..]),
             (&format!("curvebook-{ver}.cdx.json"), &sbom[..]),
@@ -1491,11 +1625,24 @@ mod tests {
             expect_beta_set: Some(ver.to_owned()),
             cross_os_reports_dir: Some(dir.join("reports")),
         };
-        assert_eq!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap().asset_count, 14);
+        assert_eq!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap().asset_count, 16);
         assert!(scan_release_dir_with_tools(&root, &ScanOptions { cross_os_reports_dir: None, ..opts.clone() }, &linux_tools).is_err());
         dir.write_bytes("reports/mac.json", &mk_rep("linux", &[(&dmg_n, "dmg", dmg_b)]));
         assert!(scan_release_dir_with_tools(&root, &opts, &linux_tools).unwrap_err().contains("host_os=macos"));
         assert!(!super::is_valid_cyclonedx_serial_number("urn:uuid:01234567-89AB-5CDE-8F01-23456789ABCD"));
         assert!(super::is_valid_cyclonedx_serial_number("urn:uuid:01234567-89ab-5cde-8f01-23456789abcd"));
+
+        // CB-339: single-pass combined dist scanner catches nested ZIP brand/cleanroom/asset hits and corrupt extra-ext archives (.docx).
+        let (combo, notice) = (TestDir::new("relscan-combined"), format!("Copyright 2025 {planted}\n"));
+        combo.write_bytes("nested.zip", &zip_bytes(&[("note.txt", notice.as_bytes()), ("pic.png", b"\x89PNG\r\n\x1a\n")]));
+        combo.write_bytes("bad.docx", b"NOT_A_ZIP");
+        let cfg = CombinedDistConfig { run_brands: true, run_cleanroom: true, strict_dist_brands: true, ..Default::default() };
+        let cat = crate::assets::load_repo_asset_catalog(&root).unwrap();
+        let res = scan_dist_tree_combined(Some(&cat), combo.path(), &cfg, |_| true).unwrap();
+        assert_eq!((res.stats.files, res.stats.archive_entries), (2, 2));
+        assert!(res.brand_hits.iter().any(|h| h.path == "nested.zip!note.txt" && h.brand == planted.to_ascii_lowercase()));
+        assert!(res.cleanroom_hits.iter().any(|h| h.path == "nested.zip!note.txt"));
+        assert!(res.asset_violations.iter().any(|v| v.contains("nested.zip!pic.png")));
+        assert!(res.asset_violations.iter().any(|v| v.contains("bad.docx")));
     }
 }

@@ -1,5 +1,8 @@
 //! Split-pane center-stage layout, headers, ratio management, and two-way brushing.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use super::{
     ActiveWorkspacePane, BTreeMap, CenterStageContext, CenterStageEguiState, CenterStageMode, CornerRadius, DATA_RESULTS_MAX_SPLIT_RATIO,
     DATA_RESULTS_MIN_SPLIT_RATIO, DATA_RESULTS_PADDING_PT, DEFAULT_SPLIT_RATIO, EguiShellViewState, FontId, FrameInspectMeta, GridCellCoord, Id,
@@ -569,12 +572,105 @@ fn render_split_pane_container(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterSt
     record_region_meta(meta, ui, &pane_a11y, inspect_input(pane_wid, "region", pane_lbl, None, None, enabled, ZLayer::Workspace));
 }
 
+#[derive(Debug, Clone)]
+struct SplitDocCacheKey {
+    mutation_seq: u64,
+    doc_counts: [usize; 5],
+    first_data_id: Option<SheetId>,
+    first_data_title: Option<String>,
+    last_data_id: Option<SheetId>,
+    first_result_id: Option<SheetId>,
+    first_graph_id: Option<SheetId>,
+    first_layout_id: Option<SheetId>,
+}
+
+impl SplitDocCacheKey {
+    fn from_app(app: &UiApp) -> Self {
+        let doc = app.document();
+        Self {
+            mutation_seq: app.mutation_seq(),
+            doc_counts: [doc.data_sheets.len(), doc.info_sheets.len(), doc.result_sheets.len(), doc.graph_sheets.len(), doc.layout_sheets.len()],
+            first_data_id: doc.data_sheets.first().map(|s| s.id.clone()),
+            first_data_title: doc.data_sheets.first().map(|s| s.title.clone()),
+            last_data_id: doc.data_sheets.last().map(|s| s.id.clone()),
+            first_result_id: doc.result_sheets.first().map(|s| s.id.clone()),
+            first_graph_id: doc.graph_sheets.first().map(|s| s.id.clone()),
+            first_layout_id: doc.layout_sheets.first().map(|s| s.id.clone()),
+        }
+    }
+
+    fn matches(&self, app: &UiApp) -> bool {
+        let doc = app.document();
+        self.mutation_seq == app.mutation_seq()
+            && self.doc_counts
+                == [doc.data_sheets.len(), doc.info_sheets.len(), doc.result_sheets.len(), doc.graph_sheets.len(), doc.layout_sheets.len()]
+            && self.first_data_id.as_ref() == doc.data_sheets.first().map(|s| &s.id)
+            && self.first_data_title.as_deref() == doc.data_sheets.first().map(|s| s.title.as_str())
+            && self.last_data_id.as_ref() == doc.data_sheets.last().map(|s| &s.id)
+            && self.first_result_id.as_ref() == doc.result_sheets.first().map(|s| &s.id)
+            && self.first_graph_id.as_ref() == doc.graph_sheets.first().map(|s| &s.id)
+            && self.first_layout_id.as_ref() == doc.layout_sheets.first().map(|s| &s.id)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedSplitHeaderDisambiguation {
+    key: SplitDocCacheKey,
+    pub(super) disambig: BTreeMap<SheetId, crate::workspace_nav::SheetDisambiguation>,
+}
+
+pub(super) fn cached_split_header_disambiguation(ctx: &egui::Context, app: &UiApp) -> Arc<CachedSplitHeaderDisambiguation> {
+    let cache_id = Id::unique("curvebook_split_header_disambiguation_cache");
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Arc<CachedSplitHeaderDisambiguation>>(cache_id))
+        && cached.key.matches(app)
+    {
+        return cached;
+    }
+    let built = Arc::new(CachedSplitHeaderDisambiguation {
+        key: SplitDocCacheKey::from_app(app),
+        disambig: crate::workspace_nav::compute_sheet_disambiguation(app.document()),
+    });
+    ctx.data_mut(|d| d.insert_temp(cache_id, Arc::clone(&built)));
+    built
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedGraphUpstreamDeps {
+    key: SplitDocCacheKey,
+    graph_deps: HashMap<SheetId, Vec<SheetId>>,
+}
+
+impl CachedGraphUpstreamDeps {
+    pub(super) fn graph_depends_on(&self, graph_id: &SheetId, target_id: &SheetId) -> bool {
+        self.graph_deps.get(graph_id).is_some_and(|deps| deps.binary_search(target_id).is_ok())
+    }
+}
+
+pub(super) fn cached_graph_upstream_deps(ctx: &egui::Context, app: &UiApp) -> Arc<CachedGraphUpstreamDeps> {
+    let cache_id = Id::unique("curvebook_split_graph_upstream_deps_cache");
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Arc<CachedGraphUpstreamDeps>>(cache_id))
+        && cached.key.matches(app)
+    {
+        return cached;
+    }
+    let doc = app.document();
+    let idx = doc.sheet_index();
+    let mut graph_deps = HashMap::with_capacity(doc.graph_sheets.len());
+    for graph in &doc.graph_sheets {
+        graph_deps.insert(graph.id.clone(), idx.upstream_dependencies(&graph.id));
+    }
+    let built = Arc::new(CachedGraphUpstreamDeps { key: SplitDocCacheKey::from_app(app), graph_deps });
+    ctx.data_mut(|d| d.insert_temp(cache_id, Arc::clone(&built)));
+    built
+}
+
 enum SplitHeaderBadge {
     DataCoord { label: String },
     LinkedBrush { label: String, clear_widget_id: &'static str },
 }
 
 fn resolve_split_header_badge(
+    ctx: &egui::Context,
     doc: &ProjectDocument,
     app: &UiApp,
     slot: SplitPaneSlot,
@@ -601,12 +697,13 @@ fn resolve_split_header_badge(
     }
     if doc.graph_sheet(sid).is_some()
         && let Some(brushed) = app.brushed_cell.as_ref()
-        && doc.upstream_dependencies(sid).contains(&brushed.sheet_id)
     {
-        let other_also_linked =
-            other_sheet_id.is_some_and(|oid| doc.graph_sheet(oid).is_some() && doc.upstream_dependencies(oid).contains(&brushed.sheet_id));
-        let clear_widget_id = if slot == SplitPaneSlot::Primary && other_also_linked { "split.clear_brush.primary" } else { "split.clear_brush" };
-        return Some(SplitHeaderBadge::LinkedBrush { label: format!("Brushed: R{}C{}", brushed.row + 1, brushed.col + 1), clear_widget_id });
+        let upstream = cached_graph_upstream_deps(ctx, app);
+        if upstream.graph_depends_on(sid, &brushed.sheet_id) {
+            let other_also_linked = other_sheet_id.is_some_and(|oid| upstream.graph_depends_on(oid, &brushed.sheet_id));
+            let clear_widget_id = if slot == SplitPaneSlot::Primary && other_also_linked { "split.clear_brush.primary" } else { "split.clear_brush" };
+            return Some(SplitHeaderBadge::LinkedBrush { label: format!("Brushed: R{}C{}", brushed.row + 1, brushed.col + 1), clear_widget_id });
+        }
     }
     None
 }
@@ -643,16 +740,17 @@ fn render_split_pane_header(
     let archetype_badge_opt =
         sheet_id.and_then(|id| doc.data_sheet(id)).map(|ds| (ds.id.clone(), crate::egui_shell::data_grid::archetype_badge(&ds.archetype)));
 
-    let disambig = crate::workspace_nav::compute_sheet_disambiguation(doc);
+    let disambig_cache = cached_split_header_disambiguation(ui.ctx(), app);
+    let disambig = &disambig_cache.disambig;
     let current_display: String = sheet_id
-        .and_then(|id| doc_sheet_title(doc, id).map(|t| format_split_selector_label(id, t, &disambig)))
+        .and_then(|id| doc_sheet_title(doc, id).map(|t| format_split_selector_label(id, t, disambig)))
         .unwrap_or_else(|| String::from("(None)"));
     let current_title = current_display.as_str();
     let sel_wid = match slot {
         SplitPaneSlot::Primary => "split.primary_selector",
         SplitPaneSlot::Secondary => "split.secondary_selector",
     };
-    let header_badge = resolve_split_header_badge(doc, app, slot, sheet_id, other_sheet_id, last_active_data_sheet_id);
+    let header_badge = resolve_split_header_badge(ui.ctx(), doc, app, slot, sheet_id, other_sheet_id, last_active_data_sheet_id);
     let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let badge_needed_w = match &header_badge {
         Some(SplitHeaderBadge::DataCoord { label }) => {
@@ -697,11 +795,11 @@ fn render_split_pane_header(
         );
     }
     let title_color = if focused { tokens.text_strong } else { tokens.text_muted };
-    let all_sheets = collect_all_sheet_ids(doc, &disambig);
     let combo = dropdown(("split_pane_sheet", slot), RichText::new(current_title).size(tokens.metrics.font_ui_body_pt).color(title_color))
         .width(combo_w)
         .enabled(enabled)
         .show_ui(&mut hdr_ui, |combo_ui| {
+            let all_sheets = collect_all_sheet_ids(doc, disambig);
             for (cand_id, cand_title, kind_badge) in &all_sheets {
                 let selected = sheet_id == Some(cand_id);
                 if combo_ui.selectable_label(selected, format!("[{kind_badge}] {cand_title}")).clicked() && enabled {

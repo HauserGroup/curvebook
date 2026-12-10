@@ -1,16 +1,23 @@
 //! MCP tool catalog definitions and `command_list` discovery handler.
 
+use std::sync::OnceLock;
+
 use curvebook_engine::cmd::{Effects, registry};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{McpServerState, ToolCallError, ToolCallResult, ToolDefinition, deserialize_args, gui_tools, trim_opt_non_empty};
-use crate::toolsets::{self, ToolAnnotations, command_id_to_mcp_tool_name, command_spec_to_tool_definition, group_enum_json, parse_command_group};
+use crate::toolsets::{self, ToolAnnotations, command_id_to_mcp_tool_name, group_enum_json, parse_command_group};
 use crate::ui_catalog::UI_COMMANDS;
 
 /// Return the default core MCP tool definitions (including progressive toolset discovery tools).
 #[must_use]
 pub fn list_tools() -> Vec<ToolDefinition> {
+    static CORE_TOOLS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
+    CORE_TOOLS.get_or_init(build_core_tools).clone()
+}
+
+fn build_core_tools() -> Vec<ToolDefinition> {
     let mut group_enum = vec![Value::String(String::from("all"))];
     if let Value::Array(items) = group_enum_json() {
         group_enum.extend(items);
@@ -496,13 +503,9 @@ pub fn list_tools() -> Vec<ToolDefinition> {
 #[must_use]
 pub fn list_tools_for_state(state: &McpServerState) -> Vec<ToolDefinition> {
     let mut tools = list_tools();
-    for spec in registry().specs() {
-        if state.is_toolset_enabled(spec.group) {
-            tools.push(command_spec_to_tool_definition(spec));
-        }
-    }
+    toolsets::append_enabled_command_tools(state, &mut tools);
     if state.is_gui_toolset_enabled() || state.has_gui_host() {
-        tools.extend(crate::gui_tools::list_gui_tools());
+        tools.extend(toolsets::cached_gui_tools().iter().cloned());
     }
     tools
 }
@@ -562,11 +565,19 @@ pub(super) fn handle_command_list(state: &McpServerState, args: &Map<String, Val
             if group_filter.is_some_and(|g| spec.group != g) {
                 continue;
             }
-            let mcp_tool = command_id_to_mcp_tool_name(spec.id);
-            if !matches_exact(spec.id, Some(mcp_tool.as_str())) {
+            let cached_name = toolsets::cached_command_tool_name(spec.id);
+            let owned_fallback;
+            let mcp_tool: &str = match cached_name {
+                Some(name) => name,
+                None => {
+                    owned_fallback = command_id_to_mcp_tool_name(spec.id);
+                    owned_fallback.as_str()
+                }
+            };
+            if !matches_exact(spec.id, Some(mcp_tool)) {
                 continue;
             }
-            if matches_filter(filter.as_deref(), spec.id, Some(mcp_tool.as_str()), spec.label, spec.menu_path, spec.summary) {
+            if matches_filter(filter.as_deref(), spec.id, Some(mcp_tool), spec.label, spec.menu_path, spec.summary) {
                 let mut m = Map::new();
                 m.insert(String::from("id"), json!(spec.id));
                 m.insert(String::from("label"), json!(spec.label));
@@ -589,7 +600,10 @@ pub(super) fn handle_command_list(state: &McpServerState, args: &Map<String, Val
                     }
                 }
                 if include_schemas {
-                    m.insert(String::from("input_schema"), toolsets::compact_json_schema((spec.input_schema)()));
+                    let schema = toolsets::cached_command_input_schema(spec.id)
+                        .cloned()
+                        .unwrap_or_else(|| toolsets::compact_json_schema((spec.input_schema)()));
+                    m.insert(String::from("input_schema"), schema);
                 }
                 commands.push(Value::Object(m));
             }

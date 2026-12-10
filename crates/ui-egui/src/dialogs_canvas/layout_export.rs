@@ -504,12 +504,29 @@ impl Default for ExportPptxState {
     }
 }
 
+fn ordered_exportable_result_ids(doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
+    doc.result_sheets.iter().filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. })).map(|r| r.id.clone()).collect()
+}
+
+fn toggle_ordered_sheet_id(selected: &mut Vec<SheetId>, order: Vec<SheetId>, sheet_id: &SheetId) {
+    if let Some(pos) = selected.iter().position(|id| id == sheet_id) {
+        selected.remove(pos);
+    } else {
+        selected.push(sheet_id.clone());
+        *selected = resolve_ordered_sheet_ids(selected, order);
+    }
+}
+
+fn resolve_ordered_sheet_ids(selected: &[SheetId], order: Vec<SheetId>) -> Vec<SheetId> {
+    order.into_iter().filter(|id| selected.contains(id)).collect()
+}
+
 impl ExportPptxState {
     /// Seed selected graphs & layouts from `preferred_ids` (e.g. Navigator multi-selection),
     /// falling back to the active renderable sheet, or all renderables in the project.
     pub fn seed_for_doc(&mut self, doc: &curvebook_doc::ProjectDocument, preferred_ids: &[SheetId]) {
         let all = ordered_renderable_ids(doc);
-        let preferred: Vec<SheetId> = all.iter().filter(|id| preferred_ids.contains(id)).cloned().collect();
+        let preferred = resolve_ordered_sheet_ids(preferred_ids, all.clone());
         if !preferred.is_empty() {
             self.selected_sheet_ids = preferred;
             return;
@@ -525,19 +542,13 @@ impl ExportPptxState {
 
     /// Toggle inclusion of `sheet_id` while preserving canonical document order.
     pub fn toggle_sheet(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
-        if let Some(pos) = self.selected_sheet_ids.iter().position(|id| id == sheet_id) {
-            self.selected_sheet_ids.remove(pos);
-        } else {
-            self.selected_sheet_ids.push(sheet_id.clone());
-            let order = ordered_renderable_ids(doc);
-            self.selected_sheet_ids = order.into_iter().filter(|id| self.selected_sheet_ids.contains(id)).collect();
-        }
+        toggle_ordered_sheet_id(&mut self.selected_sheet_ids, ordered_renderable_ids(doc), sheet_id);
     }
 
     /// Resolved ordered list of currently selected renderable sheet IDs that still exist in `doc`.
     #[must_use]
     pub fn resolved_sheet_ids(&self, doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
-        ordered_renderable_ids(doc).into_iter().filter(|id| self.selected_sheet_ids.contains(id)).collect()
+        resolve_ordered_sheet_ids(&self.selected_sheet_ids, ordered_renderable_ids(doc))
     }
 
     /// Return `true` when at least one valid graph or layout sheet is selected.
@@ -602,8 +613,7 @@ impl ExportDocxState {
     /// Seed selected figures (graphs & layouts) and non-failed result sheets from `doc`.
     pub fn seed_for_doc(&mut self, doc: &curvebook_doc::ProjectDocument) {
         self.selected_figure_ids = ordered_renderable_ids(doc);
-        self.selected_result_ids =
-            doc.result_sheets.iter().filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. })).map(|r| r.id.clone()).collect();
+        self.selected_result_ids = ordered_exportable_result_ids(doc);
         self.include_methods = !self.selected_result_ids.is_empty();
         self.methods_scope = DocxMethodsScopeChoice::Methods;
         self.title.clear();
@@ -611,48 +621,28 @@ impl ExportDocxState {
 
     /// Toggle inclusion of a figure sheet (`GraphSheet` or `LayoutSheet`) in canonical document order.
     pub fn toggle_figure(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
-        if let Some(pos) = self.selected_figure_ids.iter().position(|id| id == sheet_id) {
-            self.selected_figure_ids.remove(pos);
-        } else {
-            self.selected_figure_ids.push(sheet_id.clone());
-            let order = ordered_renderable_ids(doc);
-            self.selected_figure_ids = order.into_iter().filter(|id| self.selected_figure_ids.contains(id)).collect();
-        }
+        toggle_ordered_sheet_id(&mut self.selected_figure_ids, ordered_renderable_ids(doc), sheet_id);
     }
 
     /// Toggle inclusion of a non-failed `ResultSheet` in canonical document order.
     pub fn toggle_result(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
-        let is_exportable = doc.result_sheet(sheet_id).is_some_and(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }));
-        if !is_exportable {
+        let exportable = ordered_exportable_result_ids(doc);
+        if !exportable.contains(sheet_id) {
             return;
         }
-        if let Some(pos) = self.selected_result_ids.iter().position(|id| id == sheet_id) {
-            self.selected_result_ids.remove(pos);
-        } else {
-            self.selected_result_ids.push(sheet_id.clone());
-            self.selected_result_ids = doc
-                .result_sheets
-                .iter()
-                .filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }) && self.selected_result_ids.contains(&r.id))
-                .map(|r| r.id.clone())
-                .collect();
-        }
+        toggle_ordered_sheet_id(&mut self.selected_result_ids, exportable, sheet_id);
     }
 
     /// Resolved ordered list of currently selected renderable figure IDs that exist in `doc`.
     #[must_use]
     pub fn resolved_figure_ids(&self, doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
-        ordered_renderable_ids(doc).into_iter().filter(|id| self.selected_figure_ids.contains(id)).collect()
+        resolve_ordered_sheet_ids(&self.selected_figure_ids, ordered_renderable_ids(doc))
     }
 
     /// Resolved ordered list of currently selected non-failed result sheet IDs that exist in `doc`.
     #[must_use]
     pub fn resolved_result_ids(&self, doc: &curvebook_doc::ProjectDocument) -> Vec<SheetId> {
-        doc.result_sheets
-            .iter()
-            .filter(|r| !matches!(r.status, curvebook_doc::ResultStatus::Failed { .. }) && self.selected_result_ids.contains(&r.id))
-            .map(|r| r.id.clone())
-            .collect()
+        resolve_ordered_sheet_ids(&self.selected_result_ids, ordered_exportable_result_ids(doc))
     }
 
     /// Return `true` when at least one non-failed result sheet exists in `doc`.

@@ -1,4 +1,4 @@
-use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate_with_stdio};
+use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate};
 use super::{ClipboardBundle, build_cf_html_payload, stage_optional_file};
 
 pub(super) fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {

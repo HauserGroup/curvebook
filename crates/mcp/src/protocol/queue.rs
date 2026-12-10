@@ -1,0 +1,414 @@
+//! Bounded concurrent stdio frame queue and cooperative cancellation interception.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, Write};
+use std::sync::{Arc, mpsc};
+
+use curvebook_math::SafeClamp;
+use curvebook_platform::sync::Mutex;
+use serde_json::Value;
+
+use super::framing::{NextFrame, extract_jsonrpc_id_prefix, read_next_frame, write_response};
+use super::{
+    ERR_SERVER_BUSY, FramingMode, ID_SNIFF_BYTES, JsonRpcResponse, MAX_QUEUED_BYTES, MAX_QUEUED_FRAMES, MAX_REQUEST_BYTES,
+    dispatch_and_write_payload, extract_cancelled_request_id,
+};
+use crate::tools::McpServerState;
+
+enum QueuedFrame {
+    Payload { bytes: Vec<u8>, mode: FramingMode },
+    RecoverableError { id: Value, mode: FramingMode, code: i64, message: String },
+}
+
+enum TerminalEvent {
+    Eof,
+    FatalError { id: Value, mode: FramingMode, code: i64, message: String },
+    IoError(io::Error),
+}
+
+enum PoppedItem {
+    OverloadError { id: Value, mode: FramingMode },
+    Frame(QueuedFrame),
+    Terminal(TerminalEvent),
+}
+
+#[derive(Default)]
+struct QueueState {
+    frames: VecDeque<QueuedFrame>,
+    queued_bytes: usize,
+    overload_errors: VecDeque<(Value, FramingMode)>,
+    terminal: Option<TerminalEvent>,
+    peak_frames: usize,
+    peak_bytes: usize,
+    closed: bool,
+    reader_done: bool,
+}
+
+pub(super) struct BoundedFrameQueue {
+    inner: Mutex<QueueState>,
+    wake_tx: mpsc::SyncSender<()>,
+    max_frames: usize,
+    max_bytes: usize,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct QueueSnapshot {
+    pub(super) queued_frames: usize,
+    pub(super) queued_bytes: usize,
+    pub(super) overload_errors: usize,
+    pub(super) peak_frames: usize,
+    pub(super) peak_bytes: usize,
+    pub(super) closed: bool,
+}
+
+impl BoundedFrameQueue {
+    fn new(max_frames: usize, max_bytes: usize) -> (Self, mpsc::Receiver<()>) {
+        let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
+        (Self { inner: Mutex::named("mcp.stdio_frame_queue", QueueState::default()), wake_tx, max_frames, max_bytes }, wake_rx)
+    }
+
+    fn notify_consumer(&self) {
+        let _ = self.wake_tx.try_send(());
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.lock().map_or(true, |state| state.closed)
+    }
+
+    fn try_push_payload(&self, bytes: Vec<u8>, mode: FramingMode) -> bool {
+        let frame_len = bytes.len();
+        {
+            let Ok(mut state) = self.inner.lock() else {
+                return false;
+            };
+            if state.closed {
+                return false;
+            }
+            if state.frames.len() < self.max_frames && state.queued_bytes.saturating_add(frame_len) <= self.max_bytes {
+                state.queued_bytes = state.queued_bytes.saturating_add(frame_len);
+                state.frames.push_back(QueuedFrame::Payload { bytes, mode });
+                state.peak_frames = state.peak_frames.max(state.frames.len());
+                state.peak_bytes = state.peak_bytes.max(state.queued_bytes);
+                drop(state);
+                self.notify_consumer();
+                return true;
+            }
+        }
+
+        // Queue is full: sniff best-effort JSON-RPC id, drop payload immediately to release
+        // memory, and continue reading stdin so cancellation frames are never stalled.
+        let id = sniff_payload_id(&bytes);
+        drop(bytes);
+        if !id.is_null() {
+            let Ok(mut state) = self.inner.lock() else {
+                return false;
+            };
+            if state.closed {
+                return false;
+            }
+            if state.overload_errors.len() < MAX_QUEUED_FRAMES {
+                state.overload_errors.push_back((id, mode));
+                drop(state);
+                self.notify_consumer();
+            }
+        }
+        true
+    }
+
+    fn try_push_recoverable_error(&self, id: Value, mode: FramingMode, code: i64, message: String) -> bool {
+        let notify = {
+            let Ok(mut state) = self.inner.lock() else {
+                return false;
+            };
+            if state.closed {
+                return false;
+            }
+            if state.frames.len() < self.max_frames {
+                state.frames.push_back(QueuedFrame::RecoverableError { id, mode, code, message });
+                state.peak_frames = state.peak_frames.max(state.frames.len());
+                true
+            } else if !id.is_null() && state.overload_errors.len() < MAX_QUEUED_FRAMES {
+                state.overload_errors.push_back((id, mode));
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
+            self.notify_consumer();
+        }
+        true
+    }
+
+    fn push_terminal(&self, event: TerminalEvent) {
+        let notify = {
+            let Ok(mut state) = self.inner.lock() else {
+                return;
+            };
+            if !state.closed && state.terminal.is_none() {
+                state.terminal = Some(event);
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
+            self.notify_consumer();
+        }
+    }
+
+    fn mark_reader_done(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.reader_done = true;
+        }
+        self.notify_consumer();
+    }
+
+    fn close_and_clear(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.closed = true;
+            state.frames.clear();
+            state.overload_errors.clear();
+            state.terminal = None;
+            state.queued_bytes = 0;
+        }
+        self.notify_consumer();
+    }
+
+    fn pop_next(&self, wake_rx: &mpsc::Receiver<()>) -> Option<PoppedItem> {
+        loop {
+            {
+                let Ok(mut state) = self.inner.lock() else {
+                    return None;
+                };
+                if state.closed {
+                    return None;
+                }
+                if let Some((id, mode)) = state.overload_errors.pop_front() {
+                    return Some(PoppedItem::OverloadError { id, mode });
+                }
+                if let Some(frame) = state.frames.pop_front() {
+                    if let QueuedFrame::Payload { ref bytes, .. } = frame {
+                        state.queued_bytes = state.queued_bytes.saturating_sub(bytes.len());
+                    }
+                    return Some(PoppedItem::Frame(frame));
+                }
+                if let Some(terminal) = state.terminal.take() {
+                    return Some(PoppedItem::Terminal(terminal));
+                }
+                if state.reader_done {
+                    return None;
+                }
+            }
+            if wake_rx.recv().is_err() {
+                return None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn snapshot(&self) -> QueueSnapshot {
+        match self.inner.lock() {
+            Ok(state) => QueueSnapshot {
+                queued_frames: state.frames.len(),
+                queued_bytes: state.queued_bytes,
+                overload_errors: state.overload_errors.len(),
+                peak_frames: state.peak_frames,
+                peak_bytes: state.peak_bytes,
+                closed: state.closed,
+            },
+            Err(_) => QueueSnapshot { queued_frames: 0, queued_bytes: 0, overload_errors: 0, peak_frames: 0, peak_bytes: 0, closed: true },
+        }
+    }
+}
+
+struct QueueConsumerGuard<'a>(&'a BoundedFrameQueue);
+
+impl Drop for QueueConsumerGuard<'_> {
+    fn drop(&mut self) {
+        self.0.close_and_clear();
+    }
+}
+
+struct QueueReaderGuard<'a>(&'a BoundedFrameQueue);
+
+impl Drop for QueueReaderGuard<'_> {
+    fn drop(&mut self) {
+        self.0.mark_reader_done();
+    }
+}
+
+fn sniff_payload_id(bytes: &[u8]) -> Value {
+    let prefix = bytes.get(..ID_SNIFF_BYTES).unwrap_or(bytes);
+    extract_jsonrpc_id_prefix(prefix)
+}
+
+/// Serve MCP JSON-RPC 2.0 requests using a dedicated reader thread so `notifications/cancelled`
+/// frames arriving while a compute call is in flight immediately signal the active request's
+/// cooperative `AtomicBool` cancel flag (`AUD-13-22`).
+///
+/// Pending frames between the reader thread and dispatcher are bounded by [`MAX_QUEUED_FRAMES`]
+/// and [`MAX_QUEUED_BYTES`].
+pub fn serve_concurrent<R: BufRead + Send + 'static, W: Write>(
+    reader: R,
+    writer: &mut W,
+    state: &mut McpServerState,
+    max_bytes: usize,
+) -> io::Result<()> {
+    serve_concurrent_with_limits(reader, writer, state, max_bytes, MAX_QUEUED_FRAMES, MAX_QUEUED_BYTES)
+}
+
+/// Serve MCP JSON-RPC 2.0 requests concurrently with explicit per-frame byte, queued frame count,
+/// and aggregate queued byte limits clamped to `1..=MAX_REQUEST_BYTES`, `1..=MAX_QUEUED_FRAMES`,
+/// and `1..=MAX_QUEUED_BYTES`.
+pub fn serve_concurrent_with_limits<R: BufRead + Send + 'static, W: Write>(
+    reader: R,
+    writer: &mut W,
+    state: &mut McpServerState,
+    max_bytes: usize,
+    max_queued_frames: usize,
+    max_queued_bytes: usize,
+) -> io::Result<()> {
+    let (serve_res, _queue, _reader_thread) = serve_concurrent_inner(reader, writer, state, max_bytes, max_queued_frames, max_queued_bytes)?;
+    serve_res
+}
+
+pub(super) fn serve_concurrent_inner<R: BufRead + Send + 'static, W: Write>(
+    mut reader: R,
+    writer: &mut W,
+    state: &mut McpServerState,
+    max_bytes: usize,
+    max_queued_frames: usize,
+    max_queued_bytes: usize,
+) -> io::Result<(io::Result<()>, Arc<BoundedFrameQueue>, std::thread::JoinHandle<()>)> {
+    let effective_max = max_bytes.clamp_or_lo(1, MAX_REQUEST_BYTES);
+    let effective_max_frames = max_queued_frames.clamp_or_lo(1, MAX_QUEUED_FRAMES);
+    let effective_max_bytes = max_queued_bytes.clamp_or_lo(1, MAX_QUEUED_BYTES);
+    let cancel_registry = state.cancellation_registry();
+    let (queue, wake_rx) = BoundedFrameQueue::new(effective_max_frames, effective_max_bytes);
+    let queue = Arc::new(queue);
+    let reader_queue = Arc::clone(&queue);
+
+    let reader_thread = std::thread::Builder::new().name(String::from("mcp-stdio-reader")).spawn(move || {
+        let _reader_guard = QueueReaderGuard(&reader_queue);
+        let mut last_mode = FramingMode::Newline;
+        loop {
+            if reader_queue.is_closed() {
+                break;
+            }
+            match read_next_frame(&mut reader, effective_max, last_mode) {
+                Ok(NextFrame::Eof) => {
+                    reader_queue.push_terminal(TerminalEvent::Eof);
+                    break;
+                }
+                Ok(NextFrame::Payload { bytes, mode }) => {
+                    last_mode = mode;
+                    if intercept_cancellation_frame(&bytes, &cancel_registry) {
+                        continue;
+                    }
+                    if !reader_queue.try_push_payload(bytes, mode) {
+                        break;
+                    }
+                }
+                Ok(NextFrame::RecoverableError { id, mode, code, message }) => {
+                    last_mode = mode;
+                    if !reader_queue.try_push_recoverable_error(id, mode, code, message) {
+                        break;
+                    }
+                }
+                Ok(NextFrame::FatalError { id, mode, code, message }) => {
+                    reader_queue.push_terminal(TerminalEvent::FatalError { id, mode, code, message });
+                    break;
+                }
+                Err(err) => {
+                    reader_queue.push_terminal(TerminalEvent::IoError(err));
+                    break;
+                }
+            }
+        }
+    })?;
+
+    let serve_result = (|| -> io::Result<()> {
+        let _consumer_guard = QueueConsumerGuard(&queue);
+        while let Some(item) = queue.pop_next(&wake_rx) {
+            match item {
+                PoppedItem::OverloadError { id, mode } => {
+                    let resp = JsonRpcResponse::err(id, ERR_SERVER_BUSY, "server busy: pending request queue limit exceeded", None);
+                    write_response(writer, &resp, mode)?;
+                }
+                PoppedItem::Frame(QueuedFrame::Payload { bytes, mode }) => {
+                    dispatch_and_write_payload(&bytes, mode, writer, state)?;
+                }
+                PoppedItem::Frame(QueuedFrame::RecoverableError { id, mode, code, message }) => {
+                    let resp = JsonRpcResponse::err(id, code, message, None);
+                    write_response(writer, &resp, mode)?;
+                }
+                PoppedItem::Terminal(TerminalEvent::Eof) => return Ok(()),
+                PoppedItem::Terminal(TerminalEvent::FatalError { id, mode, code, message }) => {
+                    let resp = JsonRpcResponse::err(id, code, message, None);
+                    write_response(writer, &resp, mode)?;
+                    return Ok(());
+                }
+                PoppedItem::Terminal(TerminalEvent::IoError(err)) => return Err(err),
+            }
+        }
+        Ok(())
+    })();
+
+    Ok((serve_result, queue, reader_thread))
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let mut offset = 0usize;
+    while let Some(rel) = haystack.get(offset..).and_then(|slice| slice.iter().position(|&b| b == first)) {
+        let start = offset.saturating_add(rel).saturating_add(1);
+        if haystack.get(start..start.saturating_add(rest.len())) == Some(rest) {
+            return true;
+        }
+        offset = start;
+    }
+    false
+}
+
+fn intercept_cancellation_frame(bytes: &[u8], cancel_registry: &crate::tools::CancellationRegistry) -> bool {
+    // Fast byte pre-check (`CB-471`): avoid parsing every inbound JSON-RPC payload twice when it
+    // cannot possibly be a `notifications/cancelled` notification.
+    if !contains_subslice(bytes, b"notifications/cancelled") && !contains_subslice(bytes, b"notifications\\/cancelled") {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    match val {
+        Value::Object(ref obj) => {
+            if obj.get("id").is_none()
+                && obj.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                && let Some(params) = obj.get("params")
+            {
+                if let Some(target_id) = extract_cancelled_request_id(params) {
+                    let _ = cancel_registry.cancel(target_id);
+                }
+                return true;
+            }
+            false
+        }
+        Value::Array(ref items) => {
+            for item in items {
+                if let Some(obj) = item.as_object()
+                    && obj.get("id").is_none()
+                    && obj.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                    && let Some(params) = obj.get("params")
+                    && let Some(target_id) = extract_cancelled_request_id(params)
+                {
+                    let _ = cancel_registry.cancel(target_id);
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}

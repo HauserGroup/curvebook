@@ -1,6 +1,7 @@
 use std::fmt::Write as FmtWrite;
 use std::sync::OnceLock;
 
+use curvebook_palette::Rgba8;
 use curvebook_text::glyph_paths::outline_visual_rich_text_rotated_with_fonts_and_ttf;
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark};
 use curvebook_text::{
@@ -297,7 +298,53 @@ fn winansi_char_width_pt(
     }
 }
 
-pub(super) fn build_outlined_fallback_glyphs(
+pub(super) enum PreparedPdfSegment {
+    PdfText { font: PdfFontId, bytes: Vec<u8>, width_pt: f64 },
+    Outlined { glyphs: Vec<PositionedGlyphOutline>, width_pt: f64 },
+}
+
+pub(super) struct PreparedSpan<'a> {
+    pub(super) span: &'a RichSpan,
+    pub(super) color: Rgba8,
+    pub(super) width_pt: f64,
+    pub(super) segments: Vec<PreparedPdfSegment>,
+}
+
+pub(super) fn prepare_selectable_span<'a>(
+    span: &'a RichSpan,
+    base_color: Rgba8,
+    base_font_size_pt: f64,
+    embedded_info: Option<&TrueTypeFontInfo>,
+    embedded_ttf: Option<&TrueTypeFont<'_>>,
+) -> PreparedSpan<'a> {
+    let color = span.color.unwrap_or(base_color);
+    if span.text.is_empty() {
+        return PreparedSpan { span, color, width_pt: 0.0, segments: Vec::new() };
+    }
+    let raw_segs = split_span_into_pdf_segments(span, base_font_size_pt, embedded_info);
+    let mut width_pt = 0.0_f64;
+    let mut segments = Vec::with_capacity(if color.a == 0 { 0 } else { raw_segs.len() });
+    for seg in raw_segs {
+        match seg {
+            SpanPdfSegment::PdfText { font, bytes, width_pt: seg_w } => {
+                width_pt += seg_w;
+                if color.a > 0 {
+                    segments.push(PreparedPdfSegment::PdfText { font, bytes, width_pt: seg_w });
+                }
+            }
+            SpanPdfSegment::Outlined(slice) => {
+                let (glyphs, seg_w) = build_outlined_fallback_glyphs(&slice, span, base_font_size_pt, embedded_ttf);
+                width_pt += seg_w;
+                if color.a > 0 {
+                    segments.push(PreparedPdfSegment::Outlined { glyphs, width_pt: seg_w });
+                }
+            }
+        }
+    }
+    PreparedSpan { span, color, width_pt, segments }
+}
+
+fn build_outlined_fallback_glyphs(
     slice: &str,
     span: &RichSpan,
     base_font_size_pt: f64,
@@ -308,10 +355,6 @@ pub(super) fn build_outlined_fallback_glyphs(
         outline_visual_rich_text_rotated_with_fonts_and_ttf(&single_span, 0.0, 0.0, base_font_size_pt, 0.0, SystemFontSet::global(), embedded_ttf);
     let pen_x = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
     (glyphs, pen_x)
-}
-
-fn outlined_slice_width_pt(slice: &str, span: &RichSpan, base_font_size_pt: f64, embedded_ttf: Option<&TrueTypeFont<'_>>) -> f64 {
-    build_outlined_fallback_glyphs(slice, span, base_font_size_pt, embedded_ttf).1
 }
 
 /// Adobe Type 1 Symbol font encoding map (PDF Reference Appendix D.4).
@@ -494,31 +537,4 @@ pub(super) fn write_pdf_bytes_literal(out: &mut String, bytes: &[u8]) {
 
 pub(super) fn effective_span_font_size(base_font_size_pt: f64, span: &RichSpan) -> f64 {
     (base_font_size_pt * effective_span_scale(span)).max(0.5)
-}
-
-pub(super) fn measure_span_width_pt(
-    span: &RichSpan,
-    base_font_size_pt: f64,
-    embedded_info: Option<&TrueTypeFontInfo>,
-    embedded_ttf: Option<&TrueTypeFont<'_>>,
-) -> f64 {
-    let mut total = 0.0;
-    for seg in split_span_into_pdf_segments(span, base_font_size_pt, embedded_info) {
-        match seg {
-            SpanPdfSegment::PdfText { width_pt, .. } => total += width_pt,
-            SpanPdfSegment::Outlined(slice) => {
-                total += outlined_slice_width_pt(&slice, span, base_font_size_pt, embedded_ttf);
-            }
-        }
-    }
-    total
-}
-
-pub(super) fn measure_selectable_text_width_pt(
-    rich: &RichText,
-    base_font_size_pt: f64,
-    embedded_info: Option<&TrueTypeFontInfo>,
-    embedded_ttf: Option<&TrueTypeFont<'_>>,
-) -> f64 {
-    rich.spans.iter().map(|span| measure_span_width_pt(span, base_font_size_pt, embedded_info, embedded_ttf)).sum()
 }

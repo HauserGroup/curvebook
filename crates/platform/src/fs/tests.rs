@@ -506,3 +506,149 @@ fn auto_sweep_cooldown_throttles_repeat_scans_per_directory() {
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
 }
+
+#[cfg(unix)]
+#[test]
+fn target_write_lock_key_matches_before_and_after_creation_across_symlinked_ancestor() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("lock-key-symlink");
+    let real_sub = dir.join("real");
+    std::fs::create_dir_all(&real_sub).unwrap();
+    let alias_sub = dir.join("alias");
+    symlink(&real_sub, &alias_sub).unwrap();
+
+    let alias_target = alias_sub.join("brand_new.curvebook");
+    let real_target = real_sub.join("brand_new.curvebook");
+    let key_alias_pre = super::target_write_lock_key(&alias_target);
+    let key_real_pre = super::target_write_lock_key(&real_target);
+    assert_eq!(key_alias_pre, key_real_pre, "pre-creation lock keys must match across symlinked ancestor");
+
+    let alias_deep = alias_sub.join("missing_a").join("missing_b").join("deep.curvebook");
+    let real_deep = real_sub.join("missing_a").join("missing_b").join("deep.curvebook");
+    assert_eq!(super::target_write_lock_key(&alias_deep), super::target_write_lock_key(&real_deep));
+
+    write_atomic(&alias_target, b"created").unwrap();
+    let key_alias_post = super::target_write_lock_key(&alias_target);
+    let key_real_post = super::target_write_lock_key(&real_target);
+    assert_eq!(key_alias_pre, key_alias_post, "pre- and post-creation keys must match");
+    assert_eq!(key_alias_post, key_real_post);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn write_lock_dir_and_file_refuse_symlinks_permissive_modes_and_honor_timeout() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+    use std::time::{Duration, Instant};
+
+    assert!(super::unix_o_nofollow().is_some());
+
+    let root = temp_dir("lock-hardening");
+    let xdg_ok = root.join("xdg_ok");
+    std::fs::create_dir(&xdg_ok).unwrap();
+    std::fs::set_permissions(&xdg_ok, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let tmp_fallback = root.join("tmp_fallback");
+    std::fs::create_dir(&tmp_fallback).unwrap();
+
+    // 1. Verified XDG_RUNTIME_DIR -> `<xdg>/curvebook/write-locks` (0o700).
+    let xdg_lock_dir =
+        super::resolve_unix_write_lock_dir_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg_ok.as_os_str().to_os_string()), &tmp_fallback).unwrap();
+    assert_eq!(xdg_lock_dir, xdg_ok.join("curvebook").join("write-locks"));
+    assert_eq!(std::fs::symlink_metadata(&xdg_lock_dir).unwrap().mode() & 0o777, 0o700);
+
+    // 2. Permissive or symlink XDG_RUNTIME_DIR falls back to `<tmp>/curvebook-uid-<uid>/write-locks` (0o700).
+    let xdg_open = root.join("xdg_open");
+    std::fs::create_dir(&xdg_open).unwrap();
+    std::fs::set_permissions(&xdg_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let uid = crate::private_fs::current_unix_uid().unwrap();
+    let fallback_lock_dir =
+        super::resolve_unix_write_lock_dir_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg_open.as_os_str().to_os_string()), &tmp_fallback)
+            .unwrap();
+    assert_eq!(fallback_lock_dir, tmp_fallback.join(format!("curvebook-uid-{uid}")).join("write-locks"));
+    assert_eq!(std::fs::symlink_metadata(&fallback_lock_dir).unwrap().mode() & 0o777, 0o700);
+
+    // 3. Compromised fallback root (symlink or permissive) fails closed.
+    let poisoned_tmp = root.join("poisoned_tmp");
+    std::fs::create_dir(&poisoned_tmp).unwrap();
+    let victim = root.join("victim");
+    std::fs::create_dir(&victim).unwrap();
+    symlink(&victim, poisoned_tmp.join(format!("curvebook-uid-{uid}"))).unwrap();
+    assert!(matches!(super::resolve_unix_write_lock_dir_with_env(&|_| None, &poisoned_tmp), Err(PlatformError::InvalidPath { .. })));
+
+    // 4. Lockfile open enforces 0o600 and refuses symlink, directory, and permissive lockfiles/dirs.
+    let lock_file = super::open_verified_lock_file_in(&xdg_lock_dir, "valid.lock").unwrap();
+    assert_eq!(lock_file.metadata().unwrap().mode() & 0o777, 0o600);
+
+    let outside_victim = root.join("outside.txt");
+    std::fs::write(&outside_victim, b"untouched").unwrap();
+    symlink(&outside_victim, xdg_lock_dir.join("sym.lock")).unwrap();
+    assert!(matches!(super::open_verified_lock_file_in(&xdg_lock_dir, "sym.lock"), Err(PlatformError::InvalidPath { .. })));
+
+    std::fs::create_dir(xdg_lock_dir.join("dir.lock")).unwrap();
+    assert!(matches!(super::open_verified_lock_file_in(&xdg_lock_dir, "dir.lock"), Err(PlatformError::InvalidPath { .. })));
+
+    let perm_lock = xdg_lock_dir.join("perm.lock");
+    std::fs::write(&perm_lock, b"").unwrap();
+    std::fs::set_permissions(&perm_lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(super::open_verified_lock_file_in(&xdg_lock_dir, "perm.lock"), Err(PlatformError::InvalidPath { .. })));
+
+    let open_dir = root.join("open_lock_dir");
+    std::fs::create_dir(&open_dir).unwrap();
+    std::fs::set_permissions(&open_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(super::open_verified_lock_file_in(&open_dir, "x.lock"), Err(PlatformError::InvalidPath { .. })));
+
+    // 5. Bounded OS flock polling times out promptly while another descriptor holds the lock.
+    let lock_path = xdg_lock_dir.join("valid.lock");
+    let second_fd = super::open_verified_lock_file_in(&xdg_lock_dir, "valid.lock").unwrap();
+    assert!(super::acquire_os_flock_with_timeout(&lock_file, &lock_path, Duration::from_secs(1)).unwrap());
+    let start = Instant::now();
+    let timeout_err = super::acquire_os_flock_with_timeout(&second_fd, &lock_path, Duration::from_millis(40)).unwrap_err();
+    assert!(matches!(timeout_err, PlatformError::Io { .. }));
+    assert!(start.elapsed() < Duration::from_secs(2), "OS lock timeout must be bounded");
+    lock_file.unlock().unwrap();
+    drop(lock_file);
+    assert!(super::acquire_os_flock_with_timeout(&second_fd, &lock_path, Duration::from_secs(1)).unwrap());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn read_regular_file_bytes_with_fingerprint_matches_capture_and_handles_missing() {
+    let dir = temp_dir("read-with-fp");
+    let file = dir.join("payload.bin");
+    let missing = dir.join("missing.bin");
+    let payload = b"single-pass-fingerprint-payload";
+    write_atomic(&file, payload).unwrap();
+
+    let (bytes, fp) = super::read_regular_file_bytes_with_fingerprint(&file, 1024).unwrap();
+    assert_eq!(bytes, payload);
+    assert_eq!(Some(fp.clone()), super::FileFingerprint::capture(&file).unwrap());
+    assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&file, 1024).unwrap(), Some((payload.to_vec(), fp)));
+    assert_eq!(super::read_regular_file_bytes_with_fingerprint_if_exists(&missing, 1024).unwrap(), None);
+    assert!(matches!(super::read_regular_file_bytes_with_fingerprint(&file, payload.len() - 1), Err(PlatformError::FileTooLarge { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn paths_refer_to_same_file_canonicalizes_parent_for_nonexistent_leaves() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("same-file-parent-canon");
+    let real_sub = dir.join("real");
+    std::fs::create_dir(&real_sub).unwrap();
+    let link_sub = dir.join("alias");
+    symlink(&real_sub, &link_sub).unwrap();
+
+    let missing_via_real = real_sub.join("future.csv");
+    let missing_via_link = link_sub.join("future.csv");
+    let other_via_link = link_sub.join("other.csv");
+
+    assert!(super::paths_refer_to_same_file(&missing_via_real, &missing_via_link));
+    assert!(!super::paths_refer_to_same_file(&missing_via_real, &other_via_link));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

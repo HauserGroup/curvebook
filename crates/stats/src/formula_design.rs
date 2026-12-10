@@ -15,7 +15,9 @@
 //! - Fox, J. (2016). *Applied Regression Analysis and Generalized Linear Models* (3rd ed.). SAGE
 //!   Publications (Ch. 4, logarithmic and power predictor transformations).
 
-use curvebook_doc::{Cell, CellValue, FormulaTerm, ModelFormulaSpec, VariableColumn, VariableRole};
+use std::collections::HashMap;
+
+use curvebook_doc::{Cell, CellValue, FormulaTerm, ModelFormulaSpec, MultipleVariablesTable, VariableColumn, VariableRole};
 use curvebook_math::linalg::matrix::MAX_MATRIX_ELEMENTS;
 use curvebook_math::linalg::{DenseMatrix, svd};
 
@@ -749,4 +751,190 @@ pub fn encode_binary_outcome_column(var: &VariableColumn, row_count: usize) -> R
         values.push(var.cells.get(r).and_then(Cell::active_number));
     }
     Ok(BinaryOutcomeEncoding { values, negative_label: String::from("0"), positive_label: String::from("1"), from_text: false })
+}
+
+/// Shared retained cell value extracted from a `MultipleVariablesTable` predictor column
+/// during complete-case GLM or Cox proportional hazards row collection.
+pub(crate) enum RetainedMvPred {
+    /// Trimmed non-empty categorical level token.
+    Categorical(String),
+    /// Finite numeric predictor observation.
+    Numeric(f64),
+}
+
+/// Owned predictor column buffer adapted to [`FormulaPredictorColumn`] for formula compilation.
+pub(crate) enum OwnedFormulaPred {
+    /// Continuous numeric column (`values.len() == n_obs`).
+    Continuous { name: String, values: Vec<f64> },
+    /// Categorical factor column with ordered `levels` and per-row indices (`level_indices.len() == n_obs`).
+    Categorical { name: String, levels: Vec<String>, level_indices: Vec<usize> },
+}
+
+impl OwnedFormulaPred {
+    /// Borrow this owned column as a [`FormulaPredictorColumn`] for [`compile_formula_design`].
+    pub(crate) fn as_col(&self) -> FormulaPredictorColumn<'_> {
+        match self {
+            Self::Continuous { name, values } => FormulaPredictorColumn::Continuous { name: name.as_str(), values: values.as_slice() },
+            Self::Categorical { name, levels, level_indices } => {
+                FormulaPredictorColumn::Categorical { name: name.as_str(), levels: levels.as_slice(), level_indices: level_indices.as_slice() }
+            }
+        }
+    }
+}
+
+/// Assembled owned predictor columns plus auxiliary continuous metadata shared by GLM and Cox builders.
+pub(crate) struct AssembledMvPredictors {
+    /// One [`OwnedFormulaPred`] per entry in `pred_cols`.
+    pub(crate) owned_preds: Vec<OwnedFormulaPred>,
+    /// Index in `pred_cols` of the first required continuous predictor (used by GLM `1/X` weighting).
+    pub(crate) first_cont_idx: Option<usize>,
+    /// Mean of each required continuous predictor (`0.0` for non-required or categorical slots; used by Cox profiles).
+    pub(crate) cont_means: Vec<f64>,
+}
+
+/// Build an `O(1)` label-to-index lookup map preserving first-match order of `levels`.
+pub(crate) fn build_level_index_map(levels: &[String]) -> HashMap<&str, usize> {
+    let mut map = HashMap::with_capacity(levels.len());
+    for (idx, lvl) in levels.iter().enumerate() {
+        map.entry(lvl.as_str()).or_insert(idx);
+    }
+    map
+}
+
+/// Extract a [`RetainedMvPred`] from a single cell of a `MultipleVariablesTable` predictor column.
+pub(crate) fn extract_mv_pred_cell(cell: &Cell, is_cat: bool) -> Option<RetainedMvPred> {
+    if cell.excluded {
+        return None;
+    }
+    if !is_cat {
+        return cell.active_number().map(RetainedMvPred::Numeric);
+    }
+    let tok = match &cell.value {
+        CellValue::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.to_owned()
+        }
+        CellValue::Number(v) if v.is_finite() => format!("{v}"),
+        _ => return None,
+    };
+    Some(RetainedMvPred::Categorical(tok))
+}
+
+/// Resolve ordered categorical levels and promote explicit or default reference levels to index `0`
+/// strictly from retained complete-case rows.
+pub(crate) fn resolve_mv_categorical_levels<R>(
+    mv: &MultipleVariablesTable,
+    pred_cols: &[usize],
+    required_mask: &[bool],
+    is_cat: &[bool],
+    reference_levels: &[(usize, String)],
+    retained_rows: &[R],
+    get_preds: impl Fn(&R) -> &[Option<RetainedMvPred>],
+) -> Result<Vec<Option<Vec<String>>>, StatsError> {
+    let mut cat_levels = Vec::with_capacity(pred_cols.len());
+    for (pos, &pc) in pred_cols.iter().enumerate() {
+        if !is_cat[pos] || !required_mask[pos] {
+            cat_levels.push(None);
+            continue;
+        }
+        let var = &mv.variables[pc];
+        let cells: Vec<Cell> = retained_rows
+            .iter()
+            .filter_map(|row| match get_preds(row).get(pos).and_then(Option::as_ref) {
+                Some(RetainedMvPred::Categorical(tok)) => Some(Cell::text(tok.as_str())),
+                _ => None,
+            })
+            .collect();
+        let retained_col = VariableColumn {
+            title: var.title.clone(),
+            role: var.role,
+            role_inferred: var.role_inferred,
+            source: var.source.clone(),
+            level_order: var.level_order.clone(),
+            cells,
+            display_decimals: var.display_decimals,
+        };
+        let mut lvls: Vec<String> =
+            retained_col.ordered_levels_with(&var.level_order).into_iter().filter(|s| s.included_count > 0).map(|s| s.level).collect();
+        if lvls.len() > MAX_FORMULA_CATEGORICAL_LEVELS {
+            return Err(StatsError::InvalidParameter { name: "formula_design_columns", value: lvls.len() as f64 });
+        }
+        let explicit_ref = reference_levels.iter().rev().find(|(idx, _)| *idx == pc).map(|(_, l)| l.clone());
+        let ref_lvl = match explicit_ref {
+            Some(req) => {
+                if !lvls.iter().any(|existing| existing == &req) {
+                    return Err(StatsError::InvalidParameter { name: "reference_levels", value: pc as f64 });
+                }
+                Some(req)
+            }
+            None => lvls.first().cloned(),
+        };
+        if let Some(rl) = ref_lvl {
+            lvls.retain(|l| l != &rl);
+            let mut ordered = Vec::with_capacity(lvls.len() + 1);
+            ordered.push(rl);
+            ordered.extend(lvls);
+            cat_levels.push(Some(ordered));
+        } else {
+            cat_levels.push(None);
+        }
+    }
+    Ok(cat_levels)
+}
+
+/// Assemble column-major [`OwnedFormulaPred`] buffers from retained rows using `O(1)` per-row
+/// `HashMap` categorical level indexing.
+pub(crate) fn assemble_mv_owned_predictors<R>(
+    mv: &MultipleVariablesTable,
+    pred_cols: &[usize],
+    required_mask: &[bool],
+    cat_levels: &[Option<Vec<String>>],
+    retained_rows: &[R],
+    get_preds: impl Fn(&R) -> &[Option<RetainedMvPred>],
+) -> AssembledMvPredictors {
+    let n_obs = retained_rows.len();
+    let mut owned_preds = Vec::with_capacity(pred_cols.len());
+    let mut first_cont_idx: Option<usize> = None;
+    let mut cont_means = vec![0.0_f64; pred_cols.len()];
+    for (pos, &pc) in pred_cols.iter().enumerate() {
+        let title = mv.variables[pc].title.clone();
+        if !required_mask[pos] {
+            owned_preds.push(OwnedFormulaPred::Continuous { name: title, values: vec![0.0; n_obs] });
+            continue;
+        }
+        if let Some(levels) = &cat_levels[pos] {
+            let level_idx = build_level_index_map(levels);
+            let mut lidx = Vec::with_capacity(n_obs);
+            for row in retained_rows {
+                let tok = match get_preds(row).get(pos).and_then(Option::as_ref) {
+                    Some(RetainedMvPred::Categorical(s)) => s.as_str(),
+                    _ => "",
+                };
+                lidx.push(level_idx.get(tok).copied().unwrap_or(0));
+            }
+            owned_preds.push(OwnedFormulaPred::Categorical { name: title, levels: levels.clone(), level_indices: lidx });
+        } else {
+            let mut vals = Vec::with_capacity(n_obs);
+            let mut sum = 0.0_f64;
+            for row in retained_rows {
+                let v = match get_preds(row).get(pos).and_then(Option::as_ref) {
+                    Some(RetainedMvPred::Numeric(x)) => *x,
+                    _ => 0.0,
+                };
+                sum += v;
+                vals.push(v);
+            }
+            if first_cont_idx.is_none() {
+                first_cont_idx = Some(pos);
+            }
+            if n_obs > 0 {
+                cont_means[pos] = sum / (n_obs as f64);
+            }
+            owned_preds.push(OwnedFormulaPred::Continuous { name: title, values: vals });
+        }
+    }
+    AssembledMvPredictors { owned_preds, first_cont_idx, cont_means }
 }

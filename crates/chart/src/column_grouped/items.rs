@@ -16,9 +16,8 @@ use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
 
-use super::horizontal::HorizontalSlotBound;
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
-use crate::markers::{emit_marker, polygon_path};
+use crate::markers::emit_marker;
 use crate::scene::{
     ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
@@ -29,31 +28,15 @@ use crate::xy::{
 
 pub(crate) const KDE_SAMPLES: usize = 65;
 
-pub(super) enum BeforeAfterBounds<'a> {
-    Vertical(&'a mut Vec<RenderedSlotBound>),
-    Horizontal(&'a mut Vec<HorizontalSlotBound>),
-}
-
-pub(super) fn render_before_after_connectors(
-    scene: &mut ChartScene,
-    override_idx: &crate::PointOverrideIndex<'_>,
-    sheet: &curvebook_doc::DataSheet,
-    items: &[CategorySlotItem],
-    axes: ConnectorAxes<'_>,
-    bounds: &mut Vec<RenderedSlotBound>,
-) {
-    render_before_after_connectors_oriented(scene, override_idx, sheet, items, axes, BeforeAfterBounds::Vertical(bounds));
-}
-
 pub(super) fn render_before_after_connectors_oriented(
     scene: &mut ChartScene,
     override_idx: &crate::PointOverrideIndex<'_>,
     sheet: &curvebook_doc::DataSheet,
     items: &[CategorySlotItem],
     axes: ConnectorAxes<'_>,
-    mut out_bounds: BeforeAfterBounds<'_>,
+    out_bounds: &mut Vec<RenderedSlotBound>,
+    is_horizontal: bool,
 ) {
-    let is_horizontal = matches!(out_bounds, BeforeAfterBounds::Horizontal(_));
     let mut ba_cols: Vec<(usize, &CategorySlotItem)> =
         items.iter().enumerate().filter(|(_, it)| matches!(it.gdo, GraphicalDataObject::BeforeAfterLines { .. })).collect();
     if ba_cols.is_empty() {
@@ -64,7 +47,10 @@ pub(super) fn render_before_after_connectors_oriented(
         return;
     }
 
-    let (line_color, width_pt, default_marker) = match &ba_cols[0].1.gdo {
+    let Some((_, first_item)) = ba_cols.first() else {
+        return;
+    };
+    let (line_color, width_pt, default_marker) = match &first_item.gdo {
         GraphicalDataObject::BeforeAfterLines { line_color, stroke_width_pt, marker } => (*line_color, *stroke_width_pt, *marker),
         _ => return,
     };
@@ -257,30 +243,15 @@ pub(super) fn render_before_after_connectors_oriented(
     for &(slot_idx, item) in &ba_cols {
         if let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) {
             let ext = ext_per_slot.get(slot_idx).copied().unwrap_or(if is_horizontal { clip.x } else { clip.bottom() });
-            match &mut out_bounds {
-                BeforeAfterBounds::Horizontal(horiz_bounds) => {
-                    horiz_bounds.push(HorizontalSlotBound {
-                        group_key: item.group_key,
-                        label: item.match_label.clone(),
-                        alt_label: item.alt_label.clone(),
-                        row_label: item.row_label.clone(),
-                        col_label: item.col_label.clone(),
-                        y_pt: cat_pt,
-                        right_x_pt: ext,
-                    });
-                }
-                BeforeAfterBounds::Vertical(bounds) => {
-                    bounds.push(RenderedSlotBound {
-                        group_key: item.group_key,
-                        label: item.match_label.clone(),
-                        alt_label: item.alt_label.clone(),
-                        row_label: item.row_label.clone(),
-                        col_label: item.col_label.clone(),
-                        x_pt: cat_pt,
-                        top_y_pt: ext,
-                    });
-                }
-            }
+            out_bounds.push(RenderedSlotBound {
+                group_key: item.group_key,
+                label: item.match_label.clone(),
+                alt_label: item.alt_label.clone(),
+                row_label: item.row_label.clone(),
+                col_label: item.col_label.clone(),
+                x_pt: cat_pt,
+                top_y_pt: ext,
+            });
         }
     }
 }
@@ -1041,7 +1012,7 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
             contour.push(lp);
         }
         scene.primitives.push(ScenePrimitive::Path {
-            path: polygon_path(&contour),
+            path: Path2D::polygon(&contour),
             fill: Some(FillPaint::solid(cfg.fill_color)),
             stroke: Some(StrokePaint::solid(stroke_color, 1.0)),
             clip: Some(clip),
@@ -1121,7 +1092,7 @@ pub(crate) fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolin
             contour.push(bp);
         }
         scene.primitives.push(ScenePrimitive::Path {
-            path: polygon_path(&contour),
+            path: Path2D::polygon(&contour),
             fill: Some(spec.fill),
             stroke: spec.stroke,
             clip: Some(spec.clip),

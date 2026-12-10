@@ -2,6 +2,7 @@
 # Build and package CurveBook for Linux (<arch> is x86_64 or aarch64):
 #
 #   $DIST/curvebook-<version>-linux-<arch>.AppImage
+#   $DIST/curvebook-<version>-linux-<arch>-cli.tar.gz
 #
 # Usage: packaging/linux/package.sh [--skip-build]
 set -euo pipefail
@@ -169,10 +170,19 @@ rm -f "$OUT"
 (cd "$DIST" && ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream --runtime-file "$RUNTIME" "$APPDIR" "$OUT")
 echo "wrote $OUT"
 
+CLI_BASENAME="$BASENAME-cli"
+CLI_STAGE="$WORK/$CLI_BASENAME"
+mkdir -p "$CLI_STAGE/bin" "$CLI_STAGE/share/doc/curvebook"
+install -m 755 "$STAGE/usr/bin/curvebook-cli" "$CLI_STAGE/bin/"
+copy_docs "$CLI_STAGE/share/doc/curvebook"
+CLI_OUT="$(cd "$DIST" && pwd)/$CLI_BASENAME.tar.gz"
+tar -C "$WORK" -czf "$CLI_OUT" "$CLI_BASENAME"
+echo "wrote $CLI_OUT"
+
 if [[ -z "${CROSS_TARGET:-}" ]]; then
   "$STAGE/usr/bin/curvebook-cli" --version
 elif [[ -n "${EMULATOR:-}" ]]; then
   "$EMULATOR" "$STAGE/usr/bin/curvebook-cli" --version
 fi
 echo "==> done"
-ls -lh "$OUT"
+ls -lh "$OUT" "$CLI_OUT"

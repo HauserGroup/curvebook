@@ -1,12 +1,12 @@
-use curvebook_chart::{FillPaint, Path2D, PathCmd, PointPt, RectPt, StrokePaint};
+use curvebook_chart::{FillPaint, FillRule, Path2D, PathCmd, PointPt, RectPt, StrokePaint};
 use curvebook_palette::Rgba8;
 
 use crate::rasterizer::RenderError;
 
 use super::{
     BoundsRect, EMR_BEGINPATH, EMR_CLOSEFIGURE, EMR_ENDPATH, EMR_FILLPATH, EMR_LINETO, EMR_MOVETOEX, EMR_POLYBEZIERTO, EMR_STROKEANDFILLPATH,
-    EMR_STROKEPATH, EmfWriter, MAX_EMF_BEZIER_CHUNK_POINTS, STOCK_BLACK_PEN, STOCK_NULL_BRUSH, STOCK_NULL_PEN, blend_over_bg, point_is_finite,
-    point_to_logical, pt_to_dev_px, push_rect_bytes, rect_is_finite,
+    EMR_STROKEPATH, EmfWriter, MAX_EMF_BEZIER_CHUNK_POINTS, POLYFILL_ALTERNATE, POLYFILL_WINDING, STOCK_BLACK_PEN, STOCK_NULL_BRUSH, STOCK_NULL_PEN,
+    blend_over_bg, point_is_finite, point_to_logical, pt_to_dev_px, push_rect_bytes, rect_is_finite,
 };
 
 impl EmfWriter {
@@ -81,6 +81,13 @@ impl EmfWriter {
                 (false, false) => 0,
             };
             if action != 0 {
+                if let Some(fill_paint) = active_fill {
+                    let desired_mode = match fill_paint.fill_rule {
+                        FillRule::NonZero => POLYFILL_WINDING,
+                        FillRule::EvenOdd => POLYFILL_ALTERNATE,
+                    };
+                    self.set_polyfill_mode(desired_mode)?;
+                }
                 let b = path_bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h);
                 self.emit_rect_record(action, b)?;
             }

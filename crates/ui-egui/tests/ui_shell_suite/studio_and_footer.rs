@@ -52,12 +52,13 @@ use egui::{Event, Key, Modifiers, Pos2, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::common::{
-    ShellFixture, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, make_shell_driver_with_state, replace_focused_text,
-    select_nav_kind_filter, set_textbox, sync_app_to_driver, widget_center, widget_rect,
+    ShellFixture, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, make_shell_driver_with_state, select_nav_kind_filter,
+    set_textbox, sync_app_to_driver, widget_center, widget_rect,
 };
 use crate::helpers::{
-    click_input, exec, gui, has_widget, inspector_click, inspector_set_textbox, make_merge_driver, make_result_tab, run_egui_pass_with_ctx,
-    run_panel_driver, scroll_inspector_to, seed_column_app, ui_cmd, widget_enabled, widget_label, widget_value,
+    assert_widgets, click_input, dbl_click_widget, exec, gui, has_widget, inline_edit_widget, inspector_click, inspector_set_textbox,
+    make_merge_driver, make_result_sheet, make_result_tab, run_egui_pass_with_ctx, run_panel_driver, scroll_inspector_to, seed_column_app,
+    select_sheet_driver as select_sheet, ui_cmd, widget_enabled, widget_label, widget_value,
 };
 
 // ---------------------------------------------------------------------------
@@ -129,12 +130,6 @@ fn active_sheet_str(app: &UiApp) -> Option<&str> {
     app.document().active_sheet_id.as_ref().map(SheetId::as_str)
 }
 
-fn select_sheet(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &str) -> TestRes {
-    exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": sheet_id }))?;
-    driver.run_settled();
-    Ok(())
-}
-
 fn make_sync_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
     let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
     make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster(), ViewportMetrics::new(w, h, 1.0), tokens)
@@ -148,13 +143,6 @@ fn make_sync_commit_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'s
 fn assert_clean_frame(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
     ensure(driver.state().last_intent_error.is_none(), format!("{label}: intent error: {:?}", driver.state().last_intent_error))?;
     assert_clean_parity(driver, label)
-}
-
-fn assert_widgets<S>(driver: &EguiHumanPathDriver<'_, S>, wids: &[&str]) -> TestRes {
-    for &wid in wids {
-        ensure(has_widget(driver, wid), format!("missing widget `{wid}`"))?;
-    }
-    Ok(())
 }
 
 fn full_widget_label<S>(d: &EguiHumanPathDriver<'_, S>, wid: &str) -> Result<String, String> {
@@ -178,26 +166,6 @@ fn bar_gdo() -> GraphicalDataObject {
         border_width_pt: 1.0,
         replicate_overlay: None,
     }
-}
-
-fn make_result_sheet(id: &str, src: &str, title: Option<&str>, kind: AnalysisKind) -> Result<ResultSheet, String> {
-    let mut sp = AnalysisSpec::new(id, src, kind).map_err(|e| e.to_string())?;
-    sp.custom_title = title.map(str::to_owned);
-    let mut rs = ResultSheet::new(sp).map_err(|e| e.to_string())?;
-    rs.status = ResultStatus::UpToDate;
-    Ok(rs)
-}
-
-fn dbl_click_widget<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
-    let pos = widget_center(driver, wid)?;
-    driver.click_at(pos)?;
-    driver.click_at(pos)
-}
-
-fn inline_edit_widget<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str, text: &str, commit_key: &str) -> TestRes {
-    dbl_click_widget(driver, wid)?;
-    replace_focused_text(driver, text)?;
-    driver.press_key(commit_key, KeyModifiers::default())
 }
 
 fn set_scrub_field(drv: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str, right_offset_pt: f32, text: &str) -> TestRes {

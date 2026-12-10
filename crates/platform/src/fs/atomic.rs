@@ -4,10 +4,12 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+#[cfg(target_os = "macos")]
+use std::time::Duration;
 
 use crate::PlatformError;
 
-use super::locks::acquire_target_write_lock;
+use super::locks::acquire_path_write_lock;
 use super::sweep::{should_run_auto_sweep, sweep_stale_temp_files_inner};
 use super::{
     DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, MAX_AUTO_SWEEP_DIR_ENTRIES, MAX_SYMLINK_HOPS, MAX_TEMP_CREATE_ATTEMPTS, TMP_FILE_SEQ, io_err,
@@ -204,7 +206,7 @@ where
 
     before_rename(staged.path()).map_err(|err| io_err(&format!("pre-rename hook for `{}`", resolved_target.display()), &err))?;
 
-    let _write_lock = acquire_target_write_lock(&resolved_target);
+    let _write_lock = acquire_path_write_lock(&resolved_target)?;
     if guard.refuse_readonly
         && let Ok(meta) = std::fs::metadata(&resolved_target)
         && meta.permissions().readonly()

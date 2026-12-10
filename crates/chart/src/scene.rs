@@ -117,6 +117,71 @@ impl Path2D {
         }
     }
 
+    /// Construct a closed polygon path from `pts`.
+    #[must_use]
+    pub fn polygon(pts: &[PointPt]) -> Self {
+        let Some(&first) = pts.first() else {
+            return Self::new();
+        };
+        let mut commands = Vec::with_capacity(pts.len().saturating_add(1));
+        commands.push(PathCmd::MoveTo(first));
+        for &p in pts.iter().skip(1) {
+            commands.push(PathCmd::LineTo(p));
+        }
+        commands.push(PathCmd::Close);
+        Self { commands }
+    }
+
+    /// Construct a closed polygon path from `(x, y)` coordinate tuples.
+    #[must_use]
+    pub fn polygon_xy(pts: &[(f64, f64)]) -> Self {
+        let Some(&(x0, y0)) = pts.first() else {
+            return Self::new();
+        };
+        let mut commands = Vec::with_capacity(pts.len().saturating_add(1));
+        commands.push(PathCmd::MoveTo(PointPt::new(x0, y0)));
+        for &(x, y) in pts.iter().skip(1) {
+            commands.push(PathCmd::LineTo(PointPt::new(x, y)));
+        }
+        commands.push(PathCmd::Close);
+        Self { commands }
+    }
+
+    /// Translate every coordinate in this path in place by `(dx, dy)`.
+    pub fn translate_in_place(&mut self, dx: f64, dy: f64) {
+        for cmd in &mut self.commands {
+            match cmd {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
+                    p.x += dx;
+                    p.y += dy;
+                }
+                PathCmd::QuadTo { control, to } => {
+                    control.x += dx;
+                    control.y += dy;
+                    to.x += dx;
+                    to.y += dy;
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    c1.x += dx;
+                    c1.y += dy;
+                    c2.x += dx;
+                    c2.y += dy;
+                    to.x += dx;
+                    to.y += dy;
+                }
+                PathCmd::Close => {}
+            }
+        }
+    }
+
+    /// Return a translated copy of this path shifted by `(dx, dy)`.
+    #[must_use]
+    pub fn translated(&self, dx: f64, dy: f64) -> Self {
+        let mut copy = self.clone();
+        copy.translate_in_place(dx, dy);
+        copy
+    }
+
     /// True if the path contains no commands.
     #[must_use]
     pub fn is_empty(&self) -> bool {

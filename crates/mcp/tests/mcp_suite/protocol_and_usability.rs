@@ -1221,3 +1221,348 @@ fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -
     );
     Ok(())
 }
+
+#[test]
+fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> TestResult {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, CurveSamplePoint, DescriptiveSpec, FittedCurveOverlay, ProjectDocument, ResultSheet};
+    use curvebook_engine::Session;
+    use curvebook_mcp::{McpServerState, ToolCallResult, call_tool, dispatch_json_value};
+
+    // 1. CB-343: ToolCallResult::ok_json_bounded matches exact serialized wire length, rejects
+    // quote-escaping wire overflow even when raw JSON fits max_raw_bytes, and into_value() equals to_value().
+    let quote_heavy = json!({ "q": "\"".repeat(200) });
+    let exact_res = ToolCallResult::ok_json_value(quote_heavy.clone()).map_err(|e| format!("{e}"))?;
+    assert_eq!(exact_res.clone().into_value(), serde_json::to_value(&exact_res).map_err(|e| format!("{e}"))?);
+    let exact_wire_len = serde_json::to_vec(&exact_res).map_err(|e| format!("{e}"))?.len();
+    let raw_len = serde_json::to_vec(&quote_heavy).map_err(|e| format!("{e}"))?.len();
+    assert!(exact_wire_len > raw_len * 2 + 100, "quote escaping must expand wire size beyond 2x raw");
+    assert!(ToolCallResult::ok_json_bounded(quote_heavy.clone(), raw_len, exact_wire_len).map_err(|e| format!("{e}"))?.is_some());
+    assert!(
+        ToolCallResult::ok_json_bounded(quote_heavy.clone(), raw_len, exact_wire_len - 1).map_err(|e| format!("{e}"))?.is_none(),
+        "ok_json_bounded must reject 1 byte over exact wire-escaped budget"
+    );
+    assert!(
+        ToolCallResult::ok_json_bounded(quote_heavy, raw_len - 1, exact_wire_len + 1024).map_err(|e| format!("{e}"))?.is_none(),
+        "ok_json_bounded must also reject 1 byte over max_raw_bytes"
+    );
+
+    // 2. CB-309 + CB-287: live command_run, direct enabled command tool, and live command_batch (atomic & non-atomic)
+    // enforce byte budgets and return structured ResourceLimit errors instead of transport -32603 overflow.
+    let huge_str = "x".repeat(curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES + 1024);
+    let huge_run = huge_str.clone();
+    let mut live_cmd = McpServerState::with_control_port(49872).map_err(|e| e.to_string())?.with_control_handler(move |method, _params| {
+        if method == "command.batch" {
+            Ok(json!({ "results": [{ "index": 0, "command": "project.inspect", "result": { "blob": huge_run } }] }))
+        } else {
+            Ok(json!({ "command_id": "table.exportCsv", "mutated": false, "payload": { "csv": huge_run } }))
+        }
+    });
+    let _ = call_tool(&mut live_cmd, "enable_toolset", json!({ "group": "table" })).map_err(|e| format!("{e}"))?;
+
+    let run_res = call_tool(&mut live_cmd, "command_run", json!({ "command_id": "table.exportCsv", "params": { "sheet_id": "d1" } }))
+        .map_err(|e| format!("{e}"))?;
+    assert!(run_res.is_error, "oversized command_run must return ResourceLimit");
+    assert_eq!(run_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    let direct_res = call_tool(&mut live_cmd, "table_export_csv", json!({ "sheet_id": "d1" })).map_err(|e| format!("{e}"))?;
+    assert!(direct_res.is_error, "oversized direct command tool must return ResourceLimit");
+    assert_eq!(direct_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    for atomic in [false, true] {
+        let batch_res =
+            call_tool(&mut live_cmd, "command_batch", json!({ "atomic": atomic, "commands": [{ "command_id": "project.inspect", "params": {} }] }))
+                .map_err(|e| format!("{e}"))?;
+        assert!(batch_res.is_error, "oversized live command_batch (atomic={atomic}) must return ResourceLimit");
+        assert_eq!(batch_res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+    }
+
+    // 3. CB-309: headless result:// resource exceeding MAX_INLINE_EXPORT_BYTES returns structured ResourceLimit
+    // with query-parameter remediation, while `?include_curves=false` succeeds.
+    let mut doc = ProjectDocument::new("Large Result Resource").map_err(|e| e.to_string())?;
+    let spec = AnalysisSpec::new("res-big", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
+    let mut rs = ResultSheet::new(spec).map_err(|e| e.to_string())?;
+    let points: Vec<CurveSamplePoint> = (0..120_000)
+        .map(|i| CurveSamplePoint {
+            x: i as f64 * 0.01,
+            y: (i as f64 * 0.01).sin(),
+            ci_lower: Some(0.0),
+            ci_upper: Some(1.0),
+            pred_lower: None,
+            pred_upper: None,
+        })
+        .collect();
+    rs.fitted_curves.push(FittedCurveOverlay { data_set_index: 0, equation_id: String::from("linear"), points, converged: true, ambiguous: false });
+    doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
+    let mut state = McpServerState::from_session(Session::from_document(doc));
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut state);
+
+    let full_reply =
+        dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "result://res-big" } }), &mut state)
+            .ok_or("missing result resource reply")?;
+    assert_eq!(full_reply["error"]["data"]["code"], json!("resource_limit"), "expected resource_limit: {full_reply}");
+    assert!(
+        full_reply["error"]["data"]["remediation"].as_str().is_some_and(|r| r.contains("include_curves=false")),
+        "remediation must advise include_curves=false: {full_reply}"
+    );
+
+    let compact_reply = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "result://res-big?include_curves=false" } }),
+        &mut state,
+    )
+    .ok_or("missing filtered result resource reply")?;
+    assert!(compact_reply.get("error").is_none(), "filtered result:// must succeed: {compact_reply}");
+
+    // 4. CB-309: live result:// and graph:// reject oversized data_base64 BEFORE decoding.
+    let bad_oversized_b64 = "!".repeat((curvebook_mcp::MAX_INLINE_EXPORT_BYTES / 3 + 3) * 4);
+    let mut live_res =
+        McpServerState::with_control_port(49873).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
+            "doc.inspect" => {
+                let sec = if params["sheet_id"] == "g1" { "graphs" } else { "results" };
+                Ok(json!({ "section": sec }))
+            }
+            "doc.export" => Ok(json!({ "data_base64": bad_oversized_b64 })),
+            other => panic!("unexpected live control method: {other}"),
+        });
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut live_res);
+
+    for (uri, hint) in [("result://r1", "include_curves=false"), ("graph://g1?format=png", "dpi"), ("graph://g1?format=svg", "output_path")] {
+        let reply = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": { "uri": uri } }), &mut live_res)
+            .ok_or("missing live resource reply")?;
+        assert_eq!(reply["error"]["data"]["code"], json!("resource_limit"), "{uri}: {reply}");
+        assert!(reply["error"]["data"]["remediation"].as_str().is_some_and(|r| r.contains(hint)), "{uri}: remediation missing `{hint}`: {reply}");
+    }
+
+    // 5. CB-287 + CB-343: quote-heavy payload whose raw CommandOutcome fits under 7 MiB
+    // (`MAX_BATCH_OUTCOME_BYTES`) but whose double-serialized wire ToolCallResult exceeds 16 MiB
+    // must return structured ResourceLimit in both headless `command_run` and `atomic: true` `command_batch`.
+    let mut quote_doc = ProjectDocument::new("Quote Escape Overflow").map_err(|e| e.to_string())?;
+    let mut q_col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 1, 20).map_err(|e| e.to_string())?;
+    let quote_cell = "\"".repeat(85_000); // CSV doubles each `"` (~3.4 MiB raw CSV -> ~6.8 MiB JSON -> ~20.4 MiB double-escaped wire)
+    if let Some(ds_col) = q_col.data_sets.first_mut() {
+        for r in 0..20 {
+            if let Some(slot) = ds_col.cells.get_mut(r).and_then(|row| row.first_mut()) {
+                *slot = curvebook_doc::Cell::text(quote_cell.clone());
+            }
+        }
+    }
+    quote_doc
+        .add_data_sheet(curvebook_doc::DataSheet::new("q1", "Quotes", curvebook_doc::TableArchetype::Column(q_col)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut quote_state = McpServerState::from_session(Session::from_document(quote_doc));
+    let q_run = call_tool(&mut quote_state, "command_run", json!({ "command_id": "table.exportCsv", "params": { "sheet_id": "q1" } }))
+        .map_err(|e| format!("{e}"))?;
+    assert!(q_run.is_error, "quote-heavy headless command_run must return ResourceLimit");
+    assert_eq!(q_run.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    let q_atomic = call_tool(
+        &mut quote_state,
+        "command_batch",
+        json!({
+            "atomic": true,
+            "commands": [{ "command_id": "table.exportCsv", "params": { "sheet_id": "q1" } }]
+        }),
+    )
+    .map_err(|e| format!("{e}"))?;
+    assert!(q_atomic.is_error, "quote-heavy headless atomic command_batch must return ResourceLimit");
+    assert_eq!(q_atomic.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+
+    Ok(())
+}
+
+#[test]
+fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progress() -> TestResult {
+    use std::sync::Arc;
+
+    use curvebook_mcp::{McpServerState, dispatch_json_value};
+    use curvebook_platform::sync::Mutex;
+
+    // 1. CB-341 + CB-289: live result:// and graph:// issue ONE doc.export roundtrip (no doc.inspect pre-check),
+    // and live_attach emits notifications/resources/list_changed only when mutating tools change sheet inventory.
+    let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::named("test.live_calls", Vec::new()));
+    let calls_c = Arc::clone(&calls);
+    let sheets: Arc<Mutex<Vec<Value>>> =
+        Arc::new(Mutex::named("test.live_sheets", vec![json!({ "id": "d1", "title": "Data 1", "kind": "column", "rows": 2, "cols": 1 })]));
+    let sheets_c = Arc::clone(&sheets);
+    let res_b64 = encode_base64(br#"{"id":"r1","title":"Result 1","status":"UpToDate","tabs":[],"scalars":[]}"#);
+    let svg_b64 = encode_base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+
+    let mut live = McpServerState::with_control_port(49875).map_err(|e| e.to_string())?.with_control_handler(move |method, params| {
+        calls_c.lock().expect("lock").push(method.to_owned());
+        match method {
+            "doc.inspect" => {
+                let ds = sheets_c.lock().expect("lock").clone();
+                Ok(json!({
+                    "title": "Live",
+                    "counts": { "total": ds.len() },
+                    "data_sheets": ds,
+                    "info_sheets": [],
+                    "result_sheets": [{ "id": "r1", "title": "Result 1" }],
+                    "graph_sheets": [{ "id": "g1", "title": "Graph 1" }],
+                    "layout_sheets": []
+                }))
+            }
+            "doc.export" => match params.get("format").and_then(Value::as_str) {
+                Some("json") => {
+                    assert_eq!(params.get("require_section"), Some(&json!("results")), "result:// must send require_section=results");
+                    if params.get("sheet_id") == Some(&json!("d1")) {
+                        Err(String::from("sheet 'd1' not found in section 'results'"))
+                    } else {
+                        Ok(json!({ "section": "results", "data_base64": res_b64 }))
+                    }
+                }
+                Some("svg") => Ok(json!({ "section": "graphs", "data_base64": svg_b64 })),
+                other => Err(format!("unexpected format {other:?}")),
+            },
+            "engine.execute" => {
+                let cmd = params.get("command_id").and_then(Value::as_str).unwrap_or("");
+                if cmd == "sheet.createData" {
+                    sheets_c.lock().expect("lock").push(json!({ "id": "d2", "title": "Data 2", "kind": "column", "rows": 2, "cols": 1 }));
+                    Ok(json!({ "command_id": cmd, "mutated": true, "created_sheets": ["d2"], "payload": { "sheet_id": "d2" } }))
+                } else {
+                    Ok(json!({ "command_id": cmd, "mutated": cmd != "project.inspect", "payload": {} }))
+                }
+            }
+            "command.batch" => Ok(json!({
+                "results": [
+                    { "index": 0, "command": "project.inspect", "result": { "command_id": "project.inspect", "mutated": false } },
+                    { "index": 1, "command": "project.inspect", "result": { "command_id": "project.inspect", "mutated": false } }
+                ]
+            })),
+            other => Err(format!("unexpected live method {other}")),
+        }
+    });
+
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut live);
+
+    // Single-roundtrip result:// and graph:// reads (zero doc.inspect pre-checks!).
+    calls.lock().expect("lock").clear();
+    let r_ok = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "result://r1" } }), &mut live)
+        .ok_or("missing result reply")?;
+    assert!(r_ok.get("error").is_none(), "result://r1 failed: {r_ok}");
+    assert_eq!(*calls.lock().expect("lock"), vec!["doc.export"]);
+
+    calls.lock().expect("lock").clear();
+    let r_wrong_sec =
+        dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "result://d1" } }), &mut live)
+            .ok_or("missing wrong-section reply")?;
+    assert_eq!(r_wrong_sec["error"]["code"], json!(-32002), "result://d1 must return NotFound: {r_wrong_sec}");
+    assert_eq!(*calls.lock().expect("lock"), vec!["doc.export"]);
+
+    calls.lock().expect("lock").clear();
+    let g_ok = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": "graph://g1?format=svg" } }),
+        &mut live,
+    )
+    .ok_or("missing graph reply")?;
+    assert!(g_ok.get("error").is_none(), "graph://g1 failed: {g_ok}");
+    assert_eq!(*calls.lock().expect("lock"), vec!["doc.export"]);
+
+    // Seed inventory via resources/list, then verify:
+    // - read-only command_run (`project.inspect`) skips post-call doc.inspect & emits 0 notifications
+    // - unchanged mutating command (`table.setCell`) runs 1 post-call doc.inspect & emits 0 notifications
+    // - sheet-creating command (`sheet.createData`) runs 1 post-call doc.inspect & emits notifications/resources/list_changed!
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {} }), &mut live);
+    let _ = live.take_pending_notifications();
+
+    calls.lock().expect("lock").clear();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "project.inspect", "params": {} } } }),
+        &mut live,
+    );
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute"], "read-only command_run must not issue post-call doc.inspect");
+    assert!(live.take_pending_notifications().is_empty());
+
+    calls.lock().expect("lock").clear();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 } } } }),
+        &mut live,
+    );
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute", "doc.inspect"]);
+    assert!(live.take_pending_notifications().is_empty(), "unchanged sheet inventory must not emit list_changed");
+
+    calls.lock().expect("lock").clear();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "sheet.createData", "params": { "sheet_id": "d2", "kind": "column" } } } }),
+        &mut live,
+    );
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute", "doc.inspect"]);
+    let notifs = live.take_pending_notifications();
+    assert!(
+        notifs.iter().any(|n| n.get("method") == Some(&json!("notifications/resources/list_changed"))),
+        "live sheet creation must emit notifications/resources/list_changed: {notifs:?}"
+    );
+
+    // 2. CB-289: live command_batch emits start (0/2) and completion (2/2) progress notifications.
+    let live_prog: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::named("test.live_prog", Vec::new()));
+    let live_prog_c = Arc::clone(&live_prog);
+    live.set_notification_sink(Box::new(move |n| {
+        live_prog_c.lock().expect("lock").push(n);
+    }));
+    let _ = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "atomic": true,
+                    "commands": [
+                        { "command_id": "project.inspect", "params": {} },
+                        { "command_id": "project.inspect", "params": {} }
+                    ]
+                },
+                "_meta": { "progressToken": "live-tok" }
+            }
+        }),
+        &mut live,
+    );
+    let live_events = live_prog.lock().expect("lock").clone();
+    assert_eq!(live_events.len(), 2, "expected start + done progress on live batch: {live_events:?}");
+    assert_eq!((&live_events[0]["params"]["progress"], &live_events[0]["params"]["total"]), (&json!(0), &json!(2)));
+    assert_eq!((&live_events[1]["params"]["progress"], &live_events[1]["params"]["total"]), (&json!(2), &json!(2)));
+
+    // 3. CB-289: headless atomic command_batch streams progress LIVE during execution even before rollback on failure.
+    let mut headless = McpServerState::new();
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut headless);
+    let streamed: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::named("test.streamed_prog", Vec::new()));
+    let streamed_c = Arc::clone(&streamed);
+    headless.set_notification_sink(Box::new(move |n| {
+        streamed_c.lock().expect("lock").push(n);
+    }));
+    let fail_reply = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "atomic": true,
+                    "commands": [
+                        { "command_id": "sheet.createData", "params": { "sheet_id": "prog-1", "title": "P1", "kind": "column", "rows": 2, "cols": 1 } },
+                        { "command_id": "table.setCell", "params": { "sheet_id": "prog-1", "row": 0, "col": 0, "value": 9.0 } },
+                        { "command_id": "nonexistent.step", "params": {} }
+                    ]
+                },
+                "_meta": { "progressToken": "atomic-tok" }
+            }
+        }),
+        &mut headless,
+    )
+    .ok_or("missing atomic batch reply")?;
+    assert_eq!(fail_reply["result"]["isError"], json!(true));
+    assert!(headless.session().document().data_sheet(&curvebook_doc::SheetId::new("prog-1")).is_none(), "atomic batch must roll back");
+    let prog_events = streamed.lock().expect("lock").clone();
+    assert_eq!(prog_events.len(), 2, "steps 1 and 2 must stream progress live before step 3 rolls back: {prog_events:?}");
+    assert_eq!(
+        (&prog_events[0]["params"]["progress"], &prog_events[0]["params"]["total"], &prog_events[0]["params"]["message"]),
+        (&json!(1), &json!(3), &json!("sheet.createData"))
+    );
+    assert_eq!(
+        (&prog_events[1]["params"]["progress"], &prog_events[1]["params"]["total"], &prog_events[1]["params"]["message"]),
+        (&json!(2), &json!(3), &json!("table.setCell"))
+    );
+
+    Ok(())
+}

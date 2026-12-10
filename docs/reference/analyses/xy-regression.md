@@ -30,7 +30,7 @@ Simple linear regression fits the ordinary least-squares line $Y = \beta_0 + \be
   - When `slope == 0` or the Deming jackknife variance collapses, the $X$-intercept and $1/\text{slope}$ are omitted.
 - **References and verification:**
   - References: Deming (1943); Linnet (1990); Fieller (1954); Zar (2010) ANCOVA.
-  - Verified against: NIST StRD benchmarks and `R 4.6.1` (`stats::lm`) ([curve-fitting evidence](../../evidence/curve-fitting.md)).
+  - Verified against: NIST StRD benchmarks and `R 4.6.1` (`stats::lm`) ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -69,7 +69,7 @@ This analysis fits built-in models ([Parametric Equations Registry](../registry/
 - **Edge cases and limits:** On [pre-summarized XY subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N), the fit uses the exact sufficient statistics. Custom equations have strict limits: `4,096` AST nodes and `50,000` ODE steps per point (see [Custom DSL and ODE caps](../fitting.md#custom-dsl-and-ode)).
 - **References and verification:**
   - References: Bates & Watts (1988); Seber & Wild (1989); Motulsky & Christopoulos (2004); Venzon & Moolgavkar (1988); Motulsky & Brown (2006); Moré (1978); Hairer, Nørsett & Wanner (1993).
-  - Verified against: NIST StRD Nonlinear Least Squares, `R 4.6.1` (`stats::nls`, `stats::lm`), and `mpmath 1.4.1` (80- and 120-digit references) ([curve-fitting evidence](../../evidence/curve-fitting.md); see [Curve fitting verification](../fitting.md#oracle-verification)).
+  - Verified against: NIST StRD Nonlinear Least Squares, `R 4.6.1` (`stats::nls`, `stats::lm`), and `mpmath 1.4.1` (80- and 120-digit references) ([verification overview](../../evidence/overview.md); see [Curve fitting verification](../fitting.md#oracle-verification)).
 
 ---
 
@@ -91,7 +91,7 @@ This analysis fits a binary logistic regression with one predictor, $\ln\!\left(
 - **Edge cases and limits:** The analysis rejects non-binary $Y$, outcomes that are all 0 or all 1, non-finite inputs, $N < 3$, tables that are not XY, and XY tables with more than one subcolumn. Whenever $G^2 \le \chi^2_{1, 1-\alpha}$, the profile-likelihood bounds of $X_{50}$ are reported as open.
 - **References and verification:**
   - References: Hosmer, Lemeshow & Sturdivant (2013); McCullagh & Nelder (1989); Tjur (2009); Albert & Anderson (1984); Heinze & Schemper (2002); Venzon & Moolgavkar (1988); DeLong, DeLong & Clarke-Pearson (1988).
-  - Verified against: `R 4.6.1` (`stats::glm(..., family = binomial)` and `confint`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` (`stats::glm(..., family = binomial)` and `confint`) ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -111,7 +111,7 @@ This analysis fits the Passing & Bablok (1983) nonparametric errors-in-variables
 - **Edge cases and limits:** At least $n \ge 3$ complete pairs are required. Exact duplicate points $(x_i, y_i) = (x_j, y_j)$ and slopes $S_{ij} = -1$ are dropped symmetrically. The analysis fails if no valid slopes remain or if only vertical ties remain. Pre-summarized XY subcolumns are rejected.
 - **References and verification:**
   - References: Passing & Bablok (1983).
-  - Verified against: exact rank-order and CUSUM reference values from `Python 3.13` and `R 4.6.1` ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: exact rank-order and CUSUM reference values from `Python 3.13` and `R 4.6.1` ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -136,7 +136,7 @@ This analysis draws a smooth curve through XY data without assuming a parametric
 - **Edge cases and limits:** For splines, Akima curves, and point-to-point curves, tied $X$ values are collapsed to `(x_g, mean y_g)`. For Reinsch smoothing splines, they are collapsed to means weighted by multiplicity. On pre-summarized XY tables, only the row means are used. The analysis rejects non-finite inputs, fewer than 2 distinct $X$ values, spans or df outside their valid ranges, and tables that are not XY.
 - **References and verification:**
   - References: de Boor (1978); Akima (1970); Reinsch (1967); Hutchinson & de Hoog (1985); Cleveland (1979); Brent (1973).
-  - Verified against: `R 4.6.1` (`stats::splinefun(..., method="natural")`, `stats::smooth.spline`, `stats::lowess`) and analytical benchmarks for Akima overshoot at a step ([curve-fitting evidence](../../evidence/curve-fitting.md)).
+  - Verified against: `R 4.6.1` (`stats::splinefun(..., method="natural")`, `stats::smooth.spline`, `stats::lowess`) and analytical benchmarks for Akima overshoot at a step ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -172,7 +172,7 @@ The `X` values must be finite numbers in the units you want the area expressed i
 - **Edge cases and limits:** Tied `X` observations are collapsed to their arithmetic mean, pooling the summary moments or the replicate SEM. Validation fails for invalid bounds (`x_min >= x_max`), non-finite baselines, a negative `min_peak_height`, a `min_area_fraction` outside $[0, 1]$, and tables that are not XY.
 - **References and verification:**
   - References: Yeh & Kwan (1978) (*J. Pharmacokinet. Biopharm.* 6(1):79–98); Bailer (1988) (*J. Pharmacokinet. Biopharm.* 16(3):303–309).
-  - Verified against: `R 4.6.1`, `SciPy`, and exact closed-form benchmarks for partial windows and first-point knot weights ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1`, `SciPy`, and exact closed-form benchmarks for partial windows and first-point knot weights ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -194,4 +194,4 @@ This analysis computes the numerical first or second derivative of a curve, its 
 - **Diagnostic checks:** Replicate and pre-summarized rows are collapsed to row means before computing the operation. Numerical differentiation rejects duplicate $X$ values, whereas cumulative integration starts at $(x_0, 0.0)$ and collapses tied $X$ values. The analysis also checks that a Savitzky–Golay window is odd and larger than the polynomial order ($w > \text{order}$), and that a LOWESS span lies in $(0, 1]$.
 - **References and verification:**
   - References: Savitzky & Golay (1964); Gorry (1990); Cleveland (1979); Burden & Faires (2011) shifted Lagrange differentiation.
-  - Verified against: `R 4.6.1` offline transform oracles ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.6.1` offline transform oracles ([verification overview](../../evidence/overview.md)).

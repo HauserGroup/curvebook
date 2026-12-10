@@ -39,6 +39,53 @@ function Invoke-MsiExec {
   }
 }
 
+function Invoke-GuiExe {
+  param(
+    [Parameter(Mandatory = $true)] [string] $FilePath,
+    [Parameter(Mandatory = $true)] [string[]] $ArgumentList,
+    [Parameter(Mandatory = $true)] [string] $Label,
+    [string] $ExpectedStdoutPattern = ''
+  )
+  $id = [Guid]::NewGuid().ToString('N')
+  $outFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-gui-$id.stdout.log"
+  $errFile = Join-Path ([IO.Path]::GetTempPath()) "curvebook-gui-$id.stderr.log"
+  $proc = $null
+  try {
+    Write-Host "==> $Label"
+    $proc = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -Wait -PassThru -NoNewWindow `
+      -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $stdout = if (Test-Path -LiteralPath $outFile) { [string](Get-Content -LiteralPath $outFile -Raw) } else { '' }
+    $stderr = if (Test-Path -LiteralPath $errFile) { [string](Get-Content -LiteralPath $errFile -Raw) } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+      Write-Host $stdout.TrimEnd()
+    }
+    if ($null -eq $proc -or $null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+      if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+        Write-Host "==> $Label stderr"
+        Write-Host $stderr.TrimEnd()
+      }
+      $code = if ($null -eq $proc -or $null -eq $proc.ExitCode) { 'unknown' } else { $proc.ExitCode }
+      throw "$Label failed with exit code $code."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+      Write-Host "==> $Label stderr"
+      Write-Host $stderr.TrimEnd()
+    }
+    if (-not [string]::IsNullOrEmpty($ExpectedStdoutPattern) -and $stdout -notmatch $ExpectedStdoutPattern) {
+      throw "$Label produced unexpected stdout: '$($stdout.Trim())'."
+    }
+  } finally {
+    if ($null -ne $proc) {
+      $proc.Dispose()
+    }
+    foreach ($f in @($outFile, $errFile)) {
+      if (Test-Path -LiteralPath $f) {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+
 $installed = $false
 try {
   Write-Host "==> installing $msiPath (silent per-user)"
@@ -69,11 +116,15 @@ try {
   }
 
   Write-Host "==> smoke-testing installed desktop executable ($guiExe)"
-  & $guiExe --version
-  if ($LASTEXITCODE -ne 0) { throw "curvebook.exe --version failed with exit code $LASTEXITCODE." }
+  Invoke-GuiExe -FilePath $guiExe -ArgumentList @('--version') -Label 'curvebook.exe --version' -ExpectedStdoutPattern '^CurveBook\s+\S+'
 
-  & $guiExe --headless-once
-  if ($LASTEXITCODE -ne 0) { throw "curvebook.exe --headless-once failed with exit code $LASTEXITCODE." }
+  $savedNoPrefs = [Environment]::GetEnvironmentVariable('CURVEBOOK_NO_PREFS')
+  try {
+    $env:CURVEBOOK_NO_PREFS = '1'
+    Invoke-GuiExe -FilePath $guiExe -ArgumentList @('--headless-once') -Label 'curvebook.exe --headless-once'
+  } finally {
+    [Environment]::SetEnvironmentVariable('CURVEBOOK_NO_PREFS', $savedNoPrefs)
+  }
 
   Write-Host "==> smoke-testing installed curvebook-cli ($cliExe)"
   & $cliExe --version

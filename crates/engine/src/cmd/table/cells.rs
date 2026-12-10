@@ -136,6 +136,16 @@ pub(crate) struct FastSetCellPrep {
     pub(crate) sheet_id: SheetId,
     pub(crate) coord: CellCoord,
     pub(crate) cell: Cell,
+    pub(crate) old_text_bytes: usize,
+    pub(crate) new_text_bytes: usize,
+}
+
+#[inline]
+fn cell_text_bytes(cell: &Cell) -> usize {
+    match &cell.value {
+        CellValue::Text(s) => s.len(),
+        CellValue::Empty | CellValue::Number(_) => 0,
+    }
 }
 
 /// Parse and pre-validate `table.setCell` when it can execute safely as an O(1) in-place delta
@@ -164,15 +174,19 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
 
     // Only use O(1) delta when slot already exists, table has no links/formulas, and no other
     // sheet has a dependency edge pointing to `sheet_id`.
+    let Some(existing_cell) = ds.archetype.data_cell(coord) else {
+        return Ok(None);
+    };
     if !ds.linked_regions.is_empty()
         || crate::dag::data_sheet_has_calculated_variables(ds)
-        || ds.archetype.data_cell(coord).is_none()
         || doc.data_sheets.iter().any(|other| other.linked_regions.iter().any(|r| r.spec.source.upstream_sheet_id() == Some(&sheet_id)))
         || doc.result_sheets.iter().any(|res| doc.upstream_dependencies(&res.id).contains(&sheet_id))
     {
         return Ok(None);
     }
-    Ok(Some(FastSetCellPrep { sheet_id, coord, cell }))
+    let old_text_bytes = cell_text_bytes(existing_cell);
+    let new_text_bytes = cell_text_bytes(&cell);
+    Ok(Some(FastSetCellPrep { sheet_id, coord, cell, old_text_bytes, new_text_bytes }))
 }
 
 pub(crate) fn fast_set_cell_outcome(id: &SheetId, coord: CellCoord) -> CommandOutcome {

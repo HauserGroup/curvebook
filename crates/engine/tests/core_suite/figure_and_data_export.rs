@@ -1317,4 +1317,183 @@ mod ooxml_word_and_powerpoint_export {
         );
         assert!(!escape_path.exists());
     }
+
+    #[test]
+    fn figure_and_ooxml_exports_default_return_bytes_and_enforce_mcp_inline_budget_before_disk_write() {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_engine::Caller;
+        use curvebook_engine::cmd::helpers::MAX_MCP_INLINE_RETURN_BYTES;
+
+        let doc = build_ooxml_test_doc();
+        let tmp = TempWorkspace::new("export-inline-budget");
+        let mut session = Session::from_document(doc).with_path_policy(ExternalPathPolicy::workdir(&tmp.workdir).expect("workdir"));
+        let cancel = AtomicBool::new(false);
+
+        // 1. Passing `path` without `return_bytes` writes disk and omits inline payload across all figure/OOXML exports.
+        for (cmd_id, params, inline_key, fname) in [
+            ("export.svg", json!({ "sheet_id": "g1", "path": "fig.svg" }), "svg", "fig.svg"),
+            ("graph.exportSvg", json!({ "sheet_id": "g1", "path": "gfig.svg" }), "svg", "gfig.svg"),
+            ("export.pdf", json!({ "sheet_id": "g1", "path": "fig.pdf" }), "base64", "fig.pdf"),
+            ("graph.exportPdf", json!({ "sheet_id": "g1", "path": "gfig.pdf" }), "base64", "gfig.pdf"),
+            ("export.png", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 72, "path": "fig.png" }), "base64", "fig.png"),
+            ("graph.exportPng", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 72, "path": "gfig.png" }), "base64", "gfig.png"),
+            ("export.tiff", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 72, "path": "fig.tiff" }), "base64", "fig.tiff"),
+            ("export.jpg", json!({ "sheet_id": "g1", "width_px": 64, "height_px": 48, "dpi": 72, "path": "fig.jpg" }), "base64", "fig.jpg"),
+            ("graph.exportEmf", json!({ "sheet_id": "g1", "path": "fig.emf" }), "base64", "fig.emf"),
+            ("layout.exportEmf", json!({ "sheet_id": "l1", "path": "lay.emf" }), "base64", "lay.emf"),
+            ("export.pptx", json!({ "sheet_ids": ["g1"], "dpi": 72, "path": "deck.pptx" }), "base64", "deck.pptx"),
+            ("export.docx", json!({ "figure_sheet_ids": ["g1"], "dpi": 72, "path": "report.docx" }), "base64", "report.docx"),
+        ] {
+            let out = ok_cmd(&mut session, cmd_id, params);
+            assert!(out.payload.get(inline_key).is_none(), "{cmd_id} with path must default return_bytes=false");
+            assert!(out.payload["byte_len"].as_u64().unwrap_or(0) > 0, "{cmd_id} must still report byte_len");
+            assert!(tmp.workdir.join(fname).is_file(), "{cmd_id} must write disk file");
+        }
+
+        // Explicit `return_bytes: true` with `path` includes inline payload matching disk bytes.
+        let pptx_inline =
+            ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": ["g1"], "dpi": 72, "path": "deck_inline.pptx", "return_bytes": true }));
+        let pptx_bytes = decode_base64(pptx_inline.payload["base64"].as_str().expect("inline pptx base64")).expect("decode");
+        assert_eq!(pptx_bytes, fs::read(tmp.workdir.join("deck_inline.pptx")).expect("read deck_inline"));
+
+        // Explicit `return_bytes: false` without `path` omits inline payload.
+        let svg_no_inline = ok_cmd(&mut session, "export.svg", json!({ "sheet_id": "g1", "return_bytes": false }));
+        assert!(svg_no_inline.payload.get("svg").is_none());
+        assert!(svg_no_inline.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+
+        // 2. Oversized uncompressed TIFF (1600x1200x4 = ~7.68 MiB > 6 MiB MAX_MCP_INLINE_RETURN_BYTES):
+        // Caller::Mcp with path + return_bytes: true must fail with ResourceLimit BEFORE writing disk.
+        let blocked_path = tmp.workdir.join("mcp_blocked.tiff");
+        let mcp_err = session
+            .execute_with_caller(
+                "export.tiff",
+                json!({
+                    "sheet_id": "g1",
+                    "width_px": 1600,
+                    "height_px": 1200,
+                    "dpi": 72,
+                    "compression": "none",
+                    "path": "mcp_blocked.tiff",
+                    "return_bytes": true
+                }),
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("MCP oversized inline TIFF export must fail");
+        assert_eq!(mcp_err.code, ErrorCode::ResourceLimit);
+        assert!(!blocked_path.exists(), "oversized MCP export must fail BEFORE writing disk file");
+
+        // Caller::Mcp without path (default return_bytes=true) also fails with ResourceLimit.
+        let mcp_inline_err = session
+            .execute_with_caller(
+                "export.tiff",
+                json!({ "sheet_id": "g1", "width_px": 1600, "height_px": 1200, "dpi": 72, "compression": "none" }),
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect_err("MCP default-inline oversized TIFF must fail");
+        assert_eq!(mcp_inline_err.code, ErrorCode::ResourceLimit);
+
+        // Caller::Mcp with path and default return_bytes=false writes disk cleanly.
+        let mcp_disk_ok = session
+            .execute_with_caller(
+                "export.tiff",
+                json!({ "sheet_id": "g1", "width_px": 1600, "height_px": 1200, "dpi": 72, "compression": "none", "path": "mcp_disk.tiff" }),
+                Caller::Mcp,
+                &cancel,
+            )
+            .expect("MCP disk-only oversized TIFF must succeed");
+        assert!(mcp_disk_ok.payload.get("base64").is_none());
+        let written_len = mcp_disk_ok.payload["byte_len"].as_u64().expect("byte_len") as usize;
+        assert!(written_len > MAX_MCP_INLINE_RETURN_BYTES);
+        assert!(tmp.workdir.join("mcp_disk.tiff").is_file());
+
+        // Caller::Ui with path + return_bytes: true is exempt from MCP inline budget.
+        let ui_ok = session
+            .execute_with_caller(
+                "export.tiff",
+                json!({
+                    "sheet_id": "g1",
+                    "width_px": 1600,
+                    "height_px": 1200,
+                    "dpi": 72,
+                    "compression": "none",
+                    "path": "ui_inline.tiff",
+                    "return_bytes": true
+                }),
+                Caller::Ui,
+                &cancel,
+            )
+            .expect("UI caller may request inline bytes above MCP ceiling");
+        assert!(ui_ok.payload["base64"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn ooxml_pptx_and_docx_enforce_slide_figure_table_and_primitive_budgets_with_scene_cache() {
+        use curvebook_pdf::MAX_PDF_PAGES;
+
+        let mut doc = build_ooxml_test_doc();
+        let mut session = Session::from_document(doc.clone());
+
+        // 1. Slide, figure, and result table caps (> 64) reject cleanly with ResourceLimit.
+        let too_many_figs = vec!["g1"; MAX_PDF_PAGES + 1];
+        let too_many_results = vec!["r1"; MAX_PDF_PAGES + 1];
+        assert_err_cases(
+            &mut session,
+            &[
+                ("export.pptx", json!({ "sheet_ids": too_many_figs, "dpi": 72 }), ErrorCode::ResourceLimit),
+                ("export.docx", json!({ "figure_sheet_ids": too_many_figs, "dpi": 72 }), ErrorCode::ResourceLimit),
+                ("export.docx", json!({ "result_sheet_ids": too_many_results, "dpi": 72 }), ErrorCode::ResourceLimit),
+            ],
+        );
+
+        // Implicit include_methods fan-out over > 64 result sheets also rejects with ResourceLimit.
+        for idx in 2..=(MAX_PDF_PAGES + 1) {
+            let mut r = ResultSheet::new(
+                AnalysisSpec::new(format!("r_{idx}"), "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec"),
+            )
+            .expect("res");
+            r.status = ResultStatus::UpToDate;
+            doc.add_result_sheet(r).expect("add result sheet");
+        }
+        let mut many_res_session = Session::from_document(doc);
+        assert_err_cases(
+            &mut many_res_session,
+            &[("export.docx", json!({ "include_methods": true, "methods_scope": "full" }), ErrorCode::ResourceLimit)],
+        );
+
+        // 2. Repeated sheet_ids reuse cached compiled scenes & rendered figures deterministically.
+        let repeated_ids = vec!["g1"; 16];
+        let pptx_a = ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": repeated_ids, "vector_format": "png", "dpi": 72 }));
+        let pptx_b = ok_cmd(&mut session, "export.pptx", json!({ "sheet_ids": repeated_ids, "vector_format": "png", "dpi": 72 }));
+        assert_eq!(pptx_a.payload["slide_count"], json!(16));
+        assert_eq!(pptx_a.payload["base64"], pptx_b.payload["base64"]);
+
+        let docx_a = ok_cmd(&mut session, "export.docx", json!({ "figure_sheet_ids": repeated_ids, "vector_format": "png", "dpi": 72 }));
+        let docx_b = ok_cmd(&mut session, "export.docx", json!({ "figure_sheet_ids": repeated_ids, "vector_format": "png", "dpi": 72 }));
+        assert_eq!(docx_a.payload["base64"], docx_b.payload["base64"]);
+
+        // 3. Cumulative primitive budget rejects dense repeated figures BEFORE rasterizing.
+        let mut dense_xy = XyTable::new(SubcolumnMode::Single, 1, 9_000).expect("dense xy");
+        for r in 0..9_000 {
+            dense_xy.x_cells[r][0] = Cell::number(r as f64);
+            dense_xy.data_sets[0].cells[r][0] = Cell::number((r as f64) * 0.5);
+        }
+        let dense_ds = DataSheet::new("d-dense", "Dense", TableArchetype::Xy(dense_xy)).expect("dense ds");
+        let mut dense_graph = GraphSheet::new_uninitialized_for_data("g-dense", &dense_ds).expect("dense graph");
+        dense_graph.initialized = true;
+        let mut dense_doc = ProjectDocument::new("Dense OOXML Budget").expect("dense doc");
+        dense_doc.add_data_sheet(dense_ds).expect("add dense ds");
+        dense_doc.add_graph_sheet(dense_graph).expect("add dense graph");
+        let mut dense_session = Session::from_document(dense_doc);
+        let dense_64 = vec!["g-dense"; MAX_PDF_PAGES];
+        assert_err_cases(
+            &mut dense_session,
+            &[
+                ("export.pptx", json!({ "sheet_ids": dense_64, "vector_format": "png", "dpi": 72 }), ErrorCode::ResourceLimit),
+                ("export.docx", json!({ "figure_sheet_ids": dense_64, "vector_format": "png", "dpi": 72 }), ErrorCode::ResourceLimit),
+            ],
+        );
+    }
 }

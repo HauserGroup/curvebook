@@ -316,3 +316,42 @@ fn mv_formula_bar_renders_in_secondary_split_pane_for_target_sheet() {
     let pri_rect2 = meta2.find_by_widget_id("center.pane.primary").expect("center.pane.primary missing").clipped_rect;
     assert!(sec_rect2.intersects(fb_rect2) && !pri_rect2.intersects(fb_rect2), "formula bar must stay in Secondary pane, got {fb_rect2:?}");
 }
+
+#[test]
+fn split_header_disambiguation_and_graph_upstream_caches_reuse_until_mutation() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    use super::split_stage::{cached_graph_upstream_deps, cached_split_header_disambiguation};
+
+    let mut app = UiApp::new();
+    let d1_out = app.execute_command("sheet.createData", json!({ "title": "Shared Name", "kind": "xy", "auto_graph": false }))?;
+    let d1 = SheetId::new(d1_out.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("d1")?);
+    let d2_out = app.execute_command("sheet.createData", json!({ "title": "Shared Name", "kind": "xy", "auto_graph": false }))?;
+    let d2 = SheetId::new(d2_out.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("d2")?);
+    let g1_out = app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Plot 1" }))?;
+    let g1 = SheetId::new(g1_out.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("g1")?);
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    let dis1 = cached_split_header_disambiguation(&ctx, &app);
+    let dis2 = cached_split_header_disambiguation(&ctx, &app);
+    assert!(Arc::ptr_eq(&dis1, &dis2), "steady split panes must share one cached disambiguation map");
+    assert!(dis1.disambig.get(&d1).is_some_and(|info| info.has_duplicate_title));
+    assert!(dis1.disambig.get(&d2).is_some_and(|info| info.has_duplicate_title));
+
+    let deps1 = cached_graph_upstream_deps(&ctx, &app);
+    let deps2 = cached_graph_upstream_deps(&ctx, &app);
+    assert!(Arc::ptr_eq(&deps1, &deps2), "steady frames must reuse cached graph upstream dependencies");
+    assert!(deps1.graph_depends_on(&g1, &d1));
+    assert!(!deps1.graph_depends_on(&g1, &d2));
+
+    // Renaming one duplicate sheet bumps mutation_seq and invalidates both caches.
+    app.execute_command("sheet.rename", json!({ "sheet_id": d2.as_str(), "title": "Distinct Name" }))?;
+    app.sync_views();
+    let dis3 = cached_split_header_disambiguation(&ctx, &app);
+    assert!(!Arc::ptr_eq(&dis2, &dis3), "mutation_seq bump must invalidate split header disambiguation cache");
+    assert!(dis3.disambig.get(&d1).is_some_and(|info| !info.has_duplicate_title));
+    let deps3 = cached_graph_upstream_deps(&ctx, &app);
+    assert!(!Arc::ptr_eq(&deps2, &deps3), "mutation_seq bump must invalidate graph upstream dependency cache");
+    Ok(())
+}

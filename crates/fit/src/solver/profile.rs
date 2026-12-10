@@ -8,12 +8,12 @@ use crate::diagnostics::ProfileStep;
 use crate::error::FitStatus;
 use crate::library::ParametricModel;
 use crate::solver::inference::obs_y_ss;
-use crate::solver::irls::{assign_poisson_irls_weights, poisson_deviance};
+use crate::solver::irls::{PoissonStepHalvingInput, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving};
 use crate::solver::layout::{ObsRecord, ParameterLayout, project_theta};
 use crate::solver::lm::{
     LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
-    eval_residuals_with_domain, eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status,
-    update_lm_diag_and_projected_grad, update_tr_radius_more,
+    eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
+    update_tr_radius_more,
 };
 
 pub(in crate::solver) struct ReducedLmState {
@@ -181,6 +181,73 @@ pub(in crate::solver) fn check_profile_fixed_param(
     Some(full_bounds)
 }
 
+enum ProfileLayout<'a> {
+    Borrowed(&'a ParameterLayout),
+    Owned(Box<ParameterLayout>),
+}
+
+impl ProfileLayout<'_> {
+    fn as_ref(&self) -> &ParameterLayout {
+        match self {
+            Self::Borrowed(layout) => layout,
+            Self::Owned(layout) => layout,
+        }
+    }
+}
+
+/// Unified setup for profile-likelihood subproblems across relational (`fix_slots_for_profile`
+/// sub-layout + `u_to_theta` scatter) and non-relational (masked full-layout) parameterizations.
+struct ProfileTarget<'a> {
+    eval_layout: ProfileLayout<'a>,
+    params: Vec<f64>,
+    map_indices: Vec<usize>,
+    bounds: Vec<(Option<f64>, Option<f64>)>,
+    relational_scatter: Option<(Vec<f64>, Vec<usize>)>,
+}
+
+impl<'a> ProfileTarget<'a> {
+    fn new(layout: &'a ParameterLayout, seed: &[f64], fixed_idx: usize, fixed_val: f64, extra_fixed: &[usize]) -> Option<Self> {
+        if layout.has_relational {
+            let (sub_layout, new_to_old) = layout.fix_slots_for_profile(fixed_idx, fixed_val, extra_fixed, seed)?;
+            let sub_k = sub_layout.k_free();
+            let mut out_theta = seed.to_vec();
+            out_theta[fixed_idx] = fixed_val;
+            let params = if sub_k == 0 { Vec::new() } else { sub_layout.u_init() };
+            let bounds = if sub_k == 0 { Vec::new() } else { sub_layout.u_bounds() };
+            let map_indices: Vec<usize> = (0..sub_k).collect();
+            Some(Self {
+                eval_layout: ProfileLayout::Owned(Box::new(sub_layout)),
+                params,
+                map_indices,
+                bounds,
+                relational_scatter: Some((out_theta, new_to_old)),
+            })
+        } else {
+            let full_bounds = check_profile_fixed_param(layout, fixed_idx, fixed_val)?;
+            let k = layout.k_free();
+            let mut work = seed.to_vec();
+            work[fixed_idx] = fixed_val;
+            let map_indices: Vec<usize> = (0..k).filter(|&i| i != fixed_idx && !extra_fixed.contains(&i)).collect();
+            Some(Self { eval_layout: ProfileLayout::Borrowed(layout), params: work, map_indices, bounds: full_bounds, relational_scatter: None })
+        }
+    }
+
+    fn into_full_theta(self) -> Vec<f64> {
+        match self.relational_scatter {
+            Some((mut out_theta, new_to_old)) => {
+                if !self.params.is_empty() {
+                    let sub_theta = self.eval_layout.as_ref().u_to_theta(&self.params);
+                    for (&orig_i, &v) in new_to_old.iter().zip(sub_theta.iter()) {
+                        out_theta[orig_i] = v;
+                    }
+                }
+                out_theta
+            }
+            None => self.params,
+        }
+    }
+}
+
 /// Optimize the remaining free nuisance parameters with `theta[fixed_idx] = fixed_val` (and any
 /// `extra_fixed` unstable indices from greedy Hessian reduction) held constant.
 ///
@@ -198,37 +265,14 @@ pub(in crate::solver) fn solve_profile_subproblem(
     extra_fixed: &[usize],
     ss_within: f64,
 ) -> Option<ProfileStep> {
-    if layout.has_relational {
-        let (sub_layout, new_to_old) = layout.fix_slots_for_profile(fixed_idx, fixed_val, extra_fixed, seed)?;
-        let sub_k = sub_layout.k_free();
-        let mut work = seed.to_vec();
-        work[fixed_idx] = fixed_val;
-        if sub_k == 0 {
-            let (_, _, ss) = eval_residuals(model, &sub_layout, obs, &[])?;
-            return Some(ProfileStep { objective: ss + ss_within, theta: work, converged: true });
-        }
-        let mut sub_u = sub_layout.u_init();
-        let sub_bounds = sub_layout.u_bounds();
-        let map_all: Vec<usize> = (0..sub_k).collect();
-        let state = run_reduced_lm_with_domain(model, &sub_layout, obs, &mut sub_u, &map_all, &sub_bounds, 200, false)?;
-        let sub_theta = sub_layout.u_to_theta(&sub_u);
-        for (&orig_i, &v) in new_to_old.iter().zip(sub_theta.iter()) {
-            work[orig_i] = v;
-        }
-        return Some(ProfileStep { objective: state.ss_curr + ss_within, theta: work, converged: state.converged });
+    let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
+    if target.map_indices.is_empty() {
+        let (_, _, ss) = eval_residuals(model, target.eval_layout.as_ref(), obs, &target.params)?;
+        return Some(ProfileStep { objective: ss + ss_within, theta: target.into_full_theta(), converged: true });
     }
-    let full_bounds = check_profile_fixed_param(layout, fixed_idx, fixed_val)?;
-    let k = layout.k_free();
-    let mut work = seed.to_vec();
-    work[fixed_idx] = fixed_val;
-    let map_indices: Vec<usize> = (0..k).filter(|&i| i != fixed_idx && !extra_fixed.contains(&i)).collect();
-    if map_indices.is_empty() {
-        let (_, _, ss) = eval_residuals(model, layout, obs, &work)?;
-        return Some(ProfileStep { objective: ss + ss_within, theta: work, converged: true });
-    }
-
-    let state = run_reduced_lm_with_domain(model, layout, obs, &mut work, &map_indices, &full_bounds, 200, false)?;
-    Some(ProfileStep { objective: state.ss_curr + ss_within, theta: work, converged: state.converged })
+    let state =
+        run_reduced_lm_with_domain(model, target.eval_layout.as_ref(), obs, &mut target.params, &target.map_indices, &target.bounds, 200, false)?;
+    Some(ProfileStep { objective: state.ss_curr + ss_within, theta: target.into_full_theta(), converged: state.converged })
 }
 
 /// Optimize the remaining free nuisance parameters under Poisson deviance with `theta[fixed_idx] = fixed_val`
@@ -243,107 +287,28 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
     fixed_val: f64,
     extra_fixed: &[usize],
 ) -> Option<ProfileStep> {
-    if layout.has_relational {
-        let (sub_layout, new_to_old) = layout.fix_slots_for_profile(fixed_idx, fixed_val, extra_fixed, seed)?;
-        let sub_k = sub_layout.k_free();
-        let mut out_theta = seed.to_vec();
-        out_theta[fixed_idx] = fixed_val;
-        if sub_k == 0 {
-            let (_, init_y_hat, _) = eval_residuals_with_domain(model, &sub_layout, obs, &[], true)?;
-            let dev = poisson_deviance(obs, &init_y_hat)?;
-            return Some(ProfileStep { objective: dev, theta: out_theta, converged: true });
-        }
-        let mut sub_u = sub_layout.u_init();
-        let sub_bounds = sub_layout.u_bounds();
-        let map_all: Vec<usize> = (0..sub_k).collect();
-        let (_, mut curr_y_hat, _) = eval_residuals_with_domain(model, &sub_layout, obs, &sub_u, true)?;
-        let mut work_obs = obs.to_vec();
-        let mut curr_dev = poisson_deviance(&work_obs, &curr_y_hat)?;
-        let mut irls_converged = false;
-        for _ in 0..20 {
-            if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
-                return None;
-            }
-            let mut trial = sub_u.clone();
-            let Some(state) = run_reduced_lm_with_domain(model, &sub_layout, &work_obs, &mut trial, &map_all, &sub_bounds, 80, true) else {
-                irls_converged = false;
-                break;
-            };
-            if let Some(next_dev) = poisson_deviance(&work_obs, &state.y_hat)
-                && next_dev <= curr_dev
-            {
-                let rel_change = (curr_dev - next_dev).abs() / curr_dev.max(1.0);
-                sub_u = trial;
-                curr_y_hat = state.y_hat;
-                curr_dev = next_dev;
-                if rel_change < 1e-10 && state.converged {
-                    irls_converged = true;
-                    break;
-                }
-                continue;
-            }
-            let mut improved = false;
-            let mut alpha = 0.5_f64;
-            for _ in 0..8 {
-                let mut blended: Vec<f64> = sub_u.iter().zip(trial.iter()).map(|(&a, &b)| a + alpha * (b - a)).collect();
-                project_theta(&mut blended, &sub_bounds);
-                if let Some((_, blend_yh, _)) = eval_residuals_with_domain(model, &sub_layout, &work_obs, &blended, true)
-                    && let Some(blend_dev) = poisson_deviance(&work_obs, &blend_yh)
-                    && blend_dev < curr_dev
-                {
-                    let rel_change = (curr_dev - blend_dev).abs() / curr_dev.max(1.0);
-                    sub_u = blended;
-                    curr_y_hat = blend_yh;
-                    curr_dev = blend_dev;
-                    improved = true;
-                    if rel_change < 1e-10 && state.converged {
-                        irls_converged = true;
-                    }
-                    break;
-                }
-                alpha *= 0.5;
-            }
-            if irls_converged || !improved {
-                if !improved && state.converged {
-                    let theta_scale = sub_u.iter().zip(trial.iter()).map(|(&a, &b)| a.abs().max(b.abs())).fold(0.0_f64, f64::max);
-                    let abs_floor = (1e-8 * theta_scale).max(1e-12);
-                    let max_step =
-                        sub_u.iter().zip(trial.iter()).map(|(&a, &b)| (b - a).abs() / a.abs().max(b.abs()).max(abs_floor)).fold(0.0_f64, f64::max);
-                    if max_step < 1e-8 {
-                        irls_converged = true;
-                    }
-                }
-                break;
-            }
-        }
-        let sub_theta = sub_layout.u_to_theta(&sub_u);
-        for (&orig_i, &v) in new_to_old.iter().zip(sub_theta.iter()) {
-            out_theta[orig_i] = v;
-        }
-        return poisson_deviance(&work_obs, &curr_y_hat).map(|dev| ProfileStep { objective: dev, theta: out_theta, converged: irls_converged });
-    }
-    let full_bounds = check_profile_fixed_param(layout, fixed_idx, fixed_val)?;
-    let k = layout.k_free();
-    let mut work = seed.to_vec();
-    work[fixed_idx] = fixed_val;
-    let (_, init_y_hat, _) = eval_residuals_with_domain(model, layout, obs, &work, true)?;
-    let map_indices: Vec<usize> = (0..k).filter(|&i| i != fixed_idx && !extra_fixed.contains(&i)).collect();
-    if map_indices.is_empty() {
-        let dev = poisson_deviance(obs, &init_y_hat)?;
-        return Some(ProfileStep { objective: dev, theta: work, converged: true });
+    let mut target = ProfileTarget::new(layout, seed, fixed_idx, fixed_val, extra_fixed)?;
+    let sweep_order = compute_sweep_order(obs);
+    let sweep_ref = sweep_order.as_deref();
+    let (_, mut curr_y_hat, _) = eval_residuals_with_domain_ordered(model, target.eval_layout.as_ref(), obs, &target.params, true, sweep_ref, None)?;
+    if target.map_indices.is_empty() {
+        let dev = poisson_deviance(obs, &curr_y_hat)?;
+        return Some(ProfileStep { objective: dev, theta: target.into_full_theta(), converged: true });
     }
 
     let mut work_obs = obs.to_vec();
-    let mut curr_y_hat = init_y_hat;
     let mut curr_dev = poisson_deviance(&work_obs, &curr_y_hat)?;
     let mut irls_converged = false;
+    let active_indices = target.relational_scatter.is_none().then_some(target.map_indices.as_slice());
 
     for _ in 0..20 {
         if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
             return None;
         }
-        let mut trial = work.clone();
-        let Some(state) = run_reduced_lm_with_domain(model, layout, &work_obs, &mut trial, &map_indices, &full_bounds, 80, true) else {
+        let mut trial = target.params.clone();
+        let Some(state) =
+            run_reduced_lm_with_domain(model, target.eval_layout.as_ref(), &work_obs, &mut trial, &target.map_indices, &target.bounds, 80, true)
+        else {
             irls_converged = false;
             break;
         };
@@ -351,7 +316,7 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
             && next_dev <= curr_dev
         {
             let rel_change = (curr_dev - next_dev).abs() / curr_dev.max(1.0);
-            work = trial;
+            target.params = trial;
             curr_y_hat = state.y_hat;
             curr_dev = next_dev;
             if rel_change < 1e-10 && state.converged {
@@ -361,45 +326,44 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
             continue;
         }
         // Step-halving line search on IRLS step if linearization briefly overshot deviance.
-        let mut improved = false;
-        let mut alpha = 0.5_f64;
-        for _ in 0..8 {
-            let mut blended = work.clone();
-            for &idx in &map_indices {
-                blended[idx] = work[idx] + alpha * (trial[idx] - work[idx]);
-            }
-            if let Some((_, blend_yh, _)) = eval_residuals_with_domain(model, layout, &work_obs, &blended, true)
-                && let Some(blend_dev) = poisson_deviance(&work_obs, &blend_yh)
-                && blend_dev < curr_dev
-            {
-                let rel_change = (curr_dev - blend_dev).abs() / curr_dev.max(1.0);
-                work = blended;
-                curr_y_hat = blend_yh;
-                curr_dev = blend_dev;
-                improved = true;
-                if rel_change < 1e-10 && state.converged {
-                    irls_converged = true;
-                }
+        let halving_in = PoissonStepHalvingInput {
+            model,
+            layout: target.eval_layout.as_ref(),
+            work_obs: &work_obs,
+            curr_theta: &target.params,
+            trial_theta: &trial,
+            active_indices,
+            bounds: &target.bounds,
+            curr_dev,
+            sweep_order: sweep_ref,
+            cancelled: None,
+        };
+        if let Some(hit) = poisson_deviance_step_halving(&halving_in) {
+            let rel_change = (curr_dev - hit.deviance).abs() / curr_dev.max(1.0);
+            target.params = hit.theta;
+            curr_y_hat = hit.y_hat;
+            curr_dev = hit.deviance;
+            if rel_change < 1e-10 && state.converged {
+                irls_converged = true;
                 break;
             }
-            alpha *= 0.5;
+            continue;
         }
-        if irls_converged || !improved {
-            // Only declare convergence on unimproved step when the trial step is genuinely stationary
-            // (small parameter change), not on a large unimproved deviance overshoot (`AUD-03-25`).
-            if !improved && state.converged {
-                let theta_scale = map_indices.iter().map(|&idx| work[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
-                let abs_floor = (1e-8 * theta_scale).max(1e-12);
-                let max_step = map_indices
-                    .iter()
-                    .map(|&idx| (trial[idx] - work[idx]).abs() / work[idx].abs().max(trial[idx].abs()).max(abs_floor))
-                    .fold(0.0_f64, f64::max);
-                if max_step < 1e-8 {
-                    irls_converged = true;
-                }
+        // Only declare convergence on unimproved step when the trial step is genuinely stationary
+        // (small parameter change), not on a large unimproved deviance overshoot (`AUD-03-25`).
+        if state.converged {
+            let theta_scale = target.map_indices.iter().map(|&idx| target.params[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
+            let abs_floor = (1e-8 * theta_scale).max(1e-12);
+            let max_step = target
+                .map_indices
+                .iter()
+                .map(|&idx| (trial[idx] - target.params[idx]).abs() / target.params[idx].abs().max(trial[idx].abs()).max(abs_floor))
+                .fold(0.0_f64, f64::max);
+            if max_step < 1e-8 {
+                irls_converged = true;
             }
-            break;
         }
+        break;
     }
-    poisson_deviance(&work_obs, &curr_y_hat).map(|dev| ProfileStep { objective: dev, theta: work, converged: irls_converged })
+    poisson_deviance(&work_obs, &curr_y_hat).map(|dev| ProfileStep { objective: dev, theta: target.into_full_theta(), converged: irls_converged })
 }

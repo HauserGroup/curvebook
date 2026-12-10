@@ -1,0 +1,215 @@
+# Builds and smoke-tests the Flatpak from-source package and stages Flathub
+# submission files on manual release (workflow_dispatch) only. Does not publish
+# automatically; maintainers submit the uploaded artifact to Flathub manually,
+# mirroring the Windows Store (.github/workflows/windows-store.yml) and Homebrew
+# manual release flow.
+name: Flatpak package
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/flatpak.yml
+      - packaging/linux/flatpak/**
+      - packaging/linux/org.curvebook.CurveBook.*
+      - packaging/check-app-specific.sh
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional git tag (e.g. v0.1.0) to pin in the staged Flathub manifest"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint Flatpak manifest and AppStream metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flatpak and metadata lint tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          apt_opts=(
+            -o Acquire::Retries=5
+            -o Acquire::http::Timeout=30
+            -o Acquire::https::Timeout=30
+            -o Dpkg::Use-Pty=0
+          )
+          pkgs=(flatpak desktop-file-utils appstream)
+          for attempt in 1 2 3 4; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+      - name: Install org.flatpak.Builder (for flatpak-builder-lint)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+      - name: Validate desktop, AppStream, and Flatpak manifest
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          desktop-file-validate packaging/linux/org.curvebook.CurveBook.desktop
+          ./packaging/check-app-specific.sh
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          sed -e 's/@VERSION@/0.1.0/g' -e 's/@DATE@/2026-12-09/g' \
+            packaging/linux/org.curvebook.CurveBook.metainfo.xml.in \
+            >"$work/org.curvebook.CurveBook.metainfo.xml"
+          appstreamcli validate --no-net --explain "$work/org.curvebook.CurveBook.metainfo.xml"
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream \
+            "$work/org.curvebook.CurveBook.metainfo.xml"
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest \
+            packaging/linux/flatpak/org.curvebook.CurveBook.yml
+
+  build:
+    name: Build Flatpak from source and run sandbox smoke test
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flatpak and flatpak-builder
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          apt_opts=(
+            -o Acquire::Retries=5
+            -o Acquire::http::Timeout=30
+            -o Acquire::https::Timeout=30
+            -o Dpkg::Use-Pty=0
+          )
+          pkgs=(flatpak flatpak-builder)
+          for attempt in 1 2 3 4; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get update -q "${apt_opts[@]}" \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --fix-missing "${apt_opts[@]}" "${pkgs[@]}"; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+      - name: Install Freedesktop 25.08 runtime, SDK, and Rust extension
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+            org.flatpak.Builder
+          flatpak run --command=sh org.freedesktop.Sdk//25.08 -c \
+            '/usr/lib/sdk/rust-stable/bin/rustc --version && /usr/lib/sdk/rust-stable/bin/cargo --version'
+      - name: Generate offline cargo-sources.json from Cargo.lock
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          python3 packaging/linux/flatpak/generate-cargo-sources.py
+      - name: Build Flatpak into local OSTree repo
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          flatpak-builder --user --disable-rofiles-fuse --force-clean \
+            --default-branch=stable \
+            --repo=dist/flatpak-repo \
+            --state-dir=.flatpak-builder \
+            build-flatpak \
+            packaging/linux/flatpak/org.curvebook.CurveBook.yml
+      - name: Lint built Flatpak repository
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo dist/flatpak-repo
+      - name: Install and run headless sandbox smoke test
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists --no-gpg-verify curvebook-local dist/flatpak-repo
+          flatpak install --user -y --noninteractive --reinstall curvebook-local org.curvebook.CurveBook
+          flatpak info --user org.curvebook.CurveBook
+          flatpak run --command=curvebook-cli org.curvebook.CurveBook --version
+          flatpak run --command=curvebook-cli org.curvebook.CurveBook --help >/dev/null
+          flatpak run --env=CURVEBOOK_NO_PREFS=1 org.curvebook.CurveBook --headless-once
+      - name: Stage manual Flathub submission files
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 2
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          out="dist/flathub-submission"
+          mkdir -p "$out"
+          cp packaging/linux/flatpak/cargo-sources.json "$out/cargo-sources.json"
+          python3 - "$out/org.curvebook.CurveBook.yml" <<'PYEOF'
+          import os
+          import sys
+          from pathlib import Path
+
+          out_path = Path(sys.argv[1])
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          sha = os.environ["SOURCE_SHA"].strip()
+          text = Path("packaging/linux/flatpak/org.curvebook.CurveBook.yml").read_text(encoding="utf-8")
+
+          local_block = "\n".join(
+              [
+                  "      - type: dir",
+                  "        path: ../../..",
+                  "        skip:",
+                  "          - .git",
+                  "          - .cb-worktrees",
+                  "          - .flatpak-builder",
+                  "          - build-flatpak",
+                  "          - corpus",
+                  "          - dist",
+                  "          - target",
+              ]
+          )
+          assert local_block in text, "expected local dir source block in manifest"
+
+          git_lines = [
+              "      - type: git",
+              "        url: https://github.com/HauserGroup/curvebook.git",
+          ]
+          if tag:
+              git_lines.append(f"        tag: {tag}")
+          git_lines.append(f"        commit: {sha}")
+          rendered = text.replace(local_block, "\n".join(git_lines), 1)
+          out_path.write_text(rendered, encoding="utf-8")
+          PYEOF
+          (cd "$out" && sha256sum org.curvebook.CurveBook.yml cargo-sources.json > SHA256SUMS.txt)
+          cat "$out/SHA256SUMS.txt"
+      - name: Upload manual Flathub submission artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flathub-submission
+          path: dist/flathub-submission
+          if-no-files-found: error
+          retention-days: 30

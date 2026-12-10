@@ -1,9 +1,11 @@
 //! MCP tool schemas, server state management, live desktop `--control` attach client,
-//! command dispatch with `Caller::Mcp` + `run_guarded`, and RFC 4648 base64 encoding.
+//! and command dispatch with `Caller::Mcp` + `run_guarded`.
 
+mod batch;
 mod catalog;
 mod dispatch;
 mod gui_tools;
+pub(crate) mod inspect;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::cmd::CommandGroup;
+use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_platform::sync::{LockError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use curvebook_platform::{PlatformError, WorkdirGuard};
@@ -35,6 +38,11 @@ use gui_tools::live_control;
 
 pub(super) const MAX_BATCH_COMMANDS: usize = 1_000;
 const MAX_PRE_CANCELLED_IDS: usize = 256;
+
+/// Maximum wire-serialized byte size permitted for a single [`ToolCallResult`] payload
+/// (leaving 64 KiB headroom below [`crate::protocol::MAX_RESPONSE_BYTES`] (`16 MiB`) for
+/// JSON-RPC envelope framing and request IDs).
+pub(crate) const MAX_TOOL_RESULT_WIRE_BYTES: usize = crate::protocol::MAX_RESPONSE_BYTES - 64 * 1024;
 
 #[derive(Default)]
 struct CancellationInner {
@@ -222,7 +230,10 @@ pub struct McpServerState {
     pub(crate) session: Session,
     control_port: Option<u16>,
     control_token: Option<String>,
+    cached_default_token: Option<Option<String>>,
+    control_conn: Option<live_control::PooledControlConnection>,
     control_handler: Option<LiveControlHandler>,
+    last_live_sheet_inventory_hash: Option<u64>,
     workdir_guard: Option<WorkdirGuard>,
     pub(super) gui_host: Option<Box<dyn GuiSessionHost>>,
     gui_toolset_enabled: bool,
@@ -244,6 +255,8 @@ impl fmt::Debug for McpServerState {
         s.field("session", &self.session);
         s.field("control_port", &self.control_port)
             .field("has_control_token", &self.control_token.is_some())
+            .field("has_cached_default_token", &self.cached_default_token.is_some())
+            .field("has_pooled_control_conn", &self.control_conn.is_some())
             .field("has_control_handler", &self.control_handler.is_some())
             .field("workdir_guard", &self.workdir_guard);
         s.field("has_gui_host", &self.gui_host.is_some())
@@ -282,7 +295,10 @@ impl McpServerState {
             session,
             control_port: None,
             control_token: None,
+            cached_default_token: None,
+            control_conn: None,
             control_handler: None,
+            last_live_sheet_inventory_hash: None,
             workdir_guard,
             gui_host: None,
             gui_toolset_enabled: false,
@@ -478,6 +494,11 @@ impl McpServerState {
                 "cannot combine --control-port with --workdir: `--workdir` cannot confine file operations on a live-attached desktop host",
             ));
         }
+        if self.control_port != port {
+            self.control_conn = None;
+            self.cached_default_token = None;
+            self.last_live_sheet_inventory_hash = None;
+        }
         self.control_port = port;
         Ok(())
     }
@@ -497,17 +518,37 @@ impl McpServerState {
     /// Attach or clear an explicit `ControlAuth` token for live `--control` requests.
     pub fn set_control_token(&mut self, token: Option<&str>) -> Result<(), String> {
         self.control_token = token.map(live_control::validate_control_token).transpose()?;
+        self.control_conn = None;
+        self.cached_default_token = None;
         Ok(())
     }
 
-    pub(crate) fn resolved_control_token(&self, port: u16) -> Result<Option<String>, StructuredErrorPayload> {
+    fn resolved_control_token_with(
+        &mut self,
+        port: u16,
+        resolve_default: &mut impl FnMut(u16) -> Result<Option<String>, StructuredErrorPayload>,
+    ) -> Result<Option<String>, StructuredErrorPayload> {
         if let Some(ref explicit) = self.control_token {
             return Ok(Some(explicit.clone()));
         }
-        live_control::resolve_default_control_token(port)
+        if let Some(ref cached) = self.cached_default_token {
+            return Ok(cached.clone());
+        }
+        let resolved = resolve_default(port)?;
+        self.cached_default_token = Some(resolved.clone());
+        Ok(resolved)
     }
 
     pub(crate) fn send_live_control(&mut self, method: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
+        self.send_live_control_with_resolver(method, params, live_control::resolve_default_control_token)
+    }
+
+    pub(crate) fn send_live_control_with_resolver(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut resolve_default: impl FnMut(u16) -> Result<Option<String>, StructuredErrorPayload>,
+    ) -> Result<Value, StructuredErrorPayload> {
         let Some(port) = self.control_port() else {
             return Err(StructuredErrorPayload::new(ErrorCode::Conflict, "live control request attempted without an attached --control-port"));
         };
@@ -524,8 +565,38 @@ impl McpServerState {
                 StructuredErrorPayload::new(code, msg)
             });
         }
-        let token = self.resolved_control_token(port)?;
-        live_control::send_control_detailed_with_token(port, token.as_deref(), method, params)
+        let token = self.resolved_control_token_with(port, &mut resolve_default)?;
+        match live_control::send_control_pooled(&mut self.control_conn, port, token.as_deref(), method, &params) {
+            Ok(val) => Ok(val),
+            Err(err) if self.control_token.is_none() && live_control::is_unauthorized_error(&err) => {
+                // Re-read the default disk/env token once in case the desktop rotated its token file.
+                self.cached_default_token = None;
+                self.control_conn = None;
+                let refreshed = self.resolved_control_token_with(port, &mut resolve_default)?;
+                if refreshed == token {
+                    return Err(err);
+                }
+                live_control::send_control_pooled(&mut self.control_conn, port, refreshed.as_deref(), method, &params)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pooled_control_connection(&self) -> bool {
+        self.control_conn.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_pooled_control_connection(&mut self, ago: std::time::Duration) {
+        if let Some(conn) = self.control_conn.as_mut() {
+            conn.backdate_last_used(ago);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_cached_default_token_for_test(&mut self, token: Option<String>) {
+        self.cached_default_token = Some(token);
     }
 
     /// Borrow the set of currently enabled per-command toolset groups.
@@ -614,22 +685,7 @@ impl McpServerState {
         let Some(token) = self.active_progress_token.clone() else {
             return;
         };
-        let mut params = Map::new();
-        params.insert(String::from("progressToken"), token);
-        params.insert(String::from("progress"), json!(progress));
-        if let Some(total_val) = total {
-            params.insert(String::from("total"), json!(total_val));
-        }
-        if let Some(msg) = message
-            && !msg.is_empty()
-        {
-            params.insert(String::from("message"), Value::String(msg.to_owned()));
-        }
-        self.emit_notification(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/progress",
-            "params": Value::Object(params),
-        }));
+        self.emit_notification(build_progress_notification(&token, progress, total, message));
     }
 
     /// Emit a `notifications/message` log frame when the client has configured a `log_level`
@@ -650,6 +706,50 @@ impl McpServerState {
                 "data": data,
             }
         }));
+    }
+
+    /// Zero-allocation deterministic 64-bit hash over `(section, id, title)` of all sheets in the
+    /// active headless session, used to detect sheet additions, deletions, or renames for
+    /// `notifications/resources/list_changed`.
+    #[must_use]
+    pub(crate) fn sheet_inventory_hash(&self) -> u64 {
+        let doc = self.session().document();
+        let mut hash = FNV1A_OFFSET_BASIS;
+        for s in &doc.data_sheets {
+            hash_inventory_entry(&mut hash, 1, s.id.as_str(), &s.title);
+        }
+        for s in &doc.info_sheets {
+            hash_inventory_entry(&mut hash, 2, s.id.as_str(), &s.title);
+        }
+        for s in &doc.result_sheets {
+            hash_inventory_entry(&mut hash, 3, s.id.as_str(), s.title());
+        }
+        for s in &doc.graph_sheets {
+            hash_inventory_entry(&mut hash, 4, s.id.as_str(), &s.title);
+        }
+        for s in &doc.layout_sheets {
+            hash_inventory_entry(&mut hash, 5, s.id.as_str(), &s.title);
+        }
+        hash
+    }
+
+    /// Seed the cached live-attach sheet inventory hash from a full `doc.inspect` snapshot without
+    /// emitting a notification.
+    pub(crate) fn seed_live_inventory_hash(&mut self, snap: &Value) {
+        if let Some(hash) = hash_live_inspect_inventory(snap) {
+            self.last_live_sheet_inventory_hash = Some(hash);
+        }
+    }
+
+    /// Update the cached live-attach sheet inventory hash from a full `doc.inspect` snapshot.
+    ///
+    /// Returns `Some(true)` if a prior hash existed and changed, `Some(false)` if unchanged, or
+    /// `None` if no prior hash was recorded yet (seeding the hash for future comparisons) or `snap`
+    /// lacked inventory arrays.
+    pub(crate) fn update_live_inventory_hash(&mut self, snap: &Value) -> Option<bool> {
+        let next = hash_live_inspect_inventory(snap)?;
+        let prev = self.last_live_sheet_inventory_hash.replace(next);
+        prev.map(|old| old != next)
     }
 
     /// Deterministic snapshot of sheet `(id, title)` pairs in the active headless session, used
@@ -828,11 +928,80 @@ impl ToolCallResult {
         Self { content: vec![ContentBlock::Text { text: text.into() }], is_error: false, structured_content: None }
     }
 
+    /// Construct a compact JSON text result with matching `structuredContent` from an owned
+    /// [`Value`] without cloning through `serde_json::to_value`.
+    pub fn ok_json_value(structured: Value) -> Result<Self, ToolCallError> {
+        let text = serde_json::to_string(&structured).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
+        Ok(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) })
+    }
+
     /// Construct a compact JSON text result with matching `structuredContent`.
     pub fn ok_json(value: &impl Serialize) -> Result<Self, ToolCallError> {
         let structured = serde_json::to_value(value).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
-        let text = serde_json::to_string(&structured).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
-        Ok(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) })
+        Self::ok_json_value(structured)
+    }
+
+    /// Construct a compact JSON [`ToolCallResult`] while enforcing both `max_raw_bytes` on the
+    /// serialized `structuredContent` JSON and `max_wire_bytes` on the complete wire-escaped
+    /// [`ToolCallResult`] envelope (preventing quote/backslash escaping inside `content[0].text`
+    /// from overflowing transport response limits).
+    ///
+    /// Returns `Ok(None)` without allocating past the raw byte bound when either limit is exceeded.
+    pub fn ok_json_bounded(structured: Value, max_raw_bytes: usize, max_wire_bytes: usize) -> Result<Option<Self>, ToolCallError> {
+        // Exact wire framing of `ToolCallResult` with one `ContentBlock::Text`, `isError: false`,
+        // and `structuredContent`:
+        // `{"content":[{"type":"text","text":` (34) + quoted_text +
+        // `}],"isError":false,"structuredContent":` (39) + raw_text + `}` (1)
+        const ENVELOPE_OVERHEAD: usize = 74;
+        let wire_implied_raw_cap = max_wire_bytes.saturating_sub(ENVELOPE_OVERHEAD.saturating_add(2)) / 2;
+        let effective_raw_cap = max_raw_bytes.min(wire_implied_raw_cap);
+        let mut writer = BoundedVecWriter::new(effective_raw_cap);
+        if let Err(err) = serde_json::to_writer(&mut writer, &structured) {
+            if writer.exceeded() {
+                return Ok(None);
+            }
+            return Err(ToolCallError::Execution(format!("JSON serialization error: {err}")));
+        }
+        let text =
+            String::from_utf8(writer.into_inner()).map_err(|err| ToolCallError::Execution(format!("JSON UTF-8 serialization error: {err}")))?;
+        let Some(remaining_for_quoted_text) = max_wire_bytes.checked_sub(ENVELOPE_OVERHEAD.saturating_add(text.len())) else {
+            return Ok(None);
+        };
+        if serialized_json_len_bounded(&text, remaining_for_quoted_text).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { content: vec![ContentBlock::Text { text }], is_error: false, structured_content: Some(structured) }))
+    }
+
+    /// Convert this result into a JSON [`Value`] by moving its owned buffers without cloning.
+    #[must_use]
+    pub fn into_value(self) -> Value {
+        let content: Vec<Value> = self
+            .content
+            .into_iter()
+            .map(|block| match block {
+                ContentBlock::Text { text } => {
+                    let mut m = Map::with_capacity(2);
+                    m.insert(String::from("type"), Value::String(String::from("text")));
+                    m.insert(String::from("text"), Value::String(text));
+                    Value::Object(m)
+                }
+                ContentBlock::Image { data, mime_type } => {
+                    let mut m = Map::with_capacity(3);
+                    m.insert(String::from("type"), Value::String(String::from("image")));
+                    m.insert(String::from("data"), Value::String(data));
+                    m.insert(String::from("mimeType"), Value::String(mime_type));
+                    Value::Object(m)
+                }
+            })
+            .collect();
+        let mut obj = Map::with_capacity(3);
+        obj.insert(String::from("content"), Value::Array(content));
+        obj.insert(String::from("isError"), Value::Bool(self.is_error));
+        if let Some(sc) = self.structured_content {
+            obj.insert(String::from("structuredContent"), sc);
+        }
+        Value::Object(obj)
     }
 
     /// Construct a structured domain/execution error result (`isError: true`).
@@ -872,6 +1041,64 @@ impl fmt::Display for ToolCallError {
             Self::InvalidParams(msg) | Self::Execution(msg) => f.write_str(msg),
         }
     }
+}
+
+pub(crate) fn build_progress_notification(token: &Value, progress: u64, total: Option<u64>, message: Option<&str>) -> Value {
+    let mut params = Map::new();
+    params.insert(String::from("progressToken"), token.clone());
+    params.insert(String::from("progress"), json!(progress));
+    if let Some(total_val) = total {
+        params.insert(String::from("total"), json!(total_val));
+    }
+    if let Some(msg) = message
+        && !msg.is_empty()
+    {
+        params.insert(String::from("message"), Value::String(msg.to_owned()));
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": Value::Object(params),
+    })
+}
+
+const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(FNV_PRIME);
+    }
+}
+
+fn hash_inventory_entry(hash: &mut u64, section_tag: u8, id: &str, title: &str) {
+    fnv1a_update(hash, &[section_tag]);
+    fnv1a_update(hash, &(id.len() as u64).to_le_bytes());
+    fnv1a_update(hash, id.as_bytes());
+    fnv1a_update(hash, &(title.len() as u64).to_le_bytes());
+    fnv1a_update(hash, title.as_bytes());
+}
+
+fn hash_live_inspect_inventory(snap: &Value) -> Option<u64> {
+    let obj = snap.as_object()?;
+    let sections: [(&str, u8); 5] = [("data_sheets", 1), ("info_sheets", 2), ("result_sheets", 3), ("graph_sheets", 4), ("layout_sheets", 5)];
+    if !sections.iter().any(|(key, _)| obj.get(*key).is_some_and(Value::is_array)) {
+        return None;
+    }
+    let mut hash = FNV1A_OFFSET_BASIS;
+    for (key, tag) in sections {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            for item in arr {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                if !id.is_empty() {
+                    let title = item.get("title").and_then(Value::as_str).unwrap_or(id);
+                    hash_inventory_entry(&mut hash, tag, id, title);
+                }
+            }
+        }
+    }
+    Some(hash)
 }
 
 pub(crate) fn deserialize_args<T: DeserializeOwned>(tool_name: &str, args: &Map<String, Value>) -> Result<T, ToolCallError> {
@@ -947,18 +1174,4 @@ pub(crate) fn optional_u32_bounded(args: &Map<String, Value>, key: &str, min: u3
         return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must be in [{min}, {max}]")));
     }
     Ok(Some(parsed))
-}
-
-/// Encode raw binary data using standard RFC 4648 base64 (`=` padded).
-#[must_use]
-pub(crate) fn encode_base64(input: &[u8]) -> String {
-    curvebook_platform::base64::encode(input)
-}
-
-/// Decode standard RFC 4648 base64 (`=` padded).
-pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    if input.bytes().all(|b| b.is_ascii_whitespace()) {
-        return Ok(Vec::new());
-    }
-    curvebook_platform::base64::decode(input).map_err(|err| err.to_string())
 }

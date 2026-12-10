@@ -6,8 +6,8 @@ use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus
 use curvebook_engine::EngineError;
 use curvebook_engine::services::{
     self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, resolve_json_target_by_name_or_id,
-    resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
+    export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
+    resolve_json_target_by_name_or_id, resolve_tabular_sheet_by_name_or_id, resolve_visual_sheet_by_name_or_id,
 };
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
@@ -27,16 +27,7 @@ pub enum ExportFormat {
     CurveBookDir,
     Pzfx,
     ExternalArchive,
-    Svg,
-    Pdf,
-    Emf,
-    Png,
-    Tiff,
-    Csv,
-    Tsv,
-    Json,
-    Pptx,
-    Docx,
+    Document(DocumentExportFormat),
 }
 
 impl ExportFormat {
@@ -48,17 +39,14 @@ impl ExportFormat {
             Self::CurveBookDir => "curvebook.d",
             Self::Pzfx => "pzfx",
             Self::ExternalArchive => DESC_PRISM.id,
-            Self::Svg => "svg",
-            Self::Pdf => "pdf",
-            Self::Emf => "emf",
-            Self::Png => "png",
-            Self::Tiff => "tiff",
-            Self::Csv => "csv",
-            Self::Tsv => "tsv",
-            Self::Json => "json",
-            Self::Pptx => "pptx",
-            Self::Docx => "docx",
+            Self::Document(doc_fmt) => doc_fmt.as_str(),
         }
+    }
+
+    /// Return `true` for tabular/JSON data exports whose stale results still write out data.
+    #[must_use]
+    const fn is_tabular_or_json(self) -> bool {
+        matches!(self, Self::Document(DocumentExportFormat::Csv | DocumentExportFormat::Tsv | DocumentExportFormat::Json))
     }
 }
 
@@ -217,7 +205,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
         if parsed.json {
             let mut combined_warnings = loaded.warnings;
             combined_warnings.extend(summary.export_warnings);
-            let payload = if format == ExportFormat::Pdf {
+            let payload = if format == ExportFormat::Document(DocumentExportFormat::Pdf) {
                 json!({
                     "ok": true,
                     "input": parsed.input_path,
@@ -268,11 +256,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
 /// Warning for a failed pre-export recalculation; the consequence wording matches the export kind
 /// (tabular data exports still write the stale table, figure exports omit it).
 fn recalculation_failed_warning(format: ExportFormat, err: &dyn std::fmt::Display) -> String {
-    let consequence = if matches!(format, ExportFormat::Csv | ExportFormat::Tsv | ExportFormat::Json) {
-        "exported data may be stale"
-    } else {
-        "stale results omitted"
-    };
+    let consequence = if format.is_tabular_or_json() { "exported data may be stale" } else { "stale results omitted" };
     format!("pending_recalculation_failed: could not recalculate pending analyses before export ({err}); {consequence}")
 }
 
@@ -300,17 +284,8 @@ fn export_format_from_descriptor_id(id: &str) -> Option<ExportFormat> {
         "curvebook" => Some(ExportFormat::CurveBook),
         "curvebook.d" => Some(ExportFormat::CurveBookDir),
         "pzfx" => Some(ExportFormat::Pzfx),
-        "svg" => Some(ExportFormat::Svg),
-        "pdf" => Some(ExportFormat::Pdf),
-        "emf" => Some(ExportFormat::Emf),
-        "png" => Some(ExportFormat::Png),
-        "tiff" => Some(ExportFormat::Tiff),
-        "csv" => Some(ExportFormat::Csv),
-        "tsv" => Some(ExportFormat::Tsv),
-        "json" => Some(ExportFormat::Json),
-        "pptx" => Some(ExportFormat::Pptx),
-        "docx" => Some(ExportFormat::Docx),
-        _ => None,
+        other if other == DESC_PRISM.id => Some(ExportFormat::ExternalArchive),
+        other => DocumentExportFormat::parse(other).ok().map(ExportFormat::Document),
     }
 }
 
@@ -321,8 +296,8 @@ pub fn parse_export_format(raw: &str) -> Result<ExportFormat, CliError> {
         "curvebook-dir" | "unpacked" | "dir" => "curvebook.d",
         other => other,
     };
-    if canonical == DESC_PRISM.id {
-        return Ok(ExportFormat::ExternalArchive);
+    if let Some(fmt) = export_format_from_descriptor_id(canonical) {
+        return Ok(fmt);
     }
     let registry = FormatRegistry::default_registry();
     if let Some(exporter) = registry.exporter_by_format(canonical)
@@ -330,27 +305,14 @@ pub fn parse_export_format(raw: &str) -> Result<ExportFormat, CliError> {
     {
         return Ok(fmt);
     }
-    if canonical == "pptx" {
-        return Ok(ExportFormat::Pptx);
-    }
-    if canonical == "docx" {
-        return Ok(ExportFormat::Docx);
-    }
     Err(CliError::Usage(format!(
-        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, .prism, svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx)"
+        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, .prism, svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx)"
     )))
 }
 
-/// Infer [`ExportFormat`] from an output path via [`FormatRegistry`] (including `.curvebook.d` directories).
-pub fn detect_export_format_from_path(path: &Path) -> Result<ExportFormat, CliError> {
-    if is_unpacked_project_path(path) {
-        return Ok(ExportFormat::CurveBookDir);
-    }
-    if path.is_dir() {
-        return Err(CliError::Usage(format!("output path `{}` is a directory without a `.curvebook.d` suffix", path.display())));
-    }
+fn detect_non_dir_export_format(path: &Path) -> Result<ExportFormat, CliError> {
     let registry = FormatRegistry::default_registry();
-    if let Some(exporter) = registry.exporter_for_path(path)
+    if let Some(exporter) = registry.exporter_for_path_with_dir_state(path, false, false)
         && exporter.descriptor().id != "curvebook.d"
         && let Some(fmt) = export_format_from_descriptor_id(exporter.descriptor().id)
     {
@@ -361,6 +323,32 @@ pub fn detect_export_format_from_path(path: &Path) -> Result<ExportFormat, CliEr
         .and_then(std::ffi::OsStr::to_str)
         .ok_or_else(|| CliError::Usage(format!("output path `{}` has no recognizable format extension", path.display())))?;
     parse_export_format(ext)
+}
+
+/// Infer [`ExportFormat`] from an output path via [`FormatRegistry`] (including `.curvebook.d` directories).
+pub fn detect_export_format_from_path(path: &Path) -> Result<ExportFormat, CliError> {
+    if is_unpacked_project_path(path) {
+        return Ok(ExportFormat::CurveBookDir);
+    }
+    if path.is_dir() {
+        return Err(CliError::Usage(format!("output path `{}` is a directory without a `.curvebook.d` suffix", path.display())));
+    }
+    detect_non_dir_export_format(path)
+}
+
+/// Infer [`ExportFormat`] from `raw_path` via [`FormatRegistry`], probing directory and
+/// unpacked-project state strictly through `policy` without ambient `std::fs` calls under
+/// [`ExternalPathPolicy::Workdir`].
+pub fn detect_export_format_from_path_with_policy(policy: &ExternalPathPolicy, raw_path: &str) -> Result<ExportFormat, CliError> {
+    let path = Path::new(raw_path);
+    let is_unpacked_dir = policy.is_unpacked_project_dir(raw_path)?;
+    if has_unpacked_dir_suffix(path) || is_unpacked_dir {
+        return Ok(ExportFormat::CurveBookDir);
+    }
+    if policy.is_dir(raw_path)? {
+        return Err(CliError::Usage(format!("output path `{}` is a directory without a `.curvebook.d` suffix", path.display())));
+    }
+    detect_non_dir_export_format(path)
 }
 
 fn map_project_load_error(path: &Path, err: EngineError) -> CliError {
@@ -398,6 +386,18 @@ pub fn load_project_from_path_with_xlsx_options(
     services::load_project_from_path_with_xlsx_options(path, allow_delimited, xlsx_options).map_err(|err| map_project_load_error(path, err))
 }
 
+/// Load a [`ProjectDocument`] from a file path or unpacked `.curvebook.d` directory strictly
+/// through `policy`, optionally forwarding full [`XlsxImportOptions`] for `.xlsx` workbooks.
+pub fn load_project_from_path_with_policy(
+    policy: &ExternalPathPolicy,
+    raw_path: &str,
+    allow_delimited: bool,
+    xlsx_options: Option<&XlsxImportOptions>,
+) -> Result<(LoadedProject, usize), CliError> {
+    services::load_project_with_policy(policy, raw_path, allow_delimited, xlsx_options)
+        .map_err(|err| map_project_load_error(Path::new(raw_path), err))
+}
+
 /// Write an exported sheet or whole document to `req.out_path` using atomic writes and [`FormatRegistry`].
 pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSummary, CliError> {
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
@@ -416,6 +416,7 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 match policy {
                     ExternalPathPolicy::Workdir(guard) => {
                         let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
+                        policy.guard_unpacked_project_write_in(&dir, &out_str, &WriteGuardContext::default())?;
                         curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?;
                         dir.dir_size_bytes().map_err(CliError::from)?
                     }
@@ -476,7 +477,7 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
 
         let mut warnings: Vec<String> = artifact.warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
-        if matches!(req.format, ExportFormat::Csv | ExportFormat::Tsv | ExportFormat::Json) {
+        if req.format.is_tabular_or_json() {
             match sheet_id.as_deref() {
                 Some(sid) => {
                     if let Some(res) = req.doc.result_sheet(&SheetId::new(sid))
@@ -509,20 +510,8 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
 }
 
 fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRequest, Option<String>), CliError> {
-    let doc_format = match req.format {
-        ExportFormat::Svg => DocumentExportFormat::Svg,
-        ExportFormat::Pdf => DocumentExportFormat::Pdf,
-        ExportFormat::Emf => DocumentExportFormat::Emf,
-        ExportFormat::Png => DocumentExportFormat::Png,
-        ExportFormat::Tiff => DocumentExportFormat::Tiff,
-        ExportFormat::Csv => DocumentExportFormat::Csv,
-        ExportFormat::Tsv => DocumentExportFormat::Tsv,
-        ExportFormat::Json => DocumentExportFormat::Json,
-        ExportFormat::Pptx => DocumentExportFormat::Pptx,
-        ExportFormat::Docx => DocumentExportFormat::Docx,
-        ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Pzfx | ExportFormat::ExternalArchive => {
-            return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
-        }
+    let ExportFormat::Document(doc_format) = req.format else {
+        return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
     };
     let mut spec = ExportOptionsSpec::new(doc_format);
     spec.pretty = req.pretty;
@@ -534,27 +523,32 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     spec.tab_index = req.tab_index;
     spec.tidy = req.tab_index.is_none();
 
-    let sheet_label = match req.format {
-        ExportFormat::Svg | ExportFormat::Pdf | ExportFormat::Emf | ExportFormat::Png | ExportFormat::Tiff => {
+    let sheet_label = match doc_format {
+        DocumentExportFormat::Svg
+        | DocumentExportFormat::Pdf
+        | DocumentExportFormat::Emf
+        | DocumentExportFormat::Png
+        | DocumentExportFormat::Tiff
+        | DocumentExportFormat::Jpg => {
             let id = resolve_visual_sheet_by_name_or_id(req.doc, req.sheet)?;
             let label = id.as_str().to_owned();
             spec.sheet_id = Some(id);
             Some(label)
         }
-        ExportFormat::Csv | ExportFormat::Tsv => {
+        DocumentExportFormat::Csv | DocumentExportFormat::Tsv => {
             let id = resolve_tabular_sheet_by_name_or_id(req.doc, req.sheet)?;
             let label = id.as_str().to_owned();
             spec.sheet_id = Some(id);
             Some(label)
         }
-        ExportFormat::Json => {
+        DocumentExportFormat::Json => {
             let (target, label) = resolve_json_target_by_name_or_id(req.doc, req.sheet)?;
             if let ExportTarget::Explicit(id) = target {
                 spec.sheet_id = Some(id);
             }
             label
         }
-        ExportFormat::Pptx => {
+        DocumentExportFormat::Pptx => {
             if let Some(needle) = req.sheet {
                 let id = resolve_visual_sheet_by_name_or_id(req.doc, Some(needle))?;
                 let label = id.as_str().to_owned();
@@ -564,7 +558,7 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
                 None
             }
         }
-        ExportFormat::Docx => {
+        DocumentExportFormat::Docx => {
             if let Some(needle) = req.sheet {
                 let found = find_sheet_id_by_name(&req.doc.graph_sheets, needle, |g| &g.id, |g| &g.title)
                     .or_else(|| find_sheet_id_by_name(&req.doc.layout_sheets, needle, |l| &l.id, |l| &l.title))
@@ -579,7 +573,6 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
                 None
             }
         }
-        ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Pzfx | ExportFormat::ExternalArchive => None,
     };
     let artifact_req = spec.into_artifact_request(req.doc, false)?;
     Ok((artifact_req, sheet_label))
@@ -770,8 +763,8 @@ mod tests {
     use curvebook_pdf::PdfVersion;
 
     use super::{
-        ExportFormat, detect_export_format_from_path, load_project_from_path, parse_convert_args, parse_export_format, parse_pdf_version,
-        run_convert, run_export,
+        DocumentExportFormat, ExportFormat, detect_export_format_from_path, load_project_from_path, parse_convert_args, parse_export_format,
+        parse_pdf_version, run_convert, run_export,
     };
     use crate::cmd_info;
     use crate::cmd_run_batch;
@@ -849,7 +842,7 @@ mod tests {
         let summary = super::export_from_document(&super::ExportRequest {
             doc: &doc,
             out_path: &out_path,
-            format: ExportFormat::Svg,
+            format: ExportFormat::Document(DocumentExportFormat::Svg),
             sheet: Some("graph-1"),
             dpi: None,
             pretty: true,
@@ -903,10 +896,18 @@ mod tests {
 
     #[test]
     fn format_detection_handles_unpacked_dirs_and_emf() {
-        assert_eq!(parse_export_format("emf").unwrap(), ExportFormat::Emf);
+        assert_eq!(parse_export_format("emf").unwrap(), ExportFormat::Document(DocumentExportFormat::Emf));
         assert_eq!(parse_export_format("curvebook.d").unwrap(), ExportFormat::CurveBookDir);
-        assert_eq!(detect_export_format_from_path(std::path::Path::new("figure.emf")).unwrap(), ExportFormat::Emf);
+        assert_eq!(detect_export_format_from_path(std::path::Path::new("figure.emf")).unwrap(), ExportFormat::Document(DocumentExportFormat::Emf));
         assert_eq!(detect_export_format_from_path(std::path::Path::new("study.curvebook.d")).unwrap(), ExportFormat::CurveBookDir);
+        assert_eq!(parse_export_format("tif").unwrap(), ExportFormat::Document(DocumentExportFormat::Tiff));
+        assert_eq!(parse_export_format("jpeg").unwrap(), ExportFormat::Document(DocumentExportFormat::Jpg));
+        assert_eq!(parse_export_format("pptx").unwrap(), ExportFormat::Document(DocumentExportFormat::Pptx));
+        assert_eq!(parse_export_format("docx").unwrap(), ExportFormat::Document(DocumentExportFormat::Docx));
+        assert_eq!(parse_export_format("pzfx").unwrap(), ExportFormat::Pzfx);
+        assert_eq!(parse_export_format(super::DESC_PRISM.id).unwrap(), ExportFormat::ExternalArchive);
+        assert_eq!(parse_export_format(".prism").unwrap(), ExportFormat::ExternalArchive);
+        assert_eq!(ExportFormat::Document(DocumentExportFormat::Jpg).as_str(), "jpg");
     }
 
     #[test]
@@ -1045,7 +1046,7 @@ mod tests {
         let svg_summary = super::export_from_document(&super::ExportRequest {
             doc: &doc,
             out_path: &direct_svg,
-            format: ExportFormat::Svg,
+            format: ExportFormat::Document(DocumentExportFormat::Svg),
             sheet: Some("graph-1"),
             dpi: None,
             pretty: true,
@@ -1063,7 +1064,7 @@ mod tests {
         let csv_summary = super::export_from_document(&super::ExportRequest {
             doc: &doc,
             out_path: &direct_csv,
-            format: ExportFormat::Csv,
+            format: ExportFormat::Document(DocumentExportFormat::Csv),
             sheet: Some("res-desc"),
             dpi: None,
             pretty: true,
@@ -1091,10 +1092,68 @@ mod tests {
 
     #[test]
     fn r0_36_recalculation_failed_warning_wording_matches_export_kind() {
-        let data = super::recalculation_failed_warning(ExportFormat::Csv, &"boom");
+        let data = super::recalculation_failed_warning(ExportFormat::Document(DocumentExportFormat::Csv), &"boom");
         assert!(data.ends_with("exported data may be stale"), "{data}");
         assert!(!data.contains("omitted"), "{data}");
-        let fig = super::recalculation_failed_warning(ExportFormat::Svg, &"boom");
+        let fig = super::recalculation_failed_warning(ExportFormat::Document(DocumentExportFormat::Svg), &"boom");
         assert!(fig.ends_with("stale results omitted"), "{fig}");
+    }
+
+    #[test]
+    fn confined_detect_export_format_and_load_project_reject_escapes_and_allow_unpacked() {
+        use curvebook_doc::{ErrorCode, ProjectDocument};
+        use curvebook_engine::ExternalPathPolicy;
+        use curvebook_format::save_project_unpacked_dir;
+
+        use crate::error::CliError;
+
+        let root = std::env::temp_dir().join(format!("curvebook_convert_confined_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let workdir = root.join("workdir");
+        let outside = root.join("outside");
+        let plain_dir = workdir.join("plain");
+        let unpacked = workdir.join("study.curvebook.d");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let doc = ProjectDocument::new("Convert Policy Test").unwrap();
+        save_project_unpacked_dir(&doc, &unpacked).unwrap();
+        let outside_proj = outside.join("secret.curvebook");
+        save_project_file(&outside_proj, &doc).unwrap();
+
+        let policy = ExternalPathPolicy::workdir(&workdir).unwrap();
+        assert_eq!(super::detect_export_format_from_path_with_policy(&policy, "study.curvebook.d").unwrap(), ExportFormat::CurveBookDir);
+        assert_eq!(
+            super::detect_export_format_from_path_with_policy(&policy, "nested/new.svg").unwrap(),
+            ExportFormat::Document(DocumentExportFormat::Svg)
+        );
+        assert!(matches!(super::detect_export_format_from_path_with_policy(&policy, "plain"), Err(CliError::Usage(_))));
+        let (loaded, bytes) = super::load_project_from_path_with_policy(&policy, "study.curvebook.d", false, None).unwrap();
+        assert_eq!(loaded.format_tag, "curvebook.d");
+        assert!(bytes > 0);
+
+        let is_escape = |err: &CliError| {
+            matches!(err, CliError::PathEscape(_)) || matches!(err, CliError::Engine(engine_err) if engine_err.code == ErrorCode::PathEscape)
+        };
+        assert!(is_escape(&super::detect_export_format_from_path_with_policy(&ExternalPathPolicy::RejectExternal, "out.csv").unwrap_err()));
+        assert!(is_escape(
+            &super::load_project_from_path_with_policy(&ExternalPathPolicy::RejectExternal, "study.curvebook.d", false, None).unwrap_err()
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let sym_dir = workdir.join("sym_outside");
+            let sym_proj = workdir.join("sym_secret.curvebook");
+            symlink(&outside, &sym_dir).unwrap();
+            symlink(&outside_proj, &sym_proj).unwrap();
+
+            assert!(is_escape(&super::detect_export_format_from_path_with_policy(&policy, "sym_outside/out.csv").unwrap_err()));
+            assert!(is_escape(&super::detect_export_format_from_path_with_policy(&policy, "sym_secret.curvebook").unwrap_err()));
+            assert!(is_escape(&super::load_project_from_path_with_policy(&policy, "sym_secret.curvebook", false, None).unwrap_err()));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

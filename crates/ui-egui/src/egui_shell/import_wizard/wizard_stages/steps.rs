@@ -4,34 +4,37 @@ use curvebook_doc::{ColumnEqualsFilter, PlacementMode};
 use curvebook_math::SafeClamp;
 use egui::{RichText, Ui};
 
-use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectMeta, Tokens, widgets};
-use crate::grid_view::{ImportOriginKind, ImportPasteWizardState};
+use crate::egui_shell::widgets;
+use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
+use crate::import_state::{ImportState, encoding_display_label, resolve_unstack_value_col};
 
 use super::super::{ImportModalCtx, ImportWizardEguiState, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, choice_pill};
 use super::commit::parse_opt_window;
-use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table, resolve_unstack_value_col};
+use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
 
-pub(super) fn render_step_preview(
-    ui: &mut Ui,
-    app: &UiApp,
-    wiz: &ImportPasteWizardState,
-    state: &mut ImportWizardEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-) {
-    let encoding_name = state.encoding_name.clone();
-    let prepared = prepare_wizard_import_preview_cached(app, wiz, state);
+pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
+    let app = cx.app;
+    let tokens = cx.tokens;
+    let state = &mut *cx.state;
+    let meta = &mut *cx.meta;
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
     let preview = &prepared.grid;
     let rows = preview.len();
     let cols = preview.iter().map(Vec::len).max().unwrap_or(0);
     let excluded_count: usize = preview.iter().flatten().filter(|c| c.excluded).count();
 
-    let summary = format!("Parsed Preview: {rows} rows × {cols} cols · {excluded_count} excluded · Encoding: {encoding_name}");
+    let summary =
+        format!("Parsed Preview: {rows} rows × {cols} cols · {excluded_count} excluded · Encoding: {}", encoding_display_label(&cx.wiz.encoding));
     let sr = ui.label(RichText::new(&summary).strong().color(tokens.text_primary));
     FormCtx::modal(ui, tokens, meta).record_modal(&sr, "import_paste.preview.summary", "label", &summary, Some(summary.clone()), true);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
     if prepared.split_blocks.len() > 1 {
         let joined = prepared.split_blocks.join(", ");
         let blk_msg = format!("Split into {} sheets: {joined}", prepared.split_blocks.len());
@@ -322,24 +325,25 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
-    let prepared = prepare_wizard_import_preview_cached(app, &cx.wiz, state);
-    let unstack_err = prepared.unstack_error.clone();
-    let unstack_warn = prepared.unstack_warning.clone();
-    let split_blocks = prepared.split_blocks.clone();
-    let grid_preview = prepared.grid.clone();
-    state.unstack_error = unstack_err.clone();
-    if let Some(err) = &unstack_err {
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
+    if let Some(err) = &prepared.unstack_error {
         ui.label(RichText::new(err).color(tokens.error).small());
     }
-    if let Some(warn) = &unstack_warn {
+    if let Some(warn) = &prepared.unstack_warning {
         ui.label(RichText::new(warn).color(tokens.warning).small());
     }
-    if split_blocks.len() > 1 {
-        let joined = split_blocks.join(", ");
-        ui.label(RichText::new(format!("Split into {} sheets: {joined}", split_blocks.len())).small().color(tokens.text_muted));
+    if prepared.split_blocks.len() > 1 {
+        let joined = prepared.split_blocks.join(", ");
+        ui.label(RichText::new(format!("Split into {} sheets: {joined}", prepared.split_blocks.len())).small().color(tokens.text_muted));
         ui.add_space(2.0);
     }
-    render_preview_grid_table(ui, app, &grid_preview, tokens);
+    render_preview_grid_table(ui, app, &prepared.grid, tokens);
 }
 
 pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
@@ -481,18 +485,20 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         cx.wiz_dirty = true;
     }
     ui.add_space(6.0);
-    let prepared = prepare_wizard_import_preview_cached(app, &cx.wiz, state);
-    let unstack_err = prepared.unstack_error.clone();
-    let unstack_warn = prepared.unstack_warning.clone();
-    let grid_preview = prepared.grid.clone();
-    state.unstack_error = unstack_err.clone();
-    if let Some(err) = &unstack_err {
+    let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
+    state.parse_error.clone_from(&prepared.parse_error);
+    state.unstack_error.clone_from(&prepared.unstack_error);
+    if let Some(err) = &prepared.parse_error {
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
+    }
+    if let Some(err) = &prepared.unstack_error {
         ui.label(RichText::new(err).color(tokens.error).small());
     }
-    if let Some(warn) = &unstack_warn {
+    if let Some(warn) = &prepared.unstack_warning {
         ui.label(RichText::new(warn).color(tokens.warning).small());
     }
-    render_preview_grid_table(ui, app, &grid_preview, tokens);
+    render_preview_grid_table(ui, app, &prepared.grid, tokens);
 }
 
 pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
@@ -604,13 +610,13 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     });
 }
 
-fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportPasteWizardState) {
+fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportState) {
     state.saved_preset = Some(ImportWizardSavedPreset {
         delimiter: wiz.delimiter,
         decimal_separator: wiz.decimal_separator,
         propagate_title_header: wiz.placement.propagate_title_header,
         parse_asterisk_exclusions: wiz.filter.parse_asterisk_exclusions,
-        encoding_name: state.encoding_name.clone(),
+        encoding_name: encoding_display_label(&wiz.encoding).to_owned(),
         missing_tokens_draft: state.missing_tokens_draft.clone(),
         filter_predicate_draft: state.filter_predicate_draft.clone(),
         placement_mode: wiz.placement.mode,
@@ -632,7 +638,7 @@ fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportPasteWizard
     state.preset_saved_feedback = true;
 }
 
-fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportPasteWizardState) {
+fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportState) {
     state.saved_preset = None;
     state.preset_saved_feedback = false;
     state.missing_tokens_draft = String::from("NA, NaN, .");
@@ -650,22 +656,23 @@ fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportPast
     state.add_floating_note = false;
     state.unstack_value_column = None;
     state.unstack_error = None;
+    state.parse_error = None;
     state.pending_commit = None;
     state.xlsx_skip_rows_draft.clear();
     state.split_filter_mode = WizardColumnSplitMode::None;
     state.split_filter_col_draft = String::from("0");
     state.row_match_equals_draft.clear();
     state.row_match_drop_column = true;
-    *wiz = ImportPasteWizardState {
+    *wiz = ImportState {
         open: true,
         stage: state.active_step.sync_backend_stage(),
         raw_text: wiz.raw_text.clone(),
         target_sheet_id: wiz.target_sheet_id.clone(),
-        ..ImportPasteWizardState::default()
+        ..ImportState::default()
     };
 }
 
-pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportPasteWizardState, state: &ImportWizardEguiState) {
+pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
     let col = state.split_filter_col_draft.trim().parse::<usize>().unwrap_or(0);
     match state.split_filter_mode {
         WizardColumnSplitMode::None => {
@@ -685,7 +692,7 @@ pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &
     }
 }
 
-pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportPasteWizardState, state: &ImportWizardEguiState) {
+pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
     wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
     if wiz.filter.unstack_group_column.is_none() {
         wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);

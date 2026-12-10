@@ -5,6 +5,7 @@ use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use crate::UiApp;
+use crate::dialogs_canvas::toggle_sorted_col;
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r_km_trend_test, survival_group_count};
 
@@ -12,7 +13,7 @@ use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, ed
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
-use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet, toggle_sorted_col};
+use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
 
 const MAX_FORMULA_DISPLAY_TERMS: usize = 64;
 
@@ -176,7 +177,9 @@ pub(super) fn render_stat_mv_data_tab(
                                         let cur_resp = a.response_column;
                                         a.covariate_columns.retain(|&c| c != idx && c != cur_resp);
                                     }
-                                    AncovaRole::Cov => toggle_sorted_col(&mut a.covariate_columns, idx),
+                                    AncovaRole::Cov => {
+                                        let _ = toggle_sorted_col(&mut a.covariate_columns, idx);
+                                    }
                                 }
                             }
                         });
@@ -265,7 +268,9 @@ pub(super) fn render_stat_mv_data_tab(
                                         let cur_tc = *tc;
                                         pc.retain(|&c| c != idx && c != cur_tc);
                                     }
-                                    CoxRole::Pred => toggle_sorted_col(pc, idx),
+                                    CoxRole::Pred => {
+                                        let _ = toggle_sorted_col(pc, idx);
+                                    }
                                 }
                             }
                         });

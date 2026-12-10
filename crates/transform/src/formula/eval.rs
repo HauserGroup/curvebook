@@ -1,12 +1,13 @@
 //! Vectorized and scalar formula evaluation over `DataSheet`, `MultipleVariablesTable`, and
 //! `InfoSheet` constants (`docs/implementation/data-tables-and-transforms.md` §4.1).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-use curvebook_doc::{Cell, CellValue, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, default_column_label};
+use curvebook_doc::{Cell, CellValue, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole};
 use curvebook_math::{DeterministicRng, SafeClamp, dist, normalize_zero, special, sum};
 
 use crate::error::TransformError;
@@ -133,15 +134,18 @@ fn broadcast_formula_value(
 ) -> Result<Vec<FormulaValue>, TransformError> {
     if let FormulaValue::Text(ref s) = val {
         let total_bytes = s.len().saturating_mul(n);
-        let remaining_bytes = rt.remaining_text_bytes();
-        if total_bytes > remaining_bytes {
-            return Err(TransformError::InvalidSpec {
-                message: format!(
-                    "formula text broadcast ({} bytes across {n} rows = {total_bytes} bytes) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
-                    s.len(),
-                    rt.max_text_bytes()
-                ),
-            });
+        if total_bytes > 0 {
+            let remaining_bytes = rt.remaining_text_bytes();
+            if total_bytes > remaining_bytes {
+                return Err(TransformError::InvalidSpec {
+                    message: format!(
+                        "formula text broadcast ({} bytes across {n} rows = {total_bytes} bytes) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                        s.len(),
+                        rt.max_text_bytes()
+                    ),
+                });
+            }
+            rt.charge_text_bytes(total_bytes)?;
         }
     }
     if charge_broadcast_ops && n > 1 {
@@ -333,22 +337,7 @@ impl FormulaContext for TableEvalContext<'_> {
     }
 
     fn resolve_column_index(&self, name: &str) -> Option<usize> {
-        resolve_archetype_column(&self.sheet.archetype, name).or_else(|| {
-            if !name.trim().eq_ignore_ascii_case("value") {
-                return None;
-            }
-            match &self.sheet.archetype {
-                TableArchetype::MultipleVariables(mv) => mv
-                    .variables
-                    .iter()
-                    .position(|v| {
-                        matches!(v.role, VariableRole::Continuous | VariableRole::Calculated) && v.cells.iter().any(|c| c.active_number().is_some())
-                    })
-                    .or_else(|| mv.variables.iter().position(|v| v.cells.iter().any(|c| c.active_number().is_some())))
-                    .or_else(|| (!mv.variables.is_empty()).then_some(0)),
-                _ => (self.column_count() > 0).then_some(0),
-            }
-        })
+        resolve_archetype_column(&self.sheet.archetype, name).or_else(|| resolve_value_alias(&self.sheet.archetype, name))
     }
 
     fn resolve_column_index_exact(&self, name: &str) -> Option<usize> {
@@ -441,153 +430,253 @@ fn lookup_info_value(info_sheet: Option<&InfoSheet>, name: &str) -> Option<Formu
     }
 }
 
-pub(crate) fn resolve_mv_titles(titles: &[&str], name: &str) -> Option<usize> {
+/// Parse a spreadsheet-style bijective base-26 column label (`A`..`Z`, `AA`..`ZZ`, ...) into its
+/// zero-based column index in `O(label.len())` time without allocating.
+///
+/// When `case_sensitive` is `true`, only uppercase ASCII letters `A..=Z` match (matching
+/// `default_column_label(i) == label`); when `false`, ASCII letters `A..=Z` and `a..=z` match
+/// (matching `default_column_label(i).eq_ignore_ascii_case(label)`).
+pub(crate) fn parse_default_column_label(label: &str, case_sensitive: bool) -> Option<usize> {
+    if label.is_empty() {
+        return None;
+    }
+    let mut acc = 0_usize;
+    for byte in label.bytes() {
+        let digit = match byte {
+            b'A'..=b'Z' => usize::from(byte - b'A') + 1,
+            b'a'..=b'z' if !case_sensitive => usize::from(byte - b'a') + 1,
+            _ => return None,
+        };
+        acc = acc.checked_mul(26)?.checked_add(digit)?;
+    }
+    acc.checked_sub(1)
+}
+
+/// Pre-indexed column title lookup table providing `O(1)` exact and ASCII case-insensitive title
+/// matching (preserving first-match order) plus `O(len(needle))` bijective base-26 fallback.
+pub(crate) struct ColumnTitleIndex<'a> {
+    exact: HashMap<&'a str, usize>,
+    ascii_lower: HashMap<String, usize>,
+    len: usize,
+}
+
+impl<'a> ColumnTitleIndex<'a> {
+    pub(crate) fn from_mv(mv: &'a MultipleVariablesTable) -> Self {
+        Self::from_titles(mv.variables.iter().map(|v| v.title.as_str()))
+    }
+
+    pub(crate) fn from_archetype(arch: &'a TableArchetype) -> Self {
+        match arch {
+            TableArchetype::MultipleVariables(mv) => Self::from_mv(mv),
+            TableArchetype::Xy(t) => Self::from_titles(t.data_sets.iter().map(|d| d.title.as_str())),
+            TableArchetype::Column(t) => Self::from_titles(t.data_sets.iter().map(|d| d.title.as_str())),
+            TableArchetype::Grouped(t) => Self::from_titles(t.data_sets.iter().map(|d| d.title.as_str())),
+            TableArchetype::Contingency(t) => Self::from_titles(t.data_sets.iter().map(|d| d.title.as_str())),
+            TableArchetype::Survival(t) => Self::from_titles(t.cohorts.iter().map(|d| d.title.as_str())),
+            TableArchetype::PartsOfWhole(t) => Self::from_titles(t.data_sets.iter().map(|d| d.title.as_str())),
+            TableArchetype::Nested(t) => Self::from_titles(t.groups.iter().map(|g| g.title.as_str())),
+        }
+    }
+
+    pub(crate) fn from_titles<I>(titles: I) -> Self
+    where
+        I: ExactSizeIterator<Item = &'a str>,
+    {
+        let len = titles.len();
+        let mut exact = HashMap::with_capacity(len);
+        let mut ascii_lower = HashMap::with_capacity(len);
+        for (idx, title) in titles.enumerate() {
+            let trimmed = title.trim();
+            exact.entry(trimmed).or_insert(idx);
+            ascii_lower.entry(trimmed.to_ascii_lowercase()).or_insert(idx);
+        }
+        Self { exact, ascii_lower, len }
+    }
+
+    fn lookup_ascii_lower(&self, needle: &str) -> Option<usize> {
+        if needle.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.ascii_lower.get(&needle.to_ascii_lowercase()).copied()
+        } else {
+            self.ascii_lower.get(needle).copied()
+        }
+    }
+
+    pub(crate) fn resolve(&self, name: &str) -> Option<usize> {
+        let needle = name.trim();
+        if let Some(&pos) = self.exact.get(needle) {
+            return Some(pos);
+        }
+        if let Some(pos) = self.lookup_ascii_lower(needle) {
+            return Some(pos);
+        }
+        parse_default_column_label(needle, false).filter(|&i| i < self.len)
+    }
+
+    pub(crate) fn resolve_ident(&self, name: &str) -> Option<usize> {
+        let needle = name.trim();
+        if !is_math_constant(needle) {
+            return self.resolve(needle);
+        }
+        if let Some(&pos) = self.exact.get(needle) {
+            return Some(pos);
+        }
+        if !needle.eq_ignore_ascii_case("e")
+            && let Some(pos) = self.lookup_ascii_lower(needle)
+        {
+            return Some(pos);
+        }
+        parse_default_column_label(needle, true).filter(|&i| i < self.len)
+    }
+}
+
+struct IndexedTableEvalContext<'a> {
+    inner: TableEvalContext<'a>,
+    title_index: ColumnTitleIndex<'a>,
+}
+
+impl<'a> IndexedTableEvalContext<'a> {
+    fn new(sheet: &'a DataSheet, info_sheet: Option<&'a InfoSheet>) -> Self {
+        Self { inner: TableEvalContext::new(sheet, info_sheet), title_index: ColumnTitleIndex::from_archetype(&sheet.archetype) }
+    }
+}
+
+impl FormulaContext for IndexedTableEvalContext<'_> {
+    fn validate_context(&self) -> Result<(), TransformError> {
+        self.inner.validate_context()
+    }
+
+    fn row_count(&self) -> usize {
+        self.inner.row_count()
+    }
+
+    fn resolve_column_index(&self, name: &str) -> Option<usize> {
+        self.title_index
+            .resolve(name)
+            .or_else(|| resolve_xy_y_alias(&self.inner.sheet.archetype, name))
+            .or_else(|| resolve_value_alias(&self.inner.sheet.archetype, name))
+    }
+
+    fn resolve_column_index_exact(&self, name: &str) -> Option<usize> {
+        self.title_index.resolve_ident(name).or_else(|| resolve_xy_y_alias(&self.inner.sheet.archetype, name))
+    }
+
+    fn column_count(&self) -> usize {
+        self.inner.column_count()
+    }
+
+    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+        self.inner.column_values(col_idx)
+    }
+
+    fn resolve_x_column(&self) -> Option<Vec<FormulaValue>> {
+        self.inner.resolve_x_column()
+    }
+
+    fn resolve_x_column_checked(&self) -> Result<Option<Vec<FormulaValue>>, TransformError> {
+        self.inner.resolve_x_column_checked()
+    }
+
+    fn resolve_info_constant(&self, name: &str) -> Option<FormulaValue> {
+        self.inner.resolve_info_constant(name)
+    }
+
+    fn resolve_scalar(&self, name: &str) -> Option<FormulaValue> {
+        self.inner.resolve_scalar(name)
+    }
+}
+
+fn resolve_xy_y_alias(arch: &TableArchetype, name: &str) -> Option<usize> {
+    match arch {
+        TableArchetype::Xy(t) if !t.data_sets.is_empty() && name.trim().eq_ignore_ascii_case("y") => Some(0),
+        _ => None,
+    }
+}
+
+fn resolve_value_alias(arch: &TableArchetype, name: &str) -> Option<usize> {
+    if !name.trim().eq_ignore_ascii_case("value") {
+        return None;
+    }
+    match arch {
+        TableArchetype::MultipleVariables(mv) => mv
+            .variables
+            .iter()
+            .position(|v| {
+                matches!(v.role, VariableRole::Continuous | VariableRole::Calculated) && v.cells.iter().any(|c| c.active_number().is_some())
+            })
+            .or_else(|| mv.variables.iter().position(|v| v.cells.iter().any(|c| c.active_number().is_some())))
+            .or_else(|| (!mv.variables.is_empty()).then_some(0)),
+        _ => (arch.column_count() > 0).then_some(0),
+    }
+}
+
+fn resolve_titles_linear<'a>(titles: impl ExactSizeIterator<Item = &'a str> + Clone, name: &str) -> Option<usize> {
     let needle = name.trim();
-    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
+    if let Some(pos) = titles.clone().position(|t| t.trim() == needle) {
         return Some(pos);
     }
-    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
+    if let Some(pos) = titles.clone().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
         return Some(pos);
     }
-    (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
+    parse_default_column_label(needle, false).filter(|&i| i < titles.len())
+}
+
+fn resolve_ident_titles_linear<'a>(titles: impl ExactSizeIterator<Item = &'a str> + Clone, name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if !is_math_constant(needle) {
+        return resolve_titles_linear(titles, needle);
+    }
+    if let Some(pos) = titles.clone().position(|t| t.trim() == needle) {
+        return Some(pos);
+    }
+    if !needle.eq_ignore_ascii_case("e")
+        && let Some(pos) = titles.clone().position(|t| t.trim().eq_ignore_ascii_case(needle))
+    {
+        return Some(pos);
+    }
+    parse_default_column_label(needle, true).filter(|&i| i < titles.len())
+}
+
+pub(crate) fn resolve_mv_titles(titles: &[&str], name: &str) -> Option<usize> {
+    resolve_titles_linear(titles.iter().copied(), name)
 }
 
 pub(crate) fn resolve_ident_mv_titles(titles: &[&str], name: &str) -> Option<usize> {
-    let needle = name.trim();
-    if !is_math_constant(needle) {
-        return resolve_mv_titles(titles, needle);
-    }
-    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
-        return Some(pos);
-    }
-    if !needle.eq_ignore_ascii_case("e")
-        && let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle))
-    {
-        return Some(pos);
-    }
-    (0..titles.len()).find(|&i| default_column_label(i) == needle)
+    resolve_ident_titles_linear(titles.iter().copied(), name)
 }
 
-pub(crate) fn resolve_mv_column(mv: &MultipleVariablesTable, name: &str) -> Option<usize> {
-    let needle = name.trim();
-    if let Some(pos) = mv.variables.iter().position(|v| v.title.trim() == needle) {
-        return Some(pos);
-    }
-    if let Some(pos) = mv.variables.iter().position(|v| v.title.trim().eq_ignore_ascii_case(needle)) {
-        return Some(pos);
-    }
-    (0..mv.variables.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
+fn resolve_mv_column(mv: &MultipleVariablesTable, name: &str) -> Option<usize> {
+    resolve_titles_linear(mv.variables.iter().map(|v| v.title.as_str()), name)
 }
 
-pub(crate) fn resolve_ident_mv_column(mv: &MultipleVariablesTable, name: &str) -> Option<usize> {
-    let needle = name.trim();
-    if !is_math_constant(needle) {
-        return resolve_mv_column(mv, needle);
-    }
-    if let Some(pos) = mv.variables.iter().position(|v| v.title.trim() == needle) {
-        return Some(pos);
-    }
-    if !needle.eq_ignore_ascii_case("e")
-        && let Some(pos) = mv.variables.iter().position(|v| v.title.trim().eq_ignore_ascii_case(needle))
-    {
-        return Some(pos);
-    }
-    (0..mv.variables.len()).find(|&i| default_column_label(i) == needle)
-}
-
-fn resolve_dataset_titles(titles: &[String], name: &str) -> Option<usize> {
-    let needle = name.trim();
-    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
-        return Some(pos);
-    }
-    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
-        return Some(pos);
-    }
-    (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
-}
-
-fn resolve_ident_dataset_titles(titles: &[String], name: &str) -> Option<usize> {
-    let needle = name.trim();
-    if !is_math_constant(needle) {
-        return resolve_dataset_titles(titles, needle);
-    }
-    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
-        return Some(pos);
-    }
-    if !needle.eq_ignore_ascii_case("e")
-        && let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle))
-    {
-        return Some(pos);
-    }
-    (0..titles.len()).find(|&i| default_column_label(i) == needle)
+fn resolve_ident_mv_column(mv: &MultipleVariablesTable, name: &str) -> Option<usize> {
+    resolve_ident_titles_linear(mv.variables.iter().map(|v| v.title.as_str()), name)
 }
 
 fn resolve_archetype_column_exact(arch: &TableArchetype, name: &str) -> Option<usize> {
     match arch {
         TableArchetype::MultipleVariables(mv) => resolve_ident_mv_column(mv, name),
         TableArchetype::Xy(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-                .or_else(|| name.trim().eq_ignore_ascii_case("y").then_some(0).filter(|_| !t.data_sets.is_empty()))
+            resolve_ident_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name).or_else(|| resolve_xy_y_alias(arch, name))
         }
-        TableArchetype::Column(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-        }
-        TableArchetype::Grouped(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-        }
-        TableArchetype::Contingency(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-        }
-        TableArchetype::Survival(t) => {
-            let titles: Vec<String> = t.cohorts.iter().map(|d| d.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-        }
-        TableArchetype::PartsOfWhole(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-        }
-        TableArchetype::Nested(t) => {
-            let titles: Vec<String> = t.groups.iter().map(|g| g.title.clone()).collect();
-            resolve_ident_dataset_titles(&titles, name)
-        }
+        TableArchetype::Column(t) => resolve_ident_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Grouped(t) => resolve_ident_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Contingency(t) => resolve_ident_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Survival(t) => resolve_ident_titles_linear(t.cohorts.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::PartsOfWhole(t) => resolve_ident_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Nested(t) => resolve_ident_titles_linear(t.groups.iter().map(|g| g.title.as_str()), name),
     }
 }
 
 fn resolve_archetype_column(arch: &TableArchetype, name: &str) -> Option<usize> {
     match arch {
         TableArchetype::MultipleVariables(mv) => resolve_mv_column(mv, name),
-        TableArchetype::Xy(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_dataset_titles(&titles, name).or_else(|| name.trim().eq_ignore_ascii_case("y").then_some(0).filter(|_| !t.data_sets.is_empty()))
-        }
-        TableArchetype::Column(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_dataset_titles(&titles, name)
-        }
-        TableArchetype::Grouped(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_dataset_titles(&titles, name)
-        }
-        TableArchetype::Contingency(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_dataset_titles(&titles, name)
-        }
-        TableArchetype::Survival(t) => {
-            let titles: Vec<String> = t.cohorts.iter().map(|d| d.title.clone()).collect();
-            resolve_dataset_titles(&titles, name)
-        }
-        TableArchetype::PartsOfWhole(t) => {
-            let titles: Vec<String> = t.data_sets.iter().map(|d| d.title.clone()).collect();
-            resolve_dataset_titles(&titles, name)
-        }
-        TableArchetype::Nested(t) => {
-            let titles: Vec<String> = t.groups.iter().map(|g| g.title.clone()).collect();
-            resolve_dataset_titles(&titles, name)
-        }
+        TableArchetype::Xy(t) => resolve_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name).or_else(|| resolve_xy_y_alias(arch, name)),
+        TableArchetype::Column(t) => resolve_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Grouped(t) => resolve_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Contingency(t) => resolve_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Survival(t) => resolve_titles_linear(t.cohorts.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::PartsOfWhole(t) => resolve_titles_linear(t.data_sets.iter().map(|d| d.title.as_str()), name),
+        TableArchetype::Nested(t) => resolve_titles_linear(t.groups.iter().map(|g| g.title.as_str()), name),
     }
 }
 
@@ -679,7 +768,7 @@ fn archetype_x_values_checked(arch: &TableArchetype) -> Result<Option<Vec<Formul
 /// Parse and evaluate a formula string against a [`DataSheet`] (and optional [`InfoSheet`]).
 pub fn evaluate_formula_for_sheet(formula: &str, sheet: &DataSheet, info_sheet: Option<&InfoSheet>) -> Result<Vec<FormulaValue>, TransformError> {
     let expr = parse_formula(formula)?;
-    let ctx = TableEvalContext::new(sheet, info_sheet);
+    let ctx = IndexedTableEvalContext::new(sheet, info_sheet);
     eval_column_expr(&expr, &ctx)
 }
 
@@ -698,6 +787,7 @@ fn normalize_col_len(mut vals: Vec<FormulaValue>, n: usize) -> Vec<FormulaValue>
 ///
 /// Counts every column-producing or column-consuming AST operation (`Unary`, `Binary`, `Call`,
 /// `WindowCall`, and non-scalar `Var` references) iteratively, multiplies by `row_count`, and adds
+/// `O(N * ceil(log2(N)))` sort work for 1-argument `rank`/`dense_rank` calls and
 /// `O(N * ceil(log2(N)) * K)` key-comparison work for every `WindowCall` carrying `K` `ORDER BY`
 /// keys using saturating arithmetic so oversized formulas can be rejected before allocation.
 #[must_use]
@@ -730,14 +820,22 @@ pub fn estimate_formula_row_ops(expr: &Expr, row_count: usize) -> usize {
                 stack.push(left);
                 stack.push(right);
             }
-            Expr::Call { args, .. } => {
+            Expr::Call { name, args } => {
                 op_nodes = op_nodes.saturating_add(1);
+                if args.len() == 1 && row_count > 1 && (name.eq_ignore_ascii_case("rank") || name.eq_ignore_ascii_case("dense_rank")) {
+                    let log2_ceil = (usize::BITS - (row_count - 1).leading_zeros()) as usize;
+                    extra_ops = extra_ops.saturating_add(row_count.saturating_mul(log2_ceil));
+                }
                 for arg in args {
                     stack.push(arg);
                 }
             }
-            Expr::WindowCall { args, filter, window, .. } => {
+            Expr::WindowCall { name, args, filter, window } => {
                 op_nodes = op_nodes.saturating_add(1);
+                if args.len() == 1 && row_count > 1 && (name.eq_ignore_ascii_case("rank") || name.eq_ignore_ascii_case("dense_rank")) {
+                    let log2_ceil = (usize::BITS - (row_count - 1).leading_zeros()) as usize;
+                    extra_ops = extra_ops.saturating_add(row_count.saturating_mul(log2_ceil));
+                }
                 for arg in args {
                     stack.push(arg);
                 }
@@ -816,30 +914,36 @@ pub fn eval_column_expr_with_budget(
     if projected_ops > budget.max_row_ops {
         return Err(TransformError::FormulaWorkLimitExceeded { ops: projected_ops, limit: budget.max_row_ops });
     }
-    let values = {
+    let (rc, expr_charged_text_bytes) = {
         let mut rt = EvalRuntime::new(cancelled, budget);
         rt.check_cancelled()?;
-        eval_column_expr_with_runtime(expr, ctx, &mut rt)?
+        let rc = eval_column_expr_shared_with_runtime(expr, ctx, &mut rt)?;
+        let charged = rt.expr_charged_text_bytes;
+        (rc, charged)
     };
+    let values = Rc::try_unwrap(rc).unwrap_or_else(|shared| (*shared).clone());
     let retained_text_bytes = values.iter().fold(0usize, |acc, v| match v {
         FormulaValue::Text(s) => acc.saturating_add(s.len()),
         _ => acc,
     });
-    budget.charge_text_bytes(retained_text_bytes)?;
+    budget.charge_text_bytes(retained_text_bytes.saturating_sub(expr_charged_text_bytes))?;
     Ok(values)
 }
 
+type SharedValues = Rc<Vec<FormulaValue>>;
+
 struct EvalRuntime<'a> {
     rng_counter: u64,
-    col_cache: HashMap<usize, Rc<Vec<FormulaValue>>>,
-    x_col_cache: Option<Rc<Vec<FormulaValue>>>,
+    col_cache: HashMap<usize, SharedValues>,
+    x_col_cache: Option<SharedValues>,
     budget: &'a mut FormulaEvalBudget,
+    expr_charged_text_bytes: usize,
     cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'a> EvalRuntime<'a> {
     fn new(cancelled: Option<&'a AtomicBool>, budget: &'a mut FormulaEvalBudget) -> Self {
-        Self { rng_counter: 0, col_cache: HashMap::new(), x_col_cache: None, budget, cancelled }
+        Self { rng_counter: 0, col_cache: HashMap::new(), x_col_cache: None, budget, expr_charged_text_bytes: 0, cancelled }
     }
 
     fn remaining_ops(&self) -> usize {
@@ -863,6 +967,15 @@ impl<'a> EvalRuntime<'a> {
     fn charge_ops(&mut self, ops: usize) -> Result<(), TransformError> {
         self.check_cancelled()?;
         self.budget.charge_ops(ops)
+    }
+
+    fn charge_text_bytes(&mut self, bytes: usize) -> Result<(), TransformError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.budget.charge_text_bytes(bytes)?;
+        self.expr_charged_text_bytes = self.expr_charged_text_bytes.saturating_add(bytes);
+        Ok(())
     }
 
     fn remaining_text_bytes(&self) -> usize {
@@ -925,16 +1038,16 @@ enum EvalStep<'a> {
     ApplyBinary(BinaryOp),
 }
 
-fn eval_column_expr_with_runtime(expr: &Expr, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
-    let rc = eval_column_expr_shared_with_runtime(expr, ctx, rt)?;
-    Ok(Rc::try_unwrap(rc).unwrap_or_else(|shared| (*shared).clone()))
-}
-
 fn eval_column_expr_shared_with_runtime(
     expr: &Expr,
     ctx: &dyn FormulaContext,
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Rc<Vec<FormulaValue>>, TransformError> {
+    let n = ctx.row_count();
+    eval_expr_slot_with_runtime(expr, ctx, rt)?.into_shared_column(n, rt)
+}
+
+fn eval_expr_slot_with_runtime(expr: &Expr, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<EvalSlot, TransformError> {
     let n = ctx.row_count();
     let mut steps = vec![EvalStep::Visit(expr)];
     let mut stack: Vec<EvalSlot> = Vec::new();
@@ -1079,10 +1192,7 @@ fn eval_column_expr_shared_with_runtime(
             }
         }
     }
-    stack
-        .pop()
-        .ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })?
-        .into_shared_column(n, rt)
+    stack.pop().ok_or_else(|| TransformError::InvalidSpec { message: String::from("formula evaluation produced no result") })
 }
 
 fn eval_var_ref(vref: &VarRef, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<EvalSlot, TransformError> {
@@ -1362,47 +1472,130 @@ fn check_min_arity(name: &str, args: &[Expr], min: usize) -> Result<(), Transfor
     Ok(())
 }
 
+fn take_or_clone_slot_value(
+    slot: &mut EvalSlot,
+    row: usize,
+    fn_name: &str,
+    n: usize,
+    charged_so_far: &mut usize,
+    rt: &EvalRuntime<'_>,
+) -> Result<FormulaValue, TransformError> {
+    match slot {
+        EvalSlot::Column(col) => Ok(col.get_mut(row).map_or(FormulaValue::Missing, |v| std::mem::replace(v, FormulaValue::Missing))),
+        EvalSlot::Scalar(val) => {
+            if let FormulaValue::Text(s) = val {
+                *charged_so_far = charged_so_far.saturating_add(s.len());
+                let remaining_bytes = rt.remaining_text_bytes();
+                if *charged_so_far > remaining_bytes {
+                    return Err(TransformError::InvalidSpec {
+                        message: format!(
+                            "`{fn_name}` text output ({charged_so_far} bytes across {n} rows) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                            rt.max_text_bytes()
+                        ),
+                    });
+                }
+            }
+            Ok(val.clone())
+        }
+        EvalSlot::SharedColumn(rc) => {
+            let Some(val) = rc.get(row) else {
+                return Ok(FormulaValue::Missing);
+            };
+            if let FormulaValue::Text(s) = val {
+                *charged_so_far = charged_so_far.saturating_add(s.len());
+                let remaining_bytes = rt.remaining_text_bytes();
+                if *charged_so_far > remaining_bytes {
+                    return Err(TransformError::InvalidSpec {
+                        message: format!(
+                            "`{fn_name}` text output ({charged_so_far} bytes across {n} rows) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                            rt.max_text_bytes()
+                        ),
+                    });
+                }
+            }
+            Ok(val.clone())
+        }
+    }
+}
+
+fn eval_if_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
+    let [cond_expr, t_expr, f_expr] = args else {
+        return Err(TransformError::ArityMismatch { function: String::from("if"), expected: String::from("3"), actual: args.len() });
+    };
+    let n = ctx.row_count();
+    let cond = eval_column_expr_shared_with_runtime(cond_expr, ctx, rt)?;
+    let mut bools = Vec::with_capacity(n);
+    for r in 0..n {
+        rt.check_cancelled_periodic(r)?;
+        bools.push(cond.get(r).and_then(FormulaValue::as_bool));
+    }
+    let mut t_slot = if bools.contains(&Some(true)) { Some(eval_expr_slot_with_runtime(t_expr, ctx, rt)?) } else { None };
+    let mut f_slot = if bools.contains(&Some(false)) { Some(eval_expr_slot_with_runtime(f_expr, ctx, rt)?) } else { None };
+    rt.charge_ops(n)?;
+    let mut out = Vec::with_capacity(n);
+    let mut text_bytes = 0_usize;
+    for (r, b) in bools.into_iter().enumerate() {
+        rt.check_cancelled_periodic(r)?;
+        let val = match b {
+            Some(true) => match t_slot.as_mut() {
+                Some(slot) => take_or_clone_slot_value(slot, r, "if", n, &mut text_bytes, rt)?,
+                None => FormulaValue::Missing,
+            },
+            Some(false) => match f_slot.as_mut() {
+                Some(slot) => take_or_clone_slot_value(slot, r, "if", n, &mut text_bytes, rt)?,
+                None => FormulaValue::Missing,
+            },
+            None => FormulaValue::Missing,
+        };
+        out.push(val);
+    }
+    rt.charge_text_bytes(text_bytes)?;
+    Ok(out)
+}
+
+fn eval_coalesce_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
+    check_min_arity("coalesce", args, 1)?;
+    let n = ctx.row_count();
+    let mut out = vec![FormulaValue::Missing; n];
+    for arg in args {
+        let mut slot = eval_expr_slot_with_runtime(arg, ctx, rt)?;
+        rt.charge_ops(n)?;
+        let mut text_bytes = 0_usize;
+        for (r, out_val) in out.iter_mut().enumerate() {
+            rt.check_cancelled_periodic(r)?;
+            if out_val.is_valid() {
+                continue;
+            }
+            let is_valid = match &slot {
+                EvalSlot::Scalar(v) => v.is_valid(),
+                EvalSlot::Column(c) => c.get(r).is_some_and(FormulaValue::is_valid),
+                EvalSlot::SharedColumn(rc) => rc.get(r).is_some_and(FormulaValue::is_valid),
+            };
+            if is_valid {
+                *out_val = take_or_clone_slot_value(&mut slot, r, "coalesce", n, &mut text_bytes, rt)?;
+            }
+        }
+        rt.charge_text_bytes(text_bytes)?;
+    }
+    Ok(out)
+}
+
 fn try_eval_special_call(
     lower: &str,
     args: &[Expr],
     ctx: &dyn FormulaContext,
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Option<Vec<FormulaValue>>, TransformError> {
-    let n = ctx.row_count();
     match lower {
-        "if" => {
-            let [cond_expr, t_expr, f_expr] = args else {
-                return Err(TransformError::ArityMismatch { function: String::from("if"), expected: String::from("3"), actual: args.len() });
-            };
-            let cond = eval_column_expr_with_runtime(cond_expr, ctx, rt)?;
-            let mut bools = Vec::with_capacity(n);
-            for r in 0..n {
-                rt.check_cancelled_periodic(r)?;
-                bools.push(cond.get(r).and_then(FormulaValue::as_bool));
-            }
-            let t_vals = if bools.contains(&Some(true)) { Some(eval_column_expr_with_runtime(t_expr, ctx, rt)?) } else { None };
-            let f_vals = if bools.contains(&Some(false)) { Some(eval_column_expr_with_runtime(f_expr, ctx, rt)?) } else { None };
-            rt.charge_ops(n)?;
-            let mut out = Vec::with_capacity(n);
-            for (r, b) in bools.into_iter().enumerate() {
-                rt.check_cancelled_periodic(r)?;
-                let val = match b {
-                    Some(true) => t_vals.as_ref().and_then(|v| v.get(r)).cloned().unwrap_or(FormulaValue::Missing),
-                    Some(false) => f_vals.as_ref().and_then(|v| v.get(r)).cloned().unwrap_or(FormulaValue::Missing),
-                    None => FormulaValue::Missing,
-                };
-                out.push(val);
-            }
-            Ok(Some(out))
-        }
+        "if" => eval_if_call(args, ctx, rt).map(Some),
         "isnan" => {
             let [arg0] = args else {
                 return Err(TransformError::ArityMismatch { function: String::from("isnan"), expected: String::from("1"), actual: args.len() });
             };
-            let vals = eval_column_expr_with_runtime(arg0, ctx, rt)?;
+            let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
             rt.charge_ops(vals.len())?;
             let mut out = Vec::with_capacity(vals.len());
-            for (r, v) in vals.into_iter().enumerate() {
+            for (r, v) in vals.iter().enumerate() {
                 rt.check_cancelled_periodic(r)?;
                 out.push(FormulaValue::Number(if v.as_finite_f64().is_none() { 1.0 } else { 0.0 }));
             }
@@ -1412,30 +1605,16 @@ fn try_eval_special_call(
             let [arg0] = args else {
                 return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("1"), actual: args.len() });
             };
-            let vals = eval_column_expr_with_runtime(arg0, ctx, rt)?;
+            let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
             rt.charge_ops(vals.len())?;
             let mut out = Vec::with_capacity(vals.len());
-            for (r, v) in vals.into_iter().enumerate() {
+            for (r, v) in vals.iter().enumerate() {
                 rt.check_cancelled_periodic(r)?;
                 out.push(FormulaValue::Number(if v.is_valid() { 1.0 } else { 0.0 }));
             }
             Ok(Some(out))
         }
-        "coalesce" => {
-            check_min_arity("coalesce", args, 1)?;
-            let mut out = vec![FormulaValue::Missing; n];
-            for arg in args {
-                let col = eval_column_expr_with_runtime(arg, ctx, rt)?;
-                rt.charge_ops(n)?;
-                for (r, (slot, val)) in out.iter_mut().zip(col).enumerate() {
-                    rt.check_cancelled_periodic(r)?;
-                    if !slot.is_valid() && val.is_valid() {
-                        *slot = val;
-                    }
-                }
-            }
-            Ok(Some(out))
-        }
+        "coalesce" => eval_coalesce_call(args, ctx, rt).map(Some),
         "pi" => eval_pi_call(args, ctx, rt).map(Some),
         "concatenate" | "concat" => eval_concatenate_call(lower, args, ctx, rt).map(Some),
         "gauss" => eval_gauss_call(args, ctx, rt).map(Some),
@@ -1452,10 +1631,10 @@ fn eval_pi_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_
             Ok(vec![FormulaValue::Number(std::f64::consts::PI); n])
         }
         [arg0] => {
-            let vals = eval_column_expr_with_runtime(arg0, ctx, rt)?;
+            let vals = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
             rt.charge_ops(vals.len())?;
             let mut out = Vec::with_capacity(vals.len());
-            for (r, v) in vals.into_iter().enumerate() {
+            for (r, v) in vals.iter().enumerate() {
                 rt.check_cancelled_periodic(r)?;
                 out.push(v.as_finite_f64().map_or(FormulaValue::Missing, |x| FormulaValue::from_f64(x * std::f64::consts::PI)));
             }
@@ -1463,6 +1642,110 @@ fn eval_pi_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_
         }
         _ => Err(TransformError::ArityMismatch { function: String::from("pi"), expected: String::from("0 or 1"), actual: args.len() }),
     }
+}
+
+fn format_concat_piece(val: &FormulaValue) -> Option<Cow<'_, str>> {
+    match val {
+        FormulaValue::Number(v) if v.is_finite() => Some(Cow::Owned(normalize_zero(*v).to_string())),
+        FormulaValue::Text(s) => Some(Cow::Borrowed(s.as_str())),
+        FormulaValue::Number(_) | FormulaValue::Missing => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_concat_value(
+    lower: &str,
+    n: usize,
+    buf: &mut String,
+    has_any: &mut bool,
+    val: &FormulaValue,
+    total_bytes: &mut usize,
+    arg_bytes: &mut usize,
+    rt: &EvalRuntime<'_>,
+) -> Result<(), TransformError> {
+    if let Some(s) = format_concat_piece(val) {
+        *has_any = true;
+        *total_bytes = total_bytes.saturating_add(s.len());
+        *arg_bytes = arg_bytes.saturating_add(s.len());
+        let remaining_bytes = rt.remaining_text_bytes();
+        if *arg_bytes > remaining_bytes {
+            return Err(TransformError::InvalidSpec {
+                message: format!(
+                    "`{lower}` output ({total_bytes} bytes across {n} rows) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                    rt.max_text_bytes()
+                ),
+            });
+        }
+        buf.push_str(&s);
+    }
+    Ok(())
+}
+
+fn stream_concat_arg(
+    lower: &str,
+    arg_idx: usize,
+    slot: EvalSlot,
+    bufs: &mut [String],
+    has_any: &mut [bool],
+    total_bytes: &mut usize,
+    rt: &mut EvalRuntime<'_>,
+) -> Result<(), TransformError> {
+    let n = bufs.len();
+    let mut arg_bytes = 0_usize;
+    match slot {
+        EvalSlot::Scalar(val) => {
+            if let Some(s) = format_concat_piece(&val) {
+                let added = s.len().saturating_mul(n);
+                *total_bytes = total_bytes.saturating_add(added);
+                let remaining_bytes = rt.remaining_text_bytes();
+                if added > remaining_bytes {
+                    return Err(TransformError::InvalidSpec {
+                        message: format!(
+                            "`{lower}` output ({total_bytes} bytes across {n} rows) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
+                            rt.max_text_bytes()
+                        ),
+                    });
+                }
+                rt.charge_text_bytes(added)?;
+                for r in 0..n {
+                    rt.check_cancelled_periodic(r)?;
+                    has_any[r] = true;
+                    bufs[r].push_str(&s);
+                }
+            }
+        }
+        EvalSlot::Column(col) if arg_idx == 0 => {
+            for (r, val) in col.into_iter().take(n).enumerate() {
+                rt.check_cancelled_periodic(r)?;
+                match val {
+                    FormulaValue::Text(s) => {
+                        has_any[r] = true;
+                        *total_bytes = total_bytes.saturating_add(s.len());
+                        bufs[r] = s;
+                    }
+                    other => append_concat_value(lower, n, &mut bufs[r], &mut has_any[r], &other, total_bytes, &mut arg_bytes, rt)?,
+                }
+            }
+            rt.charge_text_bytes(arg_bytes)?;
+        }
+        EvalSlot::Column(col) => {
+            for r in 0..n {
+                rt.check_cancelled_periodic(r)?;
+                let val = col.get(r).unwrap_or(&FormulaValue::Missing);
+                append_concat_value(lower, n, &mut bufs[r], &mut has_any[r], val, total_bytes, &mut arg_bytes, rt)?;
+            }
+            rt.charge_text_bytes(arg_bytes)?;
+        }
+        EvalSlot::SharedColumn(rc) => {
+            for r in 0..n {
+                rt.check_cancelled_periodic(r)?;
+                let val = rc.get(r).unwrap_or(&FormulaValue::Missing);
+                append_concat_value(lower, n, &mut bufs[r], &mut has_any[r], val, total_bytes, &mut arg_bytes, rt)?;
+            }
+            rt.charge_text_bytes(arg_bytes)?;
+        }
+    }
+    Ok(())
 }
 
 fn eval_concatenate_call(
@@ -1473,52 +1756,37 @@ fn eval_concatenate_call(
 ) -> Result<Vec<FormulaValue>, TransformError> {
     check_min_arity(lower, args, 1)?;
     let n = ctx.row_count();
-    let cols: Vec<Vec<FormulaValue>> = args.iter().map(|a| eval_column_expr_with_runtime(a, ctx, rt)).collect::<Result<_, _>>()?;
-    rt.charge_ops(n)?;
-    let mut out = Vec::with_capacity(n);
-    let mut total_bytes = 0_usize;
-    for r in 0..n {
-        rt.check_cancelled_periodic(r)?;
-        let mut buf = String::new();
-        let mut has_any = false;
-        for col in &cols {
-            match col.get(r).unwrap_or(&FormulaValue::Missing) {
-                FormulaValue::Number(v) if v.is_finite() => {
-                    has_any = true;
-                    buf.push_str(&normalize_zero(*v).to_string());
-                }
-                FormulaValue::Text(s) => {
-                    has_any = true;
-                    buf.push_str(s);
-                }
-                FormulaValue::Number(_) | FormulaValue::Missing => {}
-            }
+    if n == 0 {
+        for arg in args {
+            let _ = eval_expr_slot_with_runtime(arg, ctx, rt)?;
         }
-        total_bytes = total_bytes.saturating_add(buf.len());
-        let remaining_bytes = rt.remaining_text_bytes();
-        if total_bytes > remaining_bytes {
-            return Err(TransformError::InvalidSpec {
-                message: format!(
-                    "`{lower}` output ({total_bytes} bytes across {n} rows) exceeds remaining text memory budget ({remaining_bytes} of {} bytes)",
-                    rt.max_text_bytes()
-                ),
-            });
-        }
-        out.push(if has_any { FormulaValue::Text(buf) } else { FormulaValue::Missing });
+        return Ok(Vec::new());
     }
-    Ok(out)
+    let mut bufs: Vec<String> = vec![String::new(); n];
+    let mut has_any: Vec<bool> = vec![false; n];
+    let mut total_bytes = 0_usize;
+    for (arg_idx, arg) in args.iter().enumerate() {
+        let slot = eval_expr_slot_with_runtime(arg, ctx, rt)?;
+        rt.charge_ops(n)?;
+        stream_concat_arg(lower, arg_idx, slot, &mut bufs, &mut has_any, &mut total_bytes, rt)?;
+    }
+    Ok(bufs.into_iter().zip(has_any).map(|(buf, any)| if any { FormulaValue::Text(buf) } else { FormulaValue::Missing }).collect())
 }
 
 fn eval_gauss_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
     let n = ctx.row_count();
-    let (means, sds, base_seed) = match args {
-        [] => (vec![FormulaValue::Number(0.0); n], vec![FormulaValue::Number(1.0); n], DEFAULT_FORMULA_RNG_SEED),
-        [mean_e, sd_e] => (eval_column_expr_with_runtime(mean_e, ctx, rt)?, eval_column_expr_with_runtime(sd_e, ctx, rt)?, DEFAULT_FORMULA_RNG_SEED),
+    let (means, sds, base_seed): (Option<SharedValues>, Option<SharedValues>, u64) = match args {
+        [] => (None, None, DEFAULT_FORMULA_RNG_SEED),
+        [mean_e, sd_e] => (
+            Some(eval_column_expr_shared_with_runtime(mean_e, ctx, rt)?),
+            Some(eval_column_expr_shared_with_runtime(sd_e, ctx, rt)?),
+            DEFAULT_FORMULA_RNG_SEED,
+        ),
         [mean_e, sd_e, seed_e] => {
-            let means = eval_column_expr_with_runtime(mean_e, ctx, rt)?;
-            let sds = eval_column_expr_with_runtime(sd_e, ctx, rt)?;
+            let means = eval_column_expr_shared_with_runtime(mean_e, ctx, rt)?;
+            let sds = eval_column_expr_shared_with_runtime(sd_e, ctx, rt)?;
             let seed_val = eval_scalar_const_arg(seed_e, ctx, rt)?;
-            (means, sds, seed_from_f64(seed_val))
+            (Some(means), Some(sds), seed_from_f64(seed_val))
         }
         _ => return Err(TransformError::ArityMismatch { function: String::from("gauss"), expected: String::from("0, 2, or 3"), actual: args.len() }),
     };
@@ -1527,7 +1795,9 @@ fn eval_gauss_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime
     let mut out = Vec::with_capacity(n);
     for r in 0..n {
         rt.check_cancelled_periodic(r)?;
-        let val = match (means.get(r).and_then(FormulaValue::as_finite_f64), sds.get(r).and_then(FormulaValue::as_finite_f64)) {
+        let mu = means.as_ref().map_or(Some(0.0), |c| c.get(r).and_then(FormulaValue::as_finite_f64));
+        let sd = sds.as_ref().map_or(Some(1.0), |c| c.get(r).and_then(FormulaValue::as_finite_f64));
+        let val = match (mu, sd) {
             (Some(mu), Some(sd)) if sd > 0.0 => rng.normal(mu, sd).map_or(FormulaValue::Missing, FormulaValue::from_f64),
             (Some(mu), Some(0.0)) => FormulaValue::from_f64(mu),
             _ => FormulaValue::Missing,
@@ -1539,15 +1809,19 @@ fn eval_gauss_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime
 
 fn eval_rnd_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
     let n = ctx.row_count();
-    let (lows, highs, base_seed) = match args {
-        [] => (vec![FormulaValue::Number(0.0); n], vec![FormulaValue::Number(1.0); n], DEFAULT_FORMULA_RNG_SEED),
-        [hi_e] => (vec![FormulaValue::Number(0.0); n], eval_column_expr_with_runtime(hi_e, ctx, rt)?, DEFAULT_FORMULA_RNG_SEED),
-        [lo_e, hi_e] => (eval_column_expr_with_runtime(lo_e, ctx, rt)?, eval_column_expr_with_runtime(hi_e, ctx, rt)?, DEFAULT_FORMULA_RNG_SEED),
+    let (lows, highs, base_seed): (Option<SharedValues>, Option<SharedValues>, u64) = match args {
+        [] => (None, None, DEFAULT_FORMULA_RNG_SEED),
+        [hi_e] => (None, Some(eval_column_expr_shared_with_runtime(hi_e, ctx, rt)?), DEFAULT_FORMULA_RNG_SEED),
+        [lo_e, hi_e] => (
+            Some(eval_column_expr_shared_with_runtime(lo_e, ctx, rt)?),
+            Some(eval_column_expr_shared_with_runtime(hi_e, ctx, rt)?),
+            DEFAULT_FORMULA_RNG_SEED,
+        ),
         [lo_e, hi_e, seed_e] => {
-            let lows = eval_column_expr_with_runtime(lo_e, ctx, rt)?;
-            let highs = eval_column_expr_with_runtime(hi_e, ctx, rt)?;
+            let lows = eval_column_expr_shared_with_runtime(lo_e, ctx, rt)?;
+            let highs = eval_column_expr_shared_with_runtime(hi_e, ctx, rt)?;
             let seed_val = eval_scalar_const_arg(seed_e, ctx, rt)?;
-            (lows, highs, seed_from_f64(seed_val))
+            (Some(lows), Some(highs), seed_from_f64(seed_val))
         }
         _ => {
             return Err(TransformError::ArityMismatch { function: String::from("rnd"), expected: String::from("0, 1, 2, or 3"), actual: args.len() });
@@ -1558,7 +1832,9 @@ fn eval_rnd_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'
     let mut out = Vec::with_capacity(n);
     for r in 0..n {
         rt.check_cancelled_periodic(r)?;
-        let val = match (lows.get(r).and_then(FormulaValue::as_finite_f64), highs.get(r).and_then(FormulaValue::as_finite_f64)) {
+        let lo = lows.as_ref().map_or(Some(0.0), |c| c.get(r).and_then(FormulaValue::as_finite_f64));
+        let hi = highs.as_ref().map_or(Some(1.0), |c| c.get(r).and_then(FormulaValue::as_finite_f64));
+        let val = match (lo, hi) {
             (Some(lo), Some(hi)) if lo < hi => {
                 let u = rng.next_f64();
                 let span = hi - lo;
@@ -1646,6 +1922,15 @@ fn eval_where_mask(filter: Option<&Expr>, n: usize, ctx: &dyn FormulaContext, rt
     Ok(Some(mask))
 }
 
+fn eval_window_key_column(expr: &Expr, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<Rc<Vec<FormulaValue>>, TransformError> {
+    eval_column_expr_shared_with_runtime(expr, ctx, rt).map_err(|err| match err {
+        TransformError::InvalidSpec { message } if message.contains("text memory budget") => {
+            TransformError::InvalidSpec { message: format!("window key columns: {message}") }
+        }
+        other => other,
+    })
+}
+
 fn build_partitions(
     partition_by: &[Expr],
     where_mask: Option<&[bool]>,
@@ -1664,7 +1949,7 @@ fn build_partitions(
 
     let mut key_cols: Vec<Rc<Vec<FormulaValue>>> = Vec::with_capacity(partition_by.len());
     for expr in partition_by {
-        let col = eval_column_expr_shared_with_runtime(expr, ctx, rt)?;
+        let col = eval_window_key_column(expr, ctx, rt)?;
         key_budget.record(&col, rt)?;
         key_cols.push(col);
     }
@@ -1728,7 +2013,7 @@ fn eval_order_columns(
 ) -> Result<Vec<OrderKeyColumn>, TransformError> {
     let mut cols = Vec::with_capacity(order_by.len());
     for o in order_by {
-        let values = eval_column_expr_shared_with_runtime(&o.expr, ctx, rt)?;
+        let values = eval_window_key_column(&o.expr, ctx, rt)?;
         key_budget.record(&values, rt)?;
         cols.push(OrderKeyColumn { values, direction: o.direction, nulls: o.nulls });
     }
@@ -1767,18 +2052,6 @@ fn cmp_formula_value_for_order(a: &FormulaValue, b: &FormulaValue, dir: SortDire
         SortDirection::Asc => base,
         SortDirection::Desc => base.reverse(),
     }
-}
-
-fn cmp_row_order(r_a: usize, r_b: usize, order_cols: &[OrderKeyColumn]) -> Ordering {
-    for col in order_cols {
-        let va = col.values.get(r_a).unwrap_or(&FormulaValue::Missing);
-        let vb = col.values.get(r_b).unwrap_or(&FormulaValue::Missing);
-        let ord = cmp_formula_value_for_order(va, vb, col.direction, col.nulls);
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    Ordering::Equal
 }
 
 fn cmp_row_order_metered(
@@ -2022,9 +2295,9 @@ fn resolve_cond_val_pair(
     arg1: &Expr,
     ctx: &dyn FormulaContext,
     rt: &mut EvalRuntime<'_>,
-) -> Result<(Vec<FormulaValue>, Vec<FormulaValue>), TransformError> {
-    let v0 = eval_column_expr_with_runtime(arg0, ctx, rt)?;
-    let v1 = eval_column_expr_with_runtime(arg1, ctx, rt)?;
+) -> Result<(SharedValues, SharedValues), TransformError> {
+    let v0 = eval_column_expr_shared_with_runtime(arg0, ctx, rt)?;
+    let v1 = eval_column_expr_shared_with_runtime(arg1, ctx, rt)?;
     let a0_cond = is_condition_ast(arg0);
     let a1_cond = is_condition_ast(arg1);
     if a0_cond && !a1_cond { Ok((v0, v1)) } else { Ok((v1, v0)) }
@@ -2199,7 +2472,7 @@ fn try_eval_aggregate_call(
     let n = ctx.row_count();
     let has_clauses = filter.is_some() || window.is_some();
 
-    let (op, vals, conds): (AggOp, Vec<FormulaValue>, Option<Vec<FormulaValue>>) = match lower {
+    let (op, vals, conds): (AggOp, Option<SharedValues>, Option<SharedValues>) = match lower {
         "sum" => {
             if args.len() != 1 {
                 if has_clauses {
@@ -2207,7 +2480,7 @@ fn try_eval_aggregate_call(
                 }
                 return Ok(None);
             }
-            (AggOp::Sum, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Sum, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "mean" => {
             if args.len() != 1 {
@@ -2216,7 +2489,7 @@ fn try_eval_aggregate_call(
                 }
                 return Ok(None);
             }
-            (AggOp::Mean, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Mean, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "min" => {
             if args.len() != 1 {
@@ -2225,7 +2498,7 @@ fn try_eval_aggregate_call(
                 }
                 return Ok(None);
             }
-            (AggOp::MinCol, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::MinCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "max" => {
             if args.len() != 1 {
@@ -2234,71 +2507,71 @@ fn try_eval_aggregate_call(
                 }
                 return Ok(None);
             }
-            (AggOp::MaxCol, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::MaxCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "count" => {
             check_arity(lower, args, 1)?;
-            (AggOp::Count, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Count, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "counta" => {
             check_arity(lower, args, 1)?;
-            (AggOp::CountA, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::CountA, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "sd" | "stdev" => {
             check_arity(lower, args, 1)?;
-            (AggOp::Sd, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Sd, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "sem" | "stderr" => {
             check_arity(lower, args, 1)?;
-            (AggOp::Sem, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Sem, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "var" => {
             check_arity("var", args, 1)?;
-            (AggOp::Var, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Var, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "median" => {
             check_arity("median", args, 1)?;
-            (AggOp::Median, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::Median, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "iqr" => {
             if args.is_empty() || args.len() > 2 {
                 return Err(TransformError::ArityMismatch { function: String::from("iqr"), expected: String::from("1 or 2"), actual: args.len() });
             }
-            let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+            let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
             let method = if let Some(arg1) = args.get(1) { eval_quantile_method_arg(arg1, ctx, rt)? } else { QuantileMethod::Type6 };
-            (AggOp::Iqr(method), vals, None)
+            (AggOp::Iqr(method), Some(vals), None)
         }
         "min_col" | "col_min" => {
             check_arity(lower, args, 1)?;
-            (AggOp::MinCol, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::MinCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "max_col" | "col_max" => {
             check_arity(lower, args, 1)?;
-            (AggOp::MaxCol, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::MaxCol, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "geo_mean" => {
             check_arity("geo_mean", args, 1)?;
-            (AggOp::GeoMean, eval_column_expr_with_runtime(&args[0], ctx, rt)?, None)
+            (AggOp::GeoMean, Some(eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?), None)
         }
         "percentile" | "quantile" => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2 or 3"), actual: args.len() });
             }
-            let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+            let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
             let p_val = eval_scalar_const_arg(&args[1], ctx, rt)?;
             let p_pct = if lower == "quantile" { p_val * 100.0 } else { p_val };
             let method = if let Some(arg2) = args.get(2) { eval_quantile_method_arg(arg2, ctx, rt)? } else { QuantileMethod::Type6 };
-            (AggOp::Percentile { p_pct, method }, vals, None)
+            (AggOp::Percentile { p_pct, method }, Some(vals), None)
         }
         "countif" => {
             if args.len() == 1 {
-                let cond_vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
-                (AggOp::CountIf { has_value_expr: false }, Vec::new(), Some(cond_vals))
+                let cond_vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
+                (AggOp::CountIf { has_value_expr: false }, None, Some(cond_vals))
             } else if args.len() == 2 {
                 if let Expr::Text(lit) = &args[1]
                     && !is_condition_ast(&args[0])
                 {
-                    let val_col = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+                    let val_col = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
                     let cond_vals: Vec<FormulaValue> = val_col
                         .iter()
                         .map(|v| match v {
@@ -2306,10 +2579,10 @@ fn try_eval_aggregate_call(
                             _ => FormulaValue::Number(0.0),
                         })
                         .collect();
-                    (AggOp::CountIf { has_value_expr: false }, Vec::new(), Some(cond_vals))
+                    (AggOp::CountIf { has_value_expr: false }, None, Some(Rc::new(cond_vals)))
                 } else {
                     let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-                    (AggOp::CountIf { has_value_expr: true }, val_col, Some(cond_vals))
+                    (AggOp::CountIf { has_value_expr: true }, Some(val_col), Some(cond_vals))
                 }
             } else {
                 return Err(TransformError::ArityMismatch {
@@ -2322,46 +2595,48 @@ fn try_eval_aggregate_call(
         "countaif" => {
             check_arity("countaif", args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::CountAIf, val_col, Some(cond_vals))
+            (AggOp::CountAIf, Some(val_col), Some(cond_vals))
         }
         "sumif" => {
             check_arity("sumif", args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::SumIf, val_col, Some(cond_vals))
+            (AggOp::SumIf, Some(val_col), Some(cond_vals))
         }
         "meanif" => {
             check_arity("meanif", args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::MeanIf, val_col, Some(cond_vals))
+            (AggOp::MeanIf, Some(val_col), Some(cond_vals))
         }
         "minif" => {
             check_arity("minif", args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::MinIf, val_col, Some(cond_vals))
+            (AggOp::MinIf, Some(val_col), Some(cond_vals))
         }
         "maxif" => {
             check_arity("maxif", args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::MaxIf, val_col, Some(cond_vals))
+            (AggOp::MaxIf, Some(val_col), Some(cond_vals))
         }
         "stdevif" | "sdif" => {
             check_arity(lower, args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::SdIf, val_col, Some(cond_vals))
+            (AggOp::SdIf, Some(val_col), Some(cond_vals))
         }
         "stderrif" | "semif" => {
             check_arity(lower, args, 2)?;
             let (cond_vals, val_col) = resolve_cond_val_pair(&args[0], &args[1], ctx, rt)?;
-            (AggOp::SemIf, val_col, Some(cond_vals))
+            (AggOp::SemIf, Some(val_col), Some(cond_vals))
         }
         _ => return Ok(None),
     };
 
+    let vals_slice = vals.as_deref().map_or(&[][..], Vec::as_slice);
+    let conds_slice = conds.as_deref().map(Vec::as_slice);
     rt.charge_ops(n)?;
     let where_mask = eval_where_mask(filter, n, ctx, rt)?;
     let Some(wspec) = window else {
         let all_rows: Vec<usize> = (0..n).collect();
-        let val = compute_agg_over_rows(&op, &all_rows, where_mask.as_deref(), &vals, conds.as_deref());
+        let val = compute_agg_over_rows(&op, &all_rows, where_mask.as_deref(), vals_slice, conds_slice);
         return Ok(Some(broadcast_formula_value(val, n, false, rt)?));
     };
 
@@ -2377,7 +2652,7 @@ fn try_eval_aggregate_call(
         rt.check_cancelled()?;
         let Some(frame) = resolved_frame else {
             // `ORDER BY` without an explicit `ROWS` clause evaluates over the full partition.
-            let agg_val = compute_agg_over_rows(&op, part, where_mask.as_deref(), &vals, conds.as_deref());
+            let agg_val = compute_agg_over_rows(&op, part, where_mask.as_deref(), vals_slice, conds_slice);
             for (pos, &r) in part.iter().enumerate() {
                 rt.check_cancelled_periodic(pos)?;
                 if let Some(slot) = out.get_mut(r) {
@@ -2386,7 +2661,7 @@ fn try_eval_aggregate_call(
             }
             continue;
         };
-        eval_framed_agg_partition(&op, part, frame, where_mask.as_deref(), &vals, conds.as_deref(), &mut out, rt)?;
+        eval_framed_agg_partition(&op, part, frame, where_mask.as_deref(), vals_slice, conds_slice, &mut out, rt)?;
     }
     Ok(Some(out))
 }
@@ -3002,7 +3277,7 @@ fn ensure_scalar_only_expr(expr: &Expr, ctx: &dyn FormulaContext) -> Result<(), 
 fn eval_scalar_const_arg(expr: &Expr, ctx: &dyn FormulaContext, rt: &mut EvalRuntime<'_>) -> Result<f64, TransformError> {
     ensure_scalar_only_expr(expr, ctx)?;
     let scalar_ctx = ScalarOnlyContext { inner: ctx };
-    let vals = eval_column_expr_with_runtime(expr, &scalar_ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(expr, &scalar_ctx, rt)?;
     vals.first()
         .and_then(FormulaValue::as_finite_f64)
         .ok_or_else(|| TransformError::EvalError { message: String::from("expected finite numeric parameter") })
@@ -3144,28 +3419,36 @@ fn eval_window_rank(
     if args.is_empty() && order_by_slice.is_empty() {
         return Err(TransformError::InvalidSpec { message: format!("`{lower}()` with 0 arguments requires an `OVER (... ORDER BY ...)` clause") });
     }
-    let vals = if let Some(arg0) = args.first() { Some(eval_column_expr_with_runtime(arg0, ctx, rt)?) } else { None };
+    let vals = if let Some(arg0) = args.first() { Some(eval_column_expr_shared_with_runtime(arg0, ctx, rt)?) } else { None };
     let n = ctx.row_count();
     rt.charge_ops(n)?;
-    let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
+    let mut prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
     let mut out = vec![FormulaValue::Missing; n];
-    if let (Some(val_vec), Some(arg0)) = (vals, args.first()) {
-        let desc = expr_matches_primary_order(arg0, order_by_slice) == Some(SortDirection::Desc);
-        for part in &prep.partitions {
-            rt.check_cancelled()?;
-            let part_vals: Vec<FormulaValue> = part.iter().map(|&r| val_vec.get(r).cloned().unwrap_or(FormulaValue::Missing)).collect();
-            let ranked = eval_rank_directed(&part_vals, dense, desc);
-            for (pos, (&r, rval)) in part.iter().zip(ranked).enumerate() {
-                rt.check_cancelled_periodic(pos)?;
-                if let Some(slot) = out.get_mut(r) {
-                    *slot = rval;
+    if let (Some(val_rc), Some(arg0)) = (vals, args.first()) {
+        let dir =
+            if expr_matches_primary_order(arg0, order_by_slice) == Some(SortDirection::Desc) { SortDirection::Desc } else { SortDirection::Asc };
+        for part in &mut prep.partitions {
+            let mut write = 0_usize;
+            for read in 0..part.len() {
+                rt.check_cancelled_periodic(read)?;
+                let r = part[read];
+                if val_rc.get(r).is_some_and(FormulaValue::is_valid) {
+                    part[write] = r;
+                    write += 1;
                 }
             }
+            part.truncate(write);
+        }
+        let rank_key = [OrderKeyColumn { values: val_rc, direction: dir, nulls: NullsOrder::Last }];
+        sort_partitions(&mut prep.partitions, &rank_key, rt)?;
+        for part in &prep.partitions {
+            rt.check_cancelled()?;
+            eval_order_rank_into(part, &rank_key, dense, true, &mut out, rt)?;
         }
     } else {
         for part in &prep.partitions {
             rt.check_cancelled()?;
-            eval_order_rank_into(part, &prep.order_cols, dense, &mut out);
+            eval_order_rank_into(part, &prep.order_cols, dense, false, &mut out, rt)?;
         }
     }
     Ok(out)
@@ -3181,7 +3464,7 @@ fn eval_window_standardize(
 ) -> Result<Vec<FormulaValue>, TransformError> {
     check_arity(lower, args, 1)?;
     let standardize = lower != "center";
-    let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3256,7 +3539,7 @@ fn eval_window_cumulative(
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
     check_arity(lower, args, 1)?;
-    let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3350,27 +3633,32 @@ fn eval_window_shift(
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
     let k = eval_shift_or_diff_k(args, ctx, lower, 3, rt)?;
-    let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
-    let default_vals = args.get(2).map(|arg2| eval_column_expr_with_runtime(arg2, ctx, rt)).transpose()?;
+    let mut vals = eval_expr_slot_with_runtime(&args[0], ctx, rt)?;
+    let mut default_vals = args.get(2).map(|arg2| eval_expr_slot_with_runtime(arg2, ctx, rt)).transpose()?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
     let mut out = vec![FormulaValue::Missing; n];
     let is_lag = lower == "lag";
+    let mut text_bytes = 0_usize;
     for part in &prep.partitions {
         let m = part.len();
         for (pos, &r) in part.iter().enumerate() {
             rt.check_cancelled_periodic(pos)?;
             let src_pos = if is_lag { pos.checked_sub(k) } else { pos.checked_add(k).filter(|&idx| idx < m) };
-            let val = match src_pos.and_then(|sp| part.get(sp)).and_then(|&sr| vals.get(sr)) {
-                Some(v) => v.clone(),
-                None => default_vals.as_ref().and_then(|dv| dv.get(r)).cloned().unwrap_or(FormulaValue::Missing),
+            let val = match src_pos.and_then(|sp| part.get(sp)).copied() {
+                Some(sr) => take_or_clone_slot_value(&mut vals, sr, lower, n, &mut text_bytes, rt)?,
+                None => match default_vals.as_mut() {
+                    Some(dv) => take_or_clone_slot_value(dv, r, lower, n, &mut text_bytes, rt)?,
+                    None => FormulaValue::Missing,
+                },
             };
             if let Some(slot) = out.get_mut(r) {
                 *slot = val;
             }
         }
     }
+    rt.charge_text_bytes(text_bytes)?;
     Ok(out)
 }
 
@@ -3382,7 +3670,7 @@ fn eval_window_diff(
     rt: &mut EvalRuntime<'_>,
 ) -> Result<Vec<FormulaValue>, TransformError> {
     let k = eval_shift_or_diff_k(args, ctx, "diff", 2, rt)?;
-    let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3425,7 +3713,7 @@ fn eval_window_rolling(
     } else {
         return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2"), actual: args.len() });
     };
-    let vals = eval_column_expr_with_runtime(&args[0], ctx, rt)?;
+    let vals = eval_column_expr_shared_with_runtime(&args[0], ctx, rt)?;
     let n = ctx.row_count();
     rt.charge_ops(n)?;
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rt)?;
@@ -3452,13 +3740,7 @@ fn eval_window_rolling(
                 }
             }
         } else if let Some(width) = w {
-            let part_vals: Vec<FormulaValue> = part.iter().map(|&r| vals.get(r).cloned().unwrap_or(FormulaValue::Missing)).collect();
-            let rolled = eval_rolling(&part_vals, width, as_mean, rt)?;
-            for (&r, val) in part.iter().zip(rolled) {
-                if let Some(slot) = out.get_mut(r) {
-                    *slot = val;
-                }
-            }
+            eval_rolling_partition(part, &vals, width, as_mean, &mut out, rt)?;
         }
     }
     Ok(out)
@@ -3519,18 +3801,34 @@ fn eval_cum_partition(
     Ok(())
 }
 
-fn eval_order_rank_into(part: &[usize], order_cols: &[OrderKeyColumn], dense: bool, out: &mut [FormulaValue]) {
+fn eval_order_rank_into(
+    part: &[usize],
+    order_cols: &[OrderKeyColumn],
+    dense: bool,
+    midrank: bool,
+    out: &mut [FormulaValue],
+    rt: &mut EvalRuntime<'_>,
+) -> Result<(), TransformError> {
     let m = part.len();
     let mut pos = 0;
     let mut dense_level = 1_usize;
+    let mut pending_ops = 0_usize;
     while pos < m {
+        rt.check_cancelled_periodic(pos)?;
         let mut end = pos + 1;
-        while end < m && cmp_row_order(part[pos], part[end], order_cols) == Ordering::Equal {
+        while end < m && cmp_row_order_metered(part[pos], part[end], order_cols, &mut pending_ops, rt)? == Ordering::Equal {
             end += 1;
         }
         #[allow(clippy::cast_precision_loss)]
-        let rank_val = if dense { dense_level as f64 } else { (pos + 1) as f64 };
-        for &r in &part[pos..end] {
+        let rank_val = if dense {
+            dense_level as f64
+        } else if midrank {
+            ((pos + 1 + end) as f64) * 0.5
+        } else {
+            (pos + 1) as f64
+        };
+        for (offset, &r) in part[pos..end].iter().enumerate() {
+            rt.check_cancelled_periodic(pos + offset)?;
             if let Some(slot) = out.get_mut(r) {
                 *slot = FormulaValue::Number(rank_val);
             }
@@ -3538,56 +3836,39 @@ fn eval_order_rank_into(part: &[usize], order_cols: &[OrderKeyColumn], dense: bo
         pos = end;
         dense_level += 1;
     }
+    if pending_ops > 0 {
+        rt.charge_ops(pending_ops)?;
+    }
+    Ok(())
 }
 
-fn eval_rolling(vals: &[FormulaValue], window: usize, as_mean: bool, rt: &EvalRuntime<'_>) -> Result<Vec<FormulaValue>, TransformError> {
-    let n = vals.len();
-    let mut out = Vec::with_capacity(n);
+fn eval_rolling_partition(
+    part: &[usize],
+    vals: &[FormulaValue],
+    window: usize,
+    as_mean: bool,
+    out: &mut [FormulaValue],
+    rt: &EvalRuntime<'_>,
+) -> Result<(), TransformError> {
     let mut swag = SwagWindow::new(MomentsAgg::combine);
     let (mut cur_lo, mut cur_hi) = (0_usize, 0_usize);
-    for i in 0..n {
-        rt.check_cancelled_periodic(i)?;
-        if i + 1 < window {
-            out.push(FormulaValue::Missing);
+    for (pos, &r) in part.iter().enumerate() {
+        rt.check_cancelled_periodic(pos)?;
+        if pos + 1 < window {
             continue;
         }
-        let start = i + 1 - window;
-        swag.advance_to(&mut cur_lo, &mut cur_hi, start, i + 1, |idx| {
-            vals.get(idx).and_then(FormulaValue::as_finite_f64).map_or(MomentsAgg::empty(), MomentsAgg::single)
+        let start = pos + 1 - window;
+        swag.advance_to(&mut cur_lo, &mut cur_hi, start, pos + 1, |idx| {
+            part.get(idx).and_then(|&row| vals.get(row)).and_then(FormulaValue::as_finite_f64).map_or(MomentsAgg::empty(), MomentsAgg::single)
         });
         let agg = swag.query().unwrap_or_else(MomentsAgg::empty);
-        if agg.count == 0 {
-            out.push(FormulaValue::Missing);
-        } else {
-            out.push(if as_mean { agg.mean_val() } else { agg.sum_val(false) });
+        if agg.count > 0
+            && let Some(slot) = out.get_mut(r)
+        {
+            *slot = if as_mean { agg.mean_val() } else { agg.sum_val(false) };
         }
     }
-    Ok(out)
-}
-
-fn eval_rank_directed(vals: &[FormulaValue], dense: bool, descending: bool) -> Vec<FormulaValue> {
-    let dir = if descending { SortDirection::Desc } else { SortDirection::Asc };
-    let mut indexed: Vec<(usize, &FormulaValue)> = vals.iter().enumerate().filter(|(_, v)| v.is_valid()).collect();
-    indexed.sort_by(|a, b| cmp_formula_value_for_order(a.1, b.1, dir, NullsOrder::Last));
-    let mut out = vec![FormulaValue::Missing; vals.len()];
-    let mut pos = 0;
-    let mut dense_level = 1_usize;
-    while let Some(&(_, pos_val)) = indexed.get(pos) {
-        let mut end = pos + 1;
-        while indexed.get(end).is_some_and(|&(_, end_val)| cmp_formula_value_for_order(pos_val, end_val, dir, NullsOrder::Last) == Ordering::Equal) {
-            end += 1;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let rank_val = if dense { dense_level as f64 } else { ((pos + 1 + end) as f64) * 0.5 };
-        for &(orig_idx, _) in indexed.get(pos..end).unwrap_or(&[]) {
-            if let Some(slot) = out.get_mut(orig_idx) {
-                *slot = FormulaValue::Number(rank_val);
-            }
-        }
-        pos = end;
-        dense_level += 1;
-    }
-    out
+    Ok(())
 }
 
 fn is_iterative_special_fn(lower: &str) -> bool {
@@ -3619,7 +3900,7 @@ fn eval_scalar_call(lower: &str, args: &[Expr], ctx: &dyn FormulaContext, rt: &m
     }
 
     let n = ctx.row_count();
-    let evaled: Vec<Vec<FormulaValue>> = args.iter().map(|a| eval_column_expr_with_runtime(a, ctx, rt)).collect::<Result<_, _>>()?;
+    let evaled: Vec<Rc<Vec<FormulaValue>>> = args.iter().map(|a| eval_column_expr_shared_with_runtime(a, ctx, rt)).collect::<Result<_, _>>()?;
     if is_iterative_special_fn(lower) {
         let mut out = Vec::with_capacity(n);
         for row in 0..n {
@@ -3654,9 +3935,9 @@ fn eval_streaming_minmax(
     let n = ctx.row_count();
     let mut acc: Vec<Option<f64>> = vec![None; n];
     for arg in args {
-        let col = eval_column_expr_with_runtime(arg, ctx, rt)?;
+        let col = eval_column_expr_shared_with_runtime(arg, ctx, rt)?;
         rt.charge_ops(n)?;
-        for (r, (slot, val)) in acc.iter_mut().zip(col).enumerate() {
+        for (r, (slot, val)) in acc.iter_mut().zip(col.iter()).enumerate() {
             rt.check_cancelled_periodic(r)?;
             if let Some(v) = val.as_finite_f64() {
                 *slot = Some(match *slot {
@@ -3713,9 +3994,9 @@ fn eval_streaming_sum_or_mean(
     let n = ctx.row_count();
     let mut accs = vec![StreamingMean::new(); n];
     for arg in args {
-        let col = eval_column_expr_with_runtime(arg, ctx, rt)?;
+        let col = eval_column_expr_shared_with_runtime(arg, ctx, rt)?;
         rt.charge_ops(n)?;
-        for (r, (acc, val)) in accs.iter_mut().zip(col).enumerate() {
+        for (r, (acc, val)) in accs.iter_mut().zip(col.iter()).enumerate() {
             rt.check_cancelled_periodic(r)?;
             if let Some(v) = val.as_finite_f64() {
                 acc.add(v);
@@ -3735,9 +4016,9 @@ fn eval_streaming_logic(
     let n = ctx.row_count();
     let mut states = vec![0_u8; n];
     for arg in args {
-        let col = eval_column_expr_with_runtime(arg, ctx, rt)?;
+        let col = eval_column_expr_shared_with_runtime(arg, ctx, rt)?;
         rt.charge_ops(n)?;
-        for (r, (state, val)) in states.iter_mut().zip(col).enumerate() {
+        for (r, (state, val)) in states.iter_mut().zip(col.iter()).enumerate() {
             rt.check_cancelled_periodic(r)?;
             if *state == 2 {
                 continue;
@@ -3800,7 +4081,7 @@ fn validate_scalar_call_arity(lower: &str, argc: usize) -> Result<(), TransformE
     Ok(())
 }
 
-fn eval_scalar_row(lower: &str, cols: &[Vec<FormulaValue>], row: usize) -> Result<FormulaValue, TransformError> {
+fn eval_scalar_row(lower: &str, cols: &[Rc<Vec<FormulaValue>>], row: usize) -> Result<FormulaValue, TransformError> {
     if lower == "not" {
         let b = cols.first().and_then(|c| c.get(row)).and_then(FormulaValue::as_bool);
         return Ok(b.map_or(FormulaValue::Missing, |flag| FormulaValue::Number(if flag { 0.0 } else { 1.0 })));

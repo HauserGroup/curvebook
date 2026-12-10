@@ -101,13 +101,13 @@ fn settings_first_duplicate_create_new_and_control_io_autograph() -> BoxRes {
     let doc4 = driver.state().app.document().clone();
     assert!(driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&doc4, &mv_id));
     driver.state_mut().app.canvas_dialogs.analyze.select_catalog_entry("stats.correlation");
-    driver.state_mut().app.canvas_dialogs.analyze.correlation_all_pairs = true;
-    driver.state_mut().app.canvas_dialogs.analyze.correlation_heatmap = true;
+    driver.state_mut().app.canvas_dialogs.analyze.mv_corr.correlation_all_pairs = true;
+    driver.state_mut().app.canvas_dialogs.analyze.mv_corr.correlation_heatmap = true;
     driver.run_settled();
     driver.click_widget_id("modal.ok")?;
     driver.run_settled();
     assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
-    assert!(driver.state().app.canvas_dialogs.edit_params.correlation_heatmap);
+    assert!(driver.state().app.canvas_dialogs.edit_params.mv_corr.correlation_heatmap);
     let graphs_before_corr = driver.state().app.document().graph_sheets.len();
     let undo_before_corr = driver.state().app.session().undo_depth();
     let ctrl_out = driver

@@ -220,6 +220,7 @@ fn r1_s12_09_live_attach_forwards_tools_and_resources() -> Result<(), Box<dyn st
     }
 
     verify_live_attach_end_to_end(&mut state, workdir)?;
+    drop(state);
     stop.store(true, Ordering::Relaxed);
     let thread_res = server_thread.join().map_err(|_| "TCP server thread panicked")?;
     thread_res.map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;

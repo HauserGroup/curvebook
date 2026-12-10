@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme::UiThemeSpec;
 
 use super::analysis_catalog::AnalysisCategory;
-use super::edit_params::default_true_flag;
+use super::edit_params::{MvCorrelationOptions, default_true_flag};
 
 pub(super) use candidates::collect_variable_candidates;
 pub use candidates::format_duplicate_result_labels;
@@ -157,20 +157,8 @@ pub struct AnalyzeDialogState {
     pub variable_candidates: Vec<VariableCandidate>,
     pub role_filter: VariableRoleFilter,
     pub equation_id: String,
-    #[serde(default)]
-    pub pca_predictors: Vec<usize>,
-    #[serde(default)]
-    pub pcr_outcome_column: Option<usize>,
-    #[serde(default = "default_true_flag")]
-    pub correlation_all_pairs: bool,
-    #[serde(default)]
-    pub correlation_heatmap: bool,
-    #[serde(default)]
-    pub pca_biplot: bool,
-    #[serde(default)]
-    pub clustering_dendrogram: bool,
-    #[serde(default)]
-    pub curve_calculus_create_graph: bool,
+    #[serde(flatten)]
+    pub mv_corr: MvCorrelationOptions,
     #[serde(default)]
     pub transform_x: Option<MathTransformPreset>,
     #[serde(default = "default_transform_y")]
@@ -375,13 +363,7 @@ impl Default for AnalyzeDialogState {
             variable_candidates: Vec::new(),
             role_filter: VariableRoleFilter::All,
             equation_id: String::new(),
-            pca_predictors: Vec::new(),
-            pcr_outcome_column: None,
-            correlation_all_pairs: true,
-            correlation_heatmap: false,
-            pca_biplot: false,
-            clustering_dendrogram: false,
-            curve_calculus_create_graph: false,
+            mv_corr: MvCorrelationOptions::default(),
             transform_x: None,
             transform_y: default_transform_y(),
             transform_error_propagation: ErrorPropagationMode::ReplicateEndpoints,

@@ -15,7 +15,7 @@
 //! - Trefethen, L. N., & Weideman, J. A. C. (2014). The exponentially convergent trapezoidal rule.
 //!   *SIAM Review*, 56(3), 385-458. `doi:10.1137/130932132`.
 
-use std::f64::consts::{EULER_GAMMA, FRAC_2_PI, FRAC_PI_4, PI, TAU};
+use std::f64::consts::{EULER_GAMMA, FRAC_1_SQRT_2, FRAC_2_PI, FRAC_PI_4, PI, TAU};
 
 use crate::error::MathError;
 use crate::special::gamma::ln_factorial;
@@ -149,6 +149,41 @@ fn bessel_j_series(m: u32, x: f64) -> Result<f64, MathError> {
     Err(MathError::NotConverged { algorithm: "bessel_j_series", iterations: MAX_SERIES_ITERS })
 }
 
+/// 106-bit double-double constants for `pi/4` and `pi/2` used in large-argument Hankel phase reduction.
+const PI_4_HI: f64 = FRAC_PI_4;
+const PI_4_LO: f64 = 3.061_616_997_868_383e-17;
+const PI_2_HI: f64 = 0.5 * PI;
+const PI_2_LO: f64 = 6.123_233_995_736_766e-17;
+
+/// Compute `(cos(x - pi/4), sin(x - pi/4))` for `x > 0` without losing phase precision at large `x`.
+fn hankel_phase_nu0(x: f64) -> (f64, f64) {
+    if x <= 1e12 {
+        let q = ((x - PI_4_HI) * FRAC_2_PI).round();
+        // Error-free reduction `r = x - pi/4 - q * pi/2` in double-double arithmetic.
+        let p_hi = q * PI_2_HI;
+        let p_lo = q.mul_add(PI_2_HI, -p_hi) + q * PI_2_LO;
+        let s1 = x - p_hi;
+        let v1 = s1 - x;
+        let e1 = (x - (s1 - v1)) - (p_hi + v1);
+        let s2 = s1 - PI_4_HI;
+        let v2 = s2 - s1;
+        let e2 = (s1 - (s2 - v2)) - (PI_4_HI + v2);
+        let r = s2 + (e1 + e2 - p_lo - PI_4_LO);
+        let (sr, cr) = r.sin_cos();
+        #[allow(clippy::cast_possible_truncation)]
+        let quad = (q as i64).rem_euclid(4);
+        match quad {
+            0 => (cr, sr),
+            1 => (-sr, cr),
+            2 => (-cr, -sr),
+            _ => (sr, -cr),
+        }
+    } else {
+        let (s, c) = x.sin_cos();
+        ((c + s) * FRAC_1_SQRT_2, (s - c) * FRAC_1_SQRT_2)
+    }
+}
+
 /// Hankel's large-argument asymptotic expansion for `(J_m(x), Y_m(x))` (DLMF §10.17.3–4).
 fn hankel_j_y(m: u32, x: f64) -> (f64, f64) {
     let mf = f64::from(m);
@@ -178,10 +213,14 @@ fn hankel_j_y(m: u32, x: f64) -> (f64, f64) {
             break;
         }
     }
-    // Reduce phase modulo 2*pi cleanly: omega = x - (m % 4) * pi/2 - pi/4.
-    let quad = f64::from(m & 3) * (0.5 * PI);
-    let omega = x - quad - FRAC_PI_4;
-    let (s, c) = omega.sin_cos();
+    let (cos0, sin0) = hankel_phase_nu0(x);
+    // Exact quadrant rotation for `omega = (x - pi/4) - (m % 4) * pi/2`.
+    let (c, s) = match m & 3 {
+        0 => (cos0, sin0),
+        1 => (sin0, -cos0),
+        2 => (-cos0, -sin0),
+        _ => (-sin0, cos0),
+    };
     let amp = (FRAC_2_PI / x).sqrt();
     (amp * (p_sum * c - q_sum * s), amp * (p_sum * s + q_sum * c))
 }
@@ -307,7 +346,10 @@ fn bessel_y0_series(x: f64) -> Result<f64, MathError> {
         let contrib = term * harmonic;
         let next = sum + contrib;
         if contrib.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE) {
-            return Ok(FRAC_2_PI * ((half_x.ln() + EULER_GAMMA) * j0 - next));
+            // Compute `ln(x/2) = ln(x) - ln(2)` so positive subnormals (where `0.5 * x` underflows
+            // to `0.0`) still evaluate `Y_0(x)` accurately (`CB-439`).
+            let ln_half_x = x.ln() - core::f64::consts::LN_2;
+            return Ok(FRAC_2_PI * ((ln_half_x + EULER_GAMMA) * j0 - next));
         }
         sum = next;
     }
@@ -330,7 +372,10 @@ fn bessel_y1_series(x: f64) -> Result<f64, MathError> {
         let contrib = term * coeff;
         let next = sum + contrib;
         if contrib.abs() <= 0.25 * f64::EPSILON * next.abs().max(f64::MIN_POSITIVE) {
-            return Ok(FRAC_2_PI * ((half_x.ln() + EULER_GAMMA) * j1 - 1.0 / x - 0.5 * next));
+            // Compute `ln(x/2) = ln(x) - ln(2)` so `(-inf) * 0.0` never produces `NaN` for
+            // subnormal `x` where `0.5 * x` underflows to `0.0` (`CB-439`).
+            let ln_half_x = x.ln() - core::f64::consts::LN_2;
+            return Ok(FRAC_2_PI * ((ln_half_x + EULER_GAMMA) * j1 - 1.0 / x - 0.5 * next));
         }
         sum = next;
     }
@@ -412,7 +457,15 @@ fn bessel_i_series(m: u32, x: f64) -> Result<f64, MathError> {
 fn bessel_k_nonneg(m: u32, x: f64) -> Result<f64, MathError> {
     let mf = f64::from(m);
     if x >= 40.0 && mf * mf <= 0.5 * x {
-        return Ok(bessel_k_scaled_asymptotic(m, x) * (-x).exp());
+        let scaled = bessel_k_scaled_asymptotic(m, x);
+        if !scaled.is_finite() || scaled <= 0.0 {
+            return Ok(0.0);
+        }
+        // Split `exp(-x) = exp(-x/2) * exp(-x/2)` so intermediate factors stay in the normal
+        // IEEE-754 range throughout `x in [708, 745]`, preserving subnormal accuracy without
+        // premature `exp(-x)` underflow or `~x * eps` log/exp rounding amplification.
+        let half_exp = (-0.5 * x).exp();
+        return Ok((scaled * half_exp) * half_exp);
     }
     if m > MAX_RECURRENCE_ORDER {
         return Err(MathError::NotConverged { algorithm: "bessel_k_upward", iterations: MAX_RECURRENCE_ORDER as usize });
@@ -687,6 +740,30 @@ mod tests {
                     assert!((w - expected).abs() <= 1e-12 * expected, "K asymp Wronskian n={n}, x={x}: {w} vs {expected}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn bessel_k_preserves_high_x_precision_and_hankel_phase_preserves_large_x_wronskian() {
+        // oracle: R 4.6.1 `besselK(x, n, expon.scaled = TRUE)` + 60-digit DLMF §10.40.2 asymptotics
+        for &(n, x, expected, rel_tol) in &[
+            (0_i32, 700.0_f64, 4.669_776_431_685_377e-306, 1e-13),
+            (0, 705.0, 3.135_297_023_712_879e-308, 1e-12),
+            (0, 710.0, 2.105_097_455_568_84e-310, 1e-12),
+            (5, 720.0, 9.656_637_98e-315, 1e-8),
+            (50, 700.0, 2.779_335_877_012_058_7e-305, 1e-12),
+            (100, 730.0, 3.974_943e-316, 1e-6),
+        ] {
+            let got = bessel_k(n, x).unwrap();
+            assert!((got - expected).abs() <= rel_tol * expected, "bessel_k({n}, {x}): got {got:e} vs {expected:e}");
+        }
+        assert_eq!(bessel_k(0, 800.0).unwrap(), 0.0);
+
+        // oracle: analytical (exact Wronskian J_1(x) Y_0(x) - J_0(x) Y_1(x) = 2 / (pi * x), DLMF §10.5.2)
+        for &x in &[1e4_f64, 1e6, 1e9, 1e11] {
+            let w = bessel_j(1, x).unwrap() * bessel_y(0, x).unwrap() - bessel_j(0, x).unwrap() * bessel_y(1, x).unwrap();
+            let expected = 2.0 / (PI * x);
+            assert!((w - expected).abs() <= 1e-13 * expected, "Hankel Wronskian at x={x:e}: got {w:e} vs {expected:e}");
         }
     }
 }

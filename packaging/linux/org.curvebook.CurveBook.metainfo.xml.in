@@ -24,6 +24,22 @@
   <url type="homepage">https://curvebook.org/</url>
   <url type="bugtracker">https://github.com/HauserGroup/curvebook/issues</url>
   <url type="help">https://curvebook.org/manual/latest/index.html</url>
+  <url type="vcs-browser">https://github.com/HauserGroup/curvebook</url>
+  <url type="contribute">https://github.com/HauserGroup/curvebook/blob/main/CONTRIBUTING.md</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Split workspace with XY data table and live 4PL dose-response curve fit</caption>
+      <image type="source" width="1440" height="900">https://curvebook.org/images/workspace-split-fit.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>One-way ANOVA results with multiple comparisons and linked column graph</caption>
+      <image type="source" width="1440" height="900">https://curvebook.org/images/workspace-anova-results.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Multi-panel publication page layout in dark theme</caption>
+      <image type="source" width="1440" height="900">https://curvebook.org/images/workspace-layout-dark.png</image>
+    </screenshot>
+  </screenshots>
   <categories>
     <category>Science</category>
     <category>Math</category>
@@ -56,6 +72,8 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="@VERSION@" date="@DATE@"/>
+    <release version="@VERSION@" date="@DATE@">
+      <url type="details">https://github.com/HauserGroup/curvebook/releases/tag/v@VERSION@</url>
+    </release>
   </releases>
 </component>

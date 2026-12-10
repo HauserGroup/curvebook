@@ -8,7 +8,9 @@ use crate::UiApp;
 use crate::grid_view::format_cell_display;
 use crate::i18n::LocalePreset;
 
-use super::super::{ImportOriginKind, ImportReshapeMode, ImportState};
+use super::super::{
+    ImportOriginKind, ImportReshapeMode, ImportState, UnstackGridOptions, UnstackGroupOrder, normalize_text_for_encoding, unstack_cell_grid,
+};
 use super::extract::{extract_datasheet_grid, extract_resultsheet_grid};
 use super::paste::{effective_source_text, effective_text};
 
@@ -17,14 +19,6 @@ pub(super) struct ReshapePreviewGrid {
     pub(super) row_labels: Vec<String>,
     pub(super) rows: Vec<Vec<Cell>>,
     pub(super) validation_error: Option<String>,
-}
-
-fn normalize_text_for_encoding(raw: &str, encoding: &str) -> String {
-    let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
-    match encoding {
-        "utf-16le" | "utf-16be" => stripped.chars().filter(|&c| c != '\0').collect(),
-        _ => stripped.to_owned(),
-    }
 }
 
 pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> ReshapePreviewGrid {
@@ -405,42 +399,19 @@ fn apply_filter_and_placement_to_grid(
 }
 
 fn unstack_preview_grid(grid: &[Vec<Cell>], group_col: usize, preset: &LocalePreset) -> Result<(Vec<Vec<Cell>>, Vec<String>), String> {
-    let mut order: Vec<String> = Vec::new();
-    let mut buckets: std::collections::BTreeMap<String, Vec<Cell>> = std::collections::BTreeMap::new();
-    for row in grid {
-        let Some(g_cell) = row.get(group_col) else {
-            continue;
-        };
-        let key = format_cell_display(g_cell, preset).trim().to_owned();
-        if key.is_empty() {
-            continue;
-        }
-        let val_cell = row.iter().enumerate().find(|&(i, _)| i != group_col).map_or_else(Cell::empty, |(_, c)| c.clone());
-        if !buckets.contains_key(&key) {
-            if order.len() >= curvebook_doc::MAX_DATA_SETS {
-                return Err(format!("unstack produced more than {} distinct groups", curvebook_doc::MAX_DATA_SETS));
-            }
-            order.push(key.clone());
-        }
-        buckets.entry(key).or_default().push(val_cell);
-    }
-    let max_rows = buckets.values().map(Vec::len).max().unwrap_or(0);
-    let cols = order.len();
-    let total_cells = max_rows.checked_mul(cols).ok_or_else(|| String::from("unstack output dimensions overflow cell limit"))?;
-    if total_cells > curvebook_doc::MAX_SHEET_CELLS {
-        return Err(format!("unstack output ({max_rows}x{cols} = {total_cells} cells) exceeds maximum of {} cells", curvebook_doc::MAX_SHEET_CELLS));
-    }
-    let mut out = vec![vec![Cell::empty(); cols]; max_rows];
-    for (c, k) in order.iter().enumerate() {
-        if let Some(vals) = buckets.get(k) {
-            for (r, cell) in vals.iter().enumerate() {
-                if let Some(slot) = out.get_mut(r).and_then(|row| row.get_mut(c)) {
-                    *slot = cell.clone();
-                }
-            }
-        }
-    }
-    Ok((out, order))
+    let opts = UnstackGridOptions {
+        group_col,
+        value_col: None,
+        skip_header_row: false,
+        trim_and_skip_empty_keys: true,
+        fill_missing_value_with_empty: true,
+        group_order: UnstackGroupOrder::FirstSeen,
+        max_groups: Some(curvebook_doc::MAX_DATA_SETS),
+        max_cells: curvebook_doc::MAX_SHEET_CELLS,
+        include_header_row_in_cell_budget: false,
+    };
+    let out = unstack_cell_grid(grid, opts, preset)?;
+    Ok((out.body_rows, out.headers))
 }
 
 struct SimpleRowPred {

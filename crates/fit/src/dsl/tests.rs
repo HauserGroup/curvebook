@@ -9,9 +9,7 @@ use crate::dsl::compile::compile_expr;
 use crate::dsl::limits::{MAX_BESSEL_ORDER, MAX_DATASET_EXPANSION, MAX_PARSE_DEPTH};
 use crate::dsl::model::CompiledDslModel;
 use crate::dsl::ode::integrate_rk45;
-use crate::dsl::special::{
-    bessel_dd_consts, bessel_in_counted, bessel_jn, bessel_kn_counted, bessel_y0, bessel_y1, bessel_yn, hyp2f1_counted, ln_dd,
-};
+use crate::dsl::special::{dsl_bessel_i, dsl_bessel_j, dsl_bessel_k, dsl_bessel_y, dsl_hyp2f1};
 use crate::dsl::statements::{DslSection, collect_free_idents, expr_references_y, parse_dataset_prefix, parse_section_header};
 
 #[test]
@@ -30,10 +28,10 @@ fn clamp_and_bessel_guard_extremes() {
     assert_eq!(clamp_m.eval(&[1.0], &[f64::NAN, f64::NAN], 0), None);
     assert_eq!(clamp_m.eval(&[5.0], &[0.0, f64::INFINITY], 0), Some(5.0));
 
-    assert!(bessel_jn(i32::MIN, 1.0).is_nan());
-    assert!(bessel_jn(1_000_000, 1.0).is_nan());
-    assert!(bessel_yn(i32::MIN, 1.0).is_none());
-    assert!(bessel_yn(1_000_000, 1.0).is_none());
+    assert!(dsl_bessel_j(i32::MIN, 1.0).is_none());
+    assert!(dsl_bessel_j(1_000_000, 1.0).is_none());
+    assert!(dsl_bessel_y(i32::MIN, 1.0).is_none());
+    assert!(dsl_bessel_y(1_000_000, 1.0).is_none());
 
     let jm = CompiledDslModel::compile("jn", "Y = jn(n, X)").unwrap();
     assert_eq!(jm.eval(&[1.0], &[-1e12], 0), None);
@@ -112,10 +110,10 @@ fn deep_expr_all_variants_clone_and_debug_without_stack_overflow() {
 
 #[test]
 fn bessel_in_kn_enforce_max_order_and_section_header_export_works() {
-    assert!(bessel_in_counted(MAX_BESSEL_ORDER + 1, 2.0, 10_000).0.is_none());
-    assert!(bessel_in_counted(-(MAX_BESSEL_ORDER + 1), 2.0, 10_000).0.is_none());
-    assert!(bessel_kn_counted(MAX_BESSEL_ORDER + 1, 2.0, 10_000).0.is_none());
-    assert!(bessel_kn_counted(-(MAX_BESSEL_ORDER + 1), 2.0, 10_000).0.is_none());
+    assert!(dsl_bessel_i(MAX_BESSEL_ORDER + 1, 2.0).is_none());
+    assert!(dsl_bessel_i(-(MAX_BESSEL_ORDER + 1), 2.0).is_none());
+    assert!(dsl_bessel_k(MAX_BESSEL_ORDER + 1, 2.0).is_none());
+    assert!(dsl_bessel_k(-(MAX_BESSEL_ORDER + 1), 2.0).is_none());
 
     assert_eq!(parse_section_header("[Equation]", 1).unwrap(), Some(DslSection::Equation));
     assert_eq!(parse_section_header("[Initial Value]", 1).unwrap(), Some(DslSection::InitialValues));
@@ -124,26 +122,22 @@ fn bessel_in_kn_enforce_max_order_and_section_header_export_works() {
 }
 
 #[test]
-fn ln_dd_and_bessel_y_handle_subnormal_and_non_positive_inputs() {
-    let consts = bessel_dd_consts();
+fn bessel_y_handles_subnormal_and_non_positive_inputs() {
     for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(ln_dd(bad, consts).is_none(), "ln_dd({bad:?}) must return None");
+        assert!(dsl_bessel_y(0, bad).is_none(), "dsl_bessel_y(0, {bad:?}) must return None");
+        assert!(dsl_bessel_y(1, bad).is_none(), "dsl_bessel_y(1, {bad:?}) must return None");
     }
 
     let min_subnormal = f64::from_bits(1);
-    let ln_sub = ln_dd(min_subnormal, consts).expect("positive subnormal must have finite ln_dd");
-    assert!((ln_sub.to_f64() - min_subnormal.ln()).abs() <= 1e-12 * min_subnormal.ln().abs());
 
-    // Y0(5e-324) ~= (2/pi) * (ln(x/2) + gamma) ~= -474.6; must not hang or panic.
-    let y0 = bessel_y0(min_subnormal).expect("Y0(min_subnormal) is finite");
+    // Y0(5e-324) ~= (2/pi) * (ln(x/2) + gamma) ~= -474.6; must not underflow, hang, or panic.
+    let y0 = dsl_bessel_y(0, min_subnormal).expect("Y0(min_subnormal) is finite");
     let expected_y0 = core::f64::consts::FRAC_2_PI * (min_subnormal.ln() - core::f64::consts::LN_2 + core::f64::consts::EULER_GAMMA);
     assert!((y0 - expected_y0).abs() <= 1e-12 * expected_y0.abs());
-    assert_eq!(bessel_yn(0, min_subnormal), Some(y0));
 
-    // Y1(5e-324) ~= -2/(pi*x) overflows f64 -> clean None, no hang/panic.
-    assert!(bessel_y1(min_subnormal).is_none());
-    assert!(bessel_yn(1, min_subnormal).is_none());
-    assert!(bessel_yn(2, min_subnormal).is_none());
+    // Y1(5e-324) ~= -2/(pi*x) overflows f64 -> clean None, no NaN/hang/panic.
+    assert!(dsl_bessel_y(1, min_subnormal).is_none());
+    assert!(dsl_bessel_y(2, min_subnormal).is_none());
 
     // Via compiled DSL VM as well.
     let m0 = CompiledDslModel::compile("y0_sub", "Y = y0(X)").unwrap();
@@ -156,8 +150,8 @@ fn ln_dd_and_bessel_y_handle_subnormal_and_non_positive_inputs() {
 
 #[test]
 fn hyp2f1_near_one_small_positive_b_or_c_minus_b_matches_math_oracle() {
-    // Near-integer c - a - b with 1e-12 < |d - round(d)| <= 1e-4 and z > 0.5 routes through
-    // hyp2f1_near_one_euler_or_shift_counted. Small min(b, c - b) must shift rather than truncate.
+    // Near-integer c - a - b with small positive b or c - b and z > 0.5 must match curvebook-math
+    // accurately without truncation (`CB-439`).
     let cases = [
         (0.999_91, 1e-4, 1.0, 0.8),
         (0.999_01, 1e-3, 1.0, 0.8),
@@ -167,8 +161,7 @@ fn hyp2f1_near_one_small_positive_b_or_c_minus_b_matches_math_oracle() {
         (1e-5, 0.5, 0.5 + 1e-2, 0.9),
     ];
     for (a, b, c, z) in cases {
-        let (got, _) = hyp2f1_counted(a, b, c, z, 200_000);
-        let got = got.unwrap_or_else(|| panic!("hyp2f1_counted({a}, {b}, {c}, {z}) returned None"));
+        let got = dsl_hyp2f1(a, b, c, z).unwrap_or_else(|| panic!("dsl_hyp2f1({a}, {b}, {c}, {z}) returned None"));
         let expected = curvebook_math::special::hyp2f1(a, b, c, z).unwrap_or_else(|e| panic!("math::hyp2f1({a}, {b}, {c}, {z}) failed: {e:?}"));
         let rel = (got - expected).abs() / expected.abs().max(1e-300);
         assert!(rel <= 1e-9, "hyp2f1({a}, {b}, {c}, {z}): got={got}, expected={expected}, rel={rel:.3e}");

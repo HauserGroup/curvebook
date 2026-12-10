@@ -15,7 +15,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 use crate::grid_view::{ImportReshapeMode, ImportWizardStage};
 use crate::i18n::tr;
-use crate::import_state::ImportPasteWizardState;
+use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_label};
 use crate::inspect::ZLayer;
 
 use super::form_ctx::FormCtx;
@@ -166,28 +166,6 @@ pub struct PendingImportWizardCommit {
     pub info_note_text: Option<String>,
 }
 
-/// Memoized Stage 2–4 preview output for `ImportWizardEguiState` (`CB-424`).
-#[derive(Debug, Clone)]
-pub(super) struct CachedWizardPreview {
-    pub key: u64,
-    pub grid: Vec<Vec<curvebook_doc::Cell>>,
-    pub split_blocks: Vec<String>,
-    pub unstack_warning: Option<String>,
-    pub unstack_error: Option<String>,
-}
-
-/// Transparent cache wrapper so `ImportWizardEguiState` retains `PartialEq + Eq + Default`.
-#[derive(Debug, Clone, Default)]
-pub(super) struct WizardPreviewCacheSlot(pub Option<CachedWizardPreview>);
-
-impl PartialEq for WizardPreviewCacheSlot {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for WizardPreviewCacheSlot {}
-
 /// Persistent transient UI state for `render_import_or_convert_modal`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportWizardEguiState {
@@ -247,8 +225,8 @@ pub struct ImportWizardEguiState {
     pub initialized_for_open: bool,
     pub unstack_value_column: Option<usize>,
     pub unstack_error: Option<String>,
+    pub parse_error: Option<String>,
     pub pending_commit: Option<PendingImportWizardCommit>,
-    pub(super) preview_cache: WizardPreviewCacheSlot,
 }
 
 /// Frame geometry and modal capture report emitted by `render_import_or_convert_modal`.
@@ -263,11 +241,18 @@ pub struct ImportWizardFrameReport {
 pub(super) struct ImportModalCtx<'a> {
     pub(super) app: &'a UiApp,
     pub(super) state: &'a mut ImportWizardEguiState,
-    pub(super) wiz: Cow<'a, ImportPasteWizardState>,
+    pub(super) wiz: Cow<'a, ImportState>,
     pub(super) wiz_dirty: bool,
     pub(super) tokens: &'a Tokens,
     pub(super) meta: &'a mut FrameInspectMeta,
     pub(super) intents: &'a mut PendingUiIntents,
+}
+
+/// Number of cache-miss preview builds recorded on `ctx` for the Import Wizard (`CB-326`).
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn wizard_preview_cache_builds(ctx: &Context) -> u64 {
+    wizard_stages::wizard_preview_cache_builds(ctx)
 }
 
 /// Render `Import & Paste Special` (`app.grid.import.open`), `ImportReshape`, or `ConvertArchetype`.
@@ -282,11 +267,14 @@ pub fn render_import_or_convert_modal(
     let is_wizard = app.grid.import.open;
     let is_reshape = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape);
     let is_convert = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. });
+    if !is_wizard {
+        wizard_stages::clear_wizard_preview_cache(ctx);
+    }
     if !is_wizard && !is_reshape && !is_convert {
         state.initialized_for_open = false;
         state.unstack_error = None;
+        state.parse_error = None;
         state.pending_commit = None;
-        state.preview_cache.0 = None;
         return ImportWizardFrameReport::default();
     }
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -378,11 +366,13 @@ pub fn render_import_or_convert_modal(
     }
 }
 
-fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportPasteWizardState, bool) {
+fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportState, bool) {
     let mut wiz = app.grid.import.clone();
     let mut wiz_dirty = false;
     state.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
     state.preset_saved_feedback = false;
+    state.unstack_error = None;
+    state.parse_error = None;
     state.raw_source_draft = wiz.raw_text.clone();
     state.row_start_draft = wiz.filter.row_window.map_or_else(String::new, |(a, _)| a.to_string());
     state.row_end_draft = wiz.filter.row_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
@@ -391,7 +381,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     state.decimate_draft = wiz.filter.decimate_every_k.map_or_else(String::new, |k| k.to_string());
 
     if let Some(preset) = state.saved_preset.clone() {
-        state.encoding_name = preset.encoding_name;
+        wiz.encoding = canonical_encoding_id(&preset.encoding_name).to_owned();
+        state.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         state.missing_tokens_draft = preset.missing_tokens_draft;
         state.filter_predicate_draft = preset.filter_predicate_draft;
         state.block_reshape = preset.block_reshape;
@@ -419,7 +410,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         wiz_dirty = true;
     } else {
         state.missing_tokens_draft = String::from("NA, NaN, .");
-        state.encoding_name = String::from("UTF-8");
+        wiz.encoding = canonical_encoding_id(&wiz.encoding).to_owned();
+        state.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         state.plate_values_per_row_draft = String::from("12");
         state.plate_rows_per_dataset_draft = String::from("8");
         state.filter_predicate_draft.clear();
@@ -505,7 +497,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
 
         footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
             let finish_lbl = if is_wizard { tr(tokens.locale, "btn.import") } else { tr(tokens.locale, "btn.ok") };
-            let can_finish = !is_wizard || cx.state.unstack_error.is_none();
+            let can_finish = !is_wizard || (cx.state.unstack_error.is_none() && cx.state.parse_error.is_none());
             let (ok_resp, ok_clicked) = crate::egui_shell::ui_kit::primary_button(
                 rhs,
                 tokens,

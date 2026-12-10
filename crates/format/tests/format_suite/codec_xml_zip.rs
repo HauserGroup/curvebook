@@ -1183,3 +1183,62 @@ fn batch_schema_accepts_prism_export_format_and_registry_allows_128mib_pzfx() {
     let rep = pzfx_imp.import_bytes(&big_pzfx, &ImportOptions::default()).expect("65 MiB opaque pzfx should import via registry");
     assert_eq!(rep.into_document().unwrap().data_sheets.len(), 1);
 }
+
+#[test]
+fn xml_enforces_max_dom_bytes_eagerly_during_utf8_and_encoded_text_buffering() {
+    let tight_opts = XmlParseOptions::default().with_max_dom_bytes(512);
+
+    // 1. UTF-8 entity-split pending_text exceeds tight max_dom_bytes well before </R>.
+    let mut utf8_mixed = String::from("<R>");
+    for _ in 0..200 {
+        utf8_mixed.push_str("aaaa&amp;");
+    }
+    let close_off = utf8_mixed.len();
+    utf8_mixed.push_str("</R>");
+    let err = parse_xml_with_options(&utf8_mixed, &tight_opts).unwrap_err();
+    match err {
+        FormatError::XmlParse { offset, reason } => {
+            assert!(reason.contains("DOM heap memory"), "expected DOM heap memory error, got `{reason}`");
+            assert!(offset < close_off, "expected eager abort before closing tag at {close_off}, aborted at {offset}");
+        }
+        other => panic!("expected XmlParse on UTF-8 entity-split pending_text, got {other:?}"),
+    }
+
+    // 2. Single large UTF-8 text run exceeding tight max_dom_bytes aborts before closing tag.
+    let single_text = format!("<R>{}</R>", "x".repeat(4_096));
+    let single_close_off = single_text.len() - "</R>".len();
+    let single_err = parse_xml_with_options(&single_text, &tight_opts).unwrap_err();
+    match single_err {
+        FormatError::XmlParse { offset, reason } => {
+            assert!(reason.contains("DOM heap memory"), "expected DOM heap memory error, got `{reason}`");
+            assert!(offset < single_close_off, "expected eager abort before closing tag at {single_close_off}, aborted at {offset}");
+        }
+        other => panic!("expected XmlParse on UTF-8 single text run, got {other:?}"),
+    }
+
+    // 3. Entity-split text that fits within max_dom_bytes must succeed without double-counting string overhead.
+    let ok_xml = "<R>hello&amp;world&lt;1&gt;</R>";
+    let parsed_ok = parse_xml_with_options(ok_xml, &tight_opts).expect("small entity-split text must fit within 512-byte DOM heap budget");
+    assert_eq!(parsed_ok.root.plain_text(), "hello&world<1>");
+
+    // 4. Encoded (UTF-16LE) single large text run under tight max_dom_bytes aborts incrementally via non_opaque_text_event_cap.
+    let mut utf16le: Vec<u8> = vec![0xFF, 0xFE];
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><R>";
+    for u in head.encode_utf16() {
+        utf16le.extend_from_slice(&u.to_le_bytes());
+    }
+    for _ in 0..4_096 {
+        utf16le.extend_from_slice(&(b'A' as u16).to_le_bytes());
+    }
+    let utf16_close_off = utf16le.len();
+    for u in "</R>".encode_utf16() {
+        utf16le.extend_from_slice(&u.to_le_bytes());
+    }
+    let utf16_err = parse_xml_bytes_with_options(&utf16le, &tight_opts).unwrap_err();
+    match utf16_err {
+        FormatError::XmlParse { offset, .. } => {
+            assert!(offset < utf16_close_off, "expected UTF-16LE incremental abort before closing tag at {utf16_close_off}, aborted at {offset}");
+        }
+        other => panic!("expected XmlParse on UTF-16LE tight max_dom_bytes, got {other:?}"),
+    }
+}

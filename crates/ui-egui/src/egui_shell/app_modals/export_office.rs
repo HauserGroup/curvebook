@@ -1,7 +1,8 @@
 //! Compact `FormCtx` modals for PowerPoint (`.pptx`) and Word (`.docx`) export (`R17.9`).
 
-use curvebook_doc::{ResultStatus, SheetId};
-use egui::{Context, Key};
+use curvebook_doc::{ProjectDocument, ResultStatus, SheetId};
+use egui::{Context, Key, Ui};
+use serde_json::Value;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{DocxMethodsScopeChoice, ExportDocxState, OoxmlVectorMode, PptxSlideSizeChoice};
@@ -22,6 +23,131 @@ fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorM
     ]
 }
 
+fn build_renderable_check_items<'a>(doc: &ProjectDocument, selected: &[SheetId], id_prefix: &str) -> Vec<CheckItem<'a, SheetId>> {
+    let mut items: Vec<CheckItem<'a, SheetId>> = Vec::with_capacity(doc.graph_sheets.len() + doc.layout_sheets.len());
+    for g in &doc.graph_sheets {
+        let checked = selected.contains(&g.id);
+        let label = if g.title.trim().is_empty() { g.id.as_str().to_owned() } else { g.title.clone() };
+        items.push(CheckItem::new(format!("{id_prefix}.{}", g.id.as_str()), label, checked, g.id.clone()));
+    }
+    for l in &doc.layout_sheets {
+        let checked = selected.contains(&l.id);
+        let label = if l.title.trim().is_empty() { l.id.as_str().to_owned() } else { l.title.clone() };
+        items.push(CheckItem::new(format!("{id_prefix}.{}", l.id.as_str()), label, checked, l.id.clone()));
+    }
+    items
+}
+
+struct OfficeExportModalSpec<'a> {
+    modal_widget_id: &'static str,
+    scroll_id: &'static str,
+    title: &'a str,
+    width_pt: f32,
+    can_export: bool,
+    disabled_reason: Option<&'a str>,
+    export_command_id: &'static str,
+    commit_params: Value,
+}
+
+fn render_office_export_modal(
+    ctx: &Context,
+    locale: &str,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+    spec: OfficeExportModalSpec<'_>,
+    render_body: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut PendingUiIntents, f32),
+) -> AppModalFrameReport {
+    let (inner_w, max_h, body_w) = modal_bounds(ctx, spec.width_pt);
+
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    }
+
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let can_export = spec.can_export;
+    let export_command_id = spec.export_command_id;
+    let commit_params = spec.commit_params;
+
+    let capture = show_scrolled_modal(
+        ctx,
+        meta,
+        ScrolledModalCfg {
+            tokens,
+            modal_id: egui::Id::unique(("egui_shell_app_modal", spec.modal_widget_id)),
+            scroll_id: spec.scroll_id,
+            widget_id: spec.modal_widget_id,
+            title: spec.title,
+            inner_w,
+            max_h,
+            body_w,
+            body_max_h: (max_h - 112.0).max(110.0),
+            footer_separator: true,
+        },
+        intents,
+        |_, _, _| {},
+        |ui, meta, intents| render_body(ui, meta, intents, body_w),
+        |ui, meta, intents| {
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let export_lbl = tr(locale, "btn.export");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[],
+                &[cancel_lbl, export_lbl],
+                tokens,
+                intents,
+                |_, _, _| {},
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                    }
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.ok",
+                            label: export_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: can_export,
+                            disabled_reason: spec.disabled_reason,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push_engine(export_command_id, commit_params.clone());
+                        intents.push(UiIntent::CloseAllModals);
+                    }
+                },
+            );
+        },
+    );
+
+    if can_export && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+        intents.push_engine(export_command_id, commit_params);
+        intents.push(UiIntent::CloseAllModals);
+    }
+
+    report_from_capture(capture)
+}
+
 // ============================================================================
 // Export PowerPoint (.pptx) Modal
 // ============================================================================
@@ -35,50 +161,31 @@ pub(super) fn render_export_pptx_modal(
 ) -> AppModalFrameReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
-    let title = tr(locale, "export.pptx.title");
-    let (inner_w, max_h, body_w) = modal_bounds(ctx, 560.0);
-
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    }
-
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let can_export = app.canvas_dialogs.export_pptx.can_export(doc);
 
-    let capture = show_scrolled_modal(
+    render_office_export_modal(
         ctx,
+        locale,
+        tokens,
         meta,
-        ScrolledModalCfg {
-            tokens,
-            modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.export_pptx")),
-            scroll_id: "app_modal.export_pptx.scroll",
-            widget_id: "dialog.export_pptx",
-            title,
-            inner_w,
-            max_h,
-            body_w,
-            body_max_h: (max_h - 112.0).max(110.0),
-            footer_separator: true,
-        },
         intents,
-        |_, _, _| {},
-        |ui, meta, intents| {
+        OfficeExportModalSpec {
+            modal_widget_id: "dialog.export_pptx",
+            scroll_id: "app_modal.export_pptx.scroll",
+            title: tr(locale, "export.pptx.title"),
+            width_pt: 560.0,
+            can_export,
+            disabled_reason: (!can_export).then(|| tr(locale, "export.pptx.need_selection")),
+            export_command_id: "export.pptx",
+            commit_params: app.canvas_dialogs.export_pptx.commit_params(doc),
+        },
+        |ui, meta, intents, _body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             let mut draft = app.canvas_dialogs.export_pptx.clone();
             let mut dirty = false;
 
             form.section_title(tr(locale, "export.pptx.slides_section"));
-            let mut items: Vec<CheckItem<'_, SheetId>> = Vec::new();
-            for g in &doc.graph_sheets {
-                let checked = draft.selected_sheet_ids.contains(&g.id);
-                let label = if g.title.trim().is_empty() { g.id.as_str().to_owned() } else { g.title.clone() };
-                items.push(CheckItem::new(format!("export_pptx.sheet.{}", g.id.as_str()), label, checked, g.id.clone()));
-            }
-            for l in &doc.layout_sheets {
-                let checked = draft.selected_sheet_ids.contains(&l.id);
-                let label = if l.title.trim().is_empty() { l.id.as_str().to_owned() } else { l.title.clone() };
-                items.push(CheckItem::new(format!("export_pptx.sheet.{}", l.id.as_str()), label, checked, l.id.clone()));
-            }
+            let items = build_renderable_check_items(doc, &draft.selected_sheet_ids, "export_pptx.sheet");
             if items.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "nav.disabled_need_graph_or_layout")).color(tokens.text_muted));
             } else {
@@ -136,59 +243,7 @@ pub(super) fn render_export_pptx_modal(
                 intents.push(UiIntent::UpdateExportPptxState(Box::new(draft)));
             }
         },
-        |ui, meta, intents| {
-            let cancel_lbl = tr(locale, "btn.cancel");
-            let export_lbl = tr(locale, "btn.export");
-            let disabled_reason = (!can_export).then(|| tr(locale, "export.pptx.need_selection"));
-            render_trailing_modal_footer(
-                ui,
-                meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
-                intents,
-                |_, _, _| {},
-                |ui, meta, intents| {
-                    if app_button(
-                        ui,
-                        meta,
-                        AppBtn {
-                            widget_id: "modal.cancel",
-                            label: cancel_lbl,
-                            command_id: None,
-                            selected: false,
-                            enabled: true,
-                            disabled_reason: None,
-                        },
-                        tokens,
-                    )
-                    .clicked()
-                    {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                    if app_button(
-                        ui,
-                        meta,
-                        AppBtn { widget_id: "modal.ok", label: export_lbl, command_id: None, selected: true, enabled: can_export, disabled_reason },
-                        tokens,
-                    )
-                    .clicked()
-                    {
-                        intents.push_engine("export.pptx", app.canvas_dialogs.export_pptx.commit_params(doc));
-                        intents.push(UiIntent::CloseAllModals);
-                    }
-                },
-            );
-        },
-    );
-
-    if can_export && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-        intents.push_engine("export.pptx", app.canvas_dialogs.export_pptx.commit_params(doc));
-        intents.push(UiIntent::CloseAllModals);
-    }
-
-    report_from_capture(capture)
+    )
 }
 
 // ============================================================================
@@ -204,34 +259,25 @@ pub(super) fn render_export_docx_modal(
 ) -> AppModalFrameReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
-    let title = tr(locale, "export.docx.title");
-    let (inner_w, max_h, body_w) = modal_bounds(ctx, 580.0);
-
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    }
-
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let can_export = app.canvas_dialogs.export_docx.can_export(doc);
 
-    let capture = show_scrolled_modal(
+    render_office_export_modal(
         ctx,
+        locale,
+        tokens,
         meta,
-        ScrolledModalCfg {
-            tokens,
-            modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.export_docx")),
-            scroll_id: "app_modal.export_docx.scroll",
-            widget_id: "dialog.export_docx",
-            title,
-            inner_w,
-            max_h,
-            body_w,
-            body_max_h: (max_h - 112.0).max(110.0),
-            footer_separator: true,
-        },
         intents,
-        |_, _, _| {},
-        |ui, meta, intents| {
+        OfficeExportModalSpec {
+            modal_widget_id: "dialog.export_docx",
+            scroll_id: "app_modal.export_docx.scroll",
+            title: tr(locale, "export.docx.title"),
+            width_pt: 580.0,
+            can_export,
+            disabled_reason: (!can_export).then(|| tr(locale, "export.docx.need_selection")),
+            export_command_id: "export.docx",
+            commit_params: app.canvas_dialogs.export_docx.commit_params(doc),
+        },
+        |ui, meta, intents, body_w| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             let mut draft = app.canvas_dialogs.export_docx.clone();
             let mut dirty = false;
@@ -251,17 +297,7 @@ pub(super) fn render_export_docx_modal(
 
             form.ui.add_space(10.0);
             form.section_title(tr(locale, "export.docx.figures_section"));
-            let mut fig_items: Vec<CheckItem<'_, SheetId>> = Vec::new();
-            for g in &doc.graph_sheets {
-                let checked = draft.selected_figure_ids.contains(&g.id);
-                let label = if g.title.trim().is_empty() { g.id.as_str().to_owned() } else { g.title.clone() };
-                fig_items.push(CheckItem::new(format!("export_docx.figure.{}", g.id.as_str()), label, checked, g.id.clone()));
-            }
-            for l in &doc.layout_sheets {
-                let checked = draft.selected_figure_ids.contains(&l.id);
-                let label = if l.title.trim().is_empty() { l.id.as_str().to_owned() } else { l.title.clone() };
-                fig_items.push(CheckItem::new(format!("export_docx.figure.{}", l.id.as_str()), label, checked, l.id.clone()));
-            }
+            let fig_items = build_renderable_check_items(doc, &draft.selected_figure_ids, "export_docx.figure");
             if fig_items.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "export.docx.no_figures")).color(tokens.text_muted));
             } else {
@@ -347,57 +383,5 @@ pub(super) fn render_export_docx_modal(
                 intents.push(UiIntent::UpdateExportDocxState(Box::new(draft)));
             }
         },
-        |ui, meta, intents| {
-            let cancel_lbl = tr(locale, "btn.cancel");
-            let export_lbl = tr(locale, "btn.export");
-            let disabled_reason = (!can_export).then(|| tr(locale, "export.docx.need_selection"));
-            render_trailing_modal_footer(
-                ui,
-                meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
-                intents,
-                |_, _, _| {},
-                |ui, meta, intents| {
-                    if app_button(
-                        ui,
-                        meta,
-                        AppBtn {
-                            widget_id: "modal.cancel",
-                            label: cancel_lbl,
-                            command_id: None,
-                            selected: false,
-                            enabled: true,
-                            disabled_reason: None,
-                        },
-                        tokens,
-                    )
-                    .clicked()
-                    {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                    if app_button(
-                        ui,
-                        meta,
-                        AppBtn { widget_id: "modal.ok", label: export_lbl, command_id: None, selected: true, enabled: can_export, disabled_reason },
-                        tokens,
-                    )
-                    .clicked()
-                    {
-                        intents.push_engine("export.docx", app.canvas_dialogs.export_docx.commit_params(doc));
-                        intents.push(UiIntent::CloseAllModals);
-                    }
-                },
-            );
-        },
-    );
-
-    if can_export && !wants_kb_before && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-        intents.push_engine("export.docx", app.canvas_dialogs.export_docx.commit_params(doc));
-        intents.push(UiIntent::CloseAllModals);
-    }
-
-    report_from_capture(capture)
+    )
 }

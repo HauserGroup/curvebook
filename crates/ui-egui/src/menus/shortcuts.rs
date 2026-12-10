@@ -82,9 +82,19 @@ pub struct ShortcutExecution {
 }
 
 /// Registry mapping stable command IDs to customizable key combinations with conflict detection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct ShortcutRegistry {
     bindings: BTreeMap<String, ShortcutBinding>,
+    /// Monotonic mutation counter bumped on every binding change (`CB-346`).
+    /// Excluded from `Serialize`/`Deserialize` and `PartialEq` so snapshot/wire equality is preserved.
+    #[serde(skip, default)]
+    revision: u64,
+}
+
+impl PartialEq for ShortcutRegistry {
+    fn eq(&self, other: &Self) -> bool {
+        self.bindings == other.bindings
+    }
 }
 
 impl Default for ShortcutRegistry {
@@ -148,7 +158,13 @@ impl ShortcutRegistry {
                 },
             );
         }
-        Self { bindings }
+        Self { bindings, revision: 0 }
+    }
+
+    /// Monotonic mutation revision bumped whenever shortcut bindings change (`CB-346`).
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Number of commands tracked in the registry.
@@ -240,6 +256,7 @@ impl ShortcutRegistry {
         }
         if let Some(binding) = self.bindings.get_mut(command_id) {
             binding.active_combo = canonical;
+            self.revision = self.revision.wrapping_add(1);
         }
         Ok(())
     }
@@ -257,6 +274,7 @@ impl ShortcutRegistry {
         }
         if let Some(binding) = self.bindings.get_mut(command_id) {
             binding.active_combo = default_combo;
+            self.revision = self.revision.wrapping_add(1);
         }
         Ok(())
     }
@@ -266,6 +284,7 @@ impl ShortcutRegistry {
         for binding in self.bindings.values_mut() {
             binding.active_combo = binding.default_combo.clone();
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Export customized shortcut overrides (excluding unchanged defaults) as JSON.
@@ -745,5 +764,39 @@ mod tests {
         }
         many.push('}');
         assert!(reg.import_overrides_json(&many).is_err());
+    }
+
+    #[test]
+    fn shortcut_registry_revision_tracks_mutations_without_affecting_equality_or_serde() -> Result<(), Box<dyn std::error::Error>> {
+        let baseline = ShortcutRegistry::new();
+        let mut reg = ShortcutRegistry::new();
+        assert_eq!(reg.revision(), 0);
+
+        // Failed mutations must not bump revision.
+        assert!(reg.set_shortcut("nonexistent.cmd", "Ctrl+P").is_err());
+        assert_eq!(reg.revision(), 0);
+        assert!(reg.import_overrides_json("{\"ui.gallery.toggle\":\"Cmd+K\"}").is_err());
+        assert_eq!(reg.revision(), 0);
+
+        reg.set_shortcut("ui.gallery.toggle", "Ctrl+Shift+G")?;
+        let rev_after_set = reg.revision();
+        assert!(rev_after_set > 0);
+
+        reg.reset_shortcut("ui.gallery.toggle")?;
+        let rev_after_reset = reg.revision();
+        assert!(rev_after_reset > rev_after_set);
+        assert_eq!(reg, baseline, "PartialEq must ignore monotonic revision counter");
+
+        let serialized = serde_json::to_value(&reg)?;
+        assert!(serialized.get("revision").is_none(), "revision must remain #[serde(skip)]");
+
+        let _ = reg.import_overrides_json(r#"{"ui.gallery.toggle":"Ctrl+Shift+G"}"#)?;
+        let rev_after_import = reg.revision();
+        assert!(rev_after_import > rev_after_reset);
+
+        reg.reset_all();
+        assert!(reg.revision() > rev_after_import);
+        assert_eq!(reg, baseline);
+        Ok(())
     }
 }

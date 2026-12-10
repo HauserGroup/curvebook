@@ -668,6 +668,69 @@ mod output_file_atomic_policy {
     }
 
     #[test]
+    fn read_binary_file_and_if_exists_enforce_path_policy() -> TestResult {
+        let (dir, outside_dir) = (TempDir::try_new("read-bin-policy")?, TempDir::try_new("read-bin-outside")?);
+        let inside_file = dir.child("inside.bin");
+        let outside_file = outside_dir.child("secret.bin");
+        let nested_dir = dir.child("subdir");
+        fs::create_dir_all(&nested_dir)?;
+        fs::write(&inside_file, b"hello-inside")?;
+        fs::write(&outside_file, b"secret-outside")?;
+
+        // 1. Unconstrained: reads existing, returns Ok(None) on missing, enforces cap & regular-file/input checks.
+        let unc = ExternalPathPolicy::Unconstrained;
+        assert_eq!(unc.read_binary_file(&inside_file.to_string_lossy(), "blob", 64)?, b"hello-inside");
+        assert_eq!(unc.read_binary_file_if_exists(&inside_file.to_string_lossy(), "blob", 64)?, Some(b"hello-inside".to_vec()));
+        assert_eq!(unc.read_binary_file_if_exists(&dir.child("missing.bin").to_string_lossy(), "blob", 64)?, None);
+        assert_eq!(unc.read_binary_file(&dir.child("missing.bin").to_string_lossy(), "blob", 64).expect_err("missing").code, ErrorCode::IoError);
+        assert_eq!(unc.read_binary_file(&inside_file.to_string_lossy(), "blob", 4).expect_err("cap").code, ErrorCode::ResourceLimit);
+        assert_eq!(unc.read_binary_file_if_exists(&inside_file.to_string_lossy(), "blob", 4).expect_err("cap").code, ErrorCode::ResourceLimit);
+        assert_eq!(unc.read_binary_file(&nested_dir.to_string_lossy(), "blob", 64).expect_err("dir").code, ErrorCode::BadInput);
+        assert_eq!(unc.read_binary_file_if_exists(&nested_dir.to_string_lossy(), "blob", 64).expect_err("dir").code, ErrorCode::BadInput);
+        assert_eq!(unc.read_binary_file("bad\0path", "blob", 64).expect_err("nul").code, ErrorCode::BadInput);
+        assert_eq!(unc.read_binary_file_if_exists("   ", "blob", 64).expect_err("blank").code, ErrorCode::BadInput);
+
+        // 2. RejectExternal: both methods fail closed with PathEscape (for existing and missing paths).
+        let rej = ExternalPathPolicy::RejectExternal;
+        assert_eq!(rej.read_binary_file(&inside_file.to_string_lossy(), "blob", 64).expect_err("reject read").code, ErrorCode::PathEscape);
+        assert_eq!(
+            rej.read_binary_file_if_exists(&inside_file.to_string_lossy(), "blob", 64).expect_err("reject read_if_exists").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            rej.read_binary_file_if_exists(&dir.child("missing.bin").to_string_lossy(), "blob", 64).expect_err("reject missing").code,
+            ErrorCode::PathEscape
+        );
+
+        // 3. Workdir: allows contained reads, returns Ok(None) on missing contained file, blocks traversal & outside paths.
+        let wd = ExternalPathPolicy::workdir(&dir.path)?;
+        assert_eq!(wd.read_binary_file("inside.bin", "blob", 64)?, b"hello-inside");
+        assert_eq!(wd.read_binary_file_if_exists("inside.bin", "blob", 64)?, Some(b"hello-inside".to_vec()));
+        assert_eq!(wd.read_binary_file_if_exists("absent/nested.bin", "blob", 64)?, None);
+        assert_eq!(wd.read_binary_file("../secret.bin", "blob", 64).expect_err("traversal read").code, ErrorCode::PathEscape);
+        assert_eq!(wd.read_binary_file_if_exists("../secret.bin", "blob", 64).expect_err("traversal if_exists").code, ErrorCode::PathEscape);
+        assert_eq!(wd.read_binary_file(&outside_file.to_string_lossy(), "blob", 64).expect_err("outside abs read").code, ErrorCode::PathEscape);
+        assert_eq!(
+            wd.read_binary_file_if_exists(&outside_file.to_string_lossy(), "blob", 64).expect_err("outside abs if_exists").code,
+            ErrorCode::PathEscape
+        );
+
+        // 4. Workdir blocks escaping symlinks (both existing target and dangling outside target).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside_file, dir.child("escape_link.bin"))?;
+            symlink(outside_dir.child("nonexistent.bin"), dir.child("dangling_escape.bin"))?;
+            assert_eq!(wd.read_binary_file("escape_link.bin", "blob", 64).expect_err("symlink read").code, ErrorCode::PathEscape);
+            assert_eq!(wd.read_binary_file_if_exists("escape_link.bin", "blob", 64).expect_err("symlink if_exists").code, ErrorCode::PathEscape);
+            assert_eq!(wd.read_binary_file("dangling_escape.bin", "blob", 64).expect_err("dangling read").code, ErrorCode::PathEscape);
+            assert_eq!(wd.read_binary_file_if_exists("dangling_escape.bin", "blob", 64).expect_err("dangling if_exists").code, ErrorCode::PathEscape);
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn write_guard_refuses_external_modification_cross_format_overwrite_and_readonly() -> TestResult {
         let dir = TempDir::try_new("write-guard-engine")?;
         let project_path = dir.child("shared.curvebook");
@@ -1517,5 +1580,398 @@ mod unpacked_dir_size_accounting_bounds {
 
         let entries_err = dir_size_bytes(&wide_unpacked).expect_err("dir_size_bytes must enforce MAX_DIR_SIZE_ENTRIES");
         assert_eq!(entries_err.code, ErrorCode::ResourceLimit);
+    }
+
+    #[test]
+    fn single_pass_open_and_save_fingerprints_match_and_avoid_redundant_disk_hash() {
+        use curvebook_engine::{ExternalPathPolicy, Session, capture_project_fingerprint};
+
+        use crate::common::{TempWorkspace, ok_cmd};
+
+        let ws = TempWorkspace::new("single-pass-fp");
+        let packed_abs = ws.workdir.join("study.curvebook");
+        let unpacked_abs = ws.workdir.join("study.curvebook.d");
+
+        // 1. Save & open both packed and unpacked under Unconstrained and Workdir policies:
+        //    installed single-pass fingerprints must match `capture_project_fingerprint` bit-for-bit.
+        let mut writer = Session::new();
+        ok_cmd(&mut writer, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut writer, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }));
+        ok_cmd(&mut writer, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        let packed_disk_fp = capture_project_fingerprint(&packed_abs, false).expect("packed fp on disk");
+        assert_eq!(writer.file_fingerprint(), Some(&packed_disk_fp));
+
+        ok_cmd(&mut writer, "project.save", json!({ "path": unpacked_abs.to_string_lossy() }));
+        let unpacked_disk_fp = capture_project_fingerprint(&unpacked_abs, true).expect("unpacked fp on disk");
+        assert_eq!(writer.file_fingerprint(), Some(&unpacked_disk_fp));
+
+        for (policy, packed_arg, unpacked_arg) in [
+            (ExternalPathPolicy::Unconstrained, packed_abs.to_string_lossy().into_owned(), unpacked_abs.to_string_lossy().into_owned()),
+            (ExternalPathPolicy::workdir(&ws.workdir).expect("workdir"), String::from("study.curvebook"), String::from("study.curvebook.d")),
+        ] {
+            let mut s_packed = Session::new().with_path_policy(policy.clone());
+            ok_cmd(&mut s_packed, "project.open", json!({ "path": packed_arg }));
+            assert!(!s_packed.is_dirty());
+            assert_eq!(s_packed.file_fingerprint(), Some(&packed_disk_fp));
+
+            let mut s_unpacked = Session::new().with_path_policy(policy);
+            ok_cmd(&mut s_unpacked, "project.open", json!({ "path": unpacked_arg }));
+            assert!(!s_unpacked.is_dirty());
+            assert_eq!(s_unpacked.file_fingerprint(), Some(&unpacked_disk_fp));
+        }
+
+        // 2. Deterministic proof of zero redundant disk read/hash (`AUD-10` / `CB-272`):
+        //    overwrite disk with v2, then install v1's fingerprint directly via `set_file_path_with_fingerprint`.
+        //    If the setter touched disk, it would overwrite v1's fingerprint with v2's (or `None` on missing path).
+        ok_cmd(&mut writer, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 }));
+        ok_cmd(&mut writer, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        let packed_v2_fp = capture_project_fingerprint(&packed_abs, false).expect("v2 fp");
+        assert_ne!(packed_v2_fp, packed_disk_fp);
+
+        let mut pinned = Session::new();
+        pinned.set_file_path_with_fingerprint(Some(packed_abs.clone()), Some(packed_disk_fp.clone()), true);
+        assert!(!pinned.is_dirty());
+        assert_eq!(pinned.file_fingerprint(), Some(&packed_disk_fp), "must install provided fingerprint without rereading disk");
+
+        // Saving with the pinned stale v1 fingerprint against v2 on disk must detect external modification.
+        let conflict = pinned.execute("project.save", json!({ "path": packed_abs.to_string_lossy() })).expect_err("stale fp must conflict");
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+        assert_eq!(conflict.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+
+        // Passing a missing path alongside Some(fp) also preserves `fp` verbatim without probing disk.
+        let nonexistent = ws.workdir.join("never_created.curvebook");
+        pinned.set_file_path_with_fingerprint(Some(nonexistent), Some(packed_disk_fp.clone()), true);
+        assert_eq!(pinned.file_fingerprint(), Some(&packed_disk_fp));
+    }
+
+    #[test]
+    fn concurrent_unpacked_engine_saves_and_external_modification_detection_across_policies() {
+        use std::sync::{Arc, Barrier};
+
+        use curvebook_engine::{ExternalPathPolicy, Session};
+
+        use crate::common::{TempWorkspace, ok_cmd};
+
+        let ws = TempWorkspace::new("concurrent-unpacked-engine");
+        let packed_abs = ws.workdir.join("race.curvebook");
+        let unpacked_abs = ws.workdir.join("race.curvebook.d");
+
+        let mut seed = Session::new();
+        ok_cmd(&mut seed, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data", "kind": "column", "rows": 2, "cols": 1 }));
+        ok_cmd(&mut seed, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": unpacked_abs.to_string_lossy() }));
+
+        // 1. Under Workdir containment, open v1 -> external writer replaces packed & unpacked -> save conflicts without clobbering v2.
+        let wd_policy = ExternalPathPolicy::workdir(&ws.workdir).expect("workdir");
+        let mut wd_packed = Session::new().with_path_policy(wd_policy.clone());
+        ok_cmd(&mut wd_packed, "project.open", json!({ "path": "race.curvebook" }));
+        let mut wd_unpacked = Session::new().with_path_policy(wd_policy);
+        ok_cmd(&mut wd_unpacked, "project.open", json!({ "path": "race.curvebook.d" }));
+
+        ok_cmd(&mut seed, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 222.0 }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": packed_abs.to_string_lossy() }));
+        ok_cmd(&mut seed, "project.save", json!({ "path": unpacked_abs.to_string_lossy() }));
+        let packed_v2_bytes = fs::read(&packed_abs).unwrap();
+        let unpacked_v2_doc = fs::read(unpacked_abs.join("document.json")).unwrap();
+
+        ok_cmd(&mut wd_packed, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 333.0 }));
+        let err_p = wd_packed.execute("project.save", json!({ "path": "race.curvebook" })).expect_err("packed race must conflict");
+        assert_eq!(err_p.code, ErrorCode::Conflict);
+        assert_eq!(err_p.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert_eq!(fs::read(&packed_abs).unwrap(), packed_v2_bytes);
+
+        ok_cmd(&mut wd_unpacked, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 444.0 }));
+        let err_u = wd_unpacked.execute("project.save", json!({ "path": "race.curvebook.d" })).expect_err("unpacked race must conflict");
+        assert_eq!(err_u.code, ErrorCode::Conflict);
+        assert_eq!(err_u.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert_eq!(fs::read(unpacked_abs.join("document.json")).unwrap(), unpacked_v2_doc);
+
+        // 2. Concurrent engine unpacked saves targeting the same `.curvebook.d` serialize cleanly via per-directory write lock.
+        let target_str = Arc::new(unpacked_abs.to_string_lossy().into_owned());
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for tid in 0_usize..4 {
+            let p = Arc::clone(&target_str);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let mut s = Session::new();
+                ok_cmd(&mut s, "project.new", json!({ "title": format!("Thread {tid}") }));
+                ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": format!("d_{tid}"), "title": "T", "kind": "column", "rows": 2, "cols": 1 }));
+                ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": format!("d_{tid}"), "row": 0, "col": 0, "value": (tid + 1) as f64 }));
+                b.wait();
+                for _ in 0..3 {
+                    s.execute("project.save", json!({ "path": p.as_str(), "overwrite": true }))?;
+                }
+                Ok::<(), curvebook_engine::EngineError>(())
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread must not panic").expect("concurrent engine unpacked save must succeed");
+        }
+        assert!(!unpacked_abs.join(".curvebook.tx").exists());
+        let mut verify = Session::new();
+        ok_cmd(&mut verify, "project.open", json!({ "path": unpacked_abs.to_string_lossy() }));
+        assert!(verify.file_fingerprint().is_some());
+    }
+
+    #[test]
+    fn workdir_confined_format_and_write_guard_helpers_reject_symlink_escapes_and_toctou_swaps() {
+        use curvebook_doc::{CURRENT_SCHEMA_VERSION, ProjectDocument};
+        use curvebook_format::{ZipWriter, save_project_bytes, save_project_file, save_project_unpacked_dir};
+
+        use crate::common::TempWorkspace;
+
+        let ws = TempWorkspace::new("cb308-confined-helpers");
+        let sub = ws.workdir.join("sub");
+        fs::create_dir_all(sub.join("plain_dir")).unwrap();
+
+        let doc = ProjectDocument::new("Confined Study").expect("doc");
+        save_project_file(&sub.join("valid.curvebook"), &doc).expect("save valid archive");
+        save_project_unpacked_dir(&doc, &sub.join("valid.curvebook.d")).expect("save valid unpacked");
+        fs::write(sub.join("data.csv"), "X,Y\n1,10\n2,20\n").unwrap();
+        fs::write(sub.join("disguised.csv"), save_project_bytes(&doc).expect("archive bytes")).unwrap();
+
+        let future_manifest = format!(r#"{{"format_magic":"curvebook-archive","schema_version":{}}}"#, CURRENT_SCHEMA_VERSION + 1);
+        let mut zip = ZipWriter::new();
+        zip.add_file("manifest.json", future_manifest.as_bytes().to_vec()).expect("add manifest");
+        fs::write(sub.join("newer.curvebook"), zip.finish().expect("finish zip")).unwrap();
+        fs::create_dir_all(sub.join("newer.curvebook.d")).unwrap();
+        fs::write(sub.join("newer.curvebook.d/manifest.json"), &future_manifest).unwrap();
+
+        assert_confined_helpers_allow_valid_subpaths(&ws.workdir);
+        assert_confined_helpers_reject_external_policy();
+
+        #[cfg(unix)]
+        assert_confined_helpers_reject_symlinks_and_toctou(&ws.workdir, &ws.outside, &doc);
+    }
+
+    fn assert_confined_helpers_allow_valid_subpaths(workdir: &std::path::Path) {
+        use curvebook_engine::services::{
+            import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy,
+            resolve_project_save_exporter_with_policy,
+        };
+        use curvebook_engine::{ExternalPathPolicy, WriteTargetKind};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions, ImportPayload};
+
+        let wd = ExternalPathPolicy::workdir(workdir).expect("workdir policy");
+        let reg = FormatRegistry::default_registry();
+
+        assert!(wd.is_dir("sub/plain_dir").expect("is_dir plain"));
+        assert!(!wd.is_dir("sub/data.csv").expect("is_dir file"));
+        assert!(!wd.is_dir("sub/missing.csv").expect("is_dir missing"));
+        assert!(wd.is_unpacked_project_dir("sub/valid.curvebook.d").expect("unpacked dir"));
+        assert!(!wd.is_unpacked_project_dir("sub/plain_dir").expect("plain not unpacked"));
+        assert!(wd.is_unpacked_project_path("sub/new_target.curvebook.d").expect("suffix path"));
+
+        assert!(wd.ensure_existing_archive_not_newer("sub/valid.curvebook").is_ok());
+        assert!(wd.ensure_existing_archive_not_newer("sub/missing.curvebook").is_ok());
+        assert_eq!(wd.ensure_existing_archive_not_newer("sub/newer.curvebook").expect_err("newer archive").code, ErrorCode::UnsupportedVersion);
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer("sub/newer.curvebook.d", true).expect_err("newer unpacked").code,
+            ErrorCode::UnsupportedVersion
+        );
+
+        assert_eq!(
+            wd.guard_non_project_write_target("sub/disguised.csv", WriteTargetKind::Export("csv"), None).expect_err("disguised archive").code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sub/valid.curvebook.d", WriteTargetKind::Export("csv"), None).expect_err("unpacked overwrite").code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sub/valid.curvebook", WriteTargetKind::TemplateArchive, None).expect_err("template over project").code,
+            ErrorCode::BadInput
+        );
+        assert!(wd.guard_non_project_write_target("sub/fresh.csv", WriteTargetKind::Export("csv"), None).is_ok());
+
+        let imp_unpacked = resolve_open_importer_with_policy(&wd, &reg, None, "sub/valid.curvebook.d", true).expect("resolve unpacked");
+        assert_eq!(imp_unpacked.descriptor().id, "curvebook.d");
+        let (unpacked_payload, unpacked_bytes) =
+            import_registered_path_with_policy(&wd, imp_unpacked, "sub/valid.curvebook.d", &ImportOptions::default()).expect("import unpacked");
+        assert!(unpacked_bytes.is_none() && matches!(unpacked_payload, ImportPayload::Report(_)));
+
+        let imp_csv = resolve_open_importer_with_policy(&wd, &reg, None, "sub/data.csv", true).expect("resolve csv");
+        assert_eq!(imp_csv.descriptor().id, "csv");
+        let (_, csv_bytes) = import_registered_path_with_policy(&wd, imp_csv, "sub/data.csv", &ImportOptions::default()).expect("import csv");
+        assert!(csv_bytes.is_some());
+
+        assert_eq!(
+            resolve_project_save_exporter_with_policy(&wd, &reg, None, "sub/valid.curvebook.d").expect("save unpacked").descriptor().id,
+            "curvebook.d"
+        );
+        assert_eq!(
+            resolve_project_save_exporter_with_policy(&wd, &reg, None, "sub/plain_dir").err().expect("plain dir save").code,
+            ErrorCode::BadInput
+        );
+
+        let (loaded_unpacked, bytes_u) = load_project_with_policy(&wd, "sub/valid.curvebook.d", false, None).expect("load unpacked");
+        assert_eq!(loaded_unpacked.format_tag, "curvebook.d");
+        assert!(bytes_u > 0);
+        let (loaded_csv, bytes_c) = load_project_with_policy(&wd, "sub/data.csv", true, None).expect("load csv");
+        assert_eq!(loaded_csv.format_tag, "csv");
+        assert!(bytes_c > 0);
+        assert_eq!(load_project_with_policy(&wd, "sub/data.csv", false, None).expect_err("csv rejected").code, ErrorCode::UnsupportedFormat);
+    }
+
+    fn assert_confined_helpers_reject_external_policy() {
+        use curvebook_engine::services::{import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy};
+        use curvebook_engine::{ExternalPathPolicy, WriteTargetKind};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions};
+
+        let reject = ExternalPathPolicy::RejectExternal;
+        let reg = FormatRegistry::default_registry();
+        let imp_unpacked = reg.importer_by_format("curvebook.d").expect("unpacked importer");
+
+        assert_eq!(reject.is_dir("sub/plain_dir").expect_err("reject is_dir").code, ErrorCode::PathEscape);
+        assert_eq!(reject.is_unpacked_project_path("sub/valid.curvebook.d").expect_err("reject unpacked").code, ErrorCode::PathEscape);
+        assert_eq!(reject.ensure_existing_archive_not_newer("sub/valid.curvebook").expect_err("reject newer").code, ErrorCode::PathEscape);
+        assert_eq!(
+            reject.guard_non_project_write_target("sub/fresh.csv", WriteTargetKind::Export("csv"), None).expect_err("reject guard").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            resolve_open_importer_with_policy(&reject, &reg, None, "sub/data.csv", true).err().expect("reject imp").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(&reject, imp_unpacked, "sub/valid.curvebook.d", &ImportOptions::default())
+                .expect_err("reject import")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(load_project_with_policy(&reject, "sub/valid.curvebook", false, None).expect_err("reject load").code, ErrorCode::PathEscape);
+    }
+
+    #[cfg(unix)]
+    fn assert_confined_helpers_reject_symlinks_and_toctou(
+        workdir: &std::path::Path,
+        outside: &std::path::Path,
+        doc: &curvebook_doc::ProjectDocument,
+    ) {
+        use std::os::unix::fs::symlink;
+
+        use curvebook_engine::services::{
+            import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy,
+            resolve_project_save_exporter_with_policy,
+        };
+        use curvebook_engine::{ExternalPathPolicy, WriteTargetKind};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions};
+        use curvebook_format::{save_project_file, save_project_unpacked_dir};
+
+        let outside_dir = outside.join("outside_dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside_archive = outside.join("secret.curvebook");
+        let outside_unpacked = outside.join("secret.curvebook.d");
+        let outside_csv = outside.join("secret.csv");
+        save_project_file(&outside_archive, doc).expect("save outside archive");
+        save_project_unpacked_dir(doc, &outside_unpacked).expect("save outside unpacked");
+        fs::write(&outside_csv, "X,Y\n9,999\n").unwrap();
+
+        symlink(&outside_archive, workdir.join("sym_archive.curvebook")).unwrap();
+        symlink(&outside_unpacked, workdir.join("sym_unpacked.curvebook.d")).unwrap();
+        symlink(&outside_csv, workdir.join("sym_csv.csv")).unwrap();
+        symlink(&outside_dir, workdir.join("sym_dir")).unwrap();
+        symlink(outside, workdir.join("sym_parent")).unwrap();
+
+        let wd = ExternalPathPolicy::workdir(workdir).expect("workdir policy");
+        let reg = FormatRegistry::default_registry();
+        let imp_unpacked = reg.importer_by_format("curvebook.d").expect("unpacked importer");
+        let imp_csv = reg.importer_by_format("csv").expect("csv importer");
+
+        for esc in ["sym_dir", "sym_unpacked.curvebook.d", "sym_csv.csv", "sym_parent/new.curvebook.d", "../outside/secret.csv"] {
+            assert_eq!(wd.is_dir(esc).expect_err(esc).code, ErrorCode::PathEscape, "is_dir({esc})");
+            assert_eq!(wd.is_unpacked_project_path(esc).expect_err(esc).code, ErrorCode::PathEscape, "is_unpacked_project_path({esc})");
+            assert_eq!(resolve_open_importer_with_policy(&wd, &reg, None, esc, true).err().expect(esc).code, ErrorCode::PathEscape);
+            assert_eq!(resolve_project_save_exporter_with_policy(&wd, &reg, None, esc).err().expect(esc).code, ErrorCode::PathEscape);
+        }
+
+        assert_eq!(wd.ensure_existing_archive_not_newer("sym_archive.curvebook").expect_err("sym archive").code, ErrorCode::PathEscape);
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer("sym_unpacked.curvebook.d", true).expect_err("sym unpacked").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sym_csv.csv", WriteTargetKind::Export("csv"), None).expect_err("sym write guard").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target("sym_parent/out.csv", WriteTargetKind::Export("csv"), None).expect_err("sym parent guard").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(&wd, imp_unpacked, "sym_unpacked.curvebook.d", &ImportOptions::default())
+                .expect_err("sym import unpacked")
+                .code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(&wd, imp_csv, "sym_csv.csv", &ImportOptions::default()).expect_err("sym import csv").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(load_project_with_policy(&wd, "sym_archive.curvebook", false, None).expect_err("sym load archive").code, ErrorCode::PathEscape);
+        assert_eq!(
+            load_project_with_policy(&wd, "sym_unpacked.curvebook.d", false, None).expect_err("sym load unpacked").code,
+            ErrorCode::PathEscape
+        );
+
+        assert_confined_helpers_catch_toctou_swaps(&wd, workdir, &outside_archive, &outside_unpacked, doc);
+    }
+
+    #[cfg(unix)]
+    fn assert_confined_helpers_catch_toctou_swaps(
+        wd: &curvebook_engine::ExternalPathPolicy,
+        workdir: &std::path::Path,
+        outside_archive: &std::path::Path,
+        outside_unpacked: &std::path::Path,
+        doc: &curvebook_doc::ProjectDocument,
+    ) {
+        use std::os::unix::fs::symlink;
+
+        use curvebook_engine::WriteTargetKind;
+        use curvebook_engine::services::{import_registered_path_with_policy, load_project_with_policy, resolve_open_importer_with_policy};
+        use curvebook_format::registry::{FormatRegistry, ImportOptions};
+        use curvebook_format::{save_project_file, save_project_unpacked_dir};
+
+        let reg = FormatRegistry::default_registry();
+        let imp_unpacked = reg.importer_by_format("curvebook.d").expect("unpacked importer");
+
+        // Simulate TOCTOU race: canonicalize valid inside paths first, then swap them to escaping symlinks.
+        let sub = workdir.join("sub");
+        let race_archive = sub.join("race.curvebook");
+        let race_unpacked = sub.join("race.curvebook.d");
+        save_project_file(&race_archive, doc).expect("seed race archive");
+        save_project_unpacked_dir(doc, &race_unpacked).expect("seed race unpacked");
+        let pre_resolved_archive = fs::canonicalize(&race_archive).unwrap().to_string_lossy().into_owned();
+        let pre_resolved_unpacked = fs::canonicalize(&race_unpacked).unwrap().to_string_lossy().into_owned();
+
+        fs::remove_file(&race_archive).unwrap();
+        fs::remove_dir_all(&race_unpacked).unwrap();
+        symlink(outside_archive, &race_archive).unwrap();
+        symlink(outside_unpacked, &race_unpacked).unwrap();
+
+        assert_eq!(
+            resolve_open_importer_with_policy(wd, &reg, None, &pre_resolved_archive, true).err().expect("toctou imp").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            import_registered_path_with_policy(wd, imp_unpacked, &pre_resolved_unpacked, &ImportOptions::default()).expect_err("toctou import").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(load_project_with_policy(wd, &pre_resolved_archive, false, None).expect_err("toctou load archive").code, ErrorCode::PathEscape);
+        assert_eq!(load_project_with_policy(wd, &pre_resolved_unpacked, false, None).expect_err("toctou load unpacked").code, ErrorCode::PathEscape);
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer(&pre_resolved_archive, false).expect_err("toctou newer archive").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.ensure_existing_native_target_not_newer(&pre_resolved_unpacked, true).expect_err("toctou newer unpacked").code,
+            ErrorCode::PathEscape
+        );
+        assert_eq!(
+            wd.guard_non_project_write_target(&pre_resolved_archive, WriteTargetKind::TemplateArchive, None).expect_err("toctou guard").code,
+            ErrorCode::PathEscape
+        );
     }
 }

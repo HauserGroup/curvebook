@@ -31,7 +31,7 @@ use crate::metrics::{
     TrueTypeFont, char_advance_em_with_font, core14_advance_em, effective_span_scale, is_combining_mark, reorder_rich_text_bidi, rich_contains_rtl,
     script_baseline_offset_pt,
 };
-use crate::shaping::{FontFamilyKind, SystemFontSet};
+use crate::shaping::{FontFamilyKind, SystemFontSet, cached_unit_em_outline_for_ttf};
 
 const MAX_TTF_CONTOURS: usize = 256;
 const MAX_TTF_POINTS: usize = 4096;
@@ -326,7 +326,9 @@ fn resolve_combining_mark_outline(
         (placement.pen_x, placement.origin_y, placement.size_pt, 0.36, 0.0)
     };
     if let Some(ttf) = preferred_ttf
-        && let Some(cmds) = outline_ttf_glyph(ttf, ch, placement.pen_x, placement.origin_y, placement.size_pt, span.slope == SpanSlope::Italic)
+        && let Some(gid) = ttf.glyph_id(ch)
+        && let Some(cmds) =
+            outline_ttf_glyph_cached_by_gid(ttf, gid, placement.pen_x, placement.origin_y, placement.size_pt, span.slope == SpanSlope::Italic)
         && !cmds.is_empty()
     {
         return (cmds, placement.pen_x, placement.origin_y);
@@ -382,7 +384,22 @@ pub fn outline_ttf_glyph(
     italic_slant: bool,
 ) -> Option<Vec<GlyphOutlineCmd>> {
     let gid = ttf.glyph_id(ch)?;
-    outline_ttf_glyph_by_gid(ttf, gid, origin_x_pt, origin_y_pt, font_size_pt, italic_slant)
+    outline_ttf_glyph_cached_by_gid(ttf, gid, origin_x_pt, origin_y_pt, font_size_pt, italic_slant)
+}
+
+fn outline_ttf_glyph_cached_by_gid(
+    ttf: &TrueTypeFont<'_>,
+    gid: u16,
+    origin_x_pt: f64,
+    origin_y_pt: f64,
+    font_size_pt: f64,
+    italic_slant: bool,
+) -> Option<Vec<GlyphOutlineCmd>> {
+    if !origin_x_pt.is_finite() || !origin_y_pt.is_finite() || !font_size_pt.is_finite() || font_size_pt <= 0.0 {
+        return None;
+    }
+    let unit_cmds = cached_unit_em_outline_for_ttf(ttf, gid)?;
+    materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, italic_slant)
 }
 
 pub(crate) fn outline_ttf_glyph_unit_em_by_gid(ttf: &TrueTypeFont<'_>, gid: u16) -> Option<Arc<[GlyphOutlineCmd]>> {
@@ -543,7 +560,7 @@ fn build_glyph_commands_with_fonts(
 ) -> (Vec<GlyphOutlineCmd>, f64) {
     if let Some(ttf) = preferred_ttf
         && let Some(gid) = ttf.glyph_id(ch)
-        && let Some(cmds) = outline_ttf_glyph_by_gid(ttf, gid, pen_x, origin_y, glyph_size, slope == SpanSlope::Italic)
+        && let Some(cmds) = outline_ttf_glyph_cached_by_gid(ttf, gid, pen_x, origin_y, glyph_size, slope == SpanSlope::Italic)
         && (!cmds.is_empty() || ch.is_control())
     {
         let adv_em = ttf.advance_em_for_gid(gid).unwrap_or_else(|| core14_advance_em(ch, weight, slope));
@@ -2165,4 +2182,85 @@ fn chain(mut a: Vec<(f64, f64)>, b: Vec<(f64, f64)>, c: Vec<(f64, f64)>) -> Vec<
     a.extend(b);
     a.extend(c);
     a
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{GlyphOutlineCmd, outline_ttf_glyph, outline_ttf_glyph_by_gid, outline_visual_rich_text_rotated_with_fonts_and_ttf};
+    use crate::markup::RichText;
+    use crate::metrics::{TrueTypeFont, build_minimal_truetype_font};
+    use crate::shaping::{SystemFontSet, unit_outline_cache_contains};
+
+    fn assert_cmds_close(actual: &[GlyphOutlineCmd], expected: &[GlyphOutlineCmd]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(expected.iter()) {
+            match (*a, *b) {
+                (GlyphOutlineCmd::MoveTo { x_pt: ax, y_pt: ay }, GlyphOutlineCmd::MoveTo { x_pt: bx, y_pt: by })
+                | (GlyphOutlineCmd::LineTo { x_pt: ax, y_pt: ay }, GlyphOutlineCmd::LineTo { x_pt: bx, y_pt: by }) => {
+                    assert!((ax - bx).abs() <= 1e-11 && (ay - by).abs() <= 1e-11);
+                }
+                (
+                    GlyphOutlineCmd::QuadTo { cx_pt: acx, cy_pt: acy, x_pt: ax, y_pt: ay },
+                    GlyphOutlineCmd::QuadTo { cx_pt: bcx, cy_pt: bcy, x_pt: bx, y_pt: by },
+                ) => {
+                    assert!((acx - bcx).abs() <= 1e-11 && (acy - bcy).abs() <= 1e-11 && (ax - bx).abs() <= 1e-11 && (ay - by).abs() <= 1e-11);
+                }
+                (
+                    GlyphOutlineCmd::CubicTo { c1x_pt: ac1x, c1y_pt: ac1y, c2x_pt: ac2x, c2y_pt: ac2y, x_pt: ax, y_pt: ay },
+                    GlyphOutlineCmd::CubicTo { c1x_pt: bc1x, c1y_pt: bc1y, c2x_pt: bc2x, c2y_pt: bc2y, x_pt: bx, y_pt: by },
+                ) => {
+                    assert!(
+                        (ac1x - bc1x).abs() <= 1e-11
+                            && (ac1y - bc1y).abs() <= 1e-11
+                            && (ac2x - bc2x).abs() <= 1e-11
+                            && (ac2y - bc2y).abs() <= 1e-11
+                            && (ax - bx).abs() <= 1e-11
+                            && (ay - by).abs() <= 1e-11
+                    );
+                }
+                (GlyphOutlineCmd::Close, GlyphOutlineCmd::Close) => {}
+                other => panic!("outline command mismatch: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn preferred_ttf_populates_unit_outline_cache_and_rejects_invalid_inputs_before_lookup() {
+        let bytes = build_minimal_truetype_font();
+        let ttf1 = TrueTypeFont::parse_checked(&bytes).expect("parse ttf1");
+        let ttf2 = TrueTypeFont::parse_checked(&bytes).expect("parse ttf2");
+        assert_ne!(ttf1.cache_id(), 0);
+        assert_ne!(ttf1.cache_id(), ttf2.cache_id(), "each parsed TrueTypeFont must receive a unique monotonic cache_id");
+
+        let gid_a = ttf1.glyph_id('A').expect("gid for A");
+        assert!(!unit_outline_cache_contains(ttf1.cache_id(), gid_a));
+
+        // Non-finite origin and non-positive font size must return None without polluting UNIT_OUTLINE_CACHE.
+        assert!(outline_ttf_glyph(&ttf1, 'A', f64::NAN, 0.0, 12.0, false).is_none());
+        assert!(outline_ttf_glyph(&ttf1, 'A', 0.0, f64::INFINITY, 12.0, false).is_none());
+        assert!(outline_ttf_glyph(&ttf1, 'A', 0.0, 0.0, 0.0, false).is_none());
+        assert!(outline_ttf_glyph(&ttf1, 'A', 0.0, 0.0, -4.0, false).is_none());
+        assert!(!unit_outline_cache_contains(ttf1.cache_id(), gid_a), "invalid inputs must not populate UNIT_OUTLINE_CACHE");
+
+        // Outlining via preferred_ttf populates UNIT_OUTLINE_CACHE and matches direct uncached outlining.
+        let cleanroom = SystemFontSet::cleanroom_only();
+        let outlined = outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("AA"), 10.0, 20.0, 14.0, 0.0, &cleanroom, Some(&ttf1));
+        assert_eq!(outlined.len(), 2);
+        assert!(unit_outline_cache_contains(ttf1.cache_id(), gid_a), "preferred_ttf outline must populate UNIT_OUTLINE_CACHE");
+
+        let direct = outline_ttf_glyph_by_gid(&ttf1, gid_a, 10.0, 20.0, 14.0, false).expect("direct outline");
+        assert_cmds_close(&outlined[0].commands, &direct);
+
+        let cached_italic = outline_ttf_glyph(&ttf1, 'A', 5.0, 30.0, 18.0, true).expect("cached italic outline");
+        let direct_italic = outline_ttf_glyph_by_gid(&ttf1, gid_a, 5.0, 30.0, 18.0, true).expect("direct italic outline");
+        assert_cmds_close(&cached_italic, &direct_italic);
+
+        // SystemFontSet::parsed_face shares face_uid with SystemFontSet::outline_char in UNIT_OUTLINE_CACHE.
+        let fonts = SystemFontSet::from_sfnt_bytes(&[("Minimal", &bytes)]);
+        let parsed = fonts.parsed_face(0).expect("parsed face");
+        let face_gid = parsed.glyph_id('B').expect("gid for B");
+        assert!(!unit_outline_cache_contains(parsed.cache_id(), face_gid));
+        let _ = outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("B"), 0.0, 0.0, 12.0, 0.0, &fonts, None);
+        assert!(unit_outline_cache_contains(parsed.cache_id(), face_gid), "SystemFontSet face_uid must match parsed_face cache_id");
+    }
 }

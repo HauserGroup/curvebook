@@ -387,7 +387,7 @@ fn render_analyze_datasets_pane(
     let mut form = FormCtx::modal(ui, tokens, meta);
     let en = ControlEnablement::enabled();
     let is_pca_or_pcr = matches!(az.selected_entry_id.as_deref(), Some("stats.pca" | "stats.pcr" | "pca" | "pcr"));
-    let mut synced_pca_preds = az.pca_predictors.clone();
+    let mut synced_pca_preds = az.mv_corr.pca_predictors.clone();
     for &c in &az.selected_data_sets {
         if !synced_pca_preds.contains(&c) {
             synced_pca_preds.push(c);
@@ -422,12 +422,7 @@ fn render_analyze_datasets_pane(
                 let pred_lbl = if is_pcr { format!("Pred: {}", var.title) } else { format!("Predictor: {}", var.title) };
                 if row.modal_checkbox(&format!("analyze.pca.pred.{}", var.col_index), &pred_lbl, pred_on, &en) {
                     let mut next = synced_pca_preds.clone();
-                    if let Some(pos) = next.iter().position(|&c| c == var.col_index) {
-                        next.remove(pos);
-                    } else {
-                        next.push(var.col_index);
-                        next.sort_unstable();
-                    }
+                    crate::dialogs_canvas::toggle_sorted_col(&mut next, var.col_index);
                     intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetPcaPredictors { cols: next }));
                 }
                 if is_pcr {
@@ -435,7 +430,7 @@ fn render_analyze_datasets_pane(
                     if row.modal_radio(
                         &format!("analyze.pcr.outcome.{}", var.col_index),
                         "Outcome (Y)",
-                        az.pcr_outcome_column == Some(var.col_index),
+                        az.mv_corr.pcr_outcome_column == Some(var.col_index),
                         &pcr_en,
                     ) {
                         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetPcrOutcome { col: var.col_index }));
@@ -709,20 +704,20 @@ fn render_analyze_corr_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, 
     if form.modal_checkbox(
         "analyze.correlation_all_pairs",
         "All pairwise matrix (enables correlation heatmap)",
-        az.correlation_all_pairs,
+        az.mv_corr.correlation_all_pairs,
         &ControlEnablement::enabled(),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.correlation_all_pairs") });
     }
-    if !az.correlation_all_pairs {
+    if !az.mv_corr.correlation_all_pairs {
         form.ui.label(
             egui::RichText::new("Engine computes all selected column pairs; unchecking disables heatmap graph creation.")
                 .small()
                 .color(form.tokens.text_muted),
         );
     }
-    let heat_en = r7_correlation_heatmap_toggle(az.correlation_all_pairs);
-    if form.modal_checkbox("analyze.correlation.heatmap", "Generate correlation heatmap graph", az.correlation_heatmap, &heat_en) {
+    let heat_en = r7_correlation_heatmap_toggle(az.mv_corr.correlation_all_pairs);
+    if form.modal_checkbox("analyze.correlation.heatmap", "Generate correlation heatmap graph", az.mv_corr.correlation_heatmap, &heat_en) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.correlation.heatmap") });
     }
 }
@@ -745,13 +740,18 @@ fn render_analyze_entry_specific_options(
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.pca" | "pca")) {
         form.ui.add_space(4.0);
-        if form.modal_checkbox("analyze.pca.biplot", tr(form.tokens.locale, "pca.generate_biplot"), az.pca_biplot, &en) {
+        if form.modal_checkbox("analyze.pca.biplot", tr(form.tokens.locale, "pca.generate_biplot"), az.mv_corr.pca_biplot, &en) {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.pca.biplot") });
         }
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.clustering" | "clustering")) {
         form.ui.add_space(4.0);
-        if form.modal_checkbox("analyze.cluster.dendrogram", tr(form.tokens.locale, "cluster.generate_dendrogram"), az.clustering_dendrogram, &en) {
+        if form.modal_checkbox(
+            "analyze.cluster.dendrogram",
+            tr(form.tokens.locale, "cluster.generate_dendrogram"),
+            az.mv_corr.clustering_dendrogram,
+            &en,
+        ) {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.cluster.dendrogram") });
         }
     }
@@ -760,7 +760,7 @@ fn render_analyze_entry_specific_options(
         if form.modal_checkbox(
             "analyze.curve_calculus.create_graph",
             tr(form.tokens.locale, "curve_calc.create_graph"),
-            az.curve_calculus_create_graph,
+            az.mv_corr.curve_calculus_create_graph,
             &en,
         ) {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.curve_calculus.create_graph") });

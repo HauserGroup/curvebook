@@ -116,7 +116,7 @@ Between dropping a listener and the child binding the port, another test can tak
 
 **Give each test case its own temporary directory.**
 Code that walks upward or scans siblings finds another case's fixtures.
-*In CurveBook:* tests build unique temp dirs from the process id and a counter or timestamp (for example `crates/platform/src/fs.rs` tests); one directory per case, removed at the end.
+*In CurveBook:* tests build unique temp dirs from the process id and a counter or timestamp (for example `crates/platform/src/fs/tests.rs`); one directory per case, removed at the end.
 
 **Loopback fixtures read the whole request before replying and set socket options right after connecting.**
 TCP can split even a short line, closing on unread bytes resets the connection, and setting an option on a socket the peer already closed fails on some systems only.
@@ -152,7 +152,7 @@ Skipped jobs, early `return`s, and "SKIPPED" prints all look like success.
 
 **A best-effort step may fail without stopping the operation, but it still says why.**
 Swallowed errors (`let _ =`, `.ok()`, `.is_ok()`) make missing work invisible, while optional steps that fail the main path make it fragile.
-*In CurveBook:* `persist_window_preferences_best_effort` in `apps/curvebook/src/main.rs` logs a warning and leaves the file untouched; `sync_dir` in `crates/platform/src/fs.rs` treats unsupported directory-`fsync` OS errors (`EINVAL`, `ENOTSUP`, `EACCES`, `EISDIR`, `EBADF`) as non-fatal no-ops while propagating genuine storage failures (`EIO`, `ENOSPC`). Prefer that shape over a silent `let _ =`.
+*In CurveBook:* `persist_window_preferences_best_effort` in `apps/curvebook/src/main.rs` logs a warning and leaves the file untouched; `sync_dir` in `crates/platform/src/fs/mod.rs` treats unsupported directory-`fsync` OS errors (`EINVAL`, `ENOTSUP`, `EACCES`, `EISDIR`, `EBADF`) as non-fatal no-ops while propagating genuine storage failures (`EIO`, `ENOSPC`). Prefer that shape over a silent `let _ =`.
 
 **Check a child's exit status before treating its output as a result.**
 A program that failed before doing anything produces empty output that reads as "zero results".
@@ -168,7 +168,7 @@ A preflight error that returns without the reply the caller is waiting for hangs
 
 **There is one atomic writer; do not write another.**
 Hand-rolled temp-and-rename code repeats old bugs (shared temp names, missing sync, leftover temp files).
-*In CurveBook:* `curvebook_platform::fs::write_atomic` / `write_atomic_with_hook` in [crates/platform/src/fs.rs](../crates/platform/src/fs.rs) (see [docs/pitfalls.md](pitfalls.md) #5). The journal's create-if-absent lease files in `crates/format/src/recovery.rs` have different semantics (exclusive creation, not replacement); new replace-style writes go through the platform helper.
+*In CurveBook:* `curvebook_platform::fs::write_atomic` / `write_atomic_with_hook` in [crates/platform/src/fs/atomic.rs](../crates/platform/src/fs/atomic.rs) (see [docs/pitfalls.md](pitfalls.md) #5). The journal's create-if-absent lease files in `crates/format/src/recovery/` have different semantics (exclusive creation, not replacement); new replace-style writes go through the platform helper.
 
 **Give each persisted file one owner; another writer merges with what is on disk.**
 Two writers that each save their own in-memory copy undo each other's changes.
@@ -188,7 +188,7 @@ Creating with default permissions and narrowing later leaves a window in which a
 
 **Create a lock's directory first, and treat only "already exists" as held.**
 On a fresh install the directory is missing, and reading every create error as "someone else holds it" waits forever.
-*In CurveBook:* `DirectoryJournalBackend::open_dir` creates the journal directory and `try_create_file_exclusively` maps only `AlreadyExists` to "held" (`crates/format/src/recovery.rs`).
+*In CurveBook:* `DirectoryJournalBackend::open_dir` creates the journal directory and `try_create_file_exclusively` maps only `AlreadyExists` to "held" (`crates/format/src/recovery/`).
 
 **A file that other tools can edit is read as untrusted, with an error that says how to go on.**
 Users, scripts, and version control edit unpacked project directories; a written convention is not a guard.
@@ -212,7 +212,7 @@ Mapping arbitrary titles or file stems to a safe character set maps distinct inp
 
 **Bound the work, not only what is kept, and check before allocating.**
 A limit on retained items does nothing about an input that makes you visit, expand, or allocate without bound.
-*In CurveBook:* `ZipLimits` (entry count, per-entry and total uncompressed budgets) in `crates/format/src/zip.rs` and `crates/format/src/archive/`, `MAX_IMPORT_CELLS` in `crates/format/src/csv.rs`, and `read_regular_file_bytes` in `crates/platform/src/fs.rs` (rejects FIFOs and oversized files from metadata before reading). Apply a budget to every consumer of the same input, and stop at the first item over the limit.
+*In CurveBook:* `ZipLimits` (entry count, per-entry and total uncompressed budgets) in `crates/format/src/zip.rs` and `crates/format/src/archive/`, `MAX_IMPORT_CELLS` in `crates/format/src/csv.rs`, and `read_regular_file_bytes` in `crates/platform/src/fs/read.rs` (rejects FIFOs and oversized files from metadata before reading). Apply a budget to every consumer of the same input, and stop at the first item over the limit.
 
 **Apply a cap on every code path, including fallbacks.**
 A cap on the main parser does nothing if the path chosen for odd input has none.
@@ -276,11 +276,11 @@ A relative path is resolved again against the child's working directory, and som
 
 **Text output of system tools differs between platforms and locales.**
 Flag syntax and message wording vary across Linux, macOS, and FreeBSD, and messages may be translated.
-*In CurveBook:* `is_unix_pid_absent` in `crates/format/src/recovery.rs` matches `/bin/kill` error text and treats an unrecognised message as "owner still alive" (the safe direction); keep new parsers conservative and check them on the FreeBSD job in `.github/workflows/release.yml` when they matter there.
+*In CurveBook:* `is_unix_pid_absent` in `crates/format/src/recovery/` matches `/bin/kill` error text and treats an unrecognised message as "owner still alive" (the safe direction); keep new parsers conservative and check them on the FreeBSD job in `.github/workflows/release.yml` when they matter there.
 
 **A resource that must not outlive a crash is not released only by `Drop`.**
 A killed process runs no destructors, so helpers and lock files tied to a guard leak.
-*In CurveBook:* the journal lease in `crates/format/src/recovery.rs` records an owner process and checks its liveness instead of relying on drop; `ControlTokenFileGuard` in `apps/curvebook/src/main.rs` removes the token on drop, so a stale token can remain after a crash. Test such resources by killing the owner, not by dropping the guard.
+*In CurveBook:* the journal lease in `crates/format/src/recovery/` records an owner process and checks its liveness instead of relying on drop; `ControlTokenFileGuard` in `apps/curvebook/src/main.rs` removes the token on drop, so a stale token can remain after a crash. Test such resources by killing the owner, not by dropping the guard.
 
 **Smoke-test the finished package, not the build tree.**
 A binary that works in `target/` can fail once renamed, relocated, or shipped without its companion binary.
@@ -304,7 +304,7 @@ Raw synchronization primitives hang silently on self-reentry, AB/BA lock-order i
 
 **Atomic rename does not make read-modify-write safe across processes.**
 Each writer can read, modify, and rename its own copy and silently drop the other's update.
-*In CurveBook:* the crash-recovery journal serialises writers with an exclusive lease file (`crates/format/src/recovery.rs`); shared files written by several windows or processes (preferences, recovery state) need a lock that covers the whole load-modify-write sequence, tested with separate processes.
+*In CurveBook:* the crash-recovery journal serialises writers with an exclusive lease file (`crates/format/src/recovery/`); shared files written by several windows or processes (preferences, recovery state) need a lock that covers the whole load-modify-write sequence, tested with separate processes.
 
 ---
 

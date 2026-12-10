@@ -2,10 +2,7 @@
 
 use crate::error::FormatError;
 
-use super::opc::{
-    CT_EMF, CT_PNG, CT_SVG, MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_IMAGE, REL_OFFICE_DOC,
-    build_rels_xml,
-};
+use super::opc::{MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_OFFICE_DOC, build_rels_xml};
 use super::{OoxmlFigure, OoxmlFigureImage, fit_clamp_emu, write_blip_element};
 
 const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -107,12 +104,6 @@ impl<'a> DocxBuildState<'a> {
         }
     }
 
-    fn alloc_rid(&mut self) -> String {
-        let id = format!("rId{}", self.next_rel_num);
-        self.next_rel_num = self.next_rel_num.saturating_add(1);
-        id
-    }
-
     fn alloc_doc_pr_id(&mut self) -> Result<u32, FormatError> {
         self.doc_pr_id =
             self.doc_pr_id.checked_add(1).ok_or_else(|| FormatError::ExportRefused { reason: String::from("Word drawing ID overflow") })?;
@@ -120,44 +111,7 @@ impl<'a> DocxBuildState<'a> {
     }
 
     fn register_media(&mut self, image: &OoxmlFigureImage) -> Result<(String, Option<String>), FormatError> {
-        match image {
-            OoxmlFigureImage::PngWithSvg { png_bytes, svg_bytes } => {
-                self.pkg.register_default_type("png", CT_PNG);
-                self.pkg.register_default_type("svg", CT_SVG);
-
-                self.media_counter = self.media_counter.saturating_add(1);
-                let png_name = format!("image{}.png", self.media_counter);
-                self.pkg.add_part(format!("word/media/{png_name}"), None, png_bytes.clone())?;
-                let png_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&png_rid, REL_IMAGE, format!("media/{png_name}")));
-
-                self.media_counter = self.media_counter.saturating_add(1);
-                let svg_name = format!("image{}.svg", self.media_counter);
-                self.pkg.add_part(format!("word/media/{svg_name}"), None, svg_bytes.clone())?;
-                let svg_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&svg_rid, REL_IMAGE, format!("media/{svg_name}")));
-
-                Ok((png_rid, Some(svg_rid)))
-            }
-            OoxmlFigureImage::Emf { emf_bytes } => {
-                self.pkg.register_default_type("emf", CT_EMF);
-                self.media_counter = self.media_counter.saturating_add(1);
-                let emf_name = format!("image{}.emf", self.media_counter);
-                self.pkg.add_part(format!("word/media/{emf_name}"), None, emf_bytes.clone())?;
-                let emf_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&emf_rid, REL_IMAGE, format!("media/{emf_name}")));
-                Ok((emf_rid, None))
-            }
-            OoxmlFigureImage::PngOnly { png_bytes } => {
-                self.pkg.register_default_type("png", CT_PNG);
-                self.media_counter = self.media_counter.saturating_add(1);
-                let png_name = format!("image{}.png", self.media_counter);
-                self.pkg.add_part(format!("word/media/{png_name}"), None, png_bytes.clone())?;
-                let png_rid = self.alloc_rid();
-                self.doc_rels.push(OpcRelationship::new(&png_rid, REL_IMAGE, format!("media/{png_name}")));
-                Ok((png_rid, None))
-            }
-        }
+        self.pkg.register_figure_media(image, "word/media", "media", &mut self.media_counter, &mut self.next_rel_num, &mut self.doc_rels)
     }
 }
 
@@ -306,6 +260,11 @@ fn write_native_table(w: &mut OoxmlXmlWriter, table: &DocxTable) -> Result<(), F
     if col_count == 0 {
         return Ok(());
     }
+    if col_count > CONTENT_WIDTH_TWIPS as usize {
+        return Err(FormatError::ExportRefused {
+            reason: format!("DOCX table column count {col_count} exceeds maximum printable width {CONTENT_WIDTH_TWIPS} twips"),
+        });
+    }
 
     let col_widths = compute_column_widths(table, col_count);
     let col_right_align = detect_numeric_columns(table, col_count);
@@ -420,7 +379,7 @@ fn compute_column_widths(table: &DocxTable, col_count: usize) -> Vec<u32> {
     }
 
     // Reconcile any integer-division rounding difference so the sum equals CONTENT_WIDTH_TWIPS exactly.
-    let total: u32 = widths.iter().copied().sum();
+    let total: u32 = widths.iter().copied().fold(0_u32, u32::saturating_add);
     if total < CONTENT_WIDTH_TWIPS {
         let mut diff = CONTENT_WIDTH_TWIPS - total;
         let mut order: Vec<usize> = (0..col_count).collect();
@@ -438,15 +397,22 @@ fn compute_column_widths(table: &DocxTable, col_count: usize) -> Vec<u32> {
         let mut excess = total - CONTENT_WIDTH_TWIPS;
         let mut order: Vec<usize> = (0..col_count).collect();
         order.sort_by(|&a, &b| widths.get(b).cmp(&widths.get(a)).then_with(|| a.cmp(&b)));
-        for &idx in order.iter().cycle() {
-            if excess == 0 {
-                break;
+        while excess > 0 {
+            let mut made_progress = false;
+            for &idx in &order {
+                if excess == 0 {
+                    break;
+                }
+                if let Some(slot) = widths.get_mut(idx)
+                    && *slot > 1
+                {
+                    *slot -= 1;
+                    excess -= 1;
+                    made_progress = true;
+                }
             }
-            if let Some(slot) = widths.get_mut(idx)
-                && *slot > 1
-            {
-                *slot -= 1;
-                excess -= 1;
+            if !made_progress {
+                break;
             }
         }
     }
@@ -786,4 +752,18 @@ fn write_paragraph_style(w: &mut OoxmlXmlWriter, spec: &ParagraphStyleSpec<'_>) 
         w.end("w:rPr")?;
     }
     w.end("w:style")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONTENT_WIDTH_TWIPS, DocxTable, compute_column_widths};
+
+    #[test]
+    fn compute_column_widths_terminates_defensively_above_content_width_twips() {
+        let col_count = (CONTENT_WIDTH_TWIPS as usize) + 10;
+        let table = DocxTable { subtitle: None, headers: vec![String::from("x"); col_count], rows: Vec::new() };
+        let widths = compute_column_widths(&table, col_count);
+        assert_eq!(widths.len(), col_count);
+        assert!(widths.iter().all(|&w| w == 1), "excess reduction must stop once all columns reach width 1");
+    }
 }

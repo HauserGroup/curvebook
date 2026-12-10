@@ -46,6 +46,26 @@ fn prompt_unsaved_for_new_project(app: &mut UiApp) -> UiIntentOutcome {
     UiIntentOutcome::ShellUpdated
 }
 
+fn execute_remove_graph_annotation(app: &mut UiApp, sheet_id: SheetId, removed_idx: usize) -> Result<UiIntentOutcome, EngineError> {
+    let mut next_annots = app
+        .session
+        .document()
+        .graph_sheet(&sheet_id)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", sheet_id.as_str())))?
+        .spec
+        .annotations
+        .clone();
+    if removed_idx >= next_annots.len() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, format!("annotation index {removed_idx} out of range")));
+    }
+    next_annots.remove(removed_idx);
+    let outcome =
+        app.execute_session_ui_cmd("graph.setSpec", serde_json::json!({ "sheet_id": sheet_id.as_str(), "spec": { "annotations": next_annots } }))?;
+    app.egui_views.canvas_view.on_graph_annotation_removed(&sheet_id, removed_idx);
+    app.egui_views.center_stage.secondary_canvas_view.on_graph_annotation_removed(&sheet_id, removed_idx);
+    Ok(UiIntentOutcome::Engine { command_id: String::from("graph.setSpec"), outcome })
+}
+
 pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::Exec(mut cmd) => {
@@ -283,6 +303,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             app.interaction.text_field_buffers.remove("hook.search_input");
             Ok(UiIntentOutcome::ShellUpdated)
         }
+        UiIntent::RemoveGraphAnnotation { sheet_id, removed_idx } => execute_remove_graph_annotation(app, sheet_id, removed_idx),
         UiIntent::AnalyzePicker(action) => super::stat_params::apply_analyze_picker_intent(app, action),
         UiIntent::StatParams(action) => super::stat_params::apply_stat_params_intent(app, action),
         other => workspace::apply_shell_workspace_intent(app, other),

@@ -5,10 +5,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use curvebook_doc::{SheetId, SheetSection};
 use curvebook_engine::{CommandOutcome, Session};
-use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport, find_concurrent_document_leases, scan_recovery_root};
+use curvebook_format::recovery::{ActiveJournalLease, is_lease_reclaimable};
+use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport, scan_recovery_root};
+use curvebook_platform::FileIdentity;
 use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
 use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
 use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, dispatch_ui_command, normalize_beta_gui_locale};
@@ -27,9 +30,62 @@ use super::recovery::{
     session_has_document,
 };
 use super::routing::{DesktopCommandRoute, open_desktop_dialog, resolve_desktop_command_route};
-use super::runtime::DesktopHostRuntime;
-use super::session::{DesktopWindowSession, configure_app_overrides};
+use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
+use super::session::{DesktopWindowSession, configure_app_overrides, resolve_path_identity};
 use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, capture_desktop_pref_fingerprint};
+
+const CONCURRENT_LEASE_SCAN_TTL: Duration = Duration::from_secs(2);
+
+fn dir_stamp(path: &Path) -> Option<DirStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(DirStamp { modified: meta.modified().ok(), nlink: meta.nlink() })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(DirStamp { modified: meta.modified().ok() })
+    }
+}
+
+fn lock_file_stamp(lock_path: &Path) -> Option<LockFileStamp> {
+    let meta = std::fs::metadata(lock_path).ok()?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
+    };
+    #[cfg(not(unix))]
+    let identity = None;
+    Some(LockFileStamp { identity, len: meta.len(), modified: meta.modified().ok() })
+}
+
+fn canonicalize_or_abs(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok()
+}
+
+fn cached_dir_matches(a: &Path, a_canon: Option<&Path>, b: &Path, b_canon: Option<&Path>) -> bool {
+    a == b || (a_canon.is_some() && a_canon == b_canon)
+}
+
+fn cached_doc_matches(
+    a: &Path,
+    a_id: Option<FileIdentity>,
+    a_canon: Option<&Path>,
+    b: &Path,
+    b_id: Option<FileIdentity>,
+    b_canon: Option<&Path>,
+) -> bool {
+    a == b || (a_id.is_some() && a_id == b_id) || (a_canon.is_some() && a_canon == b_canon)
+}
+
+fn build_cached_active_lease(active: ActiveJournalLease) -> CachedActiveLease {
+    let lock_stamp = lock_file_stamp(&active.dir.join("curvebook.lock"));
+    let dir_canonical = canonicalize_or_abs(&active.dir);
+    let (doc_identity, doc_canonical) = active.lease.document_path.as_deref().map_or((None, None), |p| resolve_path_identity(Path::new(p)));
+    CachedActiveLease { lease: active, lock_stamp, dir_canonical, doc_identity, doc_canonical }
+}
 
 fn isolated_clipboard_status() -> Result<OsAdapterStatus, String> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
@@ -94,6 +150,18 @@ impl DesktopHostRuntime {
     /// so they never abort startup or hide other windows' recovered work (`CB-257`).
     #[must_use]
     pub fn recover_stale_journals_with_failures(&mut self, viewport: ViewportMetrics, now_epoch_ms: u64) -> (Vec<DesktopWindowId>, Vec<String>) {
+        self.recover_stale_journals_with_failures_excluding(viewport, now_epoch_ms, &[])
+    }
+
+    /// Like [`Self::recover_stale_journals_with_failures`], skipping any recovery directory in
+    /// `skip_dirs` that was already attempted and reported during startup (`CB-292`).
+    #[must_use]
+    pub fn recover_stale_journals_with_failures_excluding(
+        &mut self,
+        viewport: ViewportMetrics,
+        now_epoch_ms: u64,
+        skip_dirs: &[PathBuf],
+    ) -> (Vec<DesktopWindowId>, Vec<String>) {
         let Some(root) = self.config.recovery_root.clone() else {
             return (Vec::new(), Vec::new());
         };
@@ -103,7 +171,7 @@ impl DesktopHostRuntime {
         let mut recovered_ids = Vec::new();
         let mut failures = Vec::new();
         for dir in candidates {
-            if paths_contain_equivalent(&open_dirs, &dir) {
+            if paths_contain_equivalent(&open_dirs, &dir) || paths_contain_equivalent(skip_dirs, &dir) {
                 continue;
             }
             match self.recover_window_from_dir(dir.clone(), viewport, now_epoch_ms) {
@@ -240,6 +308,117 @@ impl DesktopHostRuntime {
         Ok(candidate)
     }
 
+    pub(super) fn record_local_lease_update(&mut self, window_id: DesktopWindowId, created_isolated_dir: bool) {
+        let Some(root) = self.config.recovery_root.clone() else {
+            self.concurrent_lease_scan_cache = None;
+            return;
+        };
+        let Some(cache) = self.concurrent_lease_scan_cache.as_mut() else {
+            return;
+        };
+        if cache.root != root || cache.scanned_at.elapsed() >= CONCURRENT_LEASE_SCAN_TTL {
+            self.concurrent_lease_scan_cache = None;
+            return;
+        }
+        let Some(cur_root_stamp) = dir_stamp(&root) else {
+            self.concurrent_lease_scan_cache = None;
+            return;
+        };
+        #[cfg(unix)]
+        {
+            let expected_nlink = match cache.root_stamp {
+                Some(prev) if created_isolated_dir => prev.nlink.saturating_add(1),
+                Some(prev) => prev.nlink,
+                None => {
+                    self.concurrent_lease_scan_cache = None;
+                    return;
+                }
+            };
+            if cur_root_stamp.nlink != expected_nlink {
+                self.concurrent_lease_scan_cache = None;
+                return;
+            }
+        }
+        #[cfg(not(unix))]
+        if created_isolated_dir {
+            self.concurrent_lease_scan_cache = None;
+            return;
+        }
+
+        let Some(win) = self.windows.get(&window_id) else {
+            self.concurrent_lease_scan_cache = None;
+            return;
+        };
+        let (Some(dir), Some(journal)) = (win.recovery_dir.as_ref(), win.recovery_journal.as_ref()) else {
+            return;
+        };
+        let dir_canon = canonicalize_or_abs(dir);
+        let root_canon = canonicalize_or_abs(&root);
+        let lock_stamp = lock_file_stamp(&dir.join("curvebook.lock"));
+        let is_primary = cached_dir_matches(dir, dir_canon.as_deref(), &root, root_canon.as_deref());
+        #[cfg(not(unix))]
+        if !is_primary && Some(cur_root_stamp) != cache.root_stamp {
+            self.concurrent_lease_scan_cache = None;
+            return;
+        }
+
+        cache.root_stamp = Some(cur_root_stamp);
+        if is_primary {
+            cache.primary_lock_stamp = lock_stamp;
+        }
+        let (doc_identity, doc_canonical) = if let Some(fp) = win.app.session().file_path() {
+            if win.cached_file_path.as_deref() == Some(fp) {
+                (win.cached_file_identity, win.cached_file_canonical.clone())
+            } else {
+                resolve_path_identity(fp)
+            }
+        } else {
+            (None, None)
+        };
+        let updated = CachedActiveLease {
+            lease: ActiveJournalLease { dir: dir.clone(), lease: journal.lease().clone() },
+            lock_stamp,
+            dir_canonical: dir_canon.clone(),
+            doc_identity,
+            doc_canonical,
+        };
+        if let Some(existing) =
+            cache.active_leases.iter_mut().find(|e| cached_dir_matches(&e.lease.dir, e.dir_canonical.as_deref(), dir, dir_canon.as_deref()))
+        {
+            *existing = updated;
+        } else {
+            cache.active_leases.push(updated);
+        }
+    }
+
+    fn active_leases_for_root_cached(&mut self, root: &Path, now_epoch_ms: u64) -> &[CachedActiveLease] {
+        let root_stamp_now = dir_stamp(root);
+        let primary_lock_now = lock_file_stamp(&root.join("curvebook.lock"));
+        let cache_valid = self.concurrent_lease_scan_cache.as_ref().is_some_and(|cache| {
+            cache.root == root
+                && cache.scanned_at.elapsed() < CONCURRENT_LEASE_SCAN_TTL
+                && cache.root_stamp == root_stamp_now
+                && cache.primary_lock_stamp == primary_lock_now
+                && cache.active_leases.iter().all(|entry| {
+                    !is_lease_reclaimable(&entry.lease.lease, now_epoch_ms)
+                        && lock_file_stamp(&entry.lease.dir.join("curvebook.lock")) == entry.lock_stamp
+                })
+        });
+        if !cache_valid {
+            self.concurrent_lease_scan_count = self.concurrent_lease_scan_count.saturating_add(1);
+            let scan = scan_recovery_root(root, now_epoch_ms);
+            let active_leases = scan.active_leases.into_iter().map(build_cached_active_lease).collect();
+            self.concurrent_lease_scan_cache = Some(CachedConcurrentLeaseScan {
+                root: root.to_path_buf(),
+                root_stamp: root_stamp_now,
+                primary_lock_stamp: primary_lock_now,
+                scanned_at: Instant::now(),
+                active_leases,
+            });
+        }
+        self.concurrent_lease_scan_cache.as_ref().map_or(&[][..], |c| c.active_leases.as_slice())
+    }
+
     pub(super) fn refresh_concurrent_open_notice(&mut self, window_id: DesktopWindowId) {
         let Some(root) = self.config.recovery_root.clone() else {
             if let Some(win) = self.windows.get_mut(&window_id) {
@@ -248,8 +427,16 @@ impl DesktopHostRuntime {
             }
             return;
         };
-        let (doc_path, exclude_dir) = match self.windows.get(&window_id) {
-            Some(win) => (win.app.session().file_path().map(Path::to_path_buf), win.recovery_dir.clone()),
+        let (doc_path, exclude_dir, doc_identity, doc_canonical) = match self.windows.get(&window_id) {
+            Some(win) => {
+                let fp = win.app.session().file_path().map(Path::to_path_buf);
+                let (id, canon) = match fp.as_deref() {
+                    Some(p) if win.cached_file_path.as_deref() == Some(p) => (win.cached_file_identity, win.cached_file_canonical.clone()),
+                    Some(p) => resolve_path_identity(p),
+                    None => (None, None),
+                };
+                (fp, win.recovery_dir.clone(), id, canon)
+            }
             None => return,
         };
         let Some(doc_path) = doc_path else {
@@ -259,7 +446,29 @@ impl DesktopHostRuntime {
             }
             return;
         };
-        let active_others = find_concurrent_document_leases(&root, &doc_path, exclude_dir.as_deref(), current_epoch_ms());
+        let exclude_canon = exclude_dir.as_deref().and_then(canonicalize_or_abs);
+        let active_others: Vec<ActiveJournalLease> = self
+            .active_leases_for_root_cached(&root, current_epoch_ms())
+            .iter()
+            .filter(|entry| {
+                if let Some(excluded) = exclude_dir.as_deref()
+                    && cached_dir_matches(&entry.lease.dir, entry.dir_canonical.as_deref(), excluded, exclude_canon.as_deref())
+                {
+                    return false;
+                }
+                entry.lease.lease.document_path.as_deref().is_some_and(|recorded| {
+                    cached_doc_matches(
+                        Path::new(recorded),
+                        entry.doc_identity,
+                        entry.doc_canonical.as_deref(),
+                        &doc_path,
+                        doc_identity,
+                        doc_canonical.as_deref(),
+                    )
+                })
+            })
+            .map(|entry| entry.lease.clone())
+            .collect();
         if let Some(win) = self.windows.get_mut(&window_id) {
             if active_others.is_empty() {
                 win.concurrent_open_notice = None;
@@ -354,10 +563,16 @@ impl DesktopHostRuntime {
             concurrent_open_remediation: None,
             hovered_files: Vec::new(),
             last_frame: None,
+            cached_file_path: None,
+            cached_file_identity: None,
+            cached_file_canonical: None,
             pending_all_tables_export: None,
         };
+        win.refresh_cached_file_identity();
         win.sync_journal_document_path();
+        let created_isolated_dir = win.recovery_dir.as_deref().zip(self.config.recovery_root.as_deref()).is_some_and(|(dir, root)| dir != root);
         self.windows.insert(id, win);
+        self.record_local_lease_update(id, created_isolated_dir);
         self.refresh_concurrent_open_notice(id);
         Ok(id)
     }
@@ -457,6 +672,7 @@ impl DesktopHostRuntime {
         }
 
         let close_res = if let Some(mut removed) = self.windows.remove(&window_id) { removed.close_journal_cleanly() } else { Ok(()) };
+        self.concurrent_lease_scan_cache = None;
         if self.focused_window == Some(window_id) {
             self.focused_window = self.windows.keys().next_back().copied();
             if let Some(next_id) = self.focused_window
@@ -672,18 +888,6 @@ impl DesktopHostRuntime {
         })
     }
 
-    /// Open or import `path` into `window_id` without an import-mode prompt: CSV/TSV become a new
-    /// table, and projects, templates, and interchange files load in place (or in a new window when
-    /// the target has unsaved changes or `new_instance` is set). Used by File › Open (for non-interchange
-    /// files or empty windows) and by drops that need no prompt.
-    pub(super) fn find_window_by_file_path(&self, target: &Path) -> Option<DesktopWindowId> {
-        let canon_target = std::fs::canonicalize(target).ok();
-        self.windows.iter().find_map(|(&id, win)| {
-            let open_path = win.app().session().file_path()?;
-            if open_path == target || (canon_target.is_some() && std::fs::canonicalize(open_path).ok() == canon_target) { Some(id) } else { None }
-        })
-    }
-
     /// Route an OS open-file request (macOS Finder double-click / Open With / Dock drop) for
     /// `path` against `window_id` (`R30.4` / `CB-183`).
     ///
@@ -700,7 +904,7 @@ impl DesktopHostRuntime {
     /// opened while a modal dialog is blocking `window_id`.
     pub fn handle_os_open_file(&mut self, window_id: DesktopWindowId, path: PathBuf, force_new_window: bool) -> Result<DesktopEventOutcome, String> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
-        if let Some(existing_id) = self.find_window_by_file_path(&resolved_path) {
+        if let Some(existing_id) = self.find_open_window_for_path(&resolved_path) {
             let _ = self.focus_window(existing_id)?;
             return Ok(DesktopEventOutcome::window_action(true, existing_id, "os_open_file.focused_existing"));
         }
@@ -816,7 +1020,9 @@ impl DesktopHostRuntime {
                 win.dirty_commands.clear();
                 win.recovered_unsaved_checkpoint = false;
                 win.checkpoint_recovery_journal()?;
+                win.refresh_cached_file_identity();
                 win.sync_journal_document_path();
+                self.record_local_lease_update(window_id, false);
                 self.refresh_concurrent_open_notice(window_id);
                 self.notify_preferences_changed(window_id);
                 Ok(DesktopEventOutcome::window_action(true, window_id, "file.dropped_loaded_in_window"))
@@ -1007,26 +1213,24 @@ impl DesktopHostRuntime {
             let win = self.window_mut(window_id)?;
             if win.app.inline_editor.active {
                 CopyTarget::InlineText(win.app.inline_editor.buffer.clone())
-            } else {
-                let doc = win.app.document().clone();
-                let active_id = doc.active_sheet_id.as_ref();
-                if let Some(sheet_id) = active_id
-                    && let Some(ds) = doc.data_sheet(sheet_id)
-                {
-                    let dec = win.app.locale_preset.decimal_separator;
-                    CopyTarget::TableTsv(win.app.grid.prepare_clipboard_selection(ds, dec)?.tsv)
-                } else if active_id.is_some_and(|id| doc.result_sheet(id).is_some()) {
-                    win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
-                } else if let Some(sheet_id) = active_id
-                    && matches!(doc.sheet_section(sheet_id), Some(SheetSection::Graphs | SheetSection::Layouts))
-                {
-                    CopyTarget::Bundle {
-                        sheet_id: sheet_id.clone(),
-                        bundle: Box::new(ClipboardBundle::from_sheet_with_flavors(win.app.session(), sheet_id, FIGURE_CLIPBOARD_DPI, flavors)?),
-                    }
-                } else {
-                    CopyTarget::NothingSelected
+            } else if let Some(tsv) = win.app.prepare_active_data_sheet_clipboard_tsv()? {
+                CopyTarget::TableTsv(tsv)
+            } else if win.app.document().active_sheet_id.as_ref().is_some_and(|id| win.app.document().result_sheet(id).is_some()) {
+                win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
+            } else if let Some(sheet_id) = win
+                .app
+                .document()
+                .active_sheet_id
+                .as_ref()
+                .filter(|id| matches!(win.app.document().sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
+                .cloned()
+            {
+                CopyTarget::Bundle {
+                    sheet_id: sheet_id.clone(),
+                    bundle: Box::new(ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)?),
                 }
+            } else {
+                CopyTarget::NothingSelected
             }
         };
 

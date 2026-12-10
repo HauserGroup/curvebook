@@ -239,7 +239,7 @@ fn w6_pcr_catalog_r10_leakage_and_mv_response_default() -> Result<(), String> {
     an.toggle_pca_predictor(2);
     assert!(an.select_pcr_outcome(2).is_err());
     an.select_pcr_outcome(3)?;
-    assert_eq!(an.pcr_outcome_column, Some(3));
+    assert_eq!(an.mv_corr.pcr_outcome_column, Some(3));
     Ok(())
 }
 
@@ -264,8 +264,8 @@ fn w6_heatmap_commit_intents_and_grouped_superimposed() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     ep.result_sheet_id = Some(SheetId::from("res-corr"));
     ep.draft = Some(analysis);
-    ep.correlation_all_pairs = true;
-    ep.correlation_heatmap = true;
+    ep.mv_corr.correlation_all_pairs = true;
+    ep.mv_corr.correlation_heatmap = true;
 
     let primary = ep.commit_intent().ok_or("missing commit_intent")?;
     assert_eq!(primary.params["correlation_all_pairs"], json!(true));
@@ -1554,5 +1554,86 @@ mod aud09_remediation_tests {
             &ep.draft.as_ref().unwrap().kind,
             AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::TukeyHsd && a.multiplicity.selected_pairs.is_none()
         ));
+    }
+
+    #[test]
+    fn mv_corr_serde_flatten_roundtrip_and_edit_params_posthoc_rules() -> Result<(), String> {
+        use super::super::{AnalyzeDialogState, EditAnalysisParametersState, MvCorrelationOptions};
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
+            OneWayAnovaSpec, ProjectDocument, ResultSheet, SheetId, TableArchetype,
+        };
+        use serde_json::{Value, json};
+
+        let sample = MvCorrelationOptions {
+            pca_predictors: vec![0, 2],
+            pcr_outcome_column: Some(3),
+            correlation_all_pairs: false,
+            correlation_heatmap: false,
+            pca_biplot: true,
+            clustering_dendrogram: true,
+            curve_calculus_create_graph: true,
+        };
+        let az = AnalyzeDialogState { mv_corr: sample.clone(), ..Default::default() };
+        let az_val: Value = serde_json::to_value(&az).map_err(|e| e.to_string())?;
+        assert_eq!(az_val["pca_predictors"], json!([0, 2]));
+        assert_eq!(az_val["pcr_outcome_column"], json!(3));
+        assert_eq!(az_val["correlation_all_pairs"], json!(false));
+        assert_eq!(az_val["pca_biplot"], json!(true));
+        assert_eq!(az_val["clustering_dendrogram"], json!(true));
+        assert_eq!(az_val["curve_calculus_create_graph"], json!(true));
+        let az_back: AnalyzeDialogState = serde_json::from_value(az_val).map_err(|e| e.to_string())?;
+        assert_eq!(az_back.mv_corr, sample);
+
+        let mut ep = EditAnalysisParametersState { mv_corr: sample.clone(), ..Default::default() };
+        let ep_val: Value = serde_json::to_value(&ep).map_err(|e| e.to_string())?;
+        assert_eq!(ep_val["pca_predictors"], json!([0, 2]));
+        assert_eq!(ep_val["pcr_outcome_column"], json!(3));
+        assert_eq!(ep_val["curve_calculus_create_graph"], json!(true));
+        let ep_back: EditAnalysisParametersState = serde_json::from_value(ep_val).map_err(|e| e.to_string())?;
+        assert_eq!(ep_back.mv_corr, sample);
+
+        // One-way named method syncs parametric <-> DunnRankSum multiplicity and rejects invalid MultipleRowTTests post-hoc.
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).map_err(|e| e.to_string())?;
+        for c in 0..3 {
+            for r in 0..4 {
+                col.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+            }
+        }
+        let mut doc = ProjectDocument::new("PostHoc").map_err(|e| e.to_string())?;
+        doc.add_data_sheet(DataSheet::new(SheetId::new("col-1"), "Col", TableArchetype::Column(col)).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+        let anova_spec = AnalysisSpec::new(
+            "res-ow",
+            "col-1",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        ep.open_for_result(&ResultSheet::new(anova_spec).map_err(|e| e.to_string())?);
+        ep.set_one_way_method_named(&doc, "kruskal_wallis")?;
+        assert!(matches!(
+            ep.draft.as_ref().map(|d| &d.kind),
+            Some(AnalysisKind::OneWayAnova(a)) if a.multiplicity.method == MultiplicityMethod::DunnRankSum
+        ));
+        ep.set_one_way_method_named(&doc, "ordinary_anova")?;
+        assert!(matches!(
+            ep.draft.as_ref().map(|d| &d.kind),
+            Some(AnalysisKind::OneWayAnova(a)) if a.multiplicity.method == MultiplicityMethod::TukeyHsd
+        ));
+
+        let mrt_spec =
+            AnalysisSpec::new("res-mrt", "col-1", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).map_err(|e| e.to_string())?;
+        ep.open_for_result(&ResultSheet::new(mrt_spec).map_err(|e| e.to_string())?);
+        assert!(ep.set_multiplicity_method_for_doc(&doc, MultiplicityMethod::TukeyHsd).is_err());
+        ep.set_multiplicity_method_for_doc(&doc, MultiplicityMethod::HolmSidak)?;
+        assert!(matches!(
+            ep.draft.as_ref().map(|d| &d.kind),
+            Some(AnalysisKind::MultipleRowTTests(m)) if m.multiplicity.method == MultiplicityMethod::HolmSidak
+        ));
+        Ok(())
     }
 }

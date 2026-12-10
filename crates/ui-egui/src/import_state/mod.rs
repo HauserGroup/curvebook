@@ -40,17 +40,346 @@ pub const MAX_PREVIEW_ROWS: usize = 40;
 /// Maximum columns materialized in the live preview table to keep horizontal scrolling responsive.
 pub const MAX_PREVIEW_COLS: usize = 24;
 
-/// Backwards-compatible alias for the unified [`ImportState`].
-pub type ImportPasteWizardState = ImportState;
+/// Maximum non-empty data rows parsed during live wizard/grid preview (`CB-301`).
+pub const MAX_PREVIEW_PARSE_ROWS: usize = 512;
 
-/// Backwards-compatible alias for the unified [`ImportState`].
-pub type SpreadsheetImportPreviewState = ImportState;
+/// Maximum input bytes scanned during live delimited preview so huge buffers are never split whole.
+pub const MAX_PREVIEW_PARSE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Backwards-compatible alias for [`XlsxSheetInfo`].
-pub type XlsxSheetSelection = XlsxSheetInfo;
+/// Maximum total delimited fields scanned during live delimited preview.
+pub const MAX_PREVIEW_PARSE_FIELDS: usize = 524_288;
 
-/// Backwards-compatible alias for [`XlsxSheetInfo`].
-pub type PreviewXlsxSheetInfo = XlsxSheetInfo;
+/// Canonical lowercase identifier for an import character encoding label (`CB-363`).
+#[must_use]
+pub fn canonical_encoding_id(encoding: &str) -> &'static str {
+    match encoding.trim().to_ascii_lowercase().as_str() {
+        "utf-16le" => "utf-16le",
+        "utf-16be" => "utf-16be",
+        "utf-16" | "utf16" => "utf-16",
+        "latin-1" | "latin1" | "iso-8859-1" => "latin-1",
+        _ => "utf-8",
+    }
+}
+
+/// Human-facing label corresponding to [`canonical_encoding_id`].
+#[must_use]
+pub fn encoding_display_label(encoding: &str) -> &'static str {
+    match canonical_encoding_id(encoding) {
+        "utf-16" | "utf-16le" | "utf-16be" => "UTF-16",
+        "latin-1" => "Latin-1",
+        _ => "UTF-8",
+    }
+}
+
+/// Normalize line endings, leading BOM, and encoding-specific artifacts (`UTF-8` / `UTF-16*` / `Latin-1`).
+#[must_use]
+pub fn normalize_text_for_encoding(raw: &str, encoding: &str) -> String {
+    let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    let mut text = if stripped.contains('\r') { stripped.replace("\r\n", "\n").replace('\r', "\n") } else { stripped.to_owned() };
+    if let Some(after_bom) = text.strip_prefix('\u{FEFF}') {
+        text = after_bom.to_owned();
+    }
+    match canonical_encoding_id(encoding) {
+        "utf-16" | "utf-16le" | "utf-16be" => {
+            text.retain(|c| c != '\0' && c != '\u{FFFD}' && c != '\u{FEFF}');
+        }
+        "latin-1" => {
+            text = text
+                .replace('\u{00A0}', " ")
+                .replace(['\u{2018}', '\u{2019}'], "'")
+                .replace(['\u{201C}', '\u{201D}'], "\"")
+                .replace(['\u{2013}', '\u{2014}'], "-");
+        }
+        _ => {}
+    }
+    text
+}
+
+/// Ordering of distinct group columns produced by [`unstack_cell_grid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnstackGroupOrder {
+    /// Preserve the order in which each distinct group first appears.
+    FirstSeen,
+    /// Sort group names lexicographically.
+    Lexicographic,
+}
+
+/// Parameterized options controlling long-to-wide [`unstack_cell_grid`] pivoting (`CB-363`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnstackGridOptions {
+    pub group_col: usize,
+    pub value_col: Option<usize>,
+    pub skip_header_row: bool,
+    pub trim_and_skip_empty_keys: bool,
+    pub fill_missing_value_with_empty: bool,
+    pub group_order: UnstackGroupOrder,
+    pub max_groups: Option<usize>,
+    pub max_cells: usize,
+    pub include_header_row_in_cell_budget: bool,
+}
+
+/// Result of long-to-wide [`unstack_cell_grid`] pivoting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnstackedCellGrid {
+    pub headers: Vec<String>,
+    pub body_rows: Vec<Vec<Cell>>,
+    pub omitted_columns_warning: Option<String>,
+}
+
+/// Resolve the default value column index for long-to-wide unstacking when `explicit` is absent or equals `group_col`.
+#[must_use]
+pub fn resolve_unstack_value_col(group_col: usize, explicit: Option<usize>) -> usize {
+    explicit.filter(|&c| c != group_col).unwrap_or(if group_col == 0 { 1 } else { 0 })
+}
+
+type UnstackBuckets = (Vec<String>, std::collections::BTreeMap<String, Vec<Cell>>);
+
+fn collect_unstack_buckets(
+    data_rows: &[Vec<Cell>],
+    val_col: usize,
+    opts: UnstackGridOptions,
+    preset: &LocalePreset,
+) -> Result<UnstackBuckets, String> {
+    let mut first_seen: Vec<String> = Vec::new();
+    let mut buckets: std::collections::BTreeMap<String, Vec<Cell>> = std::collections::BTreeMap::new();
+    for row in data_rows {
+        let key = if opts.trim_and_skip_empty_keys {
+            let Some(g_cell) = row.get(opts.group_col) else {
+                continue;
+            };
+            let trimmed = format_cell_display(g_cell, preset).trim().to_owned();
+            if trimmed.is_empty() {
+                continue;
+            }
+            trimmed
+        } else {
+            row.get(opts.group_col).map(|c| format_cell_display(c, preset)).unwrap_or_default()
+        };
+        let val_cell = if opts.fill_missing_value_with_empty {
+            row.get(val_col).cloned().unwrap_or_else(Cell::empty)
+        } else {
+            let Some(cell) = row.get(val_col) else {
+                continue;
+            };
+            cell.clone()
+        };
+        if !buckets.contains_key(&key) {
+            if let Some(limit) = opts.max_groups
+                && buckets.len() >= limit
+            {
+                return Err(format!("unstack produced more than {limit} distinct groups"));
+            }
+            if opts.group_order == UnstackGroupOrder::FirstSeen {
+                first_seen.push(key.clone());
+            }
+        }
+        buckets.entry(key).or_default().push(val_cell);
+    }
+    Ok((first_seen, buckets))
+}
+
+/// Pivot a long-format cell grid into wide group columns with explicit caller semantics (`CB-363`).
+///
+/// # Errors
+/// Returns a descriptive error string when group count or materialized cell budget is exceeded.
+pub fn unstack_cell_grid(grid: &[Vec<Cell>], opts: UnstackGridOptions, preset: &LocalePreset) -> Result<UnstackedCellGrid, String> {
+    if grid.is_empty() {
+        return Ok(UnstackedCellGrid { headers: Vec::new(), body_rows: Vec::new(), omitted_columns_warning: None });
+    }
+    let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+    let val_col = resolve_unstack_value_col(opts.group_col, opts.value_col);
+    let omitted_columns_warning = (max_cols > 2).then(|| {
+        format!(
+            "Unstack pivots Group C{} and Value C{}; {} other column(s) are omitted from the output.",
+            opts.group_col + 1,
+            val_col + 1,
+            max_cols - 2
+        )
+    });
+    let data_rows = if opts.skip_header_row { grid.get(1..).unwrap_or(&[]) } else { grid };
+    let (first_seen, buckets) = collect_unstack_buckets(data_rows, val_col, opts, preset)?;
+    if buckets.is_empty() {
+        return Ok(UnstackedCellGrid { headers: Vec::new(), body_rows: Vec::new(), omitted_columns_warning });
+    }
+    let headers: Vec<String> = match opts.group_order {
+        UnstackGroupOrder::FirstSeen => first_seen,
+        UnstackGroupOrder::Lexicographic => buckets.keys().cloned().collect(),
+    };
+    let max_rows = buckets.values().map(Vec::len).max().unwrap_or(0);
+    let cols = headers.len();
+    let budget_rows = if opts.include_header_row_in_cell_budget { max_rows.saturating_add(1) } else { max_rows };
+    let total_cells = budget_rows.checked_mul(cols);
+    if total_cells.is_none_or(|c| c > opts.max_cells) {
+        return Err(format!(
+            "Unstack output ({cols} groups x {budget_rows} rows) exceeds the safe limit of {} cells; narrow Row Window or pick a categorical group column.",
+            opts.max_cells
+        ));
+    }
+    let mut body_rows = vec![vec![Cell::empty(); cols]; max_rows];
+    for (c, key) in headers.iter().enumerate() {
+        if let Some(vals) = buckets.get(key) {
+            for (r, cell) in vals.iter().enumerate() {
+                if let Some(slot) = body_rows.get_mut(r).and_then(|row| row.get_mut(c)) {
+                    *slot = cell.clone();
+                }
+            }
+        }
+    }
+    Ok(UnstackedCellGrid { headers, body_rows, omitted_columns_warning })
+}
+
+struct PreviewPrefixState {
+    in_quotes: bool,
+    at_field_start: bool,
+    cols_in_record: usize,
+    total_fields: usize,
+    record_has_non_ws: bool,
+    non_empty_records: usize,
+    raw_records: usize,
+    last_record_end: usize,
+    line_num: usize,
+}
+
+impl PreviewPrefixState {
+    fn new() -> Self {
+        Self {
+            in_quotes: false,
+            at_field_start: true,
+            cols_in_record: 1,
+            total_fields: 1,
+            record_has_non_ws: false,
+            non_empty_records: 0,
+            raw_records: 0,
+            last_record_end: 0,
+            line_num: 1,
+        }
+    }
+
+    fn finish_record(&mut self, end_byte: usize, max_non_empty: usize, max_raw: usize) -> bool {
+        self.last_record_end = end_byte;
+        self.raw_records = self.raw_records.saturating_add(1);
+        if self.record_has_non_ws {
+            self.non_empty_records = self.non_empty_records.saturating_add(1);
+        }
+        self.line_num = self.line_num.saturating_add(1);
+        self.cols_in_record = 1;
+        self.at_field_start = true;
+        self.record_has_non_ws = false;
+        self.non_empty_records >= max_non_empty || self.raw_records >= max_raw
+    }
+}
+
+/// Slice a bounded RFC-4180 record prefix from `src` without scanning or splitting huge buffers (`CB-301`).
+///
+/// Enforces per-record column limits, total field limits, and `max_bytes` so adversarial single-row
+/// delimiter floods or 64 MiB inputs fail fast with a clear budget error.
+///
+/// # Errors
+/// Returns a descriptive error string when column, field, or single-row byte budgets are exceeded.
+pub fn slice_delimited_preview_prefix(
+    src: &str,
+    delim: char,
+    quote_char: char,
+    max_non_empty_records: usize,
+    max_bytes: usize,
+) -> Result<&str, String> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    if src.is_empty() || max_non_empty_records == 0 {
+        return Ok("");
+    }
+    let max_cols = curvebook_doc::MAX_DATA_SETS.saturating_mul(curvebook_doc::MAX_SUBCOLUMNS).saturating_add(4);
+    let max_raw_records = max_non_empty_records.saturating_mul(4).max(max_non_empty_records);
+    let mut st = PreviewPrefixState::new();
+    let mut chars = src.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if idx >= max_bytes {
+            return if st.last_record_end > 0 {
+                Ok(src.get(..st.last_record_end).unwrap_or(""))
+            } else {
+                Err(format!("CSV parse error on line {}: preview record exceeds {max_bytes}-byte limit", st.line_num))
+            };
+        }
+        if st.in_quotes {
+            if ch == quote_char {
+                if chars.peek().is_some_and(|&(_, next_ch)| next_ch == quote_char) {
+                    let _ = chars.next();
+                    st.record_has_non_ws = true;
+                } else {
+                    st.in_quotes = false;
+                }
+            } else {
+                if ch == '\n' {
+                    st.line_num = st.line_num.saturating_add(1);
+                }
+                if !ch.is_whitespace() {
+                    st.record_has_non_ws = true;
+                }
+            }
+            continue;
+        }
+        if st.at_field_start && ch == quote_char {
+            st.in_quotes = true;
+            st.at_field_start = false;
+            st.record_has_non_ws = true;
+        } else if ch == delim {
+            st.cols_in_record = st.cols_in_record.saturating_add(1);
+            st.total_fields = st.total_fields.saturating_add(1);
+            if st.cols_in_record > max_cols {
+                return Err(format!("CSV parse error on line {}: column count exceeds limit {max_cols}", st.line_num));
+            }
+            if st.total_fields > MAX_PREVIEW_PARSE_FIELDS {
+                return Err(format!("CSV parse error on line {}: delimited field count exceeds limit {MAX_PREVIEW_PARSE_FIELDS}", st.line_num));
+            }
+            st.at_field_start = true;
+        } else if ch == '\n' || ch == '\r' {
+            let mut end_byte = idx + ch.len_utf8();
+            if ch == '\r' && chars.peek().is_some_and(|&(_, next_ch)| next_ch == '\n') {
+                let _ = chars.next();
+                end_byte += 1;
+            }
+            if st.finish_record(end_byte, max_non_empty_records, max_raw_records) {
+                return Ok(src.get(..st.last_record_end).unwrap_or(""));
+            }
+            st.total_fields = st.total_fields.saturating_add(1);
+            if st.total_fields > MAX_PREVIEW_PARSE_FIELDS {
+                return Err(format!("CSV parse error on line {}: delimited field count exceeds limit {MAX_PREVIEW_PARSE_FIELDS}", st.line_num));
+            }
+        } else {
+            st.at_field_start = false;
+            if !ch.is_whitespace() {
+                st.record_has_non_ws = true;
+            }
+        }
+    }
+    Ok(src)
+}
+
+/// Normalize and parse delimited text strictly through `curvebook_format::parse_delimited_records`
+/// without any unbounded `split('\n')` fallback (`CB-301`).
+///
+/// When `preview_max_rows` is `Some(n)`, only a bounded prefix (`<= n` non-empty records and
+/// `<= MAX_PREVIEW_PARSE_BYTES`) is scanned and normalized.
+///
+/// # Errors
+/// Returns a descriptive error string when byte, row, column, field, or syntax limits fail.
+pub fn parse_delimited_records_bounded(
+    src: &str,
+    encoding: &str,
+    opts: &CsvOptions,
+    preview_max_rows: Option<usize>,
+) -> Result<Vec<Vec<String>>, String> {
+    let slice = match preview_max_rows {
+        Some(max_rows) => slice_delimited_preview_prefix(src, opts.delimiter, opts.quote_char, max_rows, MAX_PREVIEW_PARSE_BYTES)?,
+        None => {
+            if src.len() > MAX_CSV_FILE_BYTES {
+                return Err(format!("delimited input ({} bytes) exceeds {MAX_CSV_FILE_BYTES} byte limit", src.len()));
+            }
+            src
+        }
+    };
+    let normalized = normalize_text_for_encoding(slice, encoding);
+    parse_delimited_records(&normalized, opts).map_err(|err| err.to_string())
+}
 
 /// Active stage of the `Import & Paste Special` / `Paste Link` pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -948,72 +1277,38 @@ impl ImportState {
         })
     }
 
+    /// Parse the active `.xlsx` workbook preview once, returning `(grid, emitted_sheet_titles)` (`CB-326`).
+    ///
+    /// Applies [`ImportPlacementSpec::transpose`] to the returned preview grid when requested.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when workbook parsing fails.
+    pub fn preview_xlsx_grid_and_titles(&self) -> Result<(Vec<Vec<Cell>>, Vec<String>), String> {
+        let Some(opts) = self.build_xlsx_preview_options() else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).map_err(|e| e.to_string())?;
+        let titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
+        let mut grid = report.document.data_sheets.first().map(extract_xlsx_preview_grid_from_sheet).unwrap_or_default();
+        if self.placement.transpose {
+            grid = curvebook_doc::transpose_cell_grid(&grid);
+        }
+        Ok((grid, titles))
+    }
+
     /// Return emitted worksheet/block titles for `.xlsx` live preview feedback.
     ///
     /// # Errors
     /// Returns a descriptive error string when workbook parsing fails.
     pub fn preview_xlsx_sheet_titles(&self) -> Result<Vec<String>, String> {
-        let Some(opts) = self.build_xlsx_preview_options() else {
-            return Ok(Vec::new());
-        };
-        let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).map_err(|e| e.to_string())?;
-        Ok(report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect())
+        self.preview_xlsx_grid_and_titles().map(|(_, titles)| titles)
     }
 
-    fn preview_xlsx_grid(&self) -> Vec<Vec<Cell>> {
-        let Some(opts) = self.build_xlsx_preview_options() else {
-            return Vec::new();
-        };
-        let Ok(report) = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts) else {
-            return Vec::new();
-        };
-        let Some(ds) = report.document.data_sheets.first() else {
-            return Vec::new();
-        };
-        let row_count = ds.archetype.row_count().min(128);
-        let flat_cols = total_flat_data_subcolumns(&ds.archetype).min(32);
-        let mut grid = Vec::with_capacity(row_count + 1);
-        let headers: Vec<Cell> = (0..flat_cols)
-            .map(|flat| {
-                let title = match &ds.archetype {
-                    TableArchetype::Xy(xy) => {
-                        if flat == 0 {
-                            xy.x_title.clone()
-                        } else {
-                            let subs = xy.y_subcolumn_mode.subcolumn_count().max(1);
-                            let y_idx = (flat - 1) / subs;
-                            xy.data_sets.get(y_idx).map(|c| c.title.clone()).unwrap_or_default()
-                        }
-                    }
-                    TableArchetype::Column(col) => col.data_sets.get(flat).map(|c| c.title.clone()).unwrap_or_default(),
-                    TableArchetype::Grouped(grp) => {
-                        let subs = grp.subcolumn_mode.subcolumn_count().max(1);
-                        grp.data_sets.get(flat / subs).map(|c| c.title.clone()).unwrap_or_default()
-                    }
-                    TableArchetype::MultipleVariables(mv) => mv.variables.get(flat).map(|v| v.title.clone()).unwrap_or_default(),
-                    TableArchetype::Contingency(ct) => ct.data_sets.get(flat).map(|c| c.title.clone()).unwrap_or_default(),
-                    _ => String::new(),
-                };
-                if title.trim().is_empty() { Cell::text(default_column_label(flat)) } else { Cell::text(title) }
-            })
-            .collect();
-        if !headers.is_empty() {
-            grid.push(headers);
-        }
-        if row_count > 0 && ds.archetype.column_count() > 0 {
-            let body = ds.extract_cell_grid(SheetCellRange::new(
-                CellCoord::default(),
-                CellCoord::new(row_count.saturating_sub(1), ds.archetype.column_count().saturating_sub(1), 8),
-            ));
-            grid.extend(body);
-        }
-        grid
-    }
-
-    /// Preview Stage 1–3 cells cleanly (honoring delimiter, decimal separator, `*` exclusion, and
-    /// `transpose`) without mutating the document.
-    #[must_use]
-    pub fn preview_grid(&self, doc: Option<&ProjectDocument>) -> Vec<Vec<Cell>> {
+    /// Preview Stage 1–3 cells with strict delimited/workbook error propagation (`CB-301`).
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when delimited parsing, budget limits, or workbook parsing fail.
+    pub fn try_preview_grid(&self, doc: Option<&ProjectDocument>) -> Result<Vec<Vec<Cell>>, String> {
         let mut grid = match self.origin_kind {
             ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
                 let delim = if self.delimiter == '\0' { '\t' } else { self.delimiter };
@@ -1027,13 +1322,15 @@ impl ImportState {
                     parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
                     missing_sentinels: Vec::new(),
                 };
-                let mut records = parse_delimited_records(&self.raw_text, &opts).unwrap_or_else(|_| {
-                    self.raw_text.lines().filter(|line| !line.is_empty()).map(|line| line.split(delim).map(str::to_owned).collect()).collect()
-                });
+                let row_start_margin = self.filter.row_window.map_or(0, |(r0, _)| r0.min(1024));
+                let preview_rows = MAX_PREVIEW_PARSE_ROWS.saturating_add(self.header_rows.min(16)).saturating_add(row_start_margin);
+                let mut records = parse_delimited_records_bounded(&self.raw_text, &self.encoding, &opts, Some(preview_rows))?;
                 records.retain(|row| row.iter().any(|cell| !cell.trim().is_empty()));
                 let hdr_n = if self.header_rows > 1 && records.len() >= self.header_rows { self.header_rows } else { 0 };
                 let collapsed_header = records.get(..hdr_n).filter(|_| hdr_n > 1).map(collapse_merged_header_rows);
-                let body_rows = records.get(hdr_n..).unwrap_or(&[]);
+                let raw_body_rows = records.get(hdr_n..).unwrap_or(&[]);
+                let body_rows =
+                    if raw_body_rows.len() > preview_rows { raw_body_rows.get(..preview_rows).unwrap_or(raw_body_rows) } else { raw_body_rows };
                 let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
                 let thousands_sep = crate::i18n::effective_thousands_separator(self.decimal_separator, detected_thousands);
                 let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
@@ -1057,11 +1354,8 @@ impl ImportState {
                 out_rows
             }
             ImportOriginKind::XlsxWorkbook => {
-                let mut xgrid = self.preview_xlsx_grid();
-                if self.placement.transpose {
-                    xgrid = curvebook_doc::transpose_cell_grid(&xgrid);
-                }
-                return xgrid;
+                let (xgrid, _) = self.preview_xlsx_grid_and_titles()?;
+                return Ok(xgrid);
             }
             ImportOriginKind::InternalDataSheet => doc
                 .and_then(|d| self.source_sheet_id.as_ref().and_then(|id| d.data_sheet(id)))
@@ -1125,7 +1419,14 @@ impl ImportState {
         if self.placement.transpose {
             grid = curvebook_doc::transpose_cell_grid(&grid);
         }
-        grid
+        Ok(grid)
+    }
+
+    /// Preview Stage 1–3 cells cleanly (honoring delimiter, decimal separator, `*` exclusion, and
+    /// `transpose`) without mutating the document. Returns an empty grid on parse/budget failure.
+    #[must_use]
+    pub fn preview_grid(&self, doc: Option<&ProjectDocument>) -> Vec<Vec<Cell>> {
+        self.try_preview_grid(doc).unwrap_or_default()
     }
 
     /// Evaluate the live preview table, warnings, and skipped-input summary using the exact same
@@ -1867,8 +2168,52 @@ fn detect_xlsx_header_rows(bytes: &[u8], sheet_index: usize) -> usize {
     usize::from(first_row_has_text)
 }
 
+fn extract_xlsx_preview_grid_from_sheet(ds: &DataSheet) -> Vec<Vec<Cell>> {
+    let row_count = ds.archetype.row_count().min(128);
+    let flat_cols = total_flat_data_subcolumns(&ds.archetype).min(32);
+    let mut grid = Vec::with_capacity(row_count + 1);
+    let headers: Vec<Cell> = (0..flat_cols)
+        .map(|flat| {
+            let title = match &ds.archetype {
+                TableArchetype::Xy(xy) => {
+                    if flat == 0 {
+                        xy.x_title.clone()
+                    } else {
+                        let subs = xy.y_subcolumn_mode.subcolumn_count().max(1);
+                        let y_idx = (flat - 1) / subs;
+                        xy.data_sets.get(y_idx).map(|c| c.title.clone()).unwrap_or_default()
+                    }
+                }
+                TableArchetype::Column(col) => col.data_sets.get(flat).map(|c| c.title.clone()).unwrap_or_default(),
+                TableArchetype::Grouped(grp) => {
+                    let subs = grp.subcolumn_mode.subcolumn_count().max(1);
+                    grp.data_sets.get(flat / subs).map(|c| c.title.clone()).unwrap_or_default()
+                }
+                TableArchetype::MultipleVariables(mv) => mv.variables.get(flat).map(|v| v.title.clone()).unwrap_or_default(),
+                TableArchetype::Contingency(ct) => ct.data_sets.get(flat).map(|c| c.title.clone()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            if title.trim().is_empty() { Cell::text(default_column_label(flat)) } else { Cell::text(title) }
+        })
+        .collect();
+    if !headers.is_empty() {
+        grid.push(headers);
+    }
+    if row_count > 0 && ds.archetype.column_count() > 0 {
+        let body = ds.extract_cell_grid(SheetCellRange::new(
+            CellCoord::default(),
+            CellCoord::new(row_count.saturating_sub(1), ds.archetype.column_count().saturating_sub(1), 8),
+        ));
+        grid.extend(body);
+    }
+    grid
+}
+
 fn detect_delimited_header_rows(text: &str, opts: &CsvOptions) -> usize {
-    let Ok(records) = parse_delimited_records(text, opts) else {
+    let Ok(prefix) = slice_delimited_preview_prefix(text, opts.delimiter, opts.quote_char, 16, MAX_PREVIEW_PARSE_BYTES) else {
+        return 1;
+    };
+    let Ok(records) = parse_delimited_records(prefix, opts) else {
         return 1;
     };
     let Some(first) = records.iter().find(|r| r.iter().any(|c| !c.trim().is_empty())) else {
@@ -1882,7 +2227,19 @@ fn detect_delimited_header_rows(text: &str, opts: &CsvOptions) -> usize {
 }
 
 fn infer_delimited_table_kind(text: &str, opts: &CsvOptions, filter: &ImportFilterSpec, split_by_column: Option<usize>) -> TableKind {
-    let Ok(records) = parse_delimited_records(text, opts) else {
+    let sample_rows = match filter.row_window {
+        Some((s, _)) if s <= MAX_PREVIEW_PARSE_ROWS => Some(s.saturating_add(opts.header_rows).saturating_add(64)),
+        None => Some(opts.header_rows.saturating_add(64)),
+        Some(_) => None,
+    };
+    let slice = match sample_rows {
+        Some(limit) => match slice_delimited_preview_prefix(text, opts.delimiter, opts.quote_char, limit, MAX_PREVIEW_PARSE_BYTES) {
+            Ok(p) => p,
+            Err(_) => return TableKind::Column,
+        },
+        None => text,
+    };
+    let Ok(records) = parse_delimited_records(slice, opts) else {
         return TableKind::Column;
     };
     let (r_start, r_end) = match filter.row_window {

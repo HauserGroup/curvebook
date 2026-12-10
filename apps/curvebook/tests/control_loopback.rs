@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use curvebook_doc::{CellCoord, SheetCellRange, SheetId};
 use curvebook_format::{open_project_file, save_project_file};
+use curvebook_ui_egui::control_io::MAX_AUTHENTICATED_CONTROL_CLIENTS;
 use curvebook_ui_egui::{
     CONTROL_HTTP_FORBIDDEN_RESPONSE, ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, bind_control_tcp_listener, parse_control_port,
     serve_control_listener, serve_control_stream, validate_loopback_addr,
@@ -633,6 +634,121 @@ fn loopback_tcp_enforces_single_connection_wide_pre_auth_lifetime() -> Result<()
             cleanup.disarm();
             Ok(())
         });
+        serve_control_listener(&mut app, &listener, &auth)?;
+        client.join().map_err(|_| "client thread panicked")??;
+        Ok(())
+    })
+}
+
+#[test]
+fn loopback_tcp_32_slot_full_rejects_pre_auth_inline_token_mutation_and_quit() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+
+    control_fixture::run("loopback_tcp_32_slot_full_rejects_pre_auth_inline_token_mutation_and_quit", || {
+        let Some((listener, local_addr)) = bind_loopback_probe_listener()? else {
+            return Ok(());
+        };
+        let auth = ControlAuth::generate()?;
+        let token_owned = auth.as_str().to_owned();
+        let mut app = UiApp::new();
+        let client = std::thread::spawn(move || -> Result<(), String> {
+            let mut cleanup = control_fixture::QuitOnFailure::new(local_addr, &token_owned);
+            let mut held = Vec::with_capacity(MAX_AUTHENTICATED_CONTROL_CLIENTS);
+            for i in 0..(MAX_AUTHENTICATED_CONTROL_CLIENTS - 1) {
+                let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+                let resp = send_json_line(&mut w, &mut r, &json!({"id": format!("a-{i}"), "method": "auth", "params": {"token": token_owned}}))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(resp["ok"], json!(true));
+                held.push((r, w));
+            }
+            let (mut r32, mut w32) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let (mut r_mut, mut w_mut) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let (mut r_quit, mut w_quit) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            for (r, w) in [(&mut r_mut, &mut w_mut), (&mut r_quit, &mut w_quit)] {
+                let probe = send_json_line(w, r, &json!({"id": "p", "method": "ping", "token": "wrong"})).map_err(|e| e.to_string())?;
+                assert_eq!(probe.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+            }
+            let auth32 = send_json_line(&mut w32, &mut r32, &json!({"id": "a-31", "method": "auth", "params": {"token": token_owned}}))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(auth32["ok"], json!(true));
+
+            let mut_resp = send_json_line(
+                &mut w_mut,
+                &mut r_mut,
+                &json!({"id": "mut-33", "method": "sheet.createData", "token": token_owned, "params": {"sheet_id": "denied", "title": "Denied"}}),
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(mut_resp["ok"], json!(false));
+            assert!(mut_resp["error"].as_str().is_some_and(|e| e.contains("busy")));
+            let mut eof = String::new();
+            let _ = r_mut.read_line(&mut eof);
+            assert!(eof.is_empty());
+
+            let quit_resp = send_json_line(&mut w_quit, &mut r_quit, &json!({"id": "quit-33", "method": "app.quit", "token": token_owned}))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(quit_resp["ok"], json!(false));
+            assert!(quit_resp["error"].as_str().is_some_and(|e| e.contains("busy")));
+
+            let ping = send_json_line(&mut w32, &mut r32, &json!({"id": "still-alive", "method": "ping"})).map_err(|e| e.to_string())?;
+            assert_eq!(ping["ok"], json!(true));
+            let quit = send_json_line(&mut w32, &mut r32, &json!({"id": "real-quit", "method": "app.quit"})).map_err(|e| e.to_string())?;
+            assert_eq!(quit.pointer("/result/quit"), Some(&json!(true)));
+            drop((r_mut, w_mut, r_quit, w_quit, r32, w32, held));
+            cleanup.disarm();
+            Ok(())
+        });
+        serve_control_listener(&mut app, &listener, &auth)?;
+        client.join().map_err(|_| "client thread panicked")??;
+        assert!(app.document().data_sheets.is_empty(), "busy-rejected inline-token mutation must not create sheets");
+        Ok(())
+    })
+}
+
+#[test]
+fn loopback_tcp_keepalive_doc_export_require_section_single_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+    control_fixture::run("loopback_tcp_keepalive_doc_export_require_section_single_roundtrip", || {
+        let Some((listener, local_addr)) = bind_loopback_probe_listener()? else {
+            return Ok(());
+        };
+        let auth = ControlAuth::generate()?;
+        let token_owned = auth.as_str().to_owned();
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d-sec", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))?;
+        app.execute_command("table.setCells", json!({ "sheet_id": "d-sec", "rows": [[1.0], [2.0], [3.0]] }))?;
+        app.execute_command("stats.run", json!({ "sheet_id": "r-sec", "source_sheet_id": "d-sec", "kind": "descriptive" }))?;
+
+        let client = std::thread::spawn(move || -> Result<(), String> {
+            let mut cleanup = control_fixture::QuitOnFailure::new(local_addr, &token_owned);
+            let (mut r, mut w) = connect_with_timeout(local_addr, Duration::from_secs(2))?;
+            let auth_resp = send_json_line(&mut w, &mut r, &json!({ "id": "mcp-auth", "method": "auth", "params": { "token": token_owned } }))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(auth_resp["ok"], json!(true));
+
+            let res_ok = send_json_line(
+                &mut w,
+                &mut r,
+                &json!({ "id": "mcp-1", "method": "doc.export", "params": { "format": "json", "sheet_id": "r-sec", "require_section": "results" } }),
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(res_ok["ok"], json!(true));
+            assert_eq!(res_ok.pointer("/result/section"), Some(&json!("results")));
+
+            let data_err = send_json_line(
+                &mut w,
+                &mut r,
+                &json!({ "id": "mcp-2", "method": "doc.export", "params": { "format": "json", "sheet_id": "d-sec", "require_section": "results" } }),
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(data_err["ok"], json!(false));
+            assert_eq!(data_err.pointer("/error_detail/code"), Some(&json!("not_found")));
+
+            let quit = send_json_line(&mut w, &mut r, &json!({ "id": "mcp-3", "method": "app.quit" })).map_err(|e| e.to_string())?;
+            assert_eq!(quit.pointer("/result/quit"), Some(&json!(true)));
+            drop((r, w));
+            cleanup.disarm();
+            Ok(())
+        });
+
         serve_control_listener(&mut app, &listener, &auth)?;
         client.join().map_err(|_| "client thread panicked")??;
         Ok(())

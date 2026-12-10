@@ -1826,7 +1826,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .search-page-form button { min-height: 44px; }
   .download-content { padding: 1.15rem 1rem; gap: 1.25rem; }
   .release-status { padding: 1rem 0 0; border-left: 0; border-top: 1px solid var(--border); }
-  .site-footer { margin-top: 1.75rem; padding: 1rem 0 .25rem; }
+  .site-footer { margin-top: 1.75rem; padding: 1rem; }
 }
 
 @media (pointer: coarse) {

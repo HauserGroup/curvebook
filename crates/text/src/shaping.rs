@@ -10,7 +10,6 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use read_fonts::{CollectionRef, FontData, FontRead, FontRef, TTCHeader};
@@ -20,8 +19,9 @@ use crate::BUNDLED_FONTS;
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline, outline_ttf_glyph_unit_em_by_gid};
 use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, parse_markup, reorder_visual_bidi};
 use crate::metrics::{
-    SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, inspect_sfnt_face_meta, is_combining_mark,
-    reorder_rich_text_bidi_with_direction, rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
+    SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, infer_base_direction, infer_text_direction,
+    inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id, reorder_rich_text_bidi_with_direction,
+    rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
 };
 
 const BASE_UI_DPI: f64 = 96.0;
@@ -247,12 +247,6 @@ enum FontSourceTier {
 
 type AsciiGlyphLut = [Option<(u16, f64)>; 128];
 
-static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_cache_id() -> u64 {
-    NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 struct LoadedFontFace {
     face_uid: u64,
     name: String,
@@ -292,7 +286,7 @@ impl LoadedFontFace {
             Some(index) => FontRef::from_index(slice, index).ok()?,
             None => FontRef::new(slice).ok()?,
         };
-        Some(TrueTypeFont::from_font_ref_with_header(font_ref, self.header))
+        Some(TrueTypeFont::from_font_ref_with_header(font_ref, self.header, self.face_uid))
     }
 
     fn lookup_char(&self, ch: char) -> Option<(u16, f64)> {
@@ -321,7 +315,7 @@ impl LoadedFontFace {
     }
 }
 
-type OutlineCacheKey = (u64, usize, u16);
+type OutlineCacheKey = (u64, u16);
 
 #[derive(Debug, Default)]
 struct OutlineCache {
@@ -356,6 +350,27 @@ thread_local! {
     static UNIT_OUTLINE_CACHE: RefCell<OutlineCache> = RefCell::new(OutlineCache::default());
 }
 
+pub(crate) fn cached_unit_em_outline_for_ttf(ttf: &TrueTypeFont<'_>, gid: u16) -> Option<Arc<[GlyphOutlineCmd]>> {
+    let font_uid = ttf.cache_id();
+    if font_uid != 0 {
+        let key = (font_uid, gid);
+        if let Some(hit) = UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().get(key)) {
+            return hit;
+        }
+        let unit = outline_ttf_glyph_unit_em_by_gid(ttf, gid);
+        UNIT_OUTLINE_CACHE.with(|cell| {
+            cell.borrow_mut().insert(key, unit.clone());
+        });
+        return unit;
+    }
+    outline_ttf_glyph_unit_em_by_gid(ttf, gid)
+}
+
+#[cfg(test)]
+pub(crate) fn unit_outline_cache_contains(font_uid: u64, gid: u16) -> bool {
+    UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().entries.contains_key(&(font_uid, gid)))
+}
+
 /// System/environment SFNT font collection implementing [`TextMeasurer`] without bundled font binaries.
 ///
 /// Discovers fonts in priority order:
@@ -367,7 +382,6 @@ thread_local! {
 pub struct SystemFontSet {
     faces: Vec<Arc<LoadedFontFace>>,
     orders: [Vec<usize>; 16],
-    cache_id: u64,
 }
 
 impl Default for SystemFontSet {
@@ -440,13 +454,12 @@ impl SystemFontSet {
     #[must_use]
     pub const fn cleanroom_only() -> Self {
         const EMPTY: [Vec<usize>; 16] = [const { Vec::new() }; 16];
-        Self { faces: Vec::new(), orders: EMPTY, cache_id: 0 }
+        Self { faces: Vec::new(), orders: EMPTY }
     }
 
     fn from_loaded(faces: Vec<Arc<LoadedFontFace>>) -> Self {
         let orders = build_face_order_table(&faces);
-        let cache_id = if faces.is_empty() { 0 } else { next_cache_id() };
-        Self { faces, orders, cache_id }
+        Self { faces, orders }
     }
 
     /// Total number of loaded SFNT font faces.
@@ -498,9 +511,9 @@ impl SystemFontSet {
         self.shape_internal(style, text, dpi, direction, true)
     }
 
-    fn cached_unit_em_outline(&self, face_idx: usize, gid: u16, face: &LoadedFontFace) -> Option<Arc<[GlyphOutlineCmd]>> {
-        if self.cache_id != 0 {
-            let key = (self.cache_id, face_idx, gid);
+    fn cached_unit_em_outline(gid: u16, face: &LoadedFontFace) -> Option<Arc<[GlyphOutlineCmd]>> {
+        if face.face_uid != 0 {
+            let key = (face.face_uid, gid);
             if let Some(hit) = UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().get(key)) {
                 return hit;
             }
@@ -526,7 +539,7 @@ impl SystemFontSet {
         primary_tiers_only: bool,
     ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
         let order = self.face_order(family, weight, slope);
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_zero_width_format(ch);
+        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
         for &idx in order {
             let face = self.faces.get(idx)?;
             let is_primary = matches!(face.source_tier, FontSourceTier::EnvOverride | FontSourceTier::Bundled);
@@ -536,7 +549,7 @@ impl SystemFontSet {
             let Some((gid, face_adv_em)) = face.lookup_char(ch) else {
                 continue;
             };
-            let Some(unit_cmds) = self.cached_unit_em_outline(idx, gid, face) else {
+            let Some(unit_cmds) = Self::cached_unit_em_outline(gid, face) else {
                 continue;
             };
             if visible && unit_cmds.is_empty() {
@@ -546,8 +559,7 @@ impl SystemFontSet {
             let Some(cmds) = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant) else {
                 continue;
             };
-            let adv_em =
-                if is_combining_mark(ch) || is_rtl_combining_mark(ch) || is_zero_width_format(ch) || ch.is_control() { 0.0 } else { face_adv_em };
+            let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
             return Some((cmds, adv_em));
         }
         None
@@ -714,7 +726,7 @@ impl SystemFontSet {
         collect_glyphs: bool,
     ) -> ShapedTextLine {
         let parsed = apply_style_to_rich(parse_markup(text), style);
-        let direction = dir_override.unwrap_or_else(|| infer_rich_direction(&parsed));
+        let direction = dir_override.unwrap_or_else(|| infer_base_direction(&parsed));
         let lines = split_rich_text_lines(&parsed);
         let base_ascent = em.ascent_em * eff_px;
         let base_descent = em.descent_em * eff_px;
@@ -818,7 +830,7 @@ impl SystemFontSet {
                 missing_glyph: false,
             };
         }
-        if ch.is_control() || is_zero_width_format(ch) {
+        if ch.is_control() || is_invisible_ignorable_char(ch) {
             return ShapedGlyphRun { ch, x_px, y_px, advance_px: 0.0, glyph_id: None, used_vector_fallback: false, missing_glyph: false };
         }
 
@@ -918,12 +930,12 @@ fn compute_styled_advance_em(
     sfnt_adv_em: Option<f64>,
     em: LineEmMetrics,
 ) -> f64 {
-    if is_combining_mark(ch) || is_rtl_combining_mark(ch) {
+    if is_combining_mark(ch) {
         return 0.0;
     }
     let natural = sfnt_adv_em.unwrap_or_else(|| core14_advance_em(ch, weight, slope));
     if style.family == FontFamilyKind::UiMono {
-        return if is_wide_cjk_char(ch) { natural.max(em.mono_cell_em) } else { em.mono_cell_em };
+        return if is_wide_cjk(ch) { natural.max(em.mono_cell_em) } else { em.mono_cell_em };
     }
     let use_tabular = style.tabular_nums || style.family == FontFamilyKind::GridTabular;
     if use_tabular && is_tabular_numeral_char(ch) {
@@ -934,60 +946,6 @@ fn compute_styled_advance_em(
 
 const fn is_tabular_numeral_char(ch: char) -> bool {
     matches!(ch, '0'..='9' | '.' | ',' | '-' | '+' | 'E' | 'e' | '\u{2212}')
-}
-
-const fn is_rtl_combining_mark(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0591..=0x05BD
-            | 0x05BF
-            | 0x05C1..=0x05C2
-            | 0x05C4..=0x05C5
-            | 0x05C7
-            | 0x0610..=0x061A
-            | 0x064B..=0x065F
-            | 0x0670
-            | 0x06D6..=0x06ED
-    )
-}
-
-const fn is_zero_width_format(ch: char) -> bool {
-    matches!(ch as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF)
-}
-
-const fn is_wide_cjk_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF01..=0xFF60
-    )
-}
-
-fn infer_text_direction(text: &str) -> TextDirection {
-    let mut buf = [0u8; 4];
-    for ch in text.chars() {
-        if contains_rtl_script(ch.encode_utf8(&mut buf)) {
-            return TextDirection::Rtl;
-        }
-        if ch.is_alphabetic() {
-            return TextDirection::Ltr;
-        }
-    }
-    TextDirection::Ltr
-}
-
-fn infer_rich_direction(rich: &RichText) -> TextDirection {
-    let mut buf = [0u8; 4];
-    for span in &rich.spans {
-        for ch in span.text.chars() {
-            if contains_rtl_script(ch.encode_utf8(&mut buf)) {
-                return TextDirection::Rtl;
-            }
-            if ch.is_alphabetic() {
-                return TextDirection::Ltr;
-            }
-        }
-    }
-    TextDirection::Ltr
 }
 
 fn apply_style_to_rich(mut rich: RichText, style: &UiTextStyle) -> RichText {
@@ -1130,7 +1088,7 @@ fn build_loaded_face(
     let face_name = if sfnt_offset == 0 { name.to_owned() } else { format!("{name}@{sfnt_offset}") };
     let header = ttf.header();
     Some(Arc::new(LoadedFontFace {
-        face_uid: next_cache_id(),
+        face_uid: next_font_cache_id(),
         name: face_name,
         bytes: bytes.clone(),
         sfnt_offset,

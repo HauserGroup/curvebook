@@ -7,9 +7,9 @@ use egui::{RichText, Ui};
 
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, Tokens};
-use crate::grid_view::{ImportOriginKind, ImportPasteWizardState};
+use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
-use crate::import_state::SpreadsheetImportDestination;
+use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
 
 use super::super::{ImportModalCtx, ImportWizardEguiState, choice_pill, render_paste_clipboard_button};
 
@@ -275,20 +275,21 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
                 dirty = true;
             }
             row.label("Encoding:");
-            for (enc, slug) in [("UTF-8", "utf8"), ("UTF-16", "utf16"), ("Latin-1", "latin1")] {
-                let active = state.encoding_name == enc;
-                let er = choice_pill(row, tokens, enc, active, true);
+            for (enc_id, enc_lbl, slug) in [("utf-8", "UTF-8", "utf8"), ("utf-16", "UTF-16", "utf16"), ("latin-1", "Latin-1", "latin1")] {
+                let active = canonical_encoding_id(&wiz.encoding) == enc_id;
+                let er = choice_pill(row, tokens, enc_lbl, active, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &er,
                     &format!("import_paste.encoding.{slug}"),
                     "radio",
-                    enc,
+                    enc_lbl,
                     Some(active.to_string()),
                     true,
                 );
                 if er.clicked() {
-                    state.encoding_name = enc.to_owned();
-                    state.preset_saved_feedback = false;
+                    wiz.to_mut().encoding = enc_id.to_owned();
+                    state.encoding_name = enc_lbl.to_owned();
+                    dirty = true;
                 }
             }
             row.label("Missing sentinels:");
@@ -311,11 +312,17 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
 
     if dirty {
         state.preset_saved_feedback = false;
+        state.parse_error = None;
         cx.wiz_dirty = true;
+    }
+    if let Some(err) = &state.parse_error {
+        ui.add_space(4.0);
+        let er = ui.label(RichText::new(err).color(tokens.error).small());
+        FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
 }
 
-fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportPasteWizardState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
     let mut dirty = false;
     row.label("Header rows:");
     for n in [0_usize, 1, 2, 3] {
@@ -340,7 +347,7 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportPasteWizard
     dirty
 }
 
-fn validate_and_load_xlsx_path(wiz: &mut ImportPasteWizardState, path_policy: &curvebook_engine::ExternalPathPolicy) {
+fn validate_and_load_xlsx_path(wiz: &mut ImportState, path_policy: &curvebook_engine::ExternalPathPolicy) {
     let trimmed = wiz.file_path.trim().to_owned();
     if trimmed.is_empty() {
         wiz.load_error = Some(String::from("Enter an `.xlsx` file path before loading worksheets."));
@@ -354,7 +361,7 @@ fn validate_and_load_xlsx_path(wiz: &mut ImportPasteWizardState, path_policy: &c
 
 fn render_source_xlsx_controls(
     ui: &mut Ui,
-    wiz: &mut Cow<'_, ImportPasteWizardState>,
+    wiz: &mut Cow<'_, ImportState>,
     state: &mut ImportWizardEguiState,
     path_policy: &curvebook_engine::ExternalPathPolicy,
     tokens: &Tokens,

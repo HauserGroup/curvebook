@@ -1,8 +1,8 @@
 # CurveBook Desktop Smoke & Manual QA Walkthrough (`R10.24`)
 
-This document is the canonical cross-OS smoke walkthrough for `CurveBook` Beta candidate installers on **macOS** (universal `.dmg`), **Windows 11** (`x64` / `arm64` unsigned `.msi`), and **Linux** (`x86_64` / `aarch64` `.AppImage`), aligned with the [`R0.28`](../history/roadmap/r0.md#r028-rein-in-the-number-of-release-install-files) single-format-per-OS Beta download set and [`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate).
+This document is the canonical cross-OS smoke walkthrough for `CurveBook` Beta candidate installers on **macOS** (universal `.dmg`), **Windows 11** (`x64` / `arm64` unsigned `.msi`), and **Linux** (`x86_64` / `aarch64` `.AppImage`), aligned with the `R0.28` single-format-per-OS Beta download set and [`R10.24`](../ROADMAP.md#r1024-windows--linux-desktop-gui-smoke-qa-10-gate).
 
-> **Gate (updated 2026-11-20):** this recorded walkthrough is a **1.0** requirement. **Beta** relies on automated completion of all `65` workflows through the drawn desktop GUI ([`R10.25`](../history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)) and does not wait on this walkthrough. Run it on release candidates as they become available.
+> **Gate (updated 2026-11-20):** this recorded walkthrough is a **1.0** requirement. **Beta** relies on automated completion of all `65` workflows through the drawn desktop GUI (`R10.25`) and does not wait on this walkthrough. Run it on release candidates as they become available.
 
 Automated interactive regression backing is tracked in [GUI Workflows](../gui-workflows.md) and [UI Feature Parity](../evidence/user-interface.md). Known Beta issues (including Windows SmartScreen guidance) are tracked in [Troubleshooting & Known Issues](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 
@@ -80,7 +80,7 @@ Execute the first-run core desktop probe (`R10.13` / `R10.37`), then complete ev
 9. **Open Print Preview (`File › Print…`)**:
    - Trigger `File › Print…`, verify page/margin/orientation controls render cleanly, launch OS/host print preview, and verify clean preview generation without blocking errors.
 10. **Idle CPU/GPU Sanity Check, Crash Recovery, Clean Close & Uninstall**:
-    - Leave the desktop window idle for ~30 seconds with a project open and glance at Task Manager (Windows) or `powertop` / system monitor (Linux) to confirm idle CPU/GPU draw settles near zero (from archived [`R17.3`](../history/roadmap/r17.md#r173-real-hardware-idle-power-and-large-project-responsiveness-pass)).
+    - Leave the desktop window idle for ~30 seconds with a project open and glance at Task Manager (Windows) or `powertop` / system monitor (Linux) to confirm idle CPU/GPU draw settles near zero (from `R17.3`).
     - Perform >64 inline GUI cell edits (evicting the oldest entry of the 64-entry undo buffer) on an unsaved project, force-terminate without saving, relaunch, and verify the crash-recovery banner restores the 65th+ GUI edit intact without duplicate sheets.
     - Close cleanly with unsaved changes to verify the **Save / Don't Save / Cancel** guard releases the recovery lock and clears the pending journal.
     - **Uninstall cleanly** from the OS:

@@ -142,8 +142,9 @@ fn inline_and_close_schema(schema: &mut Value, defs: &Map<String, Value>, visiti
 }
 
 /// Build a Draft 2020-12 object schema from `(field_name, property_schema)` pairs.
+#[cfg(test)]
 #[must_use]
-pub fn obj_schema(props: Vec<(&str, Value)>, required: &[&str], additional_properties: bool) -> Value {
+pub(crate) fn obj_schema(props: Vec<(&str, Value)>, required: &[&str], additional_properties: bool) -> Value {
     let mut prop_map = Map::new();
     for (name, schema) in props {
         prop_map.insert(name.to_owned(), schema);
@@ -159,33 +160,23 @@ pub fn obj_schema(props: Vec<(&str, Value)>, required: &[&str], additional_prope
 }
 
 /// Build a string property schema.
+#[cfg(test)]
 #[must_use]
-pub fn str_schema(description: &str) -> Value {
+pub(crate) fn str_schema(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
 /// Build a non-empty string (`minLength: 1`) property schema.
+#[cfg(test)]
 #[must_use]
-pub fn non_empty_str_schema(description: &str) -> Value {
+pub(crate) fn non_empty_str_schema(description: &str) -> Value {
     json!({ "type": "string", "minLength": 1, "description": description })
 }
 
-/// Build a string enum property schema.
-#[must_use]
-pub fn enum_str_schema(description: &str, variants: &[&str]) -> Value {
-    let vals: Vec<Value> = variants.iter().map(|v| Value::String((*v).to_owned())).collect();
-    json!({ "type": "string", "enum": Value::Array(vals), "description": description })
-}
-
-/// Build a boolean property schema.
-#[must_use]
-pub fn bool_schema(description: &str) -> Value {
-    json!({ "type": "boolean", "description": description })
-}
-
 /// Build an integer property schema with optional inclusive bounds.
+#[cfg(test)]
 #[must_use]
-pub fn int_schema(description: &str, min: Option<i64>, max: Option<i64>) -> Value {
+pub(crate) fn int_schema(description: &str, min: Option<i64>, max: Option<i64>) -> Value {
     let mut map = Map::new();
     map.insert(String::from("type"), json!("integer"));
     map.insert(String::from("description"), json!(description));
@@ -198,24 +189,10 @@ pub fn int_schema(description: &str, min: Option<i64>, max: Option<i64>) -> Valu
     Value::Object(map)
 }
 
-/// Build a numeric property schema with optional inclusive finite bounds.
-#[must_use]
-pub fn num_schema(description: &str, min: Option<f64>, max: Option<f64>) -> Value {
-    let mut map = Map::new();
-    map.insert(String::from("type"), json!("number"));
-    map.insert(String::from("description"), json!(description));
-    if let Some(v) = min.filter(|x| x.is_finite()) {
-        map.insert(String::from("minimum"), json!(v));
-    }
-    if let Some(v) = max.filter(|x| x.is_finite()) {
-        map.insert(String::from("maximum"), json!(v));
-    }
-    Value::Object(map)
-}
-
 /// Build an array property schema with optional length bounds.
+#[cfg(test)]
 #[must_use]
-pub fn array_schema(description: &str, items: Value, min_items: Option<usize>, max_items: Option<usize>) -> Value {
+pub(crate) fn array_schema(description: &str, items: Value, min_items: Option<usize>, max_items: Option<usize>) -> Value {
     let mut map = Map::new();
     map.insert(String::from("type"), json!("array"));
     map.insert(String::from("description"), json!(description));
@@ -230,23 +207,10 @@ pub fn array_schema(description: &str, items: Value, min_items: Option<usize>, m
 }
 
 /// Allow `null` alongside `inner` using `anyOf`.
+#[cfg(test)]
 #[must_use]
-pub fn nullable_schema(inner: Value) -> Value {
+pub(crate) fn nullable_schema(inner: Value) -> Value {
     json!({ "anyOf": [inner, { "type": "null" }] })
-}
-
-/// Build an unconstrained JSON value property schema with a description.
-#[must_use]
-pub fn any_json_schema(description: &str) -> Value {
-    json!({ "description": description })
-}
-
-/// Convert a [`curvebook_doc::SchemaNode`] into a `serde_json::Value` schema document.
-///
-/// # Errors
-/// Returns [`EngineError`] if serialization fails.
-pub fn schema_node_to_value(node: &curvebook_doc::SchemaNode) -> Result<Value, EngineError> {
-    serde_json::to_value(node).map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed to serialize schema node: {err}")))
 }
 
 /// Validate `raw` against a Draft 2020-12 JSON Schema, reporting RFC-6901 JSON-pointer errors,

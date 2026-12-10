@@ -1486,3 +1486,81 @@ fn r1_s03_02_brent_failure_returns_open_not_midpoint() {
     });
     assert_eq!(bounds, vec![(CiBound::Open, CiBound::Open)]);
 }
+
+#[test]
+fn cb_358_359_poisson_profile_relational_parity_bounds_and_gof_tab_layout() {
+    use crate::common::rule_local_bounds;
+
+    // 1. CB-358: Non-relational vs non-binding relational Poisson profile-likelihood CIs agree identically
+    //    through the unified `ProfileTarget` + `poisson_deviance_step_halving` path.
+    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+    let counts = [96.0, 71.0, 56.0, 42.0, 35.0, 28.0, 25.0, 20.0, 17.0];
+    let ds = [series_xy(0, "Counts", &xs, &counts)];
+
+    let model_plain = dsl_compile("Y = A * exp(-K * X) + B");
+    let model_rel = dsl_compile("[Equation]\nY = A * exp(-K * X) + B\n[Constraints]\nA > B");
+    let cfg = SolverConfig {
+        method: FitMethod::PoissonDeviance,
+        compute_profile_ci: true,
+        compute_hougaard: false,
+        compute_bands: false,
+        parameter_rules: vec![
+            rule_local_bounds("A", Some(70.0), Some(1.0), Some(500.0)),
+            rule_local_bounds("K", Some(0.3), Some(1e-3), Some(5.0)),
+            rule_local_bounds("B", Some(12.0), Some(1.0), Some(200.0)),
+        ],
+        ..SolverConfig::default()
+    };
+
+    let fit_plain = fit_with(&model_plain, &ds, &cfg);
+    let fit_rel = fit_with(&model_rel, &ds, &cfg);
+    assert_eq!((fit_plain.status, fit_rel.status), (FitStatus::Converged, FitStatus::Converged));
+    assert_approx_eq(fit_rel.weighted_ss, fit_plain.weighted_ss, 1e-8, 1e-8, "Poisson deviance parity");
+
+    for pname in ["A", "K", "B"] {
+        let p0 = fit_plain.parameters.iter().find(|p| p.name == pname).unwrap();
+        let p1 = fit_rel.parameters.iter().find(|p| p.name == pname).unwrap();
+        assert_approx_eq(p1.estimate, p0.estimate, 1e-6, 1e-6, &format!("Poisson estimate {pname}"));
+        let (lo0, hi0) = unwrap_finite_ci((p0.ci_lower, p0.ci_upper), pname);
+        let (lo1, hi1) = unwrap_finite_ci((p1.ci_lower, p1.ci_upper), pname);
+        assert!(lo0 < p0.estimate && p0.estimate < hi0, "{pname} plain CI must bracket estimate");
+        assert_approx_eq(lo1, lo0, 1e-3, 1e-4, &format!("Poisson profile CI lower {pname}"));
+        assert_approx_eq(hi1, hi0, 1e-3, 1e-4, &format!("Poisson profile CI upper {pname}"));
+    }
+
+    // 2. Non-relational active box bound + binding relational constraint both produce bounded profile CIs.
+    let cfg_tight_b = SolverConfig {
+        parameter_rules: vec![
+            rule_local_bounds("A", Some(70.0), Some(1.0), Some(500.0)),
+            rule_local_bounds("K", Some(0.3), Some(1e-3), Some(5.0)),
+            rule_local_bounds("B", Some(16.0), Some(14.0), Some(200.0)),
+        ],
+        ..cfg.clone()
+    };
+    let fit_tight = fit_with(&model_plain, &ds, &cfg_tight_b);
+    assert_eq!(fit_tight.status, FitStatus::Converged);
+    let pb = fit_tight.parameters.iter().find(|p| p.name == "B").unwrap();
+    assert!(pb.estimate >= 14.0 - 1e-9);
+    if let CiBound::Finite(lo) = pb.ci_lower {
+        assert!(lo >= 14.0 - 1e-9, "non-relational Poisson profile CI lower must respect box bound: {lo}");
+    }
+
+    let close_counts = [46.0, 37.0, 32.0, 28.0, 25.0, 23.0, 22.0, 21.0, 20.0];
+    let fit_close_rel = fit_with(&model_rel, &[series_xy(0, "CloseCounts", &xs, &close_counts)], &cfg);
+    assert_eq!(fit_close_rel.status, FitStatus::Converged);
+    assert!(param_val(&fit_close_rel, "A") >= param_val(&fit_close_rel, "B") - 1e-9);
+
+    // 3. CB-359: Independent multi-dataset GOF never emits `nonlinear_gof_per_dataset`, while
+    //    shared-parameter global fits continue emitting both `nonlinear_gof` and `nonlinear_gof_per_dataset`.
+    let sheet_two =
+        xy_sheet("cb359-two", "TwoLines", &[1.0, 2.0, 3.0, 4.0, 5.0], &[("A", &[3.0, 5.0, 7.0, 9.0, 11.0]), ("B", &[6.0, 8.0, 10.0, 12.0, 14.0])]);
+    let res_indep = exec_nl(&sheet_two, nl_fast("straight_line"));
+    assert!(res_indep.tabs.iter().any(|t| t.id == "nonlinear_gof"));
+    assert!(res_indep.tabs.iter().all(|t| t.id != "nonlinear_gof_per_dataset"));
+
+    let mut nl_shared = nl_fast("straight_line");
+    nl_shared.parameter_rules.push(rule_shared("Slope"));
+    let res_shared = exec_nl(&sheet_two, nl_shared);
+    assert!(res_shared.tabs.iter().any(|t| t.id == "nonlinear_gof"));
+    assert!(res_shared.tabs.iter().any(|t| t.id == "nonlinear_gof_per_dataset"));
+}

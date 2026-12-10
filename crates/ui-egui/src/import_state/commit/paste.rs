@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 
-use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, sync_text_buffers_into_state};
+use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, canonical_encoding_id, sync_text_buffers_into_state};
 use super::preview::{ReshapePreviewGrid, compute_reshape_preview};
 
 /// Execute the configured `ImportReshape` / programmatic paste operation via unified [`ImportState`].
@@ -43,7 +43,7 @@ fn is_fast_path_tidy_pivot(app: &UiApp, state: &ImportState) -> bool {
         && !state.placement.skip_contiguous_blanks
         && state.header_rows > 0
         && state.filter.parse_asterisk_exclusions
-        && state.encoding.eq_ignore_ascii_case("utf-8")
+        && canonical_encoding_id(&state.encoding) == "utf-8"
         && !state.target_existing_sheet
         && effective_source_text(app, state) == st.tidy_csv
         && effective_text(app, "import_paste.input.group_col", &st.group_col) == st.group_col

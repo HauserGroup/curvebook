@@ -41,8 +41,8 @@ pub use data_generation::{
     RandomSampleRowsDialogState, RandomizationSchemeKind, RandomizeGroupsDialogState, SimDistKind, SimulateDistributionsDialogState,
     SimulatedDistColumnDraft,
 };
-pub use edit_params::{EditAnalysisParametersState, TwoGroupSubmethodMemory};
-pub(crate) use edit_params::{clear_fit_parameter_inputs, sync_fit_parameter_inputs};
+pub use edit_params::{EditAnalysisParametersState, MvCorrelationOptions, TwoGroupSubmethodMemory};
+pub(crate) use edit_params::{clear_fit_parameter_inputs, sync_fit_parameter_inputs, toggle_sorted_col};
 pub use graph_layout_dialogs::{CreateGraphDialogState, EqualizeScalingDialogState, FormatEmbeddedTableDialogState, FormatImageDialogState};
 pub use graph_overlays::{
     ApplyStyleFromState, BubblePlotInspectorState, InsertModelEquationDialogState, PairwiseComparisonsState, build_auto_add_brackets_intent,

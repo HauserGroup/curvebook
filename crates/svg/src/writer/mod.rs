@@ -7,10 +7,10 @@ mod path;
 mod tests;
 mod text;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
-use curvebook_chart::{ChartScene, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
+use curvebook_chart::{ChartScene, FillRule, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_platform::base64::encode as encode_base64;
 use curvebook_text::{BUNDLED_FONTS, parse_truetype_font_info, sanitize_metadata_text};
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::SVG_XMLNS;
 
-use self::format::{build_editable_font_family, escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char};
+use self::format::{build_editable_font_family, escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char, write_scalar};
 use self::image::{encode_rgba_png, write_raster_image_element};
 use self::path::write_path_element;
 use self::text::write_text_element;
@@ -96,11 +96,13 @@ pub(super) struct ClipEntry {
 pub(super) struct ClipRegistry {
     id_prefix: String,
     entries: Vec<ClipEntry>,
+    index: HashMap<String, usize>,
+    scratch: String,
 }
 
 impl ClipRegistry {
     pub(super) fn with_prefix(id_prefix: String) -> Self {
-        Self { id_prefix, entries: Vec::new() }
+        Self { id_prefix, entries: Vec::new(), index: HashMap::new(), scratch: String::with_capacity(64) }
     }
 
     pub(super) fn validate_rect(rect: RectPt) -> Result<(), SvgError> {
@@ -113,23 +115,44 @@ impl ClipRegistry {
         Ok(())
     }
 
-    pub(super) fn register(&mut self, rect: RectPt, prec: usize) -> Result<String, SvgError> {
-        Self::validate_rect(rect)?;
-        let x = format_scalar(rect.x, prec)?;
-        let y = format_scalar(rect.y, prec)?;
-        let width = format_scalar(rect.width, prec)?;
-        let height = format_scalar(rect.height, prec)?;
+    pub(super) fn id(&self, idx: usize) -> Result<&str, SvgError> {
+        self.entries
+            .get(idx)
+            .map(|e| e.id.as_str())
+            .ok_or_else(|| SvgError::InvalidScene { message: String::from("missing registered SVG clip path") })
+    }
 
-        if let Some(existing) = self.entries.iter().find(|e| e.x == x && e.y == y && e.width == width && e.height == height) {
-            return Ok(existing.id.clone());
+    pub(super) fn register(&mut self, rect: RectPt, prec: usize) -> Result<usize, SvgError> {
+        Self::validate_rect(rect)?;
+        self.scratch.clear();
+        write_scalar(&mut self.scratch, rect.x, prec)?;
+        let x_end = self.scratch.len();
+        self.scratch.push('\0');
+        let y_start = self.scratch.len();
+        write_scalar(&mut self.scratch, rect.y, prec)?;
+        let y_end = self.scratch.len();
+        self.scratch.push('\0');
+        let w_start = self.scratch.len();
+        write_scalar(&mut self.scratch, rect.width, prec)?;
+        let w_end = self.scratch.len();
+        self.scratch.push('\0');
+        let h_start = self.scratch.len();
+        write_scalar(&mut self.scratch, rect.height, prec)?;
+
+        if let Some(&existing_idx) = self.index.get(self.scratch.as_str()) {
+            return Ok(existing_idx);
         }
-        let id = if self.id_prefix.is_empty() {
-            format!("clip-{}", self.entries.len())
-        } else {
-            format!("{}-clip-{}", self.id_prefix, self.entries.len())
-        };
-        self.entries.push(ClipEntry { id: id.clone(), x, y, width, height });
-        Ok(id)
+
+        let idx = self.entries.len();
+        let id = if self.id_prefix.is_empty() { format!("clip-{idx}") } else { format!("{}-clip-{idx}", self.id_prefix) };
+        let x = self.scratch.get(..x_end).unwrap_or("").to_owned();
+        let y = self.scratch.get(y_start..y_end).unwrap_or("").to_owned();
+        let width = self.scratch.get(w_start..w_end).unwrap_or("").to_owned();
+        let height = self.scratch.get(h_start..).unwrap_or("").to_owned();
+        let key = self.scratch.clone();
+        self.entries.push(ClipEntry { id, x, y, width, height });
+        self.index.insert(key, idx);
+        Ok(idx)
     }
 }
 
@@ -320,6 +343,9 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
                 feed(&path.commands.len().to_le_bytes());
                 if let Some(f) = fill {
                     feed(&[f.color.r, f.color.g, f.color.b, f.color.a]);
+                    if f.fill_rule == FillRule::EvenOdd {
+                        feed(&[1]);
+                    }
                 }
                 if let Some(s) = stroke {
                     feed(&[s.color.r, s.color.g, s.color.b, s.color.a]);
@@ -416,8 +442,9 @@ fn render_svg_with_limits(
             ScenePrimitive::Text(text) => write_text_element(&mut ctx, text)?,
             ScenePrimitive::RasterImage(raster) => write_raster_image_element(&mut ctx, raster)?,
             ScenePrimitive::PushClip { rect } => {
-                let clip_id = ctx.clips.register(*rect, ctx.prec)?;
+                let clip_idx = ctx.clips.register(*rect, ctx.prec)?;
                 ctx.push_indent(0);
+                let clip_id = ctx.clips.id(clip_idx)?;
                 let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
                 ctx.push_newline();
                 ctx.clip_depth += 1;

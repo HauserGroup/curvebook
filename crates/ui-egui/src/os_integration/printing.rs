@@ -4,9 +4,11 @@ use curvebook_math::SafeClamp;
 use curvebook_platform::process::DEFAULT_MAX_OUTPUT_BYTES;
 
 use super::{
-    CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, STAGE_DIR_COUNTER, StageDirGuard, run_candidate, run_candidate_with_stdio,
-    run_first_available_candidate, sanitize_filename_stem, stage_dir_nonce,
+    CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate, run_candidate_with_stdio,
+    run_first_available_candidate, sanitize_filename_stem,
 };
+#[cfg(all(unix, not(target_os = "macos")))]
+use super::{STAGE_DIR_COUNTER, stage_dir_nonce};
 
 /// Discover configured OS print queue names (`lpstat -a` on Unix/macOS, `Get-Printer` on Windows),
 /// returning an empty `Vec` gracefully when no spooler is available.

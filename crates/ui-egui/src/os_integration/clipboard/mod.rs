@@ -17,9 +17,11 @@ use self::windows::write_os_clipboard_bundle_platform;
 
 use curvebook_doc::MAX_IMAGE_ASSET_BYTES;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::{CandidateOutcome, ProcessBounds, StageDirGuard, run_candidate};
+use super::{OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, run_first_available_candidate};
 #[cfg(all(unix, not(target_os = "macos")))]
-use super::has_nonempty_env;
-use super::{OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, run_first_available_candidate, spawn_candidate_with_stdin};
+use super::{has_nonempty_env, spawn_candidate_with_stdin};
 
 /// Injectable platform clipboard adapter used by [`crate::UiApp`] and `EguiHumanPathDriver`.
 ///

@@ -592,6 +592,14 @@ impl LocalePreset {
     }
 }
 
+/// Format a finite floating-point draft value using `preset`'s decimal separator, normalizing `-0.0` to `0.0`.
+#[must_use]
+pub(crate) fn format_localized_draft_f64(value: f64, preset: &LocalePreset) -> String {
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    let text = format!("{normalized}");
+    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
+}
+
 /// Resolve the active thousands grouping separator for delimited text parsing given `decimal_separator`.
 ///
 /// Comma-decimal imports treat `.` followed by strict 3-digit groups as thousands separators even when
