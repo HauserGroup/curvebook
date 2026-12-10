@@ -771,6 +771,7 @@ fn render_analyze_entry_specific_options(
         form.section_title("P-Value Stack Options");
         let cur_method_lbl = az.pvalue_stack_method.label();
         let method_resp = crate::egui_shell::widgets::dropdown("analyze.pvalue_stack.method", cur_method_lbl)
+            .emphasized_border(true)
             .show_ui(form.ui, |ui| {
                 for m in PValueStackMethod::ALL {
                     if ui.selectable_label(m == az.pvalue_stack_method, m.label()).clicked() {

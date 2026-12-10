@@ -380,7 +380,7 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
         let field_w = (ui.available_width() - label_col_w - m.space_md).clamp_or_lo(m.min_hit_target_pt * 6.0, m.min_hit_target_pt * 10.0);
         widgets::label_row(ui, "Model family", label_col_w, |ui| {
             let current_model = MODEL_CHOICES[state.selected_model.min(MODEL_CHOICES.len() - 1)];
-            let dd = widgets::dropdown("specimen_model_dd", current_model).width(field_w).show_ui(ui, |ui| {
+            let dd = widgets::dropdown("specimen_model_dd", current_model).width(field_w).emphasized_border(true).show_ui(ui, |ui| {
                 for (idx, choice) in MODEL_CHOICES.iter().enumerate() {
                     if ui.selectable_label(state.selected_model == idx, *choice).clicked() {
                         state.selected_model = idx;

@@ -49,7 +49,7 @@ pub(in crate::egui_shell) fn record_if_visible(ui: &Ui, resp: &Response, meta: &
 pub(in crate::egui_shell) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> Response {
     let mut text = egui::RichText::new(label);
     if selected {
-        text = text.color(tokens.text_strong).strong();
+        text = text.font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong);
     }
     let min_h = tokens.metrics.min_hit_target_pt.max(24.0);
     let btn = egui_button(ui, text, ButtonRole::Toggle, selected)

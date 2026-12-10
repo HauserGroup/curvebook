@@ -530,26 +530,42 @@ fn render_export_dimensions_section(
                 }
             });
             ui.label(tr(normalize_locale(&app.locale), "export.journal_width"));
-            for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
-                if export_toggle_button(
-                    ui,
-                    tokens,
-                    meta,
-                    AppBtn {
-                        widget_id: &format!("export.preset.{}mm", mm as u32),
-                        label: &format!("{} mm", mm as u32),
-                        command_id: None,
-                        selected: false,
-                        enabled: !is_vector,
-                        disabled_reason: dim_disabled_reason,
-                    },
-                ) {
-                    let mut next = ef.clone();
-                    let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
-                    next.set_width_preserving_aspect(w_px, aspect_ratio);
-                    intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
-                }
-            }
+            let preset_stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+            } else {
+                egui::Stroke::NONE
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            egui::Frame::NONE
+                .fill(tokens.surface_recessed)
+                .stroke(preset_stroke)
+                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::same(tokens.metrics.space_xxs as i8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
+                        for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
+                            if export_toggle_button(
+                                ui,
+                                tokens,
+                                meta,
+                                AppBtn {
+                                    widget_id: &format!("export.preset.{}mm", mm as u32),
+                                    label: &format!("{} mm", mm as u32),
+                                    command_id: None,
+                                    selected: false,
+                                    enabled: !is_vector,
+                                    disabled_reason: dim_disabled_reason,
+                                },
+                            ) {
+                                let mut next = ef.clone();
+                                let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
+                                next.set_width_preserving_aspect(w_px, aspect_ratio);
+                                intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+                            }
+                        }
+                    });
+                });
         });
 
         ui.add_space(tokens.metrics.space_xs);

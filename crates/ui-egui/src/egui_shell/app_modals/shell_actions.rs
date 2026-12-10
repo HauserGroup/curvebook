@@ -657,7 +657,7 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             ui.label("Target column:");
             let prev_target = *selected_target;
             let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
-            let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).show_ui(ui, |ui| {
+            let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
                 for (i, ch) in choices.iter().enumerate() {
                     let _ = ui.selectable_value(selected_target, i, ch);
                 }
@@ -765,7 +765,7 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     let prev_pos = *selected_col_pos;
     ui.label("Variable column:");
     let cur_lbl = columns.get(*selected_col_pos).map_or("", |(_, l)| l.as_str()).to_owned();
-    let _ = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).show_ui(ui, |ui| {
+    let _ = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
         for (i, (_, lbl)) in columns.iter().enumerate() {
             let _ = ui.selectable_value(selected_col_pos, i, lbl);
         }

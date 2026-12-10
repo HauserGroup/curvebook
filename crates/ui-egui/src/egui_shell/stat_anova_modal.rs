@@ -1514,25 +1514,28 @@ fn render_multiplicity_dropdown(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, r
         ("none", MultiplicityMethod::None),
     ];
 
-    let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).show_ui(form.ui, |ui| {
-        for (slug, method) in options {
-            let lbl = post_hoc_banner_name(rc.locale, method);
-            let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
-            let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
-            if !ui.clip_rect().intersects(resp.rect) {
-                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
+    let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).emphasized_border(true).show_ui(
+        form.ui,
+        |ui| {
+            for (slug, method) in options {
+                let lbl = post_hoc_banner_name(rc.locale, method);
+                let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
+                let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
+                if !ui.clip_rect().intersects(resp.rect) {
+                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
+                }
+                let tip = multiplicity_hover_help(rc.locale, method);
+                let resp = if let Some(reason) = en.disabled_reason.as_deref() {
+                    resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
+                } else {
+                    resp.on_hover_text(tip)
+                };
+                if en.enabled && resp.clicked() {
+                    intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+                }
             }
-            let tip = multiplicity_hover_help(rc.locale, method);
-            let resp = if let Some(reason) = en.disabled_reason.as_deref() {
-                resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
-            } else {
-                resp.on_hover_text(tip)
-            };
-            if en.enabled && resp.clicked() {
-                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
-            }
-        }
-    });
+        },
+    );
     if let Some(popup_resp) = &cb.popup_response {
         let popup_rect = popup_resp.rect;
         let clipped = if form.meta.viewport_rect.is_positive() { form.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };

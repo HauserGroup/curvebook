@@ -396,6 +396,7 @@ fn render_role_dropdown(
         let dd = widgets::dropdown(trigger_wid.as_str(), RichText::new(&display_text).size(tokens.metrics.font_ui_small_pt))
             .width(dd_w)
             .height(tokens.metrics.min_hit_target_pt)
+            .emphasized_border(true)
             .accessible_name(a11y)
             .show_ui(row, |popup_ui| {
                 let row_h = tokens.metrics.min_hit_target_pt;
