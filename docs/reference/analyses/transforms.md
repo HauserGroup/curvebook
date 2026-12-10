@@ -31,7 +31,7 @@ Transforms apply math functions, normalization, baseline removal, transposition,
   - `random_sample` fills stratified quotas reproducibly from the recorded seed.
 - **References and verification:**
   - References: JCGM 100:2008 / GUM §5.1.2 (delta-method propagation); Zar (2010) (logit, probit, angular $\arcsin\sqrt{u}$); Cleveland (1979); Savitzky & Golay (1964); Gorry (1990).
-  - Verified against: `mpmath 1.3.0` (80- and 120-digit rational and transcendental benchmarks) and `R 4.5.2` ([verification overview](../../evidence/overview.md)).
+  - Verified against: `mpmath 1.3.0` (80- and 120-digit rational and transcendental benchmarks) and `R 4.6.1` ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -48,7 +48,7 @@ Row statistics collapse the active replicates in each row into a total, a mean (
 - **Diagnostic checks:** Excluded and blank replicate cells are skipped. In rows that contain non-positive values, the geometric summaries are left blank and a diagnostic note explains why. On pre-summarized subcolumns, min/max/range, custom-percentile, and geometric summaries are left blank.
 - **References and verification:**
   - References: Hyndman & Fan (1996) Type-6 and Type-7 quantile estimators; Kirkwood (1979) geometric SD factor.
-  - Verified against: `R 4.5.2` offline transform oracles ([verification overview](../../evidence/overview.md)).
+  - Verified against: `R 4.6.1` offline transform oracles ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -66,7 +66,7 @@ This analysis expresses each active cell as a fraction or percentage of its row 
 - **Diagnostic checks:** A denominator that sums to zero is handled without producing `NaN`. Binomial CIs require unaveraged non-negative integer counts across the denominator basis ($0 \le k \le n, n \ge 1$); fractional, negative, pre-summarized, or multi-replicate averaged cells leave the CI columns blank with an explanatory footnote rather than failing.
 - **References and verification:**
   - References: Wilson (1927); Clopper & Pearson (1934).
-  - Verified against: `R 4.5.2` offline transform oracles ([verification overview](../../evidence/overview.md)).
+  - Verified against: `R 4.6.1` offline transform oracles ([verification overview](../../evidence/overview.md)).
 
 ---
 
