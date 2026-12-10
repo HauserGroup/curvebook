@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{PendingUiIntents, UiIntent};
 use crate::grid_view::{ImportReshapeMode, ImportReshapeState};
+use crate::modal_predicates::ControlEnablement;
 
 use super::{ImportModalCtx, choice_pill, render_paste_clipboard_button};
 
@@ -114,23 +115,20 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             });
 
             body.add_space(6.0);
-            let mut sub_blank = ir.subtract_blank_mean;
-            let sb_resp = body.checkbox(&mut sub_blank, "Subtract blank well mean automatically");
-            FormCtx::modal(body, tokens, meta).record_modal(
-                &sb_resp,
+            let sub_blank = ir.subtract_blank_mean;
+            if FormCtx::modal(body, tokens, meta).modal_checkbox(
                 "import.subtract_blank_mean",
-                "checkbox",
-                "Subtract Blank Mean",
-                Some(sub_blank.to_string()),
-                true,
-            );
-            if sb_resp.changed() {
+                "Subtract blank well mean automatically",
+                sub_blank,
+                &ControlEnablement::enabled(),
+            ) {
+                let next_sub_blank = !sub_blank;
                 let is_384 = ir.mode == ImportReshapeMode::Plate384;
                 let expected = if is_384 { 384 } else { 96 };
                 let ensure_blank_roles =
-                    sub_blank && (ir.plate_roles.len() != expected || !ir.plate_roles.iter().any(|r| r.as_str() == Some("Blank")));
+                    next_sub_blank && (ir.plate_roles.len() != expected || !ir.plate_roles.iter().any(|r| r.as_str() == Some("Blank")));
                 update_import_reshape(ir, intents, |n| {
-                    n.subtract_blank_mean = sub_blank;
+                    n.subtract_blank_mean = next_sub_blank;
                     if ensure_blank_roles {
                         n.plate_roles = default_plate_roles(is_384, true);
                     }

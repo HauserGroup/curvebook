@@ -51,7 +51,11 @@ pub(in crate::egui_shell) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &s
     if selected {
         text = text.color(tokens.text_strong).strong();
     }
-    ui.add_enabled(enabled, egui_button(ui, text, ButtonRole::Toggle, selected))
+    let min_h = tokens.metrics.min_hit_target_pt.max(24.0);
+    let btn = egui_button(ui, text, ButtonRole::Toggle, selected)
+        .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+        .min_size(Vec2::new(min_h, min_h));
+    ui.add_enabled(enabled, btn)
 }
 
 /// Configuration for [`modal_button`] (shared by `app_modals` and `graph_modals`).
@@ -238,49 +242,6 @@ pub(in crate::egui_shell) fn modal_tab(
         },
     );
     resp
-}
-
-/// Record a modal checkbox response into `meta` when visible.
-pub(in crate::egui_shell) fn record_modal_checkbox(
-    ui: &Ui,
-    resp: &Response,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    checked: bool,
-) {
-    record_modal_checkbox_enabled(ui, resp, meta, widget_id, label, checked, true, None);
-}
-
-/// Record a modal checkbox response with explicit enablement metadata when visible.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::egui_shell) fn record_modal_checkbox_enabled(
-    ui: &Ui,
-    resp: &Response,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    checked: bool,
-    enabled: bool,
-    disabled_reason: Option<&str>,
-) {
-    record_if_visible(
-        ui,
-        resp,
-        meta,
-        FrameInspectEntryInput {
-            widget_id,
-            role: "checkbox",
-            label,
-            command_id: None,
-            value: Some(Value::Bool(checked)),
-            enabled,
-            disabled_reason,
-            z_layer: ZLayer::ModalDialog,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
 }
 
 /// Record a modal text input response with `Role::TextInput` AccessKit info when visible.

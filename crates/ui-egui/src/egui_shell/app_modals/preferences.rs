@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::UiApp;
 use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale, locale_picker_label, normalize_locale, tr};
 use crate::menus::shortcuts::{ShortcutBinding, ShortcutRegistry, normalize_shortcut_combo};
+use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::NavigatorNestingMode;
 
@@ -380,11 +381,14 @@ fn render_prefs_appearance(
                 compact: false,
             },
             |ui, meta| {
-                let mut compact = app.compact_toolbar;
-                let chk = ui.checkbox(&mut compact, "Compact one-row toolbar");
-                FormCtx::modal(ui, tokens, meta).record_checkbox(&chk, "prefs.appearance.compact_toolbar", "Compact one-row toolbar", compact);
-                if chk.changed() {
-                    intents.push(UiIntent::SetCompactToolbar { compact });
+                let compact = app.compact_toolbar;
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                    "prefs.appearance.compact_toolbar",
+                    "Compact one-row toolbar",
+                    compact,
+                    &ControlEnablement::enabled(),
+                ) {
+                    intents.push(UiIntent::SetCompactToolbar { compact: !compact });
                 }
             },
         );
@@ -465,8 +469,14 @@ fn render_prefs_shortcuts(
         );
 
         let ui_only_lbl = tr(locale, "prefs.shortcuts.ui_only");
-        let ui_only_chk = ui.checkbox(&mut state.preferences.shortcuts_ui_only, ui_only_lbl);
-        FormCtx::modal(ui, tokens, meta).record_checkbox(&ui_only_chk, "prefs.shortcuts.ui_only", ui_only_lbl, state.preferences.shortcuts_ui_only);
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "prefs.shortcuts.ui_only",
+            ui_only_lbl,
+            state.preferences.shortcuts_ui_only,
+            &ControlEnablement::enabled(),
+        ) {
+            state.preferences.shortcuts_ui_only = !state.preferences.shortcuts_ui_only;
+        }
 
         if app_button(
             ui,

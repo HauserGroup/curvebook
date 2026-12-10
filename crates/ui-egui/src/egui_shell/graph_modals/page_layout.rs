@@ -6,6 +6,7 @@ use egui::Ui;
 use crate::dialogs_canvas::PageLayoutComposerState;
 use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
 
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
@@ -111,11 +112,8 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     render_grid_and_orientation_row(ui, gctx, &mut draft, &mut dirty);
 
     ui.add_space(4.0);
-    let mut align_origins = draft.align_plot_origins;
-    let chk = ui.checkbox(&mut align_origins, "Align Plot Origins");
-    gctx.form(ui).record_checkbox(&chk, "layout.align_plot_origins", "Align Plot Origins", align_origins);
-    if chk.changed() {
-        draft.align_plot_origins = align_origins;
+    if gctx.form(ui).modal_checkbox("layout.align_plot_origins", "Align Plot Origins", draft.align_plot_origins, &ControlEnablement::enabled()) {
+        draft.align_plot_origins = !draft.align_plot_origins;
         dirty = true;
     }
 

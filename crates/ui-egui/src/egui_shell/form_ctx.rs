@@ -515,24 +515,6 @@ impl<'a> FormCtx<'a> {
         });
     }
 
-    /// Record a modal checkbox response via [`ui_kit::record_modal_checkbox`].
-    pub fn record_checkbox(&mut self, resp: &Response, widget_id: &str, label: &str, checked: bool) {
-        ui_kit::record_modal_checkbox(self.ui, resp, self.meta, widget_id, label, checked);
-    }
-
-    /// Record a modal checkbox response with explicit enablement via [`ui_kit::record_modal_checkbox_enabled`].
-    pub fn record_checkbox_enabled(
-        &mut self,
-        resp: &Response,
-        widget_id: &str,
-        label: &str,
-        checked: bool,
-        enabled: bool,
-        disabled_reason: Option<&str>,
-    ) {
-        ui_kit::record_modal_checkbox_enabled(self.ui, resp, self.meta, widget_id, label, checked, enabled, disabled_reason);
-    }
-
     /// Record a modal text input response via [`ui_kit::record_modal_input`].
     pub fn record_input(&mut self, resp: &Response, widget_id: &str, label: &str, text: &str, enabled: bool) {
         ui_kit::record_modal_input(self.ui, resp, self.meta, widget_id, label, text, enabled);
@@ -1150,7 +1132,7 @@ fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
             is_radio: spec.is_radio,
             enabled: spec.enablement.enabled,
             disabled_reason: spec.enablement.disabled_reason.as_deref(),
-            font_size: 12.0,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::ModalDialog,
             value: json!(spec.checked),
@@ -1184,7 +1166,7 @@ fn render_modal_seg_btn_inner(
             a11y_selectable: true,
             tooltip,
             width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
-            height: 22.0,
+            height: tokens.metrics.min_hit_target_pt,
             font_size: 11.5,
             radius: Some(tokens.metrics.radius_md),
             selected,

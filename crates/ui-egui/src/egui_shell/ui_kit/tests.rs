@@ -741,8 +741,8 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let tokens = Tokens::for_mode(mode);
         let is_hc = matches!(mode, UiThemeMode::HighContrast);
-        // Resting and selected strokes are hidden outside HighContrast (toggles use borderless active_bg);
-        // visual Picker roles keep the 1 pt accent border across all themes.
+        // Resting strokes are hidden outside HighContrast; selected Toggle and Picker roles keep the
+        // 1 pt accent outline across all themes (V2.3, V7.4).
         assert_eq!(
             control_stroke(&tokens, true, false, false),
             if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.button_border) } else { Stroke::NONE }
@@ -753,7 +753,7 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
         );
         assert_eq!(
             role_colors(&tokens, ButtonRole::Toggle, true, true, false, false, None).1,
-            if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE }
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
         );
         assert_eq!(
             role_colors(&tokens, ButtonRole::Picker, true, true, false, false, None).1,
@@ -1257,4 +1257,102 @@ fn r29_13_popover_gallery_renders_float_frame_and_dismisses_on_escape() {
     let (_, _, pop2) =
         run_pop(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], 0.1);
     assert!(pop2.dismissed, "Escape must dismiss popover gallery");
+}
+
+#[test]
+fn choice_row_enforces_24pt_hit_target_supports_indeterminate_and_paints_focus_ring() {
+    fn has_focus_stroke(shapes: &[egui::epaint::ClippedShape], focus_color: Color32) -> bool {
+        fn walk(s: &egui::Shape, focus_color: Color32) -> bool {
+            match s {
+                egui::Shape::Rect(r) => r.stroke.color == focus_color && r.stroke.width >= 1.5,
+                egui::Shape::Circle(c) => c.stroke.color == focus_color && c.stroke.width >= 1.5,
+                egui::Shape::Vec(v) => v.iter().any(|child| walk(child, focus_color)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| walk(&cs.shape, focus_color))
+    }
+
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+
+    let run_pass = |events: Vec<egui::Event>, time: f64| -> (egui::FullOutput, FrameInspectMeta) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = choice_row(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    ChoiceRowSpec {
+                        widget_id: "test.choice.chk",
+                        label: "Check option",
+                        checked: true,
+                        is_radio: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        font_size: tokens.metrics.font_ui_body_pt,
+                        row_height: 18.0,
+                        z_layer: ZLayer::Workspace,
+                        value: json!(true),
+                        tooltip_mode: TooltipMode::Standard,
+                    },
+                );
+                let _ = ChoiceRowSpec {
+                    widget_id: "test.choice.mixed",
+                    label: "Mixed option",
+                    checked: false,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: tokens.metrics.font_ui_body_pt,
+                    row_height: 24.0,
+                    z_layer: ZLayer::Workspace,
+                    value: Value::Null,
+                    tooltip_mode: TooltipMode::Standard,
+                }
+                .show_indeterminate(ui, &tokens, &mut meta);
+                let _ = choice_row(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    ChoiceRowSpec {
+                        widget_id: "test.choice.rad",
+                        label: "Radio option",
+                        checked: true,
+                        is_radio: true,
+                        enabled: true,
+                        disabled_reason: None,
+                        font_size: tokens.metrics.font_ui_body_pt,
+                        row_height: 24.0,
+                        z_layer: ZLayer::Workspace,
+                        value: json!(true),
+                        tooltip_mode: TooltipMode::Standard,
+                    },
+                );
+            });
+        });
+        out.textures_delta.clear();
+        (out, meta)
+    };
+
+    let (rest_out, rest_meta) = run_pass(Vec::new(), 0.0);
+    let chk = rest_meta.find_by_widget_id("test.choice.chk").expect("chk recorded");
+    assert!(chk.clipped_rect.height() >= 24.0, "choice_row must enforce >= 24 pt height, got {}", chk.clipped_rect.height());
+    assert!(rest_meta.find_by_widget_id("test.choice.mixed").is_some(), "indeterminate choice_row must record meta");
+    assert!(!has_focus_stroke(&rest_out.shapes, tokens.focus_ring), "unfocused choice_row must not paint focus ring");
+
+    // Tab into the first checkbox and verify focus ring paints.
+    let _ = run_pass(vec![egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], 0.1);
+    let (focused_out, _) = run_pass(Vec::new(), 0.2);
+    assert!(has_focus_stroke(&focused_out.shapes, tokens.focus_ring), "focused choice_row must paint focus ring (V7.3)");
 }

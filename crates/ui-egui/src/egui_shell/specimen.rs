@@ -456,21 +456,102 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_md;
-            if widgets::check(ui, "Assume Gaussian", state.assume_gaussian, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.assume_gaussian",
+                    label: "Assume Gaussian",
+                    checked: state.assume_gaussian,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.assume_gaussian),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.assume_gaussian = !state.assume_gaussian;
             }
-            if widgets::check(ui, "Flag ROUT outliers", state.flag_outliers, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.flag_outliers",
+                    label: "Flag ROUT outliers",
+                    checked: state.flag_outliers,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.flag_outliers),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.flag_outliers = !state.flag_outliers;
             }
-            let _ = widgets::check3(ui, "Partial replicate set", None, true);
+            let _ = ui_kit::ChoiceRowSpec {
+                widget_id: "inspector.specimen.partial_replicates",
+                label: "Partial replicate set",
+                checked: false,
+                is_radio: false,
+                enabled: true,
+                disabled_reason: None,
+                font_size: m.font_ui_body_pt,
+                row_height: m.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: serde_json::Value::Null,
+                tooltip_mode: TooltipMode::Standard,
+            }
+            .show_indeterminate(ui, tokens, meta);
         });
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_md;
-            if widgets::radio(ui, "Ordinary Least Squares", state.method_choice == 0, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.method_ols",
+                    label: "Ordinary Least Squares",
+                    checked: state.method_choice == 0,
+                    is_radio: true,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.method_choice == 0),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.method_choice = 0;
             }
-            if widgets::radio(ui, "Robust Huber Regression", state.method_choice == 1, true) {
+            if ui_kit::choice_row(
+                ui,
+                tokens,
+                meta,
+                ui_kit::ChoiceRowSpec {
+                    widget_id: "inspector.specimen.method_huber",
+                    label: "Robust Huber Regression",
+                    checked: state.method_choice == 1,
+                    is_radio: true,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer: ZLayer::Workspace,
+                    value: serde_json::Value::Bool(state.method_choice == 1),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            ) {
                 state.method_choice = 1;
             }
         });

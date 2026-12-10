@@ -19,13 +19,11 @@ use crate::import_state::{
     ImportState, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot,
     SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
 };
+use crate::modal_predicates::ControlEnablement;
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{
-    self, ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, record_modal_checkbox, record_modal_checkbox_enabled, record_modal_input,
-    record_modal_text, show_scrolled_modal,
-};
+use super::ui_kit::{self, ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, record_modal_input, record_modal_text, show_scrolled_modal};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 /// Persistent transient draft & cached live preview state for the unified Import Data modal (`R10.38`).
@@ -432,12 +430,14 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
     });
 
     if has_hidden {
-        let mut inc_hidden = sh.st.include_hidden_sheets;
         let lbl = tr(locale, "import_preview.opt.include_hidden");
-        let resp = ui.checkbox(&mut inc_hidden, lbl);
-        record_modal_checkbox(ui, &resp, meta, "import_preview.opt.include_hidden", lbl, inc_hidden);
-        if resp.changed() {
-            sh.st.include_hidden_sheets = inc_hidden;
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "import_preview.opt.include_hidden",
+            lbl,
+            sh.st.include_hidden_sheets,
+            &ControlEnablement::enabled(),
+        ) {
+            sh.st.include_hidden_sheets = !sh.st.include_hidden_sheets;
             if all_selected {
                 sh.st.select_all_eligible_worksheets();
             }
@@ -536,12 +536,14 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
             }
         }
 
-        let mut row_titles = sh.st.has_row_titles;
         let rt_lbl = tr(locale, "import_preview.opt.row_titles");
-        let rt_resp = row.checkbox(&mut row_titles, rt_lbl);
-        record_modal_checkbox(row, &rt_resp, meta, "import_preview.opt.row_titles", rt_lbl, row_titles);
-        if rt_resp.changed() {
-            sh.st.has_row_titles = row_titles;
+        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+            "import_preview.opt.row_titles",
+            rt_lbl,
+            sh.st.has_row_titles,
+            &ControlEnablement::enabled(),
+        ) {
+            sh.st.has_row_titles = !sh.st.has_row_titles;
             sh.dirty = true;
         }
     });
@@ -852,12 +854,14 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                     sh.dirty = true;
                 }
 
-                let mut drop_col = sh.st.row_filter.drop_match_column;
                 let drop_lbl = tr(locale, "import_preview.drop_matched_col");
-                let dr = row.checkbox(&mut drop_col, drop_lbl);
-                record_modal_checkbox(row, &dr, meta, "import_preview.opt.drop_match_col", drop_lbl, drop_col);
-                if dr.changed() {
-                    sh.st.row_filter.drop_match_column = drop_col;
+                if FormCtx::modal(row, tokens, meta).modal_checkbox(
+                    "import_preview.opt.drop_match_col",
+                    drop_lbl,
+                    sh.st.row_filter.drop_match_column,
+                    &ControlEnablement::enabled(),
+                ) {
+                    sh.st.row_filter.drop_match_column = !sh.st.row_filter.drop_match_column;
                     sh.dirty = true;
                 }
             }
@@ -923,12 +927,14 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             }
         });
 
-        let mut parse_ast = sh.st.row_filter.parse_asterisk_exclusions;
         let ast_lbl = tr(locale, "import_preview.opt.parse_asterisk");
-        let ast_r = ui.checkbox(&mut parse_ast, ast_lbl);
-        record_modal_checkbox(ui, &ast_r, meta, "import_preview.opt.parse_asterisk", ast_lbl, parse_ast);
-        if ast_r.changed() {
-            sh.st.row_filter.parse_asterisk_exclusions = parse_ast;
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "import_preview.opt.parse_asterisk",
+            ast_lbl,
+            sh.st.row_filter.parse_asterisk_exclusions,
+            &ControlEnablement::enabled(),
+        ) {
+            sh.st.row_filter.parse_asterisk_exclusions = !sh.st.row_filter.parse_asterisk_exclusions;
             sh.dirty = true;
         }
     }
@@ -942,12 +948,14 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
 
     if sh.st.file_kind == SpreadsheetFileKind::Xlsx {
         sh.ui_state.numeric_errors.remove("values_per_row");
-        let mut fill_merged = sh.st.reshape.fill_merged_cells;
         let lbl = tr(locale, "import_preview.opt.fill_merged");
-        let resp = ui.checkbox(&mut fill_merged, lbl);
-        record_modal_checkbox(ui, &resp, meta, "import_preview.opt.fill_merged_cells", lbl, fill_merged);
-        if resp.changed() {
-            sh.st.reshape.fill_merged_cells = fill_merged;
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "import_preview.opt.fill_merged_cells",
+            lbl,
+            sh.st.reshape.fill_merged_cells,
+            &ControlEnablement::enabled(),
+        ) {
+            sh.st.reshape.fill_merged_cells = !sh.st.reshape.fill_merged_cells;
             sh.dirty = true;
         }
     } else {
@@ -987,12 +995,14 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
             });
         }
 
-        let mut skip_blanks = sh.st.reshape.skip_blank_rows;
         let sb_lbl = tr(locale, "import_preview.opt.skip_blanks");
-        let sb_r = ui.checkbox(&mut skip_blanks, sb_lbl);
-        record_modal_checkbox(ui, &sb_r, meta, "import_preview.opt.skip_blank_rows", sb_lbl, skip_blanks);
-        if sb_r.changed() {
-            sh.st.reshape.skip_blank_rows = skip_blanks;
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "import_preview.opt.skip_blank_rows",
+            sb_lbl,
+            sh.st.reshape.skip_blank_rows,
+            &ControlEnablement::enabled(),
+        ) {
+            sh.st.reshape.skip_blank_rows = !sh.st.reshape.skip_blank_rows;
             sh.dirty = true;
         }
     }
@@ -1030,18 +1040,13 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
         let link_supported = sh.st.supports_live_link();
         let mut link_on = sh.st.is_live_link && link_supported;
         let link_lbl = tr(locale, "import_preview.opt.link_source");
-        let link_r = ui.add_enabled(link_supported, egui::Checkbox::new(&mut link_on, link_lbl));
-        record_modal_checkbox_enabled(
-            ui,
-            &link_r,
-            meta,
-            "import_preview.opt.link_source",
-            link_lbl,
-            link_on,
-            link_supported,
-            (!link_supported).then_some(tr(locale, "import_preview.link_source_disabled")),
-        );
-        if link_r.changed() {
+        let link_en = if link_supported {
+            ControlEnablement::enabled()
+        } else {
+            ControlEnablement::disabled(tr(locale, "import_preview.link_source_disabled"))
+        };
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox("import_preview.opt.link_source", link_lbl, link_on, &link_en) {
+            link_on = !link_on;
             sh.st.is_live_link = link_on;
             sh.dirty = true;
         }
@@ -1065,12 +1070,14 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
         }
     }
 
-    let mut extract = sh.st.extract_preamble_info;
     let ext_lbl = tr(locale, "import_preview.opt.extract_preamble");
-    let ext_r = ui.checkbox(&mut extract, ext_lbl);
-    record_modal_checkbox(ui, &ext_r, meta, "import_preview.opt.extract_preamble", ext_lbl, extract);
-    if ext_r.changed() {
-        sh.st.extract_preamble_info = extract;
+    if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+        "import_preview.opt.extract_preamble",
+        ext_lbl,
+        sh.st.extract_preamble_info,
+        &ControlEnablement::enabled(),
+    ) {
+        sh.st.extract_preamble_info = !sh.st.extract_preamble_info;
         sh.dirty = true;
     }
 }

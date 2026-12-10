@@ -4,6 +4,7 @@ use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ExtractRoleBindings, 
 use egui::{RichText, Ui};
 
 use crate::UiApp;
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -57,19 +58,31 @@ pub(super) fn modal_text_field(
     r
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CheckboxResponse(bool);
+
+impl CheckboxResponse {
+    pub(super) const fn changed(self) -> bool {
+        self.0
+    }
+}
+
 pub(super) fn modal_checkbox(
     ui: &mut Ui,
     meta: &mut FrameInspectMeta,
     wid: &str,
-    inspect_lbl: &str,
+    _inspect_lbl: &str,
     box_lbl: &str,
     checked: &mut bool,
     enabled: bool,
-) -> egui::Response {
-    let r = if enabled { ui.checkbox(checked, box_lbl) } else { ui.add_enabled(false, egui::Checkbox::new(checked, box_lbl)) };
+) -> CheckboxResponse {
     let tokens = Tokens::get(ui.ctx());
-    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "checkbox", inspect_lbl, Some(checked.to_string()), enabled);
-    r
+    let enablement = if enabled { ControlEnablement::enabled() } else { ControlEnablement::disabled("Unavailable for current selection.") };
+    let changed = FormCtx::modal(ui, &tokens, meta).modal_checkbox(wid, box_lbl, *checked, &enablement);
+    if changed {
+        *checked = !*checked;
+    }
+    CheckboxResponse(changed)
 }
 
 pub(super) fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
@@ -81,9 +94,7 @@ pub(super) fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid:
     clicked
 }
 
-pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    super::super::ui_kit::choice_pill(ui, tokens, label, selected, enabled)
-}
+pub(super) use super::super::ui_kit::choice_pill;
 
 pub(super) fn toggle_col_nonempty(cols: &mut Vec<usize>, col: usize) {
     if let Some(pos) = cols.iter().position(|&x| x == col) {

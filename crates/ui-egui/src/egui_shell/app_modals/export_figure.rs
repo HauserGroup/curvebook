@@ -9,14 +9,42 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::ExportFigureFormat;
 use crate::i18n::{normalize_locale, tr};
+use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ScrolledModalCfg, settings_card, show_scrolled_modal};
+use super::super::ui_kit::{
+    ButtonSpec, ButtonWidth, ScrolledModalCfg, SegmentedOption, segmented_control, settings_card, show_scrolled_modal, toggle_button,
+};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
 use super::{AppModalFrameReport, AppModalsEguiState};
+
+fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
+    let (_, clicked) = toggle_button(
+        ui,
+        tokens,
+        Some(meta),
+        ButtonSpec {
+            widget_id: entry.widget_id,
+            role: "button",
+            a11y_selectable: true,
+            command_id: entry.command_id,
+            width: ButtonWidth::FitText { min_w: 36.0, max_w: f32::INFINITY, pad_x: 16.0 },
+            height: tokens.metrics.min_hit_target_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
+            radius: Some(tokens.metrics.radius_md),
+            selected: entry.selected,
+            enabled: entry.enabled,
+            disabled_reason: entry.disabled_reason,
+            value: Some(json!({ "selected": entry.selected })),
+            z_layer: ZLayer::ModalDialog,
+            ..ButtonSpec::new(entry.label)
+        },
+    );
+    clicked
+}
 
 #[derive(Clone, Copy)]
 struct ExportBodyCtx<'a> {
@@ -315,8 +343,9 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
         ui.label(egui::RichText::new(tr(locale, "export.scope.label")).strong());
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(body_w);
-            if app_button(
+            if export_toggle_button(
                 ui,
+                tokens,
                 meta,
                 AppBtn {
                     widget_id: "export.scope.active",
@@ -326,15 +355,13 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
                     enabled: is_graph || is_layout,
                     disabled_reason: (!(is_graph || is_layout)).then_some("No active Graph or Layout sheet"),
                 },
-                tokens,
-            )
-            .clicked()
-            {
+            ) {
                 state.export_selected_gallery_scope = false;
             }
             let sel_lbl = format!("{} ({})", tr(locale, "export.scope.selected"), selected_renderables.len());
-            if app_button(
+            if export_toggle_button(
                 ui,
+                tokens,
                 meta,
                 AppBtn {
                     widget_id: "export.scope.selected",
@@ -344,10 +371,7 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
                     enabled: !selected_renderables.is_empty(),
                     disabled_reason: None,
                 },
-                tokens,
-            )
-            .clicked()
-            {
+            ) {
                 state.export_selected_gallery_scope = true;
             }
         });
@@ -388,14 +412,12 @@ fn render_export_format_section(
                 ("export.fmt.jpg", "JPG (Raster)", ExportFigureFormat::Jpg),
             ] {
                 let selected = !state.export_emf_selected && ef.format == fmt;
-                if app_button(
+                if export_toggle_button(
                     ui,
+                    tokens,
                     meta,
                     AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
-                    tokens,
-                )
-                .clicked()
-                {
+                ) {
                     state.export_emf_selected = false;
                     let mut next = ef.clone();
                     next.format = fmt;
@@ -405,8 +427,9 @@ fn render_export_format_section(
                     intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
             }
-            if app_button(
+            if export_toggle_button(
                 ui,
+                tokens,
                 meta,
                 AppBtn {
                     widget_id: "export.fmt.tiff",
@@ -416,10 +439,7 @@ fn render_export_format_section(
                     enabled: target_valid,
                     disabled_reason: None,
                 },
-                tokens,
-            )
-            .clicked()
-            {
+            ) {
                 state.export_emf_selected = false;
                 if !matches!(ef.format, ExportFigureFormat::Tiff(_)) {
                     let mut next = ef.clone();
@@ -440,14 +460,12 @@ fn render_export_format_section(
                 ] {
                     let fmt = ExportFigureFormat::Tiff(comp);
                     let selected = ef.format == fmt;
-                    if app_button(
+                    if export_toggle_button(
                         ui,
+                        tokens,
                         meta,
                         AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
-                        tokens,
-                    )
-                    .clicked()
-                    {
+                    ) {
                         let mut next = ef.clone();
                         next.format = fmt;
                         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
@@ -499,35 +517,34 @@ fn render_export_dimensions_section(
         // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
         ui.horizontal_wrapped(|ui| {
             ui.label(tr(normalize_locale(&app.locale), "export.unit"));
-            for (slug, lbl) in [("px", "px"), ("mm", "mm"), ("in", "in")] {
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: &format!("export.unit.{slug}"),
-                        label: lbl,
-                        command_id: None,
-                        selected: ef.unit == slug,
-                        enabled: !is_vector,
-                        disabled_reason: dim_disabled_reason,
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
+            let unit_seg_w = (tokens.metrics.min_hit_target_pt * 3.0 + 48.0).min(ui.available_width().max(80.0));
+            let unit_seg_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
+            let selected_unit_idx = match ef.unit.as_str() {
+                "mm" => 1,
+                "in" => 2,
+                _ => 0,
+            };
+            let unit_opts = [
+                SegmentedOption { widget_id: "export.unit.px", label: "px", tooltip: dim_disabled_reason, value: None },
+                SegmentedOption { widget_id: "export.unit.mm", label: "mm", tooltip: dim_disabled_reason, value: None },
+                SegmentedOption { widget_id: "export.unit.in", label: "in", tooltip: dim_disabled_reason, value: None },
+            ];
+            ui.allocate_ui(egui::Vec2::new(unit_seg_w, unit_seg_h), |seg_ui| {
+                if let Some(chosen) = segmented_control(seg_ui, tokens, meta, &unit_opts, selected_unit_idx, !is_vector, ZLayer::ModalDialog) {
                     let mut next = ef.clone();
-                    next.unit = String::from(match slug {
-                        "mm" => "mm",
-                        "in" => "in",
+                    next.unit = String::from(match chosen {
+                        1 => "mm",
+                        2 => "in",
                         _ => "px",
                     });
                     intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
-            }
+            });
             ui.label(tr(normalize_locale(&app.locale), "export.journal_width"));
             for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
-                if app_button(
+                if export_toggle_button(
                     ui,
+                    tokens,
                     meta,
                     AppBtn {
                         widget_id: &format!("export.preset.{}mm", mm as u32),
@@ -537,10 +554,7 @@ fn render_export_dimensions_section(
                         enabled: !is_vector,
                         disabled_reason: dim_disabled_reason,
                     },
-                    tokens,
-                )
-                .clicked()
-                {
+                ) {
                     let mut next = ef.clone();
                     let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
                     next.set_width_preserving_aspect(w_px, aspect_ratio);
@@ -666,8 +680,9 @@ fn render_export_appearance_and_defaults_section(
             let emf_lbl = if is_layout { "EMF (Layout Vector)" } else { "EMF (Graph Vector)" };
             let emf_disabled = if !target_valid { Some("EMF requires an active Graph or Layout sheet") } else { None };
             ui.horizontal_wrapped(|ui| {
-                if app_button(
+                if export_toggle_button(
                     ui,
+                    tokens,
                     meta,
                     AppBtn {
                         widget_id: "export.fmt.emf",
@@ -677,10 +692,7 @@ fn render_export_appearance_and_defaults_section(
                         enabled: target_valid,
                         disabled_reason: emf_disabled,
                     },
-                    tokens,
-                )
-                .clicked()
-                {
+                ) {
                     state.export_emf_selected = true;
                 }
             });
@@ -717,8 +729,9 @@ fn render_export_appearance_and_defaults_section(
                         let _ = val;
                         slug == "srgb"
                     };
-                    if app_button(
+                    if export_toggle_button(
                         ui,
+                        tokens,
                         meta,
                         AppBtn {
                             widget_id: &format!("export.cs.{slug}"),
@@ -728,10 +741,7 @@ fn render_export_appearance_and_defaults_section(
                             enabled: cs_enabled,
                             disabled_reason: cs_reason,
                         },
-                        tokens,
-                    )
-                    .clicked()
-                    {
+                    ) {
                         let mut next = ef.clone();
                         next.color_space = String::from(val);
                         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));

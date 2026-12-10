@@ -560,6 +560,4 @@ pub(super) fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspect
     }
 }
 
-pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {
-    super::ui_kit::choice_pill(ui, tokens, label, selected, enabled)
-}
+pub(super) use super::ui_kit::choice_pill;
