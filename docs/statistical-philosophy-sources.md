@@ -43,6 +43,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Krzywinski & Altman 2014d | *Nature Methods* 11(7), "Analysis of variance and blocking". Read in full; the supplementary ANOVA tables and spreadsheet not read. The column it continues (11, 597–598, on designing comparative experiments) not read. To return to: p. 700, Fig. 2c (completely randomised, randomised complete block, and incomplete block designs) for the register of defaults, if CurveBook's guidance on choosing an analysis covers design. | 699–700 |
 | López Puga et al. 2015a | *Nature Methods* 12(4), "Bayes' theorem", <https://doi.org/10.1038/nmeth.3335>. Read in full; the supplementary table not read. Triaged 2026-12-10: adds nothing new. It introduces Bayes' theorem through coin and diagnostic examples; its one practical point, that the probability of the data given a hypothesis is not the probability of the hypothesis given the data, is covered by SP5.1. | 277–278 |
 | López Puga et al. 2015b | *Nature Methods* 12(5), "Bayesian statistics", <https://doi.org/10.1038/nmeth.3368>, with its corrigendum (likelihood curves in Fig. 2). Read in full. Triaged 2026-12-10: adds nothing new. It contrasts frequentist and Bayesian inference on a coin's bias: priors, posteriors, credible intervals, conjugate beta priors, and how the prior's influence fades with more data. Input for virtue V5 when complements to the *P* value are taken up: the prior shapes the result (Fig. 2, p. 378), which CurveBook's JZS Bayes factor already states and varies. Its wording is not a model for CurveBook's: it says a non-significant test "accepts" the null (p. 377), against SP5.2, and calls a ratio of posterior probabilities the Bayes factor (p. 378), which holds only when the prior odds are equal. | 377–378 |
+| Lord et al. 2020 | Viewpoint, *Journal of Cell Biology* 219(6), e202001064, "SuperPlots: Communicating reproducibility and variability in cell biology", <https://doi.org/10.1083/jcb.202001064>. Read in full apart from the reference list; the supplement's software tutorials (Figs. S2–S5) were skimmed, and Table S1 (online only) was not read. Triaged 2026-12-10: CurveBook's nested tables and nested tests already use the experiments as *n*, but its nested-table graphs are not SuperPlots and fall back to technical replicates for a single unit (see Ideas reported). To return to: p. 3, Fig. 1, and p. S1, Fig. S1 (SuperPlot designs; colour by experiment; linking an experiment's means across conditions). | 1–5, S1–S5 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP5.2, SP5.3, and SP5.5. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | Piepho 2018 | Journal version, *Agronomy Journal* 110(2), forum article. Read in full apart from the reference list. To return to: p. 434 (no pairwise comparisons for a quantitative factor such as a dose, which calls for a regression; in a factorial design with an interaction, compare one factor's levels within each level of the other) for the register of defaults; p. 434 (letter displays stop helping beyond about ten groups) for the figure spec. | 431–434 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
@@ -373,6 +374,19 @@ The column calls η² = SSB/(SSB + SSW) "the coefficient of variation (also call
 | SPA6 | p. 700, Fig. 2c | Technical repeats within a block are averaged, not counted as replicates. | stated |
 | SP2.3 | — | CurveBook's repeated-measures one-way ANOVA partitions subjects × treatments as a randomised block, so a blocked design can be analysed as one; whether its guidance says so was not checked. | ours |
 
+## Lord, Velle, Mullins & Fritz-Laylin (2020), "SuperPlots"
+
+A viewpoint for cell biologists on choosing *n* and on plotting cell-level data with experiment-level statistics.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SPA6 | p. 1 | Treating each cell as *n* violates independent sampling; such *P* values can have false-positive rates above 50 % (citing Aarts et al., 2015), and the error bars do not convey reproducibility. | stated |
+| SPA7 | p. 1 | Twenty neurons measured in each of two fish, one exposed to a toxin, give *n* = 1 per condition, because the exposure was done once. | stated |
+| SPA6 | p. 2 | The experimental unit is what can be randomly assigned to a treatment; neighbouring cells in one treated well are not separate tests of the hypothesis. | stated |
+| SPA6 | p. 2 | A simple valid analysis averages the cells within each experiment and tests the experiment means; multilevel methods such as nested ANOVA can have more power. | stated |
+| SPA6 (check) | — | CurveBook's nested tables record which values are technical replicates of which unit, and its nested *t* test and nested ANOVA use the units as *n*; other tables do not say which values are replicates. | ours |
+| SPA6, SPA7 (check) | — | A column graph of a nested table summarises unit means when a group has two or more units, but uses every technical value when it has one, so mean ± SEM is then computed from technical replicates without a warning. | ours |
+
 ## Piepho (2018), letter displays
 
 A short forum article from agronomy, by the author of the algorithm CurveBook uses to compute letter displays (Piepho, 2004, cited in the glossary). It names commercial software, which CurveBook's documents do not.
@@ -486,8 +500,13 @@ Ideas a triage reported that are not statistical principles or requirements ("Id
 | A Bayesian estimate for a proportion: a beta prior updated by successes and failures, with a credible interval | López Puga et al. 2015b, pp. 377–378 | Roadmap, once virtue V5 is taken up | Open |
 | A probability plot for contingency tables: column widths for one variable, stacked proportions for the other | López Puga et al. 2015a, Fig. 1, p. 277 | Figure spec | Open |
 | Expected counting error for count data (live and dead cells, colonies, cells per field): the binomial or Poisson SD shown beside the observed spread | Vaux 2012, glossary, p. 181 | Roadmap (descriptive output) | Open |
-| Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9 | `interface-design.md` | Open |
+| Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9; Lord et al. 2020, p. 2 | `interface-design.md` | Open |
 | Offer the estimation plot as the suggested graph for a two-group, paired, or shared-control comparison, instead of leaving it in the graph gallery | Ho et al. 2019, p. 565, Fig. 1 | Figure spec | Open |
+| A SuperPlot for nested tables: every technical value as a point coloured by its unit, each unit's mean as a larger point in the same colour, and the summary, error bars, and *P* value computed from the unit means | Lord et al. 2020, p. 3, Fig. 1; p. 4 | Figure spec | Open |
+| A nested-table graph whose group has a single unit draws mean ± SEM from technical replicates without a warning; it should warn or draw no inferential bar | Lord et al. 2020, p. 1; Vaux 2012, p. 181 | Bug fix (figure spec) | Open |
+| Experiments matched across groups (unit *k* of each group from the same run): link each experiment's means with lines and offer the paired analysis of unit means, since an unmatched nested analysis of matched runs is conservative | Lord et al. 2020, pp. 3–4, Fig. S1 D–E | Roadmap | Open |
+| A generated legend line stating the number of independent units and observations per unit, and how means, error bars, and tests were computed | Lord et al. 2020, p. 4 | Figure spec | Open |
+| Power planning for nested designs: the trade-off between more experiments and more cells per experiment | Lord et al. 2020, p. 2 | Roadmap | Open |
 
 ---
 

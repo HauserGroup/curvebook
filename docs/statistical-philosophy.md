@@ -162,8 +162,8 @@ The papers behind these foundations describe practices that weaken published res
 | `SPA3` | Choosing a method because it "makes no assumptions", when every method, nonparametric ones included, assumes something | Gelman & Hennig (2017); Delacre et al. (2017) | Each *P* value names its assumptions, rank tests included (`SP3.6`) |
 | `SPA4` | Using a standard method without considering whether it suits the situation | Gelman & Hennig (2017) | Results list what the data cannot check (`SP3.4`); guidance points to the design (`SP4.3`) |
 | `SPA5` | Departing from a standard method without saying why | Gelman & Hennig (2017) | Results say what ran (`SP3.1`); defaults state their reason (`SP3.2`) |
-| `SPA6` | Counting replicates (wells, aliquots, repeated readings) as independent samples | Cumming et al. (2007); Vaux (2012); Krzywinski & Altman (2014d) | Outside CurveBook's view: a table does not say which values are replicates. Results state the assumption (`SP3.4`) |
-| `SPA7` | Showing error bars or *P* values for a single "representative" experiment | Cumming et al. (2007); Vaux (2012) | Outside CurveBook's view; how such figures are drawn belongs in the figure spec |
+| `SPA6` | Counting replicates (wells, aliquots, repeated readings) as independent samples | Cumming et al. (2007); Vaux (2012); Krzywinski & Altman (2014d) | In a nested table CurveBook knows which values are technical replicates, and its nested tests use the units as *n*; elsewhere it cannot tell, and results state the assumption (`SP3.4`) |
+| `SPA7` | Showing error bars or *P* values for a single "representative" experiment | Cumming et al. (2007); Vaux (2012); Lord et al. (2020) | Outside CurveBook's view; how such figures are drawn belongs in the figure spec |
 | `SPA8` | Repeating an experiment until *P* < 0.05 | Vaux (2012) | Outside CurveBook's view; open question 10 |
 | `SPA9` | Summarising small groups as bars of mean ± SEM, which hides the data and makes groups look more different | Cumming et al. (2007); Weissgerber et al. (2015) | Points are drawn by default; the default bar is open question 8 |
 | `SPA10` | Inferring a difference from overlapping error bars, or from one significant and one non-significant result | Gelman & Stern (2006); Krzywinski & Altman (2013b); Cumming et al. (2007) | `SP2.1`, `SP2.2` |
@@ -280,6 +280,7 @@ These need a decision before the Statistical Philosophy becomes a reference. Eac
 - **Krzywinski, M. & Altman, N. (2014b).** Comparing samples—part II. *Nature Methods* **11**(4), 355–356. <https://doi.org/10.1038/nmeth.2900>
 - **Krzywinski, M. & Altman, N. (2014c).** Nonparametric tests. *Nature Methods* **11**(5), 467–468. <https://doi.org/10.1038/nmeth.2937>
 - **Krzywinski, M. & Altman, N. (2014d).** Analysis of variance and blocking. *Nature Methods* **11**(7), 699–700. <https://doi.org/10.1038/nmeth.3005>
+- **Lord, S. J., Velle, K. B., Mullins, R. D. & Fritz-Laylin, L. K. (2020).** SuperPlots: Communicating reproducibility and variability in cell biology. *Journal of Cell Biology* **219**(6), e202001064. <https://doi.org/10.1083/jcb.202001064>
 - **Piepho, H.-P. (2018).** Letters in mean comparisons: what they do and don't mean. *Agronomy Journal* **110**(2), 431–434. <https://doi.org/10.2134/agronj2017.10.0580>
 - **Rochon, J., Gondan, M. & Kieser, M. (2012).** To test or not to test: Preliminary assessment of normality when comparing two independent samples. *BMC Medical Research Methodology* **12**, 81. <https://doi.org/10.1186/1471-2288-12-81>
 - **Rothman, K. J. (1990).** No adjustments are needed for multiple comparisons. *Epidemiology* **1**(1), 43–46. <https://pubmed.ncbi.nlm.nih.gov/2081237/>
