@@ -6,7 +6,6 @@
 //! font faces are active.
 
 use curvebook_math::SafeClamp;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use read_fonts::tables::cmap::{Cmap, Cmap0, Cmap4, Cmap12, CmapIterLimits, CmapSubtable, PlatformId};
@@ -20,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
 use crate::markup::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, shape_bidi_runs};
+use crate::shaping::{ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, record_fallback_event};
 
 /// Bounding box and vertical font metrics measured in PostScript points (`pt`).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -69,13 +69,53 @@ pub const fn script_baseline_offset_pt(script: SpanScript, base_size_pt: f64) ->
     }
 }
 
-/// Measure deterministic typographic bounds in PostScript points for `rich` at `font_size_pt`.
+/// Single-switch seam (`R32.1` -> `R32.2`): when `false`, characters covered by the
+/// Core-14 Symbol table (Greek and mathematical operators) continue using Adobe Symbol
+/// advance widths so PDF Core-14 Symbol runs remain aligned until `R32.2` migrates Greek/math
+/// to the embedded export font. Flip to `true` in `R32.2` to use the active export font's
+/// `hmtx` widths for Symbol-range characters as well.
+pub const USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS: bool = false;
+
+/// Returns whether Symbol-range (Greek/math) advance widths should be read from the active
+/// export font rather than the Core-14 Symbol table (`R32.1` -> `R32.2` seam).
+#[must_use]
+pub const fn use_export_font_for_symbol_widths() -> bool {
+    USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS
+}
+
+pub(crate) fn symbol_override_advance_em(ch: char) -> Option<f64> {
+    if use_export_font_for_symbol_widths() {
+        return None;
+    }
+    if core14_ascii_width_1000(ch, SpanWeight::Regular).is_some()
+        || core14_accented_latin_width_1000(ch, SpanWeight::Regular).is_some()
+        || core14_cyrillic_width_1000(ch, SpanWeight::Regular).is_some()
+    {
+        return None;
+    }
+    core14_symbol_width_1000(ch).map(|w| f64::from(w) / 1000.0)
+}
+
+/// Measure deterministic typographic bounds in PostScript points for `rich` at `font_size_pt`
+/// using [`ExportTypography::global_default`].
 ///
-/// Accounts for per-codepoint Core-14 Helvetica/Symbol widths (or bundled TrueType `hmtx` widths
-/// when `BUNDLED_FONTS` is populated), bold/italic style, superscript/subscript scales, and
-/// baseline vertical offsets.
+/// Accounts for per-codepoint active export-font `hmtx` widths (or Core-14 Helvetica tables
+/// when no export font is active), Core-14 Symbol widths for Greek/math (`R32.1`), bold/italic
+/// style, superscript/subscript scales, and baseline vertical offsets.
 #[must_use]
 pub fn measure_text_pt(rich: &RichText, font_size_pt: f64) -> TextMetricsPt {
+    measure_text_pt_with_typography(rich, font_size_pt, ExportTypography::global_default(), None)
+}
+
+/// Measure deterministic typographic bounds in PostScript points for `rich` at `font_size_pt`
+/// using `typography`, optionally recording any fallback events into `fallbacks`.
+#[must_use]
+pub fn measure_text_pt_with_typography(
+    rich: &RichText,
+    font_size_pt: f64,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> TextMetricsPt {
     let base_size = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 0.0 };
     if base_size == 0.0 || rich.is_empty() {
         return TextMetricsPt::default();
@@ -95,8 +135,8 @@ pub fn measure_text_pt(rich: &RichText, font_size_pt: f64) -> TextMetricsPt {
         let scale = effective_span_scale(span);
         let glyph_size = base_size * scale;
         let y_offset = script_baseline_offset_pt(span.script, base_size);
-        let bundled = select_bundled_font(span.weight, span.slope);
-        let (asc_em, desc_em) = font_vertical_em(bundled);
+        let (asc_em, desc_em) = typography.primary_vertical_em(span.weight, span.slope);
+        let family = span_font_family_kind(span);
         max_ascent = max_ascent.max(-y_offset + asc_em * glyph_size);
         max_descent = max_descent.max(y_offset + desc_em * glyph_size);
 
@@ -111,7 +151,7 @@ pub fn measure_text_pt(rich: &RichText, font_size_pt: f64) -> TextMetricsPt {
                 continue;
             }
             has_visible_chars = true;
-            let adv_em = char_advance_em_with_font(ch, span.weight, span.slope, bundled);
+            let adv_em = char_advance_em_with_typography(ch, span.weight, span.slope, family, typography, &mut fallbacks);
             current_line_width += glyph_size * adv_em;
         }
     }
@@ -132,14 +172,85 @@ pub fn measure_text_pt(rich: &RichText, font_size_pt: f64) -> TextMetricsPt {
     TextMetricsPt { width_pt: max_line_width, ascent_pt: max_ascent, descent_pt: total_descent, line_height_pt: single_line_height }
 }
 
-/// Measure advance width in PostScript points for a single character under a span style.
+/// Measure advance width in PostScript points for a single character under a span style using
+/// [`ExportTypography::global_default`].
 #[must_use]
 pub fn char_advance_pt(ch: char, font_size_pt: f64, weight: SpanWeight, slope: SpanSlope) -> f64 {
+    char_advance_pt_with_typography(ch, font_size_pt, weight, slope, ExportTypography::global_default())
+}
+
+/// Measure advance width in PostScript points for a single character under a span style using
+/// `typography`.
+#[must_use]
+pub fn char_advance_pt_with_typography(ch: char, font_size_pt: f64, weight: SpanWeight, slope: SpanSlope, typography: &ExportTypography) -> f64 {
     if !font_size_pt.is_finite() || font_size_pt <= 0.0 {
         return 0.0;
     }
-    let bundled = select_bundled_font(weight, slope);
-    font_size_pt * char_advance_em_with_font(ch, weight, slope, bundled)
+    let mut no_fallbacks = None;
+    font_size_pt * char_advance_em_with_typography(ch, weight, slope, FontFamilyKind::UiSans, typography, &mut no_fallbacks)
+}
+
+fn span_font_family_kind(span: &RichSpan) -> FontFamilyKind {
+    let Some(raw) = span.font_family.as_deref() else {
+        return FontFamilyKind::UiSans;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("mono") || lower.contains("courier") || lower.contains("consola") || lower.contains("menlo") || lower.contains("monaco") {
+        FontFamilyKind::UiMono
+    } else if lower.contains("serif") || lower.contains("times") || lower.contains("georgia") || lower.contains("cambria") {
+        FontFamilyKind::ScientificSerif
+    } else {
+        FontFamilyKind::UiSans
+    }
+}
+
+fn char_advance_em_with_typography(
+    ch: char,
+    weight: SpanWeight,
+    slope: SpanSlope,
+    family: FontFamilyKind,
+    typography: &ExportTypography,
+    fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
+) -> f64 {
+    if matches!(ch, '\n' | '\r') || is_invisible_ignorable_char(ch) || is_combining_mark(ch) {
+        return 0.0;
+    }
+    if ch == '\t' {
+        return 4.0 * char_advance_em_with_typography(' ', weight, slope, family, typography, fallbacks);
+    }
+    if let Some(sym_adv) = symbol_override_advance_em(ch) {
+        return sym_adv;
+    }
+    if typography.has_primary_face() {
+        if let Some((_, adv)) = typography.lookup_primary_char(weight, slope, ch) {
+            return adv;
+        }
+        if ch.is_whitespace() {
+            return core14_advance_em(ch, weight, slope);
+        }
+        if let Some((adv, face_name)) = typography.runtime_dir_fonts().advance_em_with_face_name(family, weight, slope, ch) {
+            if let Some(events) = fallbacks.as_deref_mut() {
+                record_fallback_event(events, FontFallbackSource::RuntimeFontsDir { face_name }, ch);
+            }
+            return adv;
+        }
+        if let Some((adv, face_name)) = typography.host_fonts().advance_em_with_face_name(family, weight, slope, ch) {
+            if let Some(events) = fallbacks.as_deref_mut() {
+                record_fallback_event(events, FontFallbackSource::HostSystemFont { face_name }, ch);
+            }
+            return adv;
+        }
+        if let Some(events) = fallbacks.as_deref_mut() {
+            record_fallback_event(events, FontFallbackSource::CleanroomStrokeOutline, ch);
+        }
+        return core14_advance_em(ch, weight, slope);
+    }
+    if !ch.is_whitespace()
+        && let Some(events) = fallbacks.as_deref_mut()
+    {
+        record_fallback_event(events, FontFallbackSource::MissingExportFont, ch);
+    }
+    core14_advance_em(ch, weight, slope)
 }
 
 /// Returns `true` if `ch` is a Unicode non-spacing combining mark (`BidiClass::NSM`) with zero
@@ -361,6 +472,7 @@ pub(crate) fn char_advance_em_with_font(ch: char, weight: SpanWeight, slope: Spa
     core14_advance_em(ch, weight, slope)
 }
 
+#[cfg(test)]
 fn font_vertical_em(bundled: Option<&TrueTypeFont<'_>>) -> (f64, f64) {
     if let Some(ttf) = bundled {
         let upem = f64::from(ttf.units_per_em());
@@ -989,12 +1101,7 @@ impl<'a> TrueTypeFont<'a> {
     }
 }
 
-struct BundledFontTable {
-    fonts: Vec<TrueTypeFont<'static>>,
-    selected: [Option<usize>; 4],
-}
-
-const fn bundled_style_slot(weight: SpanWeight, slope: SpanSlope) -> usize {
+pub(crate) const fn bundled_style_slot(weight: SpanWeight, slope: SpanSlope) -> usize {
     let w = match weight {
         SpanWeight::Regular => 0,
         SpanWeight::Bold => 1,
@@ -1004,61 +1111,6 @@ const fn bundled_style_slot(weight: SpanWeight, slope: SpanSlope) -> usize {
         SpanSlope::Italic => 1,
     };
     w * 2 + s
-}
-
-fn init_bundled_font_table() -> BundledFontTable {
-    let mut fonts = Vec::with_capacity(BUNDLED_FONTS.len());
-    let mut flags = Vec::with_capacity(BUNDLED_FONTS.len());
-    for &(name, bytes) in BUNDLED_FONTS {
-        if let Some(font) = TrueTypeFont::parse(bytes) {
-            let lower = name.to_ascii_lowercase();
-            let is_bold = lower.contains("bold");
-            let is_italic = lower.contains("italic") || lower.contains("oblique");
-            let is_sans = !lower.contains("mono") && !lower.contains("serif");
-            let is_regular = lower.contains("regular");
-            fonts.push(font);
-            flags.push((is_bold, is_italic, is_sans, is_regular));
-        }
-    }
-
-    let mut selected = [None; 4];
-    for weight in [SpanWeight::Regular, SpanWeight::Bold] {
-        for slope in [SpanSlope::Upright, SpanSlope::Italic] {
-            let want_bold = weight == SpanWeight::Bold;
-            let want_italic = slope == SpanSlope::Italic;
-            let mut best: Option<(i32, usize)> = None;
-            for (idx, &(is_bold, is_italic, is_sans, is_regular)) in flags.iter().enumerate() {
-                let mut score = 0i32;
-                if is_bold == want_bold {
-                    score += 4;
-                }
-                if is_italic == want_italic {
-                    score += 4;
-                }
-                if is_sans {
-                    score += 2;
-                }
-                if is_regular && !want_bold && !want_italic {
-                    score += 1;
-                }
-                if best.is_none_or(|(b_score, _)| score > b_score) {
-                    best = Some((score, idx));
-                }
-            }
-            if let Some(slot) = selected.get_mut(bundled_style_slot(weight, slope)) {
-                *slot = best.map(|(_, idx)| idx);
-            }
-        }
-    }
-    BundledFontTable { fonts, selected }
-}
-
-#[must_use]
-pub(crate) fn select_bundled_font(weight: SpanWeight, slope: SpanSlope) -> Option<&'static TrueTypeFont<'static>> {
-    static TABLE: OnceLock<BundledFontTable> = OnceLock::new();
-    let table = TABLE.get_or_init(init_bundled_font_table);
-    let idx = (*table.selected.get(bundled_style_slot(weight, slope))?)?;
-    table.fonts.get(idx)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
