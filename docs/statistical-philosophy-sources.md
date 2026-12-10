@@ -23,6 +23,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman & Stern 2006 | Journal version, *The American Statistician* 60(4) | 328–331 |
 | Gelman & Loken 2013 | **Preprint**, Columbia University, 14 November 2013. Not the shorter 2014 *American Scientist* article, whose text and pages differ. | 1–17 |
+| Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. | 198–218 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
 | Krzywinski & Altman 2013b | *Nature Methods* 10(10), "Error bars" | 921–922 |
 | Krzywinski & Altman 2013c | *Nature Methods* 10(11), "Significance, *P* values and *t*-tests" | 1041–1042 |
@@ -35,26 +36,26 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP3.12 | p. 3 | Choices about defining, identifying, and handling outliers change substantive conclusions, including the presence, direction, and size of an effect. | stated |
-| SP3.12 | p. 3 | A cited re-analysis: of 17 significant correlations in a study of 17 CEOs, only 1 stayed significant when each CEO was dropped in turn. | figure |
+| SP6.4 | p. 3 | Choices about defining, identifying, and handling outliers change substantive conclusions, including the presence, direction, and size of an effect. | stated |
+| SP6.4 | p. 3 | A cited re-analysis: of 17 significant correlations in a study of 17 CEOs, only 1 stayed significant when each CEO was dropped in turn. | figure |
 | Open question 3 | pp. 5–11, Tables 1–3 | The review found 14 outlier definitions, 39 identification techniques, and 20 handling techniques, with inconsistent advice across sources. | figure |
-| SP3.11 | p. 5 | Published studies are often vague about which outliers they removed, how they found them, and why. | stated |
+| SP6.3 | p. 5 | Published studies are often vague about which outliers they removed, how they found them, and why. | stated |
 | SP5.7 | p. 5; pp. 11–12 | Studies often define outliers one way and detect them with a technique that finds another kind; the identification technique should match the definition. | stated |
-| SP3.11 | pp. 11–12 | First overarching principle: describe every outlier choice in detail, with its rationale. | stated |
+| SP6.3 | pp. 11–12 | First overarching principle: describe every outlier choice in detail, with its rationale. | stated |
 | SP5.6, open question 3 | pp. 12–13, Figure 1 | Three kinds, handled in order: error outliers, interesting outliers, influential outliers. | stated |
 | SP5.6 | pp. 13–15 | Identification yields candidates; the cause must then be checked (for example against the original records) before a point is called an error. | stated |
-| SP3.11, open question 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
+| SP6.3, open question 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
 | SP5.6 | p. 15; pp. 18–19 | Accurate but unusual (interesting) outliers should be studied rather than treated as harmful by default. | stated |
-| SP3.12 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
+| SP6.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.7 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
-| SP3.12, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
+| SP6.4, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
 
 ## Gelman & Hennig (2017)
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
 | §1.1 | §2.1, p. 969 | Software that offers a default analysis "one click away" suggests there is one correct method, and takes decisions out of the user's hands. | stated |
-| §1.1, SP3.2 | §2.1, p. 969 | Even one-click methods depend on choices about data coding and exclusion, which can move *P* values and intervals a long way. | stated |
+| §1.1, SP6.1 | §2.1, p. 969 | Even one-click methods depend on choices about data coding and exclusion, which can move *P* values and intervals a long way. | stated |
 | §1.1 | §2.2, p. 971 | Statistics is sometimes called a science of defaults. | stated |
 | §1.1, SP4.2 | §2.2, p. 971; §6.2(d), p. 993 | Choosing a method because it needs no tuning is itself a decision, and can be a poor one. | stated |
 | §2.1 | §2.1, p. 970 | "Objective" and "subjective" are used in a mixed descriptive and normative way. | stated |
@@ -65,7 +66,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | §2.1 | §3.4, p. 977 | Virtues can oppose each other; their example is consensus (V2) against multiple perspectives (V5). | stated |
 | §2.1 tension, open question 1 | §3.4, p. 977 | The tension between familiar and recommended defaults. | ours (their example is a different pair of virtues) |
 | §2.1 | §5 introduction, p. 985 | No one interpretation of probability is claimed correct; what is lacking is transparency about which is intended. | stated |
-| §2.1, SP3.2 | §6.2, p. 993, items (a), (d), (e), (g), (h) | The list of common problems in published work. | stated |
+| §2.1, SP6.1 | §6.2, p. 993, items (a), (d), (e), (g), (h) | The list of common problems in published work. | stated |
 | V7 in the virtues table | §3.3, p. 977 | Stability includes alternative analyses of the same data (transformations, outlier removal, other methods). | stated |
 
 ## Gelman & Stern (2006)
@@ -89,9 +90,35 @@ This file records which passage of each source the Statistical Philosophy rests 
 | §2.3 | §3.1, pp. 8–10 | Examples: exclusion and coding rules, combining categories, choice of comparison. Each data-dependent choice feels predetermined. | stated |
 | §2.3, vision ("records choices neutrally") | §4.1, p. 11 | The problem implies no cheating, manipulation, or incompetence. | stated |
 | §2.3 | §2.1, p. 4; §4.4, p. 15 | Refining hypotheses in light of the data is reasonable, even good practice. | stated |
-| §2.3, SP3.10 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
+| §2.3, SP3.8 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
 | §2.3, open question 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
-| §2.3, SP3.4, SP4.2, open questions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
+| §2.3, SP3.3, SP4.2, open questions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
+
+## Gigerenzer (2018)
+
+The paper's own terms ("null ritual", "replication delusion", "illusion of certainty", "Bayesian wishful thinking") are quoted here as its terms; they do not belong in CurveBook's wording (§1.2 of the Statistical Philosophy).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §1.1 | p. 202 | Textbook writers fused Fisher's and Neyman–Pearson's competing theories into one anonymous hybrid; presenting both as a toolbox would have meant giving up the appearance of objectivity, and publishers wanted single-recipe books. | stated |
+| §1.1 | p. 202 | The core of the hybrid is a fixed procedure: a nil null hypothesis, the 5 % convention, accept the research hypothesis if significant, report the level reached, always. It exists in neither Fisher's nor Neyman–Pearson's theory. | stated |
+| §1.1, SP4 | pp. 202–203 | The procedure removes judgment at exactly the points where both theories require it: choosing the null hypothesis, the level, the balance of errors, and whether the assumptions hold. | stated |
+| SP3.3 | p. 203 | In both theories the significance level is set before the experiment, not computed afterwards from the data. | stated |
+| SP5.4 | p. 203 | Rounding a *P* value up to the next conventional level is supported by neither theory; exact values keep *P* values from being confused with significance levels. | stated |
+| SP3.6, SP5.1 | p. 204 | A *P* value is the probability of a result at least as extreme if the null hypothesis, including every assumption of the model, is true; it says little else. | stated |
+| SP5.1 | p. 204 | A *P* value of 0.05 does not mean a replication will succeed with probability 0.95; whether a replication succeeds depends on the test's power and on which hypothesis is true. | stated |
+| SP5.1 | pp. 204–205 | In the surveys reviewed, 20 % of psychologists teaching statistics, 39 % of other academic psychologists, and 66 % of students read 1 − *P* as the probability of a successful replication. | figure |
+| SP5.1, SP5.2 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
+| SP5 rationale | p. 212 | In every study reviewed, 56 %–80 % of statistics instructors and 74 %–97 % of other academic psychologists held at least one of these misreadings. | figure |
+| Power (parked) | pp. 210, 212 | Median power to detect a medium-sized effect in psychology is around 50 % or below, unchanged since the 1960s. | figure |
+| Open question 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
+| Open question 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
+| Curve fitting (parked) | p. 213 | Step 3: test a hypothesis against its best competitors; models with free parameters are judged by out-of-sample prediction, not fit alone. | stated |
+| SP4.3, virtue V5 | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
+| SP3.4 | p. 214 | Typically no population has been defined and no random sample drawn, so nobody knows the population a significant result refers to. | stated |
+| Open question 5 (context) | p. 213 | Preregistration has been gamed, and a stricter threshold (*P* < 0.005) does not remove the misreadings. | stated |
+| SP3.3 (level from the data) | — | CurveBook never derives the significance level from the data. | ours |
+| Open question 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
 
 ## Krzywinski & Altman (2013a), "Importance of being uncertain"
 
@@ -102,7 +129,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP1.2 | p. 809 | Statistics splits into descriptive and inferential. | stated |
 | SP1.2 | p. 810 | The spread of sample means (estimated by the SEM) is often confused with the spread of the population (the SD). | stated |
 | SP1.2 (labels, no bare "±") | — | Every spread quantity is labelled as describing or inferring. | ours |
-| SP3.5 | pp. 809–810 | A sample must be representative; simple random sampling; survey non-response can bias a sample. | stated |
+| SP3.4 | pp. 809–810 | A sample must be representative; simple random sampling; survey non-response can bias a sample. | stated |
 
 ## Krzywinski & Altman (2013b), "Error bars"
 
@@ -128,8 +155,8 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP5.1 | p. 1041, Fig. 1c | A *P* value is the probability of a value at least as far from the reference as the one observed, under the null distribution. | stated |
 | SP5.1 | p. 1041 | Reading a *P* value as the probability that the null hypothesis is true is the "prosecutor's fallacy". | stated |
 | SP5.2 | p. 1041 | Statistical significance suggests but does not imply biological significance. | stated |
-| SP3.5, SP3.7 | p. 1041 | The test assumes independent measurements, a normal null distribution, and equal variances. | stated |
-| SP3.6 | p. 1042, Fig. 3b | At *n* = 5 and *t* = 1.98, the *t* distribution gives *P* = 0.119 and the normal 0.048; at *n* = 50, *P* = 0.054. | figure |
+| SP3.4, SP3.6 | p. 1041 | The test assumes independent measurements, a normal null distribution, and equal variances. | stated |
+| SP3.5 | p. 1042, Fig. 3b | At *n* = 5 and *t* = 1.98, the *t* distribution gives *P* = 0.119 and the normal 0.048; at *n* = 50, *P* = 0.054. | figure |
 | SP1.4 | p. 1042, Fig. 3b | At small *n*, *P* values from the *t* distribution vary greatly as *n* changes. | stated |
 | SP5.3 | p. 1042 | A 95 % CI is the range of reference values a test at *P* = 0.05 would not reject. | stated |
 
@@ -173,9 +200,9 @@ This file records which passage of each source the Statistical Philosophy rests 
 Checking each citation against its source turned up eight mismatches in the Statistical Philosophy. All were fixed in the same commit that added these findings:
 1. "Science of defaults" was cited to Gelman and Hennig's §2.1; it is in their §2.2.
 2. SP2.3 credited Krzywinski and Altman (2013b) with showing that an unpaired comparison can hide a paired effect, which the column does not say. The requirement now says a source is still needed.
-3. SP3.4 cited Krzywinski and Altman (2013c), which describes one-sided tests but not fixing their direction in advance; that citation was dropped.
+3. SP3.3 cited Krzywinski and Altman (2013c), which describes one-sided tests but not fixing their direction in advance; that citation was dropped.
 4. SP5.1's "due to chance" warning is from Wasserstein et al. (2019, §1), not 2013c, which itself uses that phrasing.
-5. SP3.5 cited 2013a for independence, which only covers sampling; independence is now cited to 2013c.
+5. SP3.4 cited 2013a for independence, which only covers sampling; independence is now cited to 2013c.
 6. Open question 8 said SEM bars are "the most often misread", which is stronger than the source.
 7. Gelman and Loken's remedies span their §4.3 and §4.4, not only §4.3.
 8. The DOI for Gelman and Loken (2014), 10.1511/2014.111.460, has been checked against Crossref and is correct.
