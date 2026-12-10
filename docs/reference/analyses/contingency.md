@@ -39,7 +39,7 @@ See [Analysis Registry: `contingency`](../registry/tables.html#analysis-kind-con
   - When the Koopman search cannot bracket a bound of the RR interval, that bound is reported as open.
 - **References and verification:**
   - References: Pearson (1900); Yates (1934); Wilks (1938); Fisher (1935); Freeman & Halton (1951); Barnard (1945/1947) & Suissa & Shuster (1985); Cochran (1954) & Armitage (1955); McNemar (1947); Baptista & Pike (1977); Koopman (1984); Newcombe (1998); Altman (1998); Clopper & Pearson (1934) & Sterne (1954); Wilson (1927); Agresti & Coull (1998); Cohen (1960, 1968); Fleiss (1971); Fleiss, Cohen & Everitt (1969); Fleiss, Nee & Landis (1979).
-  - Verified against: `R 4.5.2`, `statsmodels 0.15.0` (`cohens_kappa`), and published exact hypergeometric and binomial benchmarks ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.5.2`, `statsmodels 0.15.0` (`cohens_kappa`), and published exact hypergeometric and binomial benchmarks ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -61,4 +61,4 @@ The Cochran–Mantel–Haenszel (CMH) analysis evaluates conditional independenc
   - Breslow–Day and Tarone homogeneity tests are omitted when fewer than two strata have strictly positive fitted cells (including when only one informative stratum is available) or when the pooled common odds ratio is 0 or undefined.
 - **References and verification:**
   - References: Mantel & Haenszel (1959); Breslow & Day (1980); Tarone (1985); Robins, Breslow & Greenland (1986).
-  - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` reference oracles ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` `mantelhaen.test(..., correct = TRUE/FALSE)` reference oracles ([verification overview](../../evidence/overview.md)).

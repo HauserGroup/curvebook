@@ -2,7 +2,7 @@
 
 How CurveBook's interface strings, locales, text direction, and fonts work today, and how to extend them. Everything here describes code that exists in the repository; planned work is labelled **planned**. Mutable totals (locale count, key count) are deliberately not repeated here: read them from `LOCALES` / `catalog_len()` in [`crates/ui-egui/src/i18n.rs`](../crates/ui-egui/src/i18n.rs), from the `cargo xtask i18n-report` output, or from [STATUS.md](STATUS.md) (see [pitfalls.md](pitfalls.md), item 2).
 
-Related: [extending.md](extending.md) (extension matrix), [evidence/localization.md](evidence/localization.md) (evidence checklist and the human-GUI caveat), [licences.md](licences.md) and [../ASSETS.md](../ASSETS.md) (font and asset rules).
+Related: [extending.md](extending.md) (extension matrix), [evidence/overview.md](evidence/overview.md) and [STATUS.md](STATUS.md) (capability status and human-GUI caveats), [licences.md](licences.md) and [../ASSETS.md](../ASSETS.md) (font and asset rules).
 
 ---
 
@@ -49,7 +49,7 @@ A locale is a new column in `catalog.tsv` (`build.rs` reads its header row dynam
 4. If it is a right-to-left language, check `is_rtl_locale` and the Beta vs. `1.0` RTL boundary (section 6). If it needs a different number or CSV convention, extend `LocalePreset::for_locale`.
 5. If it uses a script that no installed font may cover, add per-script handling in `curvebook-text` font selection (section 7) and, for CJK-style fallbacks, `system_cjk_font_candidates` in `crates/text/src/metrics.rs`.
 6. Update the locale-normalization and Beta-active locale tests in `crates/ui-egui/src/i18n/tests.rs` (note that `untranslated_report` derives its key, locale, and command totals dynamically from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`). The test file is the authority on which assertions exist; read it before editing.
-7. Update [evidence/localization.md](evidence/localization.md) and the locale entry in [extending.md](extending.md#locale--ui-string) if the process changes. Do not add a count to prose.
+7. Update [STATUS.md](STATUS.md) and the locale entry in [extending.md](extending.md#locale--ui-string) if the process changes. Do not add a count to prose.
 
 Fallback behaviour for an incomplete locale is described in section 5, but note that the `untranslated_report` test currently requires **zero** missing or empty entries in every registered locale, so a new locale cannot land partially translated.
 
@@ -79,7 +79,7 @@ The active desktop locale is stored on `UiApp` and changed through **View › La
 - **Active BiDi text reordering:** Unicode bidirectional visual run reordering (`reorder_visual_bidi` / `TextDirection` in `curvebook-text`) remains active for multi-script figure labels, SVG exports, and PDF exports (`FontBook::rasterize_shaped_text`).
 - **Mirroring primitives & telemetry:** `mirror_x_for_rtl(x, width, canvas_width, is_rtl)` and `control_io` `is_rtl` status reporting remain compiled in. When adding or updating UI code, avoid hard-coding assumptions that break BiDi text flow.
 
-Rendering and human usability are separate from catalog coverage. Check the current implementation and [evidence/localization.md](evidence/localization.md), together with the `R10.9` typography and `R10.21` translation acceptance work. A complete catalog entry does not prove that a person sees correct glyphs, direction, clipping, or layout in a rendered screen.
+Rendering and human usability are separate from catalog coverage. Check the current implementation, [STATUS.md](STATUS.md), and [evidence/user-interface.md](evidence/user-interface.md), together with the `R10.9` typography and `R10.21` translation acceptance work. A complete catalog entry does not prove that a person sees correct glyphs, direction, clipping, or layout in a rendered screen.
 
 ## 7. Fonts and glyph coverage
 
@@ -114,7 +114,7 @@ The repository has no field or flag in `CATALOG` that marks a translation as mac
 - Do not present a machine draft as reviewed. A translation counts as reviewed only when a fluent human reviewer, ideally with scientific or statistical background, has read it in context and said so in the PR thread. Reviewers are community contributors; maintainers merge but are not expected to read every language.
 - Statistical terminology (test names, effect sizes, "confidence interval", fit terms) must follow the standard usage of the target language's scientific literature, not a literal word-for-word rendering.
 - Translations must be written from CurveBook's own English strings and public terminology. Do not copy interface text from other statistical or graphing applications, and keep bare or capitalised competitor product names out of strings (`cargo xtask brands` and `cargo xtask cleanroom` check the repository). Lowercase `.pzfx` and `.prism` file extensions (`.pzfx files`, `.prism files` and localized equivalents keeping the literal `.pzfx` / `.prism` extension) are specifically allowed over clean-room and branding principles and are preferred over opaque labels such as `"External Archive"` or `"XML Project"`.
-- Unreviewed drafts may land when clearly disclosed; do not describe them as linguistically verified. Record pending locale review in [evidence/localization.md](evidence/localization.md), with the affected keys or a link to the PR, so the review state survives the PR discussion. Do not weaken the coverage checks to hide missing work.
+- Unreviewed drafts may land when clearly disclosed; do not describe them as linguistically verified. Record pending locale review in [ROADMAP.md](ROADMAP.md#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) and [STATUS.md](STATUS.md), with the affected keys or a link to the PR, so the review state survives the PR discussion. Do not weaken the coverage checks to hide missing work.
 
 ## 10. Before you open a PR
 

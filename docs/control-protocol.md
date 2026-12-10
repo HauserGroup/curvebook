@@ -2,7 +2,7 @@
 
 > **Who this page is for.** This is the contributor specification, and its strings are asserted by tests. The published [control protocol and batch reference](reference/automation/control-and-batch.md) is the user-facing page; the documentation site links there in place of this file.
 
-When launched with `curvebook --control <port>` (or with `CURVEBOOK_CONTROL_PORT=<port>`), the desktop application binds strictly to loopback (`127.0.0.1:<port>`) and serves a line-delimited JSON (`JSONL`) automation channel (`crates/ui-egui/src/control_io.rs`) backed by the same typed command registries as `curvebook-cli` and `curvebook-mcp` ([`commands.md`](commands.md), [`mcp.md`](mcp.md), [`STATUS.md`](STATUS.md)). By default both `--control <port>` and `CURVEBOOK_CONTROL_PORT=<port>` run headless without opening a GUI window; pass the opt-in `--window` flag (`curvebook --control <port> --window` or `CURVEBOOK_CONTROL_PORT=<port> curvebook --window`) to attach a visible `eframe`/`egui` desktop window sharing the same live `UiApp` / `Session` (`apps/curvebook/src/main.rs`; cannot be combined with `--headless-once`).
+When launched with `curvebook --control <port>` (or with `CURVEBOOK_CONTROL_PORT=<port>`), the desktop application binds strictly to loopback (`127.0.0.1:<port>`) and serves a line-delimited JSON (`JSONL`) automation channel (`crates/ui-egui/src/control_io/`) backed by the same typed command registries as `curvebook-cli` and `curvebook-mcp` ([`commands.md`](commands.md), [`mcp.md`](mcp.md), [`STATUS.md`](STATUS.md)). By default both `--control <port>` and `CURVEBOOK_CONTROL_PORT=<port>` run headless without opening a GUI window; pass the opt-in `--window` flag (`curvebook --control <port> --window` or `CURVEBOOK_CONTROL_PORT=<port> curvebook --window`) to attach a visible `eframe`/`egui` desktop window sharing the same live `UiApp` / `Session` (`apps/curvebook/src/main.rs`; cannot be combined with `--headless-once`).
 
 ## Framing
 
@@ -18,7 +18,7 @@ Each client request is a single UTF-8 JSON object terminated by `\n` (bounded by
 {"id": 7, "op": "render.pdf", "sheet_id": "graph-1", "color_space": "srgb"}
 ```
 
-Supported built-in methods today are `"auth"`, `"ping"`, `"command.list"` (all registered engine commands in [`commands.md`](commands.md) plus all synced `UI_COMMANDS` in the generated `crates/mcp/src/ui_catalog.rs`), `"command.run"`, `"command.batch"`, `"engine.execute"`, `"doc.inspect"`, `"doc.export"`, `"render.svg"`, `"render.pdf"`, `"render.preview"`, `"ui.state"` (alias `"state.snapshot"`), `"app.quit"`, the 7 interactive GUI actions (`"ui.inspect"`, `"ui.screenshot"`, `"ui.pointer_gesture"`, `"ui.type_text"`, `"ui.press_key"`, `"ui.invoke_menu"`, `"ui.switch_tab"`), or any registered engine / `ui.*` command ID (`"ui.canvas.preflight"`, `"ui.event.dispatch"`, etc.) passed directly as `"method"`/`"op"` (`MAX_CONTROL_LINE_BYTES = 16 MiB` in `crates/ui-egui/src/control_io.rs`).
+Supported built-in methods today are `"auth"`, `"ping"`, `"command.list"` (all registered engine commands in [`commands.md`](commands.md) plus all synced `UI_COMMANDS` in the generated `crates/mcp/src/ui_catalog.rs`), `"command.run"`, `"command.batch"`, `"engine.execute"`, `"doc.inspect"`, `"doc.export"`, `"render.svg"`, `"render.pdf"`, `"render.preview"`, `"ui.state"` (alias `"state.snapshot"`), `"app.quit"`, the 7 interactive GUI actions (`"ui.inspect"`, `"ui.screenshot"`, `"ui.pointer_gesture"`, `"ui.type_text"`, `"ui.press_key"`, `"ui.invoke_menu"`, `"ui.switch_tab"`), or any registered engine / `ui.*` command ID (`"ui.canvas.preflight"`, `"ui.event.dispatch"`, etc.) passed directly as `"method"`/`"op"` (`MAX_CONTROL_LINE_BYTES = 16 MiB` in `crates/ui-egui/src/control_io/`).
 
 `render.pdf` accepts:
 - `sheet_id` / `sheetId`: optional `SheetId` (defaults to the active or first graph/layout sheet).
@@ -52,11 +52,11 @@ Intentional socket termination occurs only on:
 
 ## Interactive `ui.*` Actions (`R8.6`)
 
-Implemented in `crates/ui-egui/src/{control_io.rs, egui_shell/inspect_bridge.rs, inspect.rs}` ([`gui-workflows.md`](gui-workflows.md)):
+Implemented in `crates/ui-egui/src/{control_io/, egui_shell/inspect_bridge/, inspect.rs}` ([`gui-workflows.md`](gui-workflows.md)):
 
 These 7 JSON-lines actions form the **semantic agent harness** for live desktop inspection and widget automation: widget IDs come from `ui.inspect` nodes synthesized from state. Passing them does not show that a person can operate the drawn GUI; human-operable chrome is gated by `EguiHumanPathDriver` ([`R10`](ROADMAP.md#r10-human-operable-gui--50-workflow-human-completion)).
 
-| Method | Purpose & Behavior (`crates/ui-egui/src/egui_shell/inspect_bridge.rs`) |
+| Method | Purpose & Behavior (`crates/ui-egui/src/egui_shell/inspect_bridge/`) |
 |---|---|
 | `"ui.inspect"` | Returns a scoped [`UiTreeSnapshot`](../crates/ui-egui/src/inspect.rs) (`scope`: `all`/`workspace`, `menus`, `toolbar`, `navigator`, `tabs`, `canvas`, `grid`, `dialog`; `include_bounds`, `sheet_id`), including widget `bounds`, `enabled` / `disabled_reason` predicates, `grid_selection`, `brushed_points`, visible `grid_cells` (`grid.cell.*` and XY/Survival `grid.xcell.*`), and canvas hit targets. |
 | `"ui.screenshot"` | Renders an in-memory PNG (`data_base64`, `bytes_len`, `width_px`, `height_px`, `dpi`) for `target` (`full_window`/`full`/`window`/`workspace`/`viewport`, `canvas`/`main`, `dialog`/`modal`; `64..=4096` px, default `1024x640`; `72..=600` dpi, default `144`), with an optional `path` checked against the session's `ExternalPathPolicy`. |

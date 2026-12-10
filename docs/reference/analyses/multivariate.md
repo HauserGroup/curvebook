@@ -48,7 +48,7 @@ This analysis fits multivariable generalized linear models from four families: G
   - The model needs at least $n \ge p + 1$ complete rows (and at least 3 rows on XY tables). Pre-summarized subcolumns are rejected. Under separation, the fit stops and reports it instead of returning diverging estimates.
 - **References and verification:**
   - References: Golub (1965) & Björck (1967) QR/SVD; McCullagh & Nelder (1989); Albert & Anderson (1984); Hosmer & Lemeshow (1980); Lawless (1987), Venables & Ripley (2002), Hilbe (2011) & Self & Liang (1987) (NB2 GLM).
-  - Verified against: NIST StRD Linear Least Squares and `R 4.5.2` (`stats::lm`, `stats::glm`, `MASS::glm.nb`) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: NIST StRD Linear Least Squares and `R 4.5.2` (`stats::lm`, `stats::glm`, `MASS::glm.nb`) ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -79,7 +79,7 @@ This analysis groups several multivariate methods: exploratory principal compone
 - **Edge cases and limits:** Correlation matrices use pairwise complete cases. A pair with $n < 3$ or zero variance gets `NaN` and is left out of the Benjamini–Hochberg family. PCA and clustering require complete, finite cases; MICE imputes missing cells across incomplete rows. All three reject pre-summarized subcolumns.
 - **References and verification:**
   - References: Hotelling (1933) & Jolliffe (2002); Horn (1965); Pearson (1896); Fisher (1921); Spearman (1904); Kendall (1938, 1945); Lloyd (1982); Arthur & Vassilvitskii (2007); Rousseeuw (1987); Lance & Williams (1967); Ward (1963); Murtagh & Legendre (2014); Rubin (1987); Barnard & Rubin (1999); van Buuren & Groothuis-Oudshoorn (2011).
-  - Verified against: `R 4.5.2` (`prcomp`, `hclust`, and `pt`/`qt` for Rubin pooling) ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` (`prcomp`, `hclust`, and `pt`/`qt` for Rubin pooling) ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -105,7 +105,7 @@ One-way / *k*-group analysis of covariance (ANCOVA) compares group means on a co
 - **Edge cases and limits:** Requires at least two non-empty groups, at least one continuous covariate, full rank of the additive design matrix, and residual degrees of freedom $n - k - q \ge 1$. Collinear covariates or zero residual degrees of freedom return a structured error rather than invalid estimates. Pre-summarized XY subcolumns are rejected because ANCOVA requires raw observations.
 - **References and verification:**
   - References: Maxwell & Delaney (2004); Kutner, Nachtsheim, Neter, & Li (2005); Searle, Speed, & Milliken (1980).
-  - Verified against: `R 4.5.2` (`lm`, `drop1(..., test = "F")`, `anova`, `predict(..., se.fit = TRUE)`, `p.adjust`) for unbalanced 1-covariate and 2-covariate designs ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` (`lm`, `drop1(..., test = "F")`, `anova`, `predict(..., se.fit = TRUE)`, `p.adjust`) for unbalanced 1-covariate and 2-covariate designs ([verification overview](../../evidence/overview.md)).
 
 ---
 
@@ -128,4 +128,4 @@ One-way multivariate analysis of variance (MANOVA) tests whether the vector of m
   - Perfectly collinear responses or zero within-group error variance produce a clear zero-variance error instead of `NaN`.
 - **References and verification:**
   - References: Wilks (1932); Rao (1951); Pillai (1955); Rencher (2002) *Methods of Multivariate Analysis* (2nd ed., Ch. 6).
-  - Verified against: `R 4.5.2` `summary(manova(Y ~ g), test = ...)` across Pillai, Wilks, Hotelling–Lawley, Roy, and univariate `summary.aov` oracles ([statistics evidence](../../evidence/statistics.md)).
+  - Verified against: `R 4.5.2` `summary(manova(Y ~ g), test = ...)` across Pillai, Wilks, Hotelling–Lawley, Roy, and univariate `summary.aov` oracles ([verification overview](../../evidence/overview.md)).

@@ -1,6 +1,6 @@
 # Biostatistics & Numerical Foundations — Implementation Guidelines
 
-Governing specification for `crates/math` (`L0`) and `crates/stats` (`L2`). Parity checklist: [`evidence/statistics.md`](../evidence/statistics.md).
+Governing specification for `crates/math` (`L0`) and `crates/stats` (`L2`). Verified status: [`STATUS.md`](../STATUS.md) and [`evidence/overview.md`](../evidence/overview.md).
 
 Primary literature & numerical references (exact equations, polynomial approximations & test vectors):
 - **Oracle benchmarks & R cross-validation:** NIST Statistical Reference Datasets (StRD), Statistical Methods (`crates/stats/tests/nist_strd.rs`), and R `4.5.2` independent reference oracles (`crates/stats/tests/core_suite/d1_edge_matrix.rs`).
@@ -103,7 +103,7 @@ Evaluated on raw values $x_i$ (normality) and $\ln(x_i)$ when $x_i > 0$ (lognorm
 
 ### 3.3 Linear Mixed-Effects Models (REML) & Nested Designs
 - When repeated-measures `Grouped` tables have missing values (or for `Nested` tables with unequal subcolumn sizes), fit the random-intercept linear mixed model $y = X\beta + Z u + \varepsilon$, $u \sim N(0, \sigma_u^2 I)$ (`fit_random_intercept_reml` in `crates/stats/src/anova/reml.rs`) by **Restricted Maximum Likelihood (REML)**, profiling the exact log-REML over the variance ratio $\tau = \sigma_u^2 / \sigma_e^2$ (grid + golden-section search, Cholesky solves), controlled on factorial REML models by the 4-mode **`RemlZeroVariancePolicy`** (`BoundAtZero` default constraining $\sigma_u^2 \ge 0$, `DropZeroRandomTerm` dropping zero-boundary random terms and refitting, `Unbounded` allowing negative variance estimates, and `LegacyFallback` falling back to ordinary ANOVA / moment-based EMS at the zero boundary):
-  - Compound-symmetry covariance across repeated timepoints (random subject intercept in `reml.rs`) and unstructured residual covariance across repeated occasions via Cholesky-factorized profiling (`reml_unstructured.rs`; [`R3.4`](../history/roadmap/r3.md#r34-unstructured-residual-covariance-for-reml-mixed-models), [`R3.6`](../history/roadmap/r3.md#r36-mixed-effects-reml-for-1-way--3-way-rm-and-selectable-df-methods), done),
+  - Compound-symmetry covariance across repeated timepoints (random subject intercept in `reml.rs`) and unstructured residual covariance across repeated occasions via Cholesky-factorized profiling (`reml_unstructured.rs`; `R3.4`, `R3.6`, done),
   - Fixed-effect Wald *F*-tests with **Kenward–Roger** or **Satterthwaite** denominator degrees of freedom,
   - Variance-component estimates, intraclass correlation (ICC), and likelihood-ratio $\chi^2$ test for random subject effects.
 

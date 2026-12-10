@@ -8,12 +8,17 @@
 
 ## Highlights
 
+- **Word (`.docx`) and PowerPoint (`.pptx`) export.** You can now export publication figures, tables, and layouts directly to `.docx` and `.pptx` files offline without external office software or converters. (#263)
+- **Upgraded local MCP server for AI assistants.** You can now use built-in guided workflow prompts, inspect rendered figures via `graph://` image resources, receive structured tool outputs and live progress/log updates, and get argument completions when driving CurveBook from MCP clients. (#262)
 - **Interactive graph annotation editing.** You can now move, resize, and edit text inline directly on graph annotations on the canvas instead of configuring every adjustment through a dialog. (#239)
 - **Exact *p*-values by default, with opt-in significance stars.** Analyses and comparison brackets now foreground exact *p*-values rather than assuming a default *p* < 0.05 cutoff, while letting you opt in to significance stars when desired. (#237)
 - **Actionable error messages and one-click copy.** Error diagnostics across the desktop app and command-line tool now explain concrete next steps, and status-bar, import-preview, and inline modal alerts include a one-click **Copy** button.
 
 ## Improvements
 
+- **Exact Welch *t*-test power calculations.** Sample-size and statistical power calculations for unequal-variance Welch *t*-tests now use the exact Jan & Shieh (2011) method rather than an approximation. (#279)
+- **Stronger workspace isolation and resource safeguards.** Headless CLI and MCP `--workdir` sessions harden symlink containment and external-link authorization, local control tokens enforce tighter OS permissions, and parsers, archives, formula evaluation, and solvers enforce strict memory and work budgets with responsive cancellation. (#265, #272, #276)
+- **Cleaner desktop toolbar layout and faster large-project recalculation.** Top-bar anchor buttons use consistent, clearly labelled cells, and dependency-graph updates scale linearly for large multi-sheet projects. (#280)
 - **Faster saving, recalculation, rendering, and matrix math.** Project saves, live dependency updates, figure rasterization, text/vector export, the UI frame loop, and QR/SVD linear-algebra routines run faster with lower memory churn. (#241)
 - **Crisper default graph outlines and whiskers.** Bars, boxes, symbols, and whiskers now use black outlines by default across graph styles for clean publication contrast.
 - **Consistent Project Navigator alignment.** The Family header and rows align cleanly with the rest of the Navigator sections.
@@ -21,6 +26,8 @@
 
 ## Fixes
 
+- **Windows desktop startup and graphics fallback.** Windows desktop launches now select a compatible graphics adapter more reliably and report clearer runtime diagnostics when GPU initialization fails. (#278)
+- **Model comparison nesting checks, `.xlsx` formula caches, and save state.** Extra sum-of-squares *F*-tests and likelihood-ratio tests now verify model nesting explicitly, `.xlsx` imports warn on empty numeric formula caches alongside propagated archive loader warnings, and failed atomic batches preserve unsaved-changes state accurately. (#280)
 - **macOS Home toolbar group.** The Home toolbar group now displays consistently in the macOS top chrome. (#244)
 
 ## Known issues

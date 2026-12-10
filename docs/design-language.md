@@ -345,7 +345,7 @@ Compare visual changes against these persisted `2.0×` desktop baselines to prev
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-`D1`–`D4` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`), and `D5`–`D14` opened by the `R29` design rules were closed across [`R29`](history/roadmap/r29.md#r29-a-calm-tidy-desktop).
+`D1`–`D4` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`), and `D5`–`D14` opened by the `R29` design rules were closed across `R29`.
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|

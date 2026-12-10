@@ -8,7 +8,7 @@ The authoritative generated list of all current engine commands is maintained at
 
 ## 1. Canonical Format: `<area>.<camelCaseAction>`
 
-- **Syntax:** `<area>.<camelCaseAction>` matching `^[a-z]+\.[a-z][a-zA-Z0-9]*$` (single dot separator, no underscores, no hyphens, no spaces). This applies to engine commands and is enforced by `is_valid_command_id_format` in `crates/engine/tests/registry_and_errors.rs`; UI-only IDs follow the dotted form described in the `ui` / `app` row below.
+- **Syntax:** `<area>.<camelCaseAction>` matching `^[a-z]+\.[a-z][a-zA-Z0-9]*$` (single dot separator, no underscores, no hyphens, no spaces). This applies to engine commands and is enforced by `is_valid_command_id_format` in `crates/engine/tests/core_suite/registry_and_errors.rs`; UI-only IDs follow the dotted form described in the `ui` / `app` row below.
 - **`<area>`:** Lowercase domain prefix identifying the subsystem owning the command.
 - **`<camelCaseAction>`:** Verb-first (or established action noun/verb) in strict lowerCamelCase starting with a lowercase ASCII letter.
 
