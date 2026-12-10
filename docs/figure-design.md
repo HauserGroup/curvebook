@@ -221,6 +221,13 @@ These rules adapt Edward Tufte's principles of graphical integrity, data-ink, an
 
   *Check: planned layout and chart tests (`FD15`): the same group label in different column positions across two panels compiles with identical colour and marker, an explicit per-series override wins, renaming re-binds cleanly, and a second layout does not mutate the first.*
 - **F6.5 Panel letters follow reading order.** Automatic panel letters on a layout page MUST follow reading order — rows top to bottom, left to right within a row — rather than the order panels were added. Panels whose vertical spans overlap (or whose top edges sit within a small row-band tolerance) belong to the same row, so a sub-point drag offset does not flip adjacent letters; exact ties break by stored order. Manual `badge_override` values are kept as set, and saved layouts keep stored-order automatic letters under `F2.11` until updated. *Check: planned layout tests (`FD16`): moving the third panel to the top-left labels the page `A, B, C` in reading order, a `0.5 pt` vertical offset between side-by-side panels does not swap `A` and `B`, and a manual `badge_override` wins.*
+- **F6.6 Label a grid once.** When panels on a layout page form a grid of rows and columns that repeat one design, each label that is the same across the grid SHOULD appear once, at the grid's edge (Krzywinski & Savig, 2013).
+  - **Axes.** An axis linked to its neighbour's (`F5.3`) drops its title and tick labels on inner panels. The Y axis keeps them only in the leftmost column, the X axis only in the bottom row. Tick marks stay on every panel. One axis title is centred on each row or column of panels, not repeated on every panel.
+  - **Rows and columns.** The user can name each row and column once at the grid's edge, for example the cell type and the drug. These names are text on the layout page; CurveBook does not infer them from the data.
+  - **Plot areas.** Dropping labels never changes a plot area's size or alignment (`F6.3`). The space freed goes to the gap between panels.
+  - **Defaults.** On by default for a new grid whose axes are linked. A panel can opt out and keep its own labels. Panels whose axes are not linked keep all their labels, because their ranges can differ. Saved projects keep their labels (`F2.11`).
+
+  *Check: planned (`FD23`): layout tests that inner panels drop their repeated labels only on linked axes, that plot areas keep their size and alignment, that a panel can opt out, and that saved pages are unchanged.*
 
 ---
 
@@ -244,6 +251,7 @@ Before a new family or plot kind lands:
 | Saved-project scene equivalence (*planned*, `FD1`) | Graphs from every family and a layout page saved by the previous release compile to the same scene before migration, after migration, and after save and reopen | F2.11 |
 | Style-copy, linked-axis, visual-vocabulary, panel-order, gap-break, diverging-centre, bubble-mapping, and raster-stroke tests (*planned*, `FD2`, `FD6`, `FD15`, `FD16`, `FD17`, `FD19`, `FD5`, `FD10`) | The cases listed under each rule | F6.1, F5.3, F6.4, F6.5, F4.9, F4.13, F5.1, F2.10 |
 | Leaf-ordering oracle and heatmap order tests (*planned*, `FD22`) | Optimal leaf order matches an independent implementation; rows, columns, and dendrograms share one order; cluster gaps follow the cut | F4.14 |
+| Grid-label layout tests (*planned*, `FD23`) | Repeated axis labels drop only on linked axes; plot areas keep their size and alignment; opt-out and saved pages are respected | F6.6 |
 | Palette tests (`crates/palette`) | Colour-vision-safe defaults, CVD simulation, and colour-map lightness; full sequential and diverging lightness checks *planned* (`FD18`) | F4.7, F4.10, `V10.1` |
 | Chart suite (`crates/chart/tests/chart_suite/`) | Deterministic placement, warnings, ticks, brackets, equations | F3.3, F3.5, F4.2, F4.3, F4.6 |
 | `cargo xtask design-tokens` over `crates/chart` (*planned*, `FD1`) | No raw size, stroke, or gap literals in graph-family modules, under a tracked ceiling that only goes down | F1.3, F2.1, F2.6 |
@@ -270,6 +278,7 @@ Look at the changed figures at final size (single-column width, `85–89 mm`), i
 - [ ] Areas and angles are proportional to the values they show (F5.1).
 - [ ] Where the point is the gap between two curves, the difference has its own panel (F5.4).
 - [ ] Repeated panels of one design share their axis ranges, the same group name keeps the same colour and marker across panels on the page, and panel letters follow reading order (F5.3, F6.4, F6.5).
+- [ ] A grid of panels labels its shared axes, rows, and columns once at the edge, not on every panel (F6.6).
 - [ ] Tick steps are nice numbers, and straight lines are sharp in a `300 dpi` PNG (F3.5, F2.10).
 - [ ] Building the graph used the same steps a scientist would expect from other desktop graphing tools (F1.7).
 
@@ -303,6 +312,7 @@ Binding rules the code does not yet meet. Close a row by fixing the code (or cha
 | `FD20` | F2.5 | `build_marker_path` (`crates/chart/src/markers.rs`) inscribes every shape in `±r`, so at the same `size_pt` a square (`4.00 r²`) has `3.1×` the area of a triangle (`1.30 r²`) and `2.0×` the area of a diamond (`2.00 r²`); and `GROUP_SHAPES` in `crates/chart/src/multivariate_layout/multivariate.rs` includes `MarkerShape::Star`. | [`R24.5`](ROADMAP.md#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) |
 | `FD21` | F2.12 | Two routines draw arrows with different, fixed proportions: `render_line_or_arrow_annotation` (`crates/chart/src/scales/annotations.rs`, `1.25 pt` stem, `7 × 6 pt` head) and the PCA loading vectors (`pca_biplot.rs`, `1.35 pt` stem, `6.5 × 5.6 pt` head). Head size does not follow stem width, `GraphAnnotation::LineOrArrow` has no width setting, and the annotation stem runs to the tip with a round cap, so it extends about `0.6 pt` past the point. | [`R24.5`](ROADMAP.md#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) |
 | `FD22` | F4.14 | `dendrogram_leaf_order` (`crates/chart/src/multivariate_layout/diagnostics/heatmap.rs`) walks the tree left branch first, in the order the clustering produced its merges, so leaf order is repeatable but not optimised. A cut height can be set in the clustering analysis (`cut_dendrogram_at_height`), but the heatmap draws no gaps between the resulting clusters. | [`R24.1`](ROADMAP.md#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta) |
+| `FD23` | F6.6 | Layout pages have no shared axis titles, no row or column labels, and no way to drop repeated labels from inner panels, so every panel in a grid repeats its own axis titles and tick labels. Depends on axis link groups (`FD6`). | [`R24.6`](ROADMAP.md#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) |
 
 ---
 
@@ -332,6 +342,7 @@ These need a maintainer decision before `R24.4` closes `FD3`. Record the answer 
 - **Inbar, O., Tractinsky, N. & Meyer, J. (2007).** Minimalism in information visualization: Attitudes towards maximizing the data-ink ratio. *Proceedings of the 14th European Conference on Cognitive Ergonomics (ECCE '07)*, 185–188. <https://doi.org/10.1145/1362550.1362587>
 - **ISO 80000-1:2022.** *Quantities and units — Part 1: General.* International Organization for Standardization.
 - **ISO 80000-2:2019.** *Quantities and units — Part 2: Mathematics.* International Organization for Standardization.
+- **Krzywinski, M. & Savig, E. (2013).** Points of view: Multidimensional data. *Nature Methods* **10**(7), 595. <https://doi.org/10.1038/nmeth.2531>
 - **Krzywinski, M. & Wong, B. (2013).** Points of view: Plotting symbols. *Nature Methods* **10**(6), 451. <https://doi.org/10.1038/nmeth.2490>
 - **Rougier, N. P., Droettboom, M. & Bourne, P. E. (2014).** Ten simple rules for better figures. *PLOS Computational Biology* **10**(9), e1003833. <https://doi.org/10.1371/journal.pcbi.1003833>
 - **Spence, I. & Lewandowsky, S. (1991).** Displaying proportions and percentages. *Applied Cognitive Psychology* **5**(1), 61–77. <https://doi.org/10.1002/acp.2350050106>
