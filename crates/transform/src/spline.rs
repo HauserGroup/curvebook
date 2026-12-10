@@ -426,30 +426,7 @@ fn fit_smoothing_linear_limit(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<Smoo
 
 /// Fit a Cleveland (1979) LOWESS local linear smoother with tricube kernel and Tukey bisquare robustness passes.
 pub fn fit_lowess_curve(points: &[(f64, f64)], fraction: f64, robustness_iters: usize) -> Result<FittedCurveModel, TransformError> {
-    if !fraction.is_finite() || fraction <= 0.0 || fraction > 1.0 {
-        return Err(TransformError::InvalidSpec { message: format!("LOWESS fraction must be finite and in (0, 1], got {fraction}") });
-    }
-    if robustness_iters > SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS {
-        return Err(TransformError::InvalidSpec {
-            message: format!("LOWESS robustness_iters must be <= {}, got {robustness_iters}", SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS),
-        });
-    }
-    let mut sorted = validate_and_sort_points(points)?;
-    let n = sorted.len();
-    if n < 2 {
-        return Err(TransformError::InvalidInput { message: String::from("LOWESS requires at least 2 finite observations") });
-    }
-    let xs: Vec<f64> = sorted.iter().map(|p| p.0).collect();
-    let ys: Vec<f64> = sorted.drain(..).map(|p| p.1).collect();
-    if (xs[n - 1] - xs[0]).abs() <= 0.0 {
-        return Err(TransformError::InvalidInput { message: String::from("LOWESS requires at least 2 distinct X values") });
-    }
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let q = ((fraction * (n as f64)).round() as usize).clamp_or_lo(2, n);
-    let (fitted_y, rob_weights) = fit_lowess_sorted_values(&xs, &ys, q, robustness_iters, None)?;
-
-    Ok(FittedCurveModel::Lowess { xs, ys, rob_weights, q, fitted_y })
+    fit_lowess_curve_cancellable(points, fraction, robustness_iters, None)
 }
 
 fn fit_lowess_curve_cancellable(
@@ -460,7 +437,7 @@ fn fit_lowess_curve_cancellable(
 ) -> Result<FittedCurveModel, TransformError> {
     check_cancelled(cancelled)?;
     if !fraction.is_finite() || fraction <= 0.0 || fraction > 1.0 {
-        return Err(TransformError::InvalidSpec { message: format!("LOWESS fraction must be in (0, 1], got {fraction}") });
+        return Err(TransformError::InvalidSpec { message: format!("LOWESS fraction must be finite and in (0, 1], got {fraction}") });
     }
     if robustness_iters > SplineLowessSpec::MAX_LOWESS_ROBUSTNESS_ITERS {
         return Err(TransformError::InvalidSpec {

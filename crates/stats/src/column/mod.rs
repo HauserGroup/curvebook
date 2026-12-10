@@ -26,22 +26,13 @@ pub use moments::{
     summarize_pre_summarized_points,
 };
 pub use outliers::{GrubbsResult, OutlierFlag, RoutResult, grubbs_outliers, rout_outliers};
-#[allow(unused_imports)]
-pub(crate) use sheet::{
-    DescriptiveSeriesExtraction, IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries,
-    extract_indexed_series_for_descriptive,
-};
+pub(crate) use sheet::extract_indexed_series_for_descriptive;
 pub use sheet::{extract_series_for_descriptive, run_descriptive_analysis, run_outlier_analysis};
-#[cfg(test)]
-#[allow(unused_imports)]
-pub(crate) use wilcoxon::hodges_lehmann_one_sample;
-#[allow(unused_imports)]
-pub(crate) use wilcoxon::{
-    HedgesEstimate, HodgesLehmannWithCoverage, alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor,
-    hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, student_t_p_for_alternative, wilcoxon_asymptotic_p, wilcoxon_exact_hl_ci_rank,
-    wilcoxon_exact_p, wilcoxon_max_achievable_coverage_percent,
-};
 pub use wilcoxon::{
     OneSampleTResult, OneSampleWilcoxonResult, one_sample_ks_normal, one_sample_ks_normal_at_alpha, one_sample_t_test,
     one_sample_t_test_with_alternative, one_sample_wilcoxon, one_sample_wilcoxon_with_alternative,
+};
+pub(crate) use wilcoxon::{
+    alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p,
+    student_t_p_for_alternative, wilcoxon_asymptotic_p, wilcoxon_exact_p, wilcoxon_max_achievable_coverage_percent,
 };

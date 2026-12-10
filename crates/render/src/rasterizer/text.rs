@@ -193,15 +193,33 @@ fn try_rasterize_glyph_stamped(
     let qx = ox_q.rem_euclid(8) as u8;
     let qy = oy_q.rem_euclid(8) as u8;
 
+    let max_stamp_span = 2.0 * MAX_STAMP_RADIUS_PX;
+    let dx_span = max_dx_f - min_dx_f;
+    let dy_span = max_dy_f - min_dy_f;
+    if !dx_span.is_finite()
+        || !dy_span.is_finite()
+        || dx_span > max_stamp_span
+        || dy_span > max_stamp_span
+        || min_dx_f < f64::from(i32::MIN / 2)
+        || max_dx_f > f64::from(i32::MAX / 2)
+        || min_dy_f < f64::from(i32::MIN / 2)
+        || max_dy_f > f64::from(i32::MAX / 2)
+    {
+        return false;
+    }
+
     let local_ox_frac = f64::from(qx) / STAMP_PHASE_STEPS;
     let local_oy_frac = f64::from(qy) / STAMP_PHASE_STEPS;
     let min_dx = (local_ox_frac + min_dx_f).floor() as i32;
     let max_dx = (local_ox_frac + max_dx_f).ceil() as i32;
     let min_dy = (local_oy_frac + min_dy_f).floor() as i32;
     let max_dy = (local_oy_frac + max_dy_f).ceil() as i32;
-    let width = u32::try_from(max_dx - min_dx).unwrap_or(0);
-    let height = u32::try_from(max_dy - min_dy).unwrap_or(0);
-    let max_dim = (2.0 * MAX_STAMP_RADIUS_PX) as u32;
+    let (Some(w_i32), Some(h_i32)) = (max_dx.checked_sub(min_dx), max_dy.checked_sub(min_dy)) else {
+        return false;
+    };
+    let width = u32::try_from(w_i32).unwrap_or(0);
+    let height = u32::try_from(h_i32).unwrap_or(0);
+    let max_dim = max_stamp_span as u32;
     if width == 0 || height == 0 || width > max_dim || height > max_dim {
         return false;
     }

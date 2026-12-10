@@ -202,7 +202,7 @@ pub(crate) fn parse_dataset_prefix(line: &str, line_no: usize) -> Result<(Datase
     Ok((filter, rest))
 }
 
-pub(in crate::dsl) fn parse_ds_token(tok: &str, line_no: usize) -> Result<usize, FitError> {
+fn parse_ds_token(tok: &str, line_no: usize) -> Result<usize, FitError> {
     if let Ok(idx) = tok.parse::<usize>() {
         return Ok(idx);
     }
@@ -339,7 +339,7 @@ pub(in crate::dsl) struct OdeInitBranchSpec {
     pub(in crate::dsl) init_idx: usize,
 }
 
-pub(in crate::dsl) fn expr_ast_nodes(expr: &Expr) -> usize {
+fn expr_ast_nodes(expr: &Expr) -> usize {
     let mut count = 0_usize;
     let mut stack = vec![expr];
     while let Some(node) = stack.pop() {

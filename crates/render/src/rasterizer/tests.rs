@@ -430,3 +430,27 @@ fn glyph_stamp_cache_reuses_masks_deterministically_and_respects_clip_and_size_g
     assert_eq!(scratch.stamps.glyph_masks.len(), cached_after_grid, "oversized glyph must bypass stamp cache");
     assert!(giant_img.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 150 && px[1] < 100), "oversized fallback glyph must still draw");
 }
+
+#[test]
+fn extreme_font_size_descender_and_rotated_glyphs_do_not_overflow_stamp_bounds() {
+    // CB-614: huge finite `font_size_pt` (e.g. 1e10) with descenders/rotation must not overflow `i32`
+    // subtraction in `try_rasterize_glyph_stamped`.
+    use curvebook_chart::{PointPt, PositionedText, TextAnchor};
+    use curvebook_text::RichText;
+
+    let mut img = RasterImage::new(64, 64, 96, Rgba8::WHITE).expect("canvas");
+    let clip = ClipRectPx::from_canvas(64, 64);
+    let mut scratch = RasterScratch::new(true);
+    for rotation_deg in [0.0, 45.0, 90.0] {
+        let text = PositionedText {
+            rich: RichText::plain("gpy"),
+            anchor_pt: PointPt::new(32.0, 32.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: 1e10,
+            rotation_deg,
+            color: Rgba8::BLACK,
+        };
+        render_text(&mut img, &text, 1.0, 1.0, clip, &mut scratch);
+    }
+    assert_eq!(scratch.stamps.glyph_masks.len(), 0, "extreme-size glyphs must never enter stamp cache");
+}

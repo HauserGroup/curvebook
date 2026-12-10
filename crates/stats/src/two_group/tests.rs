@@ -145,3 +145,33 @@ fn mv_two_group_continuous_fallback_picks_last_active_non_empty_column() {
     assert!((scalar_val(&res, "PValue") - expected.p_value).abs() < 1e-12);
     assert!((scalar_val(&res, "t") - expected.t_statistic).abs() < 1e-12);
 }
+
+#[test]
+fn mv_two_group_numeric_levels_match_ordered_levels_for_neg_zero_and_near_integers() {
+    // CB-620: `extract_two_group_mv_columns` must match `VariableColumn::ordered_levels()` exactly
+    // when numeric grouping codes include `-0.0` or distinct values within `1e-12` of an integer.
+    let g_a = [10.0, 11.0, 12.0];
+    let g_b = [20.0, 22.0, 24.0];
+    let expected = unpaired_t_test(&g_a, &g_b, true, ConfidenceLevel::DEFAULT_95).unwrap();
+
+    for (code_a, code_b) in [(-0.0_f64, 1.0_f64), (0.0_f64, 1e-13_f64), (1.0_f64, 1.0 + 1e-13_f64)] {
+        let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
+        mv.variables[0].title = String::from("GroupCode");
+        mv.variables[0].lock_role(VariableRole::Categorical);
+        mv.variables[1].title = String::from("Value");
+        mv.variables[1].lock_role(VariableRole::Continuous);
+        for i in 0..3 {
+            mv.variables[0].cells[i] = Cell::number(code_a);
+            mv.variables[1].cells[i] = Cell::number(g_a[i]);
+            mv.variables[0].cells[3 + i] = Cell::number(code_b);
+            mv.variables[1].cells[3 + i] = Cell::number(g_b[i]);
+        }
+        let res = run_mv_tg(
+            mv,
+            TwoGroupSpec { method: TwoGroupMethod::UnpairedT, mv_group_column: Some(0), mv_response_column: Some(1), ..TwoGroupSpec::default() },
+        )
+        .unwrap();
+        assert!((scalar_val(&res, "PValue") - expected.p_value).abs() < 1e-12, "codes=({code_a}, {code_b})");
+        assert!((scalar_val(&res, "t").abs() - expected.t_statistic.abs()).abs() < 1e-12, "codes=({code_a}, {code_b})");
+    }
+}
