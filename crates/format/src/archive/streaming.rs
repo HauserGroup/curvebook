@@ -1370,6 +1370,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     origin: origin.unwrap_or(None),
                 };
                 sheet.validate_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
+                sheet.sort_cell_details();
                 Ok(sheet)
             }
         }

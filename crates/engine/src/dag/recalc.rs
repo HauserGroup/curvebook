@@ -712,6 +712,7 @@ fn recompute_result_sheet(
                     remediation: None,
                 });
             }
+            computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
             *target = computed;
             Ok(RecomputeOutcome::Updated)

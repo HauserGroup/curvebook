@@ -163,7 +163,7 @@ INSTALLED_UNINSTALL="$INSTALL_HOME/.local/share/curvebook/uninstall.sh"
 [[ -x "$INSTALLED_CLI" ]] || { echo "error: install.sh did not install $INSTALLED_CLI" >&2; exit 1; }
 [[ -f "$INSTALLED_DESKTOP" ]] || { echo "error: install.sh did not install $INSTALLED_DESKTOP" >&2; exit 1; }
 [[ -x "$INSTALLED_UNINSTALL" ]] || { echo "error: install.sh did not install $INSTALLED_UNINSTALL" >&2; exit 1; }
-grep -Fq "Exec=$INSTALLED_GUI %F" "$INSTALLED_DESKTOP" || {
+grep -Fq "Exec=$INSTALLED_GUI -- %F" "$INSTALLED_DESKTOP" || {
   echo "error: installed desktop entry did not rewrite Exec= to $INSTALLED_GUI" >&2
   exit 1
 }

@@ -422,9 +422,12 @@ impl SummaryModeProcedure {
         }
     }
 
-    const fn from_two_group(method: TwoGroupMethod, table_kind: TableKind) -> Option<Self> {
+    const fn from_two_group(method: TwoGroupMethod, has_bootstrap_ci: bool, table_kind: TableKind) -> Option<Self> {
         if !matches!(table_kind, TableKind::Column) {
             return None;
+        }
+        if has_bootstrap_ci {
+            return Some(Self::TwoGroupRawOnly);
         }
         Some(match method {
             TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::OneSampleT { .. } => Self::TwoGroupParametricSummary,
@@ -491,7 +494,7 @@ impl SummaryModeProcedure {
             AnalysisKind::Transform(tx) => Some(Self::from_transform(tx, table_kind)),
             AnalysisKind::DescriptiveStats(_) => Some(Self::DescriptiveStats),
             AnalysisKind::OutlierDetection(_) => Some(Self::OutlierDetection),
-            AnalysisKind::TwoGroupComparison(spec) => Self::from_two_group(spec.method, table_kind),
+            AnalysisKind::TwoGroupComparison(spec) => Self::from_two_group(spec.method, spec.bootstrap_ci.is_some(), table_kind),
             AnalysisKind::BlandAltman(_) => Self::when(is_col || is_xy, Self::BlandAltman),
             AnalysisKind::MultipleRowTTests(_) => Some(Self::MultipleRowTTests),
             AnalysisKind::PassingBablok(_) => Self::when(is_col || is_xy, Self::PassingBablok),
@@ -968,10 +971,24 @@ pub const fn summary_mode_matrix_rows() -> &'static [SummaryModeMatrixRow] {
     &SUMMARY_MODE_MATRIX
 }
 
+const NORMALITY_TEST_ROW: SummaryModeMatrixRow = SummaryModeMatrixRow {
+    procedure: SummaryModeProcedure::DescriptiveStats,
+    analysis_kind_id: AnalysisKindId::DescriptiveStats,
+    label: "Normality test",
+    table_kinds: COL_XY_GROUPED,
+    reference_citation: "Shapiro & Wilk (1965); D'Agostino & Pearson (1973); Anderson & Darling (1952); Kolmogorov (1933) (requires raw observations)",
+    cells: SummaryModeRowCells::all(SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates)),
+};
+
 /// Look up the canonical [`SummaryModeMatrixRow`] governing `kind` on `table_kind`, if `kind`
 /// accepts `table_kind` and `table_kind` supports summary subcolumn modes.
 #[must_use]
 pub const fn summary_mode_row_for_spec(kind: &AnalysisKind, table_kind: TableKind) -> Option<&'static SummaryModeMatrixRow> {
+    if matches!(kind, AnalysisKind::DescriptiveStats(desc) if desc.normality_only)
+        && matches!(table_kind, TableKind::Column | TableKind::Xy | TableKind::Grouped)
+    {
+        return Some(&NORMALITY_TEST_ROW);
+    }
     match SummaryModeProcedure::from_analysis_kind(kind, table_kind) {
         Some(proc_id) => Some(proc_id.row()),
         None => None,

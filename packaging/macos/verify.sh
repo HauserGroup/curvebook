@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,11p' "$0"
+      sed -n '2,12p' "$0"
       exit 0
       ;;
     *)
@@ -76,8 +76,12 @@ cleanup() {
 trap cleanup EXIT
 
 is_adhoc_signed() {
-  local target="$1" info
-  info="$(codesign -dv --verbose=4 "$target" 2>&1 || true)"
+  local target="$1" info rc=0
+  info="$(codesign -dv --verbose=4 "$target" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "error: codesign -dv failed for $target (exit $rc): $info" >&2
+    exit 1
+  fi
   if printf '%s\n' "$info" | grep -q '^Signature=adhoc'; then
     return 0
   fi
@@ -236,7 +240,17 @@ verify_dmg() {
   if [[ -n "${CURVEBOOK_COMPATIBILITY_FIXTURE_DIR:-}" ]]; then
     capture_compatibility_fixture "$app_in_dmg/Contents/MacOS/curvebook-cli" "$dmg" "$CURVEBOOK_COMPATIBILITY_FIXTURE_DIR"
   fi
-  hdiutil detach "$mp" -quiet
+  local attempt detached=0
+  for attempt in 1 2 3 4 5; do
+    if hdiutil detach "$mp" -quiet 2>/dev/null; then
+      detached=1
+      break
+    fi
+    sleep $((attempt * 2))
+  done
+  if [[ "$detached" -ne 1 ]]; then
+    hdiutil detach "$mp" -force -quiet
+  fi
 }
 
 if [[ -n "${CURVEBOOK_COMPATIBILITY_FIXTURE_DIR:-}" ]]; then

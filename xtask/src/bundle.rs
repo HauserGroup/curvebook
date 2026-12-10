@@ -15,7 +15,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err(String::from("macOS .app bundling requires macOS (plutil + codesign)"));
     }
-    let version = crate::version::read_workspace_version(&std::fs::read_to_string(root.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?)?;
+    let version = crate::version::read_workspace_version_from_root(root)?;
     let sha = git_short_sha(root);
     build_release_binaries(root, &sha)?;
     let (dist_dir, app_dir) = (root.join("dist"), root.join("dist/CurveBook.app"));
@@ -74,30 +74,38 @@ fn assemble_validate_and_sign(root: &Path, app_dir: &Path, version: &str, sha: &
     adhoc_codesign_and_verify(app_dir)
 }
 
-fn copy_bundle_legal_docs(root: &Path, res_dir: &Path) -> Result<(), String> {
+pub(crate) fn copy_required_legal_docs(root: &Path, dst_dir: &Path) -> Result<(), String> {
+    const MAX_LEGAL_DOC_BYTES: usize = 32 * 1024 * 1024;
     for doc in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md", "ASSETS.md"] {
         let src = root.join(doc);
         if !crate::scan_util::is_regular_file(&src) {
             return Err(format!("missing required legal/attribution file `{doc}` in {}", root.display()));
         }
-        std::fs::copy(&src, res_dir.join(doc)).map_err(|e| format!("copy {doc}: {e}"))?;
-    }
-    for doc in ["README.md", "LICENSE", "COPYRIGHT"] {
-        let src = root.join(doc);
-        if crate::scan_util::is_regular_file(&src) {
-            std::fs::copy(&src, res_dir.join(doc)).map_err(|e| format!("copy {doc}: {e}"))?;
-        }
+        let bytes = curvebook_platform::read_regular_file_bytes(&src, MAX_LEGAL_DOC_BYTES).map_err(|e| format!("read {doc}: {e}"))?;
+        write_atomic(&dst_dir.join(doc), &bytes).map_err(|e| format!("write {doc}: {e}"))?;
     }
     if let Some(rel) =
         ["THIRD-PARTY-LICENSES.html", "licenses/THIRD-PARTY-LICENSES.html"].into_iter().find(|r| crate::scan_util::is_regular_file(&root.join(r)))
     {
-        std::fs::copy(root.join(rel), res_dir.join("THIRD-PARTY-LICENSES.html")).map_err(|e| format!("copy {rel}: {e}"))?;
+        let bytes = curvebook_platform::read_regular_file_bytes(&root.join(rel), MAX_LEGAL_DOC_BYTES).map_err(|e| format!("read {rel}: {e}"))?;
+        write_atomic(&dst_dir.join("THIRD-PARTY-LICENSES.html"), &bytes).map_err(|e| format!("write THIRD-PARTY-LICENSES.html: {e}"))?;
         Ok(())
     } else {
         Err(String::from(
             "missing required `THIRD-PARTY-LICENSES.html` (or `licenses/THIRD-PARTY-LICENSES.html`); run `cargo xtask licenses --html` first",
         ))
     }
+}
+
+fn copy_bundle_legal_docs(root: &Path, res_dir: &Path) -> Result<(), String> {
+    copy_required_legal_docs(root, res_dir)?;
+    for doc in ["README.md", "LICENSE", "COPYRIGHT"] {
+        let src = root.join(doc);
+        if crate::scan_util::is_regular_file(&src) {
+            std::fs::copy(&src, res_dir.join(doc)).map_err(|e| format!("copy {doc}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_info_plist(plist_path: &Path) -> Result<(), String> {

@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CRATE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_CRATE_VERSION_RE = re.compile(r"^[0-9A-Za-z.+-]+$")
 
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 CRATES_IO_DOWNLOAD = "https://static.crates.io/crates/{name}/{name}-{version}.crate"
@@ -40,7 +45,7 @@ def build_cargo_sources(lock_path: Path) -> list[dict[str, object]]:
         raise ValueError(f"{lock_path}: expected [[package]] array")
 
     external: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], str] = {}
     for pkg in packages:
         source = pkg.get("source")
         if source is None:
@@ -50,19 +55,28 @@ def build_cargo_sources(lock_path: Path) -> list[dict[str, object]]:
         version = pkg.get("version")
         if not isinstance(name, str) or not isinstance(version, str):
             raise ValueError(f"{lock_path}: package missing string name/version: {pkg!r}")
+        if not _CRATE_NAME_RE.match(name):
+            raise ValueError(f"{lock_path}: invalid crate name: {name!r}")
+        if not _CRATE_VERSION_RE.match(version) or ".." in version:
+            raise ValueError(f"{lock_path}: invalid crate version for {name}: {version!r}")
         if source != CRATES_IO_SOURCE:
             raise ValueError(
                 f"{lock_path}: unsupported non-crates.io source for {name} {version}: {source!r}"
             )
         checksum = pkg.get("checksum")
-        if not isinstance(checksum, str) or len(checksum) != 64:
+        if not isinstance(checksum, str) or not _SHA256_RE.match(checksum):
             raise ValueError(
                 f"{lock_path}: missing or invalid SHA-256 checksum for {name} {version}"
             )
         key = (name, version)
         if key in seen:
+            if seen[key] != checksum:
+                raise ValueError(
+                    f"{lock_path}: conflicting SHA-256 checksums for {name} {version}: "
+                    f"{seen[key]} vs {checksum}"
+                )
             continue
-        seen.add(key)
+        seen[key] = checksum
         external.append((name, version, checksum))
 
     external.sort()

@@ -81,8 +81,13 @@ pub(crate) fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u3
     Some((stem, tag, pid, seq))
 }
 
+/// Probe whether a process with `pid` is currently alive on this host.
+///
+/// Returns `Some(true)` if the process exists (or is owned by another user), `Some(false)` if it
+/// is definitively absent, or `None` if liveness could not be determined.
 #[cfg(unix)]
-pub(crate) fn is_pid_alive(pid: u32) -> Option<bool> {
+#[must_use]
+pub fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
     }
@@ -123,8 +128,12 @@ pub(crate) fn is_pid_alive(pid: u32) -> Option<bool> {
     None
 }
 
+/// Probe whether a process with `pid` is currently alive on this host.
+///
+/// On non-Unix platforms, returns `Some(true)` for the current process and `None` otherwise.
 #[cfg(not(unix))]
-pub(crate) fn is_pid_alive(pid: u32) -> Option<bool> {
+#[must_use]
+pub fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() { Some(true) } else { None }
 }
 

@@ -746,36 +746,46 @@ fn build_bounded_export_stem(base: &str, fallback_id: &str, ext: &str, suffix: u
     format!("{prefix}{suffix_str}")
 }
 
-/// Whether anything (a file, a folder, or a link, even a dangling one) already occupies `path`.
-#[cfg_attr(not(test), allow(dead_code, reason = "used by export planning unit tests"))]
-pub(super) fn export_path_is_occupied(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+/// Upper bound on `-N` suffix collision attempts per exported table (`CB-621`).
+const MAX_EXPORT_NAME_SUFFIX_ATTEMPTS: usize = 100_000;
+
+/// Whether anything already occupies `file_name` directly inside `dir` (`CB-621`).
+pub(crate) fn export_entry_is_occupied_in_dir(dir: &curvebook_platform::ConfinedDir, file_name: &str) -> Result<bool, String> {
+    dir.symlink_metadata_if_exists(Path::new(file_name))
+        .map(|meta| meta.is_some())
+        .map_err(|err| format!("failed to inspect export target `{file_name}`: {err}"))
 }
 
-/// Whether anything already occupies `file_name` directly inside `dir` (fail-closed on errors).
-pub(super) fn export_entry_is_occupied_in_dir(dir: &curvebook_platform::ConfinedDir, file_name: &str) -> bool {
-    match dir.symlink_metadata_if_exists(Path::new(file_name)) {
-        Ok(Some(_)) | Err(_) => true,
-        Ok(None) => false,
-    }
-}
-
-/// Plan one output file name per data table strictly within `dir` (`CB-444`, `GAP-07-05`).
-pub(super) fn plan_all_tables_export_names_in_dir(
+/// Plan one output file name per data table strictly within `dir` (`CB-444`, `CB-621`, `GAP-07-05`).
+///
+/// Tables whose sanitized titles collide under [`export_name_collision_key`] (Unicode canonical
+/// normalisation plus full case-folding) get `-2`, `-3`, … suffixes so one batch never writes two
+/// tables to the same file on case-insensitive or normalisation-insensitive filesystems
+/// (APFS treats NFC `Café` and NFD `Café` as one name; NTFS and APFS fold case). Every filename is
+/// bounded safely below 255 bytes on UTF-8 char boundaries and guards Windows reserved device names
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`). With `avoid_existing`, names already present
+/// in `dir` are skipped the same way so the batch leaves every pre-existing file untouched.
+pub(crate) fn plan_all_tables_export_names_in_dir(
     dir: &curvebook_platform::ConfinedDir,
     sheets: Vec<(SheetId, String)>,
     ext: &str,
     avoid_existing: bool,
-) -> Vec<(SheetId, String)> {
+) -> Result<Vec<(SheetId, String)>, String> {
     let mut used_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut planned: Vec<(SheetId, String)> = Vec::with_capacity(sheets.len());
     for (sheet_id, title) in sheets {
         let base = sanitize_export_table_stem(&title, sheet_id.as_str());
         let mut suffix = 1usize;
         loop {
+            if suffix > MAX_EXPORT_NAME_SUFFIX_ATTEMPTS {
+                return Err(format!(
+                    "unable to find an unused export filename for table `{}` after {MAX_EXPORT_NAME_SUFFIX_ATTEMPTS} attempts",
+                    sheet_id.as_str()
+                ));
+            }
             let candidate = build_bounded_export_stem(&base, sheet_id.as_str(), ext, suffix);
             let file_name = format!("{candidate}.{ext}");
-            let free_on_disk = !avoid_existing || !export_entry_is_occupied_in_dir(dir, &file_name);
+            let free_on_disk = if avoid_existing { !export_entry_is_occupied_in_dir(dir, &file_name)? } else { true };
             if free_on_disk && used_stems.insert(export_name_collision_key(&candidate)) {
                 planned.push((sheet_id, file_name));
                 break;
@@ -783,7 +793,7 @@ pub(super) fn plan_all_tables_export_names_in_dir(
             suffix = suffix.saturating_add(1);
         }
     }
-    planned
+    Ok(planned)
 }
 
 /// Key under which two export file names count as the same file: canonical (NFD) decomposition,
@@ -794,36 +804,6 @@ pub(super) fn export_name_collision_key(name: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
     let decomposed: String = name.nfd().collect();
     decomposed.to_lowercase().nfc().collect()
-}
-
-/// Plan one output path per data table for Export All Data Tables (`GAP-07-05`).
-///
-/// Tables whose sanitized titles collide under [`export_name_collision_key`] (Unicode canonical
-/// normalisation plus full case-folding) get `-2`, `-3`, … suffixes so one batch never writes two
-/// tables to the same file on case-insensitive or normalisation-insensitive filesystems
-/// (APFS treats NFC `Café` and NFD `Café` as one name; NTFS and APFS fold case). Every filename is bounded safely below 255 bytes on UTF-8 char
-/// boundaries and guards Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`,
-/// `LPT1..9`). With `avoid_existing`, names already present in `dir` are skipped the same way so
-/// the batch leaves every pre-existing file untouched.
-#[cfg_attr(not(test), allow(dead_code, reason = "used by export planning unit tests"))]
-pub(crate) fn plan_all_tables_export_paths(dir: &Path, sheets: Vec<(SheetId, String)>, ext: &str, avoid_existing: bool) -> Vec<(SheetId, PathBuf)> {
-    let mut used_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut planned: Vec<(SheetId, PathBuf)> = Vec::with_capacity(sheets.len());
-    for (sheet_id, title) in sheets {
-        let base = sanitize_export_table_stem(&title, sheet_id.as_str());
-        let mut suffix = 1usize;
-        loop {
-            let candidate = build_bounded_export_stem(&base, sheet_id.as_str(), ext, suffix);
-            let path = dir.join(format!("{candidate}.{ext}"));
-            let free_on_disk = !avoid_existing || !export_path_is_occupied(&path);
-            if free_on_disk && used_stems.insert(export_name_collision_key(&candidate)) {
-                planned.push((sheet_id, path));
-                break;
-            }
-            suffix = suffix.saturating_add(1);
-        }
-    }
-    planned
 }
 
 /// Largest existing file Export All Data Tables copies as a rollback backup when the folder's
@@ -1032,14 +1012,20 @@ fn commit_confined_staged_exports<H: ExportBatchHooks>(
         }
         // A destination that was free when the batch started but is occupied now was written by
         // an earlier entry under a name this disk treats as the same, or by another program.
-        if !entry.existed && export_entry_is_occupied_in_dir(dir, entry.file_name) {
-            return (
-                committed,
-                Some(format!(
-                    "cannot export `{}`: a file with this name appeared during the export (another table may map to the same file name on this disk); it was not overwritten",
-                    entry.display_path.display()
-                )),
-            );
+        if !entry.existed {
+            match export_entry_is_occupied_in_dir(dir, entry.file_name) {
+                Ok(true) => {
+                    return (
+                        committed,
+                        Some(format!(
+                            "cannot export `{}`: a file with this name appeared during the export (another table may map to the same file name on this disk); it was not overwritten",
+                            entry.display_path.display()
+                        )),
+                    );
+                }
+                Ok(false) => {}
+                Err(err) => return (committed, Some(err)),
+            }
         }
         let Some(stage) = staged.get_mut(idx).and_then(Option::take) else {
             return (committed, Some(format!("internal error: no staged file for `{}`", entry.display_path.display())));

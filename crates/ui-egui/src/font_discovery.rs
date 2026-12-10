@@ -98,7 +98,7 @@ pub(crate) fn discover_env_fonts_in_dir(dir: &Path) -> Vec<DiscoveredFont> {
 
     if let Ok(canonical_dir) = std::fs::canonicalize(dir) {
         let mut discovered = Vec::new();
-        collect_sfnt_files_bounded(dir, 0, MAX_ENV_FONT_FILES, true, &mut discovered);
+        collect_sfnt_files_bounded(dir, 0, MAX_ENV_FONT_FILES, true, &|_| true, &mut discovered);
         discovered.sort();
         for path in discovered {
             if out.len() >= MAX_ENV_FONT_FILES || remaining_budget == 0 {
@@ -151,18 +151,20 @@ fn discover_host_fonts() -> Vec<DiscoveredFont> {
 
     let curated_found = !fonts.is_empty();
     let mut dir_candidates = Vec::new();
+    let keep_host_font =
+        |path: &Path| !is_skipped_huge_bitmap_font(path) && !seen_paths.contains(path) && (!curated_found || is_relevant_host_font_filename(path));
     for dir in os_font_directories() {
         if dir_candidates.len() >= MAX_OS_FONT_FILES * 2 {
             break;
         }
-        collect_sfnt_files_bounded(&dir, 0, MAX_OS_FONT_FILES * 2, false, &mut dir_candidates);
+        collect_sfnt_files_bounded(&dir, 0, MAX_OS_FONT_FILES * 2, false, &keep_host_font, &mut dir_candidates);
     }
     dir_candidates.sort();
     for path in dir_candidates {
         if fonts.len() >= MAX_OS_FONT_FILES || remaining_budget == 0 {
             break;
         }
-        if is_skipped_huge_bitmap_font(&path) || seen_paths.contains(&path) || (curated_found && !is_relevant_host_font_filename(&path)) {
+        if seen_paths.contains(&path) {
             continue;
         }
         if let Some(bytes) = read_font_bytes_bounded(&path, &mut remaining_budget, false) {
@@ -346,7 +348,7 @@ fn is_relevant_host_font_filename(path: &Path) -> bool {
     RELEVANT_TOKENS.iter().any(|tok| lower.contains(tok))
 }
 
-fn collect_sfnt_files_bounded(dir: &Path, depth: usize, cap: usize, reject_symlinks: bool, out: &mut Vec<PathBuf>) {
+fn collect_sfnt_files_bounded(dir: &Path, depth: usize, cap: usize, reject_symlinks: bool, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
     if depth > MAX_DIR_DEPTH || out.len() >= cap {
         return;
     }
@@ -362,7 +364,7 @@ fn collect_sfnt_files_bounded(dir: &Path, depth: usize, cap: usize, reject_symli
         };
         if ft.is_dir() {
             subdirs.push(path);
-        } else if is_sfnt_extension(&path) && (!reject_symlinks || ft.is_file()) {
+        } else if is_sfnt_extension(&path) && (!reject_symlinks || ft.is_file()) && keep(&path) {
             files.push(path);
         }
     }
@@ -378,6 +380,37 @@ fn collect_sfnt_files_bounded(dir: &Path, depth: usize, cap: usize, reject_symli
         if out.len() >= cap {
             return;
         }
-        collect_sfnt_files_bounded(&sub, depth + 1, cap, reject_symlinks, out);
+        collect_sfnt_files_bounded(&sub, depth + 1, cap, reject_symlinks, keep, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{collect_sfnt_files_bounded, is_relevant_host_font_filename};
+
+    #[test]
+    fn cb_605_collect_sfnt_files_filters_before_hitting_cap() {
+        let dir = std::env::temp_dir().join(format!(
+            "cb-font-disc-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp font dir");
+        // Create 10 irrelevant files sorting alphabetically before "NotoSans-Regular.ttf".
+        for i in 0..10 {
+            let p = dir.join(format!("AaaIrrelevant{i:02}.ttf"));
+            std::fs::write(&p, b"stub").expect("write stub font");
+        }
+        let target = dir.join("NotoSans-Regular.ttf");
+        std::fs::write(&target, b"stub").expect("write target font");
+
+        let mut out: Vec<PathBuf> = Vec::new();
+        let keep = |p: &Path| is_relevant_host_font_filename(p);
+        collect_sfnt_files_bounded(&dir, 0, 4, false, &keep, &mut out);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out, vec![target], "relevant font sorting after >cap irrelevant files must still be discovered");
     }
 }

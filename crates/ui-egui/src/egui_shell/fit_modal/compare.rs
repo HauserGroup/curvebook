@@ -18,15 +18,22 @@ fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
 
 fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod, current_alt: &str) -> String {
     let requires_nesting = matches!(method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
-    if !requires_nesting || is_nested_alternative(nl, current_alt) {
+    if requires_nesting {
+        if current_alt != nl.equation_id && is_nested_alternative(nl, current_alt) {
+            return current_alt.to_owned();
+        }
+        if nl.custom_dsl.is_none()
+            && let Some(&partner) = nested_builtin_partners(&nl.equation_id).first()
+        {
+            return partner.to_owned();
+        }
+    }
+    if current_alt != nl.equation_id {
         return current_alt.to_owned();
     }
-    if nl.custom_dsl.is_none()
-        && let Some(&partner) = nested_builtin_partners(&nl.equation_id).first()
-    {
-        return partner.to_owned();
-    }
-    current_alt.to_owned()
+    // `CB-616`: Avoid self-comparison (e.g. `straight_line` vs. `straight_line`) by picking the
+    // first distinct builtin catalog equation.
+    builtin_catalog().iter().find(|entry| entry.id != nl.equation_id).map_or_else(|| current_alt.to_owned(), |entry| entry.id.to_owned())
 }
 
 pub(super) fn render_fit_compare_tab(
@@ -200,5 +207,27 @@ pub(super) fn render_fit_compare_tab(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{ModelComparisonMethod, ModelComparisonSpec, NonlinearFitSpec};
+
+    use super::default_alt_equation_id;
+    use crate::egui_shell::fit_modal::helpers::compute_fit_alerts;
+
+    #[test]
+    fn cb_616_straight_line_aicc_does_not_default_to_self_comparison() {
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        let alt = default_alt_equation_id(&nl, ModelComparisonMethod::Aicc, "straight_line");
+        assert_ne!(alt, "straight_line", "default_alt_equation_id must not self-compare straight_line");
+
+        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("straight_line") });
+        nl.comparison_method = Some(ModelComparisonMethod::Aicc);
+        let state = crate::egui_shell::fit_modal::FitModalEguiState::default();
+        let preset = crate::i18n::LocalePreset::for_locale("en");
+        let (_alerts, blocking) = compute_fit_alerts(&nl, &[], &state, &preset);
+        assert!(blocking.is_some(), "self-comparison must produce a blocking alert");
     }
 }

@@ -5,23 +5,19 @@ use std::path::Path;
 
 use curvebook_platform::write_atomic;
 
+use crate::scan_util::normalize_newlines;
+
 const USAGE: &str = "usage: cargo xtask commands [--check]";
 
-pub fn parse_args(args: &[String]) -> Result<bool, String> {
-    match args {
-        [] => Ok(false),
-        [flag] if flag == "--check" => Ok(true),
-        [flag] if flag == "-h" || flag == "--help" => {
-            println!("{USAGE}");
-            std::process::exit(0);
-        }
-        [other, ..] => Err(format!("unknown `cargo xtask commands` argument `{other}`\n{USAGE}")),
-    }
+pub fn parse_args(args: &[String]) -> Result<Option<bool>, String> {
+    crate::parse_single_flag_with_help(args, "--check", USAGE)
 }
 
 pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
-    let check = parse_args(args)?;
-    run(root, check)
+    match parse_args(args)? {
+        Some(check) => run(root, check),
+        None => Ok(()),
+    }
 }
 
 pub fn run(root: &Path, check: bool) -> Result<(), String> {
@@ -52,16 +48,16 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-use crate::scan_util::normalize_newlines;
-
 #[cfg(test)]
 mod tests {
     use super::parse_args;
 
     #[test]
     fn parse_args_accepts_default_or_check() {
-        assert_eq!(parse_args(&[]), Ok(false));
-        assert_eq!(parse_args(&[String::from("--check")]), Ok(true));
+        assert_eq!(parse_args(&[]), Ok(Some(false)));
+        assert_eq!(parse_args(&[String::from("--check")]), Ok(Some(true)));
+        assert_eq!(parse_args(&[String::from("--help")]), Ok(None));
+        assert_eq!(parse_args(&[String::from("-h")]), Ok(None));
         assert!(parse_args(&[String::from("--bad")]).is_err());
     }
 

@@ -201,6 +201,106 @@ fn slugs_shorthands_anchors_and_catalog_ids_are_unique_and_well_formed() {
     }
 }
 
+fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKindDescriptor) {
+    match desc.id {
+        AnalysisKindId::Contingency => {
+            let all_methods = [
+                ContingencyMethod::PearsonChiSquare { yates_continuity: false },
+                ContingencyMethod::LikelihoodRatioG2,
+                ContingencyMethod::FisherExact,
+                ContingencyMethod::BarnardExact,
+                ContingencyMethod::CochranArmitageTrend,
+                ContingencyMethod::McNemarPaired,
+                ContingencyMethod::CohenKappa { weighting: KappaWeighting::Unweighted },
+                ContingencyMethod::FleissKappa,
+                ContingencyMethod::ExactBinomial,
+            ];
+            for tk in TableKind::ALL {
+                let any_method_supported = all_methods
+                    .iter()
+                    .any(|&method| AnalysisKind::Contingency(ContingencySpec { method, ..ContingencySpec::default() }).is_compatible_with(tk));
+                assert_eq!(desc.supports_table_kind(tk), any_method_supported, "Contingency compatible_table_kinds mismatch for `{tk:?}`");
+            }
+        }
+        AnalysisKindId::Survival => {
+            let km = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: MultiplicitySpec::default(),
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            });
+            let cox = AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column: 0,
+                status_column: 1,
+                predictor_columns: vec![2],
+                reference_levels: Vec::new(),
+                tie_method: Default::default(),
+                formula: None,
+                covariate_profiles: Vec::new(),
+                nested_comparison: None,
+                emit_cox_snell_residuals: false,
+                ci_method: Default::default(),
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+            });
+            assert!(!cox.is_compatible_with(TableKind::Survival));
+            assert!(cox.is_compatible_with(TableKind::MultipleVariables));
+            for tk in TableKind::ALL {
+                let any_supported = km.is_compatible_with(tk) || cox.is_compatible_with(tk);
+                assert_eq!(desc.supports_table_kind(tk), any_supported, "Survival compatible_table_kinds mismatch for `{tk:?}`");
+            }
+        }
+        AnalysisKindId::Transform => {
+            let math_plain = AnalysisKind::Transform(TransformAnalysisSpec::Math {
+                x_transform: None,
+                y_transform: None,
+                error_propagation: Default::default(),
+                pharmacology_preset: None,
+                interchange_xy: false,
+                asymmetric_ci_policy: Default::default(),
+                zero_x_substitute: None,
+            });
+            let math_interchange = AnalysisKind::Transform(TransformAnalysisSpec::Math {
+                x_transform: None,
+                y_transform: None,
+                error_propagation: Default::default(),
+                pharmacology_preset: None,
+                interchange_xy: true,
+                asymmetric_ci_policy: Default::default(),
+                zero_x_substitute: None,
+            });
+            let transpose = AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: false });
+            let prune_decimate = AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: false });
+            let prune_avg = AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: true });
+            assert!(!math_plain.is_compatible_with(TableKind::Survival));
+            assert!(math_interchange.is_compatible_with(TableKind::Xy));
+            assert!(!math_interchange.is_compatible_with(TableKind::Column));
+            assert!(!transpose.is_compatible_with(TableKind::Survival));
+            assert!(!transpose.is_compatible_with(TableKind::Nested));
+            assert!(prune_decimate.is_compatible_with(TableKind::Survival));
+            assert!(!prune_avg.is_compatible_with(TableKind::Survival));
+            for tk in TableKind::ALL {
+                let any_supported = math_plain.is_compatible_with(tk) || prune_decimate.is_compatible_with(tk);
+                assert_eq!(desc.supports_table_kind(tk), any_supported, "Transform compatible_table_kinds mismatch for `{tk:?}`");
+            }
+        }
+        other => panic!("unexpected has_method_specific_table_rules descriptor `{other:?}`"),
+    }
+}
+
 #[test]
 fn table_compatibility_and_domain_routing_invariants_hold() {
     for (_, kind) in representative_variants() {
@@ -221,24 +321,7 @@ fn table_compatibility_and_domain_routing_invariants_hold() {
                 assert_eq!(desc.supports_table_kind(tk), kind.is_compatible_with(tk), "table compatibility drift for `{}` on `{:?}`", desc.slug, tk);
             }
         } else {
-            assert_eq!(desc.id, AnalysisKindId::Contingency);
-            let all_methods = [
-                ContingencyMethod::PearsonChiSquare { yates_continuity: false },
-                ContingencyMethod::LikelihoodRatioG2,
-                ContingencyMethod::FisherExact,
-                ContingencyMethod::BarnardExact,
-                ContingencyMethod::CochranArmitageTrend,
-                ContingencyMethod::McNemarPaired,
-                ContingencyMethod::CohenKappa { weighting: KappaWeighting::Unweighted },
-                ContingencyMethod::FleissKappa,
-                ContingencyMethod::ExactBinomial,
-            ];
-            for tk in TableKind::ALL {
-                let any_method_supported = all_methods
-                    .iter()
-                    .any(|&method| AnalysisKind::Contingency(ContingencySpec { method, ..ContingencySpec::default() }).is_compatible_with(tk));
-                assert_eq!(desc.supports_table_kind(tk), any_method_supported, "Contingency compatible_table_kinds mismatch for `{tk:?}`");
-            }
+            assert_method_specific_table_rules(desc);
         }
 
         match desc.domain {

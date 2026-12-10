@@ -357,49 +357,11 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
                 }
             }
         };
-        let policy = state.effective_path_policy();
-        let resolved_path = match resolve_mcp_path(state, &raw_path) {
-            Ok(p) => p,
-            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        let prep = match prepare_native_save_command(state, &raw_path, explicit_format.as_deref(), overwrite, cached_live_file_path.as_deref())? {
+            NativeSavePrep::Ready(p) => p,
+            NativeSavePrep::ErrorResult(res) => return Ok(res),
         };
-        let resolved_str = resolved_path.to_string_lossy();
-        if let Some(fmt) = explicit_format.as_deref() {
-            validate_extension_matches_format("save_file", &resolved_path, fmt)?;
-        } else if let Err(err_res) = validate_inferred_save_extension(&policy, &resolved_path)? {
-            return Ok(err_res);
-        }
-        let reg = FormatRegistry::default_registry();
-        let exporter = match resolve_project_save_exporter_with_policy(&policy, &reg, explicit_format.as_deref(), &resolved_str) {
-            Ok(exp) => exp,
-            Err(err) if err.code == ErrorCode::PathEscape => return Ok(errors::result_from_engine_error(&err)),
-            Err(err) => return Err(ToolCallError::InvalidParams(err.message().to_owned())),
-        };
-        let format_id = exporter.descriptor().id;
-        if format_id == "cbtemplate"
-            && let Err(err_res) = guard_non_project_write_target(state, &resolved_path, format_id, cached_live_file_path.as_deref())
-        {
-            return Ok(err_res);
-        }
-        if let Err(err) = policy.ensure_existing_native_target_not_newer(&resolved_str, format_id == "curvebook.d") {
-            return Ok(errors::result_from_engine_error(&err));
-        }
-        let cmd_id = if format_id == "cbtemplate" { "project.saveTemplate" } else { "project.save" };
-        let mut cmd_params = json!({
-            "path": resolved_path.display().to_string(),
-            "return_bytes": false,
-        });
-        if format_id == "curvebook.d"
-            && let Some(obj) = cmd_params.as_object_mut()
-        {
-            obj.insert(String::from("unpacked"), json!(true));
-        }
-        if cmd_id == "project.save"
-            && overwrite
-            && let Some(obj) = cmd_params.as_object_mut()
-        {
-            obj.insert(String::from("overwrite"), json!(true));
-        }
-        if let Err(err) = state.send_live_control("engine.execute", json!({ "command_id": cmd_id, "params": cmd_params })) {
+        if let Err(err) = state.send_live_control("engine.execute", json!({ "command_id": prep.cmd_id, "params": prep.cmd_params })) {
             return Ok(errors::result_from_payload(&err));
         }
         let snap = state.send_live_control("doc.inspect", json!({})).ok();
@@ -409,8 +371,8 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             "saved": true,
             "mode": "live_attach",
             "control_port": port,
-            "format": format_id,
-            "path": resolved_path.display().to_string(),
+            "format": prep.format_id,
+            "path": prep.resolved_path.display().to_string(),
             "schema_version": schema_version,
             "total_sheet_count": total_sheet_count,
         }));
@@ -425,33 +387,71 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             }
         },
     };
+    let prep = match prepare_native_save_command(state, &raw_path, explicit_format.as_deref(), overwrite, None)? {
+        NativeSavePrep::Ready(p) => p,
+        NativeSavePrep::ErrorResult(res) => return Ok(res),
+    };
+    let save_res = state.mutate_active_session(|session| session.execute(prep.cmd_id, prep.cmd_params));
+    if let Err(err) = save_res {
+        return Ok(errors::result_from_engine_error(&err));
+    }
+    let doc = state.session().document();
+
+    ToolCallResult::ok_json(&json!({
+        "saved": true,
+        "format": prep.format_id,
+        "path": prep.resolved_path.display().to_string(),
+        "schema_version": doc.schema_version,
+        "total_sheet_count": doc.total_sheet_count(),
+    }))
+}
+
+struct PreparedNativeSave {
+    resolved_path: PathBuf,
+    format_id: &'static str,
+    cmd_id: &'static str,
+    cmd_params: Value,
+}
+
+enum NativeSavePrep {
+    Ready(PreparedNativeSave),
+    ErrorResult(ToolCallResult),
+}
+
+/// Shared validation, target guarding, and engine command assembly for `save_file` (`CB-641`).
+fn prepare_native_save_command(
+    state: &McpServerState,
+    raw_path: &str,
+    explicit_format: Option<&str>,
+    overwrite: bool,
+    cached_live_file_path: Option<&Path>,
+) -> Result<NativeSavePrep, ToolCallError> {
     let policy = state.effective_path_policy();
-    let resolved_path = match resolve_mcp_path(state, &raw_path) {
+    let resolved_path = match resolve_mcp_path(state, raw_path) {
         Ok(p) => p,
-        Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        Err(err) => return Ok(NativeSavePrep::ErrorResult(errors::result_from_engine_error(&err))),
     };
     let resolved_str = resolved_path.to_string_lossy();
-    if let Some(fmt) = explicit_format.as_deref() {
+    if let Some(fmt) = explicit_format {
         validate_extension_matches_format("save_file", &resolved_path, fmt)?;
     } else if let Err(err_res) = validate_inferred_save_extension(&policy, &resolved_path)? {
-        return Ok(err_res);
+        return Ok(NativeSavePrep::ErrorResult(err_res));
     }
     let reg = FormatRegistry::default_registry();
-    let exporter = match resolve_project_save_exporter_with_policy(&policy, &reg, explicit_format.as_deref(), &resolved_str) {
+    let exporter = match resolve_project_save_exporter_with_policy(&policy, &reg, explicit_format, &resolved_str) {
         Ok(exp) => exp,
-        Err(err) if err.code == ErrorCode::PathEscape => return Ok(errors::result_from_engine_error(&err)),
+        Err(err) if err.code == ErrorCode::PathEscape => return Ok(NativeSavePrep::ErrorResult(errors::result_from_engine_error(&err))),
         Err(err) => return Err(ToolCallError::InvalidParams(err.message().to_owned())),
     };
     let format_id = exporter.descriptor().id;
     if format_id == "cbtemplate"
-        && let Err(err_res) = guard_non_project_write_target(state, &resolved_path, format_id, None)
+        && let Err(err_res) = guard_non_project_write_target(state, &resolved_path, format_id, cached_live_file_path)
     {
-        return Ok(err_res);
+        return Ok(NativeSavePrep::ErrorResult(err_res));
     }
     if let Err(err) = policy.ensure_existing_native_target_not_newer(&resolved_str, format_id == "curvebook.d") {
-        return Ok(errors::result_from_engine_error(&err));
+        return Ok(NativeSavePrep::ErrorResult(errors::result_from_engine_error(&err)));
     }
-
     let cmd_id = if format_id == "cbtemplate" { "project.saveTemplate" } else { "project.save" };
     let mut cmd_params = json!({
         "path": resolved_path.display().to_string(),
@@ -468,17 +468,5 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
     {
         obj.insert(String::from("overwrite"), json!(true));
     }
-    let save_res = state.mutate_active_session(|session| session.execute(cmd_id, cmd_params));
-    if let Err(err) = save_res {
-        return Ok(errors::result_from_engine_error(&err));
-    }
-    let doc = state.session().document();
-
-    ToolCallResult::ok_json(&json!({
-        "saved": true,
-        "format": format_id,
-        "path": resolved_path.display().to_string(),
-        "schema_version": doc.schema_version,
-        "total_sheet_count": doc.total_sheet_count(),
-    }))
+    Ok(NativeSavePrep::Ready(PreparedNativeSave { resolved_path, format_id, cmd_id, cmd_params }))
 }

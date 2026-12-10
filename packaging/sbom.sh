@@ -37,7 +37,7 @@ export SOURCE_DATE_EPOCH
 TMP_STEM=".curvebook-sbom-tmp-$$.cdx"
 DESKTOP_RAW="$ROOT/apps/curvebook/$TMP_STEM.json"
 CLI_RAW="$ROOT/apps/curvebook-cli/$TMP_STEM.json"
-TMP_OUT="$OUT_PATH.tmp.$$"
+TMP_OUT="$(mktemp "$OUT_DIR/.curvebook-sbom.XXXXXX")"
 
 cleanup() {
   local dir
@@ -72,12 +72,16 @@ import pathlib
 import sys
 import uuid
 
-ws_root = pathlib.Path(sys.argv[1]).resolve().as_posix().rstrip("/")
+ws_resolved = pathlib.Path(sys.argv[1]).resolve()
+ws_root = ws_resolved.as_posix().rstrip("/")
+ws_uri = ws_resolved.as_uri().rstrip("/")
 desktop_path = pathlib.Path(sys.argv[2])
 cli_path = pathlib.Path(sys.argv[3])
 out_path = pathlib.Path(sys.argv[4])
 
 file_prefixes = (
+    f"path+{ws_uri}/",
+    f"{ws_uri}/",
     f"path+file://{ws_root}/",
     f"file://{ws_root}/",
 )

@@ -3,8 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -177,8 +176,14 @@ fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, String> {
 }
 
 fn git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").current_dir(root).args(args).output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if !out.status.success() {
+    let out = crate::dev_tool_command("git")
+        .current_dir(root)
+        .args(args.iter().copied())
+        .wall_timeout(Duration::from_secs(60))
+        .idle_timeout(Duration::from_secs(30))
+        .run()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if !out.success {
         return Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
     }
     String::from_utf8(out.stdout).map_err(|e| format!("git {} utf-8: {e}", args.join(" ")))

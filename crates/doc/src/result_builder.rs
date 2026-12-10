@@ -452,9 +452,6 @@ pub fn enforce_summary_mode_matrix(sheet: &DataSheet, kind: &AnalysisKind) -> Re
     if !mode.is_pre_summarized() {
         return Ok(());
     }
-    if matches!(kind, AnalysisKind::DescriptiveStats(desc) if desc.normality_only) {
-        return Err(SummaryModeViolation { label: "Normality test", table_kind, mode, reason: SummaryModeRefusalReason::RequiresRawReplicates });
-    }
     let Some(row) = summary_mode_row_for_spec(kind, table_kind) else {
         return Ok(());
     };

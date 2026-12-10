@@ -970,8 +970,9 @@ pub struct InspectProjectParams {
 
 pub(crate) fn exec_project_inspect(ctx: &mut Ctx<'_>, parsed: InspectProjectParams) -> Result<CommandOutcome, EngineError> {
     let focus_id = parsed.sheet_id.as_deref().map(parse_sheet_id).transpose()?;
-    let summary = crate::services::inspect_project_summary(&ctx.session.doc, ctx.session.is_dirty(), ctx.session.file_path(), focus_id.as_ref())?;
-    Ok(CommandOutcome::read_only("project.inspect", "inspected project", summary.to_project_inspect_json()))
+    let payload =
+        crate::services::inspect_project_json_lightweight(&ctx.session.doc, ctx.session.is_dirty(), ctx.session.file_path(), focus_id.as_ref())?;
+    Ok(CommandOutcome::read_only("project.inspect", "inspected project", payload))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

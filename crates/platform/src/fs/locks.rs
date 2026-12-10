@@ -107,6 +107,11 @@ pub(super) fn resolve_unix_write_lock_dir_with_env(
     Ok(lock_dir)
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn windows_write_lock_dir_for_sid(temp_dir: &Path, sid: &str) -> PathBuf {
+    temp_dir.join(format!("curvebook-sid-{sid}")).join("write-locks")
+}
+
 fn resolve_write_lock_dir() -> Result<PathBuf, PlatformError> {
     #[cfg(unix)]
     {
@@ -115,33 +120,9 @@ fn resolve_write_lock_dir() -> Result<PathBuf, PlatformError> {
 
     #[cfg(windows)]
     {
-        let lock_dir = std::env::temp_dir().join("curvebook-write-locks");
-        match std::fs::symlink_metadata(&lock_dir) {
-            Ok(meta) => {
-                if crate::private_fs::is_unsafe_symlink_or_reparse(&meta) || !meta.is_dir() {
-                    return Err(PlatformError::InvalidPath {
-                        reason: format!("refusing unsafe symlink, reparse-point, or non-directory write-lock directory `{}`", lock_dir.display()),
-                    });
-                }
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                match std::fs::create_dir(&lock_dir) {
-                    Ok(()) => {}
-                    Err(create_err) if create_err.kind() == ErrorKind::AlreadyExists => {}
-                    Err(create_err) => {
-                        return Err(io_err(&format!("create write-lock directory `{}`", lock_dir.display()), &create_err));
-                    }
-                }
-                let meta = std::fs::symlink_metadata(&lock_dir)
-                    .map_err(|e| io_err(&format!("inspect write-lock directory `{}`", lock_dir.display()), &e))?;
-                if crate::private_fs::is_unsafe_symlink_or_reparse(&meta) || !meta.is_dir() {
-                    return Err(PlatformError::InvalidPath {
-                        reason: format!("refusing unsafe symlink, reparse-point, or non-directory write-lock directory `{}`", lock_dir.display()),
-                    });
-                }
-            }
-            Err(err) => return Err(io_err(&format!("inspect write-lock directory `{}`", lock_dir.display()), &err)),
-        }
+        let sid = crate::private_fs::current_windows_user_sid()?;
+        let lock_dir = windows_write_lock_dir_for_sid(&std::env::temp_dir(), &sid);
+        crate::private_fs::ensure_private_secret_dir(&lock_dir)?;
         Ok(lock_dir)
     }
 
@@ -170,9 +151,25 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
             dir.verify_unix_dir_handle(uid, 0o077, Some((lmeta.dev(), lmeta.ino())), "per-user write-lock directory")?;
             dir
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let confined = {
+            crate::private_fs::verify_private_secret_dir(lock_dir, "per-user write-lock directory", true)?;
+            crate::confined_fs::ConfinedDir::open_ambient(lock_dir)?
+        };
+        #[cfg(not(any(unix, windows)))]
         let confined = crate::confined_fs::ConfinedDir::open_ambient(lock_dir)?;
-        confined.open_lock_file(file_name)
+        let file = confined.open_lock_file(file_name)?;
+        #[cfg(windows)]
+        {
+            let sid = crate::private_fs::current_windows_user_sid()?;
+            crate::private_fs::verify_windows_sddl(
+                &lock_dir.join(file_name),
+                &sid,
+                crate::private_fs::WindowsPrivateObjectKind::TokenFileRead,
+                "write lock file",
+            )?;
+        }
+        Ok(file)
     }
 
     #[cfg(not(feature = "confined-fs"))]
@@ -181,6 +178,10 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
         {
             let expected_uid = crate::private_fs::current_unix_uid()?;
             crate::private_fs::verify_unix_dir(lock_dir, expected_uid, "per-user write-lock directory", true, 0o077)?;
+        }
+        #[cfg(windows)]
+        {
+            crate::private_fs::verify_private_secret_dir(lock_dir, "per-user write-lock directory", true)?;
         }
         let lock_path = lock_dir.join(file_name);
         match std::fs::symlink_metadata(&lock_path) {
@@ -228,10 +229,14 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
             }
         }
         #[cfg(windows)]
-        if crate::private_fs::is_unsafe_symlink_or_reparse(&fmeta) {
-            return Err(PlatformError::InvalidPath {
-                reason: format!("refusing symlink or reparse-point write lock file `{}`", lock_path.display()),
-            });
+        {
+            if crate::private_fs::is_unsafe_symlink_or_reparse(&fmeta) {
+                return Err(PlatformError::InvalidPath {
+                    reason: format!("refusing symlink or reparse-point write lock file `{}`", lock_path.display()),
+                });
+            }
+            let sid = crate::private_fs::current_windows_user_sid()?;
+            crate::private_fs::verify_windows_sddl(&lock_path, &sid, crate::private_fs::WindowsPrivateObjectKind::TokenFileRead, "write lock file")?;
         }
         Ok(file)
     }

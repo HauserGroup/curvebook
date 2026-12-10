@@ -149,7 +149,7 @@ awk -v exec_bin="$BIN_DIR/curvebook" '
     eb = escape_exec(exec_bin)
     tb = escape_tryexec(exec_bin)
   }
-  $0 == "Exec=curvebook %F" { print "Exec=" eb " %F"; next }
+  $0 == "Exec=curvebook -- %F" || $0 == "Exec=curvebook %F" { print "Exec=" eb " -- %F"; next }
   $0 == "TryExec=curvebook" { print "TryExec=" tb; next }
   $0 == "Exec=curvebook --new-instance" { print "Exec=" eb " --new-instance"; next }
   { print }

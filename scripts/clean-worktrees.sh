@@ -114,20 +114,22 @@ for wt in "$WT_ROOT_REAL"/*; do
   fi
 
   branch="$(git -C "$wt_real" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'detached')"
-  dirty="$(git -C "$wt_real" status --porcelain 2>/dev/null || true)"
+  status_rc=0
+  dirty="$(git -C "$wt_real" status --porcelain 2>/dev/null)" || status_rc=$?
   merged=0
   if [ "$branch" != "detached" ] && git -C "$REPO_ROOT" merge-base --is-ancestor "$branch" "$BASE_REF" 2>/dev/null; then
     merged=1
   fi
 
   eligible=0
-  if [ "$merged" -eq 1 ] && [ -z "$dirty" ]; then
+  if [ "$status_rc" -eq 0 ] && [ "$merged" -eq 1 ] && [ -z "$dirty" ]; then
     eligible=1
   fi
 
   target_retained=0
   if [ -d "${wt_real}/target" ]; then
-    size="$(du -sh "${wt_real}/target" 2>/dev/null | cut -f1)"
+    size="$(du -sh "${wt_real}/target" 2>/dev/null | cut -f1 || true)"
+    size="${size:-?}"
     if [ "$eligible" -eq 0 ]; then
       printf '  [keep target] %s/target (%s)\n' "$name" "$size"
     else
@@ -160,6 +162,8 @@ for wt in "$WT_ROOT_REAL"/*; do
     fi
   elif [ "$eligible" -eq 1 ]; then
     printf '  [keep worktree (target not verified idle)] %s (%s)\n' "$name" "$branch"
+  elif [ "$status_rc" -ne 0 ]; then
+    printf '  [keep status-unverified] %s (%s)\n' "$name" "$branch"
   elif [ -n "$dirty" ]; then
     printf '  [keep dirty] %s (%s)\n' "$name" "$branch"
   else
@@ -172,7 +176,8 @@ found_slot=0
 for slot in /tmp/cb-slot-*; do
   [ -d "$slot" ] || continue
   found_slot=1
-  size="$(du -sh "$slot" 2>/dev/null | cut -f1)"
+  size="$(du -sh "$slot" 2>/dev/null | cut -f1 || true)"
+  size="${size:-?}"
   printf '  [info] %s (%s)\n' "$slot" "$size"
 done
 if [ "$found_slot" -eq 0 ]; then

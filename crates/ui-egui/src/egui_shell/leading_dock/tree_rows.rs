@@ -16,7 +16,7 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::inspect::ZLayer;
 use crate::menus::command_tooltip;
 use crate::tr;
-use crate::workspace_nav::{ActiveWorkspacePane, NavigatorEntry};
+use crate::workspace_nav::{ActiveWorkspacePane, NavigatorEntry, NavigatorNestingMode};
 
 use super::drag_drop::{NavRowDragPaintCtx, NavRowInteractionCtx, handle_navigator_row_interaction, paint_navigator_row_drag_drop};
 use super::family_pane::build_sheet_hover_summary;
@@ -105,6 +105,8 @@ struct CachedNestedNavAdjacency {
     doc_counts: [usize; 5],
     nav_folder_count: usize,
     nav_entry_count: usize,
+    search_query: String,
+    nesting_mode: NavigatorNestingMode,
     first_data_id: Option<SheetId>,
     last_data_id: Option<SheetId>,
     first_result_id: Option<SheetId>,
@@ -129,6 +131,8 @@ impl CachedNestedNavAdjacency {
             && self.doc_counts == Self::doc_counts(doc)
             && self.nav_folder_count == app.nav.folders.len()
             && self.nav_entry_count == Self::nav_entry_count(app)
+            && self.search_query == app.nav.search_query
+            && self.nesting_mode == app.nav.nesting_mode
             && self.first_data_id.as_ref() == doc.data_sheets.first().map(|s| &s.id)
             && self.last_data_id.as_ref() == doc.data_sheets.last().map(|s| &s.id)
             && self.first_result_id.as_ref() == doc.result_sheets.first().map(|s| &s.id)
@@ -174,10 +178,15 @@ impl CachedNestedNavAdjacency {
             }
         }
 
+        // `CB-630`: Resolve chained `ResultSheet` owners via cycle-safe DFS so reordering a
+        // derived result ahead of its source result still attaches it to its owning data table.
+        let result_source_by_id: HashMap<&SheetId, Option<&SheetId>> =
+            doc.result_sheets.iter().map(|res| (&res.id, res.analysis.source_sheet_id.as_ref())).collect();
+        let mut resolved_owner_memo: HashMap<&SheetId, Option<usize>> = HashMap::with_capacity(doc.result_sheets.len());
         let mut result_owner: HashMap<&SheetId, usize> = HashMap::with_capacity(doc.result_sheets.len());
         for res in &doc.result_sheets {
-            if let Some(src) = res.analysis.source_sheet_id.as_ref()
-                && let Some(&owner) = data_index_by_id.get(src).or_else(|| result_owner.get(src))
+            let mut visiting: HashSet<&SheetId> = HashSet::new();
+            if let Some(owner) = resolve_result_data_owner(&res.id, &data_index_by_id, &result_source_by_id, &mut resolved_owner_memo, &mut visiting)
             {
                 result_owner.insert(&res.id, owner);
                 if let Some(&(f_idx, e_idx)) = entry_index_by_id.get(&res.id)
@@ -246,6 +255,8 @@ impl CachedNestedNavAdjacency {
             doc_counts: Self::doc_counts(doc),
             nav_folder_count: app.nav.folders.len(),
             nav_entry_count,
+            search_query: app.nav.search_query.clone(),
+            nesting_mode: app.nav.nesting_mode,
             first_data_id: doc.data_sheets.first().map(|s| s.id.clone()),
             last_data_id: doc.data_sheets.last().map(|s| s.id.clone()),
             first_result_id: doc.result_sheets.first().map(|s| s.id.clone()),
@@ -255,6 +266,31 @@ impl CachedNestedNavAdjacency {
             children_by_data,
         }
     }
+}
+
+fn resolve_result_data_owner<'a>(
+    res_id: &'a SheetId,
+    data_index_by_id: &HashMap<&'a SheetId, usize>,
+    result_source_by_id: &HashMap<&'a SheetId, Option<&'a SheetId>>,
+    memo: &mut HashMap<&'a SheetId, Option<usize>>,
+    visiting: &mut HashSet<&'a SheetId>,
+) -> Option<usize> {
+    if let Some(&cached) = memo.get(res_id) {
+        return cached;
+    }
+    if !visiting.insert(res_id) {
+        return None;
+    }
+    let owner = result_source_by_id.get(res_id).and_then(|opt| *opt).and_then(|src| {
+        if let Some(&data_idx) = data_index_by_id.get(src) {
+            Some(data_idx)
+        } else {
+            resolve_result_data_owner(src, data_index_by_id, result_source_by_id, memo, visiting)
+        }
+    });
+    visiting.remove(res_id);
+    memo.insert(res_id, owner);
+    owner
 }
 
 fn advance_seen_epoch(seen_epoch: &mut [u32], epoch: &mut u32) -> u32 {
@@ -1145,6 +1181,33 @@ mod tests {
         app.sync_views();
         let third = cached_nested_nav_adjacency(&ctx, &app);
         assert!(!Arc::ptr_eq(&second, &third), "mutation_seq change must rebuild cached adjacency");
+
+        // CB-630: Changing search_query with equal match count must invalidate the cached Arc.
+        app.nav.search_query = String::from("Alpha");
+        app.sync_views();
+        let q1 = cached_nested_nav_adjacency(&ctx, &app);
+        app.nav.search_query = String::from("Beta");
+        app.sync_views();
+        let q2 = cached_nested_nav_adjacency(&ctx, &app);
+        assert!(!Arc::ptr_eq(&q1, &q2), "search_query change must invalidate cached adjacency even when entry counts match");
+
+        // CB-630: resolve_result_data_owner handles out-of-order chains and cycles safely.
+        let id_d = SheetId::new("d0");
+        let id_r1 = SheetId::new("r1");
+        let id_r2 = SheetId::new("r2");
+        let id_cyc_a = SheetId::new("ca");
+        let id_cyc_b = SheetId::new("cb");
+        let data_idx = std::collections::HashMap::from([(&id_d, 0usize)]);
+        let sources = std::collections::HashMap::from([
+            (&id_r2, Some(&id_r1)),
+            (&id_r1, Some(&id_d)),
+            (&id_cyc_a, Some(&id_cyc_b)),
+            (&id_cyc_b, Some(&id_cyc_a)),
+        ]);
+        let mut memo = std::collections::HashMap::new();
+        let mut visiting = std::collections::HashSet::new();
+        assert_eq!(super::resolve_result_data_owner(&id_r2, &data_idx, &sources, &mut memo, &mut visiting), Some(0));
+        assert_eq!(super::resolve_result_data_owner(&id_cyc_a, &data_idx, &sources, &mut memo, &mut visiting), None);
         Ok(())
     }
 }

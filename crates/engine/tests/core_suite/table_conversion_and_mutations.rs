@@ -3104,3 +3104,181 @@ fn structural_mutation_matrix_preserves_links_graphs_formulas_roles_and_legacy_m
     ok_cmd(&mut session, "table.convertArchetype", json!({ "sheet_id": "dst-out", "target_kind": "MultipleVariables", "allow_lossy": true }));
     assert_eq!(mv_table(&session, "dst-out").variables[0].cells[2].active_number(), Some(999.0));
 }
+
+#[test]
+fn insert_column_remaps_glm_cox_km_and_factorial_formulas_and_expansion_clears_subcol() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CovariateProfile, FactorialAnovaSpec, FormulaTerm, GlmSpec, GlmWeightSpec, ModelFormulaSpec,
+        MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ResultSheet, SurvivalAnalysisSpec,
+    };
+
+    // 1. CB-529: inserting a column at col 0 shifts GlmSpec::{weights, formula, nested_comparison},
+    //    CoxProportionalHazards::{formula, nested_comparison, covariate_profiles},
+    //    KaplanMeier::{mv_status_columns, mv_group_columns} (preserving MV multiplicity level indices),
+    //    and MV FactorialAnovaSpec::formula.
+    let mut doc = ProjectDocument::new("RemapP1").unwrap();
+    let mv = MultipleVariablesTable::new(5, 6).unwrap();
+    doc.add_data_sheet(DataSheet::new("mv1", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let glm_spec = AnalysisSpec::new(
+        "res-glm",
+        "mv1",
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            response_column: 0,
+            predictor_columns: vec![1, 2],
+            weights: GlmWeightSpec::Column(3),
+            formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1), FormulaTerm::Interaction2(1, 2)] }),
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1)] }),
+            ..GlmSpec::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(glm_spec).unwrap()).unwrap();
+
+    let cox_spec = AnalysisSpec::new(
+        "res-cox",
+        "mv1",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2, 3],
+            reference_levels: vec![(3, String::from("A"))],
+            tie_method: Default::default(),
+            formula: Some(ModelFormulaSpec {
+                include_intercept: false,
+                terms: vec![FormulaTerm::Main(2), FormulaTerm::Power { column: 3, degree: 2 }],
+            }),
+            covariate_profiles: vec![CovariateProfile {
+                label: String::from("P1"),
+                numeric_values: vec![(2, 1.5)],
+                categorical_values: vec![(3, String::from("B"))],
+            }],
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(2)] }),
+            emit_cox_snell_residuals: false,
+            ci_method: Default::default(),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(cox_spec).unwrap()).unwrap();
+
+    let km_spec = AnalysisSpec::new(
+        "res-km",
+        "mv1",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::HolmBonferroni,
+                control_column: Some(0),
+                selected_pairs: Some(vec![(0, 1)]),
+                ..MultiplicitySpec::default()
+            },
+            mv_time_column: Some(0),
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: vec![1, 2],
+            mv_group_columns: vec![3, 4],
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(km_spec).unwrap()).unwrap();
+
+    let fac_spec = AnalysisSpec::new(
+        "res-fac",
+        "mv1",
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multifactor_columns: vec![1, 2],
+            response_column: Some(0),
+            formula: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1), FormulaTerm::Interaction2(1, 2)] }),
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(fac_spec).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "mv1", "at_col": 0, "title": "Inserted" }));
+
+    if let AnalysisKind::GeneralizedLinearModel(g) = &session.document().result_sheet(&SheetId::new("res-glm")).unwrap().analysis.kind {
+        assert_eq!(g.response_column, 1);
+        assert_eq!(g.predictor_columns, vec![2, 3]);
+        assert_eq!(g.weights, GlmWeightSpec::Column(4));
+        assert_eq!(g.formula.as_ref().unwrap().terms, vec![FormulaTerm::Main(2), FormulaTerm::Interaction2(2, 3)]);
+        assert_eq!(g.nested_comparison.as_ref().unwrap().terms, vec![FormulaTerm::Main(2)]);
+    } else {
+        panic!("expected GLM");
+    }
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+        time_column,
+        status_column,
+        formula,
+        covariate_profiles,
+        nested_comparison,
+        ..
+    }) = &session.document().result_sheet(&SheetId::new("res-cox")).unwrap().analysis.kind
+    {
+        assert_eq!((*time_column, *status_column), (1, 2));
+        assert_eq!(formula.as_ref().unwrap().terms, vec![FormulaTerm::Main(3), FormulaTerm::Power { column: 4, degree: 2 }]);
+        assert_eq!(nested_comparison.as_ref().unwrap().terms, vec![FormulaTerm::Main(3)]);
+        assert_eq!(covariate_profiles[0].numeric_values, vec![(3, 1.5)]);
+        assert_eq!(covariate_profiles[0].categorical_values, vec![(4, String::from("B"))]);
+    } else {
+        panic!("expected Cox");
+    }
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_time_column, mv_status_columns, mv_group_columns, .. }) =
+        &session.document().result_sheet(&SheetId::new("res-km")).unwrap().analysis.kind
+    {
+        assert_eq!(*mv_time_column, Some(1));
+        assert_eq!(mv_status_columns, &vec![2, 3]);
+        assert_eq!(mv_group_columns, &vec![4, 5]);
+        // Stratified MV KM multiplicity refers to factor levels, not table columns.
+        assert_eq!(multiplicity.control_column, Some(0));
+        assert_eq!(multiplicity.selected_pairs, Some(vec![(0, 1)]));
+    } else {
+        panic!("expected KM");
+    }
+    if let AnalysisKind::FactorialAnova(f) = &session.document().result_sheet(&SheetId::new("res-fac")).unwrap().analysis.kind {
+        assert_eq!(f.response_column, Some(1));
+        assert_eq!(f.multifactor_columns, vec![2, 3]);
+        assert_eq!(f.formula.as_ref().unwrap().terms, vec![FormulaTerm::Main(2), FormulaTerm::Interaction2(2, 3)]);
+    } else {
+        panic!("expected FactorialAnova");
+    }
+
+    // 2. CB-530: Column(RawReplicates(3)) -> MultipleVariables clears subcol to 0 on expanded ranges.
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "src-rep", "title": "Rep", "kind": "xy", "cols": 2, "rows": 3, "replicates": 3 }));
+    ok_cmd(&mut s2, "table.setXCells", json!({ "sheet_id": "src-rep", "values": [1.0, 2.0, 3.0] }));
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "dst-lnk", "title": "Dst", "kind": "column", "cols": 4, "rows": 3 }));
+    ok_cmd(
+        &mut s2,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src-rep",
+            "target_sheet_id": "dst-lnk",
+            "source_range": { "start": { "row": 0, "col": 0, "subcol": 1 }, "end": { "row": 2, "col": 0, "subcol": 2 } },
+            "link_id": "lnk-sub"
+        }),
+    );
+    ok_cmd(&mut s2, "table.convertArchetype", json!({ "sheet_id": "src-rep", "target_kind": "Column", "allow_lossy": true }));
+    let lnk = &ds(&s2, "dst-lnk").linked_regions[0];
+    if let curvebook_doc::LinkSource::InternalSheet { range, .. } = &lnk.spec.source {
+        assert_eq!(range.start.col, 2);
+        assert_eq!(range.start.subcol, 0);
+        assert_eq!(range.end.col, 3);
+        assert_eq!(range.end.subcol, 0);
+    } else {
+        panic!("expected InternalSheet link");
+    }
+}

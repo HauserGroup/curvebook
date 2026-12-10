@@ -747,6 +747,7 @@ jobs:
           name: windows-jsign-jar
           path: dist/jsign/jsign.jar
           if-no-files-found: error
+          retention-days: 1
 
   windows-sign:
     name: Windows (${{ matrix.arch }} sign and package)
@@ -1172,48 +1173,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release_meta.outputs.tag }}
           EXPECTED_SHA: ${{ needs.git-sources.outputs.approved_sha }}
-        run: |
-          set -euo pipefail
-          tag="$RELEASE_TAG"
-          rc=0
-          git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            git fetch --no-tags --force origin "+refs/tags/${tag}:refs/tags/${tag}"
-          elif [ "$rc" -eq 2 ]; then
-            git update-ref -d "refs/tags/${tag}" >/dev/null 2>&1 || true
-          else
-            echo "error: failed to query origin for refs/tags/${tag} (git ls-remote exit $rc)" >&2
-            exit 1
-          fi
-          matches_json="$(
-            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
-              | jq -s --arg tag "$tag" 'if length == 0 or any(type != "array") then error("expected JSON array page from GitHub releases API") else [.[][] | select(.tag_name == $tag)] end'
-          )"
-          match_count="$(printf '%s\n' "$matches_json" | jq -r 'length')"
-          draft_exists=false
-          draft_is_draft=""
-          draft_target_commitish=""
-          case "$match_count" in
-            0)
-              ;;
-            1)
-              draft_exists=true
-              draft_is_draft="$(printf '%s\n' "$matches_json" | jq -r '.[0].draft')"
-              draft_target_commitish="$(printf '%s\n' "$matches_json" | jq -r '.[0].target_commitish // ""')"
-              if [ "$draft_is_draft" != "true" ]; then
-                echo "error: refusing to overwrite already-published release $tag (draft=$draft_is_draft)" >&2
-                exit 1
-              fi
-              ;;
-            *)
-              echo "error: expected at most 1 GitHub Release for tag $tag, found $match_count" >&2
-              exit 1
-              ;;
-          esac
-          DRAFT_EXISTS="$draft_exists" \
-            DRAFT_IS_DRAFT="$draft_is_draft" \
-            DRAFT_TARGET_COMMITISH="$draft_target_commitish" \
-            ./packaging/verify-draft-binding.sh
+        run: ./packaging/check-draft-binding.sh >/dev/null
       - name: Attest release artifacts, SBOM, and SHA256SUMS.txt
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1301,45 +1261,7 @@ jobs:
             release_flags+=(--latest=false)
           fi
           release_flags+=("--prerelease=$prerelease" --title "$title")
-          rc=0
-          git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1 || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            git fetch --no-tags --force origin "+refs/tags/${tag}:refs/tags/${tag}"
-          elif [ "$rc" -eq 2 ]; then
-            git update-ref -d "refs/tags/${tag}" >/dev/null 2>&1 || true
-          else
-            echo "error: failed to query origin for refs/tags/${tag} (git ls-remote exit $rc)" >&2
-            exit 1
-          fi
-          matches_json="$(
-            gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
-              | jq -s --arg tag "$tag" 'if length == 0 or any(type != "array") then error("expected JSON array page from GitHub releases API") else [.[][] | select(.tag_name == $tag)] end'
-          )"
-          match_count="$(printf '%s\n' "$matches_json" | jq -r 'length')"
-          draft_exists=false
-          draft_is_draft=""
-          draft_target_commitish=""
-          case "$match_count" in
-            0)
-              ;;
-            1)
-              draft_exists=true
-              draft_is_draft="$(printf '%s\n' "$matches_json" | jq -r '.[0].draft')"
-              draft_target_commitish="$(printf '%s\n' "$matches_json" | jq -r '.[0].target_commitish // ""')"
-              if [ "$draft_is_draft" != "true" ]; then
-                echo "error: refusing to overwrite already-published release $tag (draft=$draft_is_draft)" >&2
-                exit 1
-              fi
-              ;;
-            *)
-              echo "error: expected at most 1 GitHub Release for tag $tag, found $match_count" >&2
-              exit 1
-              ;;
-          esac
-          DRAFT_EXISTS="$draft_exists" \
-            DRAFT_IS_DRAFT="$draft_is_draft" \
-            DRAFT_TARGET_COMMITISH="$draft_target_commitish" \
-            ./packaging/verify-draft-binding.sh
+          draft_exists="$(./packaging/check-draft-binding.sh)"
           if [ "$draft_exists" = "true" ]; then
             gh release edit "$tag" "${release_flags[@]}"
             gh release upload "$tag" dist/release/* --clobber

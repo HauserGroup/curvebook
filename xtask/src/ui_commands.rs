@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use curvebook_platform::write_atomic;
 
+use crate::scan_util::normalize_newlines;
+
 const SRC_REL: &str = "crates/ui-egui/src/menus/ui_commands.rs";
 const DST_REL: &str = "crates/mcp/src/ui_catalog.rs";
 
@@ -83,8 +85,6 @@ fn rustfmt(root: &Path, code: &str) -> Result<String, String> {
     }
     String::from_utf8(out.stdout).map_err(|e| format!("rustfmt utf-8: {e}"))
 }
-
-use crate::scan_util::normalize_newlines;
 
 #[cfg(test)]
 mod tests {

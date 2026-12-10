@@ -25,7 +25,7 @@ fn main() -> Result<(), String> {
         .set("OriginalFilename", "curvebook.exe")
         .set("InternalName", "curvebook");
     if let Err(err) = res.compile() {
-        if std::env::var_os("CURVEBOOK_REQUIRE_WINRES").is_some() {
+        if std::env::var("CURVEBOOK_REQUIRE_WINRES").as_deref() == Ok("1") {
             return Err(format!("embedding Windows resources failed: {err}"));
         }
         println!("cargo:warning=curvebook.exe built without icon/version resources: {err}");

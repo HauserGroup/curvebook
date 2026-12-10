@@ -85,13 +85,13 @@ fn plan(opts: &Options, nextest: bool, out: &Outputs) -> Vec<Vec<String>> {
     if opts.packages.is_empty() {
         test_run.push(s("--workspace"));
         EXCLUDED_PACKAGES.iter().for_each(|e| test_run.extend([s("--exclude"), s(e)]));
-        if nextest && opts.runner_args.is_empty() {
-            // Skip serialized wall-clock benchmark/complexity suites under LLVM coverage
-            // instrumentation (`-C instrument-coverage`).
-            test_run.extend([s("-E"), format!("not ({})", crate::ci::PERFORMANCE_FILTER)]);
-        }
     } else {
         opts.packages.iter().for_each(|p| test_run.extend([s("-p"), p.clone()]));
+    }
+    if nextest && opts.runner_args.is_empty() {
+        // Skip serialized wall-clock benchmark/complexity suites under LLVM coverage
+        // instrumentation (`-C instrument-coverage`).
+        test_run.extend([s("-E"), format!("not ({})", crate::ci::PERFORMANCE_FILTER)]);
     }
     if !opts.runner_args.is_empty() {
         test_run.push(s("--"));
@@ -234,6 +234,9 @@ mod tests {
         assert_eq!(p_steps.get(1), Some(&strs(&["llvm-cov", "nextest", "--locked", "--no-report", "-p", "curvebook-stats", "--", "anova"])));
         let ws_nextest = plan(&Options::default(), true, &Outputs::in_dir(Path::new("o")));
         assert!(ws_nextest[1].windows(2).any(|w| w[0] == "-E" && w[1].contains(crate::ci::PERFORMANCE_FILTER)));
+        // CB-512: `-p <crate>` with nextest and empty runner_args also applies PERFORMANCE_FILTER.
+        let pkg_nextest = plan(&Options { packages: strs(&["curvebook-ui-egui"]), runner_args: vec![] }, true, &Outputs::in_dir(Path::new("o")));
+        assert!(pkg_nextest[1].windows(2).any(|w| w[0] == "-E" && w[1].contains(crate::ci::PERFORMANCE_FILTER)));
 
         let doc: serde_json::Value = serde_json::from_str(
             r#"{"data":[{"totals":{"lines":{"count":200,"covered":150},"functions":{"count":0,"covered":0},"regions":{"count":8,"covered":1}}}]}"#,

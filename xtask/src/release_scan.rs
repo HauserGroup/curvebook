@@ -806,7 +806,7 @@ pub(crate) fn scan_dist_tree_combined(
         let b_ok = cfg.run_brands && crate::brands::scan_dist_file_head(&bd, rel, cfg.strict_dist_brands, &mut res.brand_hits);
         let c_ok = cfg.run_cleanroom && !crate::cleanroom::check_dist_forbidden_dir(rel, rel, false, &mut res.cleanroom_hits);
         let a_ok = catalog.is_some() && !crate::assets::check_dist_forbidden_dir(rel, rel, &mut res.asset_violations);
-        let s_ok = cfg.scan_secrets_text && has_ext_ci(Path::new(rel), &["html", "htm", "css", "json", "txt", "xml"]);
+        let s_ok = cfg.scan_secrets_text && has_ext_ci(Path::new(rel), &["html", "htm", "css", "json", "txt", "xml", "md"]);
         if !(b_ok || c_ok || a_ok || s_ok) {
             return Ok(());
         }
@@ -1344,6 +1344,7 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::scan_util::test_support::{TestDir, zip_bytes};
     use curvebook_platform::sha256::sha256_hex;
     use std::path::{Path, PathBuf};
@@ -1629,16 +1630,21 @@ mod tests {
         assert!(super::is_valid_cyclonedx_serial_number("urn:uuid:01234567-89ab-5cde-8f01-23456789abcd"));
 
         // CB-339: single-pass combined dist scanner catches nested ZIP brand/cleanroom/asset hits and corrupt extra-ext archives (.docx).
+        // CB-622: staged `.md` files (e.g. `agents.md`, `skill.md`) are also scanned for secrets when `scan_secrets_text` is enabled.
         let (combo, notice) = (TestDir::new("relscan-combined"), format!("Copyright 2025 {planted}\n"));
         combo.write_bytes("nested.zip", &zip_bytes(&[("note.txt", notice.as_bytes()), ("pic.png", b"\x89PNG\r\n\x1a\n")]));
         combo.write_bytes("bad.docx", b"NOT_A_ZIP");
-        let cfg = CombinedDistConfig { run_brands: true, run_cleanroom: true, strict_dist_brands: true, ..Default::default() };
+        let planted_token = format!("{}{}", "ghp_", "0123456789abcdef0123456789abcdef0123");
+        combo.write("agents.md", &format!("# Agents\n\nToken: {planted_token}\n"));
+        let cfg =
+            CombinedDistConfig { run_brands: true, run_cleanroom: true, strict_dist_brands: true, scan_secrets_text: true, ..Default::default() };
         let cat = crate::assets::load_repo_asset_catalog(&root).unwrap();
         let res = scan_dist_tree_combined(Some(&cat), combo.path(), &cfg, |_| true).unwrap();
-        assert_eq!((res.stats.files, res.stats.archive_entries), (2, 2));
+        assert_eq!((res.stats.files, res.stats.archive_entries), (3, 2));
         assert!(res.brand_hits.iter().any(|h| h.path == "nested.zip!note.txt" && h.brand == planted.to_ascii_lowercase()));
         assert!(res.cleanroom_hits.iter().any(|h| h.path == "nested.zip!note.txt"));
         assert!(res.asset_violations.iter().any(|v| v.contains("nested.zip!pic.png")));
         assert!(res.asset_violations.iter().any(|v| v.contains("bad.docx")));
+        assert!(res.secret_hits.iter().any(|h| h.location == "agents.md"), "expected secret hit in agents.md: {:?}", res.secret_hits);
     }
 }

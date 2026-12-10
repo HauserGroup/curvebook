@@ -192,25 +192,41 @@ impl XmlWriter {
     }
 
     /// Deterministically serialize an [`XmlElement`] tree, preserving exact attribute and
-    /// mixed-content child ordering.
+    /// mixed-content child ordering, without call-stack recursion (`CB-537`).
     pub fn write_element(&mut self, element: &XmlElement) -> Result<(), FormatError> {
-        let attrs: Vec<(&str, &str)> = element.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        if element.children.is_empty() {
-            return self.empty_element(&element.name, &attrs);
+        enum WriteFrame<'a> {
+            Enter(&'a XmlElement),
+            Text(&'a str),
+            End,
         }
-        let has_mixed_text = element.children.iter().any(|n| matches!(n, XmlNode::Text(_)));
-        if has_mixed_text {
-            self.start_inline_element(&element.name, &attrs)?;
-        } else {
-            self.start_element(&element.name, &attrs)?;
-        }
-        for child in &element.children {
-            match child {
-                XmlNode::Text(text) => self.text(text)?,
-                XmlNode::Element(el) => self.write_element(el)?,
+        let mut stack: Vec<WriteFrame<'_>> = vec![WriteFrame::Enter(element)];
+        while let Some(frame) = stack.pop() {
+            match frame {
+                WriteFrame::Text(text) => self.text(text)?,
+                WriteFrame::End => self.end_element()?,
+                WriteFrame::Enter(el) => {
+                    let attrs: Vec<(&str, &str)> = el.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    if el.children.is_empty() {
+                        self.empty_element(&el.name, &attrs)?;
+                        continue;
+                    }
+                    let has_mixed_text = el.children.iter().any(|n| matches!(n, XmlNode::Text(_)));
+                    if has_mixed_text {
+                        self.start_inline_element(&el.name, &attrs)?;
+                    } else {
+                        self.start_element(&el.name, &attrs)?;
+                    }
+                    stack.push(WriteFrame::End);
+                    for child in el.children.iter().rev() {
+                        match child {
+                            XmlNode::Text(text) => stack.push(WriteFrame::Text(text)),
+                            XmlNode::Element(child_el) => stack.push(WriteFrame::Enter(child_el)),
+                        }
+                    }
+                }
             }
         }
-        self.end_element()
+        Ok(())
     }
 
     /// Finish writing and return the deterministic XML string.
@@ -255,6 +271,12 @@ impl XmlWriter {
     fn validate_element_open(&self, name: &str, attrs: &[(&str, &str)]) -> Result<(), FormatError> {
         if self.open_elements.is_empty() && self.wrote_root {
             return Err(FormatError::XmlParse { offset: self.buf.len(), reason: String::from("cannot write multiple root XML elements") });
+        }
+        if self.open_elements.len() >= super::MAX_XML_DEPTH {
+            return Err(FormatError::XmlParse {
+                offset: self.buf.len(),
+                reason: format!("XML element nesting exceeds maximum depth {}", super::MAX_XML_DEPTH),
+            });
         }
         validate_xml10_name(name, self.buf.len(), "element")?;
         validate_attrs(attrs, self.buf.len())
@@ -397,4 +419,22 @@ fn push_escaped_xml_text(out: &mut String, text: &str) {
 
 fn push_escaped_xml_attr(out: &mut String, value: &str) {
     push_escaped_xml(out, value, true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{MAX_XML_DEPTH, XmlElement, XmlNode};
+    use super::XmlWriter;
+    use crate::error::FormatError;
+
+    #[test]
+    fn write_element_rejects_excessive_nesting_without_stack_overflow() {
+        let mut cur = XmlElement { name: String::from("n"), attrs: Vec::new(), children: Vec::new() };
+        for _ in 0..(MAX_XML_DEPTH + 4) {
+            cur = XmlElement { name: String::from("n"), attrs: Vec::new(), children: vec![XmlNode::Element(cur)] };
+        }
+        let mut writer = XmlWriter::new();
+        let err = writer.write_element(&cur).unwrap_err();
+        assert!(matches!(err, FormatError::XmlParse { .. }));
+    }
 }

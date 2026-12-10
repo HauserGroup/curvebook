@@ -41,10 +41,11 @@ pub use formats::{
     load_project_from_path_with_xlsx_options, load_project_from_path_with_xlsx_sheets, load_project_with_policy, normalize_loaded_document,
     resolve_open_importer, resolve_open_importer_with_policy, resolve_project_save_exporter, resolve_project_save_exporter_with_policy,
 };
+pub(crate) use inspect::inspect_project_json_lightweight;
 pub use inspect::{
     DataSheetSummary, GraphSheetSummary, InfoSheetSummary, LayoutSheetSummary, MAX_CSV_PREVIEW_BYTES, MAX_CSV_PREVIEW_ROWS,
-    MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_COLS, MAX_RESULT_PREVIEW_FOOTNOTES, MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS,
-    MAX_RESULT_PREVIEW_TABS, MAX_RESULT_PREVIEW_TOTAL_CELLS, ProjectInspectSummary, ResultSheetSummary, SheetFocusSummary, build_csv_preview,
-    build_csv_preview_with_limit, inspect_document_control_json, inspect_project_summary, inspect_sheet_detail, slice_preview_vec,
-    slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
+    MAX_INFO_PREVIEW_CONSTANTS, MAX_INFO_PREVIEW_NOTES_BYTES, MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_COLS, MAX_RESULT_PREVIEW_FOOTNOTES,
+    MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS, MAX_RESULT_PREVIEW_TABS, MAX_RESULT_PREVIEW_TOTAL_CELLS, ProjectInspectSummary,
+    ResultSheetSummary, SheetFocusSummary, build_csv_preview, build_csv_preview_with_limit, inspect_document_control_json, inspect_project_summary,
+    inspect_sheet_detail, slice_preview_vec, slice_result_tabs_preview, slice_result_tabs_preview_with_opts, truncate_csv_preview_records,
 };

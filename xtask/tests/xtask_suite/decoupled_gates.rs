@@ -1,6 +1,6 @@
 //! Regression gates for `R0.32`: verify that `xtask` decouples heavy GUI/engine/plot
 //! crates behind the opt-in `docs-site` Cargo feature while keeping default light gates,
-//! `cargo xtask layers` (22 packages), and example-delegated checks fast (`R0.32`).
+//! `cargo xtask layers` (21 packages), and example-delegated checks fast (`R0.32`).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -47,7 +47,7 @@ fn run_cargo_tree(root: &Path, extra_args: &[&str]) -> Result<BTreeSet<String>, 
 #[test]
 fn r032_cargo_toml_defines_default_empty_and_decouples_heavy_crates() -> Result<(), String> {
     let root = workspace_root()?;
-    let manifest = fs::read_to_string(root.join("xtask/Cargo.toml")).map_err(|e| format!("read xtask/Cargo.toml: {e}"))?;
+    let manifest = fs::read_to_string(root.join("xtask/Cargo.toml")).map_err(|e| format!("read xtask/Cargo.toml: {e}"))?.replace("\r\n", "\n");
 
     assert!(manifest.contains("default = []"), "xtask/Cargo.toml must default to empty features");
     for removed in ["curvebook-chart", "curvebook-pdf", "curvebook-svg", "curvebook-testkit", "image"] {

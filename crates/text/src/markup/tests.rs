@@ -1,0 +1,317 @@
+use super::{EquationSegment, RichText, SpanScript, SpanSlope, SpanWeight, parse_equation_segments, parse_markup};
+
+fn concat_segment_plain(segments: &[EquationSegment]) -> String {
+    let mut out = String::new();
+    for seg in segments {
+        match seg {
+            EquationSegment::Inline(rich) => out.push_str(&rich.plain_text()),
+            EquationSegment::Fraction { numerator, denominator } => {
+                out.push('(');
+                out.push_str(&concat_segment_plain(numerator));
+                out.push_str(")/(");
+                out.push_str(&concat_segment_plain(denominator));
+                out.push(')');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn parse_markup_strips_math_dollars_and_preserves_currency_and_unpaired_dollars() {
+    assert_eq!(parse_markup("$100").plain_text(), "$100");
+    assert_eq!(parse_markup("Costs $5 to $10").plain_text(), "Costs $5 to $10");
+    assert_eq!(parse_markup("Costs $5 - $10 or $20").plain_text(), "Costs $5 - $10 or $20");
+    assert_eq!(parse_markup("$50 + $100 = $150").plain_text(), "$50 + $100 = $150");
+    assert_eq!(parse_markup("Costs $5 + tax, or $x = 1$").plain_text(), "Costs $5 + tax, or x = 1");
+    assert_eq!(parse_markup(r"\$5 + \$10").plain_text(), "$5 + $10");
+    assert_eq!(parse_markup("$$").plain_text(), "$$");
+    assert_eq!(parse_markup("$x$ + $y$").plain_text(), "x + y");
+    assert_eq!(parse_markup(r"$\alpha + \beta = \gamma$").plain_text(), "α + β = γ");
+    assert_eq!(parse_markup(r"$$Y = \frac{1}{2}$$").plain_text(), "Y = 1/2");
+}
+
+#[test]
+fn parse_markup_renders_dose_response_4pl_and_michaelis_menten_and_decay() {
+    let eq_4pl = r"$Y = \text{Bottom} + \frac{\text{Top} - \text{Bottom}}{1 + 10^{(\log\text{EC}_{50} - X) \cdot \text{HillSlope}}}$";
+    let rich_4pl = parse_markup(eq_4pl);
+    assert_eq!(rich_4pl.plain_text(), "Y = Bottom + (Top - Bottom)/(1 + 10(logEC50 - X) · HillSlope)");
+    assert!(rich_4pl.spans.iter().any(|s| s.text == "50" && s.script == SpanScript::Subscript));
+    assert!(rich_4pl.spans.iter().any(|s| s.text.contains("HillSlope") && s.script == SpanScript::Superscript));
+    assert!(rich_4pl.spans.iter().all(|s| !s.text.contains('$') && !s.text.contains('\\')));
+
+    let mm = r"Y = \frac{V_{\max} \cdot X}{K_m + X}";
+    let rich_mm = parse_markup(mm);
+    assert_eq!(rich_mm.plain_text(), "Y = (Vmax · X)/(Km + X)");
+    assert!(rich_mm.spans.iter().any(|s| s.text == "max" && s.script == SpanScript::Subscript && s.slope == SpanSlope::Upright));
+    assert!(rich_mm.spans.iter().any(|s| s.text == "m" && s.script == SpanScript::Subscript));
+
+    let decay = r"Y = (Y_0 - \text{Plateau}) \cdot \exp(-K \cdot X) + \text{Plateau}";
+    let rich_decay = parse_markup(decay);
+    assert_eq!(rich_decay.plain_text(), "Y = (Y0 - Plateau) · exp(-K · X) + Plateau");
+    assert!(rich_decay.spans.iter().any(|s| s.text == "0" && s.script == SpanScript::Subscript));
+    assert!(rich_decay.spans.iter().any(|s| s.text.contains("exp") && s.slope == SpanSlope::Upright));
+}
+
+#[test]
+fn parse_markup_handles_sqrt_roman_operators_math_symbols_and_nested_braces() {
+    let sq_multi = parse_markup(r"\sqrt{a^2 + b^2}");
+    assert_eq!(sq_multi.plain_text(), "√(a2 + b2)");
+    assert!(sq_multi.spans.iter().any(|s| s.text == "2" && s.script == SpanScript::Superscript));
+
+    assert_eq!(parse_markup(r"\sqrt{x}").plain_text(), "√x");
+    assert_eq!(parse_markup(r"\sqrt{(a + b)}").plain_text(), "√(a + b)");
+    assert_eq!(parse_markup(r"\sqrt").plain_text(), "√");
+
+    let ops = parse_markup(r"<i>\log x + \ln y + \exp z + \sin\theta + \cos\phi + \tan\psi + \max(a) + \min(b)</i>");
+    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cosφ + tanψ + max(a) + min(b)");
+    for op in ["log", "ln", "exp", "sin", "cos", "tan", "max", "min"] {
+        assert!(ops.spans.iter().any(|s| s.text.contains(op) && s.slope == SpanSlope::Upright), "missing upright op {op}");
+    }
+
+    let bold_max = parse_markup(r"\textbf{V_{\max}}");
+    assert_eq!(bold_max.plain_text(), "Vmax");
+    assert!(bold_max.spans.iter().any(|s| s.text == "max" && s.weight == SpanWeight::Bold && s.script == SpanScript::Subscript));
+
+    let nested_frac = parse_markup(r"\frac{1 + \frac{a}{b}}{c + {d + e}}");
+    assert_eq!(nested_frac.plain_text(), "(1 + a/b)/(c + d + e)");
+
+    let simple_frac = parse_markup(r"\frac{a}{b}");
+    assert_eq!(simple_frac.plain_text(), "a/b");
+
+    let symbols = parse_markup(r"$a \cdot b \times c \pm d \le e \leq f \ge g \geq h \infty \approx i \ne j \neq k$");
+    assert_eq!(symbols.plain_text(), "a · b × c ± d ≤ e ≤ f ≥ g ≥ h ∞ ≈ i ≠ j ≠ k");
+
+    let left_right = parse_markup(r"$\left(\frac{a + b}{c}\right)$");
+    assert_eq!(left_right.plain_text(), "((a + b)/c)");
+}
+
+#[test]
+fn parse_equation_segments_builds_stacked_ast_for_models() {
+    let eq_4pl = r"$Y = \text{Bottom} + \frac{\text{Top} - \text{Bottom}}{1 + 10^{(\log\text{EC}_{50} - X) \cdot \text{HillSlope}}}$";
+    let segs_4pl = parse_equation_segments(eq_4pl);
+    assert_eq!(segs_4pl.len(), 2);
+    assert!(matches!(&segs_4pl[0], EquationSegment::Inline(rich) if rich.plain_text() == "Y = Bottom + "));
+    let EquationSegment::Fraction { numerator, denominator } = &segs_4pl[1] else {
+        panic!("expected fraction segment, got {:?}", segs_4pl[1]);
+    };
+    assert_eq!(numerator, &[EquationSegment::Inline(RichText::plain("Top - Bottom"))]);
+    assert_eq!(denominator.len(), 1);
+    let EquationSegment::Inline(rich) = &denominator[0] else {
+        panic!("expected inline denominator, got {:?}", denominator[0]);
+    };
+    assert_eq!(rich.plain_text(), "1 + 10(logEC50 - X) · HillSlope");
+    assert!(rich.spans.iter().any(|s| s.text == "50" && s.script == SpanScript::Subscript));
+
+    let mm = r"Y = \frac{V_{\max} \cdot X}{K_m + X}";
+    let segs_mm = parse_equation_segments(mm);
+    assert_eq!(segs_mm.len(), 2);
+    assert_eq!(concat_segment_plain(&segs_mm), "Y = (Vmax · X)/(Km + X)");
+
+    let nested = parse_equation_segments(r"$Y = \frac{1}{1 + \frac{a}{b}}$");
+    assert_eq!(nested.len(), 2);
+    let EquationSegment::Fraction { numerator, denominator } = &nested[1] else {
+        panic!("expected outer fraction, got {:?}", nested[1]);
+    };
+    assert_eq!(numerator, &[EquationSegment::Inline(RichText::plain("1"))]);
+    assert_eq!(denominator.len(), 2);
+    assert!(matches!(&denominator[0], EquationSegment::Inline(r) if r.plain_text() == "1 + "));
+    assert!(matches!(&denominator[1], EquationSegment::Fraction { .. }));
+}
+
+#[test]
+fn parse_equation_segments_handles_braced_scripts_currency_and_empty_inputs() {
+    // Top-level frac inside superscript stays inline rather than splitting braced scripts.
+    let exp_frac = parse_equation_segments(r"$Y = e^{\frac{-x}{2}}$");
+    assert_eq!(exp_frac.len(), 1);
+    assert!(matches!(&exp_frac[0], EquationSegment::Inline(r) if r.plain_text() == "Y = e(-x)/2"));
+
+    // Currency and empty inputs.
+    assert_eq!(parse_equation_segments("$100"), vec![EquationSegment::Inline(RichText::plain("$100"))]);
+    assert_eq!(parse_equation_segments("Costs $5 to $10"), vec![EquationSegment::Inline(RichText::plain("Costs $5 to $10"))]);
+    assert!(parse_equation_segments("").is_empty());
+    assert!(parse_equation_segments("<b></b>").is_empty());
+
+    // Omit empty inline segments when fraction is standalone.
+    let standalone = parse_equation_segments(r"\frac{a}{b}");
+    assert_eq!(standalone.len(), 1);
+    assert!(matches!(standalone[0], EquationSegment::Fraction { .. }));
+}
+
+#[test]
+fn parse_markup_unmatched_asterisks_scale_linearly() {
+    fn min_parse_secs(input: &str) -> (RichText, f64) {
+        let mut best = f64::INFINITY;
+        let mut out = RichText::plain("");
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            out = parse_markup(input);
+            best = best.min(t0.elapsed().as_secs_f64());
+        }
+        (out, best)
+    }
+
+    for pattern in ["*a ", "**a ", "***a ", "****a "] {
+        let small = pattern.repeat(4_000);
+        let big = pattern.repeat(16_000);
+
+        let (parsed_small, dt_small) = min_parse_secs(&small);
+        let (parsed_big, dt_big) = min_parse_secs(&big);
+
+        assert_eq!(parsed_small.plain_text(), small);
+        assert_eq!(parsed_big.plain_text(), big);
+        assert!(dt_big / dt_small.max(1e-6) < 8.0, "non-linear growth for `{pattern}`: small={dt_small:.6}s, big={dt_big:.6}s");
+    }
+
+    let large_120kb = "*a ".repeat(40_000);
+    let t_large = std::time::Instant::now();
+    let parsed_large = parse_markup(&large_120kb);
+    let elapsed_large = t_large.elapsed();
+    assert_eq!(parsed_large.plain_text(), large_120kb);
+    assert!(elapsed_large.as_millis() < 50, "expected 120 KB unmatched `*a ` input < 50 ms, took {elapsed_large:?}");
+}
+
+#[test]
+fn parse_markup_mixed_matched_and_unmatched_asterisks() {
+    // Leading `**` without closing `**` drops first `*` and second `*` pairs with `italic*`.
+    let mixed = parse_markup("**unmatched *italic* and *unmatched");
+    assert_eq!(mixed.plain_text(), "*unmatched *italic and *unmatched");
+    assert!(mixed.spans.iter().any(|s| s.text == "unmatched *italic" && s.slope == SpanSlope::Italic && s.weight == SpanWeight::Regular));
+
+    let bold_then_unmatched = parse_markup("**boldok** and *u1 *u2 **u3 ***u4");
+    assert_eq!(bold_then_unmatched.plain_text(), "boldok and *u1 *u2 **u3 ***u4");
+    assert!(bold_then_unmatched.spans.iter().any(|s| s.text == "boldok" && s.weight == SpanWeight::Bold));
+
+    let triple_fallback = parse_markup("***doublefallback** *tail* *end");
+    assert_eq!(triple_fallback.plain_text(), "*doublefallback tail *end");
+    assert!(triple_fallback.spans.iter().any(|s| s.text == "doublefallback" && s.weight == SpanWeight::Bold));
+    assert!(triple_fallback.spans.iter().any(|s| s.text == "tail" && s.slope == SpanSlope::Italic));
+
+    let escaped = parse_markup(r"\*plain *yes* **unmatched");
+    assert_eq!(escaped.plain_text(), "*plain yes **unmatched");
+    assert!(escaped.spans.iter().any(|s| s.text == "yes" && s.slope == SpanSlope::Italic));
+}
+
+#[test]
+fn parse_markup_renders_tex_text_escapes_cleanly() {
+    let math_callout = parse_markup(r"$Y = \text{a\textless{}b\textbackslash{}c\textgreater{}d\*e}$");
+    assert_eq!(math_callout.plain_text(), r"Y = a<b\c>d*e");
+
+    let plain_callout = parse_markup(r"Y = \text{a\textless{}b\textbackslash{}c\textgreater{}d\*e}");
+    assert_eq!(plain_callout.plain_text(), r"Y = a<b\c>d*e");
+    assert!(plain_callout.spans.iter().all(|s| !s.text.contains("\\text")));
+}
+
+#[test]
+fn parse_markup_accepts_mixed_case_attr_tags_short_hex_and_trailing_ws_directives() {
+    use super::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_hex_rgba8, parse_text_box_directives};
+    use curvebook_palette::Rgba8;
+
+    assert_eq!(parse_hex_rgba8("#F0A"), Some(Rgba8::rgb(0xFF, 0x00, 0xAA)));
+    assert_eq!(parse_hex_rgba8("#112233"), Some(Rgba8::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(parse_hex_rgba8("#11223344"), Some(Rgba8::rgba(0x11, 0x22, 0x33, 0x44)));
+
+    let rich = parse_markup(r##"<Color="#F0A"><Font="Arial"><Scale="1.5">Hi</Scale></Font></Color>"##);
+    assert_eq!(rich.plain_text(), "Hi");
+    assert_eq!(rich.spans.len(), 1);
+    assert_eq!(rich.spans[0].color, Some(Rgba8::rgb(0xFF, 0x00, 0xAA)));
+    assert_eq!(rich.spans[0].font_family.as_deref(), Some("Arial"));
+    assert!((rich.spans[0].scale - 1.5).abs() < 1e-9);
+
+    let (align, size_pt, body) = parse_text_box_directives("  <align=\"center\"><size=\"14\">Note</size></align>  \n");
+    assert_eq!(align, TextBoxAlign::Center);
+    assert_eq!(size_pt, Some(14.0));
+    assert_eq!(body, "Note");
+
+    let (patched, _) = apply_text_box_style_patch(
+        "<align=\"center\">Note</align>  ",
+        12.0,
+        &TextBoxStylePatch { align: Some(TextBoxAlign::Right), ..Default::default() },
+    );
+    assert_eq!(patched, "<align=\"right\">Note</align>");
+}
+
+#[test]
+fn parse_equation_segments_preserves_enclosing_style_across_frac_and_math() {
+    use curvebook_palette::Rgba8;
+
+    let segs = parse_equation_segments(r#"<b>a \frac{b}{c} d</b>"#);
+    assert_eq!(segs.len(), 3);
+    match &segs[0] {
+        EquationSegment::Inline(rt) => {
+            assert_eq!(rt.plain_text(), "a ");
+            assert_eq!(rt.spans[0].weight, SpanWeight::Bold);
+        }
+        other => panic!("expected Inline, got {other:?}"),
+    }
+    match &segs[1] {
+        EquationSegment::Fraction { numerator, denominator } => {
+            let EquationSegment::Inline(num_rt) = &numerator[0] else { panic!("expected num inline") };
+            let EquationSegment::Inline(den_rt) = &denominator[0] else { panic!("expected den inline") };
+            assert_eq!(num_rt.spans[0].weight, SpanWeight::Bold);
+            assert_eq!(den_rt.spans[0].weight, SpanWeight::Bold);
+        }
+        other => panic!("expected Fraction, got {other:?}"),
+    }
+    match &segs[2] {
+        EquationSegment::Inline(rt) => {
+            assert_eq!(rt.plain_text(), " d");
+            assert_eq!(rt.spans[0].weight, SpanWeight::Bold);
+        }
+        other => panic!("expected trailing Inline, got {other:?}"),
+    }
+
+    let colored = parse_equation_segments(r##"<color="#FF0000">$Y = \frac{1}{2}$</color>"##);
+    assert_eq!(colored.len(), 2);
+    let EquationSegment::Inline(lhs) = &colored[0] else { panic!("expected lhs") };
+    assert_eq!(lhs.spans[0].color, Some(Rgba8::rgb(0xFF, 0x00, 0x00)));
+    let EquationSegment::Fraction { numerator, denominator } = &colored[1] else { panic!("expected frac") };
+    let EquationSegment::Inline(num) = &numerator[0] else { panic!("expected num") };
+    let EquationSegment::Inline(den) = &denominator[0] else { panic!("expected den") };
+    assert_eq!(num.spans[0].color, Some(Rgba8::rgb(0xFF, 0x00, 0x00)));
+    assert_eq!(den.spans[0].color, Some(Rgba8::rgb(0xFF, 0x00, 0x00)));
+}
+
+#[test]
+fn parse_markup_unclosed_angles_and_underscore_runs_are_linear_time() {
+    use super::{TextBoxStylePatch, apply_text_box_style_patch};
+
+    let underscores = "gene_sample_replicate_".repeat(5_000);
+    let t0 = std::time::Instant::now();
+    let parsed_u = parse_markup(&underscores);
+    assert!(t0.elapsed().as_millis() < 250, "underscore-heavy parse took {:?}", t0.elapsed());
+    assert_eq!(parsed_u.plain_text(), underscores);
+
+    let angles = "<".repeat(50_000);
+    let t1 = std::time::Instant::now();
+    let parsed_a = parse_markup(&angles);
+    assert!(t1.elapsed().as_millis() < 250, "unclosed `<` parse took {:?}", t1.elapsed());
+    assert_eq!(parsed_a.plain_text(), angles);
+
+    let unclosed_font = "<font=\"a".repeat(10_000);
+    let t2 = std::time::Instant::now();
+    let _ = apply_text_box_style_patch(&unclosed_font, 12.0, &TextBoxStylePatch { font_family: Some(String::from("Arial")), ..Default::default() });
+    assert!(t2.elapsed().as_millis() < 250, "unclosed `<font=\"a` patch took {:?}", t2.elapsed());
+}
+
+#[test]
+fn shape_bidi_runs_fast_path_and_rtl_combining_mirroring() {
+    use super::{TextDirection, reorder_visual_bidi, shape_bidi_runs};
+
+    // Pure ASCII LTR fast path
+    let ascii = shape_bidi_runs("Dose (uM) = 12.5", TextDirection::Ltr);
+    assert_eq!(ascii.len(), 1);
+    assert_eq!(ascii[0].direction, TextDirection::Ltr);
+    assert_eq!(ascii[0].text, "Dose (uM) = 12.5");
+
+    // Non-ASCII pure LTR (Greek) fast path
+    let greek = shape_bidi_runs("α + β = γ", TextDirection::Ltr);
+    assert_eq!(greek.len(), 1);
+    assert_eq!(greek[0].direction, TextDirection::Ltr);
+    assert_eq!(greek[0].text, "α + β = γ");
+
+    // RTL combining mark stays attached to its base character after reversal
+    let hebrew_with_mark = "\u{05D0}\u{05B8}\u{05D1}";
+    let visual = reorder_visual_bidi(hebrew_with_mark, TextDirection::Rtl);
+    assert_eq!(visual, "\u{05D1}\u{05D0}\u{05B8}");
+}

@@ -11,14 +11,13 @@ use curvebook_doc::{
     TableKind, TransformAnalysisSpec, XColumnMode, XyTable,
 };
 use curvebook_format::{
-    ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisVerificationStatus, ArchiveExportOptions, CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS, CachedBound,
-    CorpusDesignEvidence, DesignTail, ExternalDataSetPositions, FormatError, ImportWarningKind, MAX_IMPORT_WARNINGS,
-    MIN_VERIFIED_DESIGN_AGREEMENT_DEN, MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES,
-    VERIFIED_ANALYSIS_DESIGNS, ZipArchive, cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility,
-    compare_recomputed_against_cached_results, compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table,
-    count_analyzable_finite_cells, export_prism_bytes_experimental, export_prism_bytes_with_options, extract_analysis_design_key,
-    extract_cached_analysis_reference, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes, load_cached_transform_table,
-    resolve_selected_data_sets, translate_analysis_parameters, try_export_result_sheet_tidy_csv,
+    ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisVerificationStatus, CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS, CachedBound, CorpusDesignEvidence,
+    DesignTail, ExternalDataSetPositions, FormatError, ImportWarningKind, MAX_IMPORT_WARNINGS, MIN_VERIFIED_DESIGN_AGREEMENT_DEN,
+    MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES, VERIFIED_ANALYSIS_DESIGNS, ZipArchive,
+    cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility, compare_recomputed_against_cached_results,
+    compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, export_prism_bytes,
+    extract_analysis_design_key, extract_cached_analysis_reference, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes,
+    load_cached_transform_table, resolve_selected_data_sets, translate_analysis_parameters, try_export_result_sheet_tidy_csv,
 };
 use curvebook_palette::Rgba8;
 use serde_json::json;
@@ -1572,8 +1571,8 @@ fn experimental_archive_writer_fail_closed_deterministic_and_round_trips_all_arc
     doc.select_in_navigator(&SheetId::new("col-1")).unwrap();
 
     // 1. Default export succeeds without requiring experimental opt-in and is byte-deterministic.
-    let exp1 = export_prism_bytes_with_options(&doc, ArchiveExportOptions::default()).unwrap();
-    let exp2 = export_prism_bytes_experimental(&doc).unwrap();
+    let exp1 = export_prism_bytes(&doc).unwrap();
+    let exp2 = export_prism_bytes(&doc).unwrap();
     assert_eq!(exp1.bytes, exp2.bytes, "`.prism` output must be byte-deterministic");
     assert_eq!(exp1.preflight.data_sheet_count, 8);
     assert_eq!(exp1.preflight.info_sheet_count, 1);
@@ -1697,7 +1696,7 @@ fn experimental_archive_writer_swaps_excluded_flags_for_upper_lower_limits() {
     xy.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(8.0), Cell { value: CellValue::Number(15.0), excluded: true }];
     doc.add_data_sheet(DataSheet::new("xy-lim", "Limits", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
-    let exported = export_prism_bytes_experimental(&doc).unwrap();
+    let exported = export_prism_bytes(&doc).unwrap();
     let archive = ZipArchive::from_bytes(&exported.bytes).unwrap();
     let doc_json: serde_json::Value = serde_json::from_slice(archive.get("document.json").unwrap()).unwrap();
     let sheet_uid = doc_json["sheets"]["data"][0].as_str().unwrap();
@@ -3119,7 +3118,7 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
     info.linked_data_sheets = vec![SheetId::new("xy1"), SheetId::new("g1")];
     doc.add_info_sheet(info).unwrap();
 
-    let exp = export_prism_bytes_experimental(&doc).unwrap();
+    let exp = export_prism_bytes(&doc).unwrap();
     assert!(exp.warnings.iter().any(|w| w.message.contains("Custom Export Title")));
     assert!(exp.warnings.iter().any(|w| w.message.contains("dropped units `uM`")));
     assert!(exp.warnings.iter().any(|w| w.message.contains("preserves only the first")));
@@ -3139,7 +3138,7 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
     // DELTA-core-2: Info-only doc emits currentSheetType="Info".
     let mut info_only = ProjectDocument::new("Info Only").unwrap();
     info_only.add_info_sheet(InfoSheet::new_preseeded("i-only", "Only Info").unwrap()).unwrap();
-    let info_exp = export_prism_bytes_experimental(&info_only).unwrap();
+    let info_exp = export_prism_bytes(&info_only).unwrap();
     let info_zip = ZipArchive::from_bytes(&info_exp.bytes).unwrap();
     let info_doc_json: serde_json::Value = serde_json::from_slice(info_zip.get("document.json").unwrap()).unwrap();
     assert_eq!(info_doc_json["uiSettings"]["currentSheetType"], "Info");
@@ -3219,7 +3218,7 @@ fn experimental_archive_writer_emits_verified_decimals_multivar_timespan_nested_
     nest.groups[1].cells[0] = vec![Cell::number(6.2), Cell::number(6.8)];
     doc.add_data_sheet(DataSheet::new("s-nest", "Nested", TableArchetype::Nested(nest)).unwrap()).unwrap();
 
-    let exp = export_prism_bytes_experimental(&doc).unwrap();
+    let exp = export_prism_bytes(&doc).unwrap();
     assert_verified_writer_wire_details(&exp.bytes);
 
     // Round-trip checks through CurveBook's importer.

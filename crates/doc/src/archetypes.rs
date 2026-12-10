@@ -289,66 +289,72 @@ impl XColumnMode {
     }
 }
 
-/// Archetype 1: Continuous independent X variable paired with one or more Y response series.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct XyTable {
-    /// Display title of the independent *X* column (default `"X"`).
-    pub x_title: String,
-    /// Optional per-subcolumn display titles for the independent *X* column (`empty` or `len() == x_mode.subcolumn_count()`, each `<= MAX_TITLE_BYTES`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub x_subcolumn_titles: Vec<String>,
-    /// Optional fixed decimal places for *X* column grid display formatting (`0..=15`; `None` uses automatic formatting).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x_display_decimals: Option<u8>,
-    /// Storage and evaluation mode of the independent *X* column.
-    pub x_mode: XColumnMode,
-    /// Per-row *X* cells (`x_cells[row][subcol]`; width matches [`XColumnMode::subcolumn_count`], or optional `0..=1` exclusion-carrier cells under `GeneratedSequence`).
-    pub x_cells: Vec<Vec<Cell>>,
-    /// Optional per-row stub labels (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
-    pub row_titles_expanded: bool,
-    /// Replicate or pre-summarized subcolumn layout shared across all *Y* [`Self::data_sets`].
-    pub y_subcolumn_mode: SubcolumnMode,
-    /// Ordered *Y* response series columns (`A`, `B`, ...).
-    pub data_sets: Vec<DataSetColumn>,
+macro_rules! validated_serde_struct {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $(
+                $(#[$fmeta:meta])*
+                pub $field:ident: $ty:ty,
+            )*
+        }
+        validate = |$self_ident:ident| $validate:expr;
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+        pub struct $name {
+            $(
+                $(#[$fmeta])*
+                pub $field: $ty,
+            )*
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                #[derive(serde::Deserialize)]
+                struct Raw {
+                    $(
+                        $(#[$fmeta])*
+                        $field: $ty,
+                    )*
+                }
+                let raw = Raw::deserialize(deserializer)?;
+                let $self_ident = Self { $($field: raw.$field),* };
+                $validate.map_err(serde::de::Error::custom)?;
+                Ok($self_ident)
+            }
+        }
+    };
 }
 
-#[derive(serde::Deserialize)]
-struct RawXyTable {
-    x_title: String,
-    #[serde(default)]
-    x_subcolumn_titles: Vec<String>,
-    #[serde(default)]
-    x_display_decimals: Option<u8>,
-    x_mode: XColumnMode,
-    x_cells: Vec<Vec<Cell>>,
-    row_titles: Vec<String>,
-    row_titles_expanded: bool,
-    y_subcolumn_mode: SubcolumnMode,
-    data_sets: Vec<DataSetColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for XyTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawXyTable::deserialize(deserializer)?;
-        let table = Self {
-            x_title: raw.x_title,
-            x_subcolumn_titles: raw.x_subcolumn_titles,
-            x_display_decimals: raw.x_display_decimals,
-            x_mode: raw.x_mode,
-            x_cells: raw.x_cells,
-            row_titles: raw.row_titles,
-            row_titles_expanded: raw.row_titles_expanded,
-            y_subcolumn_mode: raw.y_subcolumn_mode,
-            data_sets: raw.data_sets,
-        };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 1: Continuous independent X variable paired with one or more Y response series.
+    pub struct XyTable {
+        /// Display title of the independent *X* column (default `"X"`).
+        pub x_title: String,
+        /// Optional per-subcolumn display titles for the independent *X* column (`empty` or `len() == x_mode.subcolumn_count()`, each `<= MAX_TITLE_BYTES`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub x_subcolumn_titles: Vec<String>,
+        /// Optional fixed decimal places for *X* column grid display formatting (`0..=15`; `None` uses automatic formatting).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub x_display_decimals: Option<u8>,
+        /// Storage and evaluation mode of the independent *X* column.
+        pub x_mode: XColumnMode,
+        /// Per-row *X* cells (`x_cells[row][subcol]`; width matches [`XColumnMode::subcolumn_count`], or optional `0..=1` exclusion-carrier cells under `GeneratedSequence`).
+        pub x_cells: Vec<Vec<Cell>>,
+        /// Optional per-row stub labels (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
+        pub row_titles_expanded: bool,
+        /// Replicate or pre-summarized subcolumn layout shared across all *Y* [`Self::data_sets`].
+        pub y_subcolumn_mode: SubcolumnMode,
+        /// Ordered *Y* response series columns (`A`, `B`, ...).
+        pub data_sets: Vec<DataSetColumn>,
     }
+    validate = |table| table.validate();
 }
 
 impl XyTable {
@@ -507,11 +513,45 @@ impl XyTable {
                     let Some(subs) = self.x_cells.get(row) else {
                         return Ok(None);
                     };
-                    let vals: Vec<f64> = subs.iter().filter_map(Cell::active_number).collect();
-                    if vals.is_empty() {
+                    let mut sum = 0.0_f64;
+                    let mut comp = 0.0_f64;
+                    let mut count = 0usize;
+                    let mut max_abs = 0.0_f64;
+                    for v in subs.iter().filter_map(Cell::active_number) {
+                        let t = sum + v;
+                        if sum.abs() >= v.abs() {
+                            comp += (sum - t) + v;
+                        } else {
+                            comp += (v - t) + sum;
+                        }
+                        sum = t;
+                        max_abs = max_abs.max(v.abs());
+                        count += 1;
+                    }
+                    if count == 0 {
                         return Ok(None);
                     }
-                    Ok(curvebook_math::sum::mean(&vals).ok())
+                    let total = sum + comp;
+                    let mean = if total.is_finite() {
+                        total / (count as f64)
+                    } else if max_abs > 0.0 {
+                        let mut scaled_sum = 0.0_f64;
+                        let mut scaled_comp = 0.0_f64;
+                        for v in subs.iter().filter_map(Cell::active_number) {
+                            let sv = v / max_abs;
+                            let t = scaled_sum + sv;
+                            if scaled_sum.abs() >= sv.abs() {
+                                scaled_comp += (scaled_sum - t) + sv;
+                            } else {
+                                scaled_comp += (sv - t) + scaled_sum;
+                            }
+                            scaled_sum = t;
+                        }
+                        ((scaled_sum + scaled_comp) / (count as f64)) * max_abs
+                    } else {
+                        0.0
+                    };
+                    Ok(mean.is_finite().then_some(mean))
                 }
                 SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN => {
                     self.summarized_x_point(row).map(|opt| opt.map(|pt| pt.mean))
@@ -537,7 +577,7 @@ impl XyTable {
         let Some(ds) = self.data_sets.get(data_set) else {
             return Vec::new();
         };
-        let mut pairs = Vec::new();
+        let mut pairs = Vec::with_capacity(ds.cells.len());
         for (row, subcells) in ds.cells.iter().enumerate() {
             let Some(x) = self.x_summary_at(row).ok().flatten() else {
                 continue;
@@ -639,46 +679,21 @@ pub enum ColumnDesignHint {
     PrecomputedError,
 }
 
-/// Archetype 2: One-factor group comparison table (one treatment/group per column).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct ColumnTable {
-    /// Experimental pairing/summary hint guiding default analyses and graph types.
-    pub design_hint: ColumnDesignHint,
-    /// Subcolumn mode shared across all columns (`Single`, `MeanSdN`, `MeanSemN`, or `MeanCvN`).
-    pub subcolumn_mode: SubcolumnMode,
-    /// Optional subject/replicate row titles (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
-    pub row_titles_expanded: bool,
-    /// Ordered treatment/group columns (`A`, `B`, ...).
-    pub data_sets: Vec<DataSetColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawColumnTable {
-    design_hint: ColumnDesignHint,
-    subcolumn_mode: SubcolumnMode,
-    row_titles: Vec<String>,
-    row_titles_expanded: bool,
-    data_sets: Vec<DataSetColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for ColumnTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawColumnTable::deserialize(deserializer)?;
-        let table = Self {
-            design_hint: raw.design_hint,
-            subcolumn_mode: raw.subcolumn_mode,
-            row_titles: raw.row_titles,
-            row_titles_expanded: raw.row_titles_expanded,
-            data_sets: raw.data_sets,
-        };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 2: One-factor group comparison table (one treatment/group per column).
+    pub struct ColumnTable {
+        /// Experimental pairing/summary hint guiding default analyses and graph types.
+        pub design_hint: ColumnDesignHint,
+        /// Subcolumn mode shared across all columns (`Single`, `MeanSdN`, `MeanSemN`, or `MeanCvN`).
+        pub subcolumn_mode: SubcolumnMode,
+        /// Optional subject/replicate row titles (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
+        pub row_titles_expanded: bool,
+        /// Ordered treatment/group columns (`A`, `B`, ...).
+        pub data_sets: Vec<DataSetColumn>,
     }
+    validate = |table| table.validate();
 }
 
 impl ColumnTable {
@@ -765,8 +780,9 @@ impl ColumnTable {
         let mut blocks = Vec::new();
         let mut skipped_incomplete_rows = 0_usize;
         let mut non_numeric_cells = 0_usize;
+        let mut row_vals = Vec::with_capacity(cols.len());
         for r in 0..active_end {
-            let mut row_vals = Vec::with_capacity(cols.len());
+            row_vals.clear();
             let mut complete = true;
             let mut row_has_entry = false;
             for &c in cols {
@@ -790,7 +806,7 @@ impl ColumnTable {
                 }
             }
             if complete {
-                blocks.push(row_vals);
+                blocks.push(std::mem::replace(&mut row_vals, Vec::with_capacity(cols.len())));
             } else if row_has_entry {
                 skipped_incomplete_rows += 1;
             }
@@ -840,58 +856,27 @@ pub struct ThreeWayColumnGrouping {
     pub factor_2_levels: [String; 2],
 }
 
-/// Archetype 3: Two-factor (or `2 × 2 × K` three-factor) tensor `(Row r × Column c × Subcolumn s)`.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct GroupedTable {
-    /// Display name of the row factor *A* (for example `"Time Point"` or `"Dose"`).
-    pub row_factor_title: String,
-    /// Display name of the primary column factor *B* (for example `"Genotype"` or `"Treatment"`).
-    pub column_factor_title: String,
-    /// Labels for each level `r` of the row factor (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Optional quantitative *X* coordinates corresponding to each row factor level (`len() == row_count()`) for proportional horizontal spacing on grouped line graphs; `None` spaces levels evenly.
-    pub row_numeric_spacing: Option<Vec<Option<f64>>>,
-    /// Replicate or pre-summarized subcolumn layout (`Single` is disallowed on `GroupedTable`).
-    pub subcolumn_mode: SubcolumnMode,
-    /// Visual arrangement of replicate subcolumns in the spreadsheet grid.
-    pub replicate_stacking: ReplicateStacking,
-    /// Optional `2 × 2` column-factor cross-classification enabling three-way factorial ANOVA across 4 data-set columns; `None` for two-way designs.
-    pub three_way_grouping: Option<ThreeWayColumnGrouping>,
-    /// Ordered column-factor data sets (`A`, `B`, ...).
-    pub data_sets: Vec<DataSetColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawGroupedTable {
-    row_factor_title: String,
-    column_factor_title: String,
-    row_titles: Vec<String>,
-    row_numeric_spacing: Option<Vec<Option<f64>>>,
-    subcolumn_mode: SubcolumnMode,
-    replicate_stacking: ReplicateStacking,
-    three_way_grouping: Option<ThreeWayColumnGrouping>,
-    data_sets: Vec<DataSetColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for GroupedTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawGroupedTable::deserialize(deserializer)?;
-        let table = Self {
-            row_factor_title: raw.row_factor_title,
-            column_factor_title: raw.column_factor_title,
-            row_titles: raw.row_titles,
-            row_numeric_spacing: raw.row_numeric_spacing,
-            subcolumn_mode: raw.subcolumn_mode,
-            replicate_stacking: raw.replicate_stacking,
-            three_way_grouping: raw.three_way_grouping,
-            data_sets: raw.data_sets,
-        };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 3: Two-factor (or `2 × 2 × K` three-factor) tensor `(Row r × Column c × Subcolumn s)`.
+    pub struct GroupedTable {
+        /// Display name of the row factor *A* (for example `"Time Point"` or `"Dose"`).
+        pub row_factor_title: String,
+        /// Display name of the primary column factor *B* (for example `"Genotype"` or `"Treatment"`).
+        pub column_factor_title: String,
+        /// Labels for each level `r` of the row factor (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Optional quantitative *X* coordinates corresponding to each row factor level (`len() == row_count()`) for proportional horizontal spacing on grouped line graphs; `None` spaces levels evenly.
+        pub row_numeric_spacing: Option<Vec<Option<f64>>>,
+        /// Replicate or pre-summarized subcolumn layout (`Single` is disallowed on `GroupedTable`).
+        pub subcolumn_mode: SubcolumnMode,
+        /// Visual arrangement of replicate subcolumns in the spreadsheet grid.
+        pub replicate_stacking: ReplicateStacking,
+        /// Optional `2 × 2` column-factor cross-classification enabling three-way factorial ANOVA across 4 data-set columns; `None` for two-way designs.
+        pub three_way_grouping: Option<ThreeWayColumnGrouping>,
+        /// Ordered column-factor data sets (`A`, `B`, ...).
+        pub data_sets: Vec<DataSetColumn>,
     }
+    validate = |table| table.validate().and_then(|()| table.validate_finite());
 }
 
 impl GroupedTable {
@@ -1005,42 +990,19 @@ impl GroupedTable {
 // 4. Contingency Table
 // ============================================================================
 
-/// Archetype 4: Categorical cross-tabulation of non-negative integer counts (`R × C`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct ContingencyTable {
-    /// Display name of the row classification variable (for example `"Exposure"`).
-    pub row_factor_title: String,
-    /// Display name of the column classification variable (for example `"Outcome"`).
-    pub column_factor_title: String,
-    /// Category labels for each row (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Single-subcolumn category columns storing non-negative integer counts.
-    pub data_sets: Vec<DataSetColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawContingencyTable {
-    row_factor_title: String,
-    column_factor_title: String,
-    row_titles: Vec<String>,
-    data_sets: Vec<DataSetColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for ContingencyTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawContingencyTable::deserialize(deserializer)?;
-        let table = Self {
-            row_factor_title: raw.row_factor_title,
-            column_factor_title: raw.column_factor_title,
-            row_titles: raw.row_titles,
-            data_sets: raw.data_sets,
-        };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 4: Categorical cross-tabulation of non-negative integer counts (`R × C`).
+    pub struct ContingencyTable {
+        /// Display name of the row classification variable (for example `"Exposure"`).
+        pub row_factor_title: String,
+        /// Display name of the column classification variable (for example `"Outcome"`).
+        pub column_factor_title: String,
+        /// Category labels for each row (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Single-subcolumn category columns storing non-negative integer counts.
+        pub data_sets: Vec<DataSetColumn>,
     }
+    validate = |table| table.validate();
 }
 
 impl ContingencyTable {
@@ -1078,7 +1040,7 @@ impl ContingencyTable {
         }
         match &cell.value {
             CellValue::Empty => Ok(None),
-            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v <= (u64::MAX as f64) => Ok(Some(*v as u64)),
+            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 18_446_744_073_709_551_616.0 => Ok(Some(*v as u64)),
             _ => Err(DocError::InvalidCellValue {
                 archetype: TableKind::Contingency,
                 row,
@@ -1134,54 +1096,25 @@ pub struct SurvivalObservation {
     pub status: SurvivalStatus,
 }
 
-/// Archetype 5: Time-to-event survival table (`t >= 0`, configurable event/censored status codes).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct SurvivalTable {
-    /// Display header for the elapsed-time column (default `"Elapsed Time"`).
-    pub time_title: String,
-    /// Per-row non-negative elapsed follow-up time cells (`len() == row_count()`).
-    pub times: Vec<Cell>,
-    /// Integer indicator code denoting [`SurvivalStatus::Event`] (default `1`).
-    pub event_code: i64,
-    /// Integer indicator code denoting [`SurvivalStatus::Censored`] (default `0`).
-    pub censored_code: i64,
-    /// Optional subject row identifiers (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
-    pub row_titles_expanded: bool,
-    /// Treatment/cohort arm columns; each non-empty cell in cohort `c` at row `r` holds `event_code` or `censored_code` for a subject at `times[r]`.
-    pub cohorts: Vec<DataSetColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawSurvivalTable {
-    time_title: String,
-    times: Vec<Cell>,
-    event_code: i64,
-    censored_code: i64,
-    row_titles: Vec<String>,
-    row_titles_expanded: bool,
-    cohorts: Vec<DataSetColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for SurvivalTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawSurvivalTable::deserialize(deserializer)?;
-        let table = Self {
-            time_title: raw.time_title,
-            times: raw.times,
-            event_code: raw.event_code,
-            censored_code: raw.censored_code,
-            row_titles: raw.row_titles,
-            row_titles_expanded: raw.row_titles_expanded,
-            cohorts: raw.cohorts,
-        };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 5: Time-to-event survival table (`t >= 0`, configurable event/censored status codes).
+    pub struct SurvivalTable {
+        /// Display header for the elapsed-time column (default `"Elapsed Time"`).
+        pub time_title: String,
+        /// Per-row non-negative elapsed follow-up time cells (`len() == row_count()`).
+        pub times: Vec<Cell>,
+        /// Integer indicator code denoting [`SurvivalStatus::Event`] (default `1`).
+        pub event_code: i64,
+        /// Integer indicator code denoting [`SurvivalStatus::Censored`] (default `0`).
+        pub censored_code: i64,
+        /// Optional subject row identifiers (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
+        pub row_titles_expanded: bool,
+        /// Treatment/cohort arm columns; each non-empty cell in cohort `c` at row `r` holds `event_code` or `censored_code` for a subject at `times[r]`.
+        pub cohorts: Vec<DataSetColumn>,
     }
+    validate = |table| table.validate();
 }
 
 impl SurvivalTable {
@@ -1250,7 +1183,7 @@ impl SurvivalTable {
                     reason: "survival status code must be an integer matching event_code or censored_code",
                 });
             };
-            if code_f.fract() != 0.0 || code_f < (i64::MIN as f64) || code_f > (i64::MAX as f64) {
+            if code_f.fract() != 0.0 || code_f < (i64::MIN as f64) || code_f >= 9_223_372_036_854_775_808.0 {
                 return Err(DocError::InvalidCellValue {
                     archetype: TableKind::Survival,
                     row,
@@ -1304,31 +1237,15 @@ pub struct SliceFraction {
     pub fraction: f64,
 }
 
-/// Archetype 6: Mutually exclusive categorical slices summing to a whole.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct PartsOfWholeTable {
-    /// Per-row category labels (`empty` or `len() == row_count()`).
-    pub slice_labels: Vec<String>,
-    /// Single-subcolumn series of non-negative slice magnitudes.
-    pub data_sets: Vec<DataSetColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawPartsOfWholeTable {
-    slice_labels: Vec<String>,
-    data_sets: Vec<DataSetColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for PartsOfWholeTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawPartsOfWholeTable::deserialize(deserializer)?;
-        let table = Self { slice_labels: raw.slice_labels, data_sets: raw.data_sets };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 6: Mutually exclusive categorical slices summing to a whole.
+    pub struct PartsOfWholeTable {
+        /// Per-row category labels (`empty` or `len() == row_count()`).
+        pub slice_labels: Vec<String>,
+        /// Single-subcolumn series of non-negative slice magnitudes.
+        pub data_sets: Vec<DataSetColumn>,
     }
+    validate = |table| table.validate();
 }
 
 impl PartsOfWholeTable {
@@ -1355,8 +1272,8 @@ impl PartsOfWholeTable {
         let Some(ds) = self.data_sets.get(data_set) else {
             return Err(DocError::CellOutOfBounds { row: 0, col: data_set, subcol: 0 });
         };
-        let mut raw_slices = Vec::new();
-        let mut total = 0.0;
+        let mut raw_slices = Vec::with_capacity(ds.cells.len());
+        let mut max_val = 0.0_f64;
         for (row, subs) in ds.cells.iter().enumerate() {
             let Some(cell) = subs.first() else { continue };
             let Some(val) = cell.active_number() else { continue };
@@ -1368,13 +1285,21 @@ impl PartsOfWholeTable {
                     reason: "parts-of-whole slice values must be >= 0",
                 });
             }
-            total += val;
+            if val > max_val {
+                max_val = val;
+            }
             let label = self.slice_labels.get(row).cloned().unwrap_or_default();
             raw_slices.push((row, label, val));
         }
+        let scaled_total: f64 = if max_val > 0.0 { raw_slices.iter().map(|(_, _, val)| *val / max_val).sum() } else { 0.0 };
         Ok(raw_slices
             .into_iter()
-            .map(|(row, label, value)| SliceFraction { row, label, value, fraction: if total > 0.0 { value / total } else { 0.0 } })
+            .map(|(row, label, value)| SliceFraction {
+                row,
+                label,
+                value,
+                fraction: if max_val > 0.0 && scaled_total > 0.0 { (value / max_val) / scaled_total } else { 0.0 },
+            })
             .collect())
     }
 
@@ -1454,16 +1379,19 @@ impl LevelOrderSpec {
         let LevelOrderKind::Explicit(order_list) = &mut self.order else {
             return;
         };
+        let mut map: std::collections::HashMap<&str, &str> = std::collections::HashMap::with_capacity(mappings.len());
+        for (from, to) in mappings {
+            if from != to {
+                map.entry(from.trim()).or_insert(to.trim());
+            }
+        }
+        if map.is_empty() {
+            return;
+        }
         let mut updated = Vec::with_capacity(order_list.len());
         let mut seen = std::collections::HashSet::with_capacity(order_list.len());
         for level in order_list.drain(..) {
-            let mut target = level;
-            for (from, to) in mappings {
-                if (target == *from || target.trim() == from.trim()) && from != to {
-                    target = to.trim().to_owned();
-                    break;
-                }
-            }
+            let target = if let Some(&mapped) = map.get(level.trim()) { mapped.to_owned() } else { level };
             let canonical = target.trim();
             if !canonical.is_empty() && seen.insert(canonical.to_owned()) {
                 updated.push(if target.len() == canonical.len() { target } else { canonical.to_owned() });
@@ -1566,20 +1494,24 @@ impl VariableColumn {
         if mappings.is_empty() {
             return 0;
         }
-        let mut changed = 0;
+        let mut map: std::collections::HashMap<&str, &str> = std::collections::HashMap::with_capacity(mappings.len());
+        for (from, to) in mappings {
+            let from_trimmed = from.trim();
+            let to_trimmed = to.trim();
+            if from_trimmed != to_trimmed {
+                map.entry(from_trimmed).or_insert(to_trimmed);
+            }
+        }
         self.level_order.recode_levels(mappings);
+        if map.is_empty() {
+            return 0;
+        }
+        let mut changed = 0;
         for cell in &mut self.cells {
-            let Some(current) = cell_categorical_token(&cell.value) else {
-                continue;
-            };
-            for (from, to) in mappings {
-                let from_trimmed = from.trim();
-                let to_trimmed = to.trim();
-                if current == from_trimmed && from_trimmed != to_trimmed {
-                    cell.value = CellValue::Text(to_trimmed.to_string());
-                    changed += 1;
-                    break;
-                }
+            let replacement = cell_categorical_token_cow(&cell.value).and_then(|cur| map.get(cur.as_ref()).copied());
+            if let Some(to_trimmed) = replacement {
+                cell.value = CellValue::Text(to_trimmed.to_owned());
+                changed += 1;
             }
         }
         self.refresh_inferred_role();
@@ -1670,21 +1602,24 @@ fn cell_categorical_token_cow(val: &CellValue) -> Option<std::borrow::Cow<'_, st
     }
 }
 
-fn cell_categorical_token(val: &CellValue) -> Option<String> {
-    cell_categorical_token_cow(val).map(std::borrow::Cow::into_owned)
+fn take_digit_prefix<'a>(rest: &mut &'a str) -> &'a str {
+    let end = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let digits = rest.get(..end).unwrap_or("");
+    *rest = rest.get(end..).unwrap_or("");
+    digits
 }
 
 fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
-    let mut ia = a.chars().peekable();
-    let mut ib = b.chars().peekable();
+    let mut ra = a;
+    let mut rb = b;
     loop {
-        match (ia.peek(), ib.peek()) {
+        match (ra.chars().next(), rb.chars().next()) {
             (None, None) => return a.cmp(b),
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (Some(&ca), Some(&cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
-                let na = take_digits(&mut ia);
-                let nb = take_digits(&mut ib);
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let na = take_digit_prefix(&mut ra);
+                let nb = take_digit_prefix(&mut rb);
                 let sa = na.trim_start_matches('0');
                 let sb = nb.trim_start_matches('0');
                 let ord = sa.len().cmp(&sb.len()).then_with(|| sa.cmp(sb)).then_with(|| na.len().cmp(&nb.len()));
@@ -1692,9 +1627,9 @@ fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
                     return ord;
                 }
             }
-            (Some(&ca), Some(&cb)) => {
-                let _ = ia.next();
-                let _ = ib.next();
+            (Some(ca), Some(cb)) => {
+                ra = ra.get(ca.len_utf8()..).unwrap_or("");
+                rb = rb.get(cb.len_utf8()..).unwrap_or("");
                 let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
                 if ord != Ordering::Equal {
                     return ord;
@@ -1704,47 +1639,17 @@ fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn take_digits<I: Iterator<Item = char>>(iter: &mut std::iter::Peekable<I>) -> String {
-    let mut s = String::new();
-    while let Some(&ch) = iter.peek() {
-        if ch.is_ascii_digit() {
-            s.push(ch);
-            let _ = iter.next();
-        } else {
-            break;
-        }
+validated_serde_struct! {
+    /// Archetype 7: Tidy observational dataframe (`rows = observational units`, `columns = typed variables`).
+    pub struct MultipleVariablesTable {
+        /// Optional per-subject row stub labels (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
+        pub row_titles_expanded: bool,
+        /// Ordered typed variable columns.
+        pub variables: Vec<VariableColumn>,
     }
-    s
-}
-
-/// Archetype 7: Tidy observational dataframe (`rows = observational units`, `columns = typed variables`).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct MultipleVariablesTable {
-    /// Optional per-subject row stub labels (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
-    pub row_titles_expanded: bool,
-    /// Ordered typed variable columns.
-    pub variables: Vec<VariableColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawMultipleVariablesTable {
-    row_titles: Vec<String>,
-    row_titles_expanded: bool,
-    variables: Vec<VariableColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for MultipleVariablesTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawMultipleVariablesTable::deserialize(deserializer)?;
-        let table = Self { row_titles: raw.row_titles, row_titles_expanded: raw.row_titles_expanded, variables: raw.variables };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
-    }
+    validate = |table| table.validate();
 }
 
 impl MultipleVariablesTable {
@@ -1849,34 +1754,17 @@ impl NestedGroupColumn {
     }
 }
 
-/// Archetype 8: Hierarchical two-level design (experimental groups -> biological units -> technical replicates).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct NestedTable {
-    /// Optional per-row technical-replicate stub labels (`empty` or `len() == row_count()`).
-    pub row_titles: Vec<String>,
-    /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
-    pub row_titles_expanded: bool,
-    /// Ordered top-level experimental treatment groups.
-    pub groups: Vec<NestedGroupColumn>,
-}
-
-#[derive(serde::Deserialize)]
-struct RawNestedTable {
-    row_titles: Vec<String>,
-    row_titles_expanded: bool,
-    groups: Vec<NestedGroupColumn>,
-}
-
-impl<'de> serde::Deserialize<'de> for NestedTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = RawNestedTable::deserialize(deserializer)?;
-        let table = Self { row_titles: raw.row_titles, row_titles_expanded: raw.row_titles_expanded, groups: raw.groups };
-        table.validate().map_err(serde::de::Error::custom)?;
-        Ok(table)
+validated_serde_struct! {
+    /// Archetype 8: Hierarchical two-level design (experimental groups -> biological units -> technical replicates).
+    pub struct NestedTable {
+        /// Optional per-row technical-replicate stub labels (`empty` or `len() == row_count()`).
+        pub row_titles: Vec<String>,
+        /// Whether the `Row Titles` stub column is visibly expanded in the spreadsheet UI.
+        pub row_titles_expanded: bool,
+        /// Ordered top-level experimental treatment groups.
+        pub groups: Vec<NestedGroupColumn>,
     }
+    validate = |table| table.validate();
 }
 
 impl NestedTable {

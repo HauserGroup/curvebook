@@ -644,20 +644,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         if insert_idx < existing_cols {
             remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols)?;
         } else {
-            let updated_ds = doc.data_sheet(id).cloned();
-            if let Some(updated_ds) = updated_ds {
-                let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
-                for g in &mut doc.graph_sheets {
-                    if g.spec.primary_source_sheet_id == *id
-                        && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
-                        && g.spec.series.len() == existing_cols
-                        && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
-                        && let Some(new_series) = default_spec.series.get(existing_cols..next_cols)
-                    {
-                        g.spec.series.extend(new_series.iter().cloned());
-                    }
-                }
-            }
+            extend_matching_graph_series(doc, id, existing_cols, next_cols);
         }
         Ok((insert_idx, title, next_cols))
     })?;
@@ -811,20 +798,7 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             apply_mv_insert_formula_rewrites(doc, id, rewrites);
         }
 
-        let updated_ds = doc.data_sheet(id).cloned();
-        if let Some(updated_ds) = updated_ds {
-            let default_spec = GraphSpec::default_for_data_sheet(&updated_ds);
-            for g in &mut doc.graph_sheets {
-                if g.spec.primary_source_sheet_id == *id
-                    && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
-                    && g.spec.series.len() == existing_cols
-                    && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
-                    && let Some(new_series) = default_spec.series.get(existing_cols..next_cols)
-                {
-                    g.spec.series.extend(new_series.iter().cloned());
-                }
-            }
-        }
+        extend_matching_graph_series(doc, id, existing_cols, next_cols);
         Ok((existing_cols, title, next_cols))
     })?;
     Ok(recalc.outcome(
@@ -838,6 +812,33 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             "column_count": new_col_count,
         }),
     ))
+}
+
+fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existing_cols: usize, next_cols: usize) {
+    let has_matching = doc.graph_sheets.iter().any(|g| {
+        g.spec.primary_source_sheet_id == *id
+            && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
+            && g.spec.series.len() == existing_cols
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+    });
+    if !has_matching {
+        return;
+    }
+    let Some(default_spec) = doc.data_sheet(id).map(GraphSpec::default_for_data_sheet) else {
+        return;
+    };
+    let Some(new_series) = default_spec.series.get(existing_cols..next_cols) else {
+        return;
+    };
+    for g in &mut doc.graph_sheets {
+        if g.spec.primary_source_sheet_id == *id
+            && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
+            && g.spec.series.len() == existing_cols
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+        {
+            g.spec.series.extend(new_series.iter().cloned());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

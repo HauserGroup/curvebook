@@ -1,0 +1,203 @@
+use curvebook_doc::{CellCoord, DataSheet, TableArchetype};
+
+use super::*;
+use crate::egui_shell::UiIntentOutcome;
+
+#[test]
+fn delta_ui_1_2_7_import_preview_plate_window_and_raw_filter() {
+    let mut csv = String::from("Label,C1,C2\n");
+    for i in 0..110 {
+        csv.push_str(&format!("Row{i},{i},{}\n", i * 2));
+    }
+    let mut st = ImportState {
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        raw_text: csv,
+        header_rows: 1,
+        has_row_titles: false,
+        ..ImportState::default()
+    };
+    let (vals, is_384) = st.extract_plate_values_for_editor().expect("plate extraction should succeed");
+    assert!(is_384);
+    assert_eq!(vals.len(), 384);
+    assert_eq!(vals[0], Some(0.0));
+    assert_eq!(vals[210], Some(105.0));
+    assert_eq!(vals[211], Some(210.0));
+    assert_eq!(vals[383], None);
+
+    st.skip_rows = 2;
+    st.row_filter.row_end = Some(5);
+    let prep = st.prepare_delimited_for_import().expect("delimited prepare must succeed");
+    assert_eq!(prep.raw_filter.row_window, Some((2, 5)));
+    assert!(prep.skipped_notices.iter().any(|n| n.contains("3..=6")), "1-based row window notice expected, got {:?}", prep.skipped_notices);
+}
+
+#[test]
+fn preview_and_unlinked_commit_slice_raw_window_before_blank_drop_and_gate_live_link() {
+    let dir = std::env::temp_dir().join(format!("cb_t1e3_blank_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let csv_path = dir.join("sample.csv");
+    let raw_csv = "Preamble1\nPreamble2\nA,B\n,\n10,20\n30,40\n50,60\n70,80\n";
+    std::fs::write(&csv_path, raw_csv).expect("write csv");
+
+    let mut st = ImportState {
+        file_path: csv_path.to_string_lossy().into_owned(),
+        file_name: String::from("sample.csv"),
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        raw_text: raw_csv.to_owned(),
+        skip_rows: 2,
+        header_rows: 1,
+        has_row_titles: false,
+        target_kind: Some(TableKind::Column),
+        is_live_link: true,
+        ..ImportState::default()
+    };
+    st.row_filter.row_end = Some(5);
+    st.reshape.skip_blank_rows = true;
+
+    assert!(!st.supports_live_link(), "skip_blank_rows differs from ImportLinkSpec::skip_contiguous_blanks and must gate live-link");
+    let prep = st.prepare_delimited_for_import().expect("prepare delimited");
+    assert_eq!(prep.filter.row_window, None, "transformed text must not be windowed a second time");
+    assert_eq!(prep.raw_filter.row_window, Some((2, 5)));
+    assert!(prep.skipped_notices.iter().any(|n| n.contains("3..=6.")), "expected 1-based notice 3..=6, got {:?}", prep.skipped_notices);
+
+    let preview = st.compute_preview();
+    assert!(preview.error.is_none(), "preview error: {:?}", preview.error);
+    let ptable = preview.table.expect("preview table");
+    assert_eq!(ptable.headers, vec!["A", "B"]);
+    assert_eq!(ptable.rows, vec![vec!["10", "20"], vec!["30", "40"]]);
+
+    let mut app = UiApp::new();
+    app.grid.import = st;
+    let outcome = commit_spreadsheet_import_preview(&mut app).expect("unlinked commit must succeed");
+    match outcome {
+        UiIntentOutcome::Engine { command_id, .. } => {
+            assert_eq!(command_id, "table.importCsv");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    let ds = app.document().data_sheets.last().expect("imported sheet");
+    assert!(ds.linked_regions.is_empty(), "live link must be gated off");
+    assert_eq!(ds.archetype.row_count(), 2, "raw rows 6..=7 must be excluded by row_end=5 before blank drop");
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.value.finite_f64()), Some(10.0));
+    assert_eq!(ds.cell(CellCoord::new(1, 1, 0)).and_then(|c| c.value.finite_f64()), Some(40.0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn transpose_with_row_window_matches_across_preview_unlinked_and_live_link() {
+    let dir = std::env::temp_dir().join(format!("cb_t1e3_transpose_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let csv_path = dir.join("transposed.csv");
+    let raw_csv = "Instrument Export\nGroupA,10,20\nGroupB,30,40\nGroupC,50,60\nGroupD,70,80\n";
+    std::fs::write(&csv_path, raw_csv).expect("write csv");
+
+    let mut st = ImportState {
+        file_path: csv_path.to_string_lossy().into_owned(),
+        file_name: String::from("transposed.csv"),
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        raw_text: raw_csv.to_owned(),
+        skip_rows: 1,
+        header_rows: 1,
+        has_row_titles: false,
+        target_kind: Some(TableKind::Column),
+        ..ImportState::default()
+    };
+    st.row_filter.row_end = Some(3);
+    st.reshape.kind = SpreadsheetReshapeKind::Transpose;
+
+    assert!(st.supports_live_link(), "pure Transpose + row_window should support live-link");
+    let prep = st.prepare_delimited_for_import().expect("prepare transpose");
+    assert_eq!(prep.filter.row_window, None);
+    assert_eq!(prep.raw_filter.row_window, Some((1, 3)));
+    assert!(prep.skipped_notices.iter().any(|n| n.contains("2..=4.")), "notices={:?}", prep.skipped_notices);
+
+    let preview = st.compute_preview();
+    let ptable = preview.table.expect("preview table");
+    assert_eq!(ptable.headers, vec!["GroupA", "GroupB", "GroupC"]);
+    assert_eq!(ptable.rows, vec![vec!["10", "30", "50"], vec!["20", "40", "60"]]);
+
+    let mut unlinked_app = UiApp::new();
+    unlinked_app.grid.import = st.clone();
+    commit_spreadsheet_import_preview(&mut unlinked_app).expect("unlinked transpose commit");
+    let unlinked_ds = unlinked_app.document().data_sheets.last().expect("unlinked sheet");
+
+    st.is_live_link = true;
+    let mut linked_app = UiApp::new();
+    linked_app.grid.import = st;
+    let linked_out = commit_spreadsheet_import_preview(&mut linked_app).expect("linked transpose commit");
+    match linked_out {
+        UiIntentOutcome::Engine { command_id, .. } => {
+            assert_eq!(command_id, "table.pasteLink");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    let linked_ds = linked_app.document().data_sheets.last().expect("linked sheet");
+    assert_eq!(linked_ds.linked_regions.len(), 1);
+
+    let titles = |ds: &DataSheet| match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
+        other => panic!("expected Column, got {other:?}"),
+    };
+    assert_eq!(titles(unlinked_ds), vec!["GroupA", "GroupB", "GroupC"]);
+    assert_eq!(titles(linked_ds), vec!["GroupA", "GroupB", "GroupC"]);
+    for r in 0..2 {
+        for c in 0..3 {
+            assert_eq!(
+                unlinked_ds.cell(CellCoord::new(r, c, 0)).and_then(|x| x.value.finite_f64()),
+                linked_ds.cell(CellCoord::new(r, c, 0)).and_then(|x| x.value.finite_f64()),
+                "cell parity mismatch at ({r}, {c})"
+            );
+        }
+    }
+    assert_eq!(unlinked_ds.archetype.row_count(), 2);
+    for r in 2..linked_ds.archetype.row_count() {
+        for c in 0..3 {
+            assert!(
+                linked_ds.cell(CellCoord::new(r, c, 0)).is_none_or(|x| x.value.is_empty()),
+                "unexpected non-empty trailing cell at ({r}, {c}): excluded GroupD leaked into live link"
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn transpose_with_col_window_row_match_or_decimate_gates_live_link_for_parity() {
+    let mut base = ImportState {
+        file_path: String::from("example.csv"),
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        raw_text: String::from("Group,A,B\nG1,1,2\nG2,3,4\n"),
+        header_rows: 1,
+        ..ImportState::default()
+    };
+    base.reshape.kind = SpreadsheetReshapeKind::Transpose;
+    assert!(base.supports_live_link());
+
+    let mut with_col = base.clone();
+    with_col.row_filter.col_start = Some(1);
+    assert!(!with_col.supports_live_link());
+
+    let mut with_match = base.clone();
+    with_match.row_filter.mode = SpreadsheetRowFilterMode::MatchColumnValue;
+    with_match.row_filter.column_index = 0;
+    with_match.row_filter.match_equals = String::from("1");
+    assert!(!with_match.supports_live_link());
+
+    let mut with_decimate = base.clone();
+    with_decimate.row_filter.decimate_every_k = Some(2);
+    assert!(!with_decimate.supports_live_link());
+
+    let mut std_match_and_decimate = base;
+    std_match_and_decimate.reshape.kind = SpreadsheetReshapeKind::StandardGrid;
+    std_match_and_decimate.row_filter.mode = SpreadsheetRowFilterMode::MatchColumnValue;
+    std_match_and_decimate.row_filter.column_index = 0;
+    std_match_and_decimate.row_filter.match_equals = String::from("1");
+    std_match_and_decimate.row_filter.decimate_every_k = Some(2);
+    assert!(!std_match_and_decimate.supports_live_link());
+}

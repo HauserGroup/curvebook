@@ -341,15 +341,34 @@ fn count_analysis_hooks(spec: &AnalysisSpec) -> usize {
     generic_hooks.saturating_add(power_info_hook)
 }
 
-/// Inspect project-wide metadata, sheet summaries, and optional focused sheet dependencies.
-///
-/// # Errors
-/// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `focus_sheet_id` does not exist in `doc`.
-pub fn inspect_project_summary(
+/// Maximum number of `InfoConstant` entries returned in an `InfoSheet` detail preview.
+pub const MAX_INFO_PREVIEW_CONSTANTS: usize = 256;
+
+/// Maximum UTF-8 byte length of `notes_markdown` returned in an `InfoSheet` detail preview.
+pub const MAX_INFO_PREVIEW_NOTES_BYTES: usize = 65_536;
+
+fn data_sheet_upstream_dep_strings(ds: &DataSheet) -> Vec<String> {
+    let mut deps: Vec<&str> = Vec::new();
+    if let Some(info_id) = &ds.info_sheet_id {
+        deps.push(info_id.as_str());
+    }
+    for region in &ds.linked_regions {
+        if let Some(up) = region.spec.source.upstream_sheet_id() {
+            deps.push(up.as_str());
+        }
+    }
+    deps.sort_unstable();
+    deps.dedup();
+    deps.into_iter().map(str::to_owned).collect()
+}
+
+fn inspect_project_summary_with_opts(
     doc: &ProjectDocument,
     dirty: bool,
     file_path: Option<&Path>,
     focus_sheet_id: Option<&SheetId>,
+    include_ds_deps: bool,
+    include_info_constants: bool,
 ) -> Result<ProjectInspectSummary, EngineError> {
     let focus = if let Some(focus_id) = focus_sheet_id {
         let section = doc
@@ -375,7 +394,7 @@ pub fn inspect_project_summary(
             allocated_cells: ds.archetype.allocated_cell_slots(),
             info_sheet_id: ds.info_sheet_id.as_ref().map(|id| id.as_str().to_owned()),
             linked_regions: ds.linked_regions.len(),
-            upstream_dependencies: doc.upstream_dependencies(&ds.id).into_iter().map(|id| id.as_str().to_owned()).collect(),
+            upstream_dependencies: if include_ds_deps { data_sheet_upstream_dep_strings(ds) } else { Vec::new() },
         })
         .collect();
 
@@ -387,7 +406,7 @@ pub fn inspect_project_summary(
             title: info.title.clone(),
             notes_len: info.notes_markdown.len(),
             linked_data_sheets: info.linked_data_sheets.iter().map(|id| id.as_str().to_owned()).collect(),
-            constants: info.constants.clone(),
+            constants: if include_info_constants { info.constants.clone() } else { Vec::new() },
         })
         .collect();
 
@@ -455,6 +474,33 @@ pub fn inspect_project_summary(
     })
 }
 
+/// Inspect project-wide metadata, sheet summaries, and optional focused sheet dependencies.
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `focus_sheet_id` does not exist in `doc`.
+pub fn inspect_project_summary(
+    doc: &ProjectDocument,
+    dirty: bool,
+    file_path: Option<&Path>,
+    focus_sheet_id: Option<&SheetId>,
+) -> Result<ProjectInspectSummary, EngineError> {
+    inspect_project_summary_with_opts(doc, dirty, file_path, focus_sheet_id, true, true)
+}
+
+/// Lightweight `project.inspect` JSON projection that skips `DataSheet` upstream-dependency lists
+/// not emitted by [`ProjectInspectSummary::to_project_inspect_json`].
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `focus_sheet_id` does not exist in `doc`.
+pub(crate) fn inspect_project_json_lightweight(
+    doc: &ProjectDocument,
+    dirty: bool,
+    file_path: Option<&Path>,
+    focus_sheet_id: Option<&SheetId>,
+) -> Result<Value, EngineError> {
+    Ok(inspect_project_summary_with_opts(doc, dirty, file_path, focus_sheet_id, false, true)?.to_project_inspect_json())
+}
+
 /// Inspect either a single sheet detail payload or the live-control `doc.inspect` project summary.
 ///
 /// # Errors
@@ -470,7 +516,17 @@ pub fn inspect_document_control_json(
     if let Some(id) = sheet_id {
         return inspect_sheet_detail(doc, id, include_cells);
     }
-    Ok(inspect_project_summary(doc, dirty, file_path, None)?.to_doc_inspect_json())
+    let mut summary = inspect_project_summary_with_opts(doc, dirty, file_path, None, false, false)?;
+    let mut val = summary.to_doc_inspect_json();
+    if let Some(arr) = val.get_mut("info_sheets").and_then(Value::as_array_mut) {
+        for (entry, info) in arr.iter_mut().zip(&doc.info_sheets) {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert(String::from("constants"), json!(info.constants.len()));
+            }
+        }
+    }
+    let _ = &mut summary;
+    Ok(val)
 }
 
 /// Inspect a single sheet in detail (including optional CSV preview, tabs, checklist, or specs).
@@ -518,8 +574,17 @@ pub fn inspect_sheet_detail(doc: &ProjectDocument, sheet_id: &SheetId, include_c
                 "upstream_dependencies": deps,
             });
             if include_cells && let Some(obj) = val.as_object_mut() {
-                obj.insert(String::from("constants_entries"), serde_json::to_value(&info.constants).unwrap_or(Value::Null));
-                obj.insert(String::from("notes_markdown"), Value::String(info.notes_markdown.clone()));
+                let (constants_preview, constants_truncated) = slice_preview_vec(&info.constants, MAX_INFO_PREVIEW_CONSTANTS);
+                let notes_truncated = info.notes_markdown.len() > MAX_INFO_PREVIEW_NOTES_BYTES;
+                let notes_preview = if notes_truncated {
+                    curvebook_doc::truncate_utf8_to_bytes(&info.notes_markdown, MAX_INFO_PREVIEW_NOTES_BYTES).to_owned()
+                } else {
+                    info.notes_markdown.clone()
+                };
+                obj.insert(String::from("constants_entries"), serde_json::to_value(&constants_preview).unwrap_or(Value::Null));
+                obj.insert(String::from("constants_truncated"), Value::Bool(constants_truncated));
+                obj.insert(String::from("notes_markdown"), Value::String(notes_preview));
+                obj.insert(String::from("notes_truncated"), Value::Bool(notes_truncated));
             }
             val
         }),
@@ -755,6 +820,33 @@ pub fn build_csv_preview(ds: &DataSheet) -> Result<(String, bool), EngineError> 
     build_csv_preview_with_limit(ds, MAX_CSV_PREVIEW_ROWS)
 }
 
+fn estimate_row_csv_bytes(arch: &TableArchetype, row: usize) -> usize {
+    let cell_bytes = |cell: &curvebook_doc::Cell| -> usize {
+        match &cell.value {
+            curvebook_doc::CellValue::Empty => 1,
+            curvebook_doc::CellValue::Number(_) => 8,
+            curvebook_doc::CellValue::Text(s) => s.len().saturating_add(2),
+        }
+    };
+    let cols_bytes = |cols: &[curvebook_doc::DataSetColumn]| -> usize {
+        cols.iter().filter_map(|c| c.cells.get(row)).flat_map(|r| r.iter()).map(cell_bytes).sum::<usize>()
+    };
+    let body = match arch {
+        TableArchetype::Xy(t) => {
+            let x_b: usize = t.x_cells.get(row).map_or(0, |r| r.iter().map(cell_bytes).sum());
+            x_b.saturating_add(cols_bytes(&t.data_sets))
+        }
+        TableArchetype::Column(t) => cols_bytes(&t.data_sets),
+        TableArchetype::Grouped(t) => cols_bytes(&t.data_sets),
+        TableArchetype::Contingency(t) => cols_bytes(&t.data_sets),
+        TableArchetype::Survival(t) => t.times.get(row).map_or(0, cell_bytes).saturating_add(cols_bytes(&t.cohorts)),
+        TableArchetype::PartsOfWhole(t) => cols_bytes(&t.data_sets),
+        TableArchetype::MultipleVariables(t) => t.variables.iter().filter_map(|v| v.cells.get(row)).map(cell_bytes).sum(),
+        TableArchetype::Nested(t) => t.groups.iter().filter_map(|g| g.cells.get(row)).flat_map(|r| r.iter()).map(cell_bytes).sum(),
+    };
+    body.saturating_add(2)
+}
+
 /// Render a bounded CSV preview capped at `max_rows` (clamped to `1..=MAX_CSV_PREVIEW_ROWS`) and
 /// [`MAX_CSV_PREVIEW_BYTES`] bytes along with a truncation flag.
 ///
@@ -764,9 +856,21 @@ pub fn build_csv_preview_with_limit(ds: &DataSheet, max_rows: usize) -> Result<(
     let capped_rows = max_rows.clamp_or_lo(1, MAX_CSV_PREVIEW_ROWS);
     ds.archetype.validate().map_err(map_preview_err)?;
     let row_count = ds.archetype.row_count();
-    let row_truncated = row_count > capped_rows;
+    let initial_row_limit = capped_rows.min(row_count);
+    let mut row_limit = initial_row_limit;
+    let mut est_bytes = 0usize;
+    let mut pre_byte_truncated = false;
+    for r in 0..initial_row_limit {
+        est_bytes = est_bytes.saturating_add(estimate_row_csv_bytes(&ds.archetype, r));
+        if est_bytes > MAX_CSV_PREVIEW_BYTES {
+            row_limit = r.saturating_add(1);
+            pre_byte_truncated = row_limit < row_count;
+            break;
+        }
+    }
+    let row_truncated = row_count > row_limit;
     let raw_csv = if row_truncated {
-        let sliced = slice_archetype_rows(&ds.archetype, capped_rows);
+        let sliced = slice_archetype_rows(&ds.archetype, row_limit);
         let preview_ds = DataSheet::new(ds.id.clone(), ds.title.clone(), sliced).map_err(map_preview_err)?;
         export_datasheet_to_csv(&preview_ds, &CsvOptions::csv())
     } else {
@@ -774,7 +878,7 @@ pub fn build_csv_preview_with_limit(ds: &DataSheet, max_rows: usize) -> Result<(
     }
     .map_err(map_preview_err)?;
     let (capped, byte_truncated) = truncate_csv_bytes(raw_csv, MAX_CSV_PREVIEW_BYTES);
-    Ok((capped, row_truncated || byte_truncated))
+    Ok((capped, row_truncated || pre_byte_truncated || byte_truncated))
 }
 
 /// Slice up to `limit` cloned items from `items`, returning `(sliced, was_truncated)`.

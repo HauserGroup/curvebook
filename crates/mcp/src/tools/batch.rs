@@ -313,21 +313,31 @@ pub(super) fn build_atomic_failure_result_from_payload(
 
 pub(super) fn build_non_atomic_failure_result(idx: usize, command_id: String, err: &EngineError, mut outcomes: Vec<Value>) -> ToolCallResult {
     let err_payload = StructuredErrorPayload::from_engine_error(err);
-    let mut extra = Map::new();
-    extra.insert(String::from("failed_index"), json!(idx));
-    extra.insert(String::from("failed_command_id"), json!(command_id));
-    extra.insert(String::from("error"), json!(err.message()));
-    outcomes.push(json!({
+    let failed_entry = json!({
         "index": idx,
         "ok": false,
         "command_id": command_id,
         "error": err.message(),
         "code": err.code,
-    }));
-    extra.insert(String::from("atomic"), json!(false));
-    extra.insert(String::from("completed"), json!(idx));
-    extra.insert(String::from("results"), Value::Array(outcomes));
-    errors::result_from_payload_with_extra(&err_payload, extra)
+    });
+    let make_result = |results: Vec<Value>| {
+        let mut extra = Map::new();
+        extra.insert(String::from("failed_index"), json!(idx));
+        extra.insert(String::from("failed_command_id"), json!(command_id));
+        extra.insert(String::from("error"), json!(err.message()));
+        extra.insert(String::from("atomic"), json!(false));
+        extra.insert(String::from("completed"), json!(idx));
+        extra.insert(String::from("results"), Value::Array(results));
+        errors::result_from_payload_with_extra(&err_payload, extra)
+    };
+    outcomes.push(failed_entry.clone());
+    let res = make_result(outcomes);
+    if serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some() {
+        return res;
+    }
+    // `CB-608`: Fall back to compact failure payload when accumulated outcomes would overflow
+    // the MCP transport wire limit.
+    make_result(vec![failed_entry])
 }
 
 pub(super) fn format_command_outcome_json(outcome: &CommandOutcome, dirty: bool) -> Value {
@@ -344,4 +354,32 @@ pub(super) fn format_command_outcome_json(outcome: &CommandOutcome, dirty: bool)
         map.insert(String::from("warnings"), json!(outcome.warnings));
     }
     payload
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::EngineError;
+    use serde_json::{Value, json};
+
+    use super::build_non_atomic_failure_result;
+    use crate::tools::{MAX_TOOL_RESULT_WIRE_BYTES, serialized_json_len_bounded};
+
+    #[test]
+    fn cb_608_non_atomic_failure_caps_oversized_wire_payload() {
+        // Construct outcomes whose double-serialized wire representation exceeds MAX_TOOL_RESULT_WIRE_BYTES.
+        let big = "\"".repeat(3 * 1024 * 1024);
+        let outcomes = vec![json!({ "index": 0, "ok": true, "outcome": { "payload": big } })];
+        let err = EngineError::with_code(ErrorCode::BadInput, "step 1 failed");
+        let res = build_non_atomic_failure_result(1, String::from("table.create"), &err, outcomes);
+        assert!(res.is_error);
+        assert!(
+            serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some(),
+            "compact fallback failure payload must fit within MAX_TOOL_RESULT_WIRE_BYTES"
+        );
+        let sc = res.structured_content.as_ref().and_then(Value::as_object);
+        assert_eq!(sc.and_then(|o| o.get("failed_index")), Some(&json!(1)));
+        assert_eq!(sc.and_then(|o| o.get("completed")), Some(&json!(1)));
+        assert_eq!(sc.and_then(|o| o.get("results")).and_then(Value::as_array).map(Vec::len), Some(1));
+    }
 }

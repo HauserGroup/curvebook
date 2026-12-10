@@ -317,10 +317,11 @@ fn issue_80_zero_sheet_compressed_archive_limit_refused_by_validator() {
         rng_state ^= rng_state << 17;
         rng_state
     };
-    // 54,000 constants * 3,600 high-entropy 6-bit chars (~196 MB compact JSON < 256 MiB
-    // uncompressed, ~147 MB Deflate-compressed > 128 MiB = MAX_ARCHIVE_FILE_BYTES).
-    const CONST_COUNT: usize = 54_000;
-    const VALUE_LEN: usize = 3_600;
+    // 3,600 constants * 54,000 high-entropy 6-bit chars (~196 MB compact JSON < 256 MiB
+    // uncompressed, ~147 MB Deflate-compressed > 128 MiB = MAX_ARCHIVE_FILE_BYTES,
+    // staying within MAX_INFO_CONSTANTS and MAX_INFO_CONSTANT_TEXT_BYTES).
+    const CONST_COUNT: usize = 3_600;
+    const VALUE_LEN: usize = 54_000;
     info.constants.reserve(CONST_COUNT);
     for idx in 0..CONST_COUNT {
         let mut val = String::with_capacity(VALUE_LEN);

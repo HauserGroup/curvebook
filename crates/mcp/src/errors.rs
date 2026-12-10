@@ -5,7 +5,7 @@ use curvebook_engine::EngineError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::tools::{ContentBlock, ToolCallError, ToolCallResult};
+use crate::tools::{ContentBlock, ToolCallResult};
 
 /// Canonical structured error payload serialized inside MCP `isError: true` responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,12 +142,4 @@ pub fn result_from_error_message(message: String) -> ToolCallResult {
         return ToolCallResult { content: vec![ContentBlock::Text { text: message }], is_error: true, structured_content: Some(parsed) };
     }
     result_from_payload(&StructuredErrorPayload::from_message(message))
-}
-
-/// Convert a [`ToolCallError`] execution failure into `Ok(ToolCallResult)` when surfacing domain errors.
-pub fn execution_err_to_result(err: ToolCallError) -> Result<ToolCallResult, ToolCallError> {
-    match err {
-        ToolCallError::Execution(msg) => Ok(result_from_error_message(msg)),
-        other => Err(other),
-    }
 }

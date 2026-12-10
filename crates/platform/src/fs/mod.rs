@@ -17,7 +17,7 @@ pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_
 pub use self::locks::{PathWriteLockGuard, acquire_path_write_lock};
 #[cfg(all(test, unix))]
 use self::locks::{acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_unix_write_lock_dir_with_env, target_write_lock_key};
-pub(crate) use self::read::is_unix_eloop;
+pub use self::read::is_unix_eloop;
 use self::read::open_nonblocking_regular_file;
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::read::validate_regular_file_meta;
@@ -26,12 +26,12 @@ pub use self::read::{
     read_regular_file_bytes_with_fingerprint, read_regular_file_bytes_with_fingerprint_if_exists, read_regular_file_utf8,
 };
 #[cfg(unix)]
-pub(crate) use self::read::{unix_o_nofollow, unix_o_nonblock};
-pub use self::sweep::sweep_stale_temp_files;
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::sweep::{is_pid_alive, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid};
+pub use self::read::{unix_o_nofollow, unix_o_nonblock};
+pub use self::sweep::{is_pid_alive, sweep_stale_temp_files};
 #[cfg(test)]
 use self::sweep::{parse_sibling_temp_name, should_run_auto_sweep_at, sweep_stale_temp_files_inner, sweep_stale_temp_files_with};
+#[cfg(any(test, feature = "confined-fs"))]
+pub(crate) use self::sweep::{should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid};
 
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read};
