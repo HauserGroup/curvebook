@@ -161,7 +161,6 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::SetEditParamsDraft { .. }
         | UiIntent::SetEditParamsActiveTab { .. }
         | UiIntent::SetEditParamsConfidence { .. }
-        | UiIntent::SaveEditParamsAsDefault
         | UiIntent::SelectRetargetSource { .. }
         | UiIntent::SelectHookConstant { .. }
         | UiIntent::UnlinkHookConstant
@@ -449,9 +448,6 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
                 spec.confidence_level = level;
             }
-        }
-        UiIntent::SaveEditParamsAsDefault => {
-            dialog_actions::save_edit_params_as_default(app);
         }
         UiIntent::SelectRetargetSource { target_data_sheet_id } => {
             app.canvas_dialogs.change_data.selected_target_id = Some(target_data_sheet_id);

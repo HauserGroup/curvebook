@@ -178,7 +178,6 @@ pub struct FitModalEguiState {
     pub lower_bound_drafts: BTreeMap<String, String>,
     pub upper_bound_drafts: BTreeMap<String, String>,
     pub constant_drafts: BTreeMap<String, String>,
-    pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,

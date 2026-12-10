@@ -588,7 +588,6 @@ pub fn render_stat_params_modal(
             active_tab: crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default(),
             open_session_sheet_id: state.open_session_sheet_id.clone(),
             show_method_reference: state.show_method_reference,
-            method_saved_as_default: state.method_saved_as_default,
             custom_title_draft: state.custom_title_draft.clone(),
             ..Default::default()
         };
@@ -596,7 +595,6 @@ pub fn render_stat_params_modal(
         state.active_tab = anova_state.active_tab.slug().to_owned();
         state.open_session_sheet_id = anova_state.open_session_sheet_id;
         state.show_method_reference = anova_state.show_method_reference;
-        state.method_saved_as_default = anova_state.method_saved_as_default;
         state.custom_title_draft = anova_state.custom_title_draft;
         state.last_resolved_banner.clone_from(&rep.resolved_test_banner);
         return StatsModalFrameReport {
@@ -634,9 +632,6 @@ pub fn render_stat_params_modal(
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
             }
             effective_spec = applied;
-            state.method_saved_as_default = true;
-        } else {
-            state.method_saved_as_default = state.saved_defaults.iter().any(|saved| super::saved_default_matches_spec(doc, spec, saved));
         }
         if let AnalysisKind::LinearRegression(lin) = &effective_spec.kind {
             let (lo, hi) = lin.x_range_filter.unwrap_or_default();
@@ -654,7 +649,6 @@ pub fn render_stat_params_modal(
         }
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
     } else {
-        state.method_saved_as_default = state.saved_defaults.iter().any(|saved| super::saved_default_matches_spec(doc, spec, saved));
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();
         }

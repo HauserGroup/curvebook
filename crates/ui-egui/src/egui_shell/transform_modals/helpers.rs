@@ -71,14 +71,12 @@ pub(super) fn modal_checkbox(
     ui: &mut Ui,
     meta: &mut FrameInspectMeta,
     wid: &str,
-    _inspect_lbl: &str,
     box_lbl: &str,
     checked: &mut bool,
-    enabled: bool,
+    enablement: &ControlEnablement,
 ) -> CheckboxResponse {
     let tokens = Tokens::get(ui.ctx());
-    let enablement = if enabled { ControlEnablement::enabled() } else { ControlEnablement::disabled("Unavailable for current selection.") };
-    let changed = FormCtx::modal(ui, &tokens, meta).modal_checkbox(wid, box_lbl, *checked, &enablement);
+    let changed = FormCtx::modal(ui, &tokens, meta).modal_checkbox(wid, box_lbl, *checked, enablement);
     if changed {
         *checked = !*checked;
     }

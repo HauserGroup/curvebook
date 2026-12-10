@@ -629,12 +629,28 @@ fn render_export_dimensions_section(
     });
 }
 
+fn export_supports_grayscale(format: ExportFigureFormat) -> bool {
+    matches!(format, ExportFigureFormat::Pdf | ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg)
+}
+
+/// Color-space slug the export actually uses for `ef.format` (mirrors the color-space row's selection).
+fn effective_export_color_space(ef: &crate::dialogs_canvas::ExportFigureState) -> &'static str {
+    if ef.format == ExportFigureFormat::Pdf && ef.color_space == "CMYK-Proof" {
+        "cmyk"
+    } else if export_supports_grayscale(ef.format) && ef.color_space.eq_ignore_ascii_case("grayscale") {
+        "gray"
+    } else {
+        "srgb"
+    }
+}
+
 fn count_export_more_modifications(ef: &crate::dialogs_canvas::ExportFigureState) -> usize {
     let mut count = 0;
     if ef.format == ExportFigureFormat::Emf {
         count += 1;
     }
-    if !ef.color_space.is_empty() && !ef.color_space.eq_ignore_ascii_case("srgb") {
+    // Count only a color space the current format honours; the row shows sRGB otherwise.
+    if effective_export_color_space(ef) != "srgb" {
         count += 1;
     }
     if ef.open_folder_after_export {
@@ -709,8 +725,8 @@ fn render_export_appearance_and_defaults_section(
 
             ui.add_space(tokens.metrics.space_xs);
             let is_pdf_export = ef.format == ExportFigureFormat::Pdf;
-            let supports_grayscale =
-                matches!(ef.format, ExportFigureFormat::Pdf | ExportFigureFormat::Png | ExportFigureFormat::Tiff(_) | ExportFigureFormat::Jpg);
+            let supports_grayscale = export_supports_grayscale(ef.format);
+            let effective_cs = effective_export_color_space(ef);
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr(locale, "w5.export.colorspace"));
                 for (slug, lbl, val) in [
@@ -731,14 +747,7 @@ fn render_export_appearance_and_defaults_section(
                         "p3" => Some("Display-P3 color space is not yet supported"),
                         _ => None,
                     };
-                    let cs_selected = if is_pdf_export && ef.color_space == "CMYK-Proof" {
-                        slug == "cmyk"
-                    } else if supports_grayscale && ef.color_space.eq_ignore_ascii_case("grayscale") {
-                        slug == "gray"
-                    } else {
-                        let _ = val;
-                        slug == "srgb"
-                    };
+                    let cs_selected = slug == effective_cs;
                     if export_toggle_button(
                         ui,
                         tokens,

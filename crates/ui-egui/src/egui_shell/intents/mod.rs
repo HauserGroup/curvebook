@@ -425,7 +425,6 @@ pub enum UiIntent {
     SetEditParamsConfidence {
         level: ConfidenceLevel,
     },
-    SaveEditParamsAsDefault,
     SelectRetargetSource {
         target_data_sheet_id: SheetId,
     },
@@ -1047,7 +1046,6 @@ impl UiIntent {
             | Self::SetEditParamsDraft { .. }
             | Self::SetEditParamsActiveTab { .. }
             | Self::SetEditParamsConfidence { .. }
-            | Self::SaveEditParamsAsDefault
             | Self::SelectRetargetSource { .. }
             | Self::SelectHookConstant { .. }
             | Self::UnlinkHookConstant

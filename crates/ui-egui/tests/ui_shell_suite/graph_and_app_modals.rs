@@ -2464,6 +2464,20 @@ fn export_figure_modal_gates_unsupported_vector_dimensions_and_color_spaces() ->
             assert!(!widget_enabled(&driver, wid)?, "`{wid}` disabled for {fmt_wid}");
         }
     }
+
+    // A stored color space the current format cannot use is shown as sRGB, so it is not counted as modified.
+    let mut cs_drv = make_export_driver("gs-exp")?;
+    cs_drv.click_widget_id("export.more_options_toggle")?;
+    cs_drv.click_widget_id("export.fmt.pdf")?;
+    cs_drv.click_widget_id("export.cs.cmyk")?;
+    cs_drv.click_widget_id("export.more_options_toggle")?;
+    let more_modified = |drv: &EguiHumanPathDriver<'static, ShellTestState>| -> Result<Value, String> {
+        let node = drv.frame_meta().find_by_widget_id("export.more_options_toggle").ok_or("missing export.more_options_toggle")?;
+        Ok(node.value.as_ref().and_then(|v| v.get("modified")).cloned().unwrap_or(Value::Null))
+    };
+    assert_eq!(more_modified(&cs_drv)?, json!(1), "CMYK on PDF counts as modified");
+    cs_drv.click_widget_id("export.fmt.png")?;
+    assert_eq!(more_modified(&cs_drv)?, json!(0), "CMYK is not applied to PNG, so nothing hidden is modified");
     driver.click_widget_id("modal.ok")?;
     assert_eq!((&driver.state().last_intent_error, &driver.state().app.canvas_dialogs.active_dialog), (&None, &ActiveDialog::None));
     Ok(())

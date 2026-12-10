@@ -4406,7 +4406,18 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none(), "Save as Default footer button must be removed");
     drv.click_widget_id("modal.cancel")?;
 
-    // 2. Open create on col-b with distinct selected_data_sets and custom_title -> clean built-in UnpairedT default.
+    // 2. Saved defaults still apply (persisted descriptive defaults share this path): seed a WelchT default
+    //    bound to col-a, then open create on col-b with distinct selected_data_sets and custom_title ->
+    //    only the method applies; table bindings and title must not leak.
+    let mut saved_tg = AnalysisSpec::new(
+        "Saved From A",
+        col_a.clone(),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    saved_tg.selected_data_sets = vec![0, 1];
+    saved_tg.custom_title = Some(String::from("Title From A"));
+    drv.state_mut().app.egui_views.stats_modals.saved_defaults.push(saved_tg);
     let mut tg_b = AnalysisSpec::new("Cohort B Stats", col_b.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     tg_b.id = SheetId::new("pending-tg-b");
     tg_b.selected_data_sets = vec![1, 3];
@@ -4415,11 +4426,19 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
     drv.state_mut().app.canvas_dialogs.open_edit_parameters_for_create(&snap_b, tg_b, None);
     sync_app_to_driver(&mut drv);
     let draft_b = drv.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("missing draft_b")?;
-    assert_eq!(draft_b.source_sheet_id.as_ref(), Some(&col_b));
-    assert_eq!(draft_b.selected_data_sets, vec![1, 3]);
-    assert_eq!(draft_b.custom_title.as_deref(), Some("Cohort B Custom"));
-    assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::UnpairedT));
+    assert_eq!(draft_b.source_sheet_id.as_ref(), Some(&col_b), "source_sheet_id must NOT leak from saved default");
+    assert_eq!(draft_b.selected_data_sets, vec![1, 3], "selected_data_sets must NOT leak from saved default");
+    assert_eq!(draft_b.custom_title.as_deref(), Some("Cohort B Custom"), "custom_title must NOT leak from saved default");
+    assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::WelchT));
     drv.click_widget_id("modal.cancel")?;
+
+    // 2b. Replacing the persisted descriptive default keeps one saved default per kind and leaves others alone.
+    for _ in 0..2 {
+        drv.state_mut().app.set_saved_descriptive_default(Some(curvebook_doc::DescriptiveSpec::default()));
+    }
+    let saved = &drv.state().app.egui_views.stats_modals.saved_defaults;
+    assert_eq!(saved.iter().filter(|d| matches!(d.kind, AnalysisKind::DescriptiveStats(_))).count(), 1, "one descriptive default");
+    assert_eq!(saved.iter().filter(|d| matches!(d.kind, AnalysisKind::TwoGroupComparison(_))).count(), 1, "two-group default kept");
 
     // 3. Edit an existing ResultSheet -> no Save as Default button rendered in edit mode either.
     open_edit_params_driver(&mut drv, &SheetId::new("res-a"))?;
@@ -4532,6 +4551,16 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
     fit_drv.click_widget_id("fit.output.advanced_toggle")?;
     assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "expanding Output Advanced must reveal cov_tab");
     fit_drv.click_widget_id("fit.out.cov_tab")?;
+    // Identifiability can be turned on and back off from the segmented row.
+    let ident_of =
+        |drv: &EguiHumanPathDriver<'static, ShellTestState>| match drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
+            Some(AnalysisKind::NonlinearRegression(nl)) => Some((nl.effective_identifiability_mode(), nl.identify_unstable_parameters)),
+            _ => None,
+        };
+    fit_drv.click_widget_id("fit.ident.unstable")?;
+    assert_eq!(ident_of(&fit_drv), Some((Some(curvebook_doc::IdentifiabilityMode::IdentifyUnstableParameters), true)));
+    fit_drv.click_widget_id("fit.ident.off")?;
+    assert_eq!(ident_of(&fit_drv), Some((None, false)), "Off must clear identifiability diagnostics");
     fit_drv.click_widget_id("fit.output.advanced_toggle")?;
     let collapsed_out = fit_drv.frame_meta().find_by_widget_id("fit.output.advanced_toggle").ok_or("missing output toggle")?;
     assert!(collapsed_out.label.contains("1 modified"), "expected modified badge on collapsed Output Advanced, got `{}`", collapsed_out.label);

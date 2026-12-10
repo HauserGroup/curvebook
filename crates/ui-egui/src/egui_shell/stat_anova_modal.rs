@@ -102,7 +102,6 @@ pub struct AnovaModalEguiState {
     pub confidence_percent_draft: f64,
     pub show_method_reference: bool,
     pub last_resolved_banner: String,
-    pub method_saved_as_default: bool,
     pub saved_default_spec: Option<AnalysisSpec>,
     pub open_session_sheet_id: Option<String>,
     pub selected_pairs_filter: String,
@@ -118,7 +117,6 @@ impl Default for AnovaModalEguiState {
             confidence_percent_draft: 95.0,
             show_method_reference: false,
             last_resolved_banner: String::new(),
-            method_saved_as_default: false,
             saved_default_spec: None,
             open_session_sheet_id: None,
             selected_pairs_filter: String::new(),
@@ -493,18 +491,11 @@ fn sync_modal_state_from_app(
             if applied != *spec {
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
             }
-            state.method_saved_as_default = true;
-        } else {
-            state.method_saved_as_default =
-                state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
         }
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
             state.active_tab =
                 if !ep.paired_or_matched && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
         }
-    } else {
-        state.method_saved_as_default =
-            state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
     }
 
     let prev_ep_tab: Option<String> = ctx.data(|d| d.get_temp(key_last_ep_tab));
@@ -1018,11 +1009,12 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
     modal_clipped_text(form, "edit.rm.block_info", "label", &info, 11.5, form.tokens.text_muted, true);
 }
 
+/// `true` when `method` lives only in the collapsed "More methods" list, so the disclosure must
+/// open on reopen and count it as modified. `None` is listed there too, so it counts.
 fn is_non_default_secondary_post_hoc_method(method: MultiplicityMethod) -> bool {
     !matches!(
         method,
-        MultiplicityMethod::None
-            | MultiplicityMethod::TukeyHsd
+        MultiplicityMethod::TukeyHsd
             | MultiplicityMethod::Dunnett { .. }
             | MultiplicityMethod::DunnRankSum
             | MultiplicityMethod::HolmSidak

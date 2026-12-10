@@ -245,28 +245,29 @@ fn render_fit_identifiability_and_flags_controls(
     form.section_title(tr(locale, "fit.ident.heading"));
     let eff_ident = nl.effective_identifiability_mode();
     if let Some(mode) = form.segmented_row([
+        SegmentItem::new("fit.ident.off", tr(locale, "fit.ident.off"), None, eff_ident.is_none()),
         SegmentItem::new(
             "fit.ident.unstable",
             tr(locale, "fit.ident.unstable"),
-            IdentifiabilityMode::IdentifyUnstableParameters,
+            Some(IdentifiabilityMode::IdentifyUnstableParameters),
             eff_ident == Some(IdentifiabilityMode::IdentifyUnstableParameters),
         ),
         SegmentItem::new(
             "fit.ident.ambiguous",
             tr(locale, "fit.ident.ambiguous"),
-            IdentifiabilityMode::IdentifyAmbiguousFits,
+            Some(IdentifiabilityMode::IdentifyAmbiguousFits),
             eff_ident == Some(IdentifiabilityMode::IdentifyAmbiguousFits),
         ),
         SegmentItem::new(
             "fit.ident.report_all",
             tr(locale, "fit.ident.report_all"),
-            IdentifiabilityMode::ReportAll,
+            Some(IdentifiabilityMode::ReportAll),
             eff_ident == Some(IdentifiabilityMode::ReportAll),
         ),
     ]) {
         edit_fit_draft(spec, intents, |fit| {
-            fit.identifiability_mode = Some(mode);
-            fit.identify_unstable_parameters = mode == IdentifiabilityMode::IdentifyUnstableParameters;
+            fit.identifiability_mode = mode;
+            fit.identify_unstable_parameters = mode == Some(IdentifiabilityMode::IdentifyUnstableParameters);
         });
     }
 

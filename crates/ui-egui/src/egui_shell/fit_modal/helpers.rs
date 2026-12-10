@@ -144,12 +144,9 @@ pub(super) fn sync_fit_modal_state(
             if applied != *spec {
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
             }
-            state.method_saved_as_default = true;
             applied_holder = Some(applied);
             if let Some(AnalysisKind::NonlinearRegression(applied_nl)) = applied_holder.as_ref().map(|a| &a.kind) { applied_nl } else { nl }
         } else {
-            state.method_saved_as_default =
-                state.saved_default_spec.as_ref().is_some_and(|saved| crate::egui_shell::stats_modals::saved_default_matches_spec(doc, spec, saved));
             nl
         };
         state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
@@ -185,13 +182,6 @@ pub(super) fn sync_fit_modal_state(
                 state.upper_bound_drafts.insert(rule.name.clone(), format_fit_number(hi, preset));
             }
         }
-    } else {
-        state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
-            saved.kind == spec.kind
-                && saved.confidence_level == spec.confidence_level
-                && saved.p_value_format == spec.p_value_format
-                && saved.show_significance_stars == spec.show_significance_stars
-        });
     }
 }
 

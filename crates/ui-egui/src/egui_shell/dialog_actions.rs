@@ -73,7 +73,6 @@ fn try_execute_internal_modal_action(app: &mut UiApp, action: &str) -> Result<Op
         "__import_wizard_commit" => crate::import_state::commit_import(app, crate::import_state::ImportCommitMode::Wizard).map(Some),
         "__import_project_mode_replace" => commit_import_project_mode_action(app, false).map(Some),
         "__import_project_mode_merge" => commit_import_project_mode_action(app, true).map(Some),
-        "__save_edit_params_default" => Ok(Some(commit_save_edit_params_default_action(app))),
         "__system_print_dialog" => commit_system_print_dialog_action(app).map(Some),
         _ => Ok(None),
     }
@@ -144,43 +143,6 @@ fn commit_import_project_mode_action(app: &mut UiApp, merge: bool) -> Result<Val
     let source_label = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
     app.record_import_warnings(exec_cmd, source_label, &out);
     Ok(json!({ "action": "ok", "command_id": exec_cmd, "merge": merge, "closed": true, "mutated": out.mutated, "payload": out.payload }))
-}
-
-pub(crate) fn save_edit_params_as_default(app: &mut UiApp) {
-    sync_edit_params_text_buffers(app);
-    let _ = crate::dialogs_canvas::sync_fit_parameter_inputs(app);
-    if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
-        match &mut spec.kind {
-            AnalysisKind::OneWayAnova(_) => {
-                app.egui_views.anova_modal.saved_default_spec = Some(spec.clone());
-                app.egui_views.anova_modal.method_saved_as_default = true;
-            }
-            AnalysisKind::NonlinearRegression(_) => {
-                app.egui_views.fit_modal.saved_default_spec = Some(spec.clone());
-                app.egui_views.fit_modal.method_saved_as_default = true;
-            }
-            AnalysisKind::DescriptiveStats(desc) => {
-                desc.save_as_default = false;
-                if !desc.normality_only {
-                    app.set_saved_descriptive_default(Some(desc.clone()));
-                }
-            }
-            _ => {}
-        }
-        let key = super::stats_modals::saved_default_kind_key(&spec.kind);
-        app.egui_views.stats_modals.saved_defaults.retain(|d| super::stats_modals::saved_default_kind_key(&d.kind) != key);
-        app.egui_views.stats_modals.saved_defaults.push(spec);
-        app.egui_views.stats_modals.method_saved_as_default = true;
-    } else {
-        app.egui_views.anova_modal.method_saved_as_default = true;
-        app.egui_views.stats_modals.method_saved_as_default = true;
-        app.egui_views.fit_modal.method_saved_as_default = true;
-    }
-}
-
-fn commit_save_edit_params_default_action(app: &mut UiApp) -> Value {
-    save_edit_params_as_default(app);
-    json!({ "action": "save_default", "saved": true })
 }
 
 fn button_not_found(action: &str) -> EngineError {

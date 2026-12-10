@@ -566,6 +566,9 @@ impl<'a> FormCtx<'a> {
             let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
             ui_kit::paint_rect_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), fill, stroke, StrokeKind::Inside);
+            if resp.has_focus() {
+                ui_kit::paint_focus_ring_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), self.tokens);
+            }
 
             let chev_cx = rect.left() + m.space_md;
             let chev_cy = rect.center().y;
