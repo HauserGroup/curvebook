@@ -1,6 +1,6 @@
 # Implementation Plan: Adopting CurveBook's Statistical Philosophy (`SP1`–`SP11`) (draft)
 
-> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA24`, `SPD1`–`SPD10`, and resolved design decisions 1–10). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
+> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA27`, `SPD1`–`SPD11`, resolved design decisions 1–10, and open questions 11–14). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
 
 ## Goal Description
 
@@ -31,7 +31,7 @@ flowchart LR
 ## Key Architectural Constraints & Open Decisions
 
 - **Schema & backward-reproducibility guard (Phase 2a):** Several persisted enums (`OneWayMethod`, `MultiplicityMethod`, `ErrorBarMetric`) currently use `#[default]` with `#[serde(default, skip_serializing_if = "is_default")]`. Changing `#[default]` in place would silently alter reloaded legacy `.curvebook` files—violating `SP4` and [`file-formats.md`](file-formats.md). Strategy: bump `CURRENT_SCHEMA_VERSION` (`12` → `13`), materialize explicit legacy values (`OrdinaryAnova`, `MultiplicityMethod::None`, `ErrorBarMetric::Sd`, `UnpairedT`) when migrating `schema_version <= 12`, and always serialize the chosen method explicitly in v13+. New-analysis defaults live in dedicated `default_for_new_analysis()` constructors and UI dialog initializers.
-- **Open decision 1 — Welch-only ANOVA vs. `BrownForsytheAndWelch`:** Add a dedicated `OneWayMethod::WelchAnova` as the new default (recommended, per Delacre et al., 2019, avoiding reporting two omnibus tests for one hypothesis), keeping `BrownForsytheAndWelch` for existing projects and explicit selection—or default directly to `BrownForsytheAndWelch`.
+- **Open decision 1 (`statistical-philosophy.md` §5.1 question 14) — Welch-only ANOVA vs. `BrownForsytheAndWelch`:** Add a dedicated `OneWayMethod::WelchAnova` as the new default (recommended, per Delacre et al., 2019, avoiding reporting two omnibus tests for one hypothesis), keeping `BrownForsytheAndWelch` for existing projects and explicit selection—or default directly to `BrownForsytheAndWelch`.
 - **Open decision 2 — `Ideas reported` (29 rows):** Promote/decline them in Phase 0, or keep the table intact and promote items lazily as they are scheduled.
 - **Open decision 3 — Starting order after Phase 0:** Start with Phase 1 (zero-breaking honesty/wording/CI fixes) or jump straight to Phase 3 (curve fitting `SP6` / `SPD4` / `SPD10` / Sebaugh bend points).
 
@@ -92,10 +92,10 @@ flowchart LR
 #### PR 3.1: ROUT All-Points Comparison Fit (`SPD4` — `SP5.4`)
 - **`crates/fit/src/result.rs`, `crates/fit/src/solver/`, `crates/ui-egui`:** Whenever `OutlierHandling::Eliminate` removes ≥ 1 point, attach the all-points least-squares comparison fit (one click away in the result sheet) and report the **observed change in key parameter estimates and CIs** in the methods report (leaving whether the shift is scientifically important to the user, and noting that the filtered fit still follows data-dependent selection).
 
-#### PR 3.2: Parameter Uncertainty in Pure Robust Mode (`SPD10` — `SP6.3`)
+#### PR 3.2: Parameter Uncertainty in Pure Robust Mode (`SPD10` — `SP6.8`)
 - **`crates/fit/src/result.rs`, `crates/fit/src/diagnostics.rs`:** Compute residual-bootstrap or information-type sandwich CIs for `FitMethod::RobustCauchy` instead of emitting `NotApplicableInRobustMode` for parameter uncertainty (keeping model-comparison *F*/LRT/AICc disabled in robust mode per Motulsky & Brown, 2006, `SP6.6`).
 
-#### PR 3.3: Dose–Response Diagnostics & Cleanliness (`SP6.1`, `SP6.3`, `SP6.5`, `SP6.6`)
+#### PR 3.3: Dose–Response Diagnostics & Cleanliness (`SP6.1`, `SP6.3`, `SP6.5`, `SP6.6`, `SP6.7`)
 - **`crates/fit/src/result.rs`, `crates/fit/src/models/pharma.rs`, `crates/stats`:** Audit and test exact `X = 0` handling on linear-X 4PL/5PL models (`SPA21`, no arbitrary fudge constant). Add Sebaugh (2011) bend-point plateau diagnostic notice alongside `append_midpoint_extrapolation_checks` (`R13.1`, `SPA24`). Audit AICc wording (no `"significant"` / `"reject"`) and label Lineweaver–Burk output as display-only (`SPA22`, `SPA23`).
 
 ---

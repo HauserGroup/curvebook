@@ -39,6 +39,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Gigerenzer 2018 | Journal version, *Advances in Methods and Practices in Psychological Science* 1(2). Read: pp. 202–214 (the null ritual, the misreadings, the General Discussion); pp. 198–201 (history) and the survey tables only skimmed. To return to: p. 213, step 3 (judging models by out-of-sample prediction), for curve fitting. | 198–218 |
 | Gottschalk & Dunn 2005 | Journal version, *Analytical Biochemistry* 343(1), "The five-parameter logistic: A characterization and comparison with the four-parameter logistic", <https://doi.org/10.1016/j.ab.2005.04.035>. Read in full apart from the reference list. Triaged 2026-12-11: already CurveBook's reference for 5PL. | 54–65 |
 | Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
+| Helsel 2006 | Journal version, *Chemosphere* 65(11), "Fabricating data: How substituting values for nondetects can ruin results, and what can be done about it", <https://doi.org/10.1016/j.chemosphere.2006.04.051>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11. | 2434–2439 |
 | Ho et al. 2019 | Correspondence, *Nature Methods* 16, "Moving beyond *P* values: data analysis with estimation graphics", <https://doi.org/10.1038/s41592-019-0470-3>. Read in full; the supplementary notes were not read. Triaged 2026-12-10: CurveBook already draws the estimation plots it describes (Gardner–Altman and shared-control, paired, and multi-group layouts with bootstrap intervals). Its claim that bootstrapping makes the method robust (p. 566) is not qualified for very small groups. To return to: p. 565, Fig. 1 (from bar chart to estimation plot; difference axis aligned with the test group's mean). | 565–566 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
@@ -84,13 +85,13 @@ This file records which passage of each source the Statistical Philosophy rests 
 |---|---|---|---|
 | SP5.4 | p. 3 | Choices about defining, identifying, and handling outliers change substantive conclusions, including the presence, direction, and size of an effect. | stated |
 | SP5.4 | p. 3 | A cited re-analysis: of 17 significant correlations in a study of 17 CEOs, only 1 stayed significant when each CEO was dropped in turn. | figure |
-| Open question 3 | pp. 5–11, Tables 1–3 | The review found 14 outlier definitions, 39 identification techniques, and 20 handling techniques, with inconsistent advice across sources. | figure |
+| Decision 3 | pp. 5–11, Tables 1–3 | The review found 14 outlier definitions, 39 identification techniques, and 20 handling techniques, with inconsistent advice across sources. | figure |
 | SP5.3 | p. 5 | Published studies are often vague about which outliers they removed, how they found them, and why. | stated |
 | SP5.5 | p. 5; pp. 11–12 | Studies often define outliers one way and detect them with a technique that finds another kind; the identification technique should match the definition. | stated |
 | SP5.3 | pp. 11–12 | First overarching principle: describe every outlier choice in detail, with its rationale. | stated |
-| SP5.5, open question 3 | pp. 12–13, Figure 1 | Three kinds, handled in order: error outliers, interesting outliers, influential outliers. | stated |
+| SP5.5, decision 3 | pp. 12–13, Figure 1 | Three kinds, handled in order: error outliers, interesting outliers, influential outliers. | stated |
 | SP5.5 | pp. 13–15 | Identification yields candidates; the cause must then be checked (for example against the original records) before a point is called an error. | stated |
-| SP5.3, SPA13, open question 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
+| SP5.3, SPA13, decision 3 | p. 15 | A confirmed error is corrected or removed, and the reason is explained; deleting outlying points before establishing that they are errors is incorrect. | stated |
 | SP5.5 | p. 15; pp. 18–19 | Accurate but unusual (interesting) outliers should be studied rather than treated as harmful by default. | stated |
 | SP5.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.5 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
@@ -129,10 +130,10 @@ Written for clinical trials: a confirmatory study is one with a pre-specified ke
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 6 | p. 344, §3 | Adjusting is unnecessary if only the per-comparison error rate is to be controlled, and required if the family-wise rate is; which rate to control has no unique answer, and reasonable people differ. | stated |
-| Open question 6 | p. 344, §3 | Family-wise control is needed when a well-defined family of tests supports one conclusion, and is strictly required in confirmatory studies. | stated |
-| Open question 6 | p. 344, §3 | In exploratory studies they prefer no adjustment, with "significant" results clearly labelled as exploratory and tested again in confirmatory studies. | stated |
-| Open question 6, open question 10 | — | If users can mark analyses as pre-specified, the multiplicity default could follow from that mark. | ours |
+| Decision 6 | p. 344, §3 | Adjusting is unnecessary if only the per-comparison error rate is to be controlled, and required if the family-wise rate is; which rate to control has no unique answer, and reasonable people differ. | stated |
+| Decision 6 | p. 344, §3 | Family-wise control is needed when a well-defined family of tests supports one conclusion, and is strictly required in confirmatory studies. | stated |
+| Decision 6 | p. 344, §3 | In exploratory studies they prefer no adjustment, with "significant" results clearly labelled as exploratory and tested again in confirmatory studies. | stated |
+| Decision 6, decision 10 | — | If users can mark analyses as pre-specified, the multiplicity default could follow from that mark. | ours |
 | SP8.4 | p. 344, §3 | Which tests form a family must be defined first: for example, comparisons with a control as one family and comparisons among the treatments as another, each adjusted separately. | stated |
 | SP8.4 | p. 344, §3 | Whatever the decision, state why and how the analyses were done, and which error rate is controlled. | stated |
 | §2.1 | p. 344, §3; p. 347, §6 | Data-driven analyses give exploratory results whether or not they are corrected; multiple test procedures cannot protect against the bias of data fishing. | stated |
@@ -169,15 +170,15 @@ The paper calls its rules recommendations, not requirements, and supports them w
 |---|---|---|---|
 | SP1.6 | p. 608 | Numbers are often reported to more digits than their precision supports, which swamps the reader and obscures the message. | stated |
 | SP1.6, `SPD1` | p. 608 | Rules that fix the number of decimal places fail across units and scales: two decimal places are six significant digits for birth weight in grams but three in kilograms. | stated |
-| Open question 7 | p. 608 | Rules that fix significant digits alone also fail near 1: with three significant digits, 0.999 and 1.01 differ in precision by a factor of ten. | stated |
+| Decision 7 | p. 608 | Rules that fix significant digits alone also fail near 1: with three significant digits, 0.999 and 1.01 differ in precision by a factor of ten. | stated |
 | SP1.6 | pp. 608–609 | Intermediate calculations keep full precision and rounding happens only when results are reported; rounding to two or three significant digits adds error that is small next to between-study variance, so meta-analysis does not need extra digits. | stated |
-| Open question 7 | p. 609 | General principle: two or three significant digits for effect sizes, one or two for measures of variability. | stated |
-| Open question 7 | Table 1, p. 609 | A mean gets enough decimal places for its SD to show two significant digits, or its SE one; a mean difference or regression coefficient, enough for its SE to show one or two. | stated |
-| Open question 7 | Table 1, p. 609 | A confidence interval follows the rule for its estimate, perhaps with one significant digit fewer. | stated |
-| Open question 7 | — | An estimate's digits follow its SE rather than the SD, because `SP1.2` treats the SD as describing the data, not the estimate's precision. | ours (the paper offers both forms without choosing) |
+| Decision 7 | p. 609 | General principle: two or three significant digits for effect sizes, one or two for measures of variability. | stated |
+| Decision 7 | Table 1, p. 609 | A mean gets enough decimal places for its SD to show two significant digits, or its SE one; a mean difference or regression coefficient, enough for its SE to show one or two. | stated |
+| Decision 7 | Table 1, p. 609 | A confidence interval follows the rule for its estimate, perhaps with one significant digit fewer. | stated |
+| Decision 7 | — | An estimate's digits follow its SE rather than the SD, because `SP1.2` treats the SD as describing the data, not the estimate's precision. | ours (the paper offers both forms without choosing) |
 | SP1.5 | Table 1, p. 609 | *P* values are rounded up to one significant digit, within limits such as > 0.9 and < 0.001; the lower limit may be smaller, but a *P* value is never shown as 0.000. | stated |
-| SP1.5, open question 7 | — | Rounding up to one significant digit turns 0.046 into 0.05, which reads as sitting exactly at the conventional level; values just under 0.05 need a decision. | ours |
-| Open question 7 | p. 608 | Table columns need not share a fixed number of decimal places, and measures of variability need not be as precise as the estimate. | stated |
+| SP1.5, decision 7 | — | Rounding up to one significant digit turns 0.046 into 0.05, which reads as sitting exactly at the conventional level; values just under 0.05 need a decision. | ours |
+| Decision 7 | p. 608 | Table columns need not share a fixed number of decimal places, and measures of variability need not be as precise as the estimate. | stated |
 
 ## Cumming, Fidler & Vaux (2007), "Error bars in experimental biology"
 
@@ -190,8 +191,8 @@ Written for cell biologists, with eight rules for drawing and reading error bars
 | SP8.3 | — | CurveBook cannot tell replicates from independent samples in a data table, so this is an assumption the data cannot check. | ours |
 | SP1.4, SPA10 | pp. 9–11, Figs. 5–6 | What an overlap of error bars implies about *P* depends on the kind of bar and on *n*: for independent means with *n* ≥ 10, 95 % CI bars overlapping by half an arm give *P* ≈ 0.05, but at *n* = 3 the rules differ. | stated; figure |
 | SP3.1 | p. 11, Fig. 7 | For repeated measurements of the same group, error bars on each mean say nothing about differences within the group; those need the paired differences and their own interval. | stated |
-| Open question 8, SPA9 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
-| Open question 8 | p. 10, rule 5 | A 95 % CI means the same at every *n*; SE bars must be doubled at *n* ≥ 10 and multiplied by about 4 at *n* = 3 to approximate it. | stated |
+| Decision 8, SPA9 | p. 10, rule 4 | Experimental biologists usually compare groups, so inferential bars (SE or CI) usually suit better than SD; with very small *n* (for example 3), plot the individual points instead. | stated |
+| Decision 8 | p. 10, rule 5 | A 95 % CI means the same at every *n*; SE bars must be doubled at *n* ≥ 10 and multiplied by about 4 at *n* = 3 to approximate it. | stated |
 
 ## Curran-Everett (2013), ratios and normalized data
 
@@ -213,13 +214,13 @@ A published correction (<https://doi.org/10.5334/irsp.661>) has not been read; c
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 1 | p. 92 | With equal group sizes (*n* ≥ 5), Student's *t* test is robust to unequal variances, except for very skewed, heavy-tailed distributions; with unequal sizes and unequal variances, it can be severely biased. | stated |
-| Open question 1 | pp. 95–96 | When the larger variance goes with the larger group, Student's test is conservative; when it goes with the smaller group, its Type I error is inflated. | stated |
-| Open question 1 | pp. 97–98, Fig. 2 | Under the null with groups of 40 and 60 and an SD ratio of 2, Student's test rejects at 0.028 or 0.083 depending on which group has the larger variance; Welch's stays at the nominal 0.05. Across their wider simulations, Student's error rate ranged from 0.02 to 0.11 (note 3). | figure |
-| Open question 1 | p. 97 | Welch's test loses little power when variances are equal: with balanced groups, at most about 5 % even with extreme SD ratios and 10 per group. | figure |
-| Open question 1 | pp. 94–95 | Equal variances seldom hold: groups are often pre-existing (measured, not assigned), and treatments that act differently on different individuals increase the spread in the treated group. | stated |
-| Open question 1, SP5 | p. 96 | Unequal group sizes also arise in balanced designs when values are removed as outliers or are missing. | stated |
-| Open question 1 | — | CurveBook's own exclusion tools can therefore turn a balanced design into the unbalanced case where Student's test goes wrong. | ours |
+| Decision 1 | p. 92 | With equal group sizes (*n* ≥ 5), Student's *t* test is robust to unequal variances, except for very skewed, heavy-tailed distributions; with unequal sizes and unequal variances, it can be severely biased. | stated |
+| Decision 1 | pp. 95–96 | When the larger variance goes with the larger group, Student's test is conservative; when it goes with the smaller group, its Type I error is inflated. | stated |
+| Decision 1 | pp. 97–98, Fig. 2 | Under the null with groups of 40 and 60 and an SD ratio of 2, Student's test rejects at 0.028 or 0.083 depending on which group has the larger variance; Welch's stays at the nominal 0.05. Across their wider simulations, Student's error rate ranged from 0.02 to 0.11 (note 3). | figure |
+| Decision 1 | p. 97 | Welch's test loses little power when variances are equal: with balanced groups, at most about 5 % even with extreme SD ratios and 10 per group. | figure |
+| Decision 1 | pp. 94–95 | Equal variances seldom hold: groups are often pre-existing (measured, not assigned), and treatments that act differently on different individuals increase the spread in the treated group. | stated |
+| Decision 1, SP5 | p. 96 | Unequal group sizes also arise in balanced designs when values are removed as outliers or are missing. | stated |
+| Decision 1 | — | CurveBook's own exclusion tools can therefore turn a balanced design into the unbalanced case where Student's test goes wrong. | ours |
 | SP3.4, SPA12 | p. 93 | Choosing Student's or Welch's test from a variance test of the same data makes the *t* test's error rates depend on the variance test's power. | stated |
 | SP3.4 | pp. 93–94, Fig. 1 | Levene's test has little power at realistic sizes: about 120 subjects for 80 % power at an SD ratio of 1.5, and power of only 0.16 at 160 subjects for a ratio of 1.1, which already calls for Welch's test. | figure |
 | SP3.4 | p. 93 | The *F* ratio test (and Bartlett's) are valid only under normality and break down with slight departures from it; they are not recommended as variance checks. | stated (cites Rakotomalala, 2008) |
@@ -232,13 +233,13 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 1 | pp. 2–3 | Normality and equal variances are rarely met: treatments change a distribution's shape and spread, pre-existing groups differ in spread, and bounded measures are skewed. | stated |
-| Open question 1 | p. 3; p. 5 | With more than two groups, the classical *F* test is too liberal under unequal variances even when group sizes are equal; with unequal sizes it is too conservative or too liberal depending on whether the larger group has the larger or the smaller variance. Larger samples do not fix this. | stated (secondary for the reviews cited) |
-| Open question 1 | pp. 6–7, Figs. 2–6; p. 9 | In the simulations, Welch's *W* kept the Type I error rate near the nominal level under unequal variances, and lost little or no power when variances were equal; they recommend *W* instead of *F* by default. | stated; figure |
-| Open question 1 | p. 10 | With skewed data and small groups (fewer than about 50 per group for up to four groups), *W* does not control the Type I error rate either; they then recommend trimmed-means or nonparametric tests unless the distributions are believed to be close to symmetric with light tails. | stated |
-| Open question 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
-| Open question 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
-| Open question 1 | — | CurveBook's heteroscedastic option reports Brown–Forsythe's *F*\* and Welch's *W* together (`OneWayMethod::BrownForsytheAndWelch`), although the paper advises against *F*\*; showing two tests of one hypothesis also lets a user report the one that reached significance. | ours |
+| Decision 1 | pp. 2–3 | Normality and equal variances are rarely met: treatments change a distribution's shape and spread, pre-existing groups differ in spread, and bounded measures are skewed. | stated |
+| Decision 1 | p. 3; p. 5 | With more than two groups, the classical *F* test is too liberal under unequal variances even when group sizes are equal; with unequal sizes it is too conservative or too liberal depending on whether the larger group has the larger or the smaller variance. Larger samples do not fix this. | stated (secondary for the reviews cited) |
+| Decision 1 | pp. 6–7, Figs. 2–6; p. 9 | In the simulations, Welch's *W* kept the Type I error rate near the nominal level under unequal variances, and lost little or no power when variances were equal; they recommend *W* instead of *F* by default. | stated; figure |
+| Decision 1 | p. 10 | With skewed data and small groups (fewer than about 50 per group for up to four groups), *W* does not control the Type I error rate either; they then recommend trimmed-means or nonparametric tests unless the distributions are believed to be close to symmetric with light tails. | stated |
+| Decision 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
+| Decision 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
+| Decision 1 | — | CurveBook's heteroscedastic option reports Brown–Forsythe's *F*\* and Welch's *W* together (`OneWayMethod::BrownForsytheAndWelch`), although the paper advises against *F*\*; showing two tests of one hypothesis also lets a user report the one that reached significance. | ours |
 
 ## Fay & Proschan (2010), Wilcoxon–Mann–Whitney or *t*-test?
 
@@ -275,7 +276,7 @@ Survey of two-sample decision rules showing how the same test statistic and *P* 
 | SP7 rationale | Table 1, p. 978 | V1(a) is clear and unambiguous definitions of concepts. | stated |
 | §2.1 virtues table, right-hand column | Table 1, p. 978 | What each virtue asks of CurveBook. | ours |
 | §2.1 | §3.4, p. 977 | Virtues can oppose each other; their example is consensus (V2) against multiple perspectives (V5). | stated |
-| §2.1 tension, open question 1 | §3.4, p. 977 | The tension between familiar and recommended defaults. | ours (their example is a different pair of virtues) |
+| §2.1 tension, decision 1 | §3.4, p. 977 | The tension between familiar and recommended defaults. | ours (their example is a different pair of virtues) |
 | §2.1 | §5 introduction, p. 985 | No one interpretation of probability is claimed correct; what is lacking is transparency about which is intended. | stated |
 | §2.1, SP5.1, SPA1–SPA5 | §6.2, p. 993, items (a), (d), (e), (g), (h) | The list of common problems in published work. | stated |
 | V7 in the virtues table | §3.3, p. 977 | Stability includes alternative analyses of the same data (transformations, outlier removal, other methods). | stated |
@@ -289,7 +290,7 @@ Survey of two-sample decision rules showing how the same test statistic and *P* 
 | §2.1, SP1.4 | §2, p. 329 | Compare the estimates directly, not their significance levels. | stated |
 | §2.1 | §4 and Figure 2, p. 330 | Shading estimates by significance misleads; estimates with standard errors show the pattern. | stated |
 | §2.1 | §5, p. 331 | Intervals do not solve the problem if readers still check only whether each includes zero. | stated |
-| §2.1 (letter displays and brackets), open question 5 | — | Significance-derived displays carry the same risk. | ours |
+| §2.1 (letter displays and brackets), decision 5 | — | Significance-derived displays carry the same risk. | ours |
 
 ## Gelman & Loken (2013, preprint)
 
@@ -302,8 +303,8 @@ Survey of two-sample decision rules showing how the same test statistic and *P* 
 | §2.1, vision ("records choices neutrally") | §4.1, p. 11 | The problem implies no cheating, manipulation, or incompetence. | stated |
 | §2.1 | §2.1, p. 4; §4.4, p. 15 | Refining hypotheses in light of the data is reasonable, even good practice. | stated |
 | §2.1, SP8.4, SPA14 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
-| §2.1, open question 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
-| §2.1, SP3.2, SP5.1, SPA12, SPA13, open questions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
+| §2.1, decision 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
+| §2.1, SP3.2, SP5.1, SPA12, SPA13, decisions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
 
 ## Gelman, Hill & Yajima (2009, preprint)
 
@@ -311,11 +312,11 @@ Written for social science and education, where the authors hold that effects ar
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 6 | p. 2; §3.1, p. 7 | True effects are rarely exactly zero, so Type I errors are the wrong concern; the errors that matter are claiming the wrong sign (Type S) or a badly wrong size (Type M). | stated |
-| Open question 6 | p. 2; §3.2, pp. 9–11, Figs. 1 and 4 | Standard corrections leave the estimates in place and widen the intervals; a multilevel model pulls the estimates toward each other, most strongly when the groups differ little. | stated |
-| Open question 6 | §4.2, pp. 18–19 | Simulation of eight groups with small true differences: 7 % of standard comparisons were significant, 63 % of them with the correct sign; with the multilevel model, 0.5 % and 89 %. | figure |
-| Open question 6 | §2.4, p. 6 | False-discovery-rate control suits fields with many truly zero effects, such as gene expression, and less so where effects are rarely exactly zero. | stated |
-| Open question 6 | — | CurveBook has REML mixed models for repeated-measures and nested designs, but no partially pooled estimates for comparing groups were found; the search was not exhaustive. | ours |
+| Decision 6 | p. 2; §3.1, p. 7 | True effects are rarely exactly zero, so Type I errors are the wrong concern; the errors that matter are claiming the wrong sign (Type S) or a badly wrong size (Type M). | stated |
+| Decision 6 | p. 2; §3.2, pp. 9–11, Figs. 1 and 4 | Standard corrections leave the estimates in place and widen the intervals; a multilevel model pulls the estimates toward each other, most strongly when the groups differ little. | stated |
+| Decision 6 | §4.2, pp. 18–19 | Simulation of eight groups with small true differences: 7 % of standard comparisons were significant, 63 % of them with the correct sign; with the multilevel model, 0.5 % and 89 %. | figure |
+| Decision 6 | §2.4, p. 6 | False-discovery-rate control suits fields with many truly zero effects, such as gene expression, and less so where effects are rarely exactly zero. | stated |
+| Decision 6 | — | CurveBook has REML mixed models for repeated-measures and nested designs, but no partially pooled estimates for comparing groups were found; the search was not exhaustive. | ours |
 | SP8.4 | §2.5, p. 6 | An informal alternative to correcting: note that among 20 tests at the 0.05 level, about one significant result is expected by chance. | stated |
 
 ## Gigerenzer (2018)
@@ -331,11 +332,11 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | SP7.1 | pp. 204–205 | In the surveys reviewed, 20 % of psychologists teaching statistics, 39 % of other academic psychologists, and 66 % of students read 1 − *P* as the probability of a successful replication. | figure |
 | SP7.1, SP7.2, SPA15 | p. 206 | Reading significance as proof that an effect exists, or *P* as the probability that the null hypothesis is true (1 − *P* that the alternative is), are both mistaken. | stated |
 | SP7 rationale | p. 212 | In every study reviewed, 56 %–80 % of statistics instructors and 74 %–97 % of other academic psychologists held at least one of these misreadings. | figure |
-| Open question 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
-| Open question 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
+| Decision 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
+| Decision 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
 | Virtue V5 (deferred) | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
 | SP3.2 (level from the data) | — | CurveBook never derives the significance level from the data. | ours |
-| Open question 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
+| Decision 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
 
 ## Gottschalk & Dunn (2005), five-parameter logistic (5PL)
 
@@ -363,6 +364,18 @@ Most of the paper's 25 misreadings repeat points already cited to other sources 
 | SP11.1 | p. 345 | Power remains useful for designing studies, and for seeing why "significance" often fails to replicate even under ideal conditions (two studies at 80 % power both reach *P* ≤ 0.05 only 64 % of the time). | stated |
 | SP11.1 (check) | — | CurveBook's power tools are prospective only; none computes power from a result's observed effect. | ours |
 
+## Helsel (2006), nondetects and left-censored data
+
+Demonstrates through simulation and literature review how deleting or substituting fractions of the detection limit (`DL/2`, `DL/√2`, `0`) for below-detection-limit ("nondetect") observations distorts summary statistics, correlations, regression slopes, and hypothesis tests, and outlines censored-data alternatives. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SPA27, SP5.2 | p. 2434 | Deleting nondetects produces strong upward bias in means and medians and discards the primary signal (the proportion of observations above the reporting limit in each group). | stated |
+| SPA27 | pp. 2434–2435 | Substituting a constant fraction of the detection limit (`0`, `0.5 × DL`, `DL/√2`) distorts standard deviations and parametric hypothesis tests; when detection limits vary across samples, dilutions, or runs, substitution injects artificial signals not present in the data. | stated |
+| SPA27 | pp. 2436–2437, Fig. 1, Table 1 | In a 50-point simulated dataset with 66 % censoring at two detection limits, substitution across `0–1 × DL` produced means `72–258` (true `198.1`), SDs `41–106` (true `52.4`), slopes `0.62–1.12` (true `1.46`), and *t*-test *P* values `0.08–0.50` (true `0.009`), whereas censored MLE recovered mean `191.3`, SD `54.0`, and slope `1.46` without substituting values. | figure; stated |
+| Ideas reported (`ROADMAP.md`) | pp. 2438–2439 | Censored MLE requires roughly ≥ 30–50 detected values; for smaller datasets, nonparametric censored methods (flipped Kaplan–Meier, censored rank-sum, Kendall's τ) are preferred. | stated |
+| SP5.2, SPA27 (check) | — | CurveBook currently has no native `<DL` (left-censored) data type or censored-data tests outside right-censored survival analysis. | ours |
+
 ## Ho, Tumkaya, Aryal, Choi & Claridge-Chang (2019)
 
 A two-page letter proposing estimation plots for two-group and related designs.
@@ -371,7 +384,7 @@ A two-page letter proposing estimation plots for two-group and related designs.
 |---|---|---|---|
 | SP1.4 | p. 565, Fig. 1e | An estimation plot shows every observation and, on a difference axis aligned with the test group's mean, the mean difference with its 95 % CI and its resampled distribution. | stated |
 | SP1.4 | p. 566 | A *P* value conflates the size of an effect with its precision; the width of a CI measures the precision on its own. | stated |
-| Open question 5 | p. 565, Fig. 1a | A bar chart of means marked with an asterisk hides the observed values and shows only the test result, which draws attention away from how large the effect is. | stated |
+| Decision 5 | p. 565, Fig. 1a | A bar chart of means marked with an asterisk hides the observed values and shows only the test result, which draws attention away from how large the effect is. | stated |
 | SP1.4 (check) | — | CurveBook draws Gardner–Altman and shared-control, paired, and multi-group estimation plots with bootstrap intervals; it is a graph to choose, not the default for a comparison. | ours |
 
 ## Hoenig & Heisey (2001)
@@ -410,8 +423,8 @@ A two-page letter proposing estimation plots for two-group and related designs.
 | SP7.5 | p. 922 | Error bars for small samples are not robust; at *n* = 3, show the individual values. | stated |
 | SP7.1 | p. 922 | A CI captures the mean of a second sample less often than its confidence level. | stated |
 | SP3.1 | p. 922 | Related (paired) samples need other kinds of error bars, deferred to a later column. | stated |
-| Open question 8 | pp. 921–922 | SD bars show the spread of the data; SEM bars the uncertainty of the mean; CI bars are more intuitive. | stated |
-| Open question 8 | — | CurveBook draws the individual points by default, so SD bars partly repeat what the points already show. | ours |
+| Decision 8 | pp. 921–922 | SD bars show the spread of the data; SEM bars the uncertainty of the mean; CI bars are more intuitive. | stated |
+| Decision 8 | — | CurveBook draws the individual points by default, so SD bars partly repeat what the points already show. | ours |
 
 ## Krzywinski & Altman (2013c), "Significance, *P* values and *t*-tests"
 
@@ -434,9 +447,9 @@ The column uses "uncertainty" for the spread measured by the SD (p. 215), the op
 | SP3.1, SPA11 | p. 216, Fig. 3 | The same values analysed as independent samples give *t* = 2.06, *P* = 0.073; analysed as pairs (a one-sample test on the differences), *t* = 3.77, *P* = 0.02. | figure |
 | SP3.1 | p. 216, Fig. 3 | The paired analysis removes the spread within each sample, leaving only the spread of the differences, which makes the test more sensitive. | stated |
 | SP3.1 | p. 216 | Positively correlated samples (from matched samples or repeated measurements) make the two-sample test conservative; negatively correlated samples raise its actual Type I error. | stated (cites Wiederman & von Eye, 2013) |
-| Open question 1 | p. 216 | Normality is the least burdensome assumption: across a wide range of distributions, the actual Type I error stays between 0.03 and 0.06 at α = 0.05 for *n* ≥ 5. | stated (secondary; Ramsey, 1980, not read) |
-| Open question 1 | p. 216 | With equal group sizes, the pooled *t* test is very robust to unequal variances (actual error below 0.06 at α = 0.05 for *n* ≥ 15); with unequal sizes, a variance difference matters much more and Welch's test is recommended. | stated (secondary; Ramsey, 1980, not read) |
-| Open question 1 | — | The case for a Welch default for two groups therefore rests mainly on unbalanced designs; with more than two groups it does not (Delacre et al., 2019). | ours |
+| Decision 1 | p. 216 | Normality is the least burdensome assumption: across a wide range of distributions, the actual Type I error stays between 0.03 and 0.06 at α = 0.05 for *n* ≥ 5. | stated (secondary; Ramsey, 1980, not read) |
+| Decision 1 | p. 216 | With equal group sizes, the pooled *t* test is very robust to unequal variances (actual error below 0.06 at α = 0.05 for *n* ≥ 15); with unequal sizes, a variance difference matters much more and Welch's test is recommended. | stated (secondary; Ramsey, 1980, not read) |
+| Decision 1 | — | The case for a Welch default for two groups therefore rests mainly on unbalanced designs; with more than two groups it does not (Delacre et al., 2019). | ours |
 
 ## Krzywinski & Altman (2014b), "Comparing samples—part II"
 
@@ -444,11 +457,11 @@ The simulation is omics-style screening with up to 10,000 tests; CurveBook's com
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP8.4, open question 6 | p. 355 | A *P* value measures how rare one outcome is; over many tests, rare outcomes are expected by chance, so *P* values must be adjusted and read differently. | stated |
-| Open question 6 | p. 355 | With 10,000 tests, a 10 % effect rate, and 80 % power, about one in three discoveries is false at α = 0.05; with a 1 % effect rate, six in seven. | figure |
-| Open question 6 | p. 356, Fig. 2 | Corrections that control the family-wise error rate (Bonferroni) cut power sharply as the number of tests grows (in the simulation, from 80 % to about 33 % at 10 tests); Holm and Hochberg help mainly below about 20 comparisons with a high effect rate. | stated; figure |
-| Open question 6 | p. 356 | Corrections that control the false discovery rate (Benjamini–Hochberg, Storey) keep more power by accepting a small proportion of false discoveries. | stated |
-| Open question 6 | p. 356 | The choice of correction depends on the tolerance for false positives (their cost against that of false negatives) and on the number of comparisons. | stated |
+| SP8.4, decision 6 | p. 355 | A *P* value measures how rare one outcome is; over many tests, rare outcomes are expected by chance, so *P* values must be adjusted and read differently. | stated |
+| Decision 6 | p. 355 | With 10,000 tests, a 10 % effect rate, and 80 % power, about one in three discoveries is false at α = 0.05; with a 1 % effect rate, six in seven. | figure |
+| Decision 6 | p. 356, Fig. 2 | Corrections that control the family-wise error rate (Bonferroni) cut power sharply as the number of tests grows (in the simulation, from 80 % to about 33 % at 10 tests); Holm and Hochberg help mainly below about 20 comparisons with a high effect rate. | stated; figure |
+| Decision 6 | p. 356 | Corrections that control the false discovery rate (Benjamini–Hochberg, Storey) keep more power by accepting a small proportion of false discoveries. | stated |
+| Decision 6 | p. 356 | The choice of correction depends on the tolerance for false positives (their cost against that of false negatives) and on the number of comparisons. | stated |
 | SP8.4 | p. 356 | *P* values adjusted by Benjamini–Hochberg or Storey are q values: a test's q value is the lowest FDR at which it would be called significant. | stated |
 | SP7.1 | p. 356 | The FDR behind a q value is a property of the whole set of tests with q at or below it, not the probability that a given test is a false positive, which is the local FDR. | stated |
 
@@ -458,13 +471,13 @@ Corrected after print (23 May 2014) for a subscript typo only.
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 1 | p. 467 | Rank and sign tests relax assumptions about the distribution but use only order, not distance, so they are less sensitive than the *t* test. | stated |
+| Decision 1 | p. 467 | Rank and sign tests relax assumptions about the distribution but use only order, not distance, so they are less sensitive than the *t* test. | stated |
 | SP7.5 | pp. 467–468 | Exact rank tests at small *n* have coarse *P* values with a minimum that can exceed α: groups of 4 and 3 give a smallest two-tailed *P* of 0.057, so the test can never reach significance at 0.05. | stated; figure |
 | SP7.5 | p. 467 | Because no attainable *P* value equals 0.05, the test's actual Type I error is below nominal (0.038 for groups of 6 and 4). | figure |
-| SP7.5, open question 6 | p. 468 | After a multiplicity correction, significance can become impossible: six comparisons of groups of 6 and 4 can never give an adjusted *P* below 0.05. | stated |
+| SP7.5, decision 6 | p. 468 | After a multiplicity correction, significance can become impossible: six comparisons of groups of 6 and 4 can never give an adjusted *P* below 0.05. | stated |
 | SP8.3 | p. 467 | The rank-sum test compares medians only if both distributions have the same shape. | stated |
 | SP8.3, SP7 | p. 468 | A *t* test and a rank test can disagree because they ask different questions (mean and median); for asymmetric distributions these can differ widely. | stated |
-| Open question 1 | p. 468, Fig. 3 | There is no unqualified answer to which test to use: under skew, the rank test is much more powerful; under normality, the *t* test is slightly better; at *n* = 5 the rank test's lower false-positive rate comes from its coarse *P* values, not better performance. | stated; figure |
+| Decision 1 | p. 468, Fig. 3 | There is no unqualified answer to which test to use: under skew, the rank test is much more powerful; under normality, the *t* test is slightly better; at *n* = 5 the rank test's lower false-positive rate comes from its coarse *P* values, not better performance. | stated; figure |
 | SP7.5 | — | No CurveBook code was found that flags a test which cannot reach significance at its sample size; the search was not exhaustive. | ours |
 
 ## Krzywinski & Altman (2014d), "Analysis of variance and blocking"
@@ -566,8 +579,8 @@ Textbook on linear and nonlinear regression for pharmacology and biology (chapte
 | SP6.5, SPA22 | Ch. 2–4, 13 | Never fit curves to pre-smoothed data: smoothing induces autocorrelated residuals, artificially shrinks *SS*, and yields falsely narrow SEs/CIs and invalid model comparisons. | stated |
 | SP6.5 | Ch. 13–14 | Do not delete normalized values below 0 % or above 100 %; avoid empirical `1/SD²` weighting with few replicates because sample SD fluctuates wildly by chance. | stated |
 | SP6.6, SPA23 | Ch. 4–6, 8 | In nonlinear regression, *R*² is not a true square, can be negative, and is ambiguous under constraints; never use *R*² alone to judge fit quality or compare models—pair with residual SD (*s*<sub>*y·x*</sub>), residual plots, runs test, and parameter correlation checks. | stated |
-| SP1.2, SP6 | Ch. 4–6 | Distinguish 95 % confidence bands (uncertainty of the mean curve, narrowing with *N*) from 95 % prediction bands (expected range for 95 % of future individual observations, always wider). | stated |
-| SP6.1, SP6.3 | Ch. 16–20, 37, 41–42 | Asymptotic Wald CIs are symmetric and parameterization-dependent, so fit log-scale parameters (`logEC50`, `logIC50`, `logKd`, `logKi`, `log k`) to avoid impossible negative bounds (note 10<sup>SE(log EC50)</sup> is a multiplicative factor); profile-likelihood / *F*-test contour and bootstrap CIs capture asymmetry, coupling, and unbounded intervals on scarce data. | stated |
+| SP1.2, SP6.8 | Ch. 4–6 | Distinguish 95 % confidence bands (uncertainty of the mean curve, narrowing with *N*) from 95 % prediction bands (expected range for 95 % of future individual observations, always wider). | stated |
+| SP6.1, SP6.8 | Ch. 16–20, 37, 41–42 | Asymptotic Wald CIs are symmetric and parameterization-dependent, so fit log-scale parameters (`logEC50`, `logIC50`, `logKd`, `logKi`, `log k`) to avoid impossible negative bounds (note 10<sup>SE(log EC50)</sup> is a multiplicative factor); profile-likelihood / *F*-test contour and bootstrap CIs capture asymmetry, coupling, and unbounded intervals on scarce data. | stated |
 | SP6.6, SPA23 | Ch. 21–24 | Model comparisons (Extra-SS *F* test for nested models; small-sample AICc for nested or non-nested models) require the exact same data, *Y* scale, and weights; choose *F* test or AICc beforehand, and never use "statistically significant" or "reject" with AICc (report ΔAICc, Akaike weights, and evidence ratios). | stated |
 | SP6.4, SP6.6 | Ch. 26–28, 36 | Test a parameter against a constant (e.g. Hill slope = 1) or compare curves via nested/global model comparison (e.g. sharing nonspecific binding slope *NS* instead of subtracting nonspecific from total) rather than *t* tests on asymptotic SEs or two-way ANOVA (which ignores *X* order). | stated |
 | SP6.4 (caveat) | Ch. 30, 32 | Global fixed-effect pooling across repeated experiments assumes comparable residual scatter and independent within-curve errors; CurveBook keeps mixed-effects / per-experiment random-unit framing (`SPA6`, `SP9`) as the safeguard against treating curves from one experiment as independent units. | ours |
@@ -618,7 +631,7 @@ Argues for cognitive and semantic reforms to frequentist reporting—compatibili
 | SP7.1 | p. 5, Fig. 1; p. 6, Table 1 | Absolute differences in *P* values near 1 (0.9999 vs 0.90: < 0.15 bits) and near 0 (0.10 vs 0.0001: ~10 bits) mean very different things; *P* = 0.05 is only 4.32 bits (barely more surprising than 4 heads in a row), and *P* = 0.06 vs 0.03 differ by only 1 bit. | stated; figure |
 | SP7.1 | pp. 7–8 | Reading a 95 % CI as a *compatibility interval* (values with *p* > 0.05, *s* < 4.32 bits under the model) avoids mistaking it for a posterior probability; compatibility is weaker than plausibility. | stated |
 | SP9 | p. 6; p. 10 | S-values thwart the inversion fallacy without requiring subjective priors, which can yield widely varying posterior probabilities across analysts even when frequentist results agree. | stated |
-| Open question 7 | p. 10 | Because Wald/normal *P*-value approximations deteriorate below 0.001, S-values above −log₂(0.001) ≈ 10 should be rounded to the nearest integer. | stated |
+| Decision 7 | p. 10 | Because Wald/normal *P*-value approximations deteriorate below 0.001, S-values above −log₂(0.001) ≈ 10 should be rounded to the nearest integer. | stated |
 | Virtue V5 (deferred) | pp. 8–9, Figs. 2–3 | Plotting *P*-value or *S*-value functions across candidate parameter values shows smooth gradations of compatibility (and nested CIs at 50 %, 75 %, 95 %, 99 %) rather than a single cutoff; testing multiple values of the same parameter requires no multiplicity adjustment (p. 11). | stated |
 | SP7.1, SP11 (note) | p. 11 | Binary S-value (surprisal) is unrelated to Gelman & Carlin's "Type S error" (wrong sign). | stated |
 | SP7.1 (check) | — | CurveBook's `interpreting-results.md` already cites Rafi & Greenland (2020) for compatibility intervals and S-values, and the UI displays S-values on hover over *P*-value cells (omitting them for *q* values). | ours |
@@ -630,30 +643,30 @@ Overview of dose–response modelling behind R's `drc` package across continuous
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
 | SP6.1 | pp. 3–4, Eqs. 2–3; p. 10 | On small datasets (< 15–20), parameterizing the four-parameter log-logistic model in `log(ED50)` and back-transforming CIs to the original dose scale is preferable to assuming normality on linear `ED50`. | stated |
-| SP6.1, SPA21 | p. 5; p. 11 | Leave dose 0 as exact 0 during estimation rather than adding an arbitrary constant (such as 0.1 or 0.01) so `log(0)` evaluates; on a log dose axis, display dose 0 via a broken axis. | stated |
+| SP6.7, SPA21 | p. 5; p. 11 | Leave dose 0 as exact 0 during estimation rather than adding an arbitrary constant (such as 0.1 or 0.01) so `log(0)` evaluates; on a log dose axis, display dose 0 via a broken axis. | stated |
 | SP6.2 | pp. 4–5 | Fixing parameters *a priori* (e.g. `c = 0`, `d = 1`, `f = 1`) is distinct from box-constrained optimisation where bounded parameters are still estimated. | stated |
 | SP6.3 | p. 6, Eq. 5 | Parameter covariance comes from the scaled inverse observed information matrix; if it is not invertible, return unavailable (`NA`) standard errors rather than invalid numbers. | stated |
-| SP6.3, SPD10 | p. 7 | Robust nonlinear regression downweights extreme observations and can still report information-type parameter covariance rather than omitting standard errors altogether. | stated |
+| SP6.8, SPD10 | p. 7 | Robust nonlinear regression downweights extreme observations and can still report information-type parameter covariance rather than omitting standard errors altogether. | stated |
 | SP6.2 | pp. 9–10, Eqs. 9–10 | Distinguish relative effective doses (`ED100α`, percentage change between fitted asymptotes, typical for continuous responses) from absolute effective doses (`EDy0`, dose giving a fixed response `y0`, typical for binomial responses); fit once in a stable parameterization and derive `EDx` after fitting. | stated |
 | SP6.2, SP6.4 | pp. 8–10 | Compare curves via global *F* / likelihood-ratio tests for nested models, AIC / model averaging across candidates, or direct parameter contrasts / relative potency (`ED_A / ED_B` with delta-method or Fieller CIs), noting that relative potency is constant across response levels only when curves are parallel. | stated |
 | SP6.4, SPA18 | p. 11 | Normalizing a dose–response curve relative to control (dose 0) can be done from the fitted model for display without modifying the original data. | stated |
-| SP6.1–SP6.4, SPD10 (check) | — | CurveBook's `crates/fit` already provides `LogEC50` and linear `EC50` models, `absolute_ic50_4pl`, parallel potency fold-shift (`ec50_shift_ratio_log`), Extra-SS *F* / LRT / AICc model comparison, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; pure `FitMethod::RobustCauchy` currently suppresses SEs/CIs (`InferenceAvailability::NotApplicableInRobustMode`). | ours |
+| SP6.1–SP6.4, SP6.7, SP6.8, SPD10 (check) | — | CurveBook's `crates/fit` already provides `LogEC50` and linear `EC50` models, `absolute_ic50_4pl`, parallel potency fold-shift (`ec50_shift_ratio_log`), Extra-SS *F* / LRT / AICc model comparison, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; pure `FitMethod::RobustCauchy` currently suppresses SEs/CIs (`InferenceAvailability::NotApplicableInRobustMode`). | ours |
 
 ## Rochon, Gondan & Kieser (2012)
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 1 | Abstract, p. 1; pp. 1–2 | Simulation of the two-stage procedure: Shapiro–Wilk pretest, then Student's *t* test if it does not reject and Mann–Whitney *U* if it does. | stated |
-| Open question 1 | Table 1, p. 4 | Exponential data, *n* = 30: a *t* test run only on samples that passed the pretest had a Type I error rate of 10.8 % (pretest level 0.005) to 17.0 % (0.100), against 4.7 % without a pretest. | figure |
-| Open question 1 | Table 2, p. 5 | Pretesting the pooled residuals instead was worse, above 70 % in some settings (for example 70.9 % at *n* = 30, pretest level 0.100). | figure |
-| Open question 1 | Tables 3–4, pp. 7–8 | Over the whole two-stage procedure the overall Type I error rate stayed near 5 %, and power lay between that of the two tests. | figure |
+| Decision 1 | Abstract, p. 1; pp. 1–2 | Simulation of the two-stage procedure: Shapiro–Wilk pretest, then Student's *t* test if it does not reject and Mann–Whitney *U* if it does. | stated |
+| Decision 1 | Table 1, p. 4 | Exponential data, *n* = 30: a *t* test run only on samples that passed the pretest had a Type I error rate of 10.8 % (pretest level 0.005) to 17.0 % (0.100), against 4.7 % without a pretest. | figure |
+| Decision 1 | Table 2, p. 5 | Pretesting the pooled residuals instead was worse, above 70 % in some settings (for example 70.9 % at *n* = 30, pretest level 0.100). | figure |
+| Decision 1 | Tables 3–4, pp. 7–8 | Over the whole two-stage procedure the overall Type I error rate stayed near 5 %, and power lay between that of the two tests. | figure |
 | SP7.3 | p. 8 | A sample is not normal because the pretest suggests it; the pretest only selects samples that appear normal. | stated |
-| SP3.4, SPA12, open question 1 | pp. 9–10, Conclusions | Formally, pretesting for normality is incorrect and should be avoided; in practice it seems to do little harm and is mostly unnecessary. | stated |
+| SP3.4, SPA12, decision 1 | pp. 9–10, Conclusions | Formally, pretesting for normality is incorrect and should be avoided; in practice it seems to do little harm and is mostly unnecessary. | stated |
 | SP3.4, SP7.3 | p. 10 | At large *n* the *t* test is robust; at small *n* Shapiro–Wilk lacks power to detect non-normality. If the *t* test is in doubt, use a nonparametric test unconditionally. | stated |
 | SP7.3 | p. 6; p. 9 | At large *n*, Shapiro–Wilk detects departures with nearly 100 % power. | stated |
 | SP7.3 ("flag trivial departures") | — | That such departures may be too small to matter for the analysis. | ours |
 | SP3.4 | pp. 9–10 | Support for normality should come from outside the data, such as earlier trials or pilot studies. | stated |
-| Open question 1 (variance pretest) | pp. 2–3 | Citing Zimmerman: choosing the pooled or separate-variance *t* test from the sample data keeps neither the significance level nor the power. | stated (secondary; Zimmerman not yet read) |
+| Decision 1 (variance pretest) | pp. 2–3 | Citing Zimmerman: choosing the pooled or separate-variance *t* test from the sample data keeps neither the significance level nor the power. | stated (secondary; Zimmerman not yet read) |
 
 ## Rothman (1990)
 
@@ -661,9 +674,9 @@ An editorial in epidemiology: an argument, without data.
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 6 | Abstract, p. 43 | Adjusting lowers false positives for null associations only by raising false negatives for associations that are not null. | stated |
-| Open question 6 | pp. 44–45 | Routine adjustment rests on a "universal null hypothesis" that every association in the data is due to chance, which conflicts with empirical science; outside contrived settings, no adjustment is appropriate. | stated |
-| Open question 6 | p. 44 | As with a screening test, whether adjusting helps depends on how many of the null hypotheses are true: if all are, adjusting may be a good idea; if some are not, it weakens the information about them. | stated |
+| Decision 6 | Abstract, p. 43 | Adjusting lowers false positives for null associations only by raising false negatives for associations that are not null. | stated |
+| Decision 6 | pp. 44–45 | Routine adjustment rests on a "universal null hypothesis" that every association in the data is due to chance, which conflicts with empirical science; outside contrived settings, no adjustment is appropriate. | stated |
+| Decision 6 | p. 44 | As with a screening test, whether adjusting helps depends on how many of the null hypotheses are true: if all are, adjusting may be a good idea; if some are not, it weakens the information about them. | stated |
 | SP8.4 | p. 46 | The "penalty for peeking": the family's boundary is arbitrary, so a comparison of drugs A and B loses importance because a drug C was also studied, and would have kept it had C's data arrived later. | stated |
 | SP8.4 | — | SP8.4's expected count assumes every null hypothesis is true, a premise Rothman rejects; the requirement states that assumption rather than adopting it. | ours |
 
@@ -708,21 +721,21 @@ The demonstration re-analyses a survey study in psychology, and uses *P* values 
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 4, SP5 rationale | pp. 702–703 | Data are constructed: processing steps (coding, combining, transforming, excluding) involve choices among several reasonable options, so one set of raw data stands for a multiverse of data sets and therefore of results. | stated |
-| Open question 4 | p. 703 | Reporting one processing path as if it were the only analysis is selective reporting; any arbitrariness in constructing the data is inherited by the result. | stated |
-| Open question 4 | p. 703 | A multiverse analysis is a systematic extension of outlier analysis, which checks a conclusion with and without the outlying observations. | stated |
-| Open question 4 | p. 703 | Its two aims: show how robust or fragile a result is, and identify the choices the conclusion hinges on. | stated |
-| Open question 4 | pp. 706–707, Figure 1 | Across 120 and 210 combinations of reasonable choices, *P* values for two outcomes spread across the whole range from 0 to 1 (7 of 120 and 8 % of 210 significant), and for four outcomes about half the combinations were significant. | figure |
-| Open question 4 | p. 707, Figure 2 | Laying out results by choice showed which choices drove the variation (here mainly how relationship status and fertility were coded). | figure |
-| Open question 10 | p. 709 | Preregistration and blind analysis fix the choices in advance but do not remove their arbitrariness: the result is still one combination of choices, and its robustness to the others stays hidden. | stated |
-| Open question 4 | p. 709 | Deciding which alternatives are reasonable takes judgment about the design and the question; a multiverse should include all plausible alternatives, not only the most plausible. | stated |
-| Open question 4, open question 5 | p. 709 | Nothing about a multiverse analysis depends on *P* values; it works equally with effect sizes, confidence intervals, or Bayesian quantities. | stated |
-| Open question 4 | p. 710 | A multiverse analysis is not a formal test, produces no single summary of the evidence, and implies no threshold for declaring an effect robustly significant. | stated |
-| Open question 4, open question 1 | p. 710 | The same reasoning applies to modelling choices (the "model multiverse"): parametric or non-parametric approach, equal variances, normal or *t* errors, which predictors to include. | stated |
-| Open question 4 | — | Three possible scopes for CurveBook: with and without one choice (as `SP5.4` already asks); across alternatives the user declares (exclusion rules, normalisation, transforms); and across analysis choices. The user names the alternatives; CurveBook does not invent them. | ours |
-| Open question 4 | — | A stability view shows estimates and intervals across the alternatives rather than *P* values, in keeping with SP1, SP1, and open question 5. | ours |
-| Open question 1, SP3.2, SP5.1 | — | Showing the familiar test beside its alternative is an honest replacement for choosing a test from a normality check (Rochon et al., 2012). | ours |
-| Open question 4 | — | Laboratory data have a smaller but real multiverse: exclusions, normalisation, transforms, outlier rules, and (once curve fitting is unpinned) fit constraints. | ours (the paper's example is survey coding) |
+| Decision 4, SP5 rationale | pp. 702–703 | Data are constructed: processing steps (coding, combining, transforming, excluding) involve choices among several reasonable options, so one set of raw data stands for a multiverse of data sets and therefore of results. | stated |
+| Decision 4 | p. 703 | Reporting one processing path as if it were the only analysis is selective reporting; any arbitrariness in constructing the data is inherited by the result. | stated |
+| Decision 4 | p. 703 | A multiverse analysis is a systematic extension of outlier analysis, which checks a conclusion with and without the outlying observations. | stated |
+| Decision 4 | p. 703 | Its two aims: show how robust or fragile a result is, and identify the choices the conclusion hinges on. | stated |
+| Decision 4 | pp. 706–707, Figure 1 | Across 120 and 210 combinations of reasonable choices, *P* values for two outcomes spread across the whole range from 0 to 1 (7 of 120 and 8 % of 210 significant), and for four outcomes about half the combinations were significant. | figure |
+| Decision 4 | p. 707, Figure 2 | Laying out results by choice showed which choices drove the variation (here mainly how relationship status and fertility were coded). | figure |
+| Decision 10 | p. 709 | Preregistration and blind analysis fix the choices in advance but do not remove their arbitrariness: the result is still one combination of choices, and its robustness to the others stays hidden. | stated |
+| Decision 4 | p. 709 | Deciding which alternatives are reasonable takes judgment about the design and the question; a multiverse should include all plausible alternatives, not only the most plausible. | stated |
+| Decision 4, decision 5 | p. 709 | Nothing about a multiverse analysis depends on *P* values; it works equally with effect sizes, confidence intervals, or Bayesian quantities. | stated |
+| Decision 4 | p. 710 | A multiverse analysis is not a formal test, produces no single summary of the evidence, and implies no threshold for declaring an effect robustly significant. | stated |
+| Decision 4, decision 1 | p. 710 | The same reasoning applies to modelling choices (the "model multiverse"): parametric or non-parametric approach, equal variances, normal or *t* errors, which predictors to include. | stated |
+| Decision 4 | — | Three possible scopes for CurveBook: with and without one choice (as `SP5.4` already asks); across alternatives the user declares (exclusion rules, normalisation, transforms); and across analysis choices. The user names the alternatives; CurveBook does not invent them. | ours |
+| Decision 4 | — | A stability view shows estimates and intervals across the alternatives rather than *P* values, in keeping with `SP1` and decision 5. | ours |
+| Decision 1, SP3.2, SP5.1 | — | Showing the familiar test beside its alternative is an honest replacement for choosing a test from a normality check (Rochon et al., 2012). | ours |
+| Decision 4 | — | Laboratory data have a smaller but real multiverse: exclusions, normalisation, transforms, outlier rules, and (once curve fitting is unpinned) fit constraints. | ours (the paper's example is survey coding) |
 
 ## Vaux (2012), "Know when your numbers are significant"
 
@@ -741,7 +754,7 @@ A reviewer's comment for cell and molecular biologists, by a co-author of Cummin
 |---|---|---|---|
 | §2.1, SP7.1 | §1, p. 1 | The list of "don'ts", including not reading *P* as the probability that chance alone produced the result. | stated |
 | §2.1 status | §1, p. 1; §3, p. 2 | The editors present the ideas as their own distillation, open to debate; the field has not converged on one approach. | stated |
-| §2.1, open question 5 | §2, p. 2 | Stop saying "statistically significant", in words or as asterisks; do not dichotomise intervals by the null. | stated |
+| §2.1, decision 5 | §2, p. 2 | Stop saying "statistically significant", in words or as asterisks; do not dichotomise intervals by the null. | stated |
 | SP1.5 | §2, p. 2 | Report *P* values as continuous quantities (for example *P* = 0.08), described in context. | stated |
 | SP1.5 (bound for tiny values) | — | A value too small to show is given as a bound. | ours |
 | §1.2, §2.1 | §3, p. 2 | ATOM: accept uncertainty; be thoughtful, open, and modest. | stated |
@@ -757,12 +770,22 @@ A perspective resting on a systematic review of 703 papers in physiology journal
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| Open question 8, SPA9 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
-| Open question 8, SPA9 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
-| Open question 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
-| Open question 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
+| Decision 8, SPA9 | pp. 1–2, Fig. 1 | Many different data sets give the same bar graph of mean and SE; the full data can suggest different conclusions (an outlier driving the difference, a bimodal group, a group of three). | stated; figure |
+| Decision 8, SPA9 | pp. 4–5, Fig. 3 | Showing SE rather than SD makes groups look more different, more so when group sizes differ. | stated |
+| Decision 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
+| Decision 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
 | SP3.1, SPA11 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
 | SP3.1 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
+
+## CurveBook's own choices
+
+Thresholds and conventions CurveBook sets itself. No source states them; they are recorded here so they are not mistaken for findings.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP2, decision 8 | — | At *n* ≤ 3 the default group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
+| SP7.5, decision 9 | — | The details note on unstable uncertainty appears at *n* ≤ 5. | ours |
+| SP6.3 | — | A parameter correlation above \|*r*\| = 0.99 counts as severe. | ours |
 
 ## Ideas reported
 
@@ -801,4 +824,5 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Add Sebaugh's bend-point plateau check (≥ 2 concentrations beyond *c* · *k*<sup>±1/*b*</sup>, *k* = 4.6805 for relative 4PL EC50/IC50; ≥ 2 below and ≥ 2 above 50 % for absolute EC50/IC50) as a factual diagnostics-only notice on 4PL fits alongside `R13.1` | Sebaugh 2011, pp. 130, 132–133, Eq. 3 | `ROADMAP.md` (curve fitting) | Assigned in plan draft (PR 3.3) |
 | Support and recommend cumulative-event ("going up") survival plots without broken Y-axes when the event rate is low (< 30 %) | Pocock et al. 2002, pp. 1686–1688, Fig. 1 | `figure-design.md` | Open |
 | Optional right-tail X-axis curtailment on Kaplan–Meier plots when remaining number at risk drops below ~10–20 %, clearly noting that all events remain in the statistical analysis | Pocock et al. 2002, pp. 1687–1688, Figs. 2–3 | `figure-design.md` | Open |
+| Native left-censored ("nondetect", `<DL`) support: allow `<DL` cell values and censored-data summaries/tests (nonparametric flipped Kaplan–Meier, censored rank-sum, Kendall's τ for small samples < 30–50 detected; censored MLE / likelihood-ratio tests for larger datasets) | Helsel 2006, pp. 2438–2439 | `ROADMAP.md` (censored data) | Open |
 
