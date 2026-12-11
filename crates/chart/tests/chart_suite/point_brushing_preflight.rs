@@ -164,12 +164,14 @@ fn column_grouped_nested_provenance_and_hit_test() -> TestResult {
         };
     }
     let nest_scene = compile_graph(&g_nest, &doc)?;
-    assert_eq!(nest_scene.plotted_points.len(), 12);
+    // Under R24.8, nested box plots summarize experimental-unit means (2 groups x 2 biological units = 4)
+    // rather than falling back to 12 technical replicates.
+    assert_eq!(nest_scene.plotted_points.len(), 4);
     let nest_target = nest_scene
         .plotted_points
         .iter()
-        .find(|p| p.source_cell == SourceCellId { sheet_id: SheetId::new("nest"), row: 2, col: 1, subcol: 1 })
-        .ok_or("missing nested technical replicate provenance")?;
+        .find(|p| p.source_cell == SourceCellId { sheet_id: SheetId::new("nest"), row: 0, col: 1, subcol: 1 })
+        .ok_or("missing nested experimental-unit provenance")?;
     assert_eq!(nest_scene.hit_test_point(nest_target.center_pt, 2.0).map(|m| &m.source_cell), Some(&nest_target.source_cell));
     Ok(())
 }
