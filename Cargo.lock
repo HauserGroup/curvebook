@@ -894,6 +894,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
+ "curvebook-testkit",
  "flate2",
  "image",
  "proptest",

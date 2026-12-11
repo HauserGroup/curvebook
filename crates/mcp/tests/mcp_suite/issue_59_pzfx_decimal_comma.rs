@@ -18,34 +18,11 @@
 //!   and `LogEC50` (`1e-12` relative parity against the identical dot-decimal `.pzfx` import).
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use curvebook_doc::{ResultStatus, SheetId};
 use curvebook_mcp::{McpServerState, dispatch_json_value};
+use curvebook_testkit::TempDirGuard;
 use serde_json::{Value, json};
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-struct TempWorkdir {
-    path: PathBuf,
-}
-
-impl TempWorkdir {
-    fn new(label: &str) -> Self {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("cb_issue_59_{label}_{}_{seq}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp workdir");
-        Self { path }
-    }
-}
-
-impl Drop for TempWorkdir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 fn rpc(state: &mut McpServerState, req: Value) -> Value {
     dispatch_json_value(req, state).expect("JSON-RPC response")
@@ -75,10 +52,10 @@ fn tool_json(state: &mut McpServerState, id: u64, name: &str, arguments: Value) 
 }
 
 fn run_mcp_3pl_workflow(pzfx_xml: &str, label: &str) -> (String, Vec<(String, f64)>) {
-    let dir = TempWorkdir::new(label);
-    fs::write(dir.path.join("comma.pzfx"), pzfx_xml).expect("write comma.pzfx");
+    let dir = TempDirGuard::new(&format!("issue-59-{label}")).expect("create temp workdir");
+    fs::write(dir.child("comma.pzfx"), pzfx_xml).expect("write comma.pzfx");
 
-    let mut state = McpServerState::with_workdir(&dir.path).expect("MCP state with workdir");
+    let mut state = McpServerState::with_workdir(dir.path()).expect("MCP state with workdir");
     let _init = rpc(
         &mut state,
         json!({
