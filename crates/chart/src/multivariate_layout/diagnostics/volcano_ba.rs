@@ -384,9 +384,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     }
 
     for &idx in &vector_indices {
-        let pt = &pts[idx];
-        let cls = classes[idx];
-        let Some((px, py)) = mapped_xy[idx] else {
+        let (Some(pt), Some(&cls), Some(Some((px, py)))) = (pts.get(idx), classes.get(idx), mapped_xy.get(idx).copied()) else {
             continue;
         };
         let col = match cls {
@@ -483,17 +481,17 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
                     continue;
                 }
                 let idx = (row_base + px) * 4;
-                if let Some(pixel) = rgba.get_mut(idx..idx + 4) {
-                    let da = f64::from(pixel[3]) / 255.0;
+                if let Some([pr, pg, pb, pa]) = rgba.get_mut(idx..idx + 4) {
+                    let da = f64::from(*pa) / 255.0;
                     let out_a = sa + da * (1.0 - sa);
                     if out_a > 1e-6 {
-                        let dr = f64::from(pixel[0]);
-                        let dg = f64::from(pixel[1]);
-                        let db = f64::from(pixel[2]);
-                        pixel[0] = ((sr * sa + dr * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
-                        pixel[1] = ((sg * sa + dg * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
-                        pixel[2] = ((sb * sa + db * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
-                        pixel[3] = (out_a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
+                        let dr = f64::from(*pr);
+                        let dg = f64::from(*pg);
+                        let db = f64::from(*pb);
+                        *pr = ((sr * sa + dr * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        *pg = ((sg * sa + dg * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        *pb = ((sb * sa + db * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        *pa = (out_a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -547,8 +545,8 @@ fn emit_volcano_labels(
 
     // 1. Always collect explicit pinned labels first (even if NS).
     if !pinned_exact.is_empty() {
-        for (idx, pt) in pts.iter().enumerate() {
-            if mapped_xy[idx].is_none() {
+        for (idx, (pt, mapped)) in pts.iter().zip(mapped_xy).enumerate() {
+            if mapped.is_none() {
                 continue;
             }
             if let Some(ref lbl) = pt.diag.label {
@@ -566,9 +564,11 @@ fn emit_volcano_labels(
     if volc.label_mode == VolcanoLabelMode::TopN && top_n > 0 {
         let mut sig_ranked: Vec<(usize, f64)> = pts
             .iter()
+            .zip(classes)
+            .zip(mapped_xy)
             .enumerate()
-            .filter_map(|(idx, pt)| {
-                if classes[idx] == VolcanoClass::Ns || mapped_xy[idx].is_none() || seen.contains(&idx) {
+            .filter_map(|(idx, ((pt, &cls), mapped))| {
+                if cls == VolcanoClass::Ns || mapped.is_none() || seen.contains(&idx) {
                     return None;
                 }
                 let lbl = pt.diag.label.as_ref()?.trim();
@@ -584,9 +584,9 @@ fn emit_volcano_labels(
             })
             .collect();
         sig_ranked.sort_by(|&(ia, sa), &(ib, sb)| {
-            sb.total_cmp(&sa)
-                .then_with(|| pts[ia].diag.label.as_deref().unwrap_or("").cmp(pts[ib].diag.label.as_deref().unwrap_or("")))
-                .then_with(|| ia.cmp(&ib))
+            let la = pts.get(ia).and_then(|p| p.diag.label.as_deref()).unwrap_or("");
+            let lb = pts.get(ib).and_then(|p| p.diag.label.as_deref()).unwrap_or("");
+            sb.total_cmp(&sa).then_with(|| la.cmp(lb)).then_with(|| ia.cmp(&ib))
         });
         for (idx, score) in sig_ranked.into_iter().take(top_n) {
             if seen.insert(idx) {
@@ -605,17 +605,17 @@ fn emit_volcano_labels(
         if obstacles.len() >= VOLCANO_MAX_OBSTACLE_HITS {
             break;
         }
-        if let Some((px, py)) = mapped_xy[*idx] {
+        if let Some((px, py)) = mapped_xy.get(*idx).copied().flatten() {
             obstacles.push(PointPt::new(px, py));
         }
     }
-    for (idx, &cls) in classes.iter().enumerate() {
+    for (idx, (&cls, mapped)) in classes.iter().zip(mapped_xy).enumerate() {
         if obstacles.len() >= VOLCANO_MAX_OBSTACLE_HITS {
             break;
         }
         if cls != VolcanoClass::Ns
             && !seen.contains(&idx)
-            && let Some((px, py)) = mapped_xy[idx]
+            && let Some((px, py)) = *mapped
         {
             obstacles.push(PointPt::new(px, py));
         }
@@ -625,10 +625,10 @@ fn emit_volcano_labels(
     let mut repel_inputs: Vec<RepelLabelInput> = Vec::with_capacity(chosen_indices.len());
     let mut labels: Vec<String> = Vec::with_capacity(chosen_indices.len());
     for &(idx, prio) in &chosen_indices {
-        let Some((px, py)) = mapped_xy[idx] else {
+        let Some((px, py)) = mapped_xy.get(idx).copied().flatten() else {
             continue;
         };
-        let Some(ref lbl) = pts[idx].diag.label else {
+        let Some(lbl) = pts.get(idx).and_then(|p| p.diag.label.as_ref()) else {
             continue;
         };
         let tm = text_metrics(lbl, font_size_pt, typography);

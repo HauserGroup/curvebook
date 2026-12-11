@@ -149,7 +149,7 @@ pub(crate) fn compile_layout_scene_with_typography(
     for entry in paint_order {
         match entry {
             LayoutPaintOrder::Panel(p_idx) => {
-                let panel = &panels[p_idx];
+                let Some(panel) = panels.get(p_idx) else { continue };
                 let sub = panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref());
                 emit_placed_panel(&mut scene, doc, panel, sub, &mut layout_image_pixels)?;
             }
@@ -233,37 +233,47 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
     };
     let mut col_targets: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
-        let Some(sub_i) = sub_scene_of(&panels[i]) else { continue };
-        let bx_i = panels[i].bounds.x;
+        let Some(panel_i) = panels.get(i) else { continue };
+        let Some(sub_i) = sub_scene_of(panel_i) else { continue };
+        let bx_i = panel_i.bounds.x;
         let peers: Vec<usize> =
-            (0..panels.len()).filter(|&j| sub_scene_of(&panels[j]).is_some() && (panels[j].bounds.x - bx_i).abs() <= 16.0).collect();
+            panels.iter().enumerate().filter_map(|(j, p)| (sub_scene_of(p).is_some() && (p.bounds.x - bx_i).abs() <= 16.0).then_some(j)).collect();
         if peers.len() >= 2 {
             let max_origin_x = peers
                 .iter()
-                .filter_map(|&j| sub_scene_of(&panels[j]).map(|s| panels[j].bounds.x + panels[j].scale * s.plot_rect_pt.x))
-                .fold(bx_i + panels[i].scale * sub_i.plot_rect_pt.x, f64::max);
-            col_targets[i] = Some(max_origin_x);
-            let avail_right = (panels[i].bounds.right() - max_origin_x).max(8.0);
+                .filter_map(|&j| panels.get(j).and_then(|p| sub_scene_of(p).map(|s| p.bounds.x + p.scale * s.plot_rect_pt.x)))
+                .fold(bx_i + panel_i.scale * sub_i.plot_rect_pt.x, f64::max);
+            if let Some(slot) = col_targets.get_mut(i) {
+                *slot = Some(max_origin_x);
+            }
+            let avail_right = (panel_i.bounds.right() - max_origin_x).max(8.0);
             let span_right = (sub_i.width_pt - sub_i.plot_rect_pt.x).max(1.0);
-            panels[i].scale = panels[i].scale.min(avail_right / span_right).max(0.05);
+            if let Some(panel_mut) = panels.get_mut(i) {
+                panel_mut.scale = panel_mut.scale.min(avail_right / span_right).max(0.05);
+            }
         }
     }
 
     let mut row_targets: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
-        let Some(sub_i) = sub_scene_of(&panels[i]) else { continue };
-        let by_i = panels[i].bounds.y;
+        let Some(panel_i) = panels.get(i) else { continue };
+        let Some(sub_i) = sub_scene_of(panel_i) else { continue };
+        let by_i = panel_i.bounds.y;
         let peers: Vec<usize> =
-            (0..panels.len()).filter(|&j| sub_scene_of(&panels[j]).is_some() && (panels[j].bounds.y - by_i).abs() <= 16.0).collect();
+            panels.iter().enumerate().filter_map(|(j, p)| (sub_scene_of(p).is_some() && (p.bounds.y - by_i).abs() <= 16.0).then_some(j)).collect();
         if peers.len() >= 2 {
             let max_origin_y = peers
                 .iter()
-                .filter_map(|&j| sub_scene_of(&panels[j]).map(|s| panels[j].bounds.y + panels[j].scale * s.plot_rect_pt.y))
-                .fold(by_i + panels[i].scale * sub_i.plot_rect_pt.y, f64::max);
-            row_targets[i] = Some(max_origin_y);
-            let avail_bot = (panels[i].bounds.bottom() - max_origin_y).max(8.0);
+                .filter_map(|&j| panels.get(j).and_then(|p| sub_scene_of(p).map(|s| p.bounds.y + p.scale * s.plot_rect_pt.y)))
+                .fold(by_i + panel_i.scale * sub_i.plot_rect_pt.y, f64::max);
+            if let Some(slot) = row_targets.get_mut(i) {
+                *slot = Some(max_origin_y);
+            }
+            let avail_bot = (panel_i.bounds.bottom() - max_origin_y).max(8.0);
             let span_bot = (sub_i.height_pt - sub_i.plot_rect_pt.y).max(1.0);
-            panels[i].scale = panels[i].scale.min(avail_bot / span_bot).max(0.05);
+            if let Some(panel_mut) = panels.get_mut(i) {
+                panel_mut.scale = panel_mut.scale.min(avail_bot / span_bot).max(0.05);
+            }
         }
     }
 

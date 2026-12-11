@@ -59,20 +59,15 @@ fn select_first_se_max_k(points: &[GapPoint]) -> Option<f64> {
         return None;
     }
     let last_idx = points.len() - 1;
-    let mut first_local_max = last_idx;
-    for i in 0..last_idx {
-        if points[i].gap >= points[i + 1].gap {
-            first_local_max = i;
-            break;
-        }
-    }
-    let threshold = points[first_local_max].gap - points[first_local_max].se;
-    for pt in &points[..=first_local_max] {
+    let first_local_max = points.windows(2).position(|w| matches!(w, [a, b] if a.gap >= b.gap)).unwrap_or(last_idx);
+    let peak = points.get(first_local_max)?;
+    let threshold = peak.gap - peak.se;
+    for pt in points.iter().take(first_local_max + 1) {
         if pt.gap >= threshold {
             return Some(pt.k);
         }
     }
-    Some(points[first_local_max].k)
+    Some(peak.k)
 }
 
 /// Compile [`curvebook_doc::DiagnosticPlotKind::GapStatisticPlot`] (`G(k) ± s_k` vs `k`).

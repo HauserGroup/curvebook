@@ -1164,48 +1164,48 @@ fn cleanroom_vector_outline_with_y_shift(
 
 fn thicken_open_polyline(pts: &[(f64, f64)], half_w: f64) -> Option<Vec<(f64, f64)>> {
     let clean = dedup_points(pts);
-    if clean.is_empty() {
+    let &[first, ref rest @ ..] = clean.as_slice() else {
         return None;
-    }
-    if clean.len() == 1 {
-        return Some(make_circle_cw_yup(clean[0].0, clean[0].1, half_w * 1.25, 12));
-    }
+    };
+    let Some(&last) = rest.last() else {
+        return Some(make_circle_cw_yup(first.0, first.1, half_w * 1.25, 12));
+    };
 
-    let seg_count = clean.len() - 1;
+    let seg_count = rest.len();
     let mut tangents = Vec::with_capacity(seg_count);
     let mut normals = Vec::with_capacity(seg_count);
-    for i in 0..seg_count {
-        let dx = clean[i + 1].0 - clean[i].0;
-        let dy = clean[i + 1].1 - clean[i].1;
+    for (&a, &b) in clean.iter().zip(rest.iter()) {
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
         let len = dx.hypot(dy);
         let (tx, ty) = if len > 1e-9 { (dx / len, dy / len) } else { (1.0, 0.0) };
         tangents.push((tx, ty));
         normals.push((-ty, tx));
     }
 
+    let (&n0, &t0) = (normals.first()?, tangents.first()?);
+    let (&n_last, &t_last) = (normals.last()?, tangents.last()?);
+    let interior = clean.get(1..seg_count).unwrap_or_default();
+    let prev_normals = normals.get(..seg_count - 1).unwrap_or_default();
+    let next_normals = normals.get(1..).unwrap_or_default();
+
     let mut poly = Vec::with_capacity(clean.len() * 2 + 6);
     // Start at first point left edge
-    poly.push((clean[0].0 + normals[0].0 * half_w, clean[0].1 + normals[0].1 * half_w));
-    for i in 1..seg_count {
-        push_join_offset(&mut poly, clean[i], normals[i - 1], normals[i], half_w, true);
+    poly.push((first.0 + n0.0 * half_w, first.1 + n0.1 * half_w));
+    for ((&pt, &n_prev), &n_next) in interior.iter().zip(prev_normals).zip(next_normals) {
+        push_join_offset(&mut poly, pt, n_prev, n_next, half_w, true);
     }
     // End cap at last point
-    let last = clean[seg_count];
-    let n_last = normals[seg_count - 1];
-    let t_last = tangents[seg_count - 1];
     poly.push((last.0 + n_last.0 * half_w, last.1 + n_last.1 * half_w));
     poly.push((last.0 + t_last.0 * half_w * 0.72, last.1 + t_last.1 * half_w * 0.72));
     poly.push((last.0 - n_last.0 * half_w, last.1 - n_last.1 * half_w));
 
-    for i in (1..seg_count).rev() {
-        let nr0 = (-normals[i].0, -normals[i].1);
-        let nr1 = (-normals[i - 1].0, -normals[i - 1].1);
-        push_join_offset(&mut poly, clean[i], nr0, nr1, half_w, true);
+    for ((&pt, &n_prev), &n_next) in interior.iter().zip(prev_normals).zip(next_normals).rev() {
+        let nr0 = (-n_next.0, -n_next.1);
+        let nr1 = (-n_prev.0, -n_prev.1);
+        push_join_offset(&mut poly, pt, nr0, nr1, half_w, true);
     }
 
-    let first = clean[0];
-    let n0 = normals[0];
-    let t0 = tangents[0];
     poly.push((first.0 - n0.0 * half_w, first.1 - n0.1 * half_w));
     poly.push((first.0 - t0.0 * half_w * 0.72, first.1 - t0.1 * half_w * 0.72));
     Some(poly)
@@ -1236,9 +1236,7 @@ fn thicken_closed_ring(pts: &[(f64, f64)], half_w: f64, out: &mut Vec<Vec<(f64, 
 
     let n = ring.len();
     let mut normals = Vec::with_capacity(n);
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
+    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         let dx = b.0 - a.0;
         let dy = b.1 - a.1;
         let len = dx.hypot(dy);
@@ -1247,19 +1245,18 @@ fn thicken_closed_ring(pts: &[(f64, f64)], half_w: f64, out: &mut Vec<Vec<(f64, 
     }
 
     let mut outer = Vec::with_capacity(n * 2);
-    for i in 0..n {
-        let prev_n = normals[(i + n - 1) % n];
-        let next_n = normals[i];
-        push_join_offset(&mut outer, ring[i], prev_n, next_n, half_w, false);
+    for (&pt, (&prev_n, &next_n)) in ring.iter().zip(normals.iter().cycle().skip(n - 1).zip(normals.iter())) {
+        push_join_offset(&mut outer, pt, prev_n, next_n, half_w, false);
     }
 
     let mut inner = Vec::with_capacity(n * 2);
     for i in (0..n).rev() {
-        let prev_n = normals[(i + n - 1) % n];
-        let next_n = normals[i];
+        let (Some(&pt), Some(&prev_n), Some(&next_n)) = (ring.get(i), normals.get((i + n - 1) % n), normals.get(i)) else {
+            continue;
+        };
         let in_prev = (-prev_n.0, -prev_n.1);
         let in_next = (-next_n.0, -next_n.1);
-        push_join_offset(&mut inner, ring[i], in_next, in_prev, inner_w, false);
+        push_join_offset(&mut inner, pt, in_next, in_prev, inner_w, false);
     }
 
     out.push(outer);
@@ -1302,16 +1299,10 @@ fn dedup_points(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
 }
 
 fn signed_area_yup(pts: &[(f64, f64)]) -> f64 {
-    let n = pts.len();
-    if n < 3 {
+    if pts.len() < 3 {
         return 0.0;
     }
-    let mut sum = 0.0;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        sum += a.0 * b.1 - b.0 * a.1;
-    }
+    let sum: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
     0.5 * sum
 }
 

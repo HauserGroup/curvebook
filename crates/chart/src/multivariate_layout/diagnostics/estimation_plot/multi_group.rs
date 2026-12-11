@@ -128,11 +128,13 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
             (EstimationEffectSize::CliffsDelta, _) => "Cliff's \u{03b4}",
         }
     };
-    let dir_suffix = if data.groups.len() == 2 {
+    let dir_suffix = if let [g0, g1] = data.groups.as_slice() {
         let op = if data.is_lognormal { "/" } else { "\u{2212}" };
-        format!(" ({} {op} {})", data.groups[1].label, data.groups[0].label)
-    } else if !data.is_adjacent {
-        format!(" (vs. {})", data.groups[0].label)
+        format!(" ({} {op} {})", g1.label, g0.label)
+    } else if !data.is_adjacent
+        && let Some(g0) = data.groups.first()
+    {
+        format!(" (vs. {})", g0.label)
     } else if data.is_lognormal {
         String::from(" (test / control)")
     } else {
@@ -156,22 +158,19 @@ fn emit_cumming_paired_trajectories(
     for traj in &data.paired_trajectories {
         let mut pts = Vec::with_capacity(traj.len());
         for &(gi, v) in traj {
+            let Some(group) = data.groups.get(gi) else { continue };
             let mapped = if is_horizontal {
-                x_axis.map_value(v).zip(y_axis.map_value(data.groups[gi].x_pos))
+                x_axis.map_value(v).zip(y_axis.map_value(group.x_pos))
             } else {
-                x_axis.map_value(data.groups[gi].x_pos).zip(y_axis.map_value(v))
+                x_axis.map_value(group.x_pos).zip(y_axis.map_value(v))
             };
             if let Some(((_, px), (_, py))) = mapped {
                 pts.push(PointPt::new(px, py));
             }
         }
         for win in pts.windows(2) {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(win[0], win[1]),
-                fill: None,
-                stroke: Some(slope_stroke),
-                clip: Some(clip),
-            });
+            let &[p0, p1] = win else { continue };
+            scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(slope_stroke), clip: Some(clip) });
         }
     }
 }
@@ -207,7 +206,8 @@ fn emit_cumming_contrasts(
         ((eff_rect.width / n_groups) * 0.42).clamp_or_lo(10.0, 28.0)
     };
     for c in &data.contrasts {
-        let group_x = data.groups[c.plot_group_idx].x_pos;
+        let Some(group) = data.groups.get(c.plot_group_idx) else { continue };
+        let group_x = group.x_pos;
         let Some((_, base_coord)) = (if is_horizontal { eff_y_axis.map_value(group_x) } else { eff_x_axis.map_value(group_x) }) else {
             continue;
         };
@@ -602,8 +602,8 @@ fn resolve_cumming_link_context<'a>(
                                 | TwoGroupMethod::KolmogorovSmirnov
                         );
                 }
-                if res.analysis.selected_data_sets.len() >= 2 {
-                    ctx.selected_cols = Some(vec![res.analysis.selected_data_sets[0], res.analysis.selected_data_sets[1]]);
+                if let [a, b, ..] = res.analysis.selected_data_sets.as_slice() {
+                    ctx.selected_cols = Some(vec![*a, *b]);
                 }
             }
             AnalysisKind::OneWayAnova(_) if !res.analysis.selected_data_sets.is_empty() => {
@@ -660,11 +660,13 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols:
                         .enumerate()
                         .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
                 })?;
-                for (lvl_idx, lvl) in column_categorical_levels(&mv.variables[ci], None).into_iter().enumerate() {
+                let cat_var = mv.variables.get(ci)?;
+                let resp_var = mv.variables.get(ri)?;
+                for (lvl_idx, lvl) in column_categorical_levels(cat_var, None).into_iter().enumerate() {
                     let mut obs = Vec::new();
                     for r in 0..mv.row_count() {
-                        if cell_token(&mv.variables[ci], r).as_deref() == Some(lvl.as_str())
-                            && let Some(val) = mv.variables[ri].cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite())
+                        if cell_token(cat_var, r).as_deref() == Some(lvl.as_str())
+                            && let Some(val) = resp_var.cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite())
                         {
                             obs.push(ObsPoint { value: val, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ri, subcol: 0 } });
                         }
@@ -700,13 +702,16 @@ fn build_cumming_contrasts(
     let use_median = matches!(effective_effect, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta);
     let mut contrasts = Vec::with_capacity(contrast_pairs.len());
     for &(ctrl_idx, test_idx, plot_idx) in contrast_pairs {
+        let (Some(ctrl_group), Some(test_group), Some(plot_group)) = (groups.get(ctrl_idx), groups.get(test_idx), groups.get(plot_idx)) else {
+            continue;
+        };
         let (vals_test, vals_ctrl): (Vec<f64>, Vec<f64>) = if is_paired {
             let mut ctrl_by_row: BTreeMap<usize, f64> = BTreeMap::new();
-            for o in &groups[ctrl_idx].obs {
+            for o in &ctrl_group.obs {
                 ctrl_by_row.insert(o.source.row, o.value);
             }
             let (mut vt, mut vc) = (Vec::new(), Vec::new());
-            for o in &groups[test_idx].obs {
+            for o in &test_group.obs {
                 if let Some(&cv) = ctrl_by_row.get(&o.source.row) {
                     vt.push(o.value);
                     vc.push(cv);
@@ -714,13 +719,13 @@ fn build_cumming_contrasts(
             }
             (vt, vc)
         } else {
-            (groups[test_idx].obs.iter().map(|o| o.value).collect(), groups[ctrl_idx].obs.iter().map(|o| o.value).collect())
+            (test_group.obs.iter().map(|o| o.value).collect(), ctrl_group.obs.iter().map(|o| o.value).collect())
         };
 
         if vals_test.len() < 2 || vals_ctrl.len() < 2 {
             warnings.push(ChartWarning::new(
                 "estimation_bootstrap_degenerate",
-                format!("insufficient matched observations for contrast {} vs {}", groups[test_idx].label, groups[ctrl_idx].label),
+                format!("insufficient matched observations for contrast {} vs {}", test_group.label, ctrl_group.label),
             ));
             continue;
         }
@@ -738,7 +743,7 @@ fn build_cumming_contrasts(
                     .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
             };
             if let Some((Some(est), ci_opt)) = ratio_res {
-                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: groups[plot_idx].color });
+                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: plot_group.color });
                 continue;
             }
         }
@@ -758,7 +763,7 @@ fn build_cumming_contrasts(
                 _ => None,
             };
             if let Some((est, ci_opt)) = hl_res {
-                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: groups[plot_idx].color });
+                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: plot_group.color });
                 continue;
             }
         }
@@ -766,8 +771,8 @@ fn build_cumming_contrasts(
         let use_linked_res = if groups.len() == 2 { ctx.linked_res_opt } else { None };
         let query = BootstrapQuery {
             linked_res: use_linked_res,
-            ctrl_col: Some(groups[ctrl_idx].col_index),
-            test_col: Some(groups[test_idx].col_index),
+            ctrl_col: Some(ctrl_group.col_index),
+            test_col: Some(test_group.col_index),
             a: &vals_test,
             b: &vals_ctrl,
             paired: is_paired,
@@ -782,19 +787,19 @@ fn build_cumming_contrasts(
                 estimate: dist.ci.estimate,
                 ci: Some((dist.ci.lower, dist.ci.upper)),
                 density: dist.density,
-                color: groups[plot_idx].color,
+                color: plot_group.color,
             }),
             Err(reason) => {
                 warnings.push(ChartWarning::new(
                     "estimation_bootstrap_degenerate",
-                    format!("bootstrap CI unavailable for {} vs {}: {reason}", groups[test_idx].label, groups[ctrl_idx].label),
+                    format!("bootstrap CI unavailable for {} vs {}: {reason}", test_group.label, ctrl_group.label),
                 ));
                 let fallback_est = if ctx.is_lognormal {
                     let lt = SummaryMoments::from_slice(&vals_test.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
                     let lc = SummaryMoments::from_slice(&vals_ctrl.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
                     (lt - lc).exp()
                 } else if use_median {
-                    groups[test_idx].center - groups[ctrl_idx].center
+                    test_group.center - ctrl_group.center
                 } else {
                     let mt = SummaryMoments::from_slice(&vals_test).map(|m| m.mean).unwrap_or(0.0);
                     let mc = SummaryMoments::from_slice(&vals_ctrl).map(|m| m.mean).unwrap_or(0.0);
@@ -806,7 +811,7 @@ fn build_cumming_contrasts(
                         estimate: fallback_est,
                         ci: None,
                         density: None,
-                        color: groups[plot_idx].color,
+                        color: plot_group.color,
                     });
                 }
             }
@@ -883,11 +888,10 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
 
     let mut groups: Vec<CummingGroup> = Vec::with_capacity(raw_groups.len());
     let mut cat_coords: Vec<(f64, String)> = Vec::with_capacity(raw_groups.len());
-    for (idx, (col_index, label, obs)) in raw_groups.into_iter().enumerate() {
+    for (idx, ((col_index, label, obs), &x_pos)) in raw_groups.into_iter().zip(&x_positions).enumerate() {
         let vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
         let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median, ctx.is_lognormal);
         let color = if is_adjacent { graph.spec.palette.color_at(idx / 2) } else { graph.spec.palette.color_at(idx) };
-        let x_pos = x_positions[idx];
         cat_coords.push((x_pos, label.clone()));
         groups.push(CummingGroup { label, col_index, obs, center, spread_lo, spread_hi, x_pos, color });
     }
