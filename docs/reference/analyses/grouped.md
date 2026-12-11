@@ -44,7 +44,7 @@ This analysis fits fixed-effects or repeated-measures factorial linear models, a
 
 ## Multiple row-wise *t*-tests and nonparametric tests {#analysis-multiple-row-t-tests}
 
-This analysis runs a separate independent or paired two-group comparison on every row of a table. Typical uses are screening experiments, dose or time tables, and volcano plots. Multiplicity is controlled across all testable rows by an FWER or FDR method. The analysis works with Grouped, XY, Column (as paired blocks of replicate columns), and Multiple Variables tables (see [Analysis Registry: `multiple-row-t-tests`](../registry/tables.html#analysis-kind-multiple-row-t-tests)).
+This analysis runs a separate independent or paired two-group comparison on every row of a table. Typical uses are screening experiments, independent cross-sectional dose/time tables, and volcano plots (for repeated serial measurements on the same subjects over time, prefer per-subject summary measures such as AUC or growth slope, or a repeated-measures/mixed model, rather than separate tests at each time point). Multiplicity is controlled across all testable rows by an FWER or FDR method. The analysis works with Grouped, XY, Column (as paired blocks of replicate columns), and Multiple Variables tables (see [Analysis Registry: `multiple-row-t-tests`](../registry/tables.html#analysis-kind-multiple-row-t-tests)).
 
 - **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `stats.run` with `multiple_row_t_tests` (the preferred name), `stats.multiple_row_t_tests`, `multiple_row_tests`, or `multiple_t_tests`.
 - **Options and defaults:**
