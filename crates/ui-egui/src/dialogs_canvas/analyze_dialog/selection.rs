@@ -210,7 +210,7 @@ impl AnalyzeDialogState {
 
     /// Toggle correlation heatmap generation (requires all-pairs mode).
     pub fn set_correlation_heatmap(&mut self, enabled: bool) -> Result<(), String> {
-        self.mv_corr.set_correlation_heatmap(enabled)
+        self.mv_corr.set_correlation_heatmap(enabled).map_err(String::from)
     }
 
     /// Select (or toggle off) the disjoint PCR outcome column with R10 predictor leakage guard.

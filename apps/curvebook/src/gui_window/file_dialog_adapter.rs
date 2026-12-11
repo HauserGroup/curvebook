@@ -157,7 +157,7 @@ impl CurveBookNativeApp {
         let outcome = match self.runtime.dispatch_native_file_command_with_params(window_id, command_id, params) {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return None,
-            Err(err) => return Some(Err(err)),
+            Err(err) => return Some(Err(err.to_string())),
         };
         if outcome.opened_window_id.is_some() || self.active_window_id() != window_id {
             self.on_active_window_switched();
@@ -391,7 +391,7 @@ impl CurveBookNativeApp {
                     }
                 }
                 Err(err) => {
-                    drop_errors.push(err);
+                    drop_errors.push(err.to_string());
                 }
             }
         }
