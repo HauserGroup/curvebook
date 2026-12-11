@@ -19,24 +19,24 @@ runs:
     - name: Install WiX v5 and extensions
       shell: pwsh
       env:
-        WIX_VERSION: ${{ inputs.version }}
-        WIX_EXTENSIONS: ${{ inputs.extensions }}
-        WIX_POLICY_FILE: ${{ inputs.policy-file }}
-        WIX_TOOL_DIR_NAME: ${{ inputs.tool-dir-name }}
+        INPUT_WIX_VERSION: ${{ inputs.version }}
+        INPUT_WIX_EXTENSIONS: ${{ inputs.extensions }}
+        INPUT_WIX_POLICY_FILE: ${{ inputs.policy-file }}
+        INPUT_WIX_TOOL_DIR_NAME: ${{ inputs.tool-dir-name }}
       run: |
         $ErrorActionPreference = 'Stop'
         Set-StrictMode -Version Latest
-        $tools = Join-Path $env:RUNNER_TEMP $env:WIX_TOOL_DIR_NAME
-        dotnet tool install --tool-path $tools wix --version $env:WIX_VERSION
+        $tools = Join-Path $env:RUNNER_TEMP $env:INPUT_WIX_TOOL_DIR_NAME
+        dotnet tool install --tool-path $tools wix --version $env:INPUT_WIX_VERSION
         if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
         $tools >> $env:GITHUB_PATH
-        if ($env:WIX_POLICY_FILE) {
-          $policy = Get-Content -Raw -LiteralPath $env:WIX_POLICY_FILE | ConvertFrom-Json
+        if ($env:INPUT_WIX_POLICY_FILE) {
+          $policy = Get-Content -Raw -LiteralPath $env:INPUT_WIX_POLICY_FILE | ConvertFrom-Json
           $extList = @($policy.extensions)
         } else {
-          $extList = @($env:WIX_EXTENSIONS -split '\s+' | Where-Object { $_ })
+          $extList = @($env:INPUT_WIX_EXTENSIONS -split '\s+' | Where-Object { $_ })
         }
         foreach ($extension in $extList) {
-          & (Join-Path $tools 'wix.exe') extension add -g "WixToolset.$extension.wixext/$($env:WIX_VERSION)"
+          & (Join-Path $tools 'wix.exe') extension add -g "WixToolset.$extension.wixext/$($env:INPUT_WIX_VERSION)"
           if ($LASTEXITCODE -ne 0) { throw "WiX extension $extension installation failed." }
         }
