@@ -214,3 +214,16 @@ crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:367: format!("{:?} + N
 crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:369: format!("{:?}{qq}{boot}", d.aggregation)
 crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs:78: format!("{:.1} × {:.1} {:?}", spec.width, spec.height, spec.unit)
 ```
+
+## 7. Preset & Toggle `A -> B -> A` Round-Trip Ghost State (6 of 44 round-trips)
+
+```text
+# Tested 44 Inspector preset/toggle round-trips across Data, Layout, and all 5 Graph Inspector tabs (1.96s):
+# 38 passed cleanly; 6 failed (2 distinct bugs):
+
+[graph_insp_axes] inspector.graph.frame: OpenL -> DualYSecondaryRight -> OpenL
+  ghost: spec.y2_axis: null -> {"title":"Right Y", ...}
+
+[layout_fig_insp] inspector.layout.grid: 1x2 -> {1x1, 2x1, 2x2, 2x3, reflow} -> 1x2 (5 transitions)
+  ghost: items[0].LiveGraph.bounds_pt: 200x160 at (18,22) -> 217.94x294.80 at (22.68,22.68)
+```

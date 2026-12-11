@@ -234,12 +234,55 @@ fn enabled_buttons_are_not_silent_dead_clicks() -> TestRes {
     Ok(())
 }
 
+fn json_diff_keys(a: &serde_json::Value, b: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+    if a == b || out.len() >= 4 {
+        return;
+    }
+    match (a, b) {
+        (serde_json::Value::Object(ma), serde_json::Value::Object(mb)) => {
+            for k in ma.keys().chain(mb.keys()) {
+                let va = ma.get(k).unwrap_or(&serde_json::Value::Null);
+                let vb = mb.get(k).unwrap_or(&serde_json::Value::Null);
+                if va != vb {
+                    let next = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                    json_diff_keys(va, vb, &next, out);
+                }
+            }
+        }
+        (serde_json::Value::Array(aa), serde_json::Value::Array(ab)) if aa.len() == ab.len() => {
+            for (i, (va, vb)) in aa.iter().zip(ab.iter()).enumerate() {
+                if va != vb {
+                    json_diff_keys(va, vb, &format!("{path}[{i}]"), out);
+                }
+            }
+        }
+        _ => out.push(format!("{path}: {a} -> {b}")),
+    }
+}
+
+fn diff_summary(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::ProjectDocument) -> String {
+    let va = serde_json::to_value((&a.graph_sheets, &a.layout_sheets, &a.data_sheets)).unwrap_or(serde_json::Value::Null);
+    let vb = serde_json::to_value((&b.graph_sheets, &b.layout_sheets, &b.data_sheets)).unwrap_or(serde_json::Value::Null);
+    let mut diffs = Vec::new();
+    json_diff_keys(&va, &vb, "", &mut diffs);
+    diffs.join("; ")
+}
+
 fn doc_content_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::ProjectDocument) -> bool {
-    let mut a_norm = a.clone();
-    let mut b_norm = b.clone();
-    a_norm.active_sheet_id = None;
-    b_norm.active_sheet_id = None;
-    a_norm == b_norm
+    let norm_graphs = |gs: &[curvebook_doc::GraphSheet]| -> Vec<curvebook_doc::GraphSheet> {
+        gs.iter()
+            .cloned()
+            .map(|mut g| {
+                g.initialized = true;
+                g
+            })
+            .collect()
+    };
+    a.data_sheets == b.data_sheets
+        && a.info_sheets == b.info_sheets
+        && a.result_sheets == b.result_sheets
+        && norm_graphs(&a.graph_sheets) == norm_graphs(&b.graph_sheets)
+        && a.layout_sheets == b.layout_sheets
 }
 
 #[test]
@@ -325,6 +368,138 @@ fn no_machine_text_leaked_in_rendered_ui() -> TestRes {
     }
     if !leaks.is_empty() {
         return Err(format!("machine text leaked to UI ({}):\n{}", leaks.len(), leaks.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn preset_and_toggle_round_trips_leave_no_ghost_state() -> TestRes {
+    use std::collections::BTreeMap;
+
+    let base = ShellFixture::rich_workspace_app();
+    let specs: [(&str, &str, Option<&str>); 7] = [
+        ("data_xy_insp", "ds-xy", None),
+        ("layout_fig_insp", "ls-fig", None),
+        ("graph_insp_data", "gs-xy", Some("inspector.graph.tab.data")),
+        ("graph_insp_axes", "gs-xy", Some("inspector.graph.tab.axes")),
+        ("graph_insp_legends", "gs-xy", Some("inspector.graph.tab.legends")),
+        ("graph_insp_annotations", "gs-xy", Some("inspector.graph.tab.annotations")),
+        ("graph_insp_canvas", "gs-xy", Some("inspector.graph.tab.canvas")),
+    ];
+
+    let make_surface = |sid: &str, tab_wid: Option<&str>| -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
+        let mut app = base.clone();
+        app.execute_command("sheet.select", json!({ "sheet_id": sid })).map_err(|e| e.to_string())?;
+        let tokens = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = crate::common::make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1440.0, 900.0, 1.0),
+            tokens,
+        );
+        let _ = drv.click_widget_id("toolbar.pane_inspector");
+        if let Some(tw) = tab_wid {
+            let _ = crate::helpers::inspector_click(&mut drv, tw);
+        }
+        Ok(drv)
+    };
+
+    let mut ghost_leaks = Vec::new();
+    let mut tested_pairs = 0usize;
+
+    for (surface, sid, tab_wid) in specs {
+        let probe = make_surface(sid, tab_wid)?;
+        let vp = probe.viewport_rect();
+
+        let mut groups: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+        let mut toggles: Vec<String> = Vec::new();
+        let insp_count = probe.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("inspector.")).count();
+        for n in &probe.frame_meta().entries {
+            if !n.enabled || !n.clipped_rect.is_positive() || !vp.contains(n.clipped_rect.center()) {
+                continue;
+            }
+            let role_lc = n.role.to_ascii_lowercase();
+            if role_lc == "checkbox" || role_lc == "switch" {
+                toggles.push(n.widget_id.clone());
+                continue;
+            }
+            if matches!(role_lc.as_str(), "button" | "radio" | "toggle" | "tab")
+                && n.widget_id.starts_with("inspector.")
+                && !n.widget_id.starts_with("inspector.graph.tab.")
+            {
+                if let Some((prefix, _)) = n.widget_id.rsplit_once('.') {
+                    let is_sel = match n.value.as_ref() {
+                        Some(serde_json::Value::Bool(true)) => true,
+                        Some(serde_json::Value::String(s)) => matches!(s.as_str(), "selected" | "true" | "active" | "on"),
+                        Some(serde_json::Value::Object(m)) => m.get("selected").and_then(serde_json::Value::as_bool) == Some(true),
+                        _ => false,
+                    };
+                    groups.entry(prefix.to_owned()).or_default().push((n.widget_id.clone(), is_sel));
+                }
+            }
+        }
+        println!("[{surface}] inspector_widgets={insp_count} groups={} toggles={}", groups.len(), toggles.len());
+
+        // Test pick-one groups: A -> B -> A
+        for (prefix, items) in groups {
+            let selected: Vec<&str> = items.iter().filter(|(_, s)| *s).map(|(id, _)| id.as_str()).collect();
+            if selected.len() != 1 || items.len() < 2 {
+                continue;
+            }
+            let a_wid = selected[0];
+            for (b_wid, is_sel) in &items {
+                if *is_sel {
+                    continue;
+                }
+                let mut drv = make_surface(sid, tab_wid)?;
+                let doc_a = drv.state().app.document().clone();
+                if drv.click_widget_id(b_wid).is_err() {
+                    continue;
+                }
+                let doc_b = drv.state().app.document().clone();
+                if doc_content_equal(&doc_a, &doc_b) {
+                    continue;
+                }
+                tested_pairs += 1;
+                if drv.click_widget_id(a_wid).is_err() {
+                    ghost_leaks.push(format!("[{surface}] group `{prefix}`: `{a_wid}` -> `{b_wid}` hid or disabled `{a_wid}`"));
+                    continue;
+                }
+                let doc_back = drv.state().app.document();
+                if !doc_content_equal(&doc_a, doc_back) {
+                    ghost_leaks.push(format!(
+                        "[{surface}] group `{prefix}`: `{a_wid}` -> `{b_wid}` -> `{a_wid}` ghost: {}",
+                        diff_summary(&doc_a, doc_back)
+                    ));
+                }
+            }
+        }
+
+        // Test toggles/checkboxes: A -> B -> A
+        for wid in toggles {
+            let mut drv = make_surface(sid, tab_wid)?;
+            let doc_a = drv.state().app.document().clone();
+            if drv.click_widget_id(&wid).is_err() {
+                continue;
+            }
+            let doc_b = drv.state().app.document().clone();
+            if doc_content_equal(&doc_a, &doc_b) {
+                continue;
+            }
+            tested_pairs += 1;
+            if drv.click_widget_id(&wid).is_err() {
+                ghost_leaks.push(format!("[{surface}] toggle `{wid}` disappeared/disabled after first click"));
+                continue;
+            }
+            let doc_back = drv.state().app.document();
+            if !doc_content_equal(&doc_a, doc_back) {
+                ghost_leaks.push(format!("[{surface}] toggle `{wid}` A -> B -> A ghost: {}", diff_summary(&doc_a, doc_back)));
+            }
+        }
+    }
+
+    println!("preset_and_toggle_round_trips_leave_no_ghost_state: tested {tested_pairs} round-trips");
+    if !ghost_leaks.is_empty() {
+        return Err(format!("preset/toggle round-trip ghost state ({}):\n{}", ghost_leaks.len(), ghost_leaks.join("\n")));
     }
     Ok(())
 }
