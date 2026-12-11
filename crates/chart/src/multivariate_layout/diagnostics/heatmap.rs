@@ -508,7 +508,7 @@ fn cluster_heatmap_rows(
     linkage: ClusterLinkage,
     warnings: &mut Vec<ChartWarning>,
 ) -> Vec<DendrogramMerge> {
-    let is_complete = rows.iter().all(|r| r.len() >= n_cols && r[..n_cols].iter().all(|v| v.is_some_and(f64::is_finite)));
+    let is_complete = rows.iter().all(|r| r.len() >= n_cols && r.iter().take(n_cols).all(|v| v.is_some_and(f64::is_finite)));
     if is_complete {
         let dense: Vec<Vec<f64>> = rows.iter().map(|r| r.iter().take(n_cols).flatten().copied().collect()).collect();
         return hierarchical_clustering_with_metrics(&dense, distance, linkage).unwrap_or_default();

@@ -309,22 +309,24 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
     x_order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut start = 0_usize;
-    while start < x_order.len() {
-        let anchor_x = x_order[start].0;
+    while let Some(&(anchor_x, _)) = x_order.get(start) {
         let mut end = start + 1;
-        while end < x_order.len() && (x_order[end].0 - anchor_x).abs() < 1e-6 {
+        while x_order.get(end).is_some_and(|&(x, _)| (x - anchor_x).abs() < 1e-6) {
             end += 1;
         }
-        if end - start > 1 {
-            let cluster = &mut x_order[start..end];
-            if cluster.windows(2).any(|w| w[0].1 > w[1].1) {
+        if end - start > 1
+            && let Some(cluster) = x_order.get_mut(start..end)
+        {
+            if cluster.windows(2).any(|w| matches!(w, [a, b] if a.1 > b.1)) {
                 cluster.sort_unstable_by_key(|&(_, pos)| pos);
             }
             for (rank_at_x, &(_, pos)) in cluster.iter().enumerate().skip(1) {
-                if matches!(items[pos].gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
+                if let Some(item) = items.get_mut(pos)
+                    && matches!(item.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. })
+                {
                     let narrow = (1.0 - 0.12 * (rank_at_x as f64).min(4.0)).max(0.35);
-                    items[pos].slot_width_data *= narrow;
-                    if let Some(ref mut w_pt) = items[pos].bar_width_override_pt {
+                    item.slot_width_data *= narrow;
+                    if let Some(ref mut w_pt) = item.bar_width_override_pt {
                         *w_pt *= narrow;
                     }
                 }
@@ -548,11 +550,17 @@ fn extract_column_presummarized(
         let (lower, upper) = if let Some(eb) = err_spec {
             match eb.metric {
                 ErrorBarMetric::Sd => {
-                    let sd = pooled.sd.unwrap_or_else(|| if points.len() == 1 { points[0].sd } else { 0.0 });
+                    let sd = pooled.sd.unwrap_or(match points.as_slice() {
+                        [only] => only.sd,
+                        _ => 0.0,
+                    });
                     (center - sd, center + sd)
                 }
                 ErrorBarMetric::Sem => {
-                    let sem = pooled.sem.unwrap_or_else(|| if points.len() == 1 { points[0].sd / points[0].n.sqrt() } else { 0.0 });
+                    let sem = pooled.sem.unwrap_or_else(|| match points.as_slice() {
+                        [only] => only.sd / only.n.sqrt(),
+                        _ => 0.0,
+                    });
                     (center - sem, center + sem)
                 }
                 ErrorBarMetric::ConfidenceInterval95 => {
@@ -732,7 +740,7 @@ fn extract_grouped_items(
     match arrangement {
         GroupedArrangement::Interleaved => {
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
-                let step = if r + 1 < nrows { (numeric_rows[r + 1] - cx).abs().max(0.5) } else { 1.0 };
+                let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
                 let cluster_w = step * 0.76;
                 let slot_w = cluster_w / (ncols as f64);
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
@@ -995,13 +1003,15 @@ fn record_stack_extents(center: f64, lo: f64, hi: f64, sg: usize, pos: &mut Vec<
         neg.resize(sg + 1, 0.0);
     }
     if center >= 0.0 {
-        pos[sg] += center;
-        target.push(pos[sg]);
-        target.push(pos[sg] + (hi - center).max(0.0));
-    } else {
-        neg[sg] += center;
-        target.push(neg[sg]);
-        target.push(neg[sg] - (center - lo).max(0.0));
+        if let Some(p) = pos.get_mut(sg) {
+            *p += center;
+            target.push(*p);
+            target.push(*p + (hi - center).max(0.0));
+        }
+    } else if let Some(n) = neg.get_mut(sg) {
+        *n += center;
+        target.push(*n);
+        target.push(*n - (center - lo).max(0.0));
     }
 }
 

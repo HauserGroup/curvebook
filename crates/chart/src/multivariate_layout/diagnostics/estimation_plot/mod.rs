@@ -88,7 +88,7 @@ fn count_ds_groups(ds: &DataSheet, graph: &GraphSheet) -> usize {
                 .map(|m| m.x_column)
                 .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
                 .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
-            if let Some(ci) = cat_idx { column_categorical_levels(&mv.variables[ci], None).len() } else { mv.variables.len() }
+            if let Some(var) = cat_idx.and_then(|ci| mv.variables.get(ci)) { column_categorical_levels(var, None).len() } else { mv.variables.len() }
         }
         _ => 2,
     }

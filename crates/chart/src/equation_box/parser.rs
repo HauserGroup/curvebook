@@ -542,18 +542,22 @@ struct SliceState {
 
 impl SliceState {
     fn find_html_close(&mut self, slice: &str, tag_idx: usize, search_from: usize, end_tag: &str) -> Option<usize> {
-        match self.html_close_cache[tag_idx] {
-            TagCloseCache::None => None,
-            TagCloseCache::At(found) if found >= search_from => Some(found - search_from),
+        match self.html_close_cache.get(tag_idx).copied() {
+            Some(TagCloseCache::None) => None,
+            Some(TagCloseCache::At(found)) if found >= search_from => Some(found - search_from),
             _ => {
                 let tail = slice.get(search_from..)?;
                 match find_ascii_case_insensitive(tail, end_tag) {
                     Some(rel) => {
-                        self.html_close_cache[tag_idx] = TagCloseCache::At(search_from + rel);
+                        if let Some(slot) = self.html_close_cache.get_mut(tag_idx) {
+                            *slot = TagCloseCache::At(search_from + rel);
+                        }
                         Some(rel)
                     }
                     None => {
-                        self.html_close_cache[tag_idx] = TagCloseCache::None;
+                        if let Some(slot) = self.html_close_cache.get_mut(tag_idx) {
+                            *slot = TagCloseCache::None;
+                        }
                         None
                     }
                 }

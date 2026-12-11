@@ -203,9 +203,9 @@ pub(super) fn extract_two_groups_from_sheet(
             let (ca, cb) = preferred_cols
                 .filter(|&(a, b)| a < col.data_sets.len() && b < col.data_sets.len() && a != b)
                 .or_else(|| {
-                    if graph.spec.series.len() >= 2 {
-                        let a = graph.spec.series[0].data_set_index;
-                        let b = graph.spec.series[1].data_set_index;
+                    if let [s0, s1, ..] = graph.spec.series.as_slice() {
+                        let a = s0.data_set_index;
+                        let b = s1.data_set_index;
                         (a < col.data_sets.len() && b < col.data_sets.len() && a != b).then_some((a, b))
                     } else {
                         None
@@ -213,13 +213,17 @@ pub(super) fn extract_two_groups_from_sheet(
                 })
                 .unwrap_or((0, 1));
             if paired {
-                Some(extract_paired_col_pair(
-                    ds,
-                    col.row_count(),
-                    (ca, cb),
-                    (col.data_sets[ca].title.clone(), col.data_sets[cb].title.clone()),
-                    |c, r| col.data_sets[c].cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).filter(|v| v.is_finite()),
-                ))
+                let (Some(ds_a), Some(ds_b)) = (col.data_sets.get(ca), col.data_sets.get(cb)) else {
+                    return None;
+                };
+                Some(extract_paired_col_pair(ds, col.row_count(), (ca, cb), (ds_a.title.clone(), ds_b.title.clone()), |c, r| {
+                    col.data_sets
+                        .get(c)
+                        .and_then(|d| d.cells.get(r))
+                        .and_then(|s| s.first())
+                        .and_then(|cell| cell.active_number())
+                        .filter(|v| v.is_finite())
+                }))
             } else {
                 Some(extract_unpaired_col_pair(ds, ca, cb))
             }
@@ -227,14 +231,17 @@ pub(super) fn extract_two_groups_from_sheet(
         TableArchetype::Grouped(g) if g.data_sets.len() >= 2 => {
             let (ca, cb) = preferred_cols.filter(|&(a, b)| a < g.data_sets.len() && b < g.data_sets.len() && a != b).unwrap_or((0, 1));
             if paired {
-                let label_a = g.data_sets[ca].title.clone();
-                let label_b = g.data_sets[cb].title.clone();
+                let (Some(ds_a), Some(ds_b)) = (g.data_sets.get(ca), g.data_sets.get(cb)) else {
+                    return None;
+                };
+                let label_a = ds_a.title.clone();
+                let label_b = ds_b.title.clone();
                 let mut obs_a = Vec::new();
                 let mut obs_b = Vec::new();
                 let mut links = Vec::new();
                 let pre_sum = g.subcolumn_mode.is_pre_summarized();
                 for r in 0..g.row_count() {
-                    let (Some(row_a), Some(row_b)) = (g.data_sets[ca].cells.get(r), g.data_sets[cb].cells.get(r)) else {
+                    let (Some(row_a), Some(row_b)) = (ds_a.cells.get(r), ds_b.cells.get(r)) else {
                         continue;
                     };
                     let sub_count = if pre_sum { 1.min(row_a.len()).min(row_b.len()) } else { row_a.len().min(row_b.len()) };
@@ -276,15 +283,15 @@ pub(super) fn extract_two_groups_from_sheet(
                             .enumerate()
                             .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
                     })?;
-                let cat_col = &mv.variables[ci];
-                let resp_col = &mv.variables[ri];
+                let cat_col = mv.variables.get(ci)?;
+                let resp_col = mv.variables.get(ri)?;
                 let subj_col = mv.variables.iter().position(|v| v.role == VariableRole::Label);
                 let levels = column_categorical_levels(cat_col, None);
-                if levels.len() < 2 {
+                let [first_lvl, second_lvl, ..] = levels.as_slice() else {
                     return None;
-                }
-                let la = levels[0].clone();
-                let lb = levels[1].clone();
+                };
+                let la = first_lvl.clone();
+                let lb = second_lvl.clone();
                 let mut raw_a: Vec<(ObsPoint, Option<String>)> = Vec::new();
                 let mut raw_b: Vec<(ObsPoint, Option<String>)> = Vec::new();
                 for r in 0..mv.row_count() {
@@ -292,7 +299,7 @@ pub(super) fn extract_two_groups_from_sheet(
                         (cell_token(cat_col, r), resp_col.cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite()))
                     {
                         let pt = ObsPoint { value: val, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ri, subcol: 0 } };
-                        let subj = subj_col.and_then(|sc| cell_token(&mv.variables[sc], r));
+                        let subj = subj_col.and_then(|sc| mv.variables.get(sc)).and_then(|v| cell_token(v, r));
                         if tok == la {
                             raw_a.push((pt, subj));
                         } else if tok == lb {
@@ -310,13 +317,12 @@ pub(super) fn extract_two_groups_from_sheet(
             }
             let (ca, cb) = preferred_cols.filter(|&(a, b)| a < mv.variables.len() && b < mv.variables.len() && a != b).unwrap_or((0, 1));
             if paired {
-                Some(extract_paired_col_pair(
-                    ds,
-                    mv.row_count(),
-                    (ca, cb),
-                    (mv.variables[ca].title.clone(), mv.variables[cb].title.clone()),
-                    |c, r| mv.variables[c].cells.get(r).and_then(|cell| cell.active_number()).filter(|v| v.is_finite()),
-                ))
+                let (Some(var_a), Some(var_b)) = (mv.variables.get(ca), mv.variables.get(cb)) else {
+                    return None;
+                };
+                Some(extract_paired_col_pair(ds, mv.row_count(), (ca, cb), (var_a.title.clone(), var_b.title.clone()), |c, r| {
+                    mv.variables.get(c).and_then(|v| v.cells.get(r)).and_then(|cell| cell.active_number()).filter(|v| v.is_finite())
+                }))
             } else {
                 Some(extract_unpaired_col_pair(ds, ca, cb))
             }

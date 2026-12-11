@@ -906,8 +906,10 @@ fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>,
         let Some((seg_idx, pos)) = axis.map_value(th.value) else {
             continue;
         };
-        if let Some(end_val) = th.shade_to {
-            let (pt_end, _) = axis.segments[seg_idx].map_clamped(end_val);
+        if let Some(end_val) = th.shade_to
+            && let Some(seg) = axis.segments.get(seg_idx)
+        {
+            let (pt_end, _) = seg.map_clamped(end_val);
             let lo = pos.min(pt_end);
             let hi = pos.max(pt_end);
             let rect = if is_x { RectPt::new(lo, r.y, hi - lo, r.height) } else { RectPt::new(r.x, lo, r.width, hi - lo) };
@@ -1472,7 +1474,9 @@ fn compute_embedded_col_xs(
             .take(max_data_rows)
             .map(|l| measure_text_pt_with_typography(&embedded_table_rich(l, bold_headers), font_pt, typography, None).width_pt + 10.0)
             .fold(24.0_f64, f64::max);
-        desired_widths[0] = w;
+        if let Some(first_w) = desired_widths.first_mut() {
+            *first_w = w;
+        }
     }
     let dc_offset = usize::from(prepared.show_row_col);
     for c in 0..prepared.data_col_count {
@@ -1588,7 +1592,8 @@ pub(crate) fn render_styled_embedded_table_with_typography(
 
     if show_hdr_row {
         for c in 0..data_col_count {
-            let x = col_xs[dc_offset + c] + 4.0;
+            let Some(&col_x) = col_xs.get(dc_offset + c) else { continue };
+            let x = col_x + 4.0;
             let hdr = headers.get(c).map(String::as_str).unwrap_or("");
             if hdr.trim().is_empty() {
                 continue;
@@ -1618,12 +1623,12 @@ pub(crate) fn render_styled_embedded_table_with_typography(
             });
         }
         let baseline_y = y_top + font_pt + 2.0;
-        if show_row_col {
+        if show_row_col && let Some(&first_x) = col_xs.first() {
             let lbl = row_labels.get(r).map(String::as_str).unwrap_or("");
             if !lbl.trim().is_empty() {
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: embedded_table_rich(lbl, style.bold_headers),
-                    anchor_pt: PointPt::new(col_xs[0] + 4.0, baseline_y),
+                    anchor_pt: PointPt::new(first_x + 4.0, baseline_y),
                     anchor: TextAnchor::Start,
                     font_size_pt: font_pt,
                     rotation_deg: 0.0,
@@ -1633,13 +1638,14 @@ pub(crate) fn render_styled_embedded_table_with_typography(
         }
         if let Some(row_cells) = rows.get(r) {
             for c in 0..data_col_count {
+                let Some(&col_x) = col_xs.get(dc_offset + c) else { continue };
                 let cell_txt = row_cells.get(c).map(String::as_str).unwrap_or("");
                 if cell_txt.is_empty() {
                     continue;
                 }
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: embedded_table_rich(cell_txt, false),
-                    anchor_pt: PointPt::new(col_xs[dc_offset + c] + 4.0, baseline_y),
+                    anchor_pt: PointPt::new(col_x + 4.0, baseline_y),
                     anchor: TextAnchor::Start,
                     font_size_pt: font_pt,
                     rotation_deg: 0.0,
