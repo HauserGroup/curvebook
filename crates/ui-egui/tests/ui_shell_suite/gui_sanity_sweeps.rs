@@ -828,3 +828,173 @@ fn truncation_collision_sweep() -> TestRes {
     }
     Ok(())
 }
+
+fn shape_has_visible_affordance(shape: &egui::Shape, target: Rect, modal_bg: Option<egui::Color32>) -> bool {
+    match shape {
+        egui::Shape::Rect(rs) => {
+            let r = rs.rect;
+            let overlaps = r.intersects(target)
+                && r.width() <= target.width() + 12.0
+                && r.height() <= target.height() + 12.0
+                && r.width() >= (target.width() * 0.5).max(8.0)
+                && r.height() >= (target.height() * 0.5).max(8.0);
+            if !overlaps {
+                return false;
+            }
+            let has_stroke = rs.stroke.width > 0.0 && rs.stroke.color.a() > 0;
+            let has_fill = rs.fill.a() > 0 && modal_bg.is_none_or(|bg| rs.fill != bg);
+            has_stroke || has_fill
+        }
+        egui::Shape::Circle(cs) => {
+            target.contains(cs.center) && ((cs.stroke.width > 0.0 && cs.stroke.color.a() > 0) || (cs.fill.a() > 0 && modal_bg.is_none_or(|bg| cs.fill != bg)))
+        }
+        egui::Shape::Vec(v) => v.iter().any(|s| shape_has_visible_affordance(s, target, modal_bg)),
+        _ => false,
+    }
+}
+
+fn find_modal_bg(shapes: &[ClippedShape], dlg_rect: Rect) -> Option<egui::Color32> {
+    fn walk(s: &egui::Shape, dlg: Rect) -> Option<egui::Color32> {
+        match s {
+            egui::Shape::Rect(rs) if (rs.rect.width() - dlg.width()).abs() < 16.0 && (rs.rect.height() - dlg.height()).abs() < 16.0 && rs.fill.a() > 0 => {
+                Some(rs.fill)
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(|c| walk(c, dlg)),
+            _ => None,
+        }
+    }
+    shapes.iter().find_map(|c| walk(&c.shape, dlg_rect))
+}
+
+fn top_modal_title_style(shapes: &[ClippedShape], dlg_rect: Rect) -> Option<(String, f32, String)> {
+    let mut best: Option<(f32, String, f32, String)> = None;
+    fn walk(s: &egui::Shape, dlg: Rect, best: &mut Option<(f32, String, f32, String)>) {
+        match s {
+            egui::Shape::Text(ts) => {
+                let r = ts.galley.rect.translate(ts.pos.to_vec2());
+                let txt = ts.galley.job.text.trim();
+                if !txt.is_empty() && txt != "×" && dlg.contains(r.center()) && r.top() <= dlg.top() + 48.0 {
+                    if let Some(sec) = ts.galley.job.sections.first() {
+                        let y = r.top();
+                        if best.as_ref().is_none_or(|(by, _, _, _)| y < *by) {
+                            *best = Some((y, txt.to_owned(), sec.format.font_id.size, format!("{:?}", sec.format.font_id.family)));
+                        }
+                    }
+                }
+            }
+            egui::Shape::Vec(v) => {
+                for c in v {
+                    walk(c, dlg, best);
+                }
+            }
+            _ => {}
+        }
+    }
+    for c in shapes {
+        walk(&c.shape, dlg_rect, &mut best);
+    }
+    best.map(|(_, txt, sz, fam)| (txt, sz, fam))
+}
+
+#[test]
+fn modal_resting_affordance_and_title_consistency() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+    let rs_id = SheetId::try_new("rs-anova").map_err(|e| e.to_string())?;
+    let ls_id = SheetId::try_new("ls-fig").map_err(|e| e.to_string())?;
+
+    let mut modals: Vec<(&'static str, UiApp)> = Vec::new();
+    let mut add = |name: &'static str, mut app: UiApp, f: &dyn Fn(&mut UiApp)| {
+        f(&mut app);
+        modals.push((name, app));
+    };
+
+    add("about", base.clone(), &|a| a.canvas_dialogs.active_dialog = ActiveDialog::About);
+    add("cite", base.clone(), &|a| a.canvas_dialogs.active_dialog = ActiveDialog::Cite);
+    add("print", base.clone(), &|a| a.open_print_dialog_for(Some(&gs_id)));
+    add("export_figure", base.clone(), &|a| a.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id));
+    add("format_selected_points", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_format_selected_points(&doc, &gs_id, vec![(0, 0)]);
+    });
+    add("exclude_with_reason", base.clone(), &|a| {
+        a.canvas_dialogs.open_exclude_with_reason(ds_id.clone(), vec![curvebook_tools::GridCellCoord::new(0, 0, 0)]);
+    });
+    add("convert_archetype", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_convert_archetype(&doc, &ds_id);
+    });
+    add("analyze_dialog", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_analyze_dialog(&doc, &ds_id);
+    });
+    add("edit_parameters", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_edit_parameters(&doc, &rs_id);
+    });
+    add("power_wizard", base.clone(), &|a| a.canvas_dialogs.open_power_wizard());
+    add("pairwise_comparisons", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_pairwise_comparisons(&doc, &gs_id);
+    });
+    add("page_layout_composer", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_page_layout_composer(&doc, &ls_id);
+    });
+    add("apply_style_from", base.clone(), &|a| {
+        let _ = a.canvas_dialogs.open_apply_style_from(&doc, &gs_id);
+    });
+    add("simulate_distributions", base.clone(), &|a| a.canvas_dialogs.open_simulate_distributions());
+    add("csv_export_all", base.clone(), &|a| {
+        a.canvas_dialogs.active_dialog =
+            ActiveDialog::CsvExportOptions(curvebook_ui_egui::dialogs_canvas::CsvExportTargetKind::AllDataTables);
+    });
+
+    let mut invisible = Vec::new();
+    let mut title_styles: Vec<(String, String, f32, String)> = Vec::new();
+
+    for (name, app) in modals {
+        let drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let Some(dlg_rect) = drv.state().dialog_rect_pt else {
+            continue;
+        };
+        let shapes = drv.clipped_shapes();
+        let modal_bg = find_modal_bg(shapes, dlg_rect);
+
+        if let Some((txt, sz, fam)) = top_modal_title_style(shapes, dlg_rect) {
+            title_styles.push((name.to_owned(), txt, sz, fam));
+        }
+
+        for n in &drv.frame_meta().entries {
+            if !n.enabled || n.z_layer != curvebook_ui_egui::inspect::ZLayer::ModalDialog || !n.clipped_rect.is_positive() {
+                continue;
+            }
+            let role_lc = n.role.to_ascii_lowercase();
+            if !matches!(role_lc.as_str(), "button" | "radio" | "textbox" | "spinbutton" | "combobox" | "tab") {
+                continue;
+            }
+            if n.label.trim() == "×" || n.widget_id.ends_with(".close") || n.widget_id.contains("help_email") || n.widget_id.contains("method_ref") {
+                continue;
+            }
+            let has_vis = shapes.iter().any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg));
+            if !has_vis {
+                invisible.push(format!("[{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
+            }
+        }
+    }
+
+    let mut title_mismatches = Vec::new();
+    for (name, txt, sz, fam) in &title_styles {
+        if (*sz - 15.0).abs() > 0.5 || !fam.contains("curvebook_bold") {
+            title_mismatches.push(format!("[{name}] title `{txt}` uses {sz:.1}pt {fam} (expected 15.0pt curvebook_bold)"));
+        }
+    }
+
+    let mut all = Vec::new();
+    if !invisible.is_empty() {
+        all.push(format!("invisible resting controls ({}):\n{}", invisible.len(), invisible.join("\n")));
+    }
+    if !title_mismatches.is_empty() {
+        all.push(format!("modal title style mismatches ({}):\n{}", title_mismatches.len(), title_mismatches.join("\n")));
+    }
+    if !all.is_empty() {
+        return Err(all.join("\n\n"));
+    }
+    Ok(())
+}
