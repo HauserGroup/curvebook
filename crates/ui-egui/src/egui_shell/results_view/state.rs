@@ -145,6 +145,9 @@ pub struct ResultsViewEguiState {
     pub collapsed_sections_rev: u64,
     pub tab_strip_scroll_x: f32,
     pub tab_overflow_open: bool,
+    /// Last `(sheet_id, active_tab_index)` scrolled into view in the horizontal tab strip.
+    #[doc(hidden)]
+    pub last_scrolled_tab: Option<(SheetId, usize)>,
     pub active_find_matches: Option<ResultsFindHighlight>,
     pub pending_scroll_to_match: Option<(SheetId, usize, ResultFindMatchKind, usize, usize)>,
     /// Per-sheet active tab index so split-pane secondary `ResultSheet` views switch tabs independently.
@@ -233,14 +236,7 @@ impl ResultsViewEguiState {
     }
 
     /// Toggle a single cell `(row, col)` in the discontiguous multi-selection for `(sheet_id, tab_idx)`.
-    pub fn toggle_discontiguous_cell(
-        &mut self,
-        sheet_id: &SheetId,
-        tab_idx: usize,
-        row: usize,
-        col: usize,
-        visible_rows: &ResultVisibleRows,
-    ) {
+    pub fn toggle_discontiguous_cell(&mut self, sheet_id: &SheetId, tab_idx: usize, row: usize, col: usize, visible_rows: &ResultVisibleRows) {
         let mut cells = self.take_or_seed_discontiguous_cells(sheet_id, tab_idx, visible_rows);
         if !cells.remove(&(row, col)) {
             cells.insert((row, col));
@@ -257,13 +253,7 @@ impl ResultsViewEguiState {
     }
 
     /// Toggle all visible data rows in `col` within the discontiguous multi-selection for `(sheet_id, tab_idx)`.
-    pub fn toggle_discontiguous_column(
-        &mut self,
-        sheet_id: &SheetId,
-        tab_idx: usize,
-        col: usize,
-        visible_rows: &ResultVisibleRows,
-    ) {
+    pub fn toggle_discontiguous_column(&mut self, sheet_id: &SheetId, tab_idx: usize, col: usize, visible_rows: &ResultVisibleRows) {
         let mut cells = self.take_or_seed_discontiguous_cells(sheet_id, tab_idx, visible_rows);
         let col_rows: Vec<usize> = visible_rows.rows().iter().filter(|vr| !vr.is_section).map(|vr| vr.raw_row).collect();
         let all_selected = !col_rows.is_empty() && col_rows.iter().all(|&r| cells.contains(&(r, col)));
@@ -289,12 +279,7 @@ impl ResultsViewEguiState {
         }
     }
 
-    fn take_or_seed_discontiguous_cells(
-        &mut self,
-        sheet_id: &SheetId,
-        tab_idx: usize,
-        visible_rows: &ResultVisibleRows,
-    ) -> BTreeSet<(usize, usize)> {
+    fn take_or_seed_discontiguous_cells(&mut self, sheet_id: &SheetId, tab_idx: usize, visible_rows: &ResultVisibleRows) -> BTreeSet<(usize, usize)> {
         if let Some((sid, t, cells)) = self.discontiguous_cells.take()
             && sid == *sheet_id
             && t == tab_idx

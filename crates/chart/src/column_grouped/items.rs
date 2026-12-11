@@ -282,9 +282,7 @@ pub(super) fn render_single_item_oriented(
         GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. } => {
             render_aligned_dot_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal)
         }
-        GraphicalDataObject::BoxAndWhisker { .. } => {
-            render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal)
-        }
+        GraphicalDataObject::BoxAndWhisker { .. } => render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal),
         GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, override_idx, item, slot, val_axis, flags),
         GraphicalDataObject::FloatingBar { .. } => render_floating_bar_item_oriented(scene, item, slot, val_axis, flags.is_horizontal),
         GraphicalDataObject::KaplanMeierStep { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,

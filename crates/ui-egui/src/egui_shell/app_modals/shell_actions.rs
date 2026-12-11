@@ -838,11 +838,8 @@ fn render_insert_body(
 
     if !*insert_column {
         let count_text = row_count.to_string();
-        let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
-            "dialog.table.insert.row_count",
-            "Number of blank rows",
-            &count_text,
-        ));
+        let step =
+            FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new("dialog.table.insert.row_count", "Number of blank rows", &count_text));
         if step < 0 {
             *row_count = bound_usize(row_count.saturating_sub(1), 1, 500);
         } else if step > 0 {
@@ -897,10 +894,19 @@ fn format_env_info() -> String {
     format!("CurveBook {ver} ({sha})\nOS: {} ({})", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn render_feedback_section(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_feedback_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    body_w: f32,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
     let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
     let card_stroke = egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
-    ui.label(egui::RichText::new("Feedback & Support").font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+    ui.label(
+        egui::RichText::new("Feedback & Support").font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong),
+    );
     ui.add_space(4.0);
     egui::Frame::new()
         .fill(tokens.surface_recessed)

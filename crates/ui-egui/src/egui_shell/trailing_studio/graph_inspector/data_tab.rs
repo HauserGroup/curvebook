@@ -922,13 +922,10 @@ fn render_series_color_picker(
     let screen = ui.ctx().content_rect();
     let pos_x = trig_resp.rect.left().clamp_or_lo(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
     let below_y = trig_resp.rect.bottom() + 2.0;
-    let pos_y = if below_y + total_h <= screen.bottom() - 4.0 {
-        below_y
-    } else {
-        (trig_resp.rect.top() - total_h - 2.0).max(screen.top() + 4.0)
-    };
+    let pos_y = if below_y + total_h <= screen.bottom() - 4.0 { below_y } else { (trig_resp.rect.top() - total_h - 2.0).max(screen.top() + 4.0) };
 
     let mut picked: Option<Rgba8> = None;
+    // popup-size-exempt: fixed-width series color swatch popover with painted color circles
     let area_resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(pos_x, pos_y))
@@ -972,18 +969,14 @@ fn render_series_color_picker(
                                 max_lbl_w,
                                 false,
                             );
-                            ui.painter().with_clip_rect(row_rect).galley(
-                                egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5),
-                                galley,
-                                fg,
-                            );
+                            ui.painter().with_clip_rect(row_rect).galley(egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5), galley, fg);
                             if is_selected {
                                 ui.painter().text(
                                     egui::pos2(row_rect.right() - 10.0, row_rect.center().y),
                                     egui::Align2::CENTER_CENTER,
                                     "✓",
                                     egui::FontId::proportional(tokens.metrics.font_ui_small_pt),
-                                    tokens.accent,
+                                    tokens.text_strong,
                                 );
                             }
                         }

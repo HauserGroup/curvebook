@@ -221,11 +221,7 @@ pub fn maybe_dismiss_clean_modal_on_backdrop<T>(
         }
         entry.fingerprint
     });
-    if modal_resp.backdrop_response.clicked()
-        && active.allows_clean_backdrop_dismiss()
-        && cur_fp == initial_fp
-        && !egui::Popup::is_any_open(ctx)
-    {
+    if modal_resp.backdrop_response.clicked() && active.allows_clean_backdrop_dismiss() && cur_fp == initial_fp && !egui::Popup::is_any_open(ctx) {
         ctx.data_mut(|d| d.remove::<CleanModalSnapshot>(key));
         intents.push(super::UiIntent::DialogButtonAction { action: String::from("cancel") });
         return true;

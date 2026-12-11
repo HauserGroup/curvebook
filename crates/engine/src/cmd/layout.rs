@@ -522,15 +522,7 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
                 let pid = unique_layout_panel_id(&layout.spec.items, params.panel_id.as_deref());
                 (bounds, pid)
             };
-            (
-                LayoutItem::TextCallout {
-                    id: panel_id,
-                    markdown,
-                    bounds_pt,
-                    font_size_pt: params.font_size_pt.unwrap_or(10.0),
-                },
-                bounds_pt,
-            )
+            (LayoutItem::TextCallout { id: panel_id, markdown, bounds_pt, font_size_pt: params.font_size_pt.unwrap_or(10.0) }, bounds_pt)
         }
         other => {
             return Err(bad_input(format!("unknown layout panel kind `{other}`"))
@@ -1168,7 +1160,8 @@ fn resolve_panel_bounds(
     let usable_h = (page.height - 2.0 * margin - gutter * ((rows - 1) as f64)).max(40.0);
     let cell_w = usable_w / (cols as f64);
     let cell_h = usable_h / (rows as f64);
-    let cell_rect = |r: usize, c: usize| RectPt::new(margin + (c as f64) * (cell_w + gutter), margin + (r as f64) * (cell_h + gutter), cell_w, cell_h);
+    let cell_rect =
+        |r: usize, c: usize| RectPt::new(margin + (c as f64) * (cell_w + gutter), margin + (r as f64) * (cell_h + gutter), cell_w, cell_h);
 
     let fit_in_cell = |cell: RectPt| match natural_size_pt {
         Some((nw, nh)) => fit_natural_size_in_cell(cell, nw, nh),

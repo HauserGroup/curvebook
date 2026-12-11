@@ -801,7 +801,8 @@ fn render_split_pane_header(
             .max(tokens.metrics.min_hit_target_pt)
             + tokens.metrics.space_xs
     });
-    let right_reserve = (close_w + swap_w + arch_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(if show_swap { 104.0 } else { 56.0 });
+    let right_reserve =
+        (close_w + swap_w + arch_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(if show_swap { 104.0 } else { 56.0 });
     let item_sp = hdr_ui.spacing().item_spacing.x;
     let kind_icon_reserve = if sheet_section.is_some() { crate::egui_shell::icons::ICON_TEXT_PT + item_sp } else { 0.0 };
     let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + item_sp * 2.0 } else { 0.0 };
@@ -935,8 +936,11 @@ fn render_split_pane_header(
                     widget_id: swap_wid,
                     command_id: Some("ui.split.toggle"),
                     enabled: swap_enabled,
-                    disabled_reason: (!swap_enabled)
-                        .then_some(if !enabled { "Close the open dialog first" } else { "Open two sheets to swap panes" }),
+                    disabled_reason: (!swap_enabled).then_some(if !enabled {
+                        "Close the open dialog first"
+                    } else {
+                        "Open two sheets to swap panes"
+                    }),
                     accent_text_when_selected: true,
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,

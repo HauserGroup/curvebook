@@ -216,8 +216,15 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         }
         let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-        let top_y =
-            render_single_item_oriented(scene, &override_idx, item, &x_axis, target_y, &mut stacks, ItemRenderFlags { is_horizontal: false, legacy_v1 });
+        let top_y = render_single_item_oriented(
+            scene,
+            &override_idx,
+            item,
+            &x_axis,
+            target_y,
+            &mut stacks,
+            ItemRenderFlags { is_horizontal: false, legacy_v1 },
+        );
         if let Some((_, x_pt)) = x_axis.map_value(item.x_pos) {
             bounds.push(RenderedSlotBound {
                 group_key: item.group_key,

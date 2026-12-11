@@ -188,56 +188,78 @@ fn render_results_tab_strip(
     let mut scroll_content_w = all_sum;
     let mut scroll_viewport_w = scroll_strip_rect.width();
 
+    let desired_scroll_x = if state.last_scrolled_tab.as_ref().is_none_or(|(sid, tidx)| sid != &rs.id || *tidx != *active_idx) {
+        state.last_scrolled_tab = Some((rs.id.clone(), *active_idx));
+        let active_x: f32 = natural_widths.iter().take(*active_idx).sum::<f32>() + gap * (*active_idx as f32);
+        let active_w = natural_widths.get(*active_idx).copied().unwrap_or(0.0);
+        let active_right = active_x + active_w;
+        let view_w = scroll_strip_rect.width().max(1.0);
+        let cur_x = state.tab_strip_scroll_x;
+        let max_scroll = (all_sum - view_w).max(0.0);
+        if active_x < cur_x {
+            Some(active_x.max(0.0).min(max_scroll))
+        } else if active_right > cur_x + view_w {
+            Some((active_right - view_w).max(0.0).min(max_scroll))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_strip_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(scroll_strip_rect.intersect(hdr_rect));
-        let scroll_out = egui::ScrollArea::horizontal()
+        let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt(("egui_shell.results.tab_strip", rs.id.as_str()))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .auto_shrink([false, true])
-            .show_viewport(ui, |ui, viewport| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    let mut x_cursor = 0.0_f32;
-                    let mut painted_any = false;
-                    for (idx, tab) in rs.tabs.iter().enumerate() {
-                        let selected = idx == *active_idx;
-                        let w = natural_widths[idx];
-                        let tab_right = x_cursor + w;
-                        let fully_in_viewport = x_cursor >= viewport.min.x - 1.0 && tab_right <= viewport.max.x + 1.0;
-                        if fully_in_viewport || (!painted_any && tab_right > viewport.min.x + 1.0 && x_cursor < viewport.max.x - 1.0) {
-                            let render_w = if fully_in_viewport { w } else { (viewport.max.x - x_cursor).max(min_tab_w).min(w) };
-                            let wid = format!("result.tab.{}", tab.id);
-                            let (tab_resp, clicked) = underline_tab_button(
-                                ui,
-                                tokens,
-                                meta,
-                                &wid,
-                                &tab_labels[idx],
-                                render_w,
-                                tab_h,
-                                selected,
-                                enabled,
-                                Some(json!({ "selected": selected, "index": idx, "tab_id": tab.id })),
-                            );
-                            if render_w < w {
-                                ui.allocate_space(vec2((w - render_w).max(0.0), tab_h));
-                            }
-                            if tab_labels[idx] != tab.title {
-                                let _ = show_tooltip(&tab_resp, tokens, TooltipSpec::new(&tab.title));
-                            }
-                            if clicked && !selected {
-                                *active_idx = idx;
-                                select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, intents);
-                            }
-                            painted_any = true;
-                        } else {
-                            ui.allocate_space(vec2(w, tab_h));
-                            overflow_tabs.push((idx, tab.id.clone(), tab.title.clone()));
+            .auto_shrink([false, true]);
+        if let Some(target_x) = desired_scroll_x {
+            scroll_area = scroll_area.horizontal_scroll_offset(target_x);
+        }
+        let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let mut x_cursor = 0.0_f32;
+                let mut painted_any = false;
+                for (idx, tab) in rs.tabs.iter().enumerate() {
+                    let selected = idx == *active_idx;
+                    let w = natural_widths[idx];
+                    let tab_right = x_cursor + w;
+                    let fully_in_viewport = x_cursor >= viewport.min.x - 1.0 && tab_right <= viewport.max.x + 1.0;
+                    if fully_in_viewport || (!painted_any && x_cursor >= viewport.min.x - 1.0 && x_cursor < viewport.max.x - 1.0) {
+                        let render_w = if fully_in_viewport { w } else { (viewport.max.x - x_cursor).max(min_tab_w).min(w) };
+                        let wid = format!("result.tab.{}", tab.id);
+                        let (tab_resp, clicked) = underline_tab_button(
+                            ui,
+                            tokens,
+                            meta,
+                            &wid,
+                            &tab_labels[idx],
+                            render_w,
+                            tab_h,
+                            selected,
+                            enabled,
+                            Some(json!({ "selected": selected, "index": idx, "tab_id": tab.id })),
+                        );
+                        if render_w < w {
+                            ui.allocate_space(vec2((w - render_w).max(0.0), tab_h));
                         }
-                        x_cursor = tab_right + gap;
+                        if tab_labels[idx] != tab.title {
+                            let _ = show_tooltip(&tab_resp, tokens, TooltipSpec::new(&tab.title));
+                        }
+                        if clicked && !selected {
+                            *active_idx = idx;
+                            select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, intents);
+                        }
+                        painted_any = true;
+                    } else {
+                        ui.allocate_space(vec2(w, tab_h));
+                        overflow_tabs.push((idx, tab.id.clone(), tab.title.clone()));
                     }
-                });
+                    x_cursor = tab_right + gap;
+                }
             });
+        });
         scroll_offset_x = scroll_out.state.clamped_offset().x;
         scroll_content_w = scroll_out.content_size.x;
         scroll_viewport_w = scroll_out.inner_rect.width();
@@ -518,7 +540,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 }
             }
             if let Some((wid, lbl, diag_kind)) = diag_graph_btn {
-                let (diag_resp, diag_clicked) = ghost_action_button(ui, tokens, meta, wid, lbl, Some("graph.create"), false, enabled, ZLayer::Workspace);
+                let (diag_resp, diag_clicked) =
+                    ghost_action_button(ui, tokens, meta, wid, lbl, Some("graph.create"), false, enabled, ZLayer::Workspace);
                 let _ = show_tooltip(
                     &diag_resp,
                     tokens,

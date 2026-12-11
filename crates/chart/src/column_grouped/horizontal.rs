@@ -141,8 +141,15 @@ pub(super) fn compile_horizontal_column_or_grouped(
             continue;
         }
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-        let right_x =
-            render_single_item_oriented(scene, &override_idx, item, &y_axis, &x_axis, &mut stacks, ItemRenderFlags { is_horizontal: true, legacy_v1 });
+        let right_x = render_single_item_oriented(
+            scene,
+            &override_idx,
+            item,
+            &y_axis,
+            &x_axis,
+            &mut stacks,
+            ItemRenderFlags { is_horizontal: true, legacy_v1 },
+        );
         if let Some((_, y_pt)) = y_axis.map_value(item.x_pos) {
             horiz_bounds.push(RenderedSlotBound {
                 group_key: item.group_key,

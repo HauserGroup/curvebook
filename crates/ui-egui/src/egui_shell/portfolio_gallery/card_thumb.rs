@@ -212,7 +212,10 @@ pub(super) fn render_gallery_card(
     let synchronous_raster = views.canvas_view.synchronous_raster;
     let thumb_inset = if matches!(card.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts) { 2.0 } else { tokens.metrics.space_sm };
     let thumb_rect = Rect::from_min_max(
-        pos2(card_rect.left() + thumb_inset, card_rect.top() + if matches!(card.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts) { 2.0 } else { tokens.metrics.space_xs }),
+        pos2(
+            card_rect.left() + thumb_inset,
+            card_rect.top() + if matches!(card.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts) { 2.0 } else { tokens.metrics.space_xs },
+        ),
         pos2(card_rect.right() - thumb_inset, card_rect.bottom() - 34.0),
     );
     paint_gallery_thumbnail(ui, app, doc, card, thumb_rect, tokens, synchronous_raster);
@@ -391,14 +394,8 @@ fn paint_gallery_thumbnail(
                     tokens.text_muted,
                 );
             } else {
-                scene_warn = crate::egui_shell::canvas_view::render_gallery_scene_thumbnail(
-                    ui,
-                    app,
-                    &card.sheet_id,
-                    rect,
-                    tokens,
-                    synchronous_raster,
-                );
+                scene_warn =
+                    crate::egui_shell::canvas_view::render_gallery_scene_thumbnail(ui, app, &card.sheet_id, rect, tokens, synchronous_raster);
             }
         }
         SheetFolderKind::Data => {
@@ -546,7 +543,15 @@ fn paint_gallery_thumbnail(
                     let line = if val_txt.is_empty() { format!("{}: —", c.name) } else { format!("{}: {val_txt}", c.name) };
                     let x_left = if idx == 0 { rect.left() + 24.0 } else { rect.left() + 6.0 };
                     let row_max_w = (rect.right() - x_left - 6.0).max(16.0);
-                    paint_ellipsized_card_line(&painter, rect, pos2(x_left, y), row_max_w, line, tokens.metrics.font_ui_small_pt, tokens.text_primary);
+                    paint_ellipsized_card_line(
+                        &painter,
+                        rect,
+                        pos2(x_left, y),
+                        row_max_w,
+                        line,
+                        tokens.metrics.font_ui_small_pt,
+                        tokens.text_primary,
+                    );
                     y += line_h;
                 }
                 if let Some(note_line) = info.notes_markdown.lines().map(str::trim).find(|l| !l.is_empty())

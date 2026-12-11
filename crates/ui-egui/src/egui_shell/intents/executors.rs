@@ -25,22 +25,16 @@ use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
 
 fn created_sheet_id_from_outcome(command_id: &str, payload: &serde_json::Value) -> Option<SheetId> {
-    let creates_sheet = matches!(
-        command_id,
-        "analysis.run"
-            | "graph.create"
-            | "sheet.createData"
-            | "sheet.createLayout"
-            | "sheet.createInfo"
-            | "sheet.duplicate"
-            | "sheet.duplicateFamily"
-    ) || command_id.starts_with("transform.")
-        || command_id.starts_with("simulate.");
-    if !creates_sheet {
-        return None;
-    }
-    for key in ["result_sheet_id", "graph_sheet_id", "output_sheet_id", "new_sheet_id", "sheet_id"] {
-        if let Some(id_str) = payload.get(key).and_then(serde_json::Value::as_str)
+    let keys: &[&str] = match command_id {
+        "sheet.createData" | "sheet.createLayout" | "sheet.createInfo" => &["sheet_id", "new_sheet_id"],
+        "sheet.duplicate" | "sheet.duplicateFamily" => &["new_sheet_id", "sheet_id"],
+        "graph.create" => &["graph_sheet_id", "sheet_id"],
+        "analysis.run" => &["result_sheet_id", "output_sheet_id", "sheet_id"],
+        cmd if cmd.starts_with("transform.") || cmd.starts_with("simulate.") => &["result_sheet_id", "output_sheet_id", "new_sheet_id", "sheet_id"],
+        _ => return None,
+    };
+    for key in keys {
+        if let Some(id_str) = payload.get(*key).and_then(serde_json::Value::as_str)
             && !id_str.trim().is_empty()
         {
             return Some(SheetId::new(id_str));

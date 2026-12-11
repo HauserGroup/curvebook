@@ -248,14 +248,7 @@ pub(super) fn render_csv_export_options_modal(
                         if app_button(
                             ui,
                             meta,
-                            AppBtn {
-                                widget_id: &wid,
-                                label: &tab.title,
-                                command_id: None,
-                                selected,
-                                enabled: true,
-                                disabled_reason: None,
-                            },
+                            AppBtn { widget_id: &wid, label: &tab.title, command_id: None, selected, enabled: true, disabled_reason: None },
                             tokens,
                         )
                         .clicked()

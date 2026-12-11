@@ -15,9 +15,7 @@ use super::async_raster::resolve_cached_scene;
 use super::context_menus::render_layout_context_menu_popup;
 use super::embedded_objects::{RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
 use super::spatial_hover::paint_hover_hud_card;
-use super::state::{
-    CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, doc_rect_to_screen,
-};
+use super::state::{CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, doc_rect_to_screen};
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, RULER_THICKNESS_PT};
 
 pub(super) struct LayoutHudInput<'a> {
@@ -393,13 +391,7 @@ fn paint_layout_snap_guides(
     }
 }
 
-fn sync_newly_inserted_callout_edit(
-    ui: &egui::Ui,
-    ls: &LayoutSheet,
-    is_secondary_split: bool,
-    enabled: bool,
-    state: &mut CanvasViewEguiState,
-) {
+fn sync_newly_inserted_callout_edit(ui: &egui::Ui, ls: &LayoutSheet, is_secondary_split: bool, enabled: bool, state: &mut CanvasViewEguiState) {
     if let Some(edit) = state.editing_textbox.as_ref()
         && edit.sheet_id == ls.id
         && !matches!(ls.spec.items.get(edit.annotation_index), Some(LayoutItem::TextCallout { .. }))
@@ -454,9 +446,7 @@ fn handle_layout_canvas_deselect_and_delete(
             state.selected_graph_annotation = None;
         } else if let Some(sel_idx) = state.selected_panel_index
             && sel_idx < ls.spec.items.len()
-            && ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
-            })
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
         {
             state.selected_panel_index = None;
             intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx }));
@@ -1006,19 +996,13 @@ fn render_empty_layout_slot_placeholders(
 
             let lbl = if has_graphs { "+ Add Graph" } else { "No Graph Sheets" };
             let text_col = if hovered {
-                ov.tokens.accent
+                ov.tokens.text_strong
             } else if has_graphs {
                 ov.tokens.text_muted
             } else {
                 ov.tokens.text_disabled
             };
-            ov.painter.text(
-                slot_r.center(),
-                egui::Align2::CENTER_CENTER,
-                lbl,
-                FontId::proportional(ov.tokens.metrics.font_ui_body_pt),
-                text_col,
-            );
+            ov.painter.text(slot_r.center(), egui::Align2::CENTER_CENTER, lbl, FontId::proportional(ov.tokens.metrics.font_ui_body_pt), text_col);
 
             let wid = format!("canvas.layout_slot.{r}_{c}");
             let ak_lbl = format!("Add Graph to Slot ({}, {})", r + 1, c + 1);
@@ -1108,6 +1092,8 @@ fn render_layout_inline_callout_editor(
 
     let editor_id = Id::unique(("layout_callout_editor", ov.is_secondary_split, ls.id.as_str(), panel_idx));
     let was_just_opened = edit.needs_focus;
+    let undo_unmodified =
+        !was_just_opened && edit.draft_markdown == edit.original_markdown && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
     let escape_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let enter_pressed = !was_just_opened && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
 
@@ -1154,7 +1140,12 @@ fn render_layout_inline_callout_editor(
         ui.ctx().request_repaint();
     }
 
-    if escape_pressed {
+    if undo_unmodified {
+        ui.memory_mut(|m| m.surrender_focus(editor_id));
+        state.editing_textbox = None;
+        intents.push_engine("edit.undo", json!({}));
+        ui.ctx().request_repaint();
+    } else if escape_pressed {
         ui.memory_mut(|m| m.surrender_focus(editor_id));
         state.editing_textbox = None;
         ui.ctx().request_repaint();

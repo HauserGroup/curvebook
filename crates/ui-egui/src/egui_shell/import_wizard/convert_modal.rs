@@ -18,11 +18,7 @@ fn bordered_choice_pill(ui: &mut Ui, tokens: &crate::egui_shell::Tokens, label: 
         text = text.font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong);
     }
     let min_h = tokens.metrics.min_hit_target_pt.max(24.0);
-    let role = if selected {
-        crate::egui_shell::ui_kit::ButtonRole::Toggle
-    } else {
-        crate::egui_shell::ui_kit::ButtonRole::Secondary
-    };
+    let role = if selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Secondary };
     let btn = crate::egui_shell::ui_kit::egui_button(ui, text, role, selected)
         .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
         .min_size(vec2(min_h, min_h));

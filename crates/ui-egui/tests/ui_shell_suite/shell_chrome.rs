@@ -333,8 +333,10 @@ fn r20_18_and_r20_9_logo_home_button_and_icon_only_undo_redo_tooltips() -> TestR
         assert!(home.clipped_rect.width() >= 36.0 && home.clipped_rect.height() >= 24.0);
         let brand = settled_widget(&driver, "toolbar.brand_mark")?.clone();
         let redo = settled_widget(&driver, "toolbar.redo")?.clone();
-        assert!(brand.clipped_rect.bottom() <= home.clipped_rect.top() + 1.0);
-        assert!((home.clipped_rect.top() - redo.clipped_rect.top()).abs() <= 2.0);
+        // #51: `toolbar.brand_mark` (About) lives in the right-hand Help group Row 2 while `toolbar.home`
+        // is a full-height anchor on the far left.
+        assert!(brand.clipped_rect.left() > redo.clipped_rect.right(), "brand_mark must sit in the right-hand Help group");
+        assert!(home.clipped_rect.height() >= 70.0 && home.clipped_rect.left() < redo.clipped_rect.left());
         driver.hover_widget_id("toolbar.home")?;
         assert!(driver.visible_tooltip_texts().iter().any(|t| t == "Start"));
         for (wid, key, sc) in [("toolbar.undo", "toolbar.undo", undo_sc), ("toolbar.redo", "toolbar.redo", redo_sc)] {
@@ -2367,15 +2369,25 @@ fn r15_4_r10_23_egui_portfolio_gallery_f6_cycling_and_quick_stats_footer() -> Te
     assert!(!has_widget(&driver, "status.section.gallery"));
     click_seq(&mut driver, &["menu.view", "menu.ui.gallery.toggle"])?;
     assert!(driver.state().app.nav.gallery.open);
-    let g_wids = ["gallery.filter.all", "gallery.filter.graphs", "gallery.filter.layouts", "gallery.filter.data", "gallery.card.graph-1"];
+    let g_wids = ["gallery.filter", "gallery.card.graph-1"];
     assert_present(&driver, &g_wids, "gallery");
-    driver.click_widget_id("gallery.filter.graphs")?;
+    click_seq(&mut driver, &["gallery.filter", "gallery.filter.graphs"])?;
     assert!(
         driver.state().app.nav.gallery.filter_folder == Some(SheetFolderKind::Graphs)
             && has_widget(&driver, "gallery.card.graph-1")
             && !has_widget(&driver, "gallery.card.layout-1")
     );
-    click_seq(&mut driver, &["gallery.filter.all", "gallery.card.layout-1"])?;
+    click_seq(&mut driver, &["gallery.filter", "gallery.filter.all"])?;
+    if !has_widget(&driver, "gallery.card.layout-1") {
+        let g1 = settled_widget(&driver, "gallery.card.graph-1")?.clipped_rect.center();
+        for _ in 0..4 {
+            if has_widget(&driver, "gallery.card.layout-1") {
+                break;
+            }
+            driver.wheel_at(g1, egui::vec2(0.0, -180.0))?;
+        }
+    }
+    driver.click_widget_id("gallery.card.layout-1")?;
     assert!(!driver.state().app.nav.gallery.open && active_id(&driver.state().app) == Some("layout-1"));
     driver.click_widget_id("nav.sheet.col-1")?;
     assert_eq!(active_id(&driver.state().app), Some("col-1"));
@@ -4133,6 +4145,9 @@ fn assert_toolbar_grid_cells_and_splits(
                     && near(icon.center().y, upper + 24.0),
                 "{id} anchor glyph mismatch ({locale} {width}): {icon:?} in {rect:?}"
             );
+        } else if id == "toolbar.home" {
+            // #51: Home is a single-column full-height anchor (36x76 pt) after moving About to Help Row 2.
+            assert!(near(rect.width(), 36.0) && near(rect.height(), 76.0) && near(rect.top(), upper), "{id} tall home anchor mismatch: {rect:?}");
         } else if is_v_anchor_main(id) {
             assert!(anchor_w_ok(rect.width()) && near(rect.height(), 48.0) && near(rect.top(), upper), "{id} split anchor top mismatch: {rect:?}");
             assert!(
@@ -4277,7 +4292,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                     assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
                 }
             }
-            let shared_count = if width >= 1440.0 { 16 } else { 8 };
+            let shared_count = if width >= 1440.0 { 15 } else { 7 };
             let anchors: Vec<_> = cells.iter().take(shared_count).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
             if let Some(previous) = &shared_anchors {
                 assert_eq!(&anchors, previous, "common controls moved on {sheet_id} ({locale} {width})");

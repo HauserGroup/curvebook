@@ -561,15 +561,7 @@ fn render_navigator_pane(
     let icon_btn_sz = tokens.metrics.min_hit_target_pt;
     let title_w = (hdr_inner_w - icon_btn_sz * 2.0 - tokens.metrics.space_xs * 2.0).max(40.0);
     let heading_font = crate::egui_shell::fonts::section_heading_font_id(hdr_ui.ctx(), tokens);
-    render_clipped_label(
-        &mut hdr_ui,
-        "nav.header.title",
-        tr(locale, "menu.view.navigator"),
-        title_w,
-        heading_font,
-        tokens.text_strong,
-        meta,
-    );
+    render_clipped_label(&mut hdr_ui, "nav.header.title", tr(locale, "menu.view.navigator"), title_w, heading_font, tokens.text_strong, meta);
 
     let is_nested = matches!(app.nav.nesting_mode, NavigatorNestingMode::NestedResultsUnderData);
     let view_lbl = if is_nested { "Nested" } else { "Folders" };
@@ -802,7 +794,8 @@ fn render_kind_filter_dropdown(
             ui.spacing_mut().item_spacing.x = gap;
             let combo = ui
                 .scope(|ui| {
-                    let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
+                    let border_col =
+                        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
                     let visuals = &mut ui.style_mut().visuals;
                     visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
                     visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);

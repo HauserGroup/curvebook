@@ -374,11 +374,8 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
     } else {
         app.grid.active_cell_for_sheet(&ds_id).map(|ac| (ac.row, true, ac.col, ac.subcol))
     };
-    let chosen = if let Some(cur) = cur_pos_key {
-        matches.iter().rev().find(|(pos, _)| *pos < cur).or_else(|| matches.last())
-    } else {
-        matches.last()
-    };
+    let chosen =
+        if let Some(cur) = cur_pos_key { matches.iter().rev().find(|(pos, _)| *pos < cur).or_else(|| matches.last()) } else { matches.last() };
     if let Some((_, target)) = chosen {
         match target {
             MatchTarget::XCell { row, subcol } => {

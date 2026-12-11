@@ -23,9 +23,7 @@ use super::formatting::{
     format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
 use super::keyboard_nav::handle_result_table_keyboard_nav;
-use super::state::{
-    CachedResultVisibleRows, ResultTabRenderCtx, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint,
-};
+use super::state::{CachedResultVisibleRows, ResultTabRenderCtx, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
 use super::table_layout::{ResultPointerInput, ResultTableLayout, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
 
 #[allow(clippy::too_many_arguments)]
@@ -94,15 +92,14 @@ fn render_result_table_header(
         }
 
         // Row-stub right-border resize handle (~8 pt).
-        let stub_handle_rect =
-            Rect::from_min_max(pos2(corner_rect.right() - resize_half_w, hdr_rect.top()), pos2(corner_rect.right() + resize_half_w, hdr_rect.bottom()))
-                .intersect(hdr_vis);
+        let stub_handle_rect = Rect::from_min_max(
+            pos2(corner_rect.right() - resize_half_w, hdr_rect.top()),
+            pos2(corner_rect.right() + resize_half_w, hdr_rect.bottom()),
+        )
+        .intersect(hdr_vis);
         if enabled && stub_handle_rect.width() >= 2.0 && stub_handle_rect.height() >= 4.0 {
-            let stub_resize_resp = ui.interact(
-                stub_handle_rect,
-                egui::Id::unique(("res_stub_resize", rs_id.as_str(), active_tab_idx)),
-                Sense::click_and_drag(),
-            );
+            let stub_resize_resp =
+                ui.interact(stub_handle_rect, egui::Id::unique(("res_stub_resize", rs_id.as_str(), active_tab_idx)), Sense::click_and_drag());
             if stub_resize_resp.hovered() || stub_resize_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 hdr_painter.line_segment(
@@ -140,8 +137,8 @@ fn render_result_table_header(
             hdr_painter.rect_filled(cell_vis, CornerRadius::ZERO, hdr_sel_fill);
         }
         let hdr_active = state.active_find_matches.as_ref().is_some_and(|h| h.tab_idx == active_tab_idx && h.active_header == Some(c_idx));
-        let hdr_match = hdr_active
-            || state.active_find_matches.as_ref().is_some_and(|h| h.tab_idx == active_tab_idx && h.matching_headers.contains(&c_idx));
+        let hdr_match =
+            hdr_active || state.active_find_matches.as_ref().is_some_and(|h| h.tab_idx == active_tab_idx && h.matching_headers.contains(&c_idx));
         paint_result_find_overlay(ui, tokens, cell_rect, cell_vis, hdr_match, hdr_active);
         hdr_painter.line_segment([cell_rect.left_top(), cell_rect.left_bottom()], Stroke::new(1.0, tokens.divider));
         let h_txt = tab.column_headers.get(c_idx).map_or("", String::as_str);
@@ -154,11 +151,8 @@ fn render_result_table_header(
                 .intersect(hdr_vis);
         let mut resize_active = false;
         if enabled && resize_rect.width() >= 2.0 && resize_rect.height() >= 4.0 {
-            let resize_resp = ui.interact(
-                resize_rect,
-                egui::Id::unique(("res_col_resize", rs_id.as_str(), active_tab_idx, c_idx)),
-                Sense::click_and_drag(),
-            );
+            let resize_resp =
+                ui.interact(resize_rect, egui::Id::unique(("res_col_resize", rs_id.as_str(), active_tab_idx, c_idx)), Sense::click_and_drag());
             if resize_resp.hovered() || resize_resp.dragged() {
                 resize_active = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -905,7 +899,17 @@ pub(super) fn render_result_tab_table(
             render_result_data_row(
                 ui,
                 ctx,
-                ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows: &visible_rows, is_survival_summary, ptr, layout },
+                ResultDataRowInput {
+                    active_tab_idx,
+                    vis_row_idx,
+                    r_idx,
+                    row_lbl,
+                    row,
+                    visible_rows: &visible_rows,
+                    is_survival_summary,
+                    ptr,
+                    layout,
+                },
                 state,
                 meta,
             );

@@ -65,14 +65,7 @@ pub(super) const fn report_from_capture(capture: ModalCaptureReport) -> AppModal
     }
 }
 
-fn app_button_with_role(
-    ui: &mut Ui,
-    meta: &mut FrameInspectMeta,
-    entry: AppBtn<'_>,
-    role: ButtonRole,
-    primary: bool,
-    tokens: &Tokens,
-) -> Response {
+fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, role: ButtonRole, primary: bool, tokens: &Tokens) -> Response {
     let label_text: egui::WidgetText = if primary && entry.enabled {
         egui::RichText::new(entry.label).color(tokens.on_accent).into()
     } else if role == ButtonRole::DestructiveSecondary && entry.enabled {

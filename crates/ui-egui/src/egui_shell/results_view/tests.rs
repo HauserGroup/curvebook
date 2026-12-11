@@ -889,10 +889,7 @@ fn copy_selection_omits_headers_while_copy_table_keeps_them_and_discontiguous_ts
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
 
     // 1. Copy Table (force_full = true) includes "Row" + column headers + row labels.
-    let full_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), true).command_result.unwrap()["copied_text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let full_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), true).command_result.unwrap()["copied_text"].as_str().unwrap().to_owned();
     let full_lines: Vec<&str> = full_tsv.lines().collect();
     assert!(full_lines.len() >= 4, "expected header + 3 data rows, got {full_lines:?}");
     assert!(
@@ -906,10 +903,8 @@ fn copy_selection_omits_headers_while_copy_table_keeps_them_and_discontiguous_ts
     app.canvas_dialogs.result_view.bound_tab_idx = Some(0);
     app.canvas_dialogs.result_view.selected_anchor = Some((0, 0));
     app.canvas_dialogs.result_view.selected_focus = Some((2, 0));
-    let single_col_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let single_col_tsv =
+        copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"].as_str().unwrap().to_owned();
     let single_col_lines: Vec<&str> = single_col_tsv.lines().collect();
     assert_eq!(single_col_lines.len(), 3, "single-column selection must copy strictly 3 data cells: {single_col_lines:?}");
     assert!(!single_col_tsv.contains("Best-fit value"), "Copy Selection must not prepend column header");
@@ -917,10 +912,8 @@ fn copy_selection_omits_headers_while_copy_table_keeps_them_and_discontiguous_ts
     // 3. Copy Selection covering all visible rows across all columns must NOT prepend headers or "Row" (#27).
     app.canvas_dialogs.result_view.selected_anchor = Some((0, 0));
     app.canvas_dialogs.result_view.selected_focus = Some((3, 4));
-    let all_cells_sel_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let all_cells_sel_tsv =
+        copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"].as_str().unwrap().to_owned();
     let all_cells_lines: Vec<&str> = all_cells_sel_tsv.lines().collect();
     assert_eq!(all_cells_lines.len(), 4, "full-block selection must copy strictly 4 data rows: {all_cells_lines:?}");
     assert!(!all_cells_sel_tsv.contains("Row\t"), "Copy Selection must not prepend synthetic Row column");
@@ -931,10 +924,8 @@ fn copy_selection_omits_headers_while_copy_table_keeps_them_and_discontiguous_ts
     cells.insert((0, 0));
     cells.insert((2, 0));
     app.egui_views.results_view.discontiguous_cells = Some((rs_id.clone(), 0, cells));
-    let discontig_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let discontig_tsv =
+        copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"].as_str().unwrap().to_owned();
     let discontig_lines: Vec<&str> = discontig_tsv.lines().collect();
     assert_eq!(discontig_lines.len(), 2, "discontiguous 2-cell single-column copy must emit 2 lines: {discontig_lines:?}");
     assert!(!discontig_tsv.contains("Best-fit value"));
@@ -954,10 +945,11 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
     for _ in 0..2 {
         let mut intents = PendingUiIntents::new();
         meta = FrameInspectMeta::new();
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-            meta.begin_pass(ui.ctx());
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
-        });
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
+                meta.begin_pass(ui.ctx());
+                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+            });
         out.textures_delta.clear();
     }
 
@@ -1057,23 +1049,25 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
     // #7: Manual column width override updates rendered width and clearing restores auto-fit width.
     let target_w = initial_col0_w + 80.0;
     rv.set_manual_col_width(&rs_id, 0, 0, target_w);
-    let mut out5 = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-        meta = FrameInspectMeta::new();
-        meta.begin_pass(ui.ctx());
-        let mut intents5 = PendingUiIntents::new();
-        let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents5);
-    });
+    let mut out5 =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
+            meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let mut intents5 = PendingUiIntents::new();
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents5);
+        });
     out5.textures_delta.clear();
     let resized_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
     assert!((resized_w - target_w).abs() < 1.0, "expected manual width {target_w}, got {resized_w}");
 
     rv.clear_manual_col_width(&rs_id, 0, 0);
-    let mut out6 = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-        meta = FrameInspectMeta::new();
-        meta.begin_pass(ui.ctx());
-        let mut intents6 = PendingUiIntents::new();
-        let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents6);
-    });
+    let mut out6 =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
+            meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let mut intents6 = PendingUiIntents::new();
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents6);
+        });
     out6.textures_delta.clear();
     let reset_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
     assert!((reset_w - initial_col0_w).abs() < 1.0, "expected auto-fit width {initial_col0_w}, got {reset_w}");

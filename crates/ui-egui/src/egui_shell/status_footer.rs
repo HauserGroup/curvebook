@@ -20,9 +20,7 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::canvas_view::CanvasHoverReadout;
-use crate::egui_shell::icons::{
-    ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at,
-};
+use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at};
 use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
 use crate::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent, doc_sheet_title,
@@ -1319,36 +1317,16 @@ struct FooterKindDef {
 }
 
 const FOOTER_KIND_DEFS: [FooterKindDef; 5] = [
-    FooterKindDef {
-        section: SheetSection::Data,
-        menu_item_id: "status.kind.menu.data",
-        short_label: "Data",
-        full_label_key: "nav.data_tables",
-    },
-    FooterKindDef {
-        section: SheetSection::Info,
-        menu_item_id: "status.kind.menu.info",
-        short_label: "Info",
-        full_label_key: "nav.info",
-    },
+    FooterKindDef { section: SheetSection::Data, menu_item_id: "status.kind.menu.data", short_label: "Data", full_label_key: "nav.data_tables" },
+    FooterKindDef { section: SheetSection::Info, menu_item_id: "status.kind.menu.info", short_label: "Info", full_label_key: "nav.info" },
     FooterKindDef {
         section: SheetSection::Analyses,
         menu_item_id: "status.kind.menu.results",
         short_label: "Results",
         full_label_key: "nav.results",
     },
-    FooterKindDef {
-        section: SheetSection::Graphs,
-        menu_item_id: "status.kind.menu.graphs",
-        short_label: "Graphs",
-        full_label_key: "nav.graphs",
-    },
-    FooterKindDef {
-        section: SheetSection::Layouts,
-        menu_item_id: "status.kind.menu.layouts",
-        short_label: "Layouts",
-        full_label_key: "nav.layouts",
-    },
+    FooterKindDef { section: SheetSection::Graphs, menu_item_id: "status.kind.menu.graphs", short_label: "Graphs", full_label_key: "nav.graphs" },
+    FooterKindDef { section: SheetSection::Layouts, menu_item_id: "status.kind.menu.layouts", short_label: "Layouts", full_label_key: "nav.layouts" },
 ];
 
 const PREVIEW_FILTER_DEFS: [(CanvasPreviewFilter, &str, &str, &str); 5] = [
@@ -2600,10 +2578,8 @@ pub fn render_status_footer(
                         24.0
                     } else if collapse.truncate_sheet_selector {
                         72.0
-                    } else if collapse.collapse_kind_buttons {
-                        104.0
                     } else {
-                        (134.0 + extra_eff_w * 0.45).min(210.0)
+                        (160.0 + extra_eff_w * 0.45).min(240.0)
                     };
                     let link_lbl = if collapse.ultra_narrow { "" } else { link_info.badge_text.as_str() };
                     let link_resp = draw_footer_chip(

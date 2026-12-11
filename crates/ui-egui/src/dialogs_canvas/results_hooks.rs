@@ -644,7 +644,8 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Survival(_)) && matches!(tab.kind, curvebook_doc::ResultTabKind::MainSummary);
         let sig_figs = rs.analysis.kind.output_significant_digits();
         let (tsv, copied_rows, copied_cols) = if let Some(cells) = discontiguous {
-            let (text, rows, cols) = format_tab_discontiguous_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, cells);
+            let (text, rows, cols) =
+                format_tab_discontiguous_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, cells);
             (text, rows, Some(cols))
         } else {
             let (text, rows) = format_tab_selection_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, sel);
@@ -659,12 +660,8 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
     app.interaction.last_clipboard_bundle = None;
     app.interaction.last_clipboard_image_png = None;
     app.interaction.last_clipboard_text = Some(tsv.clone());
-    app.interaction.last_copied_result_table = Some(crate::interaction::ResultTableClipboard {
-        source_sheet_id,
-        tab_id: Some(tab_id),
-        selected_rows: sel_rows,
-        selected_cols: sel_cols,
-    });
+    app.interaction.last_copied_result_table =
+        Some(crate::interaction::ResultTableClipboard { source_sheet_id, tab_id: Some(tab_id), selected_rows: sel_rows, selected_cols: sel_cols });
     if let Err(err) = app.write_clipboard_text(&tsv) {
         app.canvas_dialogs.publish_notice(
             crate::dialogs_canvas::NoticeSeverity::Warning,

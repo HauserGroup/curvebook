@@ -345,9 +345,8 @@ pub(super) fn render_page_layout_composer_studio(
                         intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "grid_template": [rows, cols] }));
                     } else {
                         let existing_snap = ui.ctx().data(|d| d.get_temp::<GridPreReflowSnapshot>(snap_key));
-                        let same_item_ids = |a: &[LayoutItem], b: &[LayoutItem]| {
-                            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.id() == y.id())
-                        };
+                        let same_item_ids =
+                            |a: &[LayoutItem], b: &[LayoutItem]| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.id() == y.id());
                         let next_items = if let Some(ref snap) = existing_snap
                             && snap.sheet_id == ls.id
                             && snap.grid == Some((rows, cols))
@@ -621,8 +620,8 @@ fn render_panel_dim_drag_row(
     enabled: bool,
 ) -> Option<DimStepperResult> {
     let row_h = 24.0_f32;
-    let spin_size = Vec2::new(56.0, row_h);
-    let step_btn_size = Vec2::new(20.0, row_h);
+    let spin_size = Vec2::new(48.0, row_h);
+    let step_btn_size = Vec2::new(24.0, row_h);
     let step_pt = 5.0_f64;
     let draft_key = egui::Id::unique(("page_layout.dim_stepper.draft", widget_id));
     let dec_wid = format!("{widget_id}.dec");
@@ -666,7 +665,7 @@ fn render_panel_dim_drag_row(
                     ui.set_clip_rect(inner);
                     ui.add_sized(
                         inner.size(),
-                        egui::TextEdit::singleline(&mut draft.text)
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut draft.text)
                             .id(edit_id)
                             .frame(egui::Frame::NONE)
                             .text_color(tokens.text_primary)
@@ -815,7 +814,13 @@ fn render_stepper_cap_button(
     } else {
         tokens.button_bg
     };
-    let border = if !enabled { tokens.divider } else if hovered || pressed { tokens.accent } else { tokens.input_border };
+    let border = if !enabled {
+        tokens.divider
+    } else if hovered || pressed {
+        tokens.accent
+    } else {
+        tokens.input_border
+    };
     let fg = if enabled { tokens.text_primary } else { tokens.text_disabled };
     ui.painter().rect(
         rect,
@@ -828,7 +833,8 @@ fn render_stepper_cap_button(
     let ak_lbl = format!("{a11y_label} ({glyph})");
     let ak_clone = ak_lbl.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_clone.clone()));
-    if rect.intersect(vis_clip).is_positive() {
+    let clipped = rect.intersect(vis_clip);
+    if clipped.is_positive() && clipped.height() >= 20.0 && clipped.width() >= 20.0 {
         crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, meta).record_visible(
             &resp,
             widget_id,

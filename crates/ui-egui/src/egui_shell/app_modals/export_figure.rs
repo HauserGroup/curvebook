@@ -701,11 +701,8 @@ fn render_export_appearance_and_defaults_section(
         let more_open = state.export_more_options_open.get_or_insert(emf_selected);
         let more_base = tr(locale, "export.more_options");
         let arrow = if *more_open { "▾" } else { "▸" };
-        let more_lbl = if !*more_open && more_modified > 0 {
-            format!("{arrow} {more_base} ({more_modified})")
-        } else {
-            format!("{arrow} {more_base}")
-        };
+        let more_lbl =
+            if !*more_open && more_modified > 0 { format!("{arrow} {more_base} ({more_modified})") } else { format!("{arrow} {more_base}") };
         let (more_resp, more_clicked) = button(
             ui,
             tokens,

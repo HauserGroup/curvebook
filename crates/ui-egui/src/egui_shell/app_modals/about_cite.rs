@@ -69,7 +69,7 @@ fn build_note_card_whimsy_bg(painter: &egui::Painter, rect: egui::Rect, tokens: 
 
     // Soft oversized decorative opening quote mark nestled in the top-left corner.
     let quote_col = tokens.icon_ink_purple.gamma_multiply(0.14);
-    let quote_galley = painter.layout_no_wrap(String::from("“"), egui::FontId::proportional(36.0), quote_col);
+    let quote_galley = painter.layout_no_wrap(String::from("“"), egui::FontId::proportional(tokens.metrics.font_ui_title_pt * 2.4), quote_col);
     shapes.push(egui::Shape::galley(egui::pos2(rect.left() + 6.0, rect.top() - 4.0), quote_galley, quote_col));
 
     // Delicate pair of vector sparkles tucked into the top-right margin.

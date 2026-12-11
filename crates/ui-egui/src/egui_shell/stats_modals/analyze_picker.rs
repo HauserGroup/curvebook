@@ -274,7 +274,13 @@ fn analyze_category_rank(id: &str) -> (usize, &'static str) {
 }
 
 fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
-    if query_lc.contains("dose") || query_lc.contains("ic50") || query_lc.contains("ec50") || query_lc.contains("4pl") || query_lc.contains("sigmoid") || query_lc.contains("hill") {
+    if query_lc.contains("dose")
+        || query_lc.contains("ic50")
+        || query_lc.contains("ec50")
+        || query_lc.contains("4pl")
+        || query_lc.contains("sigmoid")
+        || query_lc.contains("hill")
+    {
         &["fit.nonlinear"]
     } else if query_lc.contains("kaplan") || query_lc.contains("log-rank") || query_lc.contains("logrank") {
         &["stats.survival"]

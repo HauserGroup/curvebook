@@ -29,7 +29,13 @@ fn step_bubble_color_column(draft: &mut BubblePlotInspectorState, forward: bool)
         return false;
     }
     let next_col = match &draft.color_channel {
-        ColorChannelMapping::Constant(_) => if forward { 0 } else { n_cols - 1 },
+        ColorChannelMapping::Constant(_) => {
+            if forward {
+                0
+            } else {
+                n_cols - 1
+            }
+        }
         ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => {
             if forward {
                 (column + 1) % n_cols

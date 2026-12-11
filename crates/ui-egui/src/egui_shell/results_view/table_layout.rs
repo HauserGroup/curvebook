@@ -231,9 +231,11 @@ pub(super) fn compute_or_reuse_table_layout(
         && c.locale == locale
         && c.manual_col_widths_rev == manual_col_widths_rev
         && observed_numeric_widths.as_ref().is_none_or(|o| {
-            c.col_widths.iter().zip(o.col_floors.iter()).enumerate().all(|(col_idx, (&w, &floor))| {
-                manual_col_widths.contains_key(&(rs.id.clone(), active_tab_idx, col_idx)) || w + 0.5 >= floor
-            })
+            c.col_widths
+                .iter()
+                .zip(o.col_floors.iter())
+                .enumerate()
+                .all(|(col_idx, (&w, &floor))| manual_col_widths.contains_key(&(rs.id.clone(), active_tab_idx, col_idx)) || w + 0.5 >= floor)
         })
     {
         return (c.row_stub_w, c.col_widths.clone(), c.col_x_offsets.clone(), c.total_w, c.natural_table_width_pt);

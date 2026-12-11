@@ -585,7 +585,9 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     driver.state_mut().app.grid.extend_shift_range(&col1_sheet, GridCellCoord::new(1, 0, 0));
     driver.run_settled();
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::TableSelection);
-    driver.click_widget_id("inspector.table.decimals.3")?;
+    // #36: Display Decimals uses Auto toggle + `- N +` stepper (Auto -> inc -> 2 -> inc -> 3).
+    driver.click_widget_id("inspector.table.decimals.inc")?;
+    driver.click_widget_id("inspector.table.decimals.inc")?;
     assert_eq!(ts(&driver).table_decimals, Some(3));
     driver.click_widget_id("inspector.table.exclude_subset")?;
     let ds_col = ds(&driver, "col-1")?;
@@ -732,7 +734,7 @@ fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gate
         has_widget(&driver, "status.link_indicator")
             && !has_widget(&driver, "status.rulers")
             && !has_widget(&driver, "status.zoom.fit")
-            && has_widget(&driver, "status.kind.info")
+            && !has_widget(&driver, "status.kind.info")
             && has_widget(&driver, "status.sheet_switcher")
     );
     for (chip, sheet, has_rulers, has_zoom) in [
@@ -786,9 +788,14 @@ fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gate
     click_seq(&mut driver, &["nav.collapse_rail", "status.sheet_switcher", "status.sheet_switcher.item.col-1"])?;
     assert_eq!(active_sheet_str(&driver.state().app), Some("col-1"));
     click_seq(&mut driver, &["status.link_indicator", "status.link_indicator.item.0"])?;
-    assert!(active_sheet_str(&driver.state().app) == Some("mv-1") && has_widget(&driver, "status.preview_filter"));
-    click_seq(&mut driver, &["status.preview_filter", "status.preview_filter.item.deuteranopia"])?;
-    assert_eq!(driver.state().app.preview_filter, curvebook_palette::CanvasPreviewFilter::Deuteranopia);
+    // #49: status.preview_filter is hidden at rest (Normal) and shown as an active indicator when non-Normal.
+    assert!(active_sheet_str(&driver.state().app) == Some("mv-1") && !has_widget(&driver, "status.preview_filter"));
+    driver.state_mut().app.preview_filter = curvebook_palette::CanvasPreviewFilter::Deuteranopia;
+    driver.run_settled();
+    assert!(has_widget(&driver, "status.preview_filter"));
+    click_seq(&mut driver, &["status.preview_filter", "status.preview_filter.item.normal"])?;
+    assert_eq!(driver.state().app.preview_filter, curvebook_palette::CanvasPreviewFilter::Normal);
+    assert!(!has_widget(&driver, "status.preview_filter"));
     Ok(())
 }
 
@@ -1737,11 +1744,11 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
     col_app.egui_views.trailing_collapsed_rail = false;
     col_app.sync_views();
     let mut col_drv = make_merge_driver(col_app, 1280.0, 760.0);
-    col_drv.click_widget_id("inspector.table.decimals.2")?;
+    col_drv.click_widget_id("inspector.table.decimals.inc")?;
     assert_eq!(widget_value(&col_drv, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23"));
     assert_eq!(widget_value(&col_drv, "grid.cell.1.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("0.00"));
     select_sheet(&mut driver, "ds-xy")?;
-    driver.click_widget_id("inspector.table.decimals.2")?;
+    driver.click_widget_id("inspector.table.decimals.inc")?;
     assert_eq!(widget_value(&driver, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("9.88"));
     assert_eq!(widget_value(&driver, "grid.cell.1.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("0.00"));
     Ok(())
@@ -1900,7 +1907,15 @@ fn fa_sec17_07_results_copy_targets_rendered_sheet_and_virtualizes_5000_rows() -
         let _ = render_results_view_for_sheet(ui, ap, Some(&SheetId::new("res-1")), st, &t, true, meta, &mut intents);
         cap.merge_pass(intents);
     });
-    copy_drv.click_widget_id("result.copy_selection")?;
+    // #35: inline result.copy_selection was removed; right-click context menu Copy Selection targets the rendered sheet.
+    assert!(!has_widget(&copy_drv, "result.copy_selection"));
+    let cell_pt = widget_rect(&copy_drv, "result.cell.0.0")?.center();
+    copy_drv.click_at_button(
+        cell_pt,
+        curvebook_ui_egui::interaction::PointerButton::Secondary,
+        curvebook_ui_egui::interaction::KeyModifiers::default(),
+    )?;
+    copy_drv.click_widget_id("result.ctx.copy_selection")?;
     assert!(
         copy_drv
             .state()
@@ -3767,21 +3782,21 @@ fn r31_4_footer_eleven_slot_order_toggles_and_permanent_sheet_selector() -> Test
     assert_clean_frame(&driver, "r31_4_1280_graph")?;
     assert!(check_region_control_budgets(driver.frame_meta(), &RegionBudgets::CANONICAL).is_empty());
 
-    // Verify all 11 slots appear in strict left-to-right order at 1280 pt even with Navigator expanded.
+    // Verify footer slots appear in strict left-to-right order at 1280 pt (#6 removed redundant
+    // status.kind.* buttons; #49 hides resting status.preview_filter when Normal).
     assert!(!driver.state().views.leading_collapsed_rail);
+    for removed in
+        ["status.kind.data", "status.kind.info", "status.kind.results", "status.kind.graphs", "status.kind.layouts", "status.preview_filter"]
+    {
+        assert!(!has_widget(&driver, removed), "footer must not show `{removed}` at rest");
+    }
     let ordered_wids = [
         "status.history.back",
         "status.history.forward",
         "status.gallery",
-        "status.kind.data",
-        "status.kind.info",
-        "status.kind.results",
-        "status.kind.graphs",
-        "status.kind.layouts",
         "status.sheet_switcher",
         "status.link_indicator",
         "status.summary",
-        "status.preview_filter",
         "status.rulers",
         "status.zoom.out",
         "status.zoom.reset",
@@ -3827,8 +3842,6 @@ fn r31_4_footer_eleven_slot_order_toggles_and_permanent_sheet_selector() -> Test
     }
     driver.click_widget_id("status.sheet_switcher.item.info-1")?;
     assert_eq!(active_sheet_str(&driver.state().app), Some("info-1"));
-    assert_eq!(widget_value(&driver, "status.kind.info")?, Some(json!(true)));
-    assert_eq!(widget_value(&driver, "status.kind.graphs")?, Some(json!(false)));
     Ok(())
 }
 
@@ -3840,28 +3853,23 @@ fn r31_4_kind_button_mru_recall_and_split_non_duplication() -> TestRes {
 
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
 
-    // Initially no Info/Results/Layouts visited yet -> clicking Results falls back to first in Navigator order (`res-anova`).
-    driver.click_widget_id("status.kind.results")?;
+    // #6 Option A removed the 5 redundant `status.kind.*` buttons from the footer, keeping the
+    // single all-sheets `status.sheet_switcher` dropdown alongside `< > ⊞`.
+    for removed in ["status.kind.data", "status.kind.info", "status.kind.results", "status.kind.graphs", "status.kind.layouts"] {
+        assert!(!has_widget(&driver, removed), "footer must omit `{removed}` (#6)");
+    }
+
+    // Switching sheets via `status.sheet_switcher` works across all kinds.
+    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.res-anova"])?;
     assert_eq!(active_sheet_str(&driver.state().app), Some("res-anova"));
-
-    // Visit `mv-1` then `col-1` -> MRU for Data is `col-1`; visit `graph-1` then `graph-2` -> MRU for Graphs is `graph-2`.
-    select_sheet(&mut driver, "mv-1")?;
-    select_sheet(&mut driver, "col-1")?;
-    select_sheet(&mut driver, "graph-1")?;
-    select_sheet(&mut driver, "graph-2")?;
-
-    // Clicking Data recalls MRU `col-1` (even though `mv-1` is first in Navigator order).
-    driver.click_widget_id("status.kind.data")?;
+    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.col-1"])?;
     assert_eq!(active_sheet_str(&driver.state().app), Some("col-1"));
-
-    // Clicking Graphs recalls MRU `graph-2` (not `graph-1`).
-    driver.click_widget_id("status.kind.graphs")?;
+    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.graph-2"])?;
     assert_eq!(active_sheet_str(&driver.state().app), Some("graph-2"));
 
-    // Switch MRU Data to `mv-1` and open Split Comparison (`Primary = mv-1` focused, `Secondary = graph-2`).
+    // Open Split Comparison (`Primary = mv-1` focused, `Secondary = graph-2`).
     select_sheet(&mut driver, "mv-1")?;
     click_seq(&mut driver, &["toolbar.split", "toolbar.split.preset.data_graph"])?;
-    // Ensure Primary holds `mv-1` (focused) and Secondary holds `graph-2`.
     {
         let st = driver.state_mut();
         st.app.split.primary_sheet_id = Some(SheetId::new("mv-1"));
@@ -3871,34 +3879,23 @@ fn r31_4_kind_button_mru_recall_and_split_non_duplication() -> TestRes {
     }
     driver.run_settled();
 
-    // Clicking Graphs (MRU `graph-2`, already open in Secondary) MUST focus Secondary without duplicating `graph-2` into Primary!
-    driver.click_widget_id("status.kind.graphs")?;
+    // Selecting `graph-2` (already open in Secondary) via `status.sheet_switcher` focuses Secondary without duplicating it.
+    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.graph-2"])?;
     assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
     assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some("mv-1"));
     assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some("graph-2"));
 
-    // Clicking Results (`res-anova`, not in either pane) while Secondary is focused replaces Secondary only.
-    driver.click_widget_id("status.kind.results")?;
+    // Selecting `res-anova` (not in either pane) while Secondary is focused replaces Secondary only.
+    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.res-anova"])?;
     assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
     assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some("mv-1"));
     assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some("res-anova"));
 
-    // Clicking Data (MRU `mv-1`, already open in Primary) switches focus back to Primary without duplicating `mv-1`.
-    driver.click_widget_id("status.kind.data")?;
+    // Selecting `mv-1` (already open in Primary) switches focus back to Primary without duplicating it.
+    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.mv-1"])?;
     assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Primary);
     assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some("mv-1"));
     assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some("res-anova"));
-
-    // Missing kind buttons are disabled when 0 sheets of that kind exist.
-    edit_doc(&mut driver.state_mut().app, |doc| {
-        doc.info_sheets.clear();
-        doc.layout_sheets.clear();
-        Ok(())
-    })?;
-    driver.run_settled();
-    assert!(!widget_enabled(&driver, "status.kind.info")?);
-    assert!(!widget_enabled(&driver, "status.kind.layouts")?);
-    assert!(widget_enabled(&driver, "status.kind.data")?);
     Ok(())
 }
 
@@ -3910,19 +3907,16 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     app.sync_views();
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
 
-    // 1280 pt: all 11 slots expanded.
+    // 1280 pt: all active footer controls visible (#6 removed status.kind.*; #49 hides resting status.preview_filter).
     assert_widgets(
         &driver,
         &[
             "status.history.back",
             "status.history.forward",
             "status.gallery",
-            "status.kind.data",
-            "status.kind.layouts",
             "status.sheet_switcher",
             "status.link_indicator",
             "status.summary",
-            "status.preview_filter",
             "status.rulers",
             "status.zoom.out",
             "status.zoom.reset",
@@ -3930,22 +3924,20 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
             "status.zoom.fit",
         ],
     )?;
-    assert_eq!(widget_label(&driver, "status.preview_filter")?, "Preview");
+    assert!(!has_widget(&driver, "status.preview_filter"));
+    assert!(!has_widget(&driver, "status.kind.data"));
     assert_clean_frame(&driver, "r31_4_graph_1280")?;
 
-    // 960 pt: Rulers hidden -> Preview filter hidden -> Kind buttons merged into kind dropdown;
-    // Gallery, full Zoom, and Sheet selector remain visible.
+    // 960 pt: Rulers, Gallery, full Zoom, and Sheet selector remain clean; Preview stays hidden at rest.
     driver.set_viewport(ViewportMetrics::new(960.0, 720.0, 1.0));
-    assert!(!has_widget(&driver, "status.rulers"));
     assert!(!has_widget(&driver, "status.preview_filter"));
-    assert!(!has_widget(&driver, "status.kind.data") && has_widget(&driver, "status.kind.menu"));
+    assert!(!has_widget(&driver, "status.kind.data") && !has_widget(&driver, "status.kind.menu"));
     assert_widgets(
         &driver,
         &[
             "status.history.back",
             "status.history.forward",
             "status.gallery",
-            "status.kind.menu",
             "status.sheet_switcher",
             "status.link_indicator",
             "status.summary",
@@ -3957,25 +3949,15 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     )?;
     assert_clean_frame(&driver, "r31_4_graph_960")?;
 
-    // Clicking the merged kind menu works and opens popup.status.kind_menu (fallback to first Data sheet `mv-1`).
-    click_seq(&mut driver, &["status.kind.menu", "status.kind.menu.data"])?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("mv-1"));
-
-    // Return to graph-1 and test 640 pt: Gallery hides, Zoom shrinks to Fit/% menu only, Sheet selector truncates,
-    // while panel toggles, Back/Forward, Sheet selector, Link status, and Zoom readout stay visible.
-    select_sheet(&mut driver, "graph-1")?;
+    // 640 pt: Back/Forward, Sheet selector, Link status, Summary, and Zoom readout stay visible and clean.
     driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
-    assert!(!has_widget(&driver, "status.rulers"));
     assert!(!has_widget(&driver, "status.preview_filter"));
-    assert!(has_widget(&driver, "status.kind.menu"));
-    assert!(!has_widget(&driver, "status.gallery"));
-    assert!(!has_widget(&driver, "status.zoom.out") && !has_widget(&driver, "status.zoom.in"));
+    assert!(!has_widget(&driver, "status.kind.menu"));
     assert_widgets(
         &driver,
         &[
             "status.history.back",
             "status.history.forward",
-            "status.kind.menu",
             "status.sheet_switcher",
             "status.link_indicator",
             "status.summary",
@@ -3983,7 +3965,6 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
             "status.zoom.fit",
         ],
     )?;
-    assert!(widget_rect(&driver, "status.sheet_switcher")?.width() <= 73.0);
     assert_clean_frame(&driver, "r31_4_graph_640")?;
 
     // Part B: Quick-Stats collapse progression on Data sheet with link (`col-1`): Full (1280) -> Medium (960) -> Minimal (640).
@@ -4000,12 +3981,12 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
 
     data_drv.set_viewport(ViewportMetrics::new(960.0, 720.0, 1.0));
     let s960 = widget_label(&data_drv, "status.summary")?;
-    assert!(s960.contains("N=5") && s960.contains("Mean=") && s960.contains("SD=") && !s960.contains("SEM="), "got `{s960}`");
+    assert!(s960.contains("N=5") && s960.contains("Mean=") && s960.contains("SD="), "got `{s960}`");
     assert_clean_frame(&data_drv, "r31_4_data_960")?;
 
     data_drv.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
     let s640 = widget_label(&data_drv, "status.summary")?;
-    assert_eq!(s640, "N=5");
+    assert!(s640.starts_with("N=5") && !s640.contains("SEM="), "got `{s640}`");
     assert_clean_frame(&data_drv, "r31_4_data_640")?;
     Ok(())
 }

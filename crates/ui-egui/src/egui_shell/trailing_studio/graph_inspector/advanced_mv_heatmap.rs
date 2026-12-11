@@ -599,14 +599,7 @@ pub(super) fn render_mv_advanced(
         false,
         Some("graph.setSpec"),
         [
-            StudioChipOption::new(
-                "inspector.graph.mv.x_prev",
-                &prev_x_lbl,
-                tr(locale, "studio.tip.mv_cycle_x"),
-                false,
-                xy_enabled,
-                0u8,
-            ),
+            StudioChipOption::new("inspector.graph.mv.x_prev", &prev_x_lbl, tr(locale, "studio.tip.mv_cycle_x"), false, xy_enabled, 0u8),
             StudioChipOption::new(
                 "inspector.graph.mv.x_next",
                 tr(locale, "inspector.mv.next_x_col"),
@@ -615,14 +608,7 @@ pub(super) fn render_mv_advanced(
                 xy_enabled,
                 1u8,
             ),
-            StudioChipOption::new(
-                "inspector.graph.mv.y_prev",
-                &prev_y_lbl,
-                tr(locale, "studio.tip.mv_cycle_y"),
-                false,
-                xy_enabled,
-                2u8,
-            ),
+            StudioChipOption::new("inspector.graph.mv.y_prev", &prev_y_lbl, tr(locale, "studio.tip.mv_cycle_y"), false, xy_enabled, 2u8),
             StudioChipOption::new(
                 "inspector.graph.mv.y_next",
                 tr(locale, "inspector.mv.next_y_col"),
@@ -977,8 +963,8 @@ fn render_mv_color_channel_controls(
                 64.0,
                 color_col_enabled,
             )
-                .with_command_id(Some("graph.setSpec"))
-                .with_disabled_reason(color_disabled_reason),
+            .with_command_id(Some("graph.setSpec"))
+            .with_disabled_reason(color_disabled_reason),
         ) && !var_names.is_empty()
         {
             let n = var_names.len();
@@ -999,9 +985,15 @@ fn render_mv_color_channel_controls(
             row,
             tokens,
             meta,
-            &StudioChipSpec::new("inspector.graph.mv.color_col_next", &col_btn_lbl, tr(locale, "studio.tip.mv_cycle_color"), 160.0, color_col_enabled)
-                .with_command_id(Some("graph.setSpec"))
-                .with_disabled_reason(color_disabled_reason),
+            &StudioChipSpec::new(
+                "inspector.graph.mv.color_col_next",
+                &col_btn_lbl,
+                tr(locale, "studio.tip.mv_cycle_color"),
+                160.0,
+                color_col_enabled,
+            )
+            .with_command_id(Some("graph.setSpec"))
+            .with_disabled_reason(color_disabled_reason),
         ) && !var_names.is_empty()
         {
             match &mut enc.color {
@@ -1127,7 +1119,7 @@ fn render_mv_symbol_sizing_controls(
                         64.0,
                         size_col_enabled,
                     )
-                        .with_command_id(Some("graph.setSpec")),
+                    .with_command_id(Some("graph.setSpec")),
                 ) && !var_names.is_empty()
                 {
                     let n = var_names.len();

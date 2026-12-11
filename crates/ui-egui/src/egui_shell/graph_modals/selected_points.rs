@@ -55,12 +55,12 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
         ui.set_max_width(gctx.body_w);
         ui.label("Color:");
         for (name, hex, swatch) in [
-            ("Black", "#111827", Color32::from_rgb(0x11, 0x18, 0x27)),
-            ("Red", "#DC2626", Color32::from_rgb(0xDC, 0x26, 0x26)),
-            ("Blue", "#2563EB", Color32::from_rgb(0x25, 0x63, 0xEB)),
-            ("Green", "#16A34A", Color32::from_rgb(0x16, 0xA3, 0x4A)),
-            ("Orange", "#EA580C", Color32::from_rgb(0xEA, 0x58, 0x0C)),
-            ("Purple", "#7C3AED", Color32::from_rgb(0x7C, 0x3A, 0xED)),
+            ("Black", "#111827", Color32::from_rgb(0x11, 0x18, 0x27)), // design-token-exempt: data-point series color swatch
+            ("Red", "#DC2626", Color32::from_rgb(0xDC, 0x26, 0x26)),   // design-token-exempt: data-point series color swatch
+            ("Blue", "#2563EB", Color32::from_rgb(0x25, 0x63, 0xEB)),  // design-token-exempt: data-point series color swatch
+            ("Green", "#16A34A", Color32::from_rgb(0x16, 0xA3, 0x4A)), // design-token-exempt: data-point series color swatch
+            ("Orange", "#EA580C", Color32::from_rgb(0xEA, 0x58, 0x0C)), // design-token-exempt: data-point series color swatch
+            ("Purple", "#7C3AED", Color32::from_rgb(0x7C, 0x3A, 0xED)), // design-token-exempt: data-point series color swatch
         ] {
             let selected = fp.color.as_deref() == Some(hex);
             let dim = tokens.metrics.min_hit_target_pt.max(28.0);

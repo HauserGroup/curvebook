@@ -66,14 +66,7 @@ pub(super) enum BrandHomeGridAction {
     ToggleLauncher,
 }
 
-pub(super) fn render_brand_mark_cell(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    tokens: &Tokens,
-    cell: f32,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
-) -> bool {
+pub(super) fn render_brand_mark_cell(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, cell: f32, enabled: bool, meta: &mut FrameInspectMeta) -> bool {
     let m = tokens.metrics;
     let about_label = tr(&app.locale, "menu.help.about");
     let (logo_rect, logo_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
@@ -103,14 +96,7 @@ pub(super) fn render_brand_mark_cell(
     };
     let logo_icon_rect = Rect::from_center_size(logo_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
     let brand_pal = IconPalette::brand_duotone(tokens, logo_fg, enabled);
-    paint_icon_with_palette_at(
-        ui.painter(),
-        logo_icon_rect.center(),
-        logo_icon_rect.width(),
-        IconId::CurveBookMark,
-        IconWeight::Regular,
-        brand_pal,
-    );
+    paint_icon_with_palette_at(ui.painter(), logo_icon_rect.center(), logo_icon_rect.width(), IconId::CurveBookMark, IconWeight::Regular, brand_pal);
     let ak_about = about_label.to_owned();
     logo_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_about.clone()));
     let logo_resp = show_tooltip(
