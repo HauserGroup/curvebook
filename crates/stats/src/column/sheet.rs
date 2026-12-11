@@ -1334,86 +1334,14 @@ fn build_descriptive_tab(
         tab.push_row(format!("{pct}% CI of Mean"), summaries.iter().map(|s| opt_ci_cell(s.mean_ci)));
     }
     if visible.trimmed_mean {
-        let trim_pct = trim_proportion * 100.0;
-        tab.push_row(
-            format!("Trimmed mean ({trim_pct:.0}% per tail)"),
-            summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.map(|t| t.trimmed_mean))),
-        )
-        .push_row("Winsorized variance", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.winsorized_variance))))
-        .push_row("Winsorized SD", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.winsorized_sd))))
-        .push_row("Std. Error of Trimmed mean", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.trimmed_se))))
-        .push_row(
-            format!("{pct}% CI of Trimmed mean"),
-            summaries.iter().map(|s| opt_ci_cell(s.trimmed_mean_summary.and_then(|t| t.trimmed_mean_ci))),
-        )
-        .push_row(
-            "Values trimmed per tail",
-            summaries.iter().map(|s| match s.trimmed_mean_summary {
-                Some(t) => count_cell(t.trimmed_per_tail),
-                None => opt_num_cell(None),
-            }),
-        )
-        .push_row(
-            "Effective N (after trimming)",
-            summaries.iter().map(|s| match s.trimmed_mean_summary {
-                Some(t) => count_cell(t.effective_n),
-                None => opt_num_cell(None),
-            }),
-        )
-        .push_footnote(format!(
-            "Trimmed mean trims {trim_pct:.1}% (g = floor({trim_proportion:.4} * n)) from each tail; Winsorized variance and SE of the trimmed mean follow Tukey & McLaughlin (1963) and Wilcox (2017, §3.3)."
-        ));
+        append_trimmed_mean_rows(&mut tab, summaries, pct, trim_proportion);
     }
     if visible.ci_of_median {
         tab.push_row(format!("{pct}% CI of Median"), summaries.iter().map(|s| opt_ci_cell(s.median_ci.map(|m| (m.lower, m.upper)))))
             .push_row("Median CI actual confidence (%)", summaries.iter().map(|s| opt_num_cell(s.median_ci.map(|m| m.actual_confidence_percent))));
     }
     if let Some(boot_spec) = bootstrap_ci {
-        let method_label = match boot_spec.method {
-            BootstrapCiMethod::Bca => "BCa",
-            BootstrapCiMethod::Percentile => "Percentile",
-        };
-        let quant_suffix = match quantile_estimator {
-            QuantileEstimator::HyndmanFanType6 => String::from(method_label),
-            QuantileEstimator::HarrellDavis => format!("Harrell-Davis, {method_label}"),
-        };
-        tab.push_row(
-            format!("{pct}% Bootstrap CI of Median ({quant_suffix})"),
-            summaries.iter().map(|s| match (&s.median_bootstrap_ci, &s.median_bootstrap_ci_error) {
-                (Some(b), _) => opt_ci_cell(Some((b.lower, b.upper))),
-                (None, Some(reason)) => text_cell(format!("N/A ({reason})")),
-                (None, None) => opt_ci_cell(None),
-            }),
-        )
-        .push_row("Bootstrap SE of Median", summaries.iter().map(|s| opt_num_cell(s.median_bootstrap_ci.map(|b| b.bootstrap_se))));
-        if quantile_estimator == QuantileEstimator::HarrellDavis && visible.quartiles {
-            tab.push_row(
-                format!("{pct}% Bootstrap CI of 25% Percentile ({quant_suffix})"),
-                summaries.iter().map(|s| opt_ci_cell(s.q1_bootstrap_ci.map(|b| (b.lower, b.upper)))),
-            )
-            .push_row(
-                format!("{pct}% Bootstrap CI of 75% Percentile ({quant_suffix})"),
-                summaries.iter().map(|s| opt_ci_cell(s.q3_bootstrap_ci.map(|b| (b.lower, b.upper)))),
-            );
-        }
-        tab.push_row("Bootstrap resamples (B)", summaries.iter().map(|_| count_cell(boot_spec.resamples as usize)))
-            .push_row("Bootstrap seed", summaries.iter().map(|_| text_cell(boot_spec.seed.to_string())))
-            .push_footnote(format!(
-                "{pct}% Bootstrap CI of Median uses deterministic nonparametric resampling ({quant_suffix}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
-                boot_spec.resamples, boot_spec.seed
-            ));
-        for s in summaries {
-            if let Some(ref reason) = s.median_bootstrap_ci_error {
-                tab.push_footnote(format!("{}: Bootstrap CI of median unavailable ({reason}).", s.label));
-            } else if let Some(b) = s.median_bootstrap_ci
-                && b.dropped_resamples > 0
-            {
-                tab.push_footnote(format!(
-                    "{}: {} degenerate bootstrap resample(s) out of {} were omitted.",
-                    s.label, b.dropped_resamples, b.resamples
-                ));
-            }
-        }
+        append_descriptive_bootstrap_rows(&mut tab, summaries, pct, visible.quartiles, boot_spec, quantile_estimator);
     }
     if visible.cv_percent {
         tab.push_row("Coefficient of variation (%)", summaries.iter().map(|s| opt_num_cell(s.cv_percent)));
@@ -1467,6 +1395,90 @@ fn build_descriptive_tab(
         ));
     }
     tab.build()
+}
+
+fn append_trimmed_mean_rows(tab: &mut TabBuilder, summaries: &[DescriptiveSummary], pct: f64, trim_proportion: f64) {
+    let trim_pct = trim_proportion * 100.0;
+    tab.push_row(
+        format!("Trimmed mean ({trim_pct:.0}% per tail)"),
+        summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.map(|t| t.trimmed_mean))),
+    )
+    .push_row("Winsorized variance", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.winsorized_variance))))
+    .push_row("Winsorized SD", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.winsorized_sd))))
+    .push_row("Std. Error of Trimmed mean", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.trimmed_se))))
+    .push_row(
+        format!("{pct}% CI of Trimmed mean"),
+        summaries.iter().map(|s| opt_ci_cell(s.trimmed_mean_summary.and_then(|t| t.trimmed_mean_ci))),
+    )
+    .push_row(
+        "Values trimmed per tail",
+        summaries.iter().map(|s| match s.trimmed_mean_summary {
+            Some(t) => count_cell(t.trimmed_per_tail),
+            None => opt_num_cell(None),
+        }),
+    )
+    .push_row(
+        "Effective N (after trimming)",
+        summaries.iter().map(|s| match s.trimmed_mean_summary {
+            Some(t) => count_cell(t.effective_n),
+            None => opt_num_cell(None),
+        }),
+    )
+    .push_footnote(format!(
+        "Trimmed mean trims {trim_pct:.1}% (g = floor({trim_proportion:.4} * n)) from each tail; Winsorized variance and SE of the trimmed mean follow Tukey & McLaughlin (1963) and Wilcox (2017, §3.3)."
+    ));
+}
+
+fn append_descriptive_bootstrap_rows(
+    tab: &mut TabBuilder,
+    summaries: &[DescriptiveSummary],
+    pct: f64,
+    show_quartiles: bool,
+    boot_spec: BootstrapCiSpec,
+    quantile_estimator: QuantileEstimator,
+) {
+    let method_label = match boot_spec.method {
+        BootstrapCiMethod::Bca => "BCa",
+        BootstrapCiMethod::Percentile => "Percentile",
+    };
+    let quant_suffix = match quantile_estimator {
+        QuantileEstimator::HyndmanFanType6 => String::from(method_label),
+        QuantileEstimator::HarrellDavis => format!("Harrell-Davis, {method_label}"),
+    };
+    tab.push_row(
+        format!("{pct}% Bootstrap CI of Median ({quant_suffix})"),
+        summaries.iter().map(|s| match (&s.median_bootstrap_ci, &s.median_bootstrap_ci_error) {
+            (Some(b), _) => opt_ci_cell(Some((b.lower, b.upper))),
+            (None, Some(reason)) => text_cell(format!("N/A ({reason})")),
+            (None, None) => opt_ci_cell(None),
+        }),
+    )
+    .push_row("Bootstrap SE of Median", summaries.iter().map(|s| opt_num_cell(s.median_bootstrap_ci.map(|b| b.bootstrap_se))));
+    if quantile_estimator == QuantileEstimator::HarrellDavis && show_quartiles {
+        tab.push_row(
+            format!("{pct}% Bootstrap CI of 25% Percentile ({quant_suffix})"),
+            summaries.iter().map(|s| opt_ci_cell(s.q1_bootstrap_ci.map(|b| (b.lower, b.upper)))),
+        )
+        .push_row(
+            format!("{pct}% Bootstrap CI of 75% Percentile ({quant_suffix})"),
+            summaries.iter().map(|s| opt_ci_cell(s.q3_bootstrap_ci.map(|b| (b.lower, b.upper)))),
+        );
+    }
+    tab.push_row("Bootstrap resamples (B)", summaries.iter().map(|_| count_cell(boot_spec.resamples as usize)))
+        .push_row("Bootstrap seed", summaries.iter().map(|_| text_cell(boot_spec.seed.to_string())))
+        .push_footnote(format!(
+            "{pct}% Bootstrap CI of Median uses deterministic nonparametric resampling ({quant_suffix}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
+            boot_spec.resamples, boot_spec.seed
+        ));
+    for s in summaries {
+        if let Some(ref reason) = s.median_bootstrap_ci_error {
+            tab.push_footnote(format!("{}: Bootstrap CI of median unavailable ({reason}).", s.label));
+        } else if let Some(b) = s.median_bootstrap_ci
+            && b.dropped_resamples > 0
+        {
+            tab.push_footnote(format!("{}: {} degenerate bootstrap resample(s) out of {} were omitted.", s.label, b.dropped_resamples, b.resamples));
+        }
+    }
 }
 
 fn finite_ratio_cell(val: Option<f64>) -> ResultCell {
