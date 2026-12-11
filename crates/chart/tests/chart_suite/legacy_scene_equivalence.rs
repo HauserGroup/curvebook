@@ -164,6 +164,7 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
         arrowhead: true,
         dash: LineDashStyle::Solid,
         color: curvebook_palette::Rgba8::BLACK,
+        width_pt: None,
     });
     doc.add_data_sheet(xy_ds)?;
     doc.add_graph_sheet(xy_gs.clone())?;

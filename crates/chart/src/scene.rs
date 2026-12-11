@@ -563,6 +563,42 @@ fn format_clipped_label_sample(t: &PositionedText, edges: &[&'static str]) -> St
 /// Inspect a compiled [`ChartScene`] for typography or stroke violations using `typography`.
 #[must_use]
 pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &ExportTypography) -> Vec<PreflightIssue> {
+    preflight_check_scene_scaled(scene, typography, 1.0)
+}
+
+/// Inspect a compiled [`ChartScene`] at its resolved raster export print size (`F2.3`, `F2.4`, `FD12`).
+///
+/// For PNG, TIFF, and JPEG exports, the printed size is `width_px / dpi × height_px / dpi` inches
+/// (`72 pt/in`), and the effective scale factor is `min(scale_x, scale_y)`. Every text size and
+/// stroke width is multiplied by that scale before checking the `5.0 pt` text floor and `0.25 pt`
+/// stroke floor.
+#[must_use]
+pub fn preflight_check_scene_for_raster(
+    scene: &ChartScene,
+    typography: &ExportTypography,
+    width_px: u32,
+    height_px: u32,
+    dpi: u16,
+) -> Vec<PreflightIssue> {
+    let export_scale = if width_px > 0
+        && height_px > 0
+        && dpi > 0
+        && scene.width_pt.is_finite()
+        && scene.width_pt > 0.0
+        && scene.height_pt.is_finite()
+        && scene.height_pt > 0.0
+    {
+        let scale_x = (f64::from(width_px) / f64::from(dpi) * 72.0) / scene.width_pt;
+        let scale_y = (f64::from(height_px) / f64::from(dpi) * 72.0) / scene.height_pt;
+        let s = scale_x.min(scale_y);
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    } else {
+        1.0
+    };
+    preflight_check_scene_scaled(scene, typography, export_scale)
+}
+
+fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypography, export_scale: f64) -> Vec<PreflightIssue> {
     let mut issues = Vec::new();
     let mut min_font_found: Option<f64> = None;
     let mut min_stroke_found: Option<f64> = None;
@@ -581,12 +617,13 @@ pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &Ex
             }
             ScenePrimitive::Text(t) if !t.rich.plain_text().trim().is_empty() => {
                 if t.font_size_pt > 0.0 {
-                    if t.font_size_pt < 5.0 {
-                        min_font_found = Some(min_font_found.map_or(t.font_size_pt, |m| m.min(t.font_size_pt)));
+                    let eff_base = t.font_size_pt * export_scale;
+                    if eff_base < 5.0 {
+                        min_font_found = Some(min_font_found.map_or(eff_base, |m| m.min(eff_base)));
                     }
                     for span in &t.rich.spans {
                         if !span.text.trim().is_empty() {
-                            let eff_pt = t.font_size_pt * effective_span_scale(span);
+                            let eff_pt = eff_base * effective_span_scale(span);
                             if eff_pt > 0.0 && eff_pt < 5.0 {
                                 min_font_found = Some(min_font_found.map_or(eff_pt, |m| m.min(eff_pt)));
                             }
@@ -601,8 +638,11 @@ pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &Ex
                     }
                 }
             }
-            ScenePrimitive::Path { stroke: Some(s), .. } if s.width_pt > 0.0 && s.width_pt < 0.25 => {
-                min_stroke_found = Some(min_stroke_found.map_or(s.width_pt, |m| m.min(s.width_pt)));
+            ScenePrimitive::Path { stroke: Some(s), .. } if s.width_pt > 0.0 => {
+                let eff_w = s.width_pt * export_scale;
+                if eff_w > 0.0 && eff_w < 0.25 {
+                    min_stroke_found = Some(min_stroke_found.map_or(eff_w, |m| m.min(eff_w)));
+                }
             }
             _ => {}
         }

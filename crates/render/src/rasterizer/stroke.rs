@@ -96,20 +96,124 @@ struct StrokeEmitBufs<'a> {
     pieces: &'a mut Vec<StrokePiece>,
 }
 
+/// Snap a stroke width (in device pixels) to the nearest whole pixel >= 1.0 (`F2.10`).
+#[inline]
+pub(super) fn snap_ortho_stroke_width_px(raw_width_px: f64) -> f64 {
+    raw_width_px.round().max(1.0)
+}
+
+/// Snap an orthogonal stroke center coordinate `c` (in device pixels) so both edges of a stroke
+/// of whole-pixel width `w_px` fall on exact integer pixel boundaries (`F2.10`):
+/// - Odd `w_px`: `floor(c) + 0.5`
+/// - Even `w_px`: `round(c)`
+#[inline]
+pub(super) fn snap_ortho_center_px(c: f64, w_px: f64) -> f64 {
+    if !c.is_finite() {
+        return c;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let w_int = w_px.round().max(1.0) as u32;
+    if w_int % 2 == 1 { c.floor() + 0.5 } else { c.round() }
+}
+
+fn is_orthogonal_subpath(points: &[PointPx], closed: bool) -> bool {
+    if points.len() < 2 {
+        return false;
+    }
+    let seg_count = if closed { points.len() } else { points.len() - 1 };
+    let mut saw_segment = false;
+    for i in 0..seg_count {
+        let Some(&a) = points.get(i) else { continue };
+        let Some(&b) = points.get((i + 1) % points.len()) else { continue };
+        let dx = (b.x - a.x).abs();
+        let dy = (b.y - a.y).abs();
+        if dx <= 1e-9 && dy <= 1e-9 {
+            continue;
+        }
+        saw_segment = true;
+        if dx > 1e-9 && dy > 1e-9 {
+            return false;
+        }
+    }
+    saw_segment
+}
+
+fn snap_orthogonal_subpath_points(points: &mut [PointPx], closed: bool, snapped_w: f64, cap: LineCap) {
+    let n = points.len();
+    if n < 2 {
+        return;
+    }
+    let seg_count = if closed { n } else { n - 1 };
+    // Track per-vertex whether it touches a horizontal or vertical segment.
+    let mut touches_h = vec![false; n];
+    let mut touches_v = vec![false; n];
+    for i in 0..seg_count {
+        let j = (i + 1) % n;
+        let (Some(&a), Some(&b)) = (points.get(i), points.get(j)) else { continue };
+        let dx = (b.x - a.x).abs();
+        let dy = (b.y - a.y).abs();
+        if dx <= 1e-9 && dy > 1e-9 {
+            if let Some(f) = touches_v.get_mut(i) {
+                *f = true;
+            }
+            if let Some(f) = touches_v.get_mut(j) {
+                *f = true;
+            }
+        } else if dy <= 1e-9 && dx > 1e-9 {
+            if let Some(f) = touches_h.get_mut(i) {
+                *f = true;
+            }
+            if let Some(f) = touches_h.get_mut(j) {
+                *f = true;
+            }
+        }
+    }
+
+    for i in 0..n {
+        let h = touches_h.get(i).copied().unwrap_or(false);
+        let v = touches_v.get(i).copied().unwrap_or(false);
+        let Some(p) = points.get_mut(i) else { continue };
+        if v {
+            p.x = snap_ortho_center_px(p.x, snapped_w);
+        } else if h {
+            p.x = match cap {
+                LineCap::Butt => p.x.round(),
+                LineCap::Square => snap_ortho_center_px(p.x, snapped_w),
+                LineCap::Round => p.x,
+            };
+        }
+        if h {
+            p.y = snap_ortho_center_px(p.y, snapped_w);
+        } else if v {
+            p.y = match cap {
+                LineCap::Butt => p.y.round(),
+                LineCap::Square => snap_ortho_center_px(p.y, snapped_w),
+                LineCap::Round => p.y,
+            };
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn stroke_subpaths_target(
     mut target: ScanTarget<'_>,
     subpaths: &[Subpath],
     stroke: &StrokePaint,
     stroke_scale: f64,
     clip: ClipRectPx,
+    snap_orthogonal: bool,
     scan: &mut ScanScratch,
 ) {
     if clip.is_empty() {
         return;
     }
-    let width_px = (stroke.width_pt * stroke_scale).max(0.5);
+    let raw_width_px = stroke.width_pt * stroke_scale;
+    let width_px = raw_width_px.max(0.5);
     let radius = 0.5 * width_px;
-    let clip_margin = (MITER_LIMIT * radius).max(radius * 2.0) + 2.0;
+    let snapped_w = snap_ortho_stroke_width_px(raw_width_px);
+    let snapped_r = 0.5 * snapped_w;
+    let max_radius = radius.max(snapped_r);
+    let clip_margin = (MITER_LIMIT * max_radius).max(max_radius * 2.0) + 2.0;
     let dash_clip = clip.expand(clip_margin);
     scan.pieces.clear();
     let mut dash_segments = 0usize;
@@ -119,12 +223,19 @@ pub(super) fn stroke_subpaths_target(
         if scan.clean_points.is_empty() {
             continue;
         }
+        let use_snap = snap_orthogonal && is_orthogonal_subpath(&scan.clean_points, sub.closed);
+        let (eff_w, eff_r) = if use_snap {
+            snap_orthogonal_subpath_points(&mut scan.clean_points, sub.closed, snapped_w, stroke.cap);
+            (snapped_w, snapped_r)
+        } else {
+            (width_px, radius)
+        };
         if stroke.dash == LineDashStyle::Solid {
-            emit_solid_subpath_pieces(&scan.clean_points, sub.closed, radius, stroke.cap, stroke.join, &mut scan.dirs, &mut scan.pieces);
+            emit_solid_subpath_pieces(&scan.clean_points, sub.closed, eff_r, stroke.cap, stroke.join, &mut scan.dirs, &mut scan.pieces);
         } else {
             let mut bufs =
                 StrokeEmitBufs { dash_pattern: &mut scan.dash_pattern, dash_pts: &mut scan.dash_pts, dirs: &mut scan.dirs, pieces: &mut scan.pieces };
-            emit_dashed_subpath_pieces(&scan.clean_points, sub.closed, width_px, radius, stroke, dash_clip, &mut dash_segments, &mut bufs);
+            emit_dashed_subpath_pieces(&scan.clean_points, sub.closed, eff_w, eff_r, stroke, dash_clip, &mut dash_segments, &mut bufs);
         }
     }
 

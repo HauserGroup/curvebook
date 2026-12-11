@@ -3,14 +3,16 @@
 use curvebook_math::SafeClamp;
 use std::fmt::Write as FmtWrite;
 
-use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype, TickLabelFormat};
+use curvebook_math::AxisScale;
+use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::{
-    ExportTypography, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
+    ExportTypography, LocaleNumberPolicy, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
     parse_text_box_directives,
 };
 
-use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
+use super::segments::sanitize_linear_range;
+use super::ticks::{format_tick_markup, resolve_paired_info_id, resolve_template_hooks_with_info};
 use crate::markers::ellipse_path;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -31,6 +33,64 @@ pub struct LegendEntry {
     pub marker_fill_mode: MarkerFillMode,
     pub dash_style: Option<LineDashStyle>,
     pub is_box_swatch: bool,
+}
+
+impl LegendEntry {
+    /// Construct a line-only legend swatch entry.
+    #[must_use]
+    pub fn line(label: String, color: Rgba8, dash: LineDashStyle) -> Self {
+        Self {
+            label,
+            swatch_color: color,
+            stroke_color: Some(color),
+            marker_shape: None,
+            marker_fill_mode: MarkerFillMode::Filled,
+            dash_style: Some(dash),
+            is_box_swatch: false,
+        }
+    }
+
+    /// Construct a filled box legend swatch entry (bars, boxes, slices).
+    #[must_use]
+    pub fn box_swatch(label: String, fill_color: Rgba8, stroke_color: Option<Rgba8>) -> Self {
+        Self {
+            label,
+            swatch_color: fill_color,
+            stroke_color,
+            marker_shape: None,
+            marker_fill_mode: MarkerFillMode::Filled,
+            dash_style: None,
+            is_box_swatch: true,
+        }
+    }
+
+    /// Construct a marker-only legend swatch entry.
+    #[must_use]
+    pub fn marker(label: String, marker: MarkerStyle) -> Self {
+        Self {
+            label,
+            swatch_color: marker.fill_color,
+            stroke_color: Some(marker.stroke_color),
+            marker_shape: Some(marker.shape),
+            marker_fill_mode: marker.fill_mode,
+            dash_style: None,
+            is_box_swatch: false,
+        }
+    }
+
+    /// Construct a combined line + marker legend swatch entry.
+    #[must_use]
+    pub fn line_and_marker(label: String, line_color: Rgba8, dash: LineDashStyle, marker: MarkerStyle) -> Self {
+        Self {
+            label,
+            swatch_color: line_color,
+            stroke_color: Some(line_color),
+            marker_shape: Some(marker.shape),
+            marker_fill_mode: marker.fill_mode,
+            dash_style: Some(dash),
+            is_box_swatch: false,
+        }
+    }
 }
 
 /// Extract default [`LegendEntry`] rows from [`GraphSpec`] series bindings and dataset titles.
@@ -360,6 +420,87 @@ pub(crate) struct LegendPlacement {
     pub outside_right: bool,
     pub outside_right_offset_pt: f64,
     pub below_axis_offset_pt: f64,
+    pub marker_sizing: crate::markers::MarkerSizingMode,
+}
+
+/// Compute the shared right-gutter margin (in points) for an outside-right legend or colour bar (`F2.8`).
+#[must_use]
+pub(crate) fn right_gutter_for_guides(
+    canvas_width_pt: f64,
+    legend: &LegendSpec,
+    has_legend: bool,
+    legend_box_width_pt: Option<f64>,
+    has_colorbar: bool,
+    extra_right_pt: f64,
+) -> f64 {
+    let base: f64 = if has_colorbar {
+        76.0
+    } else if has_legend && legend.visible && legend.position_pt.is_none() {
+        legend_box_width_pt.map_or(86.0, |box_w| (box_w + 12.0).max(86.0))
+    } else {
+        18.0
+    };
+    let max_right = if extra_right_pt > 0.0 || legend_box_width_pt.is_some() { canvas_width_pt * 0.44 } else { canvas_width_pt * 0.34 };
+    (base + extra_right_pt.max(0.0)).min(max_right)
+}
+
+const COLORBAR_STEPS: usize = 48;
+
+/// Render a shared continuous colour-bar guide from `ramp` over `[min_v, max_v]` inside `bar_rect` (`F2.8`).
+pub(crate) fn draw_colorbar(
+    scene: &mut ChartScene,
+    ramp: &ColorRamp,
+    min_v: f64,
+    max_v: f64,
+    title: &str,
+    bar_rect: RectPt,
+    style: &crate::ResolvedFigureStyle,
+) {
+    let step_h = bar_rect.height / (COLORBAR_STEPS as f64);
+    for i in 0..COLORBAR_STEPS {
+        let t = 1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64);
+        let color = ramp.sample(t);
+        let y = bar_rect.y + (i as f64) * step_h;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(bar_rect.x, y, bar_rect.width, step_h + 0.5)),
+            fill: Some(FillPaint::solid(color)),
+            stroke: None,
+            clip: None,
+        });
+    }
+    let border_w = if style.reference_pt.is_finite() && style.reference_pt > 0.0 { style.reference_pt } else { 1.0 };
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(bar_rect),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, border_w)),
+        clip: None,
+    });
+
+    if !title.trim().is_empty() {
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: if title.contains('<') { parse_markup(title) } else { RichText::plain(title) },
+            anchor_pt: PointPt::new(bar_rect.x + bar_rect.width * 0.5, (bar_rect.y - 5.0).max(10.0)),
+            anchor: TextAnchor::Middle,
+            font_size_pt: style.colorbar_title_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
+
+    let (lo, hi) = sanitize_linear_range(min_v, max_v, (0.0, 1.0));
+    let mid = lo * 0.5 + hi * 0.5;
+    let policy = LocaleNumberPolicy::default();
+    for (v, y) in [(hi, bar_rect.y + 4.0), (mid, bar_rect.y + bar_rect.height * 0.5 + 3.0), (lo, bar_rect.bottom())] {
+        let lbl = if v.is_finite() { format_tick_markup(v, AxisScale::Linear, TickLabelFormat::Decimal, &policy) } else { String::new() };
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(lbl),
+            anchor_pt: PointPt::new(bar_rect.right() + 4.0, y),
+            anchor: TextAnchor::Start,
+            font_size_pt: style.colorbar_tick_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
 }
 
 /// Render a figure legend from `legend` and `entries` into `scene`.
@@ -482,7 +623,7 @@ pub(crate) fn render_legend_with_placement(
                 let Some(lines) = plan.wrapped_lines.get(idx) else { continue };
                 let sx0 = bx + bpad + (col_idx as f64) * (plan.col_w + col_gap);
                 let row_cy = cur_y + row_ht * 0.5;
-                emit_legend_swatch(entry, sx0, row_cy, swatch_w, scene);
+                emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
                 let line_block_top = row_cy - ((lines.len() as f64) * plan.row_line_h) * 0.5 + plan.font_size * 0.85;
                 for (li, line_text) in lines.iter().enumerate() {
                     scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -548,7 +689,7 @@ pub(crate) fn render_legend_with_placement(
     for (idx, (entry, _, rich)) in active_entries.into_iter().enumerate() {
         let row_cy = by + pad + ((idx as f64) + 0.5) * row_h;
         let sx0 = bx + pad;
-        emit_legend_swatch(entry, sx0, row_cy, swatch_w, scene);
+        emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
             anchor_pt: PointPt::new(sx0 + swatch_w + 6.0, row_cy + font_size * 0.34),
@@ -573,7 +714,7 @@ pub(crate) fn render_legend_with_placement(
     Some(box_rect)
 }
 
-fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, scene: &mut ChartScene) {
+fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, marker_sizing: crate::markers::MarkerSizingMode, scene: &mut ChartScene) {
     if entry.is_box_swatch {
         let swatch_rect = RectPt::new(x0 + 2.0, cy - 4.0, (width - 4.0).max(6.0), 8.0);
         let stroke = entry.stroke_color.map(|c| StrokePaint::solid(c, 0.8));
@@ -608,7 +749,7 @@ fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, scene: 
             stroke_color: entry.stroke_color.unwrap_or(entry.swatch_color),
             stroke_width_pt: if entry.stroke_color.is_some() { 0.9 } else { 0.0 },
         };
-        crate::markers::emit_marker(&mut scene.primitives, PointPt::new(cx, cy), &style, None);
+        crate::markers::emit_marker_with_mode(&mut scene.primitives, PointPt::new(cx, cy), &style, None, marker_sizing);
     }
 }
 
@@ -651,8 +792,8 @@ pub(crate) fn render_annotations_with_budget(
             GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
                 render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
             }
-            GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color } => {
-                render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, style, scene);
+            GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
+                render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, *width_pt, style, scene);
             }
             GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
                 render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
@@ -791,12 +932,62 @@ fn render_textbox_annotation(
     }
 }
 
+/// Draw a single-headed arrow from `start` to `end` using the shared `F2.12` proportions:
+/// filled triangular head `5.5 × 4.5` stem widths (length at least `3.0 pt` and at most `60%` of
+/// total length), with the stem terminated cleanly at the head base (`LineCap::Butt`) so zero stem
+/// ink protrudes past the tip.
+pub fn draw_arrow(
+    primitives: &mut Vec<ScenePrimitive>,
+    start: PointPt,
+    end: PointPt,
+    color: Rgba8,
+    stem_width_pt: f64,
+    dash: LineDashStyle,
+    clip: Option<RectPt>,
+) {
+    if !start.x.is_finite() || !start.y.is_finite() || !end.x.is_finite() || !end.y.is_finite() {
+        return;
+    }
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let total_len = dx.hypot(dy);
+    if !total_len.is_finite() || total_len <= 1e-6 {
+        return;
+    }
+    let w = if stem_width_pt.is_finite() && stem_width_pt > 0.0 { stem_width_pt } else { 1.0 };
+    let ux = dx / total_len;
+    let uy = dy / total_len;
+    let nx = -uy;
+    let ny = ux;
+
+    let head_len = (5.5 * w).max(3.0).min(0.60 * total_len);
+    let half_w = 0.5 * (4.5 * w);
+    let base = PointPt::new(end.x - ux * head_len, end.y - uy * head_len);
+
+    if total_len > head_len + 1e-9 {
+        let stroke = StrokePaint { color, width_pt: w, dash, cap: LineCap::Butt, join: LineJoin::Miter };
+        primitives.push(ScenePrimitive::Path { path: Path2D::line(start, base), fill: None, stroke: Some(stroke), clip });
+    }
+
+    let head = Path2D {
+        commands: vec![
+            PathCmd::MoveTo(end),
+            PathCmd::LineTo(PointPt::new(base.x + nx * half_w, base.y + ny * half_w)),
+            PathCmd::LineTo(PointPt::new(base.x - nx * half_w, base.y - ny * half_w)),
+            PathCmd::Close,
+        ],
+    };
+    primitives.push(ScenePrimitive::Path { path: head, fill: Some(FillPaint::solid(color)), stroke: None, clip });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_line_or_arrow_annotation(
     start_pt: (f64, f64),
     end_pt: (f64, f64),
     arrowhead: bool,
     dash: LineDashStyle,
     color: Rgba8,
+    width_pt: Option<f64>,
     style: &crate::ResolvedFigureStyle,
     scene: &mut ChartScene,
 ) {
@@ -804,12 +995,24 @@ fn render_line_or_arrow_annotation(
         scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped LineOrArrow annotation with non-finite coordinates"));
         return;
     }
+    if width_pt.is_some_and(|w| !w.is_finite() || w <= 0.0) {
+        scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped LineOrArrow annotation with invalid width_pt"));
+        return;
+    }
     let p0 = PointPt::new(start_pt.0, start_pt.1);
     let p1 = PointPt::new(end_pt.0, end_pt.1);
-    let stroke = StrokePaint { color, width_pt: style.arrow_pt, dash, cap: LineCap::Round, join: LineJoin::Round };
-    scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
+    let resolved_w = width_pt.unwrap_or(style.arrow_pt);
 
-    if arrowhead {
+    if !arrowhead {
+        let stroke = StrokePaint { color, width_pt: resolved_w, dash, cap: LineCap::Round, join: LineJoin::Round };
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
+        return;
+    }
+
+    if style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 && width_pt.is_none() {
+        // Preserve pre-R24.5 saved arrow geometry under F2.11.
+        let stroke = StrokePaint { color, width_pt: style.arrow_pt, dash, cap: LineCap::Round, join: LineJoin::Round };
+        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
         let dx = p1.x - p0.x;
         let dy = p1.y - p0.y;
         let len = (dx * dx + dy * dy).sqrt();
@@ -832,7 +1035,10 @@ fn render_line_or_arrow_annotation(
             };
             scene.primitives.push(ScenePrimitive::Path { path: head, fill: Some(FillPaint::solid(color)), stroke: None, clip: None });
         }
+        return;
     }
+
+    draw_arrow(&mut scene.primitives, p0, p1, color, resolved_w, dash, None);
 }
 
 fn render_shape_annotation(

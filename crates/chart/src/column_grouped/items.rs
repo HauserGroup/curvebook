@@ -8,7 +8,6 @@
 //! - Hyndman, R. J., & Fan, Y. (1996). Sample quantiles in statistical packages. *The American
 //!   Statistician*, 50(4), 361–365. `doi:10.1080/00031305.1996.10473566`. (Type-6 percentile whiskers.)
 
-use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{ErrorBarDirection, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod};
@@ -1356,7 +1355,7 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
 
     let offsets = match ctx.style {
         ReplicateOverlayStyle::AlignedColumn => vec![0.0; mapped.len()],
-        ReplicateOverlayStyle::DeterministicBeeswarm => deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
+        ReplicateOverlayStyle::DeterministicBeeswarm => crate::scales::position::deterministic_beeswarm_offsets(&pts_v, ctx.max_half_w, max_dot_r),
     };
     let mut extent_pt = if ctx.is_horizontal { clip.x } else { clip.bottom() };
     scene.primitives.reserve(mapped.len());
@@ -1384,113 +1383,4 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
         extent_pt = if ctx.is_horizontal { extent_pt.max(pv + resolved.size_pt * 0.5) } else { extent_pt.min(pv - max_dot_r) };
     }
     Some(extent_pt)
-}
-
-struct BeeswarmState {
-    lane_last_y: Vec<f64>,
-    fallback_last_y: [f64; 2],
-    fallback_x: [f64; 2],
-    max_steps: isize,
-    neighbor_span: isize,
-    step: f64,
-    min_dist: f64,
-}
-
-impl BeeswarmState {
-    fn hits(&self, dx: f64, y: f64, lane: isize) -> bool {
-        let min_dist_sq = self.min_dist * self.min_dist;
-        let lo = (lane - self.neighbor_span).max(-self.max_steps);
-        let hi = (lane + self.neighbor_span).min(self.max_steps);
-        for m in lo..=hi {
-            let Some(&py) = self.lane_last_y.get((m + self.max_steps) as usize) else {
-                continue;
-            };
-            let dy = y - py;
-            if py.is_finite() && dy < self.min_dist {
-                let ddx = dx - (m as f64) * self.step;
-                if ddx * ddx + dy * dy < min_dist_sq {
-                    return true;
-                }
-            }
-        }
-        self.fallback_x.iter().zip(self.fallback_last_y.iter()).any(|(&fx, &py)| {
-            let dy = y - py;
-            py.is_finite() && dy < self.min_dist && {
-                let ddx = dx - fx;
-                ddx * ddx + dy * dy < min_dist_sq
-            }
-        })
-    }
-}
-
-fn deterministic_beeswarm_offsets(ys: &[f64], max_half_w: f64, dot_r: f64) -> Vec<f64> {
-    if ys.is_empty() {
-        return Vec::new();
-    }
-    if !max_half_w.is_finite() || max_half_w <= 0.0 {
-        return vec![0.0; ys.len()];
-    }
-
-    let mut order: Vec<usize> = ys.iter().enumerate().filter_map(|(i, y)| y.is_finite().then_some(i)).collect();
-    order.sort_by(|&a, &b| match (ys.get(a), ys.get(b)) {
-        (Some(ya), Some(yb)) => ya.total_cmp(yb).then_with(|| a.cmp(&b)),
-        _ => a.cmp(&b),
-    });
-
-    let safe_r = if dot_r.is_finite() && dot_r > 0.0 { dot_r } else { 1.0 };
-    let min_dist = (2.15 * safe_r).max(2.0);
-    let step = min_dist * 0.85;
-    let max_steps = ((max_half_w / step).floor() as isize).clamp_or_lo(1, 128);
-    let mut state = BeeswarmState {
-        lane_last_y: vec![f64::NEG_INFINITY; (max_steps * 2 + 1) as usize],
-        fallback_last_y: [f64::NEG_INFINITY; 2],
-        fallback_x: [max_half_w * 0.75, -max_half_w * 0.75],
-        max_steps,
-        neighbor_span: (min_dist / step).ceil() as isize + 1,
-        step,
-        min_dist,
-    };
-
-    let mut out = vec![0.0; ys.len()];
-    let mut last_saturated_y: Option<f64> = None;
-
-    for (placed_count, idx) in order.into_iter().enumerate() {
-        let Some(&y) = ys.get(idx) else { continue };
-        let mut chosen_lane: Option<(isize, f64)> = None;
-
-        if last_saturated_y != Some(y) {
-            'search: for k in 0..=state.max_steps {
-                let candidates: &[isize] = if k == 0 { &[0] } else { &[-k, k] };
-                for &lane in candidates {
-                    let dx = (lane as f64) * state.step;
-                    if dx.abs() <= max_half_w + 1e-6 && !state.hits(dx, y, lane) {
-                        chosen_lane = Some((lane, dx));
-                        break 'search;
-                    }
-                }
-            }
-        }
-
-        let chosen_dx = if let Some((lane, dx)) = chosen_lane {
-            if let Some(slot) = state.lane_last_y.get_mut((lane + state.max_steps) as usize) {
-                *slot = y;
-            }
-            dx
-        } else {
-            last_saturated_y = Some(y);
-            let [fb0, fb1] = &mut state.fallback_last_y;
-            let [fx0, fx1] = state.fallback_x;
-            if placed_count.is_multiple_of(2) {
-                *fb0 = y;
-                fx0
-            } else {
-                *fb1 = y;
-                fx1
-            }
-        };
-        if let Some(slot) = out.get_mut(idx) {
-            *slot = chosen_dx;
-        }
-    }
-    out
 }

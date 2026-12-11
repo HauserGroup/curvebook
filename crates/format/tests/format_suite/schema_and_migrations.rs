@@ -230,6 +230,7 @@ fn build_rich_valid_project() -> Result<ProjectDocument, FormatError> {
         arrowhead: true,
         dash: LineDashStyle::Solid,
         color: Rgba8::BLACK,
+        width_pt: None,
     });
     gs.spec.point_overrides.push(PointStyleOverride {
         series_index: 0,

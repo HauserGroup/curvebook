@@ -474,12 +474,7 @@ pub(crate) fn compile_histogram_graph_with_typography(
                     let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
                     let (mut bx0, mut bx1) = if x0_raw <= x1_raw { (x0_raw, x1_raw) } else { (x1_raw, x0_raw) };
                     if dodged {
-                        let span = (bx1 - bx0).max(0.5);
-                        let pad = 0.04 * span;
-                        let usable = (span - 2.0 * pad).max(0.5);
-                        let sub_w = usable / (series_count as f64);
-                        bx0 += pad + (s_pos as f64) * sub_w;
-                        bx1 = bx0 + sub_w;
+                        (bx0, bx1) = crate::scales::position::dodge_span_interval(bx0, bx1, s_pos, series_count, 0.04);
                     }
                     let (_, y_val_pt, _) = y_axis.map_clamped_to_nearest(bin.value);
                     let top = y_val_pt.min(y_zero_pt);

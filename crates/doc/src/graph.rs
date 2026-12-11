@@ -1292,6 +1292,9 @@ pub enum GraphAnnotation {
         dash: LineDashStyle,
         /// Stroke and arrowhead sRGB color.
         color: Rgba8,
+        /// Optional stem stroke width in typographic points (`None` inherits the `arrow` stroke role).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width_pt: Option<f64>,
     },
     /// Geometric highlight region (`Rectangle`, `RoundedRectangle`, or `Ellipse`) in canvas point coordinates.
     Shape {
@@ -2200,7 +2203,14 @@ impl GraphSpec {
                         count = count.saturating_add(1);
                     }
                 }
-                GraphAnnotation::TextBox { .. } | GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
+                GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                    if let Some(w) = width_pt
+                        && (*w - target_defaults.arrow_pt).abs() > EPS
+                    {
+                        count = count.saturating_add(1);
+                    }
+                }
+                GraphAnnotation::TextBox { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
             }
         }
 
@@ -2446,7 +2456,14 @@ impl GraphSpec {
                         });
                     }
                 }
-                GraphAnnotation::LineOrArrow { .. } => {}
+                GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                    if width_pt.is_some_and(|w| w <= 0.0) {
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.line_or_arrow.width_pt",
+                            reason: "spec.annotations.line_or_arrow width_pt must be > 0",
+                        });
+                    }
+                }
                 GraphAnnotation::EmbeddedImage { bounds_pt, crop, border, .. } => {
                     if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
                         return Err(DocError::InvalidGraphSpec {
@@ -2945,9 +2962,14 @@ fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
             }
             style.first_non_finite_float("spec.annotations.embedded_table.style")
         }
-        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
-            (!start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite())
-                .then_some("spec.annotations.line_endpoints")
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, width_pt, .. } => {
+            if !start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite() {
+                return Some("spec.annotations.line_endpoints");
+            }
+            if width_pt.is_some_and(|w| !w.is_finite()) {
+                return Some("spec.annotations.line_or_arrow.width_pt");
+            }
+            None
         }
         GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
             if !rect_is_finite(*bounds_pt) || !stroke_width_pt.is_finite() {

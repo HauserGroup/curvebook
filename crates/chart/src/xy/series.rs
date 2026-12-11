@@ -14,7 +14,7 @@ use super::{
     format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome,
     render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
-use crate::markers::emit_marker;
+use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
 use crate::scales::{
     ResolvedSegment, clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect, scale_transform,
     segment_cell_rect,
@@ -790,6 +790,7 @@ fn render_xy_series(
             x_axis,
             y_axis,
             marker,
+            marker_sizing: MarkerSizingMode::from_profile(graph_spec.figure_style.profile),
             clip,
             use_replicates: !data.replicates.is_empty() && spec.y_error_bars.is_none(),
             dx_data,
@@ -1053,6 +1054,7 @@ struct XyMarkerCtx<'a> {
     x_axis: &'a SegmentedAxis,
     y_axis: &'a SegmentedAxis,
     marker: MarkerStyle,
+    marker_sizing: MarkerSizingMode,
     clip: RectPt,
     use_replicates: bool,
     dx_data: f64,
@@ -1091,7 +1093,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
                 continue;
             };
             let pt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
-            emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
+            emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
         }
     } else {
@@ -1099,7 +1101,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(0), ctx.marker) else {
                 continue;
             };
-            emit_marker(&mut scene.primitives, pt, &marker, Some(ctx.clip));
+            emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, 0, vx, vy));
         }
     }

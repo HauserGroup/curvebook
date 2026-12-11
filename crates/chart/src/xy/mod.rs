@@ -1324,6 +1324,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
                 outside_right: true,
                 outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
                 below_axis_offset_pt,
+                marker_sizing: crate::markers::MarkerSizingMode::from_profile(style.profile),
             },
             scene,
             typography,

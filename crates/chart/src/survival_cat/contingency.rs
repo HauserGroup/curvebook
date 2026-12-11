@@ -6,9 +6,11 @@ use curvebook_doc::{
 use curvebook_palette::{LineDashStyle, Rgba8};
 
 use super::shared::{
-    LegendEntry, PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, draw_legend_entries, layout_and_render_segmented_chrome,
-    resolve_fresh_data_sheet_or_upstream, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, resolve_fresh_data_sheet_or_upstream,
+    solid_stroke,
 };
+use crate::markers::MarkerSizingMode;
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, RectPt, ScenePrimitive};
 
 // ============================================================================
@@ -167,18 +169,10 @@ pub(super) fn compile_contingency(
         } else {
             let n_s = mat.series_labels.len().max(1);
             let group_ratio = if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Separated) { 0.58 } else { 0.74 };
-            let group_w = slot_w * group_ratio;
-            let default_bar_w = (group_w / (n_s as f64)).min(32.0);
-            let col_geoms: Vec<(f64, f64)> = (0..n_s)
-                .map(|s_idx| match contingency_bar_width_override(&graph.spec, s_idx) {
-                    Some(ov) => (ov, ov + 1.0),
-                    None => ((default_bar_w - 1.0).max(2.0), default_bar_w),
-                })
-                .collect();
-            let total_w: f64 = col_geoms.iter().map(|&(_, step)| step).sum();
-            let mut x_left = center_x - total_w * 0.5;
+            let overrides: Vec<Option<f64>> = (0..n_s).map(|s_idx| contingency_bar_width_override(&graph.spec, s_idx)).collect();
+            let placements = crate::scales::position::dodge_contingency_bars(center_x, slot_w, n_s, group_ratio, &overrides);
             for (s_idx, &val) in row_vals.iter().enumerate() {
-                let (drawn_w, step_w) = col_geoms.get(s_idx).copied().unwrap_or(((default_bar_w - 1.0).max(2.0), default_bar_w));
+                let Some(&(x_left, drawn_w)) = placements.get(s_idx) else { continue };
                 if let Some((_, y_top)) = y_axis.map_value(val) {
                     let rect = RectPt::new(x_left, y_top.min(y_base_pt), drawn_w, (y_base_pt - y_top).abs().max(0.5));
                     let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
@@ -189,7 +183,6 @@ pub(super) fn compile_contingency(
                         clip: Some(r),
                     });
                 }
-                x_left += step_w;
             }
         }
     }
@@ -198,9 +191,17 @@ pub(super) fn compile_contingency(
         .series_labels
         .iter()
         .zip(mat.series_colors.iter())
-        .map(|(lbl, &col)| LegendEntry { label: lbl.clone(), color: col, marker: None, dash: None, is_line: false })
+        .map(|(lbl, &col)| LegendEntry::box_swatch(lbl.clone(), col, Some(Rgba8::BLACK)))
         .collect();
-    draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
+    let _ = render_legend_with_placement(
+        &graph.spec.legend,
+        &legend_entries,
+        doc,
+        info_id,
+        LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(graph.spec.figure_style.profile), ..Default::default() },
+        scene,
+        typography,
+    );
     Ok(())
 }
 

@@ -66,13 +66,22 @@ pub(super) fn parse_annotation_shorthand(doc: &ProjectDocument, params: &Value) 
             Ok(GraphAnnotation::TextBox { bounds_pt, markdown, bordered })
         }
         "line" | "arrow" => {
-            ensure_annotation_keys(obj, &["kind", "start_pt", "end_pt", "arrowhead", "dash", "color"], &kind)?;
+            ensure_annotation_keys(obj, &["kind", "start_pt", "end_pt", "arrowhead", "dash", "color", "width_pt"], &kind)?;
             let start_pt = parse_pair_f64(obj.get("start_pt").filter(|v| !v.is_null()), (40.0, 40.0))?;
             let end_pt = parse_pair_f64(obj.get("end_pt").filter(|v| !v.is_null()), (140.0, 40.0))?;
             let arrowhead = opt_ann_bool(obj, "arrowhead", kind == "arrow")?;
             let dash = obj.get("dash").filter(|v| !v.is_null()).map(parse_line_dash_style).transpose()?.unwrap_or(LineDashStyle::Solid);
             let color = obj.get("color").filter(|v| !v.is_null()).map(parse_rgba8).transpose()?.unwrap_or(Rgba8::BLACK);
-            Ok(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color })
+            let width_pt = if let Some(v) = obj.get("width_pt").filter(|v| !v.is_null()) {
+                let w = v
+                    .as_f64()
+                    .filter(|x| x.is_finite() && *x > 0.0)
+                    .ok_or_else(|| bad_input_ptr("/width_pt", "`width_pt` must be a finite positive number"))?;
+                Some(w)
+            } else {
+                None
+            };
+            Ok(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt })
         }
         "shape" | "rect" | "ellipse" => {
             ensure_annotation_keys(obj, &["kind", "shape", "bounds_pt", "stroke_color", "fill_color", "stroke_width_pt", "dash"], &kind)?;

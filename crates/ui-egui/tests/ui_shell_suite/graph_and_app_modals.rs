@@ -3421,7 +3421,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
     let scene = curvebook_chart::compile_graph(&gs, app.document()).map_err(|e| e.to_string())?;
     let hit = curvebook_tools::canvas::hit_test_graph(&scene, &gs.spec, curvebook_chart::PointPt::new(110.0, 90.0), 8.0);
     ensure(matches!(hit, Some(curvebook_tools::canvas::CanvasHitTarget::Annotation { index: 0 })), format!("arrow hit: {hit:?}"))?;
-    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color }) = gs.spec.annotations.first() {
+    if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt }) = gs.spec.annotations.first() {
         let mut next = gs.spec.annotations.clone();
         next[0] = GraphAnnotation::LineOrArrow {
             start_pt: (start_pt.0 + 20.0, start_pt.1 + 10.0),
@@ -3429,6 +3429,7 @@ fn r2_s10_10_13_14_15_17_18_line_arrow_formula_discontig_print_wizard_row_labels
             arrowhead: *arrowhead,
             dash: *dash,
             color: *color,
+            width_pt: *width_pt,
         };
         exec(&mut app, "graph.setSpec", json!({ "sheet_id": gs_id.as_str(), "spec": { "annotations": next } }))?;
     }

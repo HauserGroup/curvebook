@@ -316,6 +316,7 @@ fn r1_s06_06_axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<
         arrowhead: true,
         dash: LineDashStyle::Solid,
         color: Rgba8::BLACK,
+        width_pt: None,
     });
     assert!(g.spec.validate().is_err());
 

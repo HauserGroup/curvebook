@@ -1085,6 +1085,7 @@ fn build_small_poly_mask(
                 &local_sp,
                 1.0,
                 local_clip,
+                false,
                 &mut scratch.scan,
             );
         }

@@ -16,9 +16,10 @@ use super::{
     extract_residuals_cols, find_header_col, find_matching_result_where_checked, find_preferred_diag_tab, has_blocked_matching_result,
     ols_diag_points, resolve_source_data_sheet_checked, result_cell_num,
 };
-use crate::markers::emit_marker;
+use crate::markers::{MarkerSizingMode, emit_marker};
+use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, ScenePrimitive, SourceCellId};
-use crate::survival_cat::{LegendEntry, PlotMarginConfig, draw_legend_entries, path_line, path_move, solid_stroke};
+use crate::survival_cat::{PlotMarginConfig, path_line, path_move, solid_stroke};
 use crate::xy::format_point_value;
 
 struct ActualVsPredExtracted {
@@ -180,28 +181,34 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
 
     if has_both {
         let entries = vec![
-            LegendEntry {
-                label: String::from("Observations"),
-                color: obs_color,
-                marker: Some(MarkerStyle { fill_color: obs_color, stroke_color: obs_color, size_pt: 4.5, ..MarkerStyle::default() }),
-                dash: None,
-                is_line: false,
-            },
-            LegendEntry {
-                label: String::from("Calibration bins"),
-                color: cal_color,
-                marker: Some(MarkerStyle {
+            LegendEntry::marker(
+                String::from("Observations"),
+                MarkerStyle { fill_color: obs_color, stroke_color: obs_color, size_pt: 4.5, ..MarkerStyle::default() },
+            ),
+            LegendEntry::line_and_marker(
+                String::from("Calibration bins"),
+                cal_color,
+                LineDashStyle::Solid,
+                MarkerStyle {
                     shape: MarkerShape::Diamond,
                     fill_color: cal_color,
                     stroke_color: Rgba8::BLACK,
                     size_pt: 5.2,
                     ..MarkerStyle::default()
-                }),
-                dash: Some(LineDashStyle::Solid),
-                is_line: true,
-            },
+                },
+            ),
         ];
-        draw_legend_entries(scene, &frame_graph.spec, &entries, doc, typography);
+        let info_id = doc.paired_info_sheet_id(&frame_graph.spec.primary_source_sheet_id);
+        let style = crate::resolve_figure_style(doc, &frame_graph.spec);
+        let _ = render_legend_with_placement(
+            &frame_graph.spec.legend,
+            &entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
     }
 
     Ok(())

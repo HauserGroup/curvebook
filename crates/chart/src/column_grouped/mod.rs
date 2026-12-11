@@ -824,15 +824,19 @@ fn extract_grouped_items(
         GroupedArrangement::Interleaved => {
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
                 let step = if r + 1 < nrows { numeric_rows.get(r + 1).map_or(1.0, |&next_x| (next_x - cx).abs().max(0.5)) } else { 1.0 };
-                let cluster_w = step * 0.76;
-                let slot_w = cluster_w / (ncols as f64);
+                let dodged = crate::scales::position::dodge_cluster_slots(
+                    cx,
+                    step,
+                    ncols,
+                    crate::scales::position::INTERLEAVED_CLUSTER_FILL_RATIO,
+                    crate::scales::position::INTERLEAVED_BAR_FILL_RATIO,
+                );
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
                 if matches!(cat_axis.tick_format, TickLabelFormat::Categorical(_)) || table.row_numeric_spacing.is_none() {
                     tick_positions.push((cx, row_label));
                 }
-                for c in 0..ncols {
-                    let slot_x = cx - 0.5 * cluster_w + ((c as f64) + 0.5) * slot_w;
-                    let slot = GroupedSlotPlacement { r, c, x_pos: slot_x, slot_w: slot_w * 0.88, stack_group: None };
+                for (c, d) in dodged.into_iter().enumerate() {
+                    let slot = GroupedSlotPlacement { r, c, x_pos: d.center, slot_w: d.width, stack_group: None };
                     push_grouped_cell(&mut items, graph, sheet_id, table, slot, warnings);
                 }
             }
