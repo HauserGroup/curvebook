@@ -1,6 +1,6 @@
-# Implementation Plan: Adopting CurveBook's Statistical Philosophy (`SP1`–`SP11`) (draft)
+# Implementation Plan: Adopting CurveBook's Statistical Philosophy (draft)
 
-> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA28`, `SPD1`–`SPD16`, and decisions 1–15 in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md)). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
+> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SPA1`–`SPA28`, `SPD1`–`SPD16`, and decisions 1–15 in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md)). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
 
 ## Goal Description
 
