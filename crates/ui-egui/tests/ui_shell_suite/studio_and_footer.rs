@@ -1402,6 +1402,11 @@ fn r10_40_graph_inspector_common_advanced_bar_width_undo_live_canvas_and_export(
     let base_scene = curvebook_chart::compile_graph(gs(&driver, "g-col-40")?, driver.state().app.document()).map_err(|e| e.to_string())?;
     assert!(bar_rect_widths(&base_scene).into_iter().fold(0.0_f64, f64::max) > 5.0);
     scroll_inspector_for_studio_test(&mut driver, "inspector.graph.bar_width_pt")?;
+    assert!(
+        !driver.frame_meta().find_by_widget_id("inspector.graph.bar_width_pt").ok_or("missing bar_width_pt")?.enabled,
+        "bar_width_pt should be disabled while Auto is ON"
+    );
+    click_studio_inspector(&mut driver, "inspector.graph.bar_width_auto")?;
     set_scrub_field(&mut driver, "inspector.graph.bar_width_pt", 48.0, "14")?;
     assert_eq!(gs(&driver, "g-col-40")?.spec.series[0].bar_width_override_pt, Some(14.0));
     let narrow_scene = curvebook_chart::compile_graph(gs(&driver, "g-col-40")?, driver.state().app.document()).map_err(|e| e.to_string())?;
@@ -2985,7 +2990,9 @@ fn gwf15_layout_add_graph_panel_studio_ctx_corner_resize_and_zorder() -> TestRes
     driver.drag(se_pos_2, se_pos_2 - vec2(1200.0, 1200.0))?;
     let (_, b_min) = layout_panel_bounds_by_graph(&driver.state().app, "lay-1", "g-1")?;
     assert!(b_min.width >= 16.0 && b_min.height >= 16.0, "got ({}, {})", b_min.width, b_min.height);
-    click_seq(&mut driver, &["canvas.layout_panel.0", "inspector.layout.zorder.front"])?;
+    driver.click_widget_id("canvas.layout_panel.0")?;
+    crate::helpers::scroll_inspector_to(&mut driver, "inspector.layout.zorder.front")?;
+    driver.click_widget_id("inspector.layout.zorder.front")?;
     assert_eq!(layout_panel_bounds_by_graph(&driver.state().app, "lay-1", "g-1")?.0, 1);
     let p1_center = widget_center(&driver, "canvas.layout_panel.1")?;
     driver.click_at_button(p1_center, PointerButton::Secondary, KeyModifiers::default())?;

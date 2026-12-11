@@ -46,6 +46,7 @@ pub(super) struct GraphOverlayCtx<'a> {
     pub(super) gs: &'a GraphSheet,
     pub(super) doc: &'a ProjectDocument,
     pub(super) scene: &'a ChartScene,
+    pub(super) mat_rect: Rect,
     pub(super) paper_rect: Rect,
     pub(super) tokens: &'a Tokens,
 }
@@ -219,7 +220,7 @@ pub(super) fn render_graph_hud_overlays(
         );
     }
 
-    let ov = GraphOverlayCtx { gs, doc, scene, paper_rect, tokens };
+    let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
     let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
@@ -243,7 +244,7 @@ pub(super) fn render_graph_hud_overlays(
 }
 
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let GraphOverlayCtx { gs, doc, paper_rect, tokens, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, mat_rect, tokens, .. } = *ov;
     let brackets_lbl = crate::i18n::tr(tokens.locale, "inspector.annotations.pw.brackets");
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
         (false, true) => format!("{brackets_lbl} ({}) + Letters", gs.spec.comparisons.len()),
@@ -251,73 +252,85 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
         (false, false) => format!("{brackets_lbl} ({})", gs.spec.comparisons.len()),
         (true, false) => String::from("Pairwise / Letters"),
     };
-    let hud_w = (paper_rect.width() - 12.0).clamp_or_lo(160.0, 268.0);
-    let hud_rect =
-        Rect::from_min_size(pos2((paper_rect.right() - hud_w - 6.0).max(paper_rect.left() + 6.0), paper_rect.top() + 6.0), vec2(hud_w, 26.0));
-    if hud_rect.width() < 80.0 {
+    let margin_x = tokens.metrics.space_sm;
+    let margin_y = 6.0_f32;
+    let hud_h = 28.0_f32;
+    let avail_w = mat_rect.width() - margin_x * 2.0;
+    if avail_w < 80.0 || mat_rect.height() < hud_h + margin_y * 2.0 {
         return;
     }
+    let hud_w = avail_w.min(320.0);
+    let hud_rect = Rect::from_min_size(pos2(mat_rect.right() - hud_w - margin_x, mat_rect.top() + margin_y), vec2(hud_w, hud_h));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let btn = ui.add_enabled(
-                enabled,
-                crate::egui_shell::ui_kit::egui_button(
-                    ui,
-                    egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
-                    crate::egui_shell::ui_kit::ButtonRole::Ghost,
-                    false,
-                ),
-            );
-            meta.record_response(
-                ui,
-                &btn,
-                FrameInspectEntryInput {
-                    widget_id: "canvas.pairwise_hud",
-                    role: "button",
-                    label: &mode_lbl,
-                    command_id: Some("ui.graph.pairwise.open"),
-                    value: None,
-                    enabled,
-                    disabled_reason: (!enabled).then_some("modal dialog is active"),
-                    z_layer: ZLayer::FloatingOverlay,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-            if btn.clicked() && enabled {
-                intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
-            }
+            egui::Frame::new()
+                .fill(tokens.surface_card)
+                .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))
+                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let btn = ui.add_enabled(
+                            enabled,
+                            crate::egui_shell::ui_kit::egui_button(
+                                ui,
+                                egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
+                                crate::egui_shell::ui_kit::ButtonRole::Ghost,
+                                false,
+                            ),
+                        );
+                        meta.record_response(
+                            ui,
+                            &btn,
+                            FrameInspectEntryInput {
+                                widget_id: "canvas.pairwise_hud",
+                                role: "button",
+                                label: &mode_lbl,
+                                command_id: Some("ui.graph.pairwise.open"),
+                                value: None,
+                                enabled,
+                                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                                z_layer: ZLayer::FloatingOverlay,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if btn.clicked() && enabled {
+                            intents.push_ui("ui.graph.pairwise.open", json!({ "sheet_id": gs.id.as_str() }));
+                        }
 
-            if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() {
-                let cld_btn = link_button(
-                    ui,
-                    tokens,
-                    meta,
-                    LinkButtonSpec {
-                        font_size: tokens.metrics.font_ui_body_pt,
-                        command_id: Some("graph.setCompactLetterDisplay"),
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        tooltip: Some(
-                            TooltipSpec::new("Switch to Group Letters (CLD)")
-                                .with_summary("Hide crowded comparison brackets and show group significance letters"),
-                        ),
-                        pad_x: 4.0,
-                        ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to Letters", ZLayer::FloatingOverlay)
-                    },
-                );
-                if cld_btn.clicked()
-                    && enabled
-                    && let Some(rs_id) = doc.result_sheets.iter().find(|r| !r.pairwise_comparisons.is_empty()).map(|r| &r.id)
-                {
-                    intents.push_engine(
-                        "graph.setCompactLetterDisplay",
-                        json!({ "sheet_id": gs.id.as_str(), "result_sheet_id": rs_id.as_str(), "enabled": true }),
-                    );
-                }
-            }
+                        if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() {
+                            let cld_btn = link_button(
+                                ui,
+                                tokens,
+                                meta,
+                                LinkButtonSpec {
+                                    font_size: tokens.metrics.font_ui_body_pt,
+                                    command_id: Some("graph.setCompactLetterDisplay"),
+                                    enabled,
+                                    disabled_reason: (!enabled).then_some("modal dialog is active"),
+                                    tooltip: Some(
+                                        TooltipSpec::new("Switch to Group Letters (CLD)")
+                                            .with_summary("Hide crowded comparison brackets and show group significance letters"),
+                                    ),
+                                    pad_x: 4.0,
+                                    ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to Letters", ZLayer::FloatingOverlay)
+                                },
+                            );
+                            if cld_btn.clicked()
+                                && enabled
+                                && let Some(rs_id) = doc.result_sheets.iter().find(|r| !r.pairwise_comparisons.is_empty()).map(|r| &r.id)
+                            {
+                                intents.push_engine(
+                                    "graph.setCompactLetterDisplay",
+                                    json!({ "sheet_id": gs.id.as_str(), "result_sheet_id": rs_id.as_str(), "enabled": true }),
+                                );
+                            }
+                        }
+                    });
+                });
         });
     });
 }

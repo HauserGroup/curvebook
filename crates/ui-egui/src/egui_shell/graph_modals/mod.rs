@@ -157,7 +157,7 @@ pub fn render_graph_modal(
             .id_salt(("graph_modal.scroll", widget_id))
             .max_height(body_h)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_width(body_w);
                 ui.set_max_width(body_w);

@@ -385,7 +385,7 @@ pub(super) fn render_data_tab(
         render_palette_dropdown(ui, gs, state, ctx_in, meta, intents);
     }
 
-    if matches!(gs.spec.kind, GraphKind::Column | GraphKind::Grouped) {
+    if gs.spec.kind == GraphKind::Grouped {
         studio_section_header(ui, tokens, tr(locale, "inspector.graph.grouped_arrangement"), None, true);
         render_grouped_arrangement_grid(ui, gs, ctx_in, meta, intents);
     }
@@ -1294,7 +1294,7 @@ fn render_bar_width_controls(
             min_pt: 2.0,
             max_pt: 120.0,
             step_pt: 1.0,
-            enabled: ctx_in.enabled,
+            enabled: ctx_in.enabled && !all_auto,
             allow_unit_switch: true,
         },
         &mut state.graph_inspector.bar_width_spinner,
@@ -1421,9 +1421,7 @@ fn render_graph_orientation_control(
     }
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    ui.add_space(tokens.metrics.space_md);
-    widgets::subheader_name(ui, tr(locale, "inspector.graph.orientation"));
-    ui.add_space(tokens.metrics.space_xs);
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.orientation"), None, true);
     let opts = [
         StudioSegmentedOption::new("inspector.graph.orientation.vertical", tr(locale, "inspector.graph.orientation.vertical"), "vertical")
             .with_tooltip(tr(locale, "studio.tip.orient_vertical"))

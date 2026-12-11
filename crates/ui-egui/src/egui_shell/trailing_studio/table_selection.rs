@@ -503,7 +503,7 @@ fn render_subcolumn_mode_section(
         state.pending_subcolumn_confirm = None;
     }
 
-    studio_section_header(ui, tokens, tr(tokens.locale, "convert.subcolumns.section"), None, true);
+    studio_section_header(ui, tokens, tr_or_fallback(tokens.locale, "inspector.table.subcolumns", "Subcolumns"), None, true);
     let enabled = ctx_in.enabled && !ds.frozen;
     let disabled_reason = ds.frozen.then_some(tr(tokens.locale, "studio.disabled.sheet_frozen"));
 
@@ -579,20 +579,35 @@ fn render_subcolumn_mode_section(
                     disabled_reason: item.disabled_reason,
                 })
                 .collect();
-            if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &seg_items) {
-                let target_mode = seg_modes[hit].0;
-                intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode });
+            if seg_items.len() > 1 {
+                let mut hit_idx = None;
+                studio_two_col_row(ui, tokens, tr_or_fallback(tokens.locale, "inspector.table.subcol.mode_label", "Mode"), enabled, |right_ui, _| {
+                    hit_idx = studio_segmented_bar(right_ui, tokens, meta, &seg_items);
+                });
+                if let Some(hit) = hit_idx {
+                    let target_mode = seg_modes[hit].0;
+                    intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode });
+                }
+            } else if let Some((_, only)) = seg_modes.first() {
+                studio_two_col_row(ui, tokens, tr_or_fallback(tokens.locale, "inspector.table.subcol.mode_label", "Mode"), enabled, |right_ui, _| {
+                    right_ui.label(egui::RichText::new(only.label).size(tokens.metrics.font_ui_body_pt).color(if enabled {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_disabled
+                    }));
+                });
             }
 
             if let SubcolumnMode::RawReplicates(reps) = current_mode {
-                ui.add_space(6.0);
+                ui.add_space(tokens.metrics.space_xs);
                 let can_dec = enabled && reps > 1;
                 let can_inc = enabled && reps < MAX_SUBCOLUMNS;
                 let dec_reason = disabled_reason.or_else(|| (reps <= 1).then_some(tr(tokens.locale, "studio.disabled.min_one_replicate")));
                 let reps_text = reps.to_string();
                 let mut dec_clicked = false;
                 let mut inc_clicked = false;
-                studio_two_col_row(ui, tokens, tr(tokens.locale, "convert.subcolumns.replicates_label"), enabled, |right_ui, _| {
+                let count_label = tr_or_fallback(tokens.locale, "inspector.table.subcol.count_label", "Count");
+                studio_two_col_row(ui, tokens, count_label, enabled, |right_ui, _| {
                     let (d, i) = studio_stepper(
                         right_ui,
                         tokens,

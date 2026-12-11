@@ -60,7 +60,7 @@ pub(in crate::egui_shell::data_grid) fn render_ellipsized_text(ui: &Ui, clip_rec
             ..Default::default()
         },
     );
-    job.wrap = TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: false, overflow_character: Some('…') };
+    job.wrap = TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let elided = galley.elided;
     let size = galley.size();
@@ -140,6 +140,76 @@ pub(in crate::egui_shell) fn format_cell_into_with_decimals(cell: &Cell, preset:
 
 pub(in crate::egui_shell::data_grid) fn format_cell_into(cell: &Cell, preset: &LocalePreset, out: &mut String) {
     format_cell_into_with_decimals(cell, preset, None, out);
+}
+
+/// Format a formula-derived (calculated) cell in Auto decimal mode (`decimals == None`) with
+/// compact 4-significant-digit rounding so IEEE-754 noise (e.g. `6.100000000000001`) displays
+/// cleanly inside standard-width columns without sacrificing exact integers or scientific range.
+pub(in crate::egui_shell::data_grid) fn format_calc_cell_auto_into(cell: &Cell, preset: &LocalePreset, out: &mut String) {
+    out.clear();
+    match &cell.value {
+        CellValue::Empty => {}
+        CellValue::Number(v) if v.is_finite() => {
+            let normalized = if *v == 0.0 { 0.0 } else { *v };
+            let abs = normalized.abs();
+            if abs == 0.0 {
+                out.push('0');
+                return;
+            }
+            if !(1e-3..1e6).contains(&abs) {
+                let mut sci = String::new();
+                let _ = write!(sci, "{normalized:.3e}");
+                if let Some((mantissa, exp)) = sci.split_once('e') {
+                    let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
+                    let _ = write!(out, "{trimmed}e{exp}");
+                } else {
+                    out.push_str(&sci);
+                }
+            } else {
+                let frac_digits = if abs >= 1000.0 {
+                    0
+                } else if abs >= 100.0 {
+                    1
+                } else if abs >= 10.0 {
+                    2
+                } else if abs >= 1.0 {
+                    3
+                } else if abs >= 0.1 {
+                    4
+                } else if abs >= 0.01 {
+                    5
+                } else {
+                    6
+                };
+                let _ = write!(out, "{normalized:.frac_digits$}");
+                if frac_digits > 0 && out.contains('.') {
+                    while out.ends_with('0') {
+                        out.pop();
+                    }
+                    if out.ends_with('.') {
+                        out.pop();
+                    }
+                }
+            }
+            if let Some(rest) = out.strip_prefix('-')
+                && rest.bytes().all(|b| b == b'0' || b == b'.')
+            {
+                out.remove(0);
+            }
+            if out.starts_with('-') && preset.minus_sign != "-" {
+                out.replace_range(..1, &preset.minus_sign);
+            }
+            if preset.decimal_separator != '.'
+                && let Some(dot) = out.find('.')
+            {
+                let mut sep_buf = [0u8; 4];
+                let sep_str = preset.decimal_separator.encode_utf8(&mut sep_buf);
+                out.replace_range(dot..=dot, sep_str);
+            }
+        }
+        CellValue::Number(_) => {}
+        CellValue::Text(s) => out.push_str(s),
+    }
 }
 
 pub(in crate::egui_shell::data_grid) fn initial_edit_text_for_cell(cell: Option<&Cell>, preset: &LocalePreset) -> String {

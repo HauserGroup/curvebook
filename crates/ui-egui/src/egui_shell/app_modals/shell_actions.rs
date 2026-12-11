@@ -392,7 +392,7 @@ pub(crate) fn render_shell_action_modal(
             .id_salt((widget_id, "scroll"))
             .max_height((max_h - 110.0).max(120.0))
             .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_width(body_w);
                 ui.set_max_width(body_w);

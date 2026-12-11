@@ -471,7 +471,7 @@ pub(super) fn render_cite_modal(
             .id_salt("app_modal.cite.scroll")
             .max_height((max_h - 84.0).max(120.0))
             .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.set_width(body_w);
                 ui.set_max_width(body_w);

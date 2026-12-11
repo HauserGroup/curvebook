@@ -20,12 +20,12 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, CURRENT_SCHEMA_VERSION, CategoricalTickSource, Cell, CellCoord, CellValue,
     ChecklistItem, ChecklistStatus, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, ContingencySpec, ContingencyTable, DataSheet,
     DiagnosticPlotKind, EquationDisplayMode, ErrorBarMetric, ErrorCode, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
-    GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, InfoSheet,
-    LayoutItem, LayoutSheet, LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, MultivariateGraphEncoding,
-    MultivariatePlotMode, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, PairwiseBracketSpec,
-    PairwiseComparisonRecord, PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultSheet,
-    ResultStatus, ResultTabKind, SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SurvivalDisplayMetric, SurvivalTable, TableArchetype,
-    TickDirection, TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+    GraphicalDataObject, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, InfoSheet, LayoutItem, LayoutSheet,
+    LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
+    MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, PairwiseBracketSpec, PairwiseComparisonRecord,
+    PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultSheet, ResultStatus, ResultTabKind,
+    SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SurvivalDisplayMetric, SurvivalTable, TableArchetype, TickDirection,
+    TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
 };
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{ZipArchive, ZipLimits, ingest_image_asset, save_project_bytes};
@@ -183,12 +183,16 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
         assert_eq!(driver.state().app.session().undo_depth(), before_undo + 1);
         assert!(driver.state().views.trailing_studio.graph_inspector.symbol_size_spinner.last_committed_value.is_some());
 
-        for wid in ["inspector.graph.apply_all", "inspector.graph.arr.Stacked"] {
+        assert!(
+            driver.frame_meta().find_by_widget_id("inspector.graph.arr.Stacked").is_none(),
+            "1-way Column chart must hide Grouped Arrangement controls"
+        );
+        for wid in ["inspector.graph.apply_all", "inspector.graph.orientation.horizontal"] {
             inspector_click(&mut driver, wid)?;
         }
         assert_eq!(
-            driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?.spec.grouped_arrangement,
-            GroupedArrangement::Stacked
+            driver.state().app.document().graph_sheet(&col_gid).ok_or("missing col graph")?.spec.orientation,
+            curvebook_doc::CartesianOrientation::Horizontal
         );
     }
 

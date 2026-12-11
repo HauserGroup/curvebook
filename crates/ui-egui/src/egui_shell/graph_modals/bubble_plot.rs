@@ -1,6 +1,9 @@
 //! `Bubble Plot Channels` modal body (`gui-layout-spec.md` §8.11).
 
-use curvebook_doc::{ColorChannelMapping, GraphicalDataObject, MultivariatePlotMode, SizeChannelMapping, VariableRole, WhiskerMethod};
+use curvebook_doc::{
+    ColorChannelMapping, DataSheet, GraphicalDataObject, MultivariatePlotMode, ProjectDocument, SizeChannelMapping, TableArchetype, VariableRole,
+    WhiskerMethod,
+};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColormapId, PaletteId};
 use egui::Ui;
@@ -13,8 +16,83 @@ use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field}
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
-fn col_title(bp: &BubblePlotInspectorState, idx: usize) -> &str {
-    bp.available_columns.get(idx).map_or("Var", |c| c.title.as_str())
+fn archetype_label(arch: &TableArchetype) -> &'static str {
+    match arch {
+        TableArchetype::Xy(_) => "XY",
+        TableArchetype::Column(_) => "Column",
+        TableArchetype::Grouped(_) => "Grouped",
+        TableArchetype::Contingency(_) => "Contingency",
+        TableArchetype::Survival(_) => "Survival",
+        TableArchetype::PartsOfWhole(_) => "Parts of Whole",
+        TableArchetype::MultipleVariables(_) => "Multiple Variables",
+        TableArchetype::Nested(_) => "Nested",
+    }
+}
+
+fn data_sheet_column_titles(ds: &DataSheet) -> Vec<String> {
+    let raw: Vec<&str> = match &ds.archetype {
+        TableArchetype::MultipleVariables(t) => t.variables.iter().map(|v| v.title.as_str()).collect(),
+        TableArchetype::Xy(t) => {
+            let mut cols = Vec::with_capacity(1 + t.data_sets.len());
+            cols.push(if t.x_title.trim().is_empty() { "X" } else { t.x_title.as_str() });
+            cols.extend(t.data_sets.iter().map(|d| d.title.as_str()));
+            cols
+        }
+        TableArchetype::Column(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::Grouped(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::Contingency(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().map(|d| d.title.as_str()).collect(),
+        TableArchetype::Survival(t) => t.cohorts.iter().map(|c| c.title.as_str()).collect(),
+        TableArchetype::Nested(t) => t.groups.iter().map(|g| g.title.as_str()).collect(),
+    };
+    raw.into_iter().enumerate().map(|(i, t)| if t.trim().is_empty() { format!("Column {}", i + 1) } else { t.trim().to_owned() }).collect()
+}
+
+fn resolve_source_table_context(doc: &ProjectDocument, bp: &BubblePlotInspectorState) -> (Vec<String>, Option<String>) {
+    let source_ds = bp
+        .graph_sheet_id
+        .as_ref()
+        .and_then(|gid| doc.graph_sheet(gid))
+        .and_then(|gs| doc.data_sheet(&gs.spec.primary_source_sheet_id))
+        .or_else(|| doc.active_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)));
+
+    let col_names: Vec<String> = if !bp.available_columns.is_empty() {
+        bp.available_columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| if c.title.trim().is_empty() { format!("Column {}", i + 1) } else { c.title.trim().to_owned() })
+            .collect()
+    } else if let Some(ds) = source_ds {
+        data_sheet_column_titles(ds)
+    } else {
+        Vec::new()
+    };
+
+    let disabled_notice = if bp.available_columns.is_empty() {
+        if let Some(ds) = source_ds {
+            if matches!(ds.archetype, TableArchetype::MultipleVariables(_)) {
+                Some(String::from("No variable columns found in the source table. Add columns to map X, Y, color, size, and label channels."))
+            } else {
+                Some(format!(
+                    "Channel mapping requires a Multiple Variables table (current source: {} — {}).",
+                    ds.title,
+                    archetype_label(&ds.archetype)
+                ))
+            }
+        } else {
+            Some(String::from("Channel mapping requires a graph linked to a Multiple Variables data table."))
+        }
+    } else if bp.available_columns.len() == 1 {
+        Some(String::from("Add at least 2 variable columns to switch X/Y axes or map additional channels."))
+    } else {
+        None
+    };
+
+    (col_names, disabled_notice)
+}
+
+fn col_display_name(col_names: &[String], idx: usize) -> String {
+    col_names.get(idx).cloned().unwrap_or_else(|| format!("Column {}", idx + 1))
 }
 
 fn is_numeric_column(bp: &BubblePlotInspectorState, idx: usize) -> bool {
@@ -69,21 +147,33 @@ pub(super) fn cycle_bubble_color_column(draft: &mut BubblePlotInspectorState) ->
 pub(super) fn render_bubble_plot_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
     let mut draft = gctx.app.canvas_dialogs.bubble_plot.clone();
     let mut dirty = false;
+    let (col_names, disabled_notice) = resolve_source_table_context(gctx.app.document(), &draft);
 
-    render_bubble_mode_and_axes(ui, gctx, &mut draft, &mut dirty);
+    if let Some(notice) = disabled_notice.as_deref() {
+        ui.add(egui::Label::new(egui::RichText::new(notice).size(gctx.tokens.metrics.font_ui_small_pt).color(gctx.tokens.text_muted)).wrap());
+        ui.add_space(6.0);
+    }
+
+    render_bubble_mode_and_axes(ui, gctx, &mut draft, &col_names, &mut dirty);
     ui.add_space(4.0);
-    render_bubble_color_controls(ui, gctx, &mut draft, &mut dirty);
+    render_bubble_color_controls(ui, gctx, &mut draft, &col_names, &mut dirty);
     ui.add_space(4.0);
-    render_bubble_size_controls(ui, state, gctx, &mut draft, &mut dirty);
+    render_bubble_size_controls(ui, state, gctx, &mut draft, &col_names, &mut dirty);
     ui.add_space(4.0);
-    render_bubble_label_and_overlays(ui, gctx, &mut draft, &mut dirty);
+    render_bubble_label_and_overlays(ui, gctx, &mut draft, &col_names, &mut dirty);
 
     if dirty {
         gctx.intents.push(UiIntent::UpdateBubblePlotState(Box::new(draft)));
     }
 }
 
-fn render_bubble_mode_and_axes(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut BubblePlotInspectorState, dirty: &mut bool) {
+fn render_bubble_mode_and_axes(
+    ui: &mut Ui,
+    gctx: &mut GraphModalCtx<'_>,
+    draft: &mut BubblePlotInspectorState,
+    col_names: &[String],
+    dirty: &mut bool,
+) {
     let col_count = draft.available_columns.len();
 
     ui.horizontal_wrapped(|ui| {
@@ -142,13 +232,7 @@ fn render_bubble_mode_and_axes(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(format!(
-            "X Column: #{} ({}) | Y Column: #{} ({})",
-            draft.x_column + 1,
-            col_title(draft, draft.x_column),
-            draft.y_column + 1,
-            col_title(draft, draft.y_column)
-        ));
+        ui.label(format!("X Column: {} | Y Column: {}", col_display_name(col_names, draft.x_column), col_display_name(col_names, draft.y_column)));
         if record_button(
             ui,
             gctx.meta,
@@ -228,7 +312,13 @@ fn render_bubble_mode_and_axes(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
     });
 }
 
-fn render_bubble_color_controls(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut BubblePlotInspectorState, dirty: &mut bool) {
+fn render_bubble_color_controls(
+    ui: &mut Ui,
+    gctx: &mut GraphModalCtx<'_>,
+    draft: &mut BubblePlotInspectorState,
+    col_names: &[String],
+    dirty: &mut bool,
+) {
     let col_count = draft.available_columns.len();
     let has_cols = col_count > 0;
     let is_uniform = matches!(draft.color_channel, ColorChannelMapping::Constant(_));
@@ -312,8 +402,8 @@ fn render_bubble_color_controls(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft
         ui.set_max_width(gctx.body_w);
         let color_summary = match &draft.color_channel {
             ColorChannelMapping::Constant(_) => String::from("Color: Uniform"),
-            ColorChannelMapping::Categorical { column, .. } => format!("Color: Cat #{} ({})", column + 1, col_title(draft, *column)),
-            ColorChannelMapping::Continuous { column, .. } => format!("Color: Cont #{} ({})", column + 1, col_title(draft, *column)),
+            ColorChannelMapping::Categorical { column, .. } => format!("Color: Categorical ({})", col_display_name(col_names, *column)),
+            ColorChannelMapping::Continuous { column, .. } => format!("Color: Continuous ({})", col_display_name(col_names, *column)),
         };
         ui.label(color_summary);
         let can_cycle = has_cols && (col_count > 1 || matches!(draft.color_channel, ColorChannelMapping::Constant(_)));
@@ -363,6 +453,7 @@ fn render_bubble_size_controls(
     state: &mut GraphModalEguiState,
     gctx: &mut GraphModalCtx<'_>,
     draft: &mut BubblePlotInspectorState,
+    col_names: &[String],
     dirty: &mut bool,
 ) {
     let col_count = draft.available_columns.len();
@@ -396,7 +487,7 @@ fn render_bubble_size_controls(
             *dirty = true;
         }
         if let SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } = draft.size_channel {
-            ui.label(format!("Size: #{} ({})", column + 1, col_title(draft, column)));
+            ui.label(format!("Size: {}", col_display_name(col_names, column)));
             if record_button(
                 ui,
                 gctx.meta,
@@ -487,13 +578,19 @@ fn render_bubble_size_controls(
     }
 }
 
-fn render_bubble_label_and_overlays(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut BubblePlotInspectorState, dirty: &mut bool) {
+fn render_bubble_label_and_overlays(
+    ui: &mut Ui,
+    gctx: &mut GraphModalCtx<'_>,
+    draft: &mut BubblePlotInspectorState,
+    col_names: &[String],
+    dirty: &mut bool,
+) {
     let col_count = draft.available_columns.len();
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         let label_summary = match draft.label_column {
             None => String::from("Label Column: None"),
-            Some(col) => format!("Label Column: #{} ({})", col + 1, col_title(draft, col)),
+            Some(col) => format!("Label Column: {}", col_display_name(col_names, col)),
         };
         ui.label(label_summary);
         if record_button(

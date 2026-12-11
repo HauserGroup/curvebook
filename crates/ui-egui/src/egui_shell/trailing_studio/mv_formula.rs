@@ -72,7 +72,7 @@ const STUDIO_FORMULA_FUNCS: &[FormulaFnEntry] = &[
     FormulaFnEntry { name: "iqr", signature: "iqr(var)", insert: "iqr(", summary: "Interquartile range Q3 - Q1" },
     FormulaFnEntry { name: "if", signature: "if(cond, t, f)", insert: "if(", summary: "Conditional branch per row" },
     FormulaFnEntry { name: "coalesce", signature: "coalesce(a, b)", insert: "coalesce(", summary: "First non-missing value" },
-    FormulaFnEntry { name: "Info", signature: "Info(\"Key\")", insert: "Info(\"", summary: "Linked InfoSheet constant" },
+    FormulaFnEntry { name: "info", signature: "info(\"Key\")", insert: "info(\"", summary: "Linked InfoSheet constant" },
     FormulaFnEntry { name: "countif", signature: "countif(cond)", insert: "countif(", summary: "Conditional row count" },
     FormulaFnEntry { name: "sumif", signature: "sumif(var, cond)", insert: "sumif(", summary: "Conditional column sum" },
     FormulaFnEntry { name: "meanif", signature: "meanif(var, cond)", insert: "meanif(", summary: "Conditional column mean" },
@@ -350,7 +350,7 @@ fn render_mv_function_reference(
         );
     }
     let filter_lower = state.mv_fn_filter.trim().to_ascii_lowercase();
-    let fn_scroll_h = 4.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
+    let fn_scroll_h = 3.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
     let fn_inner_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
     let chip_max_w = fn_inner_max_w.min(132.0);
     ui.add_space(tokens.metrics.space_xs);
@@ -413,7 +413,7 @@ fn render_mv_function_reference(
             .fill(tokens.surface_recessed)
             .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider))
             .corner_radius(tokens.metrics.radius_md)
-            .inner_margin(egui::Margin::same(tokens.metrics.space_sm.round() as i8))
+            .inner_margin(egui::Margin::symmetric(tokens.metrics.space_sm.round() as i8, tokens.metrics.space_xs.round() as i8))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(spec.signature)
@@ -505,9 +505,15 @@ pub(super) fn render_mv_formula_studio(
 
         ui.add_space(4.0);
         widgets::subheader_name(ui, "f(x) =");
-        let mut formula_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_formula_draft)
-            .desired_width(ui.available_width())
-            .hint_text("= [Dose] * 2");
+        let placeholder_col = mv
+            .variables
+            .iter()
+            .find(|v| matches!(v.role, VariableRole::Continuous))
+            .or_else(|| mv.variables.first())
+            .map_or("Dose", |v| v.title.as_str());
+        let formula_hint = format!("= [{placeholder_col}] * 2");
+        let mut formula_edit =
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_formula_draft).desired_width(ui.available_width()).hint_text(formula_hint);
         if !editable {
             formula_edit = formula_edit.interactive(false);
         }

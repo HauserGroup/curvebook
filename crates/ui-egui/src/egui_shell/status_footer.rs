@@ -698,8 +698,9 @@ fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&SheetId>, tokens
         };
         if let Some(src_id) = rs.analysis.source_sheet_id.as_ref() {
             let src_title = doc_sheet_title(doc, src_id).unwrap_or_else(|| src_id.as_str()).to_owned();
+            let badge_text = if src_title == rs.title() { String::from("Source data") } else { src_title.clone() };
             return Some(LinkHealthSummary {
-                badge_text: src_title.clone(),
+                badge_text,
                 tooltip: format!("Upstream source: {src_title} ({status_tag})"),
                 accent,
                 broken: matches!(rs.status, ResultStatus::Failed { .. }),
@@ -719,8 +720,15 @@ fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&SheetId>, tokens
         let src_title = doc_sheet_title(doc, src_id).unwrap_or_else(|| src_id.as_str()).to_owned();
         let missing = doc.sheet_section(src_id).is_none();
         let accent = if missing { tokens.link_red } else { tokens.link_blue };
+        let badge_text = if missing {
+            format!("Broken: {src_title}")
+        } else if src_title == gs.title {
+            String::from("Source data")
+        } else {
+            src_title.clone()
+        };
         return Some(LinkHealthSummary {
-            badge_text: if missing { format!("Broken: {src_title}") } else { src_title.clone() },
+            badge_text,
             tooltip: format!("Primary source: {src_title}{}", if missing { " (missing)" } else { "" }),
             accent,
             broken: missing,
@@ -805,6 +813,8 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
             format!("Conflict: {first}")
         } else if has_broken {
             format!("Broken: {first}")
+        } else if first == ds.title {
+            String::from("Linked source")
         } else {
             first.to_owned()
         }
@@ -1829,8 +1839,9 @@ fn render_footer_center_readout(
             let fit_tag = if focused_view.fit_zoom_active { "Fit" } else { "Manual" };
             format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
         } else {
-            let title = doc_sheet_title(doc, sid).unwrap_or_else(|| sid.as_str());
-            title.to_owned()
+            // The active sheet title is already displayed in `status.sheet_switcher`; avoid
+            // duplicating it in the center telemetry slot on Result/Info sheets.
+            String::new()
         }
     } else {
         String::from(tr_or_fallback(locale, "w6.view.status.ready", "Ready"))

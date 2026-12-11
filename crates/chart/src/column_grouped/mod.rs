@@ -153,13 +153,15 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     } else if legacy_v1 {
         ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
     } else {
-        let raw: f64 = match active_bracket_est {
-            1 => 14.0,
-            2 => 24.0,
-            3 => 36.0,
-            _ => 50.0,
+        let (raw, height_frac): (f64, f64) = match active_bracket_est {
+            1 => (14.0, 0.22),
+            2 => (24.0, 0.22),
+            3 => (36.0, 0.22),
+            4 => (50.0, 0.22),
+            5 => (58.0, 0.28),
+            _ => (74.0, 0.36),
         };
-        raw.min((scene.height_pt * 0.22).max(28.0))
+        raw.min((scene.height_pt * height_frac).max(28.0))
     };
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();

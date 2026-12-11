@@ -514,7 +514,7 @@ fn render_compact_split_flip_header(
     });
 
     hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
-        let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
+        let (_, clicked) = crate::egui_shell::ui_kit::secondary_button(
             right_ui,
             tokens,
             Some(meta),
@@ -523,6 +523,7 @@ fn render_compact_split_flip_header(
                 command_id: Some("ui.split.toggle"),
                 enabled,
                 accent_text_when_selected: true,
+                border_override: Some(tokens.divider),
                 width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                     min_w: tokens.metrics.min_hit_target_pt,
                     max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -758,8 +759,7 @@ fn render_split_pane_header(
     hdr_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
 
     let sheet_section = sheet_id.and_then(|id| doc.sheet_section(id));
-    let archetype_badge_opt =
-        sheet_id.and_then(|id| doc.data_sheet(id)).map(|ds| (ds.id.clone(), crate::egui_shell::data_grid::archetype_badge(&ds.archetype)));
+    let archetype_badge_opt = sheet_id.and_then(|id| doc.data_sheet(id)).map(|ds| (ds.id.clone(), crate::i18n::table_kind_label(locale, ds.kind())));
 
     let disambig_cache = cached_split_header_disambiguation(ui.ctx(), app);
     let disambig = &disambig_cache.disambig;
@@ -903,7 +903,7 @@ fn render_split_pane_header(
     };
     hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
         right_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
-        let (_, close_clicked) = crate::egui_shell::ui_kit::ghost_button(
+        let (_, close_clicked) = crate::egui_shell::ui_kit::secondary_button(
             right_ui,
             tokens,
             Some(meta),
@@ -912,6 +912,7 @@ fn render_split_pane_header(
                 command_id: Some("ui.split.toggle"),
                 enabled,
                 accent_text_when_selected: true,
+                border_override: Some(tokens.divider),
                 width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                     min_w: tokens.metrics.min_hit_target_pt,
                     max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -928,7 +929,7 @@ fn render_split_pane_header(
 
         if show_swap {
             let swap_enabled = enabled && sheet_id.is_some() && other_sheet_id.is_some();
-            let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_button(
+            let (_, swap_clicked) = crate::egui_shell::ui_kit::secondary_button(
                 right_ui,
                 tokens,
                 Some(meta),
@@ -942,6 +943,7 @@ fn render_split_pane_header(
                         "Open two sheets to swap panes"
                     }),
                     accent_text_when_selected: true,
+                    border_override: Some(tokens.divider),
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,
                         max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -970,7 +972,7 @@ fn render_split_pane_header(
 
         if let Some((ds_id, arch_lbl)) = archetype_badge_opt {
             let arch_tip = tr(locale, "cmd.ui.table.convertArchetype.open");
-            let (_, arch_clicked) = crate::egui_shell::ui_kit::ghost_button(
+            let (_, arch_clicked) = crate::egui_shell::ui_kit::secondary_button(
                 right_ui,
                 tokens,
                 Some(meta),
@@ -980,6 +982,7 @@ fn render_split_pane_header(
                     value: Some(json!({ "sheet_id": ds_id.as_str() })),
                     tooltip: Some(arch_tip),
                     enabled,
+                    border_override: Some(tokens.divider),
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,
                         max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),

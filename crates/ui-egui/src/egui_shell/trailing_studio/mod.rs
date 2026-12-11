@@ -1279,13 +1279,8 @@ pub(crate) fn render_trailing_studio_with_cache(
             hdr_ui.set_clip_rect(header_rect);
 
             let base_title = surface_localized_title(locale, surface);
-            let title_owned = if app.split.enabled
-                && let Some(target_title) = active_id.and_then(|id| crate::egui_shell::doc_sheet_title(doc, id))
-            {
-                format!("{base_title} · {target_title}")
-            } else {
-                base_title.to_owned()
-            };
+            let split_target_title = if app.split.enabled { active_id.and_then(|id| crate::egui_shell::doc_sheet_title(doc, id)) } else { None };
+            let title_owned = base_title.to_owned();
             let right_reserve = if app.split.enabled { 104.0 } else { 32.0 };
             let title_budget = (hdr_ui.available_width() - right_reserve).max(40.0);
             let mut job = egui::text::LayoutJob::simple_singleline(
@@ -1392,6 +1387,35 @@ pub(crate) fn render_trailing_studio_with_cache(
                     }
                 }
             });
+
+            if let Some(target_title) = split_target_title {
+                let sub_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
+                egui::Frame::NONE.fill(ctx_in.tokens.surface_recessed).inner_margin(sub_margin).show(ui, |sub_ui| {
+                    let max_w = sub_ui.available_width().max(40.0);
+                    let (galley, elided) = crate::egui_shell::ui_kit::elided_galley(
+                        sub_ui.painter(),
+                        target_title,
+                        egui::FontId::proportional(ctx_in.tokens.metrics.font_ui_small_pt),
+                        ctx_in.tokens.text_muted,
+                        max_w,
+                        false,
+                    );
+                    let row_h = galley.size().y.max(ctx_in.tokens.metrics.font_ui_small_pt + 2.0);
+                    let (rect, resp) = sub_ui.allocate_exact_size(Vec2::new(max_w, row_h), Sense::hover());
+                    if sub_ui.is_rect_visible(rect) {
+                        sub_ui.painter().with_clip_rect(rect).galley(
+                            Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5),
+                            galley,
+                            ctx_in.tokens.text_muted,
+                        );
+                    }
+                    if elided {
+                        let _ =
+                            crate::egui_shell::ui_kit::show_tooltip(&resp, ctx_in.tokens, crate::egui_shell::ui_kit::TooltipSpec::new(target_title));
+                    }
+                });
+                crate::egui_shell::widgets::divider(ui);
+            }
 
             // Keep the 5-tab Graph Inspector strip pinned above the vertical ScrollArea so tab switching
             // stays accessible even when scrolled deep into Advanced formatting controls (`R10.40`).
