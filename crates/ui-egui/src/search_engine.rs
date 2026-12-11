@@ -612,11 +612,7 @@ fn index_equations(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSear
         let (score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
-            let fields = [
-                WeightedField::primary(&eq.name, 30),
-                WeightedField::secondary(&eq.id, 15),
-                WeightedField::secondary(cat_label, -50),
-            ];
+            let fields = [WeightedField::primary(&eq.name, 30), WeightedField::secondary(&eq.id, 15), WeightedField::secondary(cat_label, -50)];
             let Some(hit) = match_multi_field(query, &fields) else {
                 continue;
             };
@@ -650,11 +646,8 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
             let (score, match_spans) = if query.is_empty() {
                 (0, Vec::new())
             } else {
-                let fields = [
-                    WeightedField::primary(&title, 20),
-                    WeightedField::secondary(&col_letter, -100),
-                    WeightedField::secondary(&sheet.title, -250),
-                ];
+                let fields =
+                    [WeightedField::primary(&title, 20), WeightedField::secondary(&col_letter, -100), WeightedField::secondary(&sheet.title, -250)];
                 let Some(hit) = match_multi_field(query, &fields) else {
                     continue;
                 };
@@ -681,11 +674,7 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for entry in entries {
         let subtitle = format_command_subtitle(entry.menu_path, entry.summary);
-        let match_spans = if query.is_empty() {
-            Vec::new()
-        } else {
-            match_field(query, entry.label).map_or_else(Vec::new, |(_, spans)| spans)
-        };
+        let match_spans = if query.is_empty() { Vec::new() } else { match_field(query, entry.label).map_or_else(Vec::new, |(_, spans)| spans) };
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Command,
             title: entry.label.to_owned(),

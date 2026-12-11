@@ -316,7 +316,6 @@ impl AnalyzeDialogState {
             WeightedField::secondary(desc.slug, 10),
             WeightedField::secondary(item.keywords, 0),
             WeightedField::secondary(item.category().label(), -50),
-            WeightedField::secondary(item.summary, -100),
         ];
         match_multi_field(query, &fields).map(|(score, _)| score)
     }

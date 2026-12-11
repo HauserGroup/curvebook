@@ -223,13 +223,8 @@ pub fn match_multi_field(query: &str, fields: &[WeightedField<'_>]) -> Option<(i
         return Some((0, Vec::new()));
     }
 
-    let norm_fields: Vec<(NormalizedText, WeightedField<'_>)> = fields
-        .iter()
-        .copied()
-        .filter(|f| !f.text.is_empty())
-        .map(|f| (normalize_with_spans(f.text), f))
-        .filter(|(nf, _)| !nf.is_empty())
-        .collect();
+    let norm_fields: Vec<(NormalizedText, WeightedField<'_>)> =
+        fields.iter().copied().filter(|f| !f.text.is_empty()).map(|f| (normalize_with_spans(f.text), f)).filter(|(nf, _)| !nf.is_empty()).collect();
     if norm_fields.is_empty() {
         return None;
     }
@@ -439,8 +434,11 @@ fn match_single_token(token: &str, norm_hay: &NormalizedText, sole_token: bool, 
         return Some(TokenMatch { score, spans, first_norm_byte: byte_pos });
     }
 
-    // Zero-typo frizbee subsequence match (Tier 5).
-    if let Some((raw_score, indices)) = run_frizbee(token, &norm_hay.text, 0, need_spans) {
+    // Zero-typo frizbee subsequence match (Tier 5), gated for compactness or word-boundary
+    // acronym alignment so short tokens never scatter across unrelated words in long keyword bags.
+    if let Some((raw_score, indices)) = run_frizbee(token, &norm_hay.text, 0, true)
+        && is_plausible_subsequence(token, &norm_hay.text, &indices)
+    {
         let scaled = i32::from(raw_score / 2).min(SCORE_FUZZY_CAP);
         let first_norm_byte = indices.iter().copied().min().map_or(0, |v| v as usize);
         let spans = if need_spans { project_frizbee_indices(&indices, norm_hay) } else { Vec::new() };
@@ -466,9 +464,7 @@ fn match_word_level_typo(token: &str, norm_hay: &NormalizedText, max_typos: u16,
         let word_chars = word.chars().count();
         let length_plausible =
             word_chars.saturating_add(max_typos as usize) >= token_chars && (token_chars > 5 || word_chars <= token_chars.saturating_add(3));
-        if length_plausible
-            && let Some((raw_score, indices)) = run_frizbee(token, word, max_typos, need_spans)
-        {
+        if length_plausible && let Some((raw_score, indices)) = run_frizbee(token, word, max_typos, need_spans) {
             let scaled = i32::from(raw_score / 4).min(SCORE_TYPO_CAP);
             let score = SCORE_TYPO_BASE.saturating_add(scaled);
             if best.as_ref().is_none_or(|(b, _, _)| score > *b) {
@@ -608,16 +604,47 @@ fn merge_spans(mut raw: Vec<Range<usize>>) -> Vec<Range<usize>> {
     merged
 }
 
+/// Reject wildly scattered cross-word subsequences (e.g. `"one"` matching across 30+ chars of
+/// unrelated keywords) while accepting:
+/// 1. Compact matches (intra-word subsequences or collapsed compounds like `"ttest"` -> `"t test"`),
+/// 2. Word-boundary acronym matches (e.g. `"owa"` -> `"One-way ANOVA"`, `"km"` -> `"Kaplan-Meier"`),
+///    where every non-contiguous jump lands on a word start.
+fn is_plausible_subsequence(token: &str, norm_hay: &str, indices: &[u32]) -> bool {
+    if indices.is_empty() {
+        return false;
+    }
+    let mut sorted: Vec<usize> = indices.iter().map(|&i| i as usize).collect();
+    sorted.sort_unstable();
+    let Some(&first) = sorted.first() else {
+        return false;
+    };
+    let Some(&last) = sorted.last() else {
+        return false;
+    };
+    // Compact span: intra-word or adjacent compound (allows small gaps up to +4 bytes).
+    if last.saturating_sub(first) <= token.len().saturating_add(4) {
+        return true;
+    }
+    // Word-boundary acronym: every jump after a gap must start at a word boundary.
+    let hay_bytes = norm_hay.as_bytes();
+    let is_boundary = |pos: usize| pos == 0 || hay_bytes.get(pos.saturating_sub(1)) == Some(&b' ');
+    if !is_boundary(first) {
+        return false;
+    }
+    sorted.windows(2).all(|pair| {
+        let prev = pair.first().copied().unwrap_or(0);
+        let curr = pair.get(1).copied().unwrap_or(0);
+        curr <= prev.saturating_add(1) || is_boundary(curr)
+    })
+}
+
 const fn is_single_ascii_alnum(token: &str) -> bool {
-    token.len() == 1 && token.as_bytes()[0].is_ascii_alphanumeric()
+    matches!(token.as_bytes(), [b] if b.is_ascii_alphanumeric())
 }
 
 fn is_separator_char(ch: char) -> bool {
     ch.is_whitespace()
-        || matches!(
-            ch,
-            '-' | '\u{2010}'..='\u{2015}' | '_' | '/' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | ';' | '.' | '\u{00B7}'
-        )
+        || matches!(ch, '-' | '\u{2010}'..='\u{2015}' | '_' | '/' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | ';' | '.' | '\u{00B7}')
 }
 
 const fn fold_scientific_symbol(ch: char) -> Option<&'static str> {
@@ -715,11 +742,12 @@ mod tests {
         assert!(match_field("bonferoni", "Bonferroni Multiple Comparisons").is_some());
         assert!(match_field("shapro", "Shapiro-Wilk Normality Test").is_some());
 
-        // Short-query typo guards (<=3 chars must NOT match with typos)
+        // Short-query typo guards (<=3 chars must NOT match with typos) and scattered subsequence guards
         assert!(match_field("log", "row").is_none());
         assert!(match_field("log", "box").is_none());
         assert!(match_field("pca", "pcr").is_none());
         assert!(match_field("t-test", "Normality and Lognormality Tests").is_none());
+        assert!(match_field("one-sample", "normality lognormality shapiro wilk dagostino pearson anderson darling kolmogorov smirnov").is_none());
 
         // Reordered & cross-field queries
         assert!(match_field("anova repeated", "Repeated Measures One-Way ANOVA").is_some());
