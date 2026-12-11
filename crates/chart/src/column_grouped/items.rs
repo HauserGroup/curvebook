@@ -256,6 +256,12 @@ pub(super) fn render_before_after_connectors_oriented(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ItemRenderFlags {
+    pub(super) is_horizontal: bool,
+    pub(super) legacy_v1: bool,
+}
+
 pub(super) fn render_single_item_oriented(
     scene: &mut ChartScene,
     override_idx: &crate::PointOverrideIndex<'_>,
@@ -263,7 +269,7 @@ pub(super) fn render_single_item_oriented(
     cat_axis: &SegmentedAxis,
     val_axis: &SegmentedAxis,
     stacks: &mut StackAccum,
-    is_horizontal: bool,
+    flags: ItemRenderFlags,
 ) -> Option<f64> {
     let (_, cx) = cat_axis.map_value(item.x_pos)?;
     let (_, cat_lo, _) = cat_axis.map_clamped_to_nearest(item.x_pos - 0.5 * item.slot_width_data);
@@ -272,13 +278,15 @@ pub(super) fn render_single_item_oriented(
 
     match &item.gdo {
         GraphicalDataObject::BeforeAfterLines { .. } => None,
-        GraphicalDataObject::BarWithReplicates { .. } => render_bar_item_oriented(scene, override_idx, item, slot, val_axis, stacks, is_horizontal),
+        GraphicalDataObject::BarWithReplicates { .. } => render_bar_item_oriented(scene, override_idx, item, slot, val_axis, stacks, flags),
         GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. } => {
-            render_aligned_dot_item_oriented(scene, override_idx, item, slot, val_axis, is_horizontal)
+            render_aligned_dot_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal)
         }
-        GraphicalDataObject::BoxAndWhisker { .. } => render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, is_horizontal),
-        GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, override_idx, item, slot, val_axis, is_horizontal),
-        GraphicalDataObject::FloatingBar { .. } => render_floating_bar_item_oriented(scene, item, slot, val_axis, is_horizontal),
+        GraphicalDataObject::BoxAndWhisker { .. } => {
+            render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal)
+        }
+        GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, override_idx, item, slot, val_axis, flags),
+        GraphicalDataObject::FloatingBar { .. } => render_floating_bar_item_oriented(scene, item, slot, val_axis, flags.is_horizontal),
         GraphicalDataObject::KaplanMeierStep { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
 }
@@ -290,8 +298,9 @@ fn render_bar_item_oriented(
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
     stacks: &mut StackAccum,
-    is_horizontal: bool,
+    flags: ItemRenderFlags,
 ) -> Option<f64> {
+    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
     let GraphicalDataObject::BarWithReplicates { summary, fill_color, border_color, border_width_pt, replicate_overlay } = item.gdo else {
         return None;
     };
@@ -399,13 +408,14 @@ fn render_bar_item_oriented(
         && !raw_obs.is_empty()
         && item.stack_group.is_none()
     {
+        let (stroke_color, stroke_width_pt) = if legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::BLACK, 0.5) };
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: curvebook_palette::MarkerFillMode::Filled,
             size_pt: 3.4,
             fill_color: border_color,
-            stroke_color: Rgba8::WHITE,
-            stroke_width_pt: 0.4,
+            stroke_color,
+            stroke_width_pt,
         };
         let ctx = ReplicateDotCtx {
             override_idx,
@@ -883,6 +893,7 @@ pub(crate) struct ViolinRenderCfg<'a> {
     pub(crate) val_axis: &'a SegmentedAxis,
     pub(crate) series_label: &'a str,
     pub(crate) is_horizontal: bool,
+    pub(crate) legacy_v1: bool,
     pub(crate) cached_unclipped_kde: Option<&'a [(f64, f64)]>,
 }
 
@@ -892,8 +903,9 @@ fn render_violin_item_oriented(
     item: &CategorySlotItem,
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
-    is_horizontal: bool,
+    flags: ItemRenderFlags,
 ) -> Option<f64> {
+    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
     let GraphicalDataObject::Violin { fill_color, stroke_color, clip_to_observed_range, show_median_and_quartiles, half_violin_with_points } =
         item.gdo
     else {
@@ -918,6 +930,7 @@ fn render_violin_item_oriented(
                     val_axis,
                     series_label: &item.match_label,
                     is_horizontal,
+                    legacy_v1,
                     cached_unclipped_kde: item.cached_unclipped_kde.as_deref(),
                 },
             )
@@ -1036,13 +1049,14 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
     }
 
     if cfg.half_violin_with_points {
+        let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (stroke_color, 0.0) };
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: curvebook_palette::MarkerFillMode::Filled,
             size_pt: 3.4,
             fill_color: stroke_color,
-            stroke_color: Rgba8::WHITE,
-            stroke_width_pt: 0.4,
+            stroke_color: dot_stroke_color,
+            stroke_width_pt: dot_stroke_width,
         };
         let half_center = cx - 0.52 * half_max_w;
         let dot_ctx = ReplicateDotCtx {

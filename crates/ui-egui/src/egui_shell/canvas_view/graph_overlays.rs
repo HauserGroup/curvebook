@@ -246,10 +246,10 @@ pub(super) fn render_graph_hud_overlays(
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     let GraphOverlayCtx { gs, doc, paper_rect, tokens, .. } = *ov;
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
-        (false, true) => format!("Brackets ({}) + CLD", gs.spec.comparisons.len()),
-        (true, true) => String::from("CLD Active"),
+        (false, true) => format!("Brackets ({}) + Letters", gs.spec.comparisons.len()),
+        (true, true) => String::from("Letters Active"),
         (false, false) => format!("Brackets ({})", gs.spec.comparisons.len()),
-        (true, false) => String::from("Pairwise / CLD"),
+        (true, false) => String::from("Pairwise / Letters"),
     };
     let hud_w = (paper_rect.width() - 12.0).clamp_or_lo(160.0, 268.0);
     let hud_rect =
@@ -301,11 +301,11 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                         enabled,
                         disabled_reason: (!enabled).then_some("modal dialog is active"),
                         tooltip: Some(
-                            TooltipSpec::new("Switch to Compact Letter Display")
-                                .with_summary("Hide crowded comparison brackets and show CLD letters"),
+                            TooltipSpec::new("Switch to Group Letters (CLD)")
+                                .with_summary("Hide crowded comparison brackets and show group significance letters"),
                         ),
                         pad_x: 4.0,
-                        ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to CLD", ZLayer::FloatingOverlay)
+                        ..LinkButtonSpec::new("canvas.pairwise_cld_recommend", "Switch to Letters", ZLayer::FloatingOverlay)
                     },
                 );
                 if cld_btn.clicked()
