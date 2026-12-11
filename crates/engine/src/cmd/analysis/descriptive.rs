@@ -697,6 +697,24 @@ pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value)
             if let Some(ref info_id) = spec.info_sheet_id {
                 let _ = SheetId::try_new(info_id.as_str())?;
             }
+            if let Some(d) = spec.assumed_true_effect
+                && !d.is_finite()
+            {
+                return Err(bad_input("`assumed_true_effect` must be a finite number"));
+            }
+            if let Some([lo, hi]) = spec.assumed_true_effect_range {
+                if !lo.is_finite() || !hi.is_finite() {
+                    return Err(bad_input("`assumed_true_effect_range` bounds must be finite numbers"));
+                }
+                if lo > hi {
+                    return Err(bad_input("`assumed_true_effect_range` must satisfy min <= max"));
+                }
+            }
+            if let Some(ref src) = spec.assumed_effect_source
+                && src.len() > 512
+            {
+                return Err(bad_input("`assumed_effect_source` must be at most 512 bytes"));
+            }
         }
         AnalysisKind::FrequencyDistribution(spec) => {
             if let Some(br_val) = norm.get("binning_rule").or_else(|| norm.get("binning"))

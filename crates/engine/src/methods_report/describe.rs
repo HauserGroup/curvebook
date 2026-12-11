@@ -43,7 +43,11 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::PValueStack(s) => describe_pvalue_stack(s, source_ds),
         AnalysisKind::PowerAnalysis(s) => {
             let effective = resolve_effective_power_spec(doc, res, s);
-            vec![ReportBlock::Paragraph(vec![plain(describe_power_analysis_spec(&effective))])]
+            let mut blocks = vec![ReportBlock::Paragraph(vec![plain(describe_power_analysis_spec_base(&effective))])];
+            if let Some(da_prose) = describe_power_design_analysis(&effective, Some(res)) {
+                blocks.push(ReportBlock::Paragraph(vec![plain(da_prose)]));
+            }
+            blocks
         }
         AnalysisKind::Contingency(s) => describe_contingency(s, spec, source_ds, res),
         AnalysisKind::Survival(s) => describe_survival(s, res, source_ds),
@@ -691,6 +695,15 @@ pub(super) fn resolve_effective_power_spec(doc: &ProjectDocument, res: &ResultSh
 /// Describe a first-class [`PowerAnalysisSpec`] in neutral ICMJE/ARRIVE methods prose (`R2-S07-10`).
 #[must_use]
 pub fn describe_power_analysis_spec(spec: &PowerAnalysisSpec) -> String {
+    let mut base = describe_power_analysis_spec_base(spec);
+    if let Some(da_prose) = describe_power_design_analysis(spec, None) {
+        base.push(' ');
+        base.push_str(&da_prose);
+    }
+    base
+}
+
+fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
     let target_desc = match spec.solve_target {
         PowerSolveTarget::SampleSize => "required sample size",
         PowerSolveTarget::Power => "achievable statistical power (1 - beta)",
@@ -804,4 +817,74 @@ pub fn describe_power_analysis_spec(spec: &PowerAnalysisSpec) -> String {
     }
     parts.push(effect_desc);
     format!("{}.", parts.join("; "))
+}
+
+fn format_design_prob(p: f64) -> String {
+    if p == 0.0 {
+        String::from("0")
+    } else if p < 1e-4 {
+        format!("{p:.2e}")
+    } else {
+        format!("{p:.4}")
+    }
+}
+
+fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultSheet>) -> Option<String> {
+    if spec.assumed_true_effect.is_none() && spec.assumed_true_effect_range.is_none() {
+        return None;
+    }
+    if !curvebook_stats::power::design_analysis_supports_family(spec.family) {
+        return Some(format!(
+            "Design analysis for Type S (sign) error and exaggeration ratio (Gelman & Carlin, 2014) is not applicable for {}.",
+            spec.family.label()
+        ));
+    }
+
+    let source_clause =
+        spec.assumed_effect_source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(String::new, |s| format!(" (source: {s})"));
+
+    let mut sentences = Vec::new();
+    let solved = curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(spec)).ok();
+    let computed_summary = solved.as_ref().and_then(|r| match &r.design_analysis {
+        Some(curvebook_stats::power::DesignAnalysisOutcome::Computed(s)) => Some(s),
+        _ => None,
+    });
+
+    if let Some(d) = spec.assumed_true_effect {
+        let d_str = format_exact_float(d);
+        let type_s = res
+            .filter(|r| matches!(r.status, curvebook_doc::ResultStatus::UpToDate))
+            .and_then(|r| r.lookup_scalar("TypeSErrorRate", None))
+            .or_else(|| computed_summary.and_then(|s| s.single).and_then(|pt| pt.type_s));
+        let exag = res
+            .filter(|r| matches!(r.status, curvebook_doc::ResultStatus::UpToDate))
+            .and_then(|r| r.lookup_scalar("ExaggerationRatio", None))
+            .or_else(|| computed_summary.and_then(|s| s.single).and_then(|pt| pt.exaggeration));
+
+        if d == 0.0 {
+            sentences.push(format!(
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of 0{source_clause}; because the assumed true effect is zero (no true direction), both the Type S error rate and exaggeration ratio are undefined."
+            ));
+        } else if let (Some(ts), Some(ex)) = (type_s, exag) {
+            sentences.push(format!(
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}: if the true difference is {d_str}, a significant result would have the wrong sign with probability {} and would overstate the difference by about {:.2}-fold on average.",
+                format_design_prob(ts),
+                ex
+            ));
+        } else {
+            sentences.push(format!(
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}."
+            ));
+        }
+    }
+
+    if let Some([lo, hi]) = spec.assumed_true_effect_range {
+        sentences.push(format!(
+            "Plausible external assumed true effects from {} to {}{source_clause} were swept across the planned design (Gelman & Carlin, 2014).",
+            format_exact_float(lo),
+            format_exact_float(hi)
+        ));
+    }
+
+    if sentences.is_empty() { None } else { Some(sentences.join(" ")) }
 }
