@@ -4,7 +4,15 @@
 
 This file records which passage of each source the Statistical Philosophy rests on, so every claim can be checked against the text and every item affected by a source can be found.
 
-**How to read it.**
+## Maintaining these files
+
+- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements (`SP1`–`SP11`), deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–14), CurveBook's own thresholds, and unplaced ideas reported during triage.
+- **Strength:** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
+- **Sources first:** Record the passage here before writing the rule or decision it supports. Cite only sources listed as read; page/chapter locators and worked figures live here rather than cluttering the main file (keep main-text citations to at most ~3 key sources per rule).
+- **Triage each paper:** Start with a 2–3 sentence summary, then pick the lightest verdict: (0) adds nothing new (record only in `Versions read`); (1) strengthens an existing rule, decision, or `SPA` entry; (2) adds a rule or `SPA` entry; (3) belongs elsewhere (`figure-design.md`, `interface-design.md`, `ROADMAP.md`, or `docs/reference/`); or (4) adds a foundation. Note whether the paper sharpens, challenges, or extends a position, and wait for maintainer approval before editing.
+- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 15.
+
+**How to read the claim tables.**
 - **Locator** is the page in the version read (journal pagination where there is one), plus the source's own section, figure, or table.
 - **Claim** is a paraphrase, never a quotation, so the notes stay in CurveBook's own words. Check the wording against the source before relying on it.
 - **Kind** says how the item uses the source:
@@ -78,9 +86,9 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Royston & Parmar 2013 | Journal version, *BMC Medical Research Methodology* 13, article 152, open access (CC BY 2.0), "Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome", <https://doi.org/10.1186/1471-2288-13-152>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11. | 1–15 |
 | Sebaugh 2011 | Journal version, *Pharmaceutical Statistics* 10(2), "Guidelines for accurate EC50/IC50 estimation", <https://doi.org/10.1002/pst.426>. Read in full apart from the reference list. Triaged 2026-12-10: already CurveBook's reference for `absolute_ic50_4pl`. | 128–134 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for `figure-design.md`. | 702–712 |
-| Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
-| VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list. Triaged 2026-12-10: adds nothing new (sensitivity to unmeasured confounding in observational studies). To return to: Table 1, p. 4, if relative risks gain a sensitivity analysis; pp. 5–6 for open question 4. Unrelated to Vovk & Wang's e-values. | 1–7 |
-| Vaux 2012 | Comment, *Nature* 492, "Know when your numbers are significant", <https://doi.org/10.1038/492180a>. Read in full. Triaged 2026-12-10, revisited the same day: its main points are covered by SP8.3 and open question 8 through Cumming et al. (2007), and it adds practices SPA6–SPA8. Its glossary's definition of a confidence interval (p. 181) is not a model for CurveBook's wording. | 180–181 |
+| Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for decision 6 (multiplicity, p. 24). | 23–25 |
+| VanderWeele & Ding 2017 | **Online-first version**, *Annals of Internal Medicine*, published 11 July 2017, "Sensitivity analysis in observational research: introducing the E-value", <https://doi.org/10.7326/M16-2607>, paginated 1–7; the version of record's pages differ. Read in full apart from the reference list. Triaged 2026-12-10: adds nothing new (sensitivity to unmeasured confounding in observational studies). To return to: Table 1, p. 4, if relative risks gain a sensitivity analysis; pp. 5–6 for decision 4. Unrelated to Vovk & Wang's e-values. | 1–7 |
+| Vaux 2012 | Comment, *Nature* 492, "Know when your numbers are significant", <https://doi.org/10.1038/492180a>. Read in full. Triaged 2026-12-10, revisited the same day: its main points are covered by SP8.3 and decision 8 through Cumming et al. (2007), and it adds practices SPA6–SPA8. Its glossary's definition of a confidence interval (p. 181) is not a model for CurveBook's wording. | 180–181 |
 | Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8. Triaged 2026-12-10: adds nothing new (e-values as bets against the null). To return to: p. 1738 for virtue V5: the Bayes factor bound in Wasserstein et al. (2019) is an upper bound, not a valid e-value, and would be labelled as one. Unrelated to VanderWeele & Ding's E-value. | 1736–1754 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 | Weissgerber et al. 2015 | Journal version, *PLoS Biology* 13(4), e1002128, perspective, open access (CC BY), paginated 1–10. Read in full apart from the reference list; the supplements (review methods and tables, templates) not read. To return to: Figs. 1–3, pp. 2–4 (one bar graph, many data sets; paired data drawn as lines) for `figure-design.md`; Box 1, pp. 5–6 (show medians when a rank test is used) for the register of defaults. | 1–10 |
@@ -577,7 +585,7 @@ Defines genuine replication in cell-culture and animal experiments around the ex
 | SP8.3 | pp. 6–9, Fig. 3 | Three criteria for a genuine replicate: units are randomised independently, the treatment is applied to each independently, and units do not influence each other. | stated |
 | SPA6 | pp. 2–3 | The wrong choice of replicate cannot be fixed by analysis after the experiment; a correct reanalysis of pseudoreplicated data can leave too little power. | stated |
 | SPA6 | p. 3, Fig. 1A | Of 200 randomly sampled animal studies (2011–2016) with treatments given to parents and outcomes measured in offspring, 22 % had genuine replication, 46 % pseudoreplication, and 32 % too little information to tell. | stated; figure |
-| SP8.3 | p. 12 | A simple remedy is one value per experimental unit (a mean, slope, or area under the curve); such summary analyses often agree with hierarchical models. | stated |
+| SP3.6, SP8.3 | p. 12 | A simple remedy is one value per experimental unit (a mean, slope, or area under the curve); such summary analyses often agree with hierarchical models. | stated |
 
 ## Lew (2007), percent of control and randomized blocks
 
@@ -634,8 +642,8 @@ Monte Carlo simulation (50,000 trials) comparing ordinary ANOVA *F*, Welch's *W*
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP4, decision 11 | p. 713, Table 1 | At small skewed groups with unequal variances (1:1:9), Welch's ANOVA still beats ordinary *F* (which reaches 10.9 % or collapses to 2.0–2.2 %), but nominal 5 % rejection still drifts to 8.3 % (`χ²(3)`, `5:5:5`) and 7.2 % (`3:4:5`). | figure; stated |
-| SP4, decision 11 | p. 713, Table 1 | Under equal variances (`1:1:1`) at `3:4:5`, Welch's nominal 5 % rejection rates were 4.8 % (`χ²(3)`), 4.4 % (`Exp(0.75)`), and 6.5 % (`Beta(5, 5)`). | figure |
+| SP4.2, SP7.5, decision 11 | p. 713, Table 1 | At small skewed groups with unequal variances (1:1:9), Welch's ANOVA still beats ordinary *F* (which reaches 10.9 % or collapses to 2.0–2.2 %), but nominal 5 % rejection still drifts to 8.3 % (`χ²(3)`, `5:5:5`) and 7.2 % (`3:4:5`). | figure; stated |
+| SP4.2, decision 11 | p. 713, Table 1 | Under equal variances (`1:1:1`) at `3:4:5`, Welch's nominal 5 % rejection rates were 4.8 % (`χ²(3)`), 4.4 % (`Exp(0.75)`), and 6.5 % (`Beta(5, 5)`). | figure |
 
 ## Motulsky & Brown (2006), ROUT outlier detection in nonlinear regression
 
@@ -857,7 +865,7 @@ A perspective resting on a systematic review of 703 papers in physiology journal
 | Decision 8 | p. 5; p. 6 | In the review, the median smallest group in a figure had 4 independent observations; with so few, summary statistics mean little, and a scatterplot of the points is the best display. | figure; stated |
 | Decision 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
 | SP3.1, SPA11 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
-| SP3.1 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
+| SP8.3 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
 
 ## Zimmerman (2004), preliminary variance tests and Welch's *t*
 
@@ -865,18 +873,40 @@ Monte Carlo simulation (50,000–200,000 trials) comparing unconditional Student
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP4, SP3.4, decision 11 | p. 173; pp. 175–176, Table 1, Fig. 1; p. 179 | Unconditional Welch's *t* keeps Type I error near nominal α across unequal variances and unequal group sizes, whereas gating Student/Welch on a preliminary Levene test fails to protect α—worst when variance disparities are slight and sample sizes smaller—and spoils Welch's validity when run only after Levene rejects (Table 2, p. 178). | stated; figure |
-| SP4, decision 11 | p. 175, Table 1 | Even under normality and equal variances, Welch's approximate df shows mild small-sample inflation at extreme imbalance (`n = 5, 25`: 0.057–0.058 at α = 0.05; 0.016 at α = 0.01). | figure |
+| SP4.2, SP3.4, decision 11 | p. 173; pp. 175–176, Table 1, Fig. 1; p. 179 | Unconditional Welch's *t* keeps Type I error near nominal α across unequal variances and unequal group sizes, whereas gating Student/Welch on a preliminary Levene test fails to protect α—worst when variance disparities are slight and sample sizes smaller—and spoils Welch's validity when run only after Levene rejects (Table 2, p. 178). | stated; figure |
+| SP4.2, decision 11 | p. 175, Table 1 | Even under normality and equal variances, Welch's approximate df shows mild small-sample inflation at extreme imbalance (`n = 5, 25`: 0.057–0.058 at α = 0.05; 0.016 at α = 0.01). | figure |
+
+## Decision log (decisions 1–14)
+
+Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 15.
+
+| # | Question | Decision summary | Controlling rule |
+|---|---|---|---|
+| 1 | Familiar or recommended defaults | Recommended defaults (Welch's *t* & Welch's ANOVA); familiar tests one choice away and labelled | `SP4.2` |
+| 2 | Reporting or guiding on failed assumptions | State the concrete statistical consequence for *this* result without naming a replacement test; design-driven guidance may name a method | `SP3.3`, `SP3.4` |
+| 3 | Outlier tools and data-dependent removal | Flag candidates by default; any removal (manual or user-triggered ROUT) is a recorded user act keeping the all-data result one choice away and labelled post-selection | `SP3.2`, `SP5.4`, `SP5.5` |
+| 4 | Stability (V7) scope | Focused one-step sensitivity comparisons (exclusions under `SP5.4` or one user-chosen alternative under `R26.12`), stating whether the target estimand stays fixed; no combinatorial multiverses | `SP5.4` |
+| 5 | Significance-derived displays | Opt-in and labelled; CurveBook's generated prose never declares scientific conclusions "significant" (test-derived display definitions such as CLD captions are scoped exceptions) | `SP4`, `SP7.4` |
+| 6 | Multiplicity default | FWER by default for post-hoc families; unadjusted (labelled) and FDR one choice away | `SP8.4` |
+| 7 | Rounding convention | SE-driven rounding (2 sig digits on SE; CI matches estimate; fallback 3 sig digits); *P*-value decimal schedule lives in `interface-design.md` `I6.10` | `SP1.6`, `I6.10` |
+| 8 | Default error bar | New-graph default: 95 % CI over points; at *n* ≤ 3 (presentation threshold for the default view only), points + mean/median mark and no error bar | `SP2`, `F4.1` |
+| 9 | Small-sample thresholds | New-graph default omits error bars at *n* ≤ 3 (`SP2`); combined small-sample instability/skew/exaggeration note appears in the details drawer at *n* ≤ 5 | `SP2`, `SP7.5` |
+| 10 | Pre-specified vs exploratory | Optional tag (unset by default) carried into results and methods reports; exploratory analyses still show exact *P* values, clearly labelled | `SP8.5` |
+| 11 | Welch's tests at small *n* | Keep Welch's *t* and Welch's ANOVA defaults with separate small-*n* citations; include the Welch variance/skew caveat in the shared *n* ≤ 5 details-drawer note without switching methods | `SP4.2`, `SP7.5` |
+| 12 | Stated reason for FWER default | Default to FWER because follow-up sets are interpreted together and FWER limits the chance of even one false-positive claim; match the family to the question, note approximate small-*n* control for Games–Howell, and keep Rothman / Gelman trade-offs visible | `SP8.4`, `SP4.1` |
+| 13 | Combining independent experiments | Match the unit of assignment: crossed runs with technical wells → one summary value per run × condition blocked by run; independently assigned units within runs → retain units and block by run; nested designs → one value per unit or REML + Kenward–Roger; never pool raw technical wells (`SPA6`). Combined runs under one protocol are replicates of one study | `SP3.6`, `SP7`, `SP9` |
+| 14 | Welch-only ANOVA vs. Brown–Forsythe + Welch | Default to a single primary omnibus test (`WelchAnova`); keep `BrownForsytheAndWelch` for saved projects and explicit sensitivity comparisons naming a primary test | `SP4.2` |
 
 ## CurveBook's own choices
 
-Thresholds and conventions CurveBook sets itself. No source states them; they are recorded here so they are not mistaken for findings.
+Thresholds and conventions CurveBook sets itself (plus verified code-status checks where no single paper owns them). No source states these thresholds; they are recorded here so they are not mistaken for findings.
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP2, decision 8 | — | At *n* ≤ 3 the default group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
-| SP7.5, decision 9 | — | The details note on unstable uncertainty appears at *n* ≤ 5. | ours |
+| SP2, decision 8 | — | At *n* ≤ 3 the default new group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
+| SP7.5, decision 9 | — | The combined details-drawer note on unstable uncertainty, skew sensitivity, and small-sample exaggeration appears at *n* ≤ 5. | ours |
 | SP6.3 | — | A parameter correlation above \|*r*\| = 0.99 counts as severe. | ours |
+| SP1.5, SP5.3, SP6, SP9 (check) | — | Code baseline verified: exact *P* values are default; excluded cells store reason/note; `crates/fit` already supports `LogEC50`/linear `EC50`, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; two-group tests report a default JZS Bayes factor (`r = √2/2`) with a prior footnote; nested tests default to REML + Kenward–Roger df; power tools are prospective only. Remaining gaps are tracked in `SPD1`–`SPD16`. | ours |
 
 ## Ideas reported
 
