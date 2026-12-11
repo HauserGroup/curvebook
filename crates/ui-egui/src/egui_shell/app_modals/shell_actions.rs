@@ -660,7 +660,12 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             let cur_lbl = choices.get(*selected_target).map_or("All Columns", String::as_str).to_owned();
             let _ = crate::egui_shell::widgets::dropdown("dialog.table.decimal_format.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
                 for (i, ch) in choices.iter().enumerate() {
-                    let _ = ui.selectable_value(selected_target, i, ch);
+                    if ui
+                        .add(crate::egui_shell::ui_kit::egui_button(ui, ch, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_target == i))
+                        .clicked()
+                    {
+                        *selected_target = i;
+                    }
                 }
             });
             if *selected_target != prev_target {
@@ -783,7 +788,12 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     let cur_lbl = columns.get(*selected_col_pos).map_or("", |(_, l)| l.as_str()).to_owned();
     let _ = crate::egui_shell::widgets::dropdown("dialog.table.recode_levels.col", cur_lbl).emphasized_border(true).show_ui(ui, |ui| {
         for (i, (_, lbl)) in columns.iter().enumerate() {
-            let _ = ui.selectable_value(selected_col_pos, i, lbl);
+            if ui
+                .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, *selected_col_pos == i))
+                .clicked()
+            {
+                *selected_col_pos = i;
+            }
         }
     });
     if *selected_col_pos != prev_pos

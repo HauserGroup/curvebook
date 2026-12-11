@@ -21,10 +21,14 @@ base commit), executes the full build, all 6 stages (`lint`, `doctests`,
 consuming `build` artifacts), and emits concise stage and
 release-benchmark summaries to `$GITHUB_STEP_SUMMARY`. `release-performance`
 runs on every non-docs `push` to `main` and `workflow_dispatch`, and on pull
-requests labeled `perf` or touching performance/manifest/CI files (`Cargo.toml`,
-`Cargo.lock`, `rust-toolchain.toml`, `.github/workflows/ci.yml`,
-`.github/actions/ci-setup/`, or `*perf*` paths); debug `CI / performance` still
-runs on every non-docs pull request using the archived test binaries.
+requests already carrying the `perf` label or touching performance/manifest/CI files (`Cargo.toml`,
+`Cargo.lock`, `rust-toolchain.toml`, `.config/nextest.toml`, `.github/workflows/ci.yml`,
+`.github/actions/ci-setup/`, `.github/actions/run-release-perf/`, or `*perf*` paths), using the
+shared `[profile.release-perf]` profile in `.config/nextest.toml`. Adding the `perf` label to an
+open pull request triggers `.github/workflows/release-perf.yml` directly instead of subscribing
+`ci.yml` to `labeled`/`unlabeled`, so unrelated label toggles (`bug`, `renders`, `docs`) never
+cancel a running CI pipeline; debug `CI / performance` still runs on every non-docs pull request
+using the archived test binaries.
 
 | Stage | Checks |
 |---|---|
@@ -50,11 +54,11 @@ when that job ends, using a `shared-key` in `.github/actions/ci-setup/action.yml
 so compiling stages (`lint`, `doctests`, `features`, `policy`), `docs-policy`, `pages`,
 and `search` restore the same `Swatinem/rust-cache` entry instead of
 cold-compiling dependencies per job name. Archive-consuming `checks` jobs
-(`tests (1/4..4/4)`, `performance`) pass `restore-cache: 'false'` so
-they do not concurrently download the multi-GB `ci-build` cache after `build`
+(`tests (1/4..4/4)` using `count:1/4..4/4` round-robin sharding, and `performance`) pass `restore-cache: 'false'` and `install-linker: 'false'` so
+they do not concurrently download the multi-GB `ci-build` cache or install `clang`/`lld` after `build`
 finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
 `timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls
-fail fast instead of hitting the 40-minute job limit. The setup action also installs `clang` and `lld` on Linux for faster
+fail fast instead of hitting the 40-minute job limit. Shared composite actions under `.github/actions/` (`rust-toolchain` reading `rust-toolchain.toml`, `apt-install`, `setup-wix`, and `run-release-perf`) eliminate duplicated setup and toolchain pins across workflows, and `cargo xtask workflows` rejects hardcoded Rust toolchain versions. Heavy packaging workflows (`flatpak.yml`, `windows-store.yml`, `freebsd`, `windows-arm64`) exclude `Cargo.lock`-only and Dependabot PRs from 40+ minute packaging builds while keeping fast metadata/license checks and manual `workflow_dispatch` runs intact. The setup action also installs `clang` and `lld` on Linux for faster
 linking. Later test failures therefore do not discard the completed build cache.
 Only the build job writes that shared debug cache (`ci-build`, on `main` pushes), and the
 parallel `release-performance` job reads and (on `main`) writes a separate
@@ -119,6 +123,36 @@ The `--native-chrome` flag selects the macOS title-strip layout in full-window
 renders. OS-drawn window controls and native window interaction require live desktop
 verification. Visual pull requests link the render run for review.
 
+## Cross-OS figure export parity
+
+[`.github/workflows/export-parity.yml`](../.github/workflows/export-parity.yml) (`R32.3`)
+verifies that release builds on `ubuntu-latest`, `macos-latest`, and `windows-latest`
+satisfy the `R32.1` + `R32.2` cross-platform figure export guarantee without requiring a
+pull-request label. It runs automatically on `pull_request` and `push` to `main` whenever
+export-relevant paths change (`crates/text/**`, `crates/chart/**`, `crates/render/**`,
+`crates/svg/**`, `crates/pdf/**`, `crates/engine/src/services/**`,
+`crates/engine/examples/export_parity*`, `crates/format/src/ooxml/**`, `packaging/**`, or
+the workflow itself), as well as on manual `workflow_dispatch`. It pins
+`permissions: contents: read`, cancels superseded PR runs via a per-ref concurrency group,
+and runs in two stages:
+
+1. **`generate` (`ubuntu-latest`, `macos-latest`, `windows-latest`):** stages pinned
+   Liberation Sans 2.1.5 using the shared release scripts
+   (`packaging/fonts/stage-export-fonts.sh` on Unix,
+   `packaging/fonts/stage-export-fonts.ps1` on Windows), builds and runs
+   `cargo run --locked --release -p curvebook-engine --example export_parity -- generate --out-dir target/export-parity`
+   with `CURVEBOOK_FONTS_DIR` and `CURVEBOOK_FONTS_REQUIRED=1`, and uploads
+   `export-parity-<os>` (14-day retention).
+2. **`compare` (`ubuntu-latest`, `needs: [generate]`):** restores the three OS artifacts,
+   installs `poppler-utils` (`pdftotext`, `pdftoppm`) via `.github/actions/ci-setup`
+   (`install-pdf-qa: 'true'`), and runs `export_parity compare --require-pdf-tools` for
+   both `macos-latest` and `windows-latest` against the `ubuntu-latest` baseline. Both
+   Markdown summary tables are appended to `$GITHUB_STEP_SUMMARY` and JSON/Markdown
+   reports are uploaded as `export-parity-reports` (`if: always()`, 14-day retention).
+
+Fixture coverage, exact structural checks, and documented numeric/pixel tolerances are
+specified in [`implementation/graphing-and-layouts.md` §7.2](implementation/graphing-and-layouts.md#72-cross-os-export-parity-proof-r323).
+
 ## TCP fixture failure behavior
 
 Tests using the in-process TCP listener run their bodies in child test processes
@@ -171,6 +205,7 @@ Three non-blocking weekly (`schedule`, Sundays) and `workflow_dispatch` workflow
 - [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs `cargo-fuzz` (libFuzzer on nightly) against the standalone `fuzz/` crate (excluded from the root workspace in `Cargo.toml`) for `open_archive`, `import_pzfx`, `import_foreign_archive` (`.prism` files via `FormatRegistry`), `import_xlsx`, `import_csv`, `parse_xml`, and `fit_dsl`, caching only minimized per-target corpora and failing with uploaded crash artifacts if any target panics, hangs (`-timeout=5`), or exceeds `-rss_limit_mb=2048`.
 - [`.github/workflows/coverage.yml`](../.github/workflows/coverage.yml) runs `cargo-llvm-cov` on the core headless crates (`math`, `stats`, `fit`, `transform`, `format`, `doc`, `engine`), publishing an informational crate summary to `$GITHUB_STEP_SUMMARY` and an HTML report artifact (14-day retention) with no percentage gate.
 - [`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) runs diff-scoped `cargo-mutants` (`--in-diff`) over the last 7 days of changes in `crates/{math,stats,fit,transform}/src`, publishing an informational caught/missed/timeout summary and artifact (14-day retention).
+- [`.github/workflows/cross-os-check.yml`](../.github/workflows/cross-os-check.yml) runs nightly (`schedule`, 03:30 UTC) and on `workflow_dispatch` on `macos-latest` and `windows-latest` (`cargo check --locked --workspace --all-targets` plus `cargo test --locked -p curvebook-platform --lib`, without writing build caches) so platform-specific `#[cfg(...)]` regressions are caught before release tags.
 
 ## Local verification policy
 

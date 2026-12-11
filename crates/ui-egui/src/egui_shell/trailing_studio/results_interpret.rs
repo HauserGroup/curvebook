@@ -658,7 +658,7 @@ fn render_methods_tab(
             let preview_w = ui.available_width().max(80.0);
             let mut preview_str = report.as_str();
             let preview_resp = ui.add(
-                egui::TextEdit::multiline(&mut preview_str)
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut preview_str)
                     .id_salt(("inspector.methods.preview", rs.id.as_str(), state.methods_format.as_str(), state.methods_scope.as_str()))
                     .font(egui::FontId::proportional(tokens.metrics.font_ui_body_pt))
                     .text_color(tokens.text_primary)

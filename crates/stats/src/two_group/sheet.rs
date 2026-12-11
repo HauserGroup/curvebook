@@ -2304,50 +2304,33 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
         ));
     }
     let assumes_equal_var = !matches!(out.method_label, "Welch's t test" | "Lognormal Welch's t test");
-    let f_violated = out.f_test.p_value <= alpha;
     let levene_opt = if has_raw_replicates { out.levene_median.as_ref() } else { None };
-    let levene_violated = levene_opt.is_some_and(|lev| lev.p_value <= alpha);
-    if assumes_equal_var && (f_violated || levene_violated) {
-        let (metric, explanation) = if f_violated {
-            (
-                Some(format!("F = {:.3}, p = {:.4}", out.f_test.f_statistic, out.f_test.p_value)),
-                "F-test indicates unequal group variances (p <= alpha), violating the equal-variance assumption of pooled-variance Student t tests.",
-            )
-        } else if let Some(levene) = levene_opt {
-            (
-                Some(format!("Levene(median) F = {:.3}, p = {:.4}", levene.f_statistic, levene.p_value)),
-                "Brown-Forsythe (Levene median) test suggests unequal group variances at the chosen alpha; inspect group spread plots because pooled-variance Student t-tests assume equal variances.",
-            )
-        } else {
-            (
-                Some(format!("F = {:.3}, p = {:.4}", out.f_test.f_statistic, out.f_test.p_value)),
-                "Variance F-test suggests unequal group variances at the chosen alpha; inspect group spread plots because pooled-variance Student t-tests assume equal variances.",
-            )
-        };
-        checklist.push(checklist_item("Homogeneity of variances", ChecklistStatus::Violated, metric, explanation));
-    } else if let Some(levene) = levene_opt {
-        checklist.push(checklist_item(
-            "Variance homogeneity check",
-            if levene_violated { ChecklistStatus::Info } else { ChecklistStatus::Pass },
-            Some(format!("Levene(median) F = {:.3}, p = {:.4}", levene.f_statistic, levene.p_value)),
-            if levene_violated {
-                "Levene (median) test suggests heterogeneous group variances; Welch's t-test does not assume equal variances."
-            } else {
-                "Levene (median) test shows weak evidence of unequal group variances; a large P value does not prove equal variances, so inspect group spreads visually."
-            },
-        ));
-    } else {
-        checklist.push(checklist_item(
-            "Variance homogeneity check",
-            if f_violated { ChecklistStatus::Info } else { ChecklistStatus::Pass },
-            Some(format!("F = {:.3}, p = {:.4}", out.f_test.f_statistic, out.f_test.p_value)),
-            if f_violated {
-                "Variance F-test suggests unequal group variances at the chosen alpha; Welch's t-test does not assume equal variances."
-            } else {
-                "Variance F-test shows weak evidence of unequal group variances; a large P value does not prove equal variances, so inspect group spreads visually."
-            },
-        ));
-    }
+    let f_rejects = out.f_test.p_value <= alpha;
+    let (diagnostic, statistic, p_value) = match levene_opt {
+        Some(levene) if !assumes_equal_var || !f_rejects => ("Levene (median) test", levene.f_statistic, levene.p_value),
+        _ => ("Variance F-test", out.f_test.f_statistic, out.f_test.p_value),
+    };
+    let (status, explanation) = match (p_value <= alpha, assumes_equal_var) {
+        (true, true) => (
+            ChecklistStatus::Warn,
+            format!(
+                "{diagnostic} suggests unequal group variances. The reported pooled-variance P value and confidence interval rely on equal variances."
+            ),
+        ),
+        (true, false) => {
+            (ChecklistStatus::Info, format!("{diagnostic} suggests unequal group variances. The Welch calculation allows unequal variances."))
+        }
+        (false, _) => (
+            ChecklistStatus::Info,
+            format!("No violation detected by the {diagnostic} at the chosen alpha. Small samples can give this check low power."),
+        ),
+    };
+    checklist.push(checklist_item(
+        "Variance homogeneity check",
+        status,
+        Some(format!("{diagnostic}: F = {statistic:.3}, p = {p_value:.4}")),
+        explanation,
+    ));
     if !has_raw_replicates {
         checklist.push(checklist_item(
             "Pre-summarized input mode",
@@ -2373,12 +2356,12 @@ fn append_unpaired_normality_checklist(checklist: &mut Vec<ChecklistItem>, vals_
         let violated = !worst.passed;
         checklist.push(checklist_item(
             if is_lognormal { "Lognormality of group values" } else { "Normality of group values" },
-            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", worst.statistic, worst.p_value)),
             if violated {
                 "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
-                "Shapiro-Wilk test shows weak evidence against Gaussian normality; a large P value does not prove normality, so inspect group distributions and Normal Q-Q plots."
+                "No violation detected by Shapiro-Wilk among the groups tested. Small samples can give this check low power."
             },
         ));
     }
@@ -2404,12 +2387,12 @@ fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistItem>, vals_a:
         let violated = !sw.passed;
         checklist.push(checklist_item(
             "Normality of paired differences",
-            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
             if violated {
                 "Shapiro-Wilk test suggests paired differences depart from Gaussian normality; inspect the distribution of differences and a Normal Q-Q plot."
             } else {
-                "Shapiro-Wilk test shows weak evidence against Gaussian normality of paired differences; a large P value does not prove normality, so inspect the distribution of differences and a Normal Q-Q plot."
+                "No violation detected by Shapiro-Wilk for the paired differences. Small samples can give this check low power."
             },
         ));
     }

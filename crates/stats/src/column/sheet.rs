@@ -1620,9 +1620,9 @@ fn append_normality_checklist(
             } else {
                 checklist.push(checklist_item(
                     format!("Normality ({})", s.label),
-                    ChecklistStatus::Pass,
+                    ChecklistStatus::Info,
                     Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
-                    "No significant departure from Gaussian normality was detected.",
+                    "No violation detected by Shapiro-Wilk. Small samples can give this check low power.",
                 ));
             }
         }

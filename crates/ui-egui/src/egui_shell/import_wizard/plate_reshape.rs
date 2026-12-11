@@ -187,7 +187,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 body.label("Delimited Tidy-Long CSV / TSV:");
                 let csv_ed = crate::egui_shell::ui_kit::input_border_scope(body, tokens, |ui| {
                     ui.add(
-                        egui::TextEdit::multiline(&mut state.reshape_tidy_csv_draft)
+                        crate::egui_shell::ui_kit::multiline_text_edit(&mut state.reshape_tidy_csv_draft)
                             .id(egui::Id::unique("import_paste.input.csv"))
                             .hint_text("Paste header + tidy-long rows (e.g. Group,Replicate,Value)")
                             .desired_rows(5)

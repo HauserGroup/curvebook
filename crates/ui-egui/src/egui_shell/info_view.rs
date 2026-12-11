@@ -10,7 +10,7 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use curvebook_text::expand_template_hooks;
 use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
-use egui::{CornerRadius, FontId, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Vec2, pos2, vec2};
+use egui::{CornerRadius, FontId, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -1204,7 +1204,7 @@ fn render_notes_pane(
                     render_formatted_markdown_preview(ui, &expanded, tokens);
                 } else if let Some((_, draft)) = state.notes_draft.as_mut() {
                     let avail_w = ui.available_width().max(80.0);
-                    let edit = TextEdit::multiline(draft)
+                    let edit = crate::egui_shell::ui_kit::multiline_text_edit(draft)
                         .id(Id::unique(("info_notes_editor", info.id.as_str())))
                         .desired_width(avail_w)
                         .desired_rows(10)

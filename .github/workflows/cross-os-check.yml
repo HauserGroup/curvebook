@@ -1,0 +1,41 @@
+# Non-blocking nightly compile and platform unit-test check on macOS and Windows
+# so platform-specific #[cfg(...)] regressions are caught before release tags
+# without adding PR latency or writing multi-GB build caches.
+name: Cross-OS nightly check
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-os-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '5'
+
+jobs:
+  check:
+    name: Check & platform unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+      - name: Compile-check workspace targets
+        run: cargo check --locked --workspace --all-targets
+      - name: Run platform unit tests
+        run: cargo test --locked -p curvebook-platform --lib

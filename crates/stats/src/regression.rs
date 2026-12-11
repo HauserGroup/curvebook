@@ -3381,10 +3381,10 @@ pub fn run_passing_bablok_analysis_cancellable(
 
     out.checklist.push(checklist_item(
         "Linearity assumption (Passing-Bablok CUSUM)",
-        if res.linearity_passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if res.linearity_passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("H = {:.3}, z_H = {:.3}, P = {:.4}", res.cusum_h, res.cusum_statistic, res.cusum_p_value)),
         if res.linearity_passed {
-            "CUSUM test shows weak evidence against linearity between the two methods; a large P value does not prove linearity, so inspect the scatter and residual plots visually."
+            "No violation detected by the CUSUM linearity test. The scatter and residual plots show departures the test may miss."
         } else {
             "CUSUM test suggests a departure from linearity between the two methods; inspect the scatter and residual plots because Passing-Bablok linear parameters may misrepresent nonlinear bias."
         },
@@ -4658,10 +4658,10 @@ fn residual_normality_checklist_item(residuals: &[f64], alpha: f64) -> curvebook
     match outcome {
         Ok(res) => checklist_item(
             "Residual normality",
-            if res.passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            if res.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             Some(format!("{} = {:.4}, P = {:.4}", res.test_name, res.statistic, res.p_value)),
             if res.passed {
-                "Normality test shows weak evidence against Gaussian residuals; a large P value does not prove normality, so inspect the Normal Q-Q plot and residual distribution."
+                "No violation detected by the residual normality test. Small samples can give this check low power."
             } else {
                 "Normality test suggests residuals depart from Gaussian normality; inspect the Normal Q-Q plot and note that small-sample t-intervals and F-tests rely on approximate normality."
             },
