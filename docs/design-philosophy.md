@@ -75,7 +75,7 @@ The Statistical Philosophy draft develops the method and reporting commitments i
 
 ## 6. Figures
 
-Choose a default figure that exposes the information readers need to interpret it. The default column and grouped graphs show individual replicates with the summary because a summary can conceal different distributions. At print size, keep labels readable and scales clear. A reader should be able to tell what error bars represent and what a fitted line or annotation refers to. [Figure design principles](figure-design.md#1-principles), [Figure defaults](figure-design.md#4-honest-defaults)
+Choose a default figure that exposes the information readers need to interpret it. The default column and grouped graphs show individual replicates with the summary because a summary can conceal different distributions. A beeswarm gives crowded points room. Mark size, spacing and stroke weight help the reader see both the individual values and the summary at final size. A reader should be able to tell what error bars represent and what a fitted line or annotation refers to. [Figure design principles](figure-design.md#1-principles), [Figure defaults](figure-design.md#4-honest-defaults)
 
 Keep defensible alternatives available and explain advisories where they apply. When a scientist reopens a saved figure, preserve its appearance so a change of default cannot silently change what a collaborator sees. [Figure design, saved projects](figure-design.md#25-saved-projects), [Figure design, advisory warnings](figure-design.md#54-advice-not-enforcement)
 
@@ -96,7 +96,7 @@ A reviewer may ask for a rare correction and a journal may require a particular 
 
 ### DP3 The work carries the weight *(draft)*
 
-**Position.** Give the data, results and figures most of the space and visual emphasis. Make the command target, warnings and stale results prominent whenever missing them would affect the work. Convey their meaning through words and accessible cues as well as colour.
+**Position.** Make the correct result a pleasure to read. Give the data, results and figures most of the space and visual emphasis. Use typography, spacing and colour to make the important comparisons easy to see and the page feel finished. Make the command target, warnings and stale results prominent whenever missing them would affect the work. Convey their meaning through words and accessible cues as well as colour.
 
 Quiet controls still need clear labels, focus and affordances. [Visual principles](design-language.md#1-principles), [Non-visual accessibility](interface-design.md#9-non-visual-accessibility)
 
