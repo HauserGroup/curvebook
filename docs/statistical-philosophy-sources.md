@@ -26,6 +26,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
 | Christopoulos 1998 | Journal version, *Trends in Pharmacological Sciences* 19(9), "Assessing the distribution of parameters in models of ligand–receptor interaction: to log or not to log", <https://doi.org/10.1016/S0165-6147(98)01240-1>. Read in full apart from the reference list. Triaged 2026-12-11. | 351–357 |
 | Cole 2015 | Leading article, *Archives of Disease in Childhood* 100(7), open access (CC BY 4.0). Read in full, including Table 1. To return to: p. 608 (aligning on the decimal point) for `interface-design.md`; Table 1, p. 609 (percentages, correlations, test statistics, ratios) for the register of defaults. | 608–609 |
+| Cumberland et al. 2015 | Journal version, *Journal of Biopharmaceutical Statistics* 25(5), "Nonlinear calibration model choice between the four and five-parameter logistic models", <https://doi.org/10.1080/10543406.2014.920345>. Read in full apart from the reference list; supplemental materials unread. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11 (Verdict 3: adds inverse-interpolation guidance in `docs/reference/fitting.md`). | 972–983 |
 | Cumming et al. 2007 | Journal version, *Journal of Cell Biology* 177(1), feature article. Read in full apart from the reference list. To return to: p. 8 (rule 1, legends say what the bars are), p. 9 (rule 3, no error bars or *P* values on a single "representative" experiment), and pp. 9–11, Figs. 5–6 (overlap rules) for `figure-design.md`. | 7–11 |
 | Curran-Everett 2013 | Journal version, *Advances in Physiology Education* 37(3), "Explorations in statistics: the analysis of ratios and normalized data", <https://doi.org/10.1152/advan.00053.2013>. Read in full apart from the reference list; R companion script not read. Triaged 2026-12-10. | 213–219 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
@@ -181,6 +182,17 @@ The paper calls its rules recommendations, not requirements, and supports them w
 | SP1.5 | Table 1, p. 609 | *P* values are rounded up to one significant digit, within limits such as > 0.9 and < 0.001; the lower limit may be smaller, but a *P* value is never shown as 0.000. | stated |
 | SP1.5, decision 7 | — | Rounding up to one significant digit turns 0.046 into 0.05, which reads as sitting exactly at the conventional level; values just under 0.05 need a decision. | ours |
 | Decision 7 | p. 608 | Table columns need not share a fixed number of decimal places, and measures of variability need not be as precise as the estimate. | stated |
+
+## Cumberland, Fong, Yu, Defawe, Frahm & De Rosa (2015), 4PL vs. 5PL calibration
+
+Compares 4PL and 5PL standard curves by curve fit accuracy (area between curves) and back-calculated unknown concentration MSE, showing a bias–variance trade-off on flat curve regions. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `docs/reference/fitting.md` | p. 975, Eq. 8 | Bivariate delta-method variance of an inverted log concentration decomposes into unknown-response variability (scaled by the squared inverse slope $(\partial \hat{t}/\partial y)^2$) plus curve-parameter uncertainty. | stated |
+| `docs/reference/fitting.md` | p. 977, Fig. 2; pp. 979–980, Fig. 4 | Even when 5PL tracks an asymmetric true curve more closely than 4PL, a steeper 4PL local slope on a flat region can yield lower concentration MSE due to smaller inverse-slope variance. | stated; figure |
+| `docs/reference/fitting.md` | p. 981, Fig. 5 | Across 26 runs of a 10-point TNF-β multiplex bead assay (leave-one-standard-out validation), 4PL and 5PL concentration errors were close, with 5PL slightly better overall. | figure; stated |
+| `docs/reference/fitting.md` (check) | — | CurveBook already uses the two-term delta-method inverse SE (`σ / |df/dX|`) and leaves out-of-asymptote rows empty rather than substituting fixed values as in the paper's Eq. 7; the reference guide now explains flat-region intervals and 4PL/5PL sensitivity checks. | ours |
 
 ## Cumming, Fidler & Vaux (2007), "Error bars in experimental biology"
 
