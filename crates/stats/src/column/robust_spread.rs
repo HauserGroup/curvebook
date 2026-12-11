@@ -87,7 +87,7 @@ fn median_of_sorted(sorted: &[f64]) -> Option<f64> {
 ///
 /// # Errors
 ///
-/// Returns [`StatsError::EmptyInput`] when `values` is empty or [`StatsError::NonFiniteInput`]
+/// Returns [`StatsError::EmptyInput`] when `values` is empty or [`StatsError::Math`]
 /// when any observation is `NaN` or `±Inf`.
 pub fn mad_unscaled(values: &[f64]) -> Result<f64, StatsError> {
     validate_finite_slice(values)?;
@@ -123,7 +123,7 @@ fn mad_unscaled_from_sorted(sorted: &[f64]) -> Result<f64, StatsError> {
 ///
 /// # Errors
 ///
-/// Returns [`StatsError::EmptyInput`] when `values` is empty, [`StatsError::NonFiniteInput`]
+/// Returns [`StatsError::EmptyInput`] when `values` is empty, [`StatsError::Math`]
 /// when any observation is non-finite, or [`StatsError::InvalidParameter`] on overflow.
 pub fn mad_scaled(values: &[f64]) -> Result<f64, StatsError> {
     let raw = mad_unscaled(values)?;
@@ -222,7 +222,7 @@ fn kth_smallest_from_sorted_anchor(sorted: &[f64], i: usize, k_1based: usize) ->
 /// # Errors
 ///
 /// Returns [`StatsError::EmptyInput`], [`StatsError::InsufficientSampleSize`] (`n < 2`),
-/// [`StatsError::NonFiniteInput`], or [`StatsError::InvalidParameter`] when `n` exceeds
+/// [`StatsError::Math`], or [`StatsError::InvalidParameter`] when `n` exceeds
 /// [`MAX_ROBUST_SPREAD_SAMPLE_SIZE`] or pairwise differences overflow `f64`.
 pub fn sn_scale(values: &[f64]) -> Result<f64, StatsError> {
     validate_finite_slice(values)?;
@@ -296,7 +296,7 @@ fn weighted_median(pairs: &mut [(f64, usize)]) -> Option<f64> {
 /// # Errors
 ///
 /// Returns [`StatsError::EmptyInput`], [`StatsError::InsufficientSampleSize`] (`n < 2`),
-/// [`StatsError::NonFiniteInput`], or [`StatsError::InvalidParameter`] when `n` exceeds
+/// [`StatsError::Math`], or [`StatsError::InvalidParameter`] when `n` exceeds
 /// [`MAX_ROBUST_SPREAD_SAMPLE_SIZE`] or pairwise differences overflow `f64`.
 pub fn qn_scale(values: &[f64]) -> Result<f64, StatsError> {
     validate_finite_slice(values)?;
@@ -452,7 +452,7 @@ fn qn_scale_from_sorted(sorted: &[f64]) -> Result<f64, StatsError> {
 ///
 /// # Errors
 ///
-/// Returns [`StatsError::EmptyInput`] when `values` is empty or [`StatsError::NonFiniteInput`]
+/// Returns [`StatsError::EmptyInput`] when `values` is empty or [`StatsError::Math`]
 /// when any observation is `NaN` or `±Inf`.
 pub fn robust_spread_summary(values: &[f64]) -> Result<RobustSpreadSummary, StatsError> {
     validate_finite_slice(values)?;

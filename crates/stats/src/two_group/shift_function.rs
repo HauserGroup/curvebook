@@ -90,7 +90,7 @@ pub struct ShiftFunctionResult {
 ///
 /// # Errors
 ///
-/// Returns [`StatsError::EmptyInput`], [`StatsError::NonFiniteInput`],
+/// Returns [`StatsError::EmptyInput`], [`StatsError::Math`],
 /// [`StatsError::InsufficientSampleSize`] (`n < 2`), or [`StatsError::InvalidParameter`] when
 /// `boot_spec` or sample size exceeds the bounded bootstrap budget.
 pub fn doksum_shift_function(
