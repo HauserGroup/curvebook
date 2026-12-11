@@ -525,7 +525,7 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     let mut note_draft = wiz.provenance_note.clone();
     let nr = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
         ui.add(
-            egui::TextEdit::multiline(&mut note_draft)
+            crate::egui_shell::ui_kit::multiline_text_edit(&mut note_draft)
                 .hint_text("Optional provenance note")
                 .desired_rows(3)
                 .desired_width((ui.available_width() - 20.0).clamp_or_lo(180.0, 480.0)),

@@ -868,7 +868,7 @@ fn render_levels_inspector(
                     }
 
                     let title_lbl = if idx == 0 { format!("{} [Ref]", item.level) } else { item.level.clone() };
-                    let lvl_r = h.selectable_label(is_selected, &title_lbl);
+                    let lvl_r = choice_pill(h, tokens, &title_lbl, is_selected, true);
                     FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
                     if lvl_r.clicked() {
                         state.selected_level = Some(item.level.clone());

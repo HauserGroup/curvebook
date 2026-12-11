@@ -1,7 +1,7 @@
 //! Curated in-window menu parity, submenu variant resolution, and Tier-1 menu bar rendering.
 
 use curvebook_math::SafeClamp;
-use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Sense, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -288,9 +288,7 @@ pub(super) fn render_inline_menu_bar(
                 render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled }, state, meta, intents);
             }
             if visible_count < sections.len() {
-                let ov_btn = egui::Button::new(overflow_lbl)
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
+                let ov_btn = crate::egui_shell::ui_kit::egui_button(ui, overflow_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
                     .min_size(Vec2::splat(tokens.metrics.min_hit_target_pt));
                 let ov_resp = ui.add_enabled(enabled, ov_btn);
                 let ak_lbl = tr(&app.locale, "toolbar.overflow").to_owned();
