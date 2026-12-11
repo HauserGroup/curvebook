@@ -829,7 +829,16 @@ fn render_split_pane_header(
             let all_sheets = collect_all_sheet_ids(doc, disambig);
             for (cand_id, cand_title, kind_badge) in &all_sheets {
                 let selected = sheet_id == Some(cand_id);
-                if combo_ui.selectable_label(selected, format!("[{kind_badge}] {cand_title}")).clicked() && enabled {
+                if combo_ui
+                    .add(crate::egui_shell::ui_kit::egui_button(
+                        combo_ui,
+                        format!("[{kind_badge}] {cand_title}"),
+                        crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                        selected,
+                    ))
+                    .clicked()
+                    && enabled
+                {
                     let param_key = match slot {
                         SplitPaneSlot::Primary => "primary_sheet_id",
                         SplitPaneSlot::Secondary => "secondary_sheet_id",

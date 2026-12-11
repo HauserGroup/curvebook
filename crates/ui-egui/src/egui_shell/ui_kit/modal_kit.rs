@@ -3,7 +3,7 @@
 use super::{
     ActionRank, ButtonRole, ButtonSpec, ButtonWidth, Color32, Context, ControlEnablement, CornerRadius, FontId, FrameInspectEntryInput,
     FrameInspectMeta, ModalCaptureReport, ModalCaptureSpec, Pos2, Response, Role, ScrollBarVisibility, Sense, Stroke, StrokeKind, Tokens,
-    TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, apply_platform_scroll_style, button, control_stroke, egui_button, elided_galley,
+    TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, apply_platform_scroll_style, button, egui_button, elided_galley,
     finalize_egui_modal_response, json, paint_focus_ring_snapped, paint_rect_snapped, show_resolved_tooltip, show_tooltip,
     show_tooltip_for_control_with_mode, tr,
 };
@@ -218,11 +218,9 @@ pub(in crate::egui_shell) fn modal_tab(
     widget_id: &str,
     label: &str,
     selected: bool,
-    tokens: &Tokens,
+    _tokens: &Tokens,
 ) -> Response {
-    let resting_fill = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.surface_card } else { Color32::TRANSPARENT };
-    let btn =
-        egui::Button::new(label).fill(if selected { tokens.active_bg } else { resting_fill }).stroke(control_stroke(tokens, true, selected, false));
+    let btn = super::egui_button(ui, label, super::ButtonRole::Toggle, selected);
     let resp = ui.add(btn);
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     record_if_visible(

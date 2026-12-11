@@ -297,7 +297,10 @@ fn render_pvalue_stack_design(
         .emphasized_border(true)
         .show_ui(form.ui, |ui| {
             for m in PValueStackMethod::ALL {
-                if ui.selectable_label(ps.method == m, m.label()).clicked() {
+                if ui
+                    .add(crate::egui_shell::ui_kit::egui_button(ui, m.label(), crate::egui_shell::ui_kit::ButtonRole::Toggle, ps.method == m))
+                    .clicked()
+                {
                     edit_analysis_draft(spec, intents, |kind| {
                         if let AnalysisKind::PValueStack(p) = kind {
                             p.method = m;

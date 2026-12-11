@@ -386,7 +386,7 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
             let current_model = MODEL_CHOICES[state.selected_model.min(MODEL_CHOICES.len() - 1)];
             let dd = widgets::dropdown("specimen_model_dd", current_model).width(field_w).emphasized_border(true).show_ui(ui, |ui| {
                 for (idx, choice) in MODEL_CHOICES.iter().enumerate() {
-                    if ui.selectable_label(state.selected_model == idx, *choice).clicked() {
+                    if ui.add(super::ui_kit::egui_button(ui, *choice, super::ui_kit::ButtonRole::Toggle, state.selected_model == idx)).clicked() {
                         state.selected_model = idx;
                     }
                 }

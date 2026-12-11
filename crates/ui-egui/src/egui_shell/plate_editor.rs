@@ -285,7 +285,7 @@ fn render_plate_values_subtab(
             .show_ui(row, |menu| {
                 for cand in &candidates {
                     let is_sel = ir.plate_source_sheet_id.as_deref() == Some(cand.id.as_str());
-                    if menu.selectable_label(is_sel, &cand.display).clicked() {
+                    if menu.add(super::ui_kit::egui_button(menu, &cand.display, super::ui_kit::ButtonRole::Toggle, is_sel)).clicked() {
                         let first_val_col = cand.mv_numeric_cols.first().cloned();
                         if cand.is_mv
                             && let Some(ref vc) = first_val_col
@@ -1019,7 +1019,7 @@ fn render_plate_grids_io_subtab(
             .show_ui(row, |menu| {
                 for ds in &doc.data_sheets {
                     let sel = state.plate_layout_sheet_draft.as_deref() == Some(ds.id.as_str());
-                    if menu.selectable_label(sel, &ds.title).clicked() {
+                    if menu.add(super::ui_kit::egui_button(menu, &ds.title, super::ui_kit::ButtonRole::Toggle, sel)).clicked() {
                         state.plate_layout_sheet_draft = Some(ds.id.as_str().to_owned());
                         update_ir(ir, intents, |n| n.plate_layout_sheet_id = Some(ds.id.as_str().to_owned()));
                     }
@@ -1040,13 +1040,21 @@ fn render_plate_grids_io_subtab(
             .width(140.0)
             .emphasized_border(true)
             .show_ui(row, |menu| {
-                if menu.selectable_label(state.plate_x_grid_sheet_draft.is_none(), tr(locale, "plate.x_sheet.none")).clicked() {
+                if menu
+                    .add(super::ui_kit::egui_button(
+                        menu,
+                        tr(locale, "plate.x_sheet.none"),
+                        super::ui_kit::ButtonRole::Toggle,
+                        state.plate_x_grid_sheet_draft.is_none(),
+                    ))
+                    .clicked()
+                {
                     state.plate_x_grid_sheet_draft = None;
                     update_ir(ir, intents, |n| n.plate_x_grid_sheet_id = None);
                 }
                 for ds in &doc.data_sheets {
                     let sel = state.plate_x_grid_sheet_draft.as_deref() == Some(ds.id.as_str());
-                    if menu.selectable_label(sel, &ds.title).clicked() {
+                    if menu.add(super::ui_kit::egui_button(menu, &ds.title, super::ui_kit::ButtonRole::Toggle, sel)).clicked() {
                         state.plate_x_grid_sheet_draft = Some(ds.id.as_str().to_owned());
                         update_ir(ir, intents, |n| n.plate_x_grid_sheet_id = Some(ds.id.as_str().to_owned()));
                     }
