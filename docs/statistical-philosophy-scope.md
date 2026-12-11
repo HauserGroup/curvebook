@@ -8,7 +8,7 @@ CurveBook already ships much of the foundation: exact *P* values, opt-in signifi
 
 ```mermaid
 flowchart LR
-    P0["Phase 0: Adoption decision"]
+    P0["Phase 0: Internal adoption"]
     W1["Wave 1: Honesty & missing CIs"]
     W2A["Wave 2a: Reproducibility guard"]
     W2B["Wave 2b: New defaults"]
@@ -29,10 +29,9 @@ flowchart LR
 
 ## Open calls
 
-1. **Phase 0 — adoption (maintainer's decision):** whether and when to lift the "do not reference" banner on `statistical-philosophy.md` and list it in `AGENTS.md`.
-2. **Wave 4 — robust-fit uncertainty (`SPD10`):** analytic sandwich covariance (Ritz et al., 2015) or design-matched residual bootstrap (Hesterberg, 2015).
-3. **Wave 4 — provisional clauses:** verify the textbook-summary parts of `SP6.5`/`SP6.6` against printed text before anything enforces them.
-4. **Wave 5 — two power numbers (`R26.15`):** how the shifted central-*t* design analysis sits beside Power Studio's exact noncentral-*t* power at small *df*.
+1. **Wave 4 — robust-fit uncertainty (`SPD10`):** analytic sandwich covariance (Ritz et al., 2015) or design-matched residual bootstrap (Hesterberg, 2015).
+2. **Wave 4 — provisional clauses:** verify the textbook-summary parts of `SP6.5`/`SP6.6` against printed text before anything enforces them.
+3. **Wave 5 — two power numbers (`R26.15`):** how the shifted central-*t* design analysis sits beside Power Studio's exact noncentral-*t* power at small *df*.
 
 ---
 
@@ -42,7 +41,7 @@ flowchart LR
 
 | Feature | Users get | IDs |
 |---|---|---|
-| Triage the ideas table | Every row in the sources file's *Ideas reported* table placed, scheduled, deferred, or declined | — |
+| Internal adoption | The statistical specification guides contributor work. The public statement stays in draft and the evidence ledger retains ideas for future triage. | — |
 
 ### Wave 1 — Honesty, wording & missing CIs (no schema change)
 
@@ -50,8 +49,8 @@ Stored numbers and executed methods never change; newly computed sheets gain the
 
 | Feature | Users get | IDs |
 |---|---|---|
-| Diagnostics-only assumption checks | Neutral "No violation detected" instead of a green `Pass`; no `Violated` variance gate on Student's *t* | `SPD3`, `SPD5` |
-| Missing effect-size CIs | Intervals for paired *d*<sub>z</sub>, ω², and Cohen's *f*; standardiser subscripts; no magnitude labels | `SPD7`, `SP1.3` |
+| Diagnostics-only assumption checks | Newly calculated statistical results report non-rejection as information. Student's *t* reports variance concerns as a warning and keeps the selected analysis. | `SPD3` (statistical analyses), `SPD5` (resolved) |
+| Effect-size reporting | Validated uncertainty for primary estimates presented for inference. Effect-size labels identify the standardiser. | `SPD7`, `SP1.1`, `SP1.3`, `SP1.4` |
 | Self-explaining letter displays | Caption and methods sentence naming test and α | `SPD6` |
 | Uncheckable assumptions | A details-drawer and methods-report block (independence, sampling, replicate level, survival follow-up) | `SPD2` |
 | Small-*n* and unreachable-α notes | One details-drawer note at *n* ≤ 5; a factual note when an exact test cannot reach α | `SP7.5` |
@@ -96,11 +95,11 @@ Stored numbers and executed methods never change; newly computed sheets gain the
 | Feature | Users get | IDs |
 |---|---|---|
 | ROUT all-points comparison | The all-points fit one click away; the filtered fit labelled post-selection | `SPD4` |
-| Robust-fit uncertainty | Parameter SEs and CIs in pure robust mode (method per open call 2) | `SPD10` |
+| Robust-fit uncertainty | Parameter SEs and CIs in pure robust mode (method per Wave 4 design call) | `SPD10` |
 | Dose–response guardrails | Exact dose 0, Sebaugh bend-point check, relative vs. absolute EC50, *R*² paired with residual diagnostics | `SP6.1`–`SP6.7` |
-| Fit wording (after open call 3) | AICc wording without "significant"; linearising transforms labelled display-only | `SP6.5`, `SP6.6` |
+| Fit diagnostics and wording | Neutral status for non-rejecting fit diagnostics. AICc wording and display-only labelling for linearising transforms follow verification of the provisional clauses. | `SPD3`, `SP6.5`, `SP6.6`, `SP7.3` |
 | Curve parameter contrasts | ΔlogEC50 and other differences with CIs from the joint fit; pairwise table for 3+ curves | `R26.16` |
-| Two-stage independent curves | One fit per experiment, parameters compared with each experiment as *n* = 1 | `R26.17` |
+| Two-stage independent curves | One fit per experiment and a screening view that keeps each run visible. Scientists choose which runs or matched pairs to pool and the report records the choice and the independent count. | `R26.17` |
 
 ### Wave 5 — Fast-follow
 
@@ -120,7 +119,7 @@ Parked so the waves above stay shippable; any item can be pulled forward later. 
 | Robust & nonparametric methods | Trimmed means & Yuen's test (`R26.13`); robust spread, quantiles, and shift function (`R26.14`); common-language effect size; Hedges' *g*<sub>av</sub> / Glass's Δ |
 | Pharmacology & clinical workflows | GPCR ligand bias (`R26.18`); native nondetects (`SPA27`); per-subject summary-measure extractor; E-value for relative risk; Model II regression; transform-both-sides and benchmark dose |
 | Graphs | SuperPlot preset; estimation plot as suggested graph; equivalence plot; compatibility curves; cumulative-event survival plots and tail curtailment; contingency probability plots |
-| Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; nested-design power planning; proportion credible interval; JZS large-*n* coverage |
+| Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; nested-design power planning; dose-grid assessment across plausible curve shapes; proportion credible interval; JZS large-*n* coverage |
 | Public website | Publishing [`drafts/statistical-philosophy/statement.md`](drafts/statistical-philosophy/statement.md) |
 
 ## Verification

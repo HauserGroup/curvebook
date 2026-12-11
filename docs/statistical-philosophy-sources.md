@@ -1,6 +1,6 @@
 # Statistical Philosophy: sources (working notes)
 
-> **Agents and contributors: do not reference this file.** Like the [Statistical Philosophy](statistical-philosophy.md) itself, these are a maintainer's working notes, not policy.
+> **Evidence ledger.** The [internal statistical specification](statistical-philosophy.md) defines requirements. This companion records their sources, the decision history, and ideas under consideration.
 
 This file records which passage of each source the Statistical Philosophy rests on, so every claim can be checked against the text and every item affected by a source can be found.
 
@@ -54,6 +54,8 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Hesterberg 2015 | Journal version, *The American Statistician* 69(4), open access, "What Teachers Should Know About the Bootstrap: Resampling in the Undergraduate Statistics Curriculum", <https://doi.org/10.1080/00031305.2015.1089789>. Read in full apart from the reference list; online supplement unread. Triaged 2026-12-11 (Verdict 3: revises `R26.13` and `SPD10` / Wave 4). | 371–386 |
 | Ho et al. 2019 | Correspondence, *Nature Methods* 16, "Moving beyond *P* values: data analysis with estimation graphics", <https://doi.org/10.1038/s41592-019-0470-3>. Read in full; the supplementary notes were not read. Triaged 2026-12-10: CurveBook already draws the estimation plots it describes (Gardner–Altman and shared-control, paired, and multi-group layouts with bootstrap intervals). Its claim that bootstrapping makes the method robust (p. 566) is not qualified for very small groups. To return to: p. 565, Fig. 1 (from bar chart to estimation plot; difference axis aligned with the test group's mean). | 565–566 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
+| Holland-Letz & Kopp-Schneider 2026 | Journal version, *Archives of Toxicology* 100, “Simple, robust and near optimal designs for the estimation of log-logistic dose response functions”, <https://doi.org/10.1007/s00204-026-04339-6>. Read including the appendix, tables, and robustness heatmaps, apart from the reference list. Triaged 2026-12-11 (Verdict 3: dose-grid assessment parked as a planning idea). | 2451–2465 |
+| Jiang & Kopp-Schneider 2015 | Journal version, *Archives of Toxicology* 89(11), “Statistical strategies for averaging EC50 from multiple dose–response experiments”, <https://doi.org/10.1007/s00204-014-1350-3>. Read including the worked example and Figs. 1–8, apart from the reference list. Triaged 2026-12-11 (Verdict 3: screening view and explicit pooling decisions in `R26.17`). | 2119–2127 |
 | Kolb et al. 2022 | Journal version, *British Journal of Pharmacology* 179(14), "Community guidelines for GPCR ligand bias: IUPHAR review 32", <https://doi.org/10.1111/bph.15811>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11 (Verdict 3: domain pharmacology workflow recorded as `R26.18` in `docs/ROADMAP.md`; no change to `statistical-philosophy.md`). | 3651–3674 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
 | Krzywinski & Altman 2013b | *Nature Methods* 10(10), "Error bars" | 921–922 |
@@ -455,6 +457,26 @@ A two-page letter proposing estimation plots for two-group and related designs.
 | SP11.1 | p. 22 | To show an effect is negligible, test equivalence: reverse the burden of proof and check whether a 1 − 2α interval lies within the bounds of a negligible effect. | stated |
 | Virtue V5 | p. 23 | Researchers rarely consider which null hypothesis to test; choosing between "no difference" and "non-equivalence" decides where the burden of proof lies. | stated |
 | SP11.1 (check) | — | CurveBook's power tools include a "Detectable Effect" solve target, worded as a design statement; they do not yet say that they are for planning only. | ours |
+
+## Holland-Letz and Kopp-Schneider (2026), dose-grid robustness
+
+The paper compares experimental designs for a four-parameter log-logistic curve while varying the assumed midpoint and slope. The heatmaps show where a candidate dose grid loses efficiency as those assumptions change.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Ideas reported (dose–response planning) | pp. 2453–2456, Figs. 2–3; pp. 2458–2460, Table 1, Figs. 5–6 | The heatmaps show relative D-efficiency across plausible ED50 and slope values. On the authors’ grid, mean relative D-efficiency was 0.469 for the locally optimal four-dose design and 0.732 for Equally-spaced III. The criterion measures joint information for the fitted parameters. | stated; table |
+| Source discrepancy | p. 2451, abstract; pp. 2458–2461, Tables 1–2, Fig. 5 and plate example | The abstract gives 4.7 % per interior dose. The tables give 7.6 % each for eight interior doses and 19.6 % each for the control and maximum dose, consistent with the worked plate allocation. | stated; table |
+
+## Jiang and Kopp-Schneider (2015), averaging EC50 across experiments
+
+The authors compare two-stage pooling of run-level EC50 estimates with a joint nonlinear mixed-effects model when some runs cover only part of the dose–response curve. A worked example shows how to compare individual fits against the concentrations each run actually tested.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| [R26.17](ROADMAP.md#r2617-two-stage-comparison-of-independent-experiment-curves) | pp. 2124–2126, Figs. 5–7 | The dose–response screening (DORES) plot shows tested concentrations, the EC50 and its CI where available, and fit annotations on one row per experiment. The worked example shows both an estimate beyond the tested range with a very wide interval and an estimate whose variance could not be calculated. | stated; figure |
+| R26.17 (scope) | pp. 2121–2123, Figs. 2–4 | In the six-run simulation with two complete curves, pooling all six separate fits underestimated the average EC50, with relative bias from −19.72 % to −1.91 % across the reported meta-analysis estimators. Pooling the two complete runs reduced bias, and the joint fit of all six had the smallest bias under the simulated model. | stated |
+| R26.17 (scope) | pp. 2119, 2121, 2126–2127, Fig. 8 | The abstract says more than three complete runs, while the discussion and flowchart say at least three. The mixed-quality simulations contain one or two complete curves, so they do not resolve the cutoff. The paper estimates a compound’s average EC50. Pooling matched treatment contrasts needs separate validation. | stated; figure; ours |
+| R26.17 (application) | pp. 2125–2126, Figs. 6–7 | Show every run and its fit status. Leave the inclusion and pooling method to the scientist, and record those choices with the resulting independent sample count. | ours |
 
 ## Krzywinski & Altman (2013a), "Importance of being uncertain"
 
@@ -896,7 +918,7 @@ Index of resolved design questions raised while drafting [`statistical-philosoph
 | 12 | Stated reason for FWER default | Default to FWER because follow-up sets are interpreted together and FWER limits the chance of even one false-positive claim; match the family to the question, note approximate small-*n* control for Games–Howell, and keep Rothman / Gelman trade-offs visible | `SP8.4`, `SP4.1` |
 | 13 | Combining independent experiments | Match the unit of assignment: crossed runs with technical wells → one summary value per run × condition blocked by run; independently assigned units within runs → retain units and block by run; nested designs → one value per unit or REML + Kenward–Roger; never pool raw technical wells (`SPA6`). The scientist chooses which runs to combine and identifies separate replications | `SP3.6`, `SP3.7`, `SP7` |
 | 14 | Welch-only ANOVA vs. Brown–Forsythe + Welch | Default to a single primary omnibus test (`WelchAnova`); keep `BrownForsytheAndWelch` for saved projects and explicit sensitivity comparisons naming a primary test | `SP4.2` |
-| 15 | How far reproducibility reaches | Reopening a saved project keeps its stored results and executed method across versions; rerunning an unchanged analysis reproduces identical output within a release, with seeds recorded for resampling; changes across releases are noted, not forbidden | `SP8.1`, `SP4.3` |
+| 15 | How far reproducibility reaches | Reopening a saved project keeps its stored results and executed method across versions; rerunning an unchanged analysis gives identical output on the same platform within a release and agrees within documented numerical tolerances across supported platforms. CurveBook records resampling seeds and notes algorithm changes across releases | `SP8.1`, `SP4.3` |
 
 ## CurveBook's own choices
 
@@ -951,4 +973,5 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Optional user-entered pre-specified cutpoint in ROC curve analysis (reporting sensitivity, specificity, PPV, NPV, LR+ with CIs at that threshold), labelling max Youden's *J* as a data-driven exploratory cutpoint with a Details note on upward optimism bias when `min(n_cases, n_controls) ≤ 50` | Ewald 2006, pp. 798–800 | `ROADMAP.md` / `docs/reference/analyses/column.md` | Scheduled (scope draft Wave 3, `SPD12`) |
 | Per-subject serial summary-measure extraction (trapezoidal AUC, $C_{\max}$, $T_{\max}$, and linear slope per subcolumn → analyzable Column table for Stage 2 group comparison) | Matthews et al. 1990, pp. 232–235, Appendices I–II | `ROADMAP.md` | Deferred (scope draft backlog) |
 | Individual-trajectory ("spaghetti" / small-multiples) plot option on shared axes for XY and repeated time-course tables | Matthews et al. 1990, pp. 231–234, Figs. 3–4, 6 | `figure-design.md` | Scheduled (scope draft Wave 3, `SP2.4`) |
+| Check a proposed concentration grid before running a dose–response experiment. Show where the design loses relative efficiency across plausible ED50 and slope values. A potency-specific precision display would use a criterion for the target parameter. | Holland-Letz & Kopp-Schneider 2026, pp. 2453–2456 and 2458–2460, Figs. 2–3 and 5–6 | Dose–response planning | Deferred (planning idea) |
 

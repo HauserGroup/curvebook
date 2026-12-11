@@ -5,7 +5,7 @@
 >
 > - **Do not cite, link to, or follow anything here.** Agents and contributors: treat this file as a maintainer's working draft only.
 > - **Several claims below are not yet true of the shipped app.** See [Where we fall short](#where-we-fall-short).
-> - The `SP`/`SPD` IDs point to the working notes in [`statistical-philosophy.md`](../../statistical-philosophy.md), which is itself a draft.
+> - The `SP`/`SPD` IDs point to the [internal statistical specification](../../statistical-philosophy.md).
 > - Remove the IDs, crate names, and this banner before any version is published (Tier 1 pages carry none of them).
 
 ---
@@ -64,11 +64,11 @@ Outlier tools point at candidates. They never delete anything. Software can't te
 
 → `SP4`, `SP8.4`
 
-### 9. Every assumption in view. Every result a record.
+### 9. Every result is a record.
 
-A CurveBook result depends on your data and the choices you can see, and nothing else. It has no hidden tuning, no buried assumptions, and no surprises when you reopen last year's project. Saved files keep what actually ran, and the methods report describes what actually ran.
+A CurveBook result records what ran and how it was produced. It names the method and settings used, records any exclusions, transformations, or approximations, and states the assumptions that matter for interpreting the result.
 
-→ `SP8.1`, `SP4.3`, `SP4.1`
+→ `SP8`, `SP4.3`
 
 ### 10. Explain once, then get out of the way.
 
@@ -99,11 +99,10 @@ Some of this isn't true yet. In places, CurveBook still defaults to SD bars, to 
 | Statement says | CurveBook today | Deviation |
 |---|---|---|
 | Show the data with an honest summary (1) | New group graphs default to SD bars | `SPD13` |
-| Your design picks the test (3) | The equal-variance *t* test checklist marks variances "Violated" from a variance test on the same data | `SPD5` |
 | Data-chosen cutpoints are your decision (7) | ROC analysis always reports a data-driven "optimal" cutoff | `SPD12` |
 | No equal-variance assumption by default (8) | Unpaired two-group tests and one-way ANOVA default to equal-variance methods | `SPD14` |
 | Error-rate control for follow-up comparisons (8) | Post-hoc comparisons default to no correction | `SPD15` |
-| No "Pass" badges (won't build) | Normality and variance checks show "Pass" when they do not reject | `SPD3` |
+| Assumption checks report what they found | Some nonlinear curve-fit diagnostics still show a "Pass" badge on non-rejection | `SPD3` |
 | No pre-filled equivalence bounds (won't build) | The two-group equivalence test pre-fills −0.5 to +0.5 | `SPD9` |
 
 ---
@@ -111,7 +110,6 @@ Some of this isn't true yet. In places, CurveBook still defaults to SD bars, to 
 ## Draft notes (remove before publishing)
 
 - **This version** blends the earlier punchy statement with a plainer, first-person voice. It deliberately avoids naming statistical schools; tenet 9 describes behaviour instead.
-- **Tenet 9** deliberately says nothing about extra quantities beside the *P* value; the in-app tooltip explains the one that ships.
 - **Checked against the code (December 2026):** no effect-size magnitude labels, no observed-power output (`achieved_power` is power at the rounded-up planned *n*; see `SPD8`), and no minimum-*P* cutpoint search exist, so those lines hold today.
 - **Tenet 6** depends on `SP6.5`/`SP6.6`, which are still provisional; confirm the wording before publishing.
 - **Open:** whether the published version keeps the "Where we fall short" table (recommended) or only the paragraph above it.
