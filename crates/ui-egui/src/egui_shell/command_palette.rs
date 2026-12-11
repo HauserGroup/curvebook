@@ -29,6 +29,37 @@ use crate::search_engine::{
 };
 use crate::tr;
 
+/// Cheeky pop-culture empty-state headline shown when a search returns zero results.
+pub(crate) const SEARCH_EMPTY_HEADLINE: &str = "These aren't the results you're looking for.";
+
+/// Muted explanatory sub-line shown below [`SEARCH_EMPTY_HEADLINE`].
+pub(crate) const SEARCH_EMPTY_SUBTITLE: &str = "No matching sheets, analyses, or commands.";
+
+/// Render the branded zero-results empty state for both the `Cmd/Ctrl+K` Command Palette
+/// (`compact = false`, vertically centered) and the Top-Chrome Quick Search dropdown (`compact = true`).
+pub(crate) fn render_search_empty_state(ui: &mut egui::Ui, tokens: &Tokens, compact: bool) {
+    let avail = ui.available_size();
+    let tight = compact || avail.y < 110.0;
+    let mark_size = if tight { super::brand::TOOLBAR_MARK_SIZE } else { super::brand::WELCOME_MARK_SIZE };
+    let gap_logo = if tight { 6.0 } else { 8.0 };
+    let gap_text = if tight { 2.0 } else { 4.0 };
+    let est_content_h = mark_size.y + gap_logo + tokens.metrics.font_ui_body_pt + 4.0 + gap_text + tokens.metrics.font_ui_small_pt + 4.0;
+
+    ui.vertical_centered(|ui| {
+        let top_pad = if compact { 4.0 } else { ((avail.y - est_content_h) * 0.42).max(4.0) };
+        ui.add_space(top_pad);
+        let (mark_rect, _) = ui.allocate_exact_size(mark_size, Sense::hover());
+        super::brand::paint_mark(ui, mark_rect);
+        ui.add_space(gap_logo);
+        ui.add(egui::Label::new(egui::RichText::new(SEARCH_EMPTY_HEADLINE).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary)).wrap());
+        ui.add_space(gap_text);
+        ui.add(egui::Label::new(egui::RichText::new(SEARCH_EMPTY_SUBTITLE).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
+        if compact {
+            ui.add_space(4.0);
+        }
+    });
+}
+
 /// Persistent `egui_shell` state for the `Cmd/Ctrl+K` Command Palette overlay.
 ///
 /// Search text (`query`) and selection (`selected_index`) live solely on
@@ -236,7 +267,7 @@ pub fn render_command_palette(
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
-                    ui.colored_label(tokens.text_muted, "No matching sheets, analyses, or commands.");
+                    render_search_empty_state(ui, tokens, false);
                 } else {
                     let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").auto_shrink([false, false]).show_rows(
@@ -1248,5 +1279,85 @@ mod unified_search_integration_tests {
         assert!(app.egui_views.search_recents.items().is_empty());
         assert_eq!(app.canvas_dialogs.notice.as_ref().map(|n| n.message.as_str()), Some("+1000 grant funding"));
         assert_eq!(app.document(), &before_doc, "easter egg must never mutate project document");
+    }
+
+    #[test]
+    fn search_empty_state_renders_brand_mark_and_copy_without_clipping() -> Result<(), String> {
+        let (mut app, _) = app_with_populated_data_sheet()?;
+        app.canvas_dialogs.active_dialog = ActiveDialog::CommandPalette;
+        app.canvas_dialogs.command_palette.query = String::from("zzzzzz");
+        let recents = SearchRecents::new();
+        let ctx = egui::Context::default();
+        crate::egui_shell::fonts::install_egui_fonts(&ctx);
+
+        fn walk_empty_shapes(shapes: &[egui::Shape], dialog_rect: Rect, found_headline: &mut bool, found_subtitle: &mut bool, found_mark: &mut bool) {
+            for shape in shapes {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        let txt = t.galley.text();
+                        let bounds = t.visual_bounding_rect();
+                        if txt.contains(SEARCH_EMPTY_HEADLINE) {
+                            assert!(dialog_rect.expand(2.0).contains_rect(bounds), "headline clipped: {bounds:?} vs {dialog_rect:?}");
+                            *found_headline = true;
+                        }
+                        if txt.contains(SEARCH_EMPTY_SUBTITLE) {
+                            assert!(dialog_rect.expand(2.0).contains_rect(bounds), "subtitle clipped: {bounds:?} vs {dialog_rect:?}");
+                            *found_subtitle = true;
+                        }
+                    }
+                    egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                        let bounds = m.calc_bounds();
+                        if dialog_rect.expand(2.0).contains_rect(bounds) {
+                            *found_mark = true;
+                        }
+                    }
+                    egui::Shape::Vec(v) => walk_empty_shapes(v, dialog_rect, found_headline, found_subtitle, found_mark),
+                    _ => {}
+                }
+            }
+        }
+
+        // Verify both full (1280x800) and compact (640x420) viewports in light and dark themes.
+        for (viewport, dark) in [(Vec2::new(1280.0, 800.0), false), (Vec2::new(640.0, 420.0), true)] {
+            let tokens = if dark { Tokens::for_mode(crate::theme::UiThemeMode::Dark) } else { Tokens::default() };
+            let mut pal_state = CommandPaletteEguiState::default();
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let mut report = CommandPaletteFrameReport::default();
+            let mut out = egui::FullOutput::default();
+            for _ in 0..2 {
+                out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, viewport)), ..Default::default() }, |ui| {
+                    report = render_command_palette(ui.ctx(), &app, &mut pal_state, &recents, &tokens, &mut meta, &mut intents);
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(report.match_count, 0, "expected 0 matches for zzzzzz");
+            let dialog_rect = report.dialog_rect_pt.ok_or_else(|| String::from("missing dialog_rect_pt"))?;
+            let (mut found_headline, mut found_subtitle, mut found_mark) = (false, false, false);
+            for clipped in &out.shapes {
+                walk_empty_shapes(std::slice::from_ref(&clipped.shape), dialog_rect, &mut found_headline, &mut found_subtitle, &mut found_mark);
+            }
+            assert!(found_headline, "expected empty headline in Command Palette ({viewport:?}, dark={dark})");
+            assert!(found_subtitle, "expected empty subtitle in Command Palette ({viewport:?}, dark={dark})");
+            assert!(found_mark, "expected CurveBook brand mark in Command Palette ({viewport:?}, dark={dark})");
+        }
+
+        // Also verify compact dropdown empty state fits inside a narrow 340x116 popover.
+        let tokens = Tokens::default();
+        let pop_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 116.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(pop_rect), ..Default::default() }, |ui| {
+            ui.allocate_ui(pop_rect.size(), |ui| {
+                render_search_empty_state(ui, &tokens, true);
+            });
+        });
+        out.textures_delta.clear();
+        let (mut found_headline, mut found_subtitle, mut found_mark) = (false, false, false);
+        for clipped in &out.shapes {
+            walk_empty_shapes(std::slice::from_ref(&clipped.shape), pop_rect, &mut found_headline, &mut found_subtitle, &mut found_mark);
+        }
+        assert!(found_headline, "expected empty headline in compact dropdown");
+        assert!(found_subtitle, "expected empty subtitle in compact dropdown");
+        assert!(found_mark, "expected CurveBook brand mark in compact dropdown");
+        Ok(())
     }
 }
