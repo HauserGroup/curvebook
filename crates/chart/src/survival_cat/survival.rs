@@ -104,8 +104,8 @@ pub(super) fn compile_survival(
                 .iter()
                 .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt)
                 .fold(0.0_f64, f64::max);
-            // Right-aligned at `r.x - 12.0`; reserve +16.0 pt total (12 pt gap + 4 pt canvas breathing room).
-            (0.0, heading_w.max(max_cohort_w) + 16.0)
+            // Right-aligned at `r.x - 12.0`; reserve +24.0 pt total (12 pt gap + 12 pt left paper margin aligned with Y-axis title).
+            (0.0, heading_w.max(max_cohort_w) + 24.0)
         }
     } else {
         (0.0, 0.0)
@@ -140,7 +140,7 @@ pub(super) fn compile_survival(
     let mut legend_entries = Vec::with_capacity(cohorts.len());
     for cohort in &cohorts {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
-        draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale);
+        draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
         legend_entries.push(LegendEntry {
             label: cohort.label.clone(),
             color: cohort.color,
@@ -749,8 +749,20 @@ fn extract_censored_from_nar_rows(rows: &[NarRow], col_idx: usize, out: &mut Vec
     }
 }
 
-fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) {
+fn km_stroke_clips(r: RectPt, stroke_width_pt: f64, legacy_v1: bool) -> (RectPt, RectPt) {
+    if legacy_v1 { (r, r) } else { (r.expand((0.5 * stroke_width_pt + 0.5).max(1.5)), r.expand(4.0)) }
+}
+
+fn draw_single_km_cohort(
+    scene: &mut ChartScene,
+    cohort: &KmCurveData,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    scale_pct: f64,
+    legacy_v1: bool,
+) {
     let r = scene.plot_rect_pt;
+    let (stroke_clip, censor_clip) = km_stroke_clips(r, cohort.stroke_width_pt, legacy_v1);
     if cohort.steps.is_empty() {
         return;
     }
@@ -761,7 +773,7 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
         None => cohort.show_greenwood_ci,
     };
     if show_ci_band {
-        draw_km_ci_band(scene, r, cohort, x_axis, y_axis, scale_pct);
+        draw_km_ci_band(scene, r, stroke_clip, cohort, x_axis, y_axis, scale_pct);
     }
 
     let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
@@ -827,7 +839,7 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
         path: step_path,
         fill: None,
         stroke: Some(solid_stroke(cohort.color, cohort.stroke_width_pt, LineDashStyle::Solid)),
-        clip: Some(r),
+        clip: Some(stroke_clip),
     });
 
     if matches!(cohort.error_display, Some(ErrorBarMetric::Sem)) {
@@ -844,19 +856,19 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
                     path: Path2D::line(PointPt::new(xp, yp_lo), PointPt::new(xp, yp_hi)),
                     fill: None,
                     stroke: Some(se_stroke),
-                    clip: Some(r),
+                    clip: Some(stroke_clip),
                 });
                 scene.primitives.push(ScenePrimitive::Path {
                     path: Path2D::line(PointPt::new(xp - 2.0, yp_lo), PointPt::new(xp + 2.0, yp_lo)),
                     fill: None,
                     stroke: Some(se_stroke),
-                    clip: Some(r),
+                    clip: Some(stroke_clip),
                 });
                 scene.primitives.push(ScenePrimitive::Path {
                     path: Path2D::line(PointPt::new(xp - 2.0, yp_hi), PointPt::new(xp + 2.0, yp_hi)),
                     fill: None,
                     stroke: Some(se_stroke),
-                    clip: Some(r),
+                    clip: Some(stroke_clip),
                 });
             }
         }
@@ -889,7 +901,7 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
                     path: Path2D::line(PointPt::new(xc, yc - 3.5), PointPt::new(xc, yc + 3.5)),
                     fill: None,
                     stroke: Some(censor_stroke),
-                    clip: Some(r),
+                    clip: Some(censor_clip),
                 });
                 if let (Some(sheet_id), Some(row)) = (&cohort.sheet_id, row_opt) {
                     scene.plotted_points.push(PlottedPointMeta {
@@ -905,7 +917,15 @@ fn draw_single_km_cohort(scene: &mut ChartScene, cohort: &KmCurveData, x_axis: &
     }
 }
 
-fn draw_km_ci_band(scene: &mut ChartScene, r: RectPt, cohort: &KmCurveData, x_axis: &SegmentedAxis, y_axis: &SegmentedAxis, scale_pct: f64) {
+fn draw_km_ci_band(
+    scene: &mut ChartScene,
+    r: RectPt,
+    stroke_clip: RectPt,
+    cohort: &KmCurveData,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    scale_pct: f64,
+) {
     for seg_x in &x_axis.segments {
         let seg_lo = seg_x.domain_min.min(seg_x.domain_max);
         let seg_hi = seg_x.domain_min.max(seg_x.domain_max);
@@ -965,8 +985,8 @@ fn draw_km_ci_band(scene: &mut ChartScene, r: RectPt, cohort: &KmCurveData, x_ax
                 }
             }
             let dash_stroke = solid_stroke(cohort.color, 1.0, LineDashStyle::Dashed);
-            scene.primitives.push(ScenePrimitive::Path { path: up_p, fill: None, stroke: Some(dash_stroke), clip: Some(r) });
-            scene.primitives.push(ScenePrimitive::Path { path: lo_p, fill: None, stroke: Some(dash_stroke), clip: Some(r) });
+            scene.primitives.push(ScenePrimitive::Path { path: up_p, fill: None, stroke: Some(dash_stroke), clip: Some(stroke_clip) });
+            scene.primitives.push(ScenePrimitive::Path { path: lo_p, fill: None, stroke: Some(dash_stroke), clip: Some(stroke_clip) });
         } else {
             let mut poly = Vec::with_capacity(upper_pts.len() + lower_pts.len());
             poly.extend(upper_pts);

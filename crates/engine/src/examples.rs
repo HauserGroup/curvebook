@@ -1136,7 +1136,7 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         json!({
             "sheet_id": "graph-1",
             "frame_preset": "open_l",
-            "x_axis": { "title": "100% - Specificity (%)" },
+            "x_axis": { "title": "100 - Specificity (%)" },
             "y_axis": { "title": "Sensitivity (%)" },
         }),
     )?;

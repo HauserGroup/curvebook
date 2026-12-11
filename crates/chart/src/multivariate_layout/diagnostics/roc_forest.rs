@@ -81,6 +81,9 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
         }
         last_px = px;
     }
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let curve_clip = if legacy_v1 { r } else { r.expand(1.5) };
     if started {
         path_line(&mut area_p, PointPt::new(last_px, r.bottom()));
         path_close(&mut area_p);
@@ -89,11 +92,10 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
             path: curve_p,
             fill: None,
             stroke: Some(solid_stroke(color, 2.0, LineDashStyle::Solid)),
-            clip: Some(r),
+            clip: Some(curve_clip),
         });
     }
 
-    let style = crate::resolve_figure_style(doc, &graph.spec);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: parse_markup(&format!("<b>AUC = {auc:.3}</b>")),
         anchor_pt: PointPt::new(r.right() - 8.0, r.bottom() - 12.0),

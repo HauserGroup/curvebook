@@ -146,7 +146,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         })
         .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
-    let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let bracket_margin_pt = if active_bracket_est == 0 {
+        0.0
+    } else if legacy_v1 {
+        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
+    } else {
+        let raw: f64 = match active_bracket_est {
+            1 => 14.0,
+            2 => 24.0,
+            3 => 36.0,
+            _ => 50.0,
+        };
+        raw.min((scene.height_pt * 0.22).max(28.0))
+    };
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
@@ -172,7 +186,11 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
 
     let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let bracket_headroom = if active_bracket_est > 0 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.05 };
+    let bracket_headroom = if active_bracket_est > 0 {
+        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
+    } else {
+        0.05
+    };
     let headroom =
         if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
