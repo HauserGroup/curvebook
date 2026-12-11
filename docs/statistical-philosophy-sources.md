@@ -40,6 +40,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Gottschalk & Dunn 2005 | Journal version, *Analytical Biochemistry* 343(1), "The five-parameter logistic: A characterization and comparison with the four-parameter logistic", <https://doi.org/10.1016/j.ab.2005.04.035>. Read in full apart from the reference list. Triaged 2026-12-11: already CurveBook's reference for 5PL. | 54–65 |
 | Greenland et al. 2016 | Journal version, *European Journal of Epidemiology* 31, open access. Read in full apart from the reference list. | 337–350 |
 | Helsel 2006 | Journal version, *Chemosphere* 65(11), "Fabricating data: How substituting values for nondetects can ruin results, and what can be done about it", <https://doi.org/10.1016/j.chemosphere.2006.04.051>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11. | 2434–2439 |
+| Hesterberg 2015 | Journal version, *The American Statistician* 69(4), open access, "What Teachers Should Know About the Bootstrap: Resampling in the Undergraduate Statistics Curriculum", <https://doi.org/10.1080/00031305.2015.1089789>. Read in full apart from the reference list; online supplement unread. Triaged 2026-12-11 (Verdict 3: revises `R26.13` and `PR 3.2`). | 371–386 |
 | Ho et al. 2019 | Correspondence, *Nature Methods* 16, "Moving beyond *P* values: data analysis with estimation graphics", <https://doi.org/10.1038/s41592-019-0470-3>. Read in full; the supplementary notes were not read. Triaged 2026-12-10: CurveBook already draws the estimation plots it describes (Gardner–Altman and shared-control, paired, and multi-group layouts with bootstrap intervals). Its claim that bootstrapping makes the method robust (p. 566) is not qualified for very small groups. To return to: p. 565, Fig. 1 (from bar chart to estimation plot; difference axis aligned with the test group's mean). | 565–566 |
 | Hoenig & Heisey 2001 | Journal version, *The American Statistician* 55(1). Read in full apart from the reference list. | 19–24 |
 | Krzywinski & Altman 2013a | *Nature Methods* 10(9), "Importance of being uncertain" | 809–810 |
@@ -375,6 +376,16 @@ Demonstrates through simulation and literature review how deleting or substituti
 | SPA27 | pp. 2436–2437, Fig. 1, Table 1 | In a 50-point simulated dataset with 66 % censoring at two detection limits, substitution across `0–1 × DL` produced means `72–258` (true `198.1`), SDs `41–106` (true `52.4`), slopes `0.62–1.12` (true `1.46`), and *t*-test *P* values `0.08–0.50` (true `0.009`), whereas censored MLE recovered mean `191.3`, SD `54.0`, and slope `1.46` without substituting values. | figure; stated |
 | Ideas reported (`ROADMAP.md`) | pp. 2438–2439 | Censored MLE requires roughly ≥ 30–50 detected values; for smaller datasets, nonparametric censored methods (flipped Kaplan–Meier, censored rank-sum, Kendall's τ) are preferred. | stated |
 | SP5.2, SPA27 (check) | — | CurveBook currently has no native `<DL` (left-censored) data type or censored-data tests outside right-censored survival analysis. | ours |
+
+## Hesterberg (2015), what teachers should know about the bootstrap
+
+Tutorial and simulation review explaining when nonparametric bootstrap intervals succeed or fail—especially small-sample narrowness bias, Monte Carlo resample counts, and matching the resampling scheme to the study design.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `R26.13`, `SP6.8` (`PR 3.2`) | §3.6, p. 380 | Distinguishes sampling variation in the original data from Monte Carlo variation in resampling: routine use should draw at least `r = 10,000` resamples (`≥ 15,000` for 95 % probability of being within 10 % on tail probabilities/quantiles) so two runs on the same data do not disagree. | stated |
+| `R26.13` | §3.2, p. 377; §§4.1, 4.3–4.6, pp. 380–382; Fig. 10 | Ordinary percentile bootstrap intervals suffer small-sample narrowness bias and under-cover: for a normal mean at *n* = 10, a nominal 95 % percentile CI misses ~5 % on each side (~90 % coverage), and for an exponential mean it under-covers worse than ordinary *t* up to *n* = 34. Studentized bootstrap-*t* is second-order accurate and suited to location statistics (including trimmed means); quantile-based intervals should use `type = 6` (`(k + 1)/r`) quantiles to avoid further narrowing. | stated; figure |
+| `R26.13`, `SP6.8` (`PR 3.2`) | §2.5, p. 375; §5.1, pp. 383–384 | Resampling must match how the data were produced (or condition on fixed design variables): for regression with fixed *X* (such as designed doses), resampling residuals (or conditional on *X* under heteroscedasticity) avoids dropping rare *X* levels, whereas resampling `(X, Y)` observations answers a different question and can drop levels in small samples. | stated |
 
 ## Ho, Tumkaya, Aryal, Choi & Claridge-Chang (2019)
 
