@@ -21,6 +21,8 @@ These pages are published on the documentation site by `cargo xtask docs-site`. 
 
 Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitfalls](pitfalls-engineering.md), and the [extension checklist](extending.md) before changing code. The documentation site links to these guides on GitHub, so keep their paths stable.
 
+**Opinionated, and we show our work.** The statistics, figure, interface, and documentation guides take positions instead of offering every option equally. Each rule states its reason and cites published evidence wherever it exists; where the evidence disagrees, the rule says so instead of citing only one side. Defaults stay visible, and users can usually depart from them.
+
 | Guide | Contents |
 |---|---|
 | [Known pitfalls](pitfalls.md) and [engineering pitfalls](pitfalls-engineering.md) | Documented CurveBook incidents and general Rust/tooling rules adopted across the codebase |
@@ -28,6 +30,7 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Development](development.md) | Prerequisites, building from source, everyday commands, tests, coverage, and local configuration |
 | [Continuous integration](ci.md) | CI stages, shared test binaries, deadlines, and local verification |
 | [Architecture](architecture.md) | Crate layers and dependency boundaries |
+| [Statistical philosophy](statistical-philosophy.md) | Statistical positions and requirements (`SP1`–`SP11`), recorded deviations, references, and practices CurveBook should make harder |
 | [Design language](design-language.md) | App-chrome visual rules: colour, surfaces, spacing, type, controls, icons, motion, figure colour (`V10.1`–`V10.4`), and visual gates |
 | [Figure design](figure-design.md) | Publication-figure visual rules: shared figure style (`F1`–`F6`), typography, honest defaults, integrity/data-ink, layout pages, and figure review checklist |
 | [Interface & usability design](interface-design.md) | Behaviour: platform conventions, keyboard, focus, dialogs, labels, messages, non-visual accessibility, and usability review (U1–U12) |
