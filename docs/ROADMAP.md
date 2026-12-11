@@ -56,15 +56,15 @@ Kinetic and spectral reads can follow once the endpoint path is verified. Extend
 ## 1.0 release gate
 
 ### R8.11 Windows Authenticode signing (after Beta)
-Owner: maintainers · Status: in progress · Was: split from `R8.10` 2026-11-18 · Depends on: maintainer Windows signing account; `R14.1` · Gate: **1.0** · Est. note: 4–8 h + account setup
+Owner: maintainers · Status: done (2026-12-11) · Was: split from `R8.10` 2026-11-18 · Depends on: maintainer Windows signing account; `R14.1` · Gate: **1.0** · Est. note: 4–8 h + account setup
 
-Beta ships unsigned Windows installers (no `WINDOWS_CERTIFICATE*` / `AZURE_*` secrets exist yet).
+Standalone Windows `x64` and `arm64` `.msi` installers (and bundled `curvebook.exe` / `curvebook-cli.exe`) are Authenticode-signed with RFC 3161 timestamps via Certum Cloud from `v0.1.0-beta.4` onward.
 
 - [x] Guarded Windows signing steps in [`.github/workflows/release.yml`](../.github/workflows/release.yml) with `github.event_name != 'schedule'` (2026-11-18).
 - [x] Configured protected `release` environment with required reviewer, `main` + `v*` branch/tag policy, `CERTUM_EMAIL`/`CERTUM_TOTP_SECRET`, and `WINDOWS_SIGNING_ENABLED=true`, and wired Certum Code Signing in the Cloud (`CERTUMCLOUD` via pinned `ebourg/jsign`) into `packaging/windows/{sign,package,smoke-test}.ps1` and `.github/workflows/release.yml` (`windows-sign` `max-parallel: 1`, `env:` credential passing, `signtool verify /pa /v` + `Get-AuthenticodeSignature` RFC 3161 checks, and `-RequireSigned` clean-VM smoke verification; 2026-12-10).
-- [ ] Migrate existing `APPLE_*` + `KEYCHAIN_PASSWORD` secrets from repository-wide secrets into the protected `release` environment. *(from R8.10)*
+- [x] Migrate existing `APPLE_*` + `KEYCHAIN_PASSWORD` secrets from repository-wide secrets into the protected `release` environment (migrated to `release` and removed repository-wide copies, 2026-12-11). *(from R8.10)*
 - [x] Run a signed non-Alpha release workflow and verify end-to-end Authenticode signing + RFC 3161 timestamps on `curvebook.exe`, `curvebook-cli.exe`, and both `.msi` (`x64`, `arm64`) installers in CI (`windows-sign` and `smoke-windows -RequireSigned`; verified in `v0.1.0-beta.4` run `48750632513`, 2026-12-11).
-- [ ] Verify on clean Windows 11 `x64`/`arm64` machines ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)) that the signed `.msi` shows the CurveBook publisher, record SmartScreen/Smart App Control behaviour, and update [`releasing.md`](release/releasing.md), [`get-started.md`](reference/get-started.md), and the release-notes template.
+- [x] Verify on clean Windows 11 `x64`/`arm64` machines ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)) that the signed `.msi` shows the CurveBook publisher, record SmartScreen/Smart App Control behaviour, and update [`releasing.md`](release/releasing.md), [`get-started.md`](reference/get-started.md), and the release-notes template (verified on clean Windows 11 `x64` and `arm64` with `v0.1.0-beta.4` on 2026-12-11: both installers ran cleanly and showed the Certum Open Source Developer publisher; recorded in [`windows-signing.md`](release/windows-signing.md)).
 
 ### R10.24 Windows & Linux desktop GUI smoke QA (1.0 gate)
 Owner: maintainers · Status: in progress · Was: Beta GUI scope review 2026-11-18 (absorbed `R8.5`, `R17.2`, and `R17.3` cross-OS checks 2026-12-02; absorbed `R17.9` `.pptx`/`.docx` desktop smoke-test 2026-12-08) · Depends on: `R14.1` (done) · Gate: **1.0**
