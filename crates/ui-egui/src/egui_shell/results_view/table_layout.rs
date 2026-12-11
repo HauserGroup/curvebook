@@ -1,8 +1,8 @@
 //! Column tier classification and cached table-width layout for results tables.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use curvebook_doc::{ResultCell, ResultSheet, ResultTab};
+use curvebook_doc::{ResultCell, ResultSheet, ResultTab, SheetId};
 use curvebook_math::SafeClamp;
 use egui::{FontId, Id, Rect};
 
@@ -19,6 +19,7 @@ pub(super) struct ResultPointerInput {
     pub(super) ptr_pressed: bool,
     pub(super) ptr_pos: Option<egui::Pos2>,
     pub(super) mod_shift_now: bool,
+    pub(super) mod_cmd_now: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +180,9 @@ pub(super) fn compute_or_reuse_table_layout(
     vis_row_start: usize,
     tokens: &Tokens,
     observed_numeric_widths: &mut Option<ObservedNumericColWidths>,
+    manual_col_widths: &BTreeMap<(SheetId, usize, usize), f32>,
+    manual_row_stub_width: Option<f32>,
+    manual_col_widths_rev: u64,
 ) -> (f32, Vec<f32>, Vec<f32>, f32, f32) {
     let avail_w_q = (avail_w * 2.0).round() as i32;
     let vis_bucket = vis_row_start / 64;
@@ -225,7 +229,12 @@ pub(super) fn compute_or_reuse_table_layout(
         && c.p_fmt == p_fmt
         && c.sig_figs == sig_figs
         && c.locale == locale
-        && observed_numeric_widths.as_ref().is_none_or(|o| c.col_widths.iter().zip(o.col_floors.iter()).all(|(&w, &floor)| w + 0.5 >= floor))
+        && c.manual_col_widths_rev == manual_col_widths_rev
+        && observed_numeric_widths.as_ref().is_none_or(|o| {
+            c.col_widths.iter().zip(o.col_floors.iter()).enumerate().all(|(col_idx, (&w, &floor))| {
+                manual_col_widths.contains_key(&(rs.id.clone(), active_tab_idx, col_idx)) || w + 0.5 >= floor
+            })
+        })
     {
         return (c.row_stub_w, c.col_widths.clone(), c.col_x_offsets.clone(), c.total_w, c.natural_table_width_pt);
     }
@@ -347,6 +356,15 @@ pub(super) fn compute_or_reuse_table_layout(
         }
     }
 
+    if let Some(stub_override) = manual_row_stub_width {
+        resolved_ws[0] = stub_override.clamp_or_lo(60.0, 600.0);
+    }
+    for c_idx in 0..num_cols {
+        if let Some(&col_override) = manual_col_widths.get(&(rs.id.clone(), active_tab_idx, c_idx)) {
+            resolved_ws[1 + c_idx] = col_override.clamp_or_lo(48.0, 600.0);
+        }
+    }
+
     let row_stub_w = resolved_ws[0];
     let col_widths = resolved_ws[1..].to_vec();
     let mut col_x_offsets = Vec::with_capacity(num_cols + 1);
@@ -369,6 +387,7 @@ pub(super) fn compute_or_reuse_table_layout(
         p_fmt,
         sig_figs,
         locale: locale.to_owned(),
+        manual_col_widths_rev,
         row_stub_w,
         col_widths: col_widths.clone(),
         col_x_offsets: col_x_offsets.clone(),

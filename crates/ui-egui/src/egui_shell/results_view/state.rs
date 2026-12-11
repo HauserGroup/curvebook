@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use curvebook_doc::{PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId};
+use curvebook_math::SafeClamp;
 use egui::{Pos2, Rect};
 
 use crate::egui_shell::Tokens;
@@ -97,6 +98,7 @@ pub struct CachedResultTableLayout {
     pub p_fmt: PValueFormat,
     pub sig_figs: Option<u8>,
     pub locale: String,
+    pub manual_col_widths_rev: u64,
     pub row_stub_w: f32,
     pub col_widths: Vec<f32>,
     pub col_x_offsets: Vec<f32>,
@@ -122,6 +124,9 @@ pub struct ObservedNumericColWidths {
     pub col_floors: Vec<f32>,
 }
 
+/// Discontiguous multi-cell selection `(sheet_id, tab_idx, set of (raw_row, col))` toggled via `Cmd/Ctrl+Click`.
+pub type DiscontiguousResultCells = (SheetId, usize, BTreeSet<(usize, usize)>);
+
 /// Persistent `egui_shell` state for the multi-tab `ResultSheet` viewer (`R15.3`, `R13.4`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultsViewEguiState {
@@ -130,6 +135,8 @@ pub struct ResultsViewEguiState {
     pub hovered_row: Option<usize>,
     pub selection_anchor: Option<(SheetId, usize, usize, usize)>,
     pub selected_cell: Option<(SheetId, usize, usize, usize)>,
+    /// Discontiguous multi-cell selection `(sheet_id, tab_idx, set of (raw_row, col))` toggled via `Cmd/Ctrl+Click`.
+    pub discontiguous_cells: Option<DiscontiguousResultCells>,
     pub dragging_selection: bool,
     pub context_menu: Option<(SheetId, usize, Pos2)>,
     pub collapsed_sections: BTreeSet<String>,
@@ -172,6 +179,13 @@ pub struct ResultsViewEguiState {
     /// High-water observed numeric/CI column widths from scrolled-into-view rows (`R27.5`).
     #[doc(hidden)]
     pub observed_numeric_widths: Option<ObservedNumericColWidths>,
+    /// Per-`(sheet_id, tab_idx, col_idx)` manual column width overrides in logical points.
+    pub manual_col_widths: BTreeMap<(SheetId, usize, usize), f32>,
+    /// Per-`(sheet_id, tab_idx)` manual row-stub column width overrides in logical points.
+    pub manual_row_stub_widths: BTreeMap<(SheetId, usize), f32>,
+    /// Monotonic revision bumped whenever manual column widths change, for `CachedResultTableLayout` invalidation.
+    #[doc(hidden)]
+    pub manual_col_widths_rev: u64,
 }
 
 impl ResultsViewEguiState {
@@ -194,12 +208,136 @@ impl ResultsViewEguiState {
     pub fn scroll_to_match(&mut self, sheet_id: SheetId, tab_idx: usize, kind: ResultFindMatchKind, row_idx: usize, col_idx: usize) {
         self.per_sheet_active_tab.insert(sheet_id.clone(), tab_idx);
         if kind == ResultFindMatchKind::DataCell {
+            self.discontiguous_cells = None;
             self.selection_anchor = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
             self.selected_cell = Some((sheet_id.clone(), tab_idx, row_idx, col_idx));
             self.selection_sync_needed = true;
         }
         self.pending_scroll_to_match = Some((sheet_id.clone(), tab_idx, kind, row_idx, col_idx));
         self.pending_scroll_to_match_col = Some((sheet_id, tab_idx, kind, col_idx));
+    }
+
+    /// Active discontiguous cell set when bound to `(sheet_id, tab_idx)` and non-empty.
+    #[must_use]
+    pub fn discontiguous_cells_for(&self, sheet_id: &SheetId, tab_idx: usize) -> Option<&BTreeSet<(usize, usize)>> {
+        self.discontiguous_cells.as_ref().filter(|(sid, t, cells)| sid == sheet_id && *t == tab_idx && !cells.is_empty()).map(|(_, _, cells)| cells)
+    }
+
+    /// Returns `true` if `(row, col)` is selected in `(sheet_id, tab_idx)` via either discontiguous or contiguous selection.
+    #[must_use]
+    pub fn is_cell_selected(&self, sheet_id: &SheetId, tab_idx: usize, row: usize, col: usize) -> bool {
+        if let Some(cells) = self.discontiguous_cells_for(sheet_id, tab_idx) {
+            return cells.contains(&(row, col));
+        }
+        self.selected_range(sheet_id, tab_idx).is_some_and(|(r0, r1, c0, c1)| row >= r0 && row <= r1 && col >= c0 && col <= c1)
+    }
+
+    /// Toggle a single cell `(row, col)` in the discontiguous multi-selection for `(sheet_id, tab_idx)`.
+    pub fn toggle_discontiguous_cell(
+        &mut self,
+        sheet_id: &SheetId,
+        tab_idx: usize,
+        row: usize,
+        col: usize,
+        visible_rows: &ResultVisibleRows,
+    ) {
+        let mut cells = self.take_or_seed_discontiguous_cells(sheet_id, tab_idx, visible_rows);
+        if !cells.remove(&(row, col)) {
+            cells.insert((row, col));
+        }
+        if cells.is_empty() {
+            self.discontiguous_cells = None;
+            self.selection_anchor = None;
+            self.selected_cell = None;
+        } else {
+            self.selection_anchor = Some((sheet_id.clone(), tab_idx, row, col));
+            self.selected_cell = Some((sheet_id.clone(), tab_idx, row, col));
+            self.discontiguous_cells = Some((sheet_id.clone(), tab_idx, cells));
+        }
+    }
+
+    /// Toggle all visible data rows in `col` within the discontiguous multi-selection for `(sheet_id, tab_idx)`.
+    pub fn toggle_discontiguous_column(
+        &mut self,
+        sheet_id: &SheetId,
+        tab_idx: usize,
+        col: usize,
+        visible_rows: &ResultVisibleRows,
+    ) {
+        let mut cells = self.take_or_seed_discontiguous_cells(sheet_id, tab_idx, visible_rows);
+        let col_rows: Vec<usize> = visible_rows.rows().iter().filter(|vr| !vr.is_section).map(|vr| vr.raw_row).collect();
+        let all_selected = !col_rows.is_empty() && col_rows.iter().all(|&r| cells.contains(&(r, col)));
+        if all_selected {
+            for r in &col_rows {
+                cells.remove(&(*r, col));
+            }
+        } else {
+            for r in &col_rows {
+                cells.insert((*r, col));
+            }
+        }
+        if cells.is_empty() {
+            self.discontiguous_cells = None;
+            self.selection_anchor = None;
+            self.selected_cell = None;
+        } else {
+            if let (Some(&r0), Some(&r1)) = (col_rows.first(), col_rows.last()) {
+                self.selection_anchor = Some((sheet_id.clone(), tab_idx, r0, col));
+                self.selected_cell = Some((sheet_id.clone(), tab_idx, r1, col));
+            }
+            self.discontiguous_cells = Some((sheet_id.clone(), tab_idx, cells));
+        }
+    }
+
+    fn take_or_seed_discontiguous_cells(
+        &mut self,
+        sheet_id: &SheetId,
+        tab_idx: usize,
+        visible_rows: &ResultVisibleRows,
+    ) -> BTreeSet<(usize, usize)> {
+        if let Some((sid, t, cells)) = self.discontiguous_cells.take()
+            && sid == *sheet_id
+            && t == tab_idx
+        {
+            return cells;
+        }
+        let mut seeded = BTreeSet::new();
+        if let Some((r0, r1, c0, c1)) = self.selected_range(sheet_id, tab_idx) {
+            for vr in visible_rows.rows() {
+                if !vr.is_section && vr.raw_row >= r0 && vr.raw_row <= r1 {
+                    for c in c0..=c1 {
+                        seeded.insert((vr.raw_row, c));
+                    }
+                }
+            }
+        }
+        seeded
+    }
+
+    /// Set a manual width override for data column `col_idx` in `(sheet_id, tab_idx)`.
+    pub fn set_manual_col_width(&mut self, sheet_id: &SheetId, tab_idx: usize, col_idx: usize, width_pt: f32) {
+        self.manual_col_widths.insert((sheet_id.clone(), tab_idx, col_idx), width_pt.clamp_or_lo(48.0, 600.0));
+        self.manual_col_widths_rev = self.manual_col_widths_rev.wrapping_add(1);
+    }
+
+    /// Clear a manual width override for data column `col_idx` in `(sheet_id, tab_idx)` (auto-fit).
+    pub fn clear_manual_col_width(&mut self, sheet_id: &SheetId, tab_idx: usize, col_idx: usize) {
+        if self.manual_col_widths.remove(&(sheet_id.clone(), tab_idx, col_idx)).is_some() {
+            self.manual_col_widths_rev = self.manual_col_widths_rev.wrapping_add(1);
+        }
+    }
+
+    /// Set a manual width override for the row-stub column in `(sheet_id, tab_idx)`.
+    pub fn set_manual_row_stub_width(&mut self, sheet_id: &SheetId, tab_idx: usize, width_pt: f32) {
+        self.manual_row_stub_widths.insert((sheet_id.clone(), tab_idx), width_pt.clamp_or_lo(60.0, 600.0));
+        self.manual_col_widths_rev = self.manual_col_widths_rev.wrapping_add(1);
+    }
+
+    /// Clear a manual width override for the row-stub column in `(sheet_id, tab_idx)` (auto-fit).
+    pub fn clear_manual_row_stub_width(&mut self, sheet_id: &SheetId, tab_idx: usize) {
+        if self.manual_row_stub_widths.remove(&(sheet_id.clone(), tab_idx)).is_some() {
+            self.manual_col_widths_rev = self.manual_col_widths_rev.wrapping_add(1);
+        }
     }
 
     /// Active rectangular selection `(min_row, max_row, min_col, max_col)` when bound to `(sheet_id, tab_idx)`.

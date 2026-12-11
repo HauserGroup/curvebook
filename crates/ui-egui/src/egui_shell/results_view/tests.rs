@@ -293,19 +293,9 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
             out.textures_delta.clear();
             shapes = out.shapes;
         }
-        // R27.2: When the active sheet is this same ResultSheet, the toolbar owns Parameters (no header duplicate).
+        // R27.2 & #35: When the active sheet is this same ResultSheet, the toolbar owns Parameters and Copy (no header duplicates).
         assert!(meta.find_by_widget_id("result.edit_params").is_none(), "R27.2 must omit header result.edit_params when active");
-        let copy_btn = meta.find_by_widget_id("result.copy_selection").expect("Copy button");
-        assert!(copy_btn.value.is_none(), "Copy button must not be selected at rest");
-        let params_has_active_fill = shapes.iter().any(|cs| match &cs.shape {
-            egui::Shape::Rect(r) => r.fill == tokens.active_bg && r.rect.intersects(copy_btn.clipped_rect),
-            egui::Shape::Vec(v) => {
-                v.iter().any(|ch| matches!(ch, egui::Shape::Rect(r) if r.fill == tokens.active_bg && r.rect.intersects(copy_btn.clipped_rect)))
-            }
-            _ => false,
-        });
-        assert!(!params_has_active_fill, "Parameters ghost button must not paint active_bg pill fill at rest in {mode:?}");
-        assert!(meta.find_by_widget_id("result.copy_selection").is_some());
+        assert!(meta.find_by_widget_id("result.copy_selection").is_none(), "#35 must omit redundant header result.copy_selection");
 
         // Long active tab (>120pt) must NOT be crushed to the retired 96/120pt cap.
         let tab0 = meta.find_by_widget_id("result.tab.nonlinear_parameters").expect("tab 0");
@@ -889,4 +879,208 @@ fn pvalue_s_value_tooltip_computes_bits_and_skips_fdr_q_values() {
     let mr_fdr_rs = ResultSheet::new(mr_fdr_spec).expect("valid result sheet");
     assert!(is_fdr_or_bky_result_cell(&mr_fdr_rs, "A vs. B", "Minimum adjusted P / q", 10));
     assert!(!is_fdr_or_bky_result_cell(&mr_fdr_rs, "A vs. B", "Minimum raw P", 9));
+}
+
+#[test]
+fn copy_selection_omits_headers_while_copy_table_keeps_them_and_discontiguous_tsv_works() {
+    use crate::dialogs_canvas::copy_result_table_to_clipboard;
+
+    let (doc, rs_id) = make_nl_test_sheet();
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+
+    // 1. Copy Table (force_full = true) includes "Row" + column headers + row labels.
+    let full_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), true).command_result.unwrap()["copied_text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let full_lines: Vec<&str> = full_tsv.lines().collect();
+    assert!(full_lines.len() >= 4, "expected header + 3 data rows, got {full_lines:?}");
+    assert!(
+        full_lines[0].starts_with("Row\tBest-fit value\tStd. Error\t95% CI (profile likelihood)"),
+        "Copy Table must include headers: {}",
+        full_lines[0]
+    );
+
+    // 2. Copy Selection on 2+ rows in 1 column must NOT prepend column header (#27).
+    app.canvas_dialogs.result_view.bound_sheet_id = Some(rs_id.as_str().to_owned());
+    app.canvas_dialogs.result_view.bound_tab_idx = Some(0);
+    app.canvas_dialogs.result_view.selected_anchor = Some((0, 0));
+    app.canvas_dialogs.result_view.selected_focus = Some((2, 0));
+    let single_col_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let single_col_lines: Vec<&str> = single_col_tsv.lines().collect();
+    assert_eq!(single_col_lines.len(), 3, "single-column selection must copy strictly 3 data cells: {single_col_lines:?}");
+    assert!(!single_col_tsv.contains("Best-fit value"), "Copy Selection must not prepend column header");
+
+    // 3. Copy Selection covering all visible rows across all columns must NOT prepend headers or "Row" (#27).
+    app.canvas_dialogs.result_view.selected_anchor = Some((0, 0));
+    app.canvas_dialogs.result_view.selected_focus = Some((3, 4));
+    let all_cells_sel_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let all_cells_lines: Vec<&str> = all_cells_sel_tsv.lines().collect();
+    assert_eq!(all_cells_lines.len(), 4, "full-block selection must copy strictly 4 data rows: {all_cells_lines:?}");
+    assert!(!all_cells_sel_tsv.contains("Row\t"), "Copy Selection must not prepend synthetic Row column");
+    assert!(!all_cells_sel_tsv.contains("Best-fit value"), "Copy Selection must not prepend headers");
+
+    // 4. Discontiguous selection (#29) copies only the selected non-contiguous cells with no headers.
+    let mut cells = std::collections::BTreeSet::new();
+    cells.insert((0, 0));
+    cells.insert((2, 0));
+    app.egui_views.results_view.discontiguous_cells = Some((rs_id.clone(), 0, cells));
+    let discontig_tsv = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), false).command_result.unwrap()["copied_text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let discontig_lines: Vec<&str> = discontig_tsv.lines().collect();
+    assert_eq!(discontig_lines.len(), 2, "discontiguous 2-cell single-column copy must emit 2 lines: {discontig_lines:?}");
+    assert!(!discontig_tsv.contains("Best-fit value"));
+}
+
+#[test]
+fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_resize_works() {
+    let (doc, rs_id) = make_nl_test_sheet();
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let mut rv = ResultsViewEguiState::default();
+    let mut meta = FrameInspectMeta::new();
+
+    // Initial layout pass.
+    for _ in 0..2 {
+        let mut intents = PendingUiIntents::new();
+        meta = FrameInspectMeta::new();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
+            meta.begin_pass(ui.ctx());
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+    }
+
+    // #22: Sub-bar omits View source data / View graph.
+    assert!(meta.find_by_widget_id("result.view_source_data").is_none());
+    assert!(meta.find_by_widget_id("result.view_graph").is_none());
+
+    // #28: Click column 0 header selects all 3 visible data rows in column 0.
+    let col0_hdr = meta.find_by_widget_id("result.header.col.0").expect("col 0 header");
+    let col0_pt = col0_hdr.clipped_rect.center();
+    let initial_col0_w = col0_hdr.unclipped_rect.width();
+    let mut intents = PendingUiIntents::new();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
+            events: vec![
+                egui::Event::PointerMoved(col0_pt),
+                egui::Event::PointerButton { pos: col0_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+                egui::Event::PointerButton { pos: col0_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+        },
+    );
+    out.textures_delta.clear();
+    assert_eq!(rv.selected_range(&rs_id, 0), Some((0, 3, 0, 0)), "clicking column 0 header must select rows 0..=3 in col 0");
+
+    // #28: Shift+Click column 1 header extends selection to columns 0..=1.
+    let col1_pt = meta.find_by_widget_id("result.header.col.1").expect("col 1 header").clipped_rect.center();
+    let mut intents2 = PendingUiIntents::new();
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
+            events: vec![
+                egui::Event::PointerMoved(col1_pt),
+                egui::Event::PointerButton { pos: col1_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+                egui::Event::PointerButton { pos: col1_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents2);
+        },
+    );
+    out2.textures_delta.clear();
+    assert_eq!(rv.selected_range(&rs_id, 0), Some((0, 3, 0, 1)), "Shift+Click column 1 header must extend to cols 0..=1");
+
+    // #29: Click cell (0, 0) then Cmd/Ctrl+Click cell (2, 0) creates discontiguous selection {(0,0), (2,0)}.
+    let cell_0_0 = meta.find_by_widget_id("result.cell.0.0").expect("cell (0,0)").clipped_rect.center();
+    let cell_2_0 = meta.find_by_widget_id("result.cell.2.0").expect("cell (2,0)").clipped_rect.center();
+    let mut out3 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
+            events: vec![
+                egui::Event::PointerMoved(cell_0_0),
+                egui::Event::PointerButton { pos: cell_0_0, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+                egui::Event::PointerButton { pos: cell_0_0, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let mut intents3 = PendingUiIntents::new();
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents3);
+        },
+    );
+    out3.textures_delta.clear();
+    let mut out4 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
+            events: vec![
+                egui::Event::PointerMoved(cell_2_0),
+                egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::COMMAND },
+                egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::COMMAND },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let mut intents4 = PendingUiIntents::new();
+            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents4);
+        },
+    );
+    out4.textures_delta.clear();
+    assert!(rv.is_cell_selected(&rs_id, 0, 0, 0));
+    assert!(!rv.is_cell_selected(&rs_id, 0, 1, 0), "middle row (1,0) must NOT be selected in discontiguous mode");
+    assert!(rv.is_cell_selected(&rs_id, 0, 2, 0));
+
+    // #7: Manual column width override updates rendered width and clearing restores auto-fit width.
+    let target_w = initial_col0_w + 80.0;
+    rv.set_manual_col_width(&rs_id, 0, 0, target_w);
+    let mut out5 = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
+        meta = FrameInspectMeta::new();
+        meta.begin_pass(ui.ctx());
+        let mut intents5 = PendingUiIntents::new();
+        let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents5);
+    });
+    out5.textures_delta.clear();
+    let resized_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
+    assert!((resized_w - target_w).abs() < 1.0, "expected manual width {target_w}, got {resized_w}");
+
+    rv.clear_manual_col_width(&rs_id, 0, 0);
+    let mut out6 = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
+        meta = FrameInspectMeta::new();
+        meta.begin_pass(ui.ctx());
+        let mut intents6 = PendingUiIntents::new();
+        let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents6);
+    });
+    out6.textures_delta.clear();
+    let reset_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
+    assert!((reset_w - initial_col0_w).abs() < 1.0, "expected auto-fit width {initial_col0_w}, got {reset_w}");
+}
+
+#[test]
+fn concise_tab_labels_shorten_multiple_comparisons_prefix() {
+    assert_eq!(concise_result_tab_label("Multiple comparisons: Row 1").as_ref(), "Comparisons: Row 1");
+    assert_eq!(concise_result_tab_label("ANOVA table").as_ref(), "ANOVA table");
 }
