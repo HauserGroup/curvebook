@@ -501,16 +501,10 @@ impl<'a> FormCtx<'a> {
                 ui,
                 self.meta,
                 &resp,
-                widget_id,
-                "textbox",
-                label,
-                None,
-                Some(json!(draft.as_str())),
-                true,
-                None,
-                ZLayer::ModalDialog,
-                false,
-                None,
+                ui_kit::WidgetMetaSpec {
+                    value: Some(json!(draft.as_str())),
+                    ..ui_kit::WidgetMetaSpec::new(widget_id, "textbox", label, ZLayer::ModalDialog)
+                },
             );
         });
     }
@@ -768,16 +762,14 @@ impl<'a> FormCtx<'a> {
                 row.ui,
                 row.meta,
                 &val_resp,
-                &format!("{}.val", spec.id_prefix),
-                "textbox",
-                spec.label,
-                None,
-                Some(json!(spec.value_text)),
-                enabled,
-                spec.enablement.disabled_reason.as_deref(),
-                row.z_layer,
-                ellipsized,
-                ellipsized.then_some(spec.value_text),
+                ui_kit::WidgetMetaSpec {
+                    value: Some(json!(spec.value_text)),
+                    enabled,
+                    disabled_reason: spec.enablement.disabled_reason.as_deref(),
+                    ellipsized,
+                    full_label: ellipsized.then_some(spec.value_text),
+                    ..ui_kit::WidgetMetaSpec::new(&format!("{}.val", spec.id_prefix), "textbox", spec.label, row.z_layer)
+                },
             );
             if row.modal_seg_btn(&format!("{}.inc", spec.id_prefix), "+", false, &spec.enablement) {
                 delta = 1;

@@ -883,7 +883,10 @@ fn render_stat_params_tab_body(
         "multiple_comparisons" => render_stat_multiplicity_tab(ui, app, ep, spec, tokens, meta, intents),
         "options" => render_stat_options_tab(ui, spec, tokens, meta, intents),
         "diagnostics" => render_stat_diagnostics_tab(ui, app, spec, tokens, meta, intents),
-        _ => render_stat_design_tab(ui, app, state, ep, spec, tokens, meta, intents),
+        _ => {
+            let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
+            render_stat_design_tab(ui, &mut rcx, state, ep, spec);
+        }
     }
 }
 
@@ -908,30 +911,26 @@ fn render_linear_range_tab(
     form.modal_textbox_row(intents, "fit.lr.range.input.segments", "Curve segments (blank = auto)", "auto", &mut state.lin_segments_draft, 110.0);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_stat_design_tab(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     ep: &EditAnalysisParametersState,
     spec: &curvebook_doc::AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let doc = app.document();
+    let doc = rcx.app.document();
     match &spec.kind {
-        AnalysisKind::TwoGroupComparison(_) => render_two_group_design(ui, app, state, ep, spec, tokens, meta, intents),
-        AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, tokens, meta, intents),
+        AnalysisKind::TwoGroupComparison(_) => render_two_group_design(ui, rcx, state, ep, spec),
+        AnalysisKind::FactorialAnova(_) => render_factorial_anova_design(ui, doc, ep, spec, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::GeneralizedLinearModel(glm) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("Exponential Family & Link Function");
             if let Some(fam) = form.radio_grid(
                 [
                     RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
                     RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
                     RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
-                    RadioItem::new("edit.glm.negbin", tr(tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
+                    RadioItem::new("edit.glm.negbin", tr(form.tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
                 ],
                 |&f| glm.family == f,
             ) {
@@ -950,12 +949,12 @@ fn render_stat_design_tab(
                 });
             }
         }
-        AnalysisKind::Survival(surv) => render_survival_design(ui, app, state, spec, surv, tokens, meta, intents),
-        AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, tokens, meta, intents),
+        AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
+        AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::Multivariate(mv) => {
-            render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, tokens, meta, intents);
+            render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, rcx.tokens, rcx.meta, rcx.intents);
         }
-        _ => render_misc_stats_design(ui, app, state, spec, tokens, meta, intents),
+        _ => render_misc_stats_design(ui, rcx, state, spec),
     }
 }
 

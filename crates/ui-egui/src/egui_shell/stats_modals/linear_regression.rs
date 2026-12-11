@@ -7,8 +7,8 @@ use crate::UiApp;
 use crate::i18n::{LocalePreset, tr};
 use crate::modal_predicates::ControlEnablement;
 
+use crate::egui_shell::PendingUiIntents;
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds as FormNumericBounds, RadioItem, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -87,17 +87,17 @@ pub(super) fn render_optional_numeric_input(
     form.optional_f64_input(widget_id, widget_id, key, label, hint, 82.0, current, locale_preset, &mut state.numeric_field_errors)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_linear_regression_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
     lin: &curvebook_doc::LinearRegressionSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let locale = tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
@@ -343,17 +343,17 @@ fn render_deming_error_controls(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_simple_logistic_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
     sl: &curvebook_doc::SimpleLogisticSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let locale = tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);

@@ -350,18 +350,14 @@ fn r20_11_r20_20_pane_focused_gate_dimming_and_right_click_outside_selection() {
         },
         |ui| {
             meta.begin_pass(ui.ctx());
+            let mut rcx = crate::egui_shell::ShellRenderCtx::new(&app, &tokens, &mut meta, &mut intents, ZLayer::Workspace);
             let rep = render_results_view_for_sheet_with_options(
                 ui,
-                &app,
+                &mut rcx,
                 Some(&rs_id),
                 &mut rv,
                 None,
-                &tokens,
-                true,
-                false,
-                false,
-                &mut meta,
-                &mut intents,
+                ResultsViewOptions { enabled: true, pane_focused: false, suppress_nl_banner: false },
             );
             assert_eq!(rep.active_tab_index, 0, "unfocused pane must ignore Ctrl+PageDown");
         },
@@ -390,18 +386,14 @@ fn r20_11_r20_20_pane_focused_gate_dimming_and_right_click_outside_selection() {
         |ui| {
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
+            let mut rcx = crate::egui_shell::ShellRenderCtx::new(&app, &tokens, &mut meta, &mut intents2, ZLayer::Workspace);
             let _ = render_results_view_for_sheet_with_options(
                 ui,
-                &app,
+                &mut rcx,
                 Some(&rs_id),
                 &mut rv,
                 None,
-                &tokens,
-                true,
-                true,
-                false,
-                &mut meta,
-                &mut intents2,
+                ResultsViewOptions { enabled: true, pane_focused: true, suppress_nl_banner: false },
             );
         },
     );

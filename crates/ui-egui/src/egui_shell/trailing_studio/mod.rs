@@ -236,62 +236,132 @@ pub struct PendingSubcolumnModeConfirm {
     pub mutation_seq: u64,
 }
 
-/// Persistent `egui_shell` UI state for the Trailing Studio Dock.
+/// Persistent `egui_shell` state for the MV Variable & Formula Studio surface.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TrailingStudioEguiState {
-    pub results_tab: ResultsStudioTab,
-    pub graph_tab: GraphStudioTab,
-    pub mv_formula_draft: String,
-    pub selected_subset_rows_summary: String,
-    pub last_copied_methods: bool,
-    pub mv_selected_col: usize,
-    pub mv_sub_tab: usize,
-    pub mv_var_filter: String,
-    pub mv_fn_filter: String,
-    pub mv_selected_fn: String,
-    pub mv_title_draft: String,
-    pub mv_recode_from: String,
-    pub mv_recode_to: String,
-    pub mv_operand_highlights: Vec<MvOperandHighlight>,
-    pub mv_synced_sheet: Option<SheetId>,
-    pub mv_synced_col: Option<usize>,
-    pub mv_synced_source: Option<VariableSource>,
-    pub mv_draft_dirty: bool,
-    pub mv_prev_selected_col: usize,
-    pub mv_saved_new_calc_draft: Option<(String, String)>,
-    pub table_decimals: Option<u8>,
-    pub pending_subcolumn_confirm: Option<PendingSubcolumnModeConfirm>,
-    pub info_selected_constant: Option<String>,
-    pub info_name_draft: String,
-    pub info_value_draft: String,
-    pub info_units_draft: String,
-    pub info_kind_draft: u8,
-    pub info_synced_key: Option<(SheetId, String)>,
-    pub info_synced_mutation_seq: u64,
-    pub info_refs_cache_key: Option<(SheetId, u64)>,
-    pub info_refs_cached: Vec<InfoDownstreamRef>,
-    pub results_severity_flagged_only: bool,
+pub struct MvFormulaStudioState {
+    pub formula_draft: String,
+    pub selected_col: usize,
+    pub sub_tab: usize,
+    pub var_filter: String,
+    pub fn_filter: String,
+    pub selected_fn: String,
+    pub title_draft: String,
+    pub recode_from: String,
+    pub recode_to: String,
+    pub operand_highlights: Vec<MvOperandHighlight>,
+    pub synced_sheet: Option<SheetId>,
+    pub synced_col: Option<usize>,
+    pub synced_source: Option<VariableSource>,
+    pub draft_dirty: bool,
+    pub prev_selected_col: usize,
+    pub saved_new_calc_draft: Option<(String, String)>,
+}
+
+impl Default for MvFormulaStudioState {
+    fn default() -> Self {
+        Self {
+            formula_draft: String::new(),
+            selected_col: 0,
+            sub_tab: 0,
+            var_filter: String::new(),
+            fn_filter: String::new(),
+            selected_fn: String::from("ln"),
+            title_draft: String::new(),
+            recode_from: String::new(),
+            recode_to: String::new(),
+            operand_highlights: Vec::new(),
+            synced_sheet: None,
+            synced_col: None,
+            synced_source: None,
+            draft_dirty: false,
+            prev_selected_col: 0,
+            saved_new_calc_draft: None,
+        }
+    }
+}
+
+/// Persistent `egui_shell` state for the Metadata & Hooks (`InfoSheet`) Studio surface.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InfoHooksStudioState {
+    pub selected_constant: Option<String>,
+    pub name_draft: String,
+    pub value_draft: String,
+    pub units_draft: String,
+    pub kind_draft: u8,
+    pub synced_key: Option<(SheetId, String)>,
+    pub synced_mutation_seq: u64,
+    pub refs_cache_key: Option<(SheetId, u64)>,
+    pub refs_cached: Vec<InfoDownstreamRef>,
+}
+
+/// Persistent `egui_shell` state for the Results Interpret & Diagnostics Studio surface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultsInterpretStudioState {
+    pub severity_flagged_only: bool,
     pub methods_format: String,
     pub methods_scope: String,
     pub methods_synced_app_format: Option<String>,
     pub methods_synced_app_scope: Option<String>,
+    pub last_copied_methods: bool,
     pub last_copied_methods_text: String,
     pub methods_cache_key: Option<(SheetId, u64, String, String)>,
     pub methods_cached_text: String,
-    pub graph_series_index: usize,
-    pub graph_axis_target: u8,
-    pub graph_inspector: GraphInspectorEguiState,
-    pub drill_cache_key: Option<(SheetId, u64)>,
-    pub drill_cached_points: Vec<DrillBackPointEntry>,
-    pub layout_margin_mm: u16,
-    pub layout_dpi: u16,
+}
+
+impl Default for ResultsInterpretStudioState {
+    fn default() -> Self {
+        Self {
+            severity_flagged_only: false,
+            methods_format: String::from("markdown"),
+            methods_scope: String::from("methods"),
+            methods_synced_app_format: None,
+            methods_synced_app_scope: None,
+            last_copied_methods: false,
+            last_copied_methods_text: String::new(),
+            methods_cache_key: None,
+            methods_cached_text: String::new(),
+        }
+    }
+}
+
+/// Persistent `egui_shell` state for the Data Point Drill-Back Studio surface.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DrillBackStudioState {
+    pub cache_key: Option<(SheetId, u64)>,
+    pub cached_points: Vec<DrillBackPointEntry>,
+}
+
+/// Persistent `egui_shell` state for the Page Layout Composer Studio surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLayoutStudioState {
+    pub margin_mm: u16,
+    pub dpi: u16,
     pub snap_enabled: bool,
-    pub layout_section_page_open: bool,
-    pub layout_section_arrange_open: bool,
+    pub section_page_open: bool,
+    pub section_arrange_open: bool,
     /// `None` auto-expands Insert on empty layouts and collapses it on populated layouts to stay
     /// within the Inspector control budget; clicking the header or inserting a panel latches `Some`.
-    pub layout_section_insert_open: Option<bool>,
+    pub section_insert_open: Option<bool>,
     pub panel_size_draft: Option<LayoutPanelSizeDraft>,
+}
+
+impl Default for PageLayoutStudioState {
+    fn default() -> Self {
+        Self {
+            margin_mm: 8,
+            dpi: 300,
+            snap_enabled: true,
+            section_page_open: true,
+            section_arrange_open: true,
+            section_insert_open: None,
+            panel_size_draft: None,
+        }
+    }
+}
+
+/// Persistent `egui_shell` state for buffered small-edit bursts in the Trailing Studio (`R17.10`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BufferedStudioEditsState {
     pub pending_edit: Option<PendingStudioEdit>,
     /// Ordered FIFO of superseded or failed buffered edits waiting to commit ahead of `pending_edit`.
     pub queued_pending_edits: VecDeque<PendingStudioEdit>,
@@ -302,66 +372,42 @@ pub struct TrailingStudioEguiState {
     pub staged_this_frame: bool,
 }
 
+/// Persistent `egui_shell` UI state for the Trailing Studio Dock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrailingStudioEguiState {
+    pub results_tab: ResultsStudioTab,
+    pub graph_tab: GraphStudioTab,
+    pub graph_series_index: usize,
+    pub graph_axis_target: u8,
+    pub graph_inspector: GraphInspectorEguiState,
+    pub selected_subset_rows_summary: String,
+    pub table_decimals: Option<u8>,
+    pub pending_subcolumn_confirm: Option<PendingSubcolumnModeConfirm>,
+    pub mv: MvFormulaStudioState,
+    pub info: InfoHooksStudioState,
+    pub results: ResultsInterpretStudioState,
+    pub drill: DrillBackStudioState,
+    pub layout: PageLayoutStudioState,
+    pub buffered: BufferedStudioEditsState,
+}
+
 impl Default for TrailingStudioEguiState {
     fn default() -> Self {
         Self {
             results_tab: ResultsStudioTab::default(),
             graph_tab: GraphStudioTab::default(),
-            mv_formula_draft: String::new(),
-            selected_subset_rows_summary: String::new(),
-            last_copied_methods: false,
-            mv_selected_col: 0,
-            mv_sub_tab: 0,
-            mv_var_filter: String::new(),
-            mv_fn_filter: String::new(),
-            mv_selected_fn: String::from("ln"),
-            mv_title_draft: String::new(),
-            mv_recode_from: String::new(),
-            mv_recode_to: String::new(),
-            mv_operand_highlights: Vec::new(),
-            mv_synced_sheet: None,
-            mv_synced_col: None,
-            mv_synced_source: None,
-            mv_draft_dirty: false,
-            mv_prev_selected_col: 0,
-            mv_saved_new_calc_draft: None,
-            table_decimals: None,
-            pending_subcolumn_confirm: None,
-            info_selected_constant: None,
-            info_name_draft: String::new(),
-            info_value_draft: String::new(),
-            info_units_draft: String::new(),
-            info_kind_draft: 0,
-            info_synced_key: None,
-            info_synced_mutation_seq: 0,
-            info_refs_cache_key: None,
-            info_refs_cached: Vec::new(),
-            results_severity_flagged_only: false,
-            methods_format: String::from("markdown"),
-            methods_scope: String::from("methods"),
-            methods_synced_app_format: None,
-            methods_synced_app_scope: None,
-            last_copied_methods_text: String::new(),
-            methods_cache_key: None,
-            methods_cached_text: String::new(),
             graph_series_index: 0,
             graph_axis_target: 1,
             graph_inspector: GraphInspectorEguiState::default(),
-            drill_cache_key: None,
-            drill_cached_points: Vec::new(),
-            layout_margin_mm: 8,
-            layout_dpi: 300,
-            snap_enabled: true,
-            layout_section_page_open: true,
-            layout_section_arrange_open: true,
-            layout_section_insert_open: None,
-            panel_size_draft: None,
-            pending_edit: None,
-            queued_pending_edits: VecDeque::new(),
-            flushing_panel_size_draft: None,
-            flushing_pending_edits: VecDeque::new(),
-            last_window_focused: None,
-            staged_this_frame: false,
+            selected_subset_rows_summary: String::new(),
+            table_decimals: None,
+            pending_subcolumn_confirm: None,
+            mv: MvFormulaStudioState::default(),
+            info: InfoHooksStudioState::default(),
+            results: ResultsInterpretStudioState::default(),
+            drill: DrillBackStudioState::default(),
+            layout: PageLayoutStudioState::default(),
+            buffered: BufferedStudioEditsState::default(),
         }
     }
 }
@@ -737,12 +783,12 @@ impl TrailingStudioEguiState {
         if self.has_queued_pending_edits(doc) {
             return true;
         }
-        if let Some(ref pending) = self.pending_edit
+        if let Some(ref pending) = self.buffered.pending_edit
             && build_pending_op_command(doc, &pending.op).is_some()
         {
             return true;
         }
-        if let Some(ref draft) = self.panel_size_draft
+        if let Some(ref draft) = self.layout.panel_size_draft
             && build_panel_size_draft_command(doc, draft).is_some()
         {
             return true;
@@ -753,41 +799,54 @@ impl TrailingStudioEguiState {
     /// Returns `true` when older superseded/failed buffered edits are queued ahead of `pending_edit`.
     #[must_use]
     pub fn has_queued_pending_edits(&self, doc: &ProjectDocument) -> bool {
-        self.queued_pending_edits.iter().any(|p| build_pending_op_command(doc, &p.op).is_some())
+        self.buffered.queued_pending_edits.iter().any(|p| build_pending_op_command(doc, &p.op).is_some())
     }
 
     /// Overlay all queued and active pending axis edits onto `axis` in FIFO order.
     #[must_use]
     pub(super) fn overlay_axis(&self, gs_id: &SheetId, target: u8, axis: &AxisSpec) -> AxisSpec {
-        self.queued_pending_edits
+        self.buffered
+            .queued_pending_edits
             .iter()
-            .chain(self.pending_edit.iter())
+            .chain(self.buffered.pending_edit.iter())
             .fold(axis.clone(), |acc, p| overlay_pending_axis(gs_id, target, &acc, Some(p)))
     }
 
     /// Overlay all queued and active pending multivariate edits onto `mv` in FIFO order.
     #[must_use]
     pub(super) fn overlay_multivariate(&self, gs_id: &SheetId, mv: &MultivariateGraphEncoding) -> MultivariateGraphEncoding {
-        self.queued_pending_edits.iter().chain(self.pending_edit.iter()).fold(mv.clone(), |acc, p| overlay_pending_multivariate(gs_id, &acc, Some(p)))
+        self.buffered
+            .queued_pending_edits
+            .iter()
+            .chain(self.buffered.pending_edit.iter())
+            .fold(mv.clone(), |acc, p| overlay_pending_multivariate(gs_id, &acc, Some(p)))
     }
 
     /// Overlay all queued and active pending heatmap label edits onto `hm` in FIFO order.
     #[must_use]
     pub(super) fn overlay_heatmap_labels(&self, gs_id: &SheetId, hm: HeatmapLabelSpec) -> HeatmapLabelSpec {
-        self.queued_pending_edits.iter().chain(self.pending_edit.iter()).fold(hm, |acc, p| overlay_pending_heatmap_labels(gs_id, acc, Some(p)))
+        self.buffered
+            .queued_pending_edits
+            .iter()
+            .chain(self.buffered.pending_edit.iter())
+            .fold(hm, |acc, p| overlay_pending_heatmap_labels(gs_id, acc, Some(p)))
     }
 
     /// Overlay all queued and active pending volcano edits onto `vol` in FIFO order.
     #[must_use]
     pub(super) fn overlay_volcano(&self, gs_id: &SheetId, vol: &VolcanoSpec) -> VolcanoSpec {
-        self.queued_pending_edits.iter().chain(self.pending_edit.iter()).fold(vol.clone(), |acc, p| overlay_pending_volcano(gs_id, &acc, Some(p)))
+        self.buffered
+            .queued_pending_edits
+            .iter()
+            .chain(self.buffered.pending_edit.iter())
+            .fold(vol.clone(), |acc, p| overlay_pending_volcano(gs_id, &acc, Some(p)))
     }
 
     /// Overlay any queued or active pending layout margin edits onto `ls` items.
     #[must_use]
     pub(super) fn overlay_layout_items(&self, ls: &LayoutSheet) -> Vec<LayoutItem> {
         let mut items = ls.spec.items.clone();
-        for p in self.queued_pending_edits.iter().chain(self.pending_edit.iter()) {
+        for p in self.buffered.queued_pending_edits.iter().chain(self.buffered.pending_edit.iter()) {
             if let PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } = &p.op
                 && sheet_id == &ls.id
                 && !items.is_empty()
@@ -801,10 +860,10 @@ impl TrailingStudioEguiState {
 
     fn take_next_queued_buffered_command_staged(&mut self, staged_doc: &mut Cow<'_, ProjectDocument>) -> Option<(&'static str, Value)> {
         self.graph_inspector.clear_all_stepping();
-        while let Some(queued) = self.queued_pending_edits.pop_front() {
+        while let Some(queued) = self.buffered.queued_pending_edits.pop_front() {
             if let Some(cmd) = build_pending_op_command(staged_doc.as_ref(), &queued.op) {
                 apply_pending_op_to_staged_doc(staged_doc.to_mut(), &queued.op);
-                self.flushing_pending_edits.push_back(queued);
+                self.buffered.flushing_pending_edits.push_back(queued);
                 return Some(cmd);
             }
         }
@@ -815,11 +874,11 @@ impl TrailingStudioEguiState {
         if let Some(cmd) = self.take_next_queued_buffered_command_staged(staged_doc) {
             return Some(cmd);
         }
-        if let Some(pending) = self.pending_edit.take()
+        if let Some(pending) = self.buffered.pending_edit.take()
             && let Some(cmd) = build_pending_op_command(staged_doc.as_ref(), &pending.op)
         {
             apply_pending_op_to_staged_doc(staged_doc.to_mut(), &pending.op);
-            self.flushing_pending_edits.push_back(pending);
+            self.buffered.flushing_pending_edits.push_back(pending);
             return Some(cmd);
         }
         self.take_panel_size_draft_for_flush(staged_doc.as_ref())
@@ -842,10 +901,10 @@ impl TrailingStudioEguiState {
     }
 
     pub(super) fn take_panel_size_draft_for_flush(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
-        if let Some(draft) = self.panel_size_draft.take()
+        if let Some(draft) = self.layout.panel_size_draft.take()
             && let Some(cmd) = build_panel_size_draft_command(doc, &draft)
         {
-            self.flushing_panel_size_draft = Some(draft);
+            self.buffered.flushing_panel_size_draft = Some(draft);
             return Some(cmd);
         }
         None
@@ -854,8 +913,8 @@ impl TrailingStudioEguiState {
     /// Clear in-flight buffered-edit backups once their flush commit and crash-recovery journal
     /// write have succeeded (`R17.11`).
     pub fn acknowledge_flushed_edits(&mut self) {
-        self.flushing_pending_edits.clear();
-        self.flushing_panel_size_draft = None;
+        self.buffered.flushing_pending_edits.clear();
+        self.buffered.flushing_panel_size_draft = None;
     }
 
     /// Restore any in-flight buffered edits whose flush commit or journal write failed in exact
@@ -863,7 +922,7 @@ impl TrailingStudioEguiState {
     /// retries every edit instead of dropping earlier ones (`R17.11`).
     pub fn restore_failed_flush(&mut self, now_secs: Option<f64>) {
         let mut restored = VecDeque::new();
-        while let Some(mut pending) = self.flushing_pending_edits.pop_front() {
+        while let Some(mut pending) = self.buffered.flushing_pending_edits.pop_front() {
             if let Some(now) = now_secs {
                 pending.last_input_time = now;
                 pending.reset_timer_on_next_frame = false;
@@ -873,16 +932,16 @@ impl TrailingStudioEguiState {
             pending.flush_failed_once = true;
             restored.push_back(pending);
         }
-        if self.pending_edit.is_none() {
-            self.pending_edit = restored.pop_back();
+        if self.buffered.pending_edit.is_none() {
+            self.buffered.pending_edit = restored.pop_back();
         }
         while let Some(earlier) = restored.pop_back() {
-            self.queued_pending_edits.push_front(earlier);
+            self.buffered.queued_pending_edits.push_front(earlier);
         }
-        if let Some(draft) = self.flushing_panel_size_draft.take()
-            && self.panel_size_draft.is_none()
+        if let Some(draft) = self.buffered.flushing_panel_size_draft.take()
+            && self.layout.panel_size_draft.is_none()
         {
-            self.panel_size_draft = Some(draft);
+            self.layout.panel_size_draft = Some(draft);
         }
     }
 
@@ -901,14 +960,14 @@ impl TrailingStudioEguiState {
     /// Returns `true` if `stage_pending_edit` staged a buffered edit during the current frame.
     #[must_use]
     pub const fn is_staged_this_frame(&self) -> bool {
-        self.staged_this_frame
+        self.buffered.staged_this_frame
     }
 
     /// Returns `true` if `stage_pending_edit` staged a buffered edit during the current frame,
     /// resetting the frame-scoped flag so callers do not prematurely flush a newly staged edit
     /// ahead of the previous control's flush command.
     pub fn take_staged_this_frame(&mut self) -> bool {
-        std::mem::take(&mut self.staged_this_frame)
+        std::mem::take(&mut self.buffered.staged_this_frame)
     }
 
     /// Stage or update a buffered small edit, preserving the original anchor across repeated
@@ -926,7 +985,7 @@ impl TrailingStudioEguiState {
         let surface = resolve_studio_surface(app);
         let context = self.current_edit_context(app, surface);
         let now = ui.input(|i| i.time);
-        if let Some(existing) = self.pending_edit.take() {
+        if let Some(existing) = self.buffered.pending_edit.take() {
             if existing.control_id == control_id && existing.context == context {
                 // Preserve the original starting anchor across repeated presses/clicks.
                 match (&mut op, &existing.op) {
@@ -942,25 +1001,25 @@ impl TrailingStudioEguiState {
                 }
             } else {
                 let mut staged_doc = Cow::Borrowed(app.document());
-                while let Some(queued) = self.queued_pending_edits.pop_front() {
+                while let Some(queued) = self.buffered.queued_pending_edits.pop_front() {
                     if let Some((cmd_id, params)) = build_pending_op_command(staged_doc.as_ref(), &queued.op) {
                         apply_pending_op_to_staged_doc(staged_doc.to_mut(), &queued.op);
-                        self.flushing_pending_edits.push_back(queued);
+                        self.buffered.flushing_pending_edits.push_back(queued);
                         intents.push_engine(cmd_id, params);
                     }
                 }
                 if let Some((cmd_id, params)) = build_pending_op_command(staged_doc.as_ref(), &existing.op) {
-                    self.flushing_pending_edits.push_back(existing);
+                    self.buffered.flushing_pending_edits.push_back(existing);
                     intents.push_engine(cmd_id, params);
                 }
             }
         }
         if op.is_noop() {
-            self.pending_edit = None;
+            self.buffered.pending_edit = None;
             ui.ctx().request_repaint();
             return;
         }
-        self.pending_edit = Some(PendingStudioEdit {
+        self.buffered.pending_edit = Some(PendingStudioEdit {
             control_id,
             context,
             op,
@@ -969,25 +1028,25 @@ impl TrailingStudioEguiState {
             flush_failed_once: false,
             reset_timer_on_next_frame: false,
         });
-        self.staged_this_frame = true;
+        self.buffered.staged_this_frame = true;
         ui.ctx().request_repaint();
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS));
     }
 
     /// Clear `pending_edit` if it belongs to `control_id` (used on Escape cancel).
     pub(super) fn clear_pending_for_control(&mut self, control_id: &str) {
-        if self.pending_edit.as_ref().is_some_and(|p| p.control_id == control_id) {
-            self.pending_edit = None;
+        if self.buffered.pending_edit.as_ref().is_some_and(|p| p.control_id == control_id) {
+            self.buffered.pending_edit = None;
         }
     }
 
     /// Move a matching `pending_edit` into `flushing_pending_edits` before a control pushes a
     /// direct commit intent so a failed journal write restores it instead of dropping the burst.
     pub(super) fn retain_pending_for_direct_commit(&mut self, control_id: &str) {
-        if self.pending_edit.as_ref().is_some_and(|p| p.control_id == control_id)
-            && let Some(pending) = self.pending_edit.take()
+        if self.buffered.pending_edit.as_ref().is_some_and(|p| p.control_id == control_id)
+            && let Some(pending) = self.buffered.pending_edit.take()
         {
-            self.flushing_pending_edits.push_back(pending);
+            self.buffered.flushing_pending_edits.push_back(pending);
         }
     }
 }
@@ -1102,22 +1161,22 @@ pub(crate) fn render_trailing_studio_with_cache(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> TrailingStudioFrameReport {
-    state.staged_this_frame = false;
-    set_studio_snap_enabled(ui.ctx(), state.snap_enabled);
+    state.buffered.staged_this_frame = false;
+    set_studio_snap_enabled(ui.ctx(), state.layout.snap_enabled);
     set_studio_table_decimals(ui.ctx(), state.table_decimals);
     let surface = resolve_studio_surface(app);
     let doc = app.document();
     let now = ui.input(|i| i.time);
     let window_focused = ui.ctx().input(|i| i.focused && !i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
-    let focus_changed = state.last_window_focused.is_some_and(|prev| prev != window_focused);
-    state.last_window_focused = Some(window_focused);
+    let focus_changed = state.buffered.last_window_focused.is_some_and(|prev| prev != window_focused);
+    state.buffered.last_window_focused = Some(window_focused);
     let current_ctx = state.current_edit_context(app, surface);
     let panel_hidden =
         !ctx_in.enabled || !ctx_in.layout.trailing_visible || ctx_in.layout.trailing_dock_w_pt <= 0.5 || ctx_in.layout.trailing_collapsed_to_rail;
 
     // Flush dirty `panel_size_draft` on surface/sheet/panel switch, collapse, disable, or OS focus loss
     // instead of silently dropping it (`R17.10`).
-    if let Some(ref draft) = state.panel_size_draft {
+    if let Some(ref draft) = state.layout.panel_size_draft {
         let active_sheet_matches = current_ctx.target_sheet_id.as_ref() == Some(&draft.sheet_id);
         let switched_away = surface != StudioContextSurface::PageLayoutComposer || !active_sheet_matches;
         let selected_item_changed = if surface == StudioContextSurface::PageLayoutComposer && active_sheet_matches {
@@ -1143,8 +1202,8 @@ pub(crate) fn render_trailing_studio_with_cache(
     }
 
     // Sole timer owner & context/visibility/OS-focus flush for buffered small edits (`R17.10`, `#125`, `R17.11`).
-    let any_enter_eligible = state.queued_pending_edits.iter().any(|p| p.is_stepper || p.flush_failed_once)
-        || state.pending_edit.as_ref().is_some_and(|p| p.is_stepper || p.flush_failed_once);
+    let any_enter_eligible = state.buffered.queued_pending_edits.iter().any(|p| p.is_stepper || p.flush_failed_once)
+        || state.buffered.pending_edit.as_ref().is_some_and(|p| p.is_stepper || p.flush_failed_once);
     let enter_pressed =
         any_enter_eligible && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let eval_pending = |pending: &mut PendingStudioEdit| -> (bool, f64) {
@@ -1165,7 +1224,7 @@ pub(crate) fn render_trailing_studio_with_cache(
     };
     let mut min_remaining: Option<f64> = None;
     let mut active_wants_flush = false;
-    if let Some(ref mut pending) = state.pending_edit {
+    if let Some(ref mut pending) = state.buffered.pending_edit {
         let (should_flush, remaining) = eval_pending(pending);
         active_wants_flush = should_flush;
         if !should_flush {
@@ -1173,7 +1232,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         }
     }
     let mut staged_doc = Cow::Borrowed(doc);
-    while let Some(front) = state.queued_pending_edits.front_mut() {
+    while let Some(front) = state.buffered.queued_pending_edits.front_mut() {
         let (front_ready, remaining) = eval_pending(front);
         let force_with_active = active_wants_flush && (!front.flush_failed_once || enter_pressed || focus_changed || front.context != current_ctx);
         if front_ready || force_with_active {
@@ -1186,7 +1245,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         }
     }
     if active_wants_flush
-        && state.queued_pending_edits.is_empty()
+        && state.buffered.queued_pending_edits.is_empty()
         && let Some((cmd_id, params)) = state.take_pending_buffered_command_staged(&mut staged_doc)
     {
         intents.push_engine(cmd_id, params);
@@ -1435,12 +1494,13 @@ pub(crate) fn render_trailing_studio_with_cache(
                                         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
                                     {
                                         render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
-                                        report.operand_highlight_count = state.mv_operand_highlights.len();
+                                        report.operand_highlight_count = state.mv.operand_highlights.len();
                                     }
                                 }
                                 StudioContextSurface::TableSelection => {
                                     let ds = active_id.and_then(|id| doc.data_sheet(id));
-                                    render_table_selection_studio(ui, app, ds, state, excluded_cache, ctx_in, meta, intents);
+                                    let mut tbl_rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
+                                    render_table_selection_studio(ui, &mut tbl_rcx, ds, state, excluded_cache, ctx_in);
                                 }
                                 StudioContextSurface::MetadataHooks => {
                                     if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {
@@ -1478,7 +1538,7 @@ pub(crate) fn render_trailing_studio_with_cache(
     // If a tab/series/axis switch occurred inside the studio body this frame, flush any
     // buffered edit belonging to the previous context immediately on this frame.
     let post_ctx = state.current_edit_context(app, surface);
-    if state.pending_edit.as_ref().is_some_and(|p| p.context != post_ctx) {
+    if state.buffered.pending_edit.as_ref().is_some_and(|p| p.context != post_ctx) {
         for (cmd_id, params) in state.take_all_pending_buffered_commands(doc) {
             intents.push_engine(cmd_id, params);
         }

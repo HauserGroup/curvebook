@@ -41,28 +41,27 @@ use formatting::{
 };
 use header_links::{render_result_links_and_tab_bar, render_result_tabs_overflow_popup};
 use keyboard_nav::handle_focused_cell_reveal_keys;
-use state::ResultTabRenderCtx;
+use state::ResultTabTarget;
+pub(in crate::egui_shell) use state::ResultsViewOptions;
 #[cfg(test)]
 use table_layout::collect_bounded_sample_rows;
 use table_paint::{ensure_solid_scrollbar_style, render_focused_cell_full_value_readout, render_result_tab_table};
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn ghost_action_button(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    rcx: &mut super::ShellRenderCtx<'_>,
     widget_id: &str,
     label: &str,
     command_id: Option<&str>,
     selected: bool,
     enabled: bool,
-    z_layer: ZLayer,
 ) -> (egui::Response, bool) {
+    let tokens = rcx.tokens;
     let m = tokens.metrics;
     let (resp, clicked) = ghost_button(
         ui,
         tokens,
-        Some(meta),
+        Some(rcx.meta),
         super::ui_kit::ButtonSpec {
             widget_id,
             command_id,
@@ -77,7 +76,7 @@ pub(super) fn ghost_action_button(
                 pad_x: m.space_lg,
             },
             height: m.min_hit_target_pt,
-            z_layer,
+            z_layer: rcx.z_layer,
             action_rank: Some(crate::menus::ActionRank::Secondary),
             ..super::ui_kit::ButtonSpec::new(label)
         },
@@ -130,23 +129,19 @@ fn paint_tab_strip_edge_fade(painter: &egui::Painter, rect: Rect, bg: Color32, f
 }
 
 /// Paint the horizontally scrollable Results tab strip with subtle edge fades and overflow jumper (`#34`).
-#[allow(clippy::too_many_arguments)]
 fn render_results_tab_strip(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut super::ShellRenderCtx<'_>,
     rs: &ResultSheet,
     state: &mut ResultsViewEguiState,
-    tokens: &Tokens,
-    enabled: bool,
-    is_primary_sheet: bool,
     active_idx: &mut usize,
-    hdr_rect: Rect,
-    tabs_area_rect: Rect,
-    body_font: &FontId,
-    gap: f32,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    flags: (bool, bool),
+    geom: (Rect, Rect, &FontId, f32),
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let (enabled, is_primary_sheet) = flags;
+    let (hdr_rect, tabs_area_rect, body_font, gap) = geom;
     let tab_count = rs.tabs.len();
     let avail_strip_w = tabs_area_rect.width().max(0.0);
     let bold_tab_font = if super::fonts::has_bold_font(ui.ctx()) {
@@ -234,22 +229,24 @@ fn render_results_tab_strip(
                         let (_, clicked) = underline_tab_button(
                             ui,
                             tokens,
-                            meta,
-                            &wid,
-                            &tab_labels[idx],
-                            &tab.title,
-                            render_w,
-                            tab_h,
-                            selected,
-                            enabled,
-                            Some(json!({ "selected": selected, "index": idx, "tab_id": tab.id })),
+                            rcx.meta,
+                            super::ui_kit::TabButtonSpec {
+                                widget_id: &wid,
+                                label: &tab_labels[idx],
+                                full_label: &tab.title,
+                                width_pt: render_w,
+                                height_pt: tab_h,
+                                selected,
+                                enabled,
+                                value: Some(json!({ "selected": selected, "index": idx, "tab_id": tab.id })),
+                            },
                         );
                         if render_w < w {
                             ui.allocate_space(vec2((w - render_w).max(0.0), tab_h));
                         }
                         if clicked && !selected {
                             *active_idx = idx;
-                            select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, intents);
+                            select_result_tab_for_sheet(state, &rs.id, idx, is_primary_sheet, rcx.intents);
                         }
                         painted_any = true;
                     } else {
@@ -290,8 +287,7 @@ fn render_results_tab_strip(
             ui.set_clip_rect(ov_rect.intersect(hdr_rect));
             let badge_lbl = format!("⋯ +{}", overflow_tabs.len());
             let ov_tip = format!("{} (+{})", tr(&app.locale, "toolbar.overflow"), overflow_tabs.len());
-            let (mut ov_resp, ov_clicked) =
-                ghost_action_button(ui, tokens, meta, "result.tabs.overflow", &badge_lbl, None, state.tab_overflow_open, enabled, ZLayer::Workspace);
+            let (mut ov_resp, ov_clicked) = ghost_action_button(ui, rcx, "result.tabs.overflow", &badge_lbl, None, state.tab_overflow_open, enabled);
             ov_resp = show_tooltip(
                 &ov_resp,
                 tokens,
@@ -313,20 +309,11 @@ fn render_results_tab_strip(
             if !enabled {
                 state.tab_overflow_open = false;
             } else if state.tab_overflow_open
-                && let Some(picked_idx) = render_result_tabs_overflow_popup(
-                    ui.ctx(),
-                    ui.scope_id(),
-                    rs.id.as_str(),
-                    tokens,
-                    state,
-                    &overflow_tabs,
-                    *active_idx,
-                    anchor_rect,
-                    meta,
-                )
+                && let Some(picked_idx) =
+                    render_result_tabs_overflow_popup(ui.ctx(), rcx, ui.scope_id(), rs.id.as_str(), state, &overflow_tabs, (*active_idx, anchor_rect))
             {
                 *active_idx = picked_idx;
-                select_result_tab_for_sheet(state, &rs.id, picked_idx, is_primary_sheet, intents);
+                select_result_tab_for_sheet(state, &rs.id, picked_idx, is_primary_sheet, rcx.intents);
             }
         });
     } else {
@@ -361,24 +348,29 @@ pub fn render_results_view_for_sheet(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ResultsViewFrameReport {
-    render_results_view_for_sheet_with_options(ui, app, sheet_id, state, None, tokens, enabled, true, false, meta, intents)
+    let mut rcx = super::ShellRenderCtx::new(app, tokens, meta, intents, ZLayer::Workspace);
+    render_results_view_for_sheet_with_options(
+        ui,
+        &mut rcx,
+        sheet_id,
+        state,
+        None,
+        ResultsViewOptions { enabled, pane_focused: true, suppress_nl_banner: false },
+    )
 }
 
 /// Render a specific [`curvebook_doc::ResultSheet`] with explicit `pane_focused` and CenterStage banner coordination.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_results_view_for_sheet_with_options(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut super::ShellRenderCtx<'_>,
     sheet_id: Option<&SheetId>,
     state: &mut ResultsViewEguiState,
     excluded_cache: Option<&mut ExcludedCellCountCache>,
-    tokens: &Tokens,
-    enabled: bool,
-    pane_focused: bool,
-    suppress_nl_banner: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
+    opts: ResultsViewOptions,
 ) -> ResultsViewFrameReport {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let ResultsViewOptions { enabled, pane_focused, suppress_nl_banner } = opts;
     let mut report = ResultsViewFrameReport::default();
     let doc = app.document();
     let Some(target_id) = sheet_id else {
@@ -414,10 +406,10 @@ pub(super) fn render_results_view_for_sheet_with_options(
         let next_pressed = ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::PageDown) || i.consume_key(Modifiers::COMMAND, Key::PageDown));
         if prev_pressed {
             active_idx = if active_idx == 0 { tab_count - 1 } else { active_idx - 1 };
-            select_result_tab_for_sheet(state, &rs.id, active_idx, is_primary_sheet, intents);
+            select_result_tab_for_sheet(state, &rs.id, active_idx, is_primary_sheet, rcx.intents);
         } else if next_pressed {
             active_idx = (active_idx + 1) % tab_count;
-            select_result_tab_for_sheet(state, &rs.id, active_idx, is_primary_sheet, intents);
+            select_result_tab_for_sheet(state, &rs.id, active_idx, is_primary_sheet, rcx.intents);
         }
     }
     report.active_tab_index = active_idx;
@@ -506,17 +498,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
             if show_pane_edit_params {
                 let edit_enabled = enabled && !rs.is_imported();
-                let (mut edit_resp, edit_clicked) = ghost_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "result.edit_params",
-                    edit_lbl,
-                    Some("ui.editParams.open"),
-                    false,
-                    edit_enabled,
-                    ZLayer::Workspace,
-                );
+                let (mut edit_resp, edit_clicked) =
+                    ghost_action_button(ui, rcx, "result.edit_params", edit_lbl, Some("ui.editParams.open"), false, edit_enabled);
                 let edit_disabled_reason = if !enabled {
                     Some("modal dialog is active")
                 } else if rs.is_imported() {
@@ -536,19 +519,18 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 );
                 let _ = edit_resp;
                 if edit_clicked && edit_enabled {
-                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+                    rcx.intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
                 }
             }
             if let Some((wid, lbl, diag_kind)) = diag_graph_btn {
-                let (diag_resp, diag_clicked) =
-                    ghost_action_button(ui, tokens, meta, wid, lbl, Some("graph.create"), false, enabled, ZLayer::Workspace);
+                let (diag_resp, diag_clicked) = ghost_action_button(ui, rcx, wid, lbl, Some("graph.create"), false, enabled);
                 let _ = show_tooltip(
                     &diag_resp,
                     tokens,
                     TooltipSpec { title: lbl, shortcut: None, summary: Some(lbl), disabled_reason: (!enabled).then_some("modal dialog is active") },
                 );
                 if diag_clicked && enabled {
-                    intents.push(UiIntent::EngineCommand {
+                    rcx.intents.push(UiIntent::EngineCommand {
                         command_id: String::from("graph.create"),
                         params: json!({
                             "data_sheet_id": rs.id.as_str(),
@@ -561,22 +543,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
         });
     }
 
-    render_results_tab_strip(
-        ui,
-        app,
-        rs,
-        state,
-        tokens,
-        enabled,
-        is_primary_sheet,
-        &mut active_idx,
-        hdr_rect,
-        tabs_area_rect,
-        &body_font,
-        gap,
-        meta,
-        intents,
-    );
+    render_results_tab_strip(ui, rcx, rs, state, &mut active_idx, (enabled, is_primary_sheet), (hdr_rect, tabs_area_rect, &body_font, gap));
     report.active_tab_index = active_idx;
 
     let body_rect = Rect::from_min_max(pos2(avail.left(), hdr_rect.bottom()), avail.max);
@@ -594,27 +561,25 @@ pub(super) fn render_results_view_for_sheet_with_options(
         let plot_ready_tab = rs.tabs.get(active_idx).filter(|tab| ResultTabCategory::for_tab(tab) == ResultTabCategory::PlotReadyMatrix);
         let mut fallback_cache = ExcludedCellCountCache::default();
         let cache = excluded_cache.unwrap_or(&mut fallback_cache);
-        render_result_links_and_tab_bar(ui, app, rs, plot_ready_tab, state, cache, tokens, enabled, meta, intents);
+        render_result_links_and_tab_bar(ui, rcx, rs, plot_ready_tab, state, cache, enabled);
 
         if rs.is_imported() {
-            render_imported_result_banner(ui, rs, tokens, enabled, meta, intents);
+            render_imported_result_banner(ui, rs, tokens, enabled, rcx.meta, rcx.intents);
         }
         if matches!(rs.status, ResultStatus::Failed { .. }) && !rs.tabs.is_empty() {
-            render_failed_result_banner(ui, rs, tokens, enabled, meta, intents);
+            render_failed_result_banner(ui, rs, tokens, enabled, rcx.meta, rcx.intents);
         }
 
         let Some(tab) = rs.tabs.get(active_idx) else {
-            render_empty_or_failed_result_body(ui, rs, tokens, enabled, meta, intents);
+            render_empty_or_failed_result_body(ui, rs, tokens, enabled, rcx.meta, rcx.intents);
             return;
         };
 
         let category = ResultTabCategory::for_tab(tab);
         report.active_tab_category = Some(category);
 
-        // Consolidated warning banner
-        let tab_ctx = ResultTabRenderCtx { rs, tab, tokens, enabled };
-
         let is_survival_summary = matches!(rs.analysis.kind, AnalysisKind::Survival(_)) && matches!(tab.kind, ResultTabKind::MainSummary);
+        let tab_target = ResultTabTarget { rs, tab, tab_idx: active_idx, enabled, is_survival_summary };
         let is_nonlinear = matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_));
         if is_nonlinear {
             report.has_ambiguity_callout = false;
@@ -623,7 +588,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 && !app.egui_views.center_stage.dismissed_banner_sheets.contains(&rs.id)
                 && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, &app.locale)
             {
-                render_standalone_nl_diagnostic_banner(ui, app, rs, &banner, tokens, state, enabled, meta, intents);
+                render_standalone_nl_diagnostic_banner(ui, rcx, rs, &banner, state, enabled);
             }
         } else {
             let tab_has_ambig_cell = tab_contains_ambiguity(tab, rs.analysis.p_value_format, is_survival_summary);
@@ -633,13 +598,13 @@ pub(super) fn render_results_view_for_sheet_with_options(
             report.has_ambiguity_callout = has_ambiguity;
 
             if has_ambiguity {
-                render_ambiguity_callout(ui, rs, &app.locale, tokens, enabled, meta, intents);
+                render_ambiguity_callout(ui, rcx, rs, enabled);
             }
         }
 
         handle_focused_cell_reveal_keys(ui, rs, active_idx, enabled, pane_focused, state);
         if state.full_value_reveal_open {
-            render_focused_cell_full_value_readout(ui, rs, tab, active_idx, is_survival_summary, tokens, state, enabled, meta);
+            render_focused_cell_full_value_readout(ui, rcx, tab_target, state);
         }
 
         let (scroll_to_y, scroll_to_x) = if state.pending_scroll_to_match.as_ref().is_some_and(|(sid, t, _, _, _)| sid == &rs.id && *t == active_idx)
@@ -700,19 +665,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
         style.visuals.widgets.active.bg_fill = tokens.text_primary;
         let high_contrast = app.theme.mode == crate::UiThemeMode::HighContrast;
         let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
-            let natural_w = render_result_tab_table(
-                ui,
-                app,
-                &tab_ctx,
-                active_idx,
-                is_survival_summary,
-                pane_focused,
-                high_contrast,
-                viewport,
-                state,
-                meta,
-                intents,
-            );
+            let natural_w = render_result_tab_table(ui, rcx, tab_target, (pane_focused, high_contrast), viewport, state);
             report.natural_table_width_pt = natural_w;
             if !tab.footnotes.is_empty() {
                 ui.add_space(6.0);
@@ -757,18 +710,16 @@ pub(super) fn render_results_view_for_sheet_with_options(
     report
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_standalone_nl_diagnostic_banner(
     ui: &mut egui::Ui,
-    app: &UiApp,
+    rcx: &mut super::ShellRenderCtx<'_>,
     rs: &ResultSheet,
     banner: &AssumptionDiagnosticBanner,
-    tokens: &Tokens,
     state: &mut ResultsViewEguiState,
     enabled: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
     let locale = app.locale.as_str();
     let banner_h = 32.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
@@ -809,7 +760,7 @@ fn render_standalone_nl_diagnostic_banner(
         egui::Label::new(RichText::new(&banner.summary).size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong)).truncate().selectable(true),
     );
     let lbl_resp = show_tooltip(&lbl_resp, tokens, TooltipSpec::new(&banner.summary));
-    meta.record_response(
+    rcx.meta.record_response(
         &bar_ui,
         &lbl_resp,
         FrameInspectEntryInput {
@@ -827,8 +778,7 @@ fn render_standalone_nl_diagnostic_banner(
     );
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
-        let (_, dismiss_clicked) =
-            ghost_action_button(btns, tokens, meta, "result.diagnostic_banner.dismiss", dismiss_lbl, None, false, enabled, ZLayer::Workspace);
+        let (_, dismiss_clicked) = ghost_action_button(btns, rcx, "result.diagnostic_banner.dismiss", dismiss_lbl, None, false, enabled);
         if dismiss_clicked {
             state.standalone_dismissed_banners.insert(rs.id.clone());
             if state.standalone_banner_why_open.as_ref() == Some(&rs.id) {
@@ -837,47 +787,27 @@ fn render_standalone_nl_diagnostic_banner(
             if state.compare_horizontal_open_sheet.as_ref() == Some(&rs.id) {
                 state.compare_horizontal_open_sheet = None;
             }
-            intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
+            rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
         }
 
         let why_open = state.standalone_banner_why_open.as_ref() == Some(&rs.id);
-        let (_, why_clicked) =
-            ghost_action_button(btns, tokens, meta, "result.diagnostic_banner.why", why_lbl, None, why_open, enabled, ZLayer::Workspace);
+        let (_, why_clicked) = ghost_action_button(btns, rcx, "result.diagnostic_banner.why", why_lbl, None, why_open, enabled);
         if why_clicked {
             state.compare_horizontal_open_sheet = None;
             state.standalone_banner_why_open = if why_open { None } else { Some(rs.id.clone()) };
         }
 
         let cmp_open = state.compare_horizontal_open_sheet.as_ref() == Some(&rs.id);
-        let (_, cmp_clicked) = ghost_action_button(
-            btns,
-            tokens,
-            meta,
-            "result.diagnostic_banner.compare_horizontal",
-            compare_lbl,
-            None,
-            cmp_open,
-            enabled,
-            ZLayer::Workspace,
-        );
+        let (_, cmp_clicked) = ghost_action_button(btns, rcx, "result.diagnostic_banner.compare_horizontal", compare_lbl, None, cmp_open, enabled);
         if cmp_clicked {
             state.standalone_banner_why_open = None;
             trigger_horizontal_line_comparison(app.document(), app.mutation_seq(), &rs.id, state, locale);
         }
 
-        let (_, constraints_clicked) = ghost_action_button(
-            btns,
-            tokens,
-            meta,
-            "result.diagnostic_banner.constraints",
-            constraints_lbl,
-            Some("ui.editParams.open"),
-            false,
-            enabled,
-            ZLayer::Workspace,
-        );
+        let (_, constraints_clicked) =
+            ghost_action_button(btns, rcx, "result.diagnostic_banner.constraints", constraints_lbl, Some("ui.editParams.open"), false, enabled);
         if constraints_clicked {
-            intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str(), "tab": "constraints" }));
+            rcx.intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str(), "tab": "constraints" }));
         }
     });
 
@@ -886,7 +816,7 @@ fn render_standalone_nl_diagnostic_banner(
         if super::ui_kit::show_why_explanation_popup(
             ui.ctx(),
             tokens,
-            meta,
+            rcx.meta,
             super::ui_kit::WhyPopupSpec {
                 area_id: Id::unique(("results_standalone_why", rs.id.as_str())),
                 close_widget_id: "result.diagnostic_banner.why_close",
@@ -903,7 +833,7 @@ fn render_standalone_nl_diagnostic_banner(
             state.standalone_banner_why_open = None;
         }
     }
-    render_horizontal_line_comparison_popup(ui, tokens, banner_rect, false, &rs.id, state, enabled, meta);
+    render_horizontal_line_comparison_popup(ui, tokens, banner_rect, (false, enabled), &rs.id, state, rcx.meta);
 }
 
 fn render_imported_result_banner(
@@ -1003,15 +933,9 @@ fn render_imported_result_banner(
     });
 }
 
-fn render_ambiguity_callout(
-    ui: &mut egui::Ui,
-    rs: &ResultSheet,
-    locale: &str,
-    tokens: &Tokens,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_ambiguity_callout(ui: &mut egui::Ui, rcx: &mut super::ShellRenderCtx<'_>, rs: &ResultSheet, enabled: bool) {
+    let locale = rcx.app.locale.as_str();
+    let tokens = rcx.tokens;
     let banner_h = 28.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
     let fill = tokens.warning_bg;
@@ -1041,7 +965,7 @@ fn render_ambiguity_callout(
                 [text_budget, banner_inner.height()],
                 egui::Label::new(RichText::new(msg).size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong)).truncate().selectable(true),
             );
-            meta.record_response(
+            rcx.meta.record_response(
                 ui,
                 &lbl,
                 FrameInspectEntryInput {
@@ -1060,19 +984,10 @@ fn render_ambiguity_callout(
             let _ = show_tooltip(&lbl, tokens, TooltipSpec::new(msg));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (_, clicked) = ghost_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    "result.ambiguity_callout.constraints",
-                    btn_lbl,
-                    Some("ui.editParams.open"),
-                    false,
-                    enabled,
-                    ZLayer::Workspace,
-                );
+                let (_, clicked) =
+                    ghost_action_button(ui, rcx, "result.ambiguity_callout.constraints", btn_lbl, Some("ui.editParams.open"), false, enabled);
                 if clicked {
-                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str(), "tab": "constraints" }));
+                    rcx.intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str(), "tab": "constraints" }));
                 }
             });
         });

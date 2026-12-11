@@ -134,20 +134,26 @@ pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, r
 }
 
 /// Render a borderless underline tab button of width `width_pt` with active `2.0 pt` accent underline.
-#[allow(clippy::too_many_arguments)]
+/// Configuration for [`underline_tab_button`].
+pub(in crate::egui_shell) struct TabButtonSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub full_label: &'a str,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub selected: bool,
+    pub enabled: bool,
+    pub value: Option<serde_json::Value>,
+}
+
+/// Paint a horizontal underline tab button (used by the Results tab strip).
 pub(in crate::egui_shell) fn underline_tab_button(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    full_label: &str,
-    width_pt: f32,
-    height_pt: f32,
-    selected: bool,
-    enabled: bool,
-    value: Option<serde_json::Value>,
+    spec: TabButtonSpec<'_>,
 ) -> (Response, bool) {
+    let TabButtonSpec { widget_id, label, full_label, width_pt, height_pt, selected, enabled, value } = spec;
     let desired = egui::vec2(width_pt.max(tokens.metrics.min_hit_target_pt), height_pt.max(tokens.metrics.min_hit_target_pt));
     let (rect, mut resp) = ui.allocate_exact_size(desired, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let hovered = enabled && resp.hovered();
@@ -295,27 +301,57 @@ pub(in crate::egui_shell) fn record_modal_text(ui: &Ui, resp: &Response, meta: &
 }
 
 /// Record a rendered widget response into [`FrameInspectMeta`] when visible in the viewport clip.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::egui_shell) fn record_widget(
-    ui: &Ui,
-    meta: &mut FrameInspectMeta,
-    resp: &Response,
-    widget_id: &str,
-    role: &str,
-    label: &str,
-    command_id: Option<&str>,
-    value: Option<Value>,
-    enabled: bool,
-    disabled_reason: Option<&str>,
-    z_layer: ZLayer,
-    ellipsized: bool,
-    full_label: Option<&str>,
-) {
+/// Structured inspection metadata for [`record_widget`].
+pub(in crate::egui_shell) struct WidgetMetaSpec<'a> {
+    pub widget_id: &'a str,
+    pub role: &'a str,
+    pub label: &'a str,
+    pub command_id: Option<&'a str>,
+    pub value: Option<Value>,
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+    pub z_layer: ZLayer,
+    pub ellipsized: bool,
+    pub full_label: Option<&'a str>,
+}
+
+impl<'a> WidgetMetaSpec<'a> {
+    /// Construct an enabled [`WidgetMetaSpec`] with default optional metadata fields.
+    #[must_use]
+    pub(in crate::egui_shell) const fn new(widget_id: &'a str, role: &'a str, label: &'a str, z_layer: ZLayer) -> Self {
+        Self {
+            widget_id,
+            role,
+            label,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer,
+            ellipsized: false,
+            full_label: None,
+        }
+    }
+}
+
+/// Record a widget in `meta` via [`record_visible_viewport`] using [`WidgetMetaSpec`].
+pub(in crate::egui_shell) fn record_widget(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, spec: WidgetMetaSpec<'_>) {
     record_visible_viewport(
         ui,
         meta,
         resp,
-        FrameInspectEntryInput { widget_id, role, label, command_id, value, enabled, disabled_reason, z_layer, ellipsized, full_label },
+        FrameInspectEntryInput {
+            widget_id: spec.widget_id,
+            role: spec.role,
+            label: spec.label,
+            command_id: spec.command_id,
+            value: spec.value,
+            enabled: spec.enabled,
+            disabled_reason: spec.disabled_reason,
+            z_layer: spec.z_layer,
+            ellipsized: spec.ellipsized,
+            full_label: spec.full_label,
+        },
     );
 }
 
@@ -498,21 +534,7 @@ where
                     let close_lbl = tr(tokens.locale, "btn.cancel");
                     let close_resp =
                         super::paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
-                    record_widget(
-                        ui,
-                        meta,
-                        &close_resp,
-                        "modal.close",
-                        "button",
-                        close_lbl,
-                        None,
-                        None,
-                        true,
-                        None,
-                        ZLayer::ModalDialog,
-                        false,
-                        None,
-                    );
+                    record_widget(ui, meta, &close_resp, WidgetMetaSpec::new("modal.close", "button", close_lbl, ZLayer::ModalDialog));
                     if close_resp.clicked() {
                         close_x_clicked = true;
                     }
@@ -850,18 +872,17 @@ pub(in crate::egui_shell) enum AnalysisParamFooterAction {
     Commit,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_analysis_footer_button(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    tooltip: Option<&str>,
+struct AnalysisFooterButtonSpec<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    tooltip: Option<&'a str>,
     primary: bool,
     selected: bool,
-    enablement: &ControlEnablement,
-) -> bool {
+    enablement: &'a ControlEnablement,
+}
+
+fn render_analysis_footer_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: AnalysisFooterButtonSpec<'_>) -> bool {
+    let AnalysisFooterButtonSpec { widget_id, label, tooltip, primary, selected, enablement } = spec;
     let min_w: f32 = if primary { 92.0 } else { 66.0 };
     let max_w = (ui.available_width() - 4.0).max(48.0);
     let role = if primary {
@@ -938,25 +959,63 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
                     ui,
                     tokens,
                     meta,
-                    "dialog.button.method_ref",
-                    method_ref_lbl,
-                    None,
-                    false,
-                    spec.method_reference_open,
-                    &enabled,
+                    AnalysisFooterButtonSpec {
+                        widget_id: "dialog.button.method_ref",
+                        label: method_ref_lbl,
+                        tooltip: None,
+                        primary: false,
+                        selected: spec.method_reference_open,
+                        enablement: &enabled,
+                    },
                 )
             {
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
-            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, None, false, false, &enabled) {
+            if render_analysis_footer_button(
+                ui,
+                tokens,
+                meta,
+                AnalysisFooterButtonSpec {
+                    widget_id: "modal.cancel",
+                    label: cancel_lbl,
+                    tooltip: None,
+                    primary: false,
+                    selected: false,
+                    enablement: &enabled,
+                },
+            ) {
                 action = AnalysisParamFooterAction::Cancel;
             }
             if !spec.is_create_mode
-                && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, None, false, false, &spec.apply_enablement)
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    AnalysisFooterButtonSpec {
+                        widget_id: "modal.apply",
+                        label: apply_lbl,
+                        tooltip: None,
+                        primary: false,
+                        selected: false,
+                        enablement: &spec.apply_enablement,
+                    },
+                )
             {
                 action = AnalysisParamFooterAction::Apply;
             }
-            if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, None, true, false, &spec.ok_enablement) {
+            if render_analysis_footer_button(
+                ui,
+                tokens,
+                meta,
+                AnalysisFooterButtonSpec {
+                    widget_id: "modal.ok",
+                    label: primary_lbl,
+                    tooltip: None,
+                    primary: true,
+                    selected: false,
+                    enablement: &spec.ok_enablement,
+                },
+            ) {
                 action = AnalysisParamFooterAction::Commit;
             }
         });
@@ -967,26 +1026,64 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
                     ui,
                     tokens,
                     meta,
-                    "dialog.button.method_ref",
-                    method_ref_lbl,
-                    None,
-                    false,
-                    spec.method_reference_open,
-                    &enabled,
+                    AnalysisFooterButtonSpec {
+                        widget_id: "dialog.button.method_ref",
+                        label: method_ref_lbl,
+                        tooltip: None,
+                        primary: false,
+                        selected: spec.method_reference_open,
+                        enablement: &enabled,
+                    },
                 )
             {
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, None, true, false, &spec.ok_enablement) {
+                if render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    AnalysisFooterButtonSpec {
+                        widget_id: "modal.ok",
+                        label: primary_lbl,
+                        tooltip: None,
+                        primary: true,
+                        selected: false,
+                        enablement: &spec.ok_enablement,
+                    },
+                ) {
                     action = AnalysisParamFooterAction::Commit;
                 }
                 if !spec.is_create_mode
-                    && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, None, false, false, &spec.apply_enablement)
+                    && render_analysis_footer_button(
+                        ui,
+                        tokens,
+                        meta,
+                        AnalysisFooterButtonSpec {
+                            widget_id: "modal.apply",
+                            label: apply_lbl,
+                            tooltip: None,
+                            primary: false,
+                            selected: false,
+                            enablement: &spec.apply_enablement,
+                        },
+                    )
                 {
                     action = AnalysisParamFooterAction::Apply;
                 }
-                if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, None, false, false, &enabled) {
+                if render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    AnalysisFooterButtonSpec {
+                        widget_id: "modal.cancel",
+                        label: cancel_lbl,
+                        tooltip: None,
+                        primary: false,
+                        selected: false,
+                        enablement: &enabled,
+                    },
+                ) {
                     action = AnalysisParamFooterAction::Cancel;
                 }
             });

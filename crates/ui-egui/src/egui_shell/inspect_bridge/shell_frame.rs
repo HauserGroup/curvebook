@@ -191,7 +191,7 @@ pub fn render_egui_shell_frame_with_host(
             project_title,
             dirty: app.session().is_dirty(),
             has_pending_edit,
-            layout_dpi: views.trailing_studio.layout_dpi,
+            layout_dpi: views.trailing_studio.layout.dpi,
             search_recents: &views.search_recents,
         },
         meta,

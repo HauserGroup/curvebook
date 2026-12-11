@@ -40,7 +40,7 @@ fn interpret_shows_banner_warning(
     if views.trailing_studio.results_tab != crate::egui_shell::trailing_studio::ResultsStudioTab::Assumptions {
         return false;
     }
-    if views.trailing_studio.results_severity_flagged_only
+    if views.trailing_studio.results.severity_flagged_only
         && !matches!(banner.severity, curvebook_doc::ChecklistStatus::Warn | curvebook_doc::ChecklistStatus::Violated)
     {
         return false;
@@ -433,7 +433,7 @@ pub(super) fn render_bottom_banner(
                         if has_interpret_entry {
                             views.trailing_studio.results_tab = crate::egui_shell::trailing_studio::ResultsStudioTab::Assumptions;
                             if !matches!(banner.severity, curvebook_doc::ChecklistStatus::Warn | curvebook_doc::ChecklistStatus::Violated) {
-                                views.trailing_studio.results_severity_flagged_only = false;
+                                views.trailing_studio.results.severity_flagged_only = false;
                             }
                             if app.split.effective_inspector_target(app.document()) != Some(sheet_id) {
                                 intents.push(UiIntent::SwitchInspectorTarget { sheet_id: sheet_id.clone() });
@@ -546,6 +546,6 @@ pub(super) fn render_bottom_banner(
         }
     }
     if is_nl_result {
-        render_horizontal_line_comparison_popup(ui, tokens, rect, true, sheet_id, &mut views.results_view, enabled, meta);
+        render_horizontal_line_comparison_popup(ui, tokens, rect, (true, enabled), sheet_id, &mut views.results_view, meta);
     }
 }

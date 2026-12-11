@@ -400,22 +400,22 @@ pub fn render_center_stage(
     };
 
     let split_orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
-    handle_f6_split_and_note_focus(ui, app, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref(), intents);
-    let sheet_find_sync = sync_sheet_find_before_stage(app, views, mode, active_sheet_id.as_ref(), intents);
+    let mut rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
+    handle_f6_split_and_note_focus(ui, &mut rcx, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref());
+    let sheet_find_sync = sync_sheet_find_before_stage(rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);
 
     if mode == CenterStageMode::Gallery {
         report.primary_rect_pt = Some(work_rect);
         report.handled_natively = true;
-        let mut gal_io = super::portfolio_gallery::GalleryFrameIo { views, meta, intents };
-        report.scrollbar_rect_pt = super::portfolio_gallery::render_portfolio_gallery(ui, app, work_rect, ctx_in.tokens, stage_enabled, &mut gal_io);
-        draw_focus_ring_if_active(ui, work_rect, ctx_in.tokens, ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid);
-        render_progress_modal_if_open(ui, app, views, ctx_in.tokens, meta);
+        let mut gal_io = super::portfolio_gallery::GalleryFrameIo { views, meta: rcx.meta, intents: rcx.intents };
+        report.scrollbar_rect_pt = super::portfolio_gallery::render_portfolio_gallery(ui, rcx.app, work_rect, rcx.tokens, stage_enabled, &mut gal_io);
+        draw_focus_ring_if_active(ui, work_rect, rcx.tokens, ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid);
+        render_progress_modal_if_open(ui, rcx.app, views, rcx.tokens, rcx.meta);
         return report;
     }
 
     if split_active {
-        let mut io = StageFrameIo { views, meta, intents, report: &mut report };
-        render_split_stage(ui, app, &ctx_in, work_rect, stage_enabled, &mut io);
+        render_split_stage(ui, &mut rcx, views, &ctx_in, work_rect, stage_enabled, &mut report);
     } else {
         let single_click_in_pane = stage_enabled
             && mode != CenterStageMode::Welcome
@@ -423,16 +423,16 @@ pub fn render_center_stage(
                 .input(|i| (i.pointer.primary_pressed() || i.pointer.primary_clicked()).then(|| i.pointer.interact_pos()).flatten())
                 .is_some_and(|p| work_rect.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|l| l.order <= ui.layer_id().order));
         if single_click_in_pane && ctx_in.focused_pane != ActiveWorkspacePane::MainCanvasOrGrid {
-            intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::MainCanvasOrGrid });
+            rcx.intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::MainCanvasOrGrid });
         }
         let pane_focused = stage_enabled && (ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid || single_click_in_pane);
         report.primary_rect_pt = Some(work_rect);
         let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(work_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         pane_ui.set_clip_rect(work_rect);
-        let mut io = StageFrameIo { views, meta, intents, report: &mut report };
         render_single_pane_mode(
             &mut pane_ui,
-            app,
+            &mut rcx,
+            views,
             SinglePaneTarget {
                 mode,
                 sheet_id: active_sheet_id.as_ref(),
@@ -442,7 +442,7 @@ pub fn render_center_stage(
                 pane_focused,
             },
             &ctx_in,
-            &mut io,
+            &mut report,
         );
         draw_focus_ring_if_active(
             ui,
@@ -601,17 +601,17 @@ fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, focused
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_f6_split_and_note_focus(
     ui: &egui::Ui,
-    app: &UiApp,
+    rcx: &mut super::ShellRenderCtx<'_>,
     views: &mut EguiShellViewState,
     ctx_in: &CenterStageContext<'_>,
     split_active: bool,
     split_orientation: SplitOrientation,
     active_sheet_id: Option<&SheetId>,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let intents = &mut *rcx.intents;
     if !ctx_in.enabled {
         return;
     }
@@ -717,13 +717,6 @@ fn strip_pane_cycle_intent(intents: &mut PendingUiIntents) {
     }
 }
 
-struct StageFrameIo<'a> {
-    views: &'a mut EguiShellViewState,
-    meta: &'a mut FrameInspectMeta,
-    intents: &'a mut PendingUiIntents,
-    report: &'a mut CenterStageFrameReport,
-}
-
 struct SinglePaneTarget<'a> {
     mode: CenterStageMode,
     sheet_id: Option<&'a SheetId>,
@@ -733,9 +726,18 @@ struct SinglePaneTarget<'a> {
     pane_focused: bool,
 }
 
-fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTarget<'_>, ctx_in: &CenterStageContext<'_>, io: &mut StageFrameIo<'_>) {
+fn render_single_pane_mode(
+    ui: &mut egui::Ui,
+    rcx: &mut super::ShellRenderCtx<'_>,
+    views: &mut EguiShellViewState,
+    target: SinglePaneTarget<'_>,
+    ctx_in: &CenterStageContext<'_>,
+    report: &mut CenterStageFrameReport,
+) {
     let SinglePaneTarget { mode, sheet_id, slot, allow_formula_bar, enabled, pane_focused } = target;
-    let StageFrameIo { views, meta, intents, report } = io;
+    let app = rcx.app;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     match mode {
         CenterStageMode::Welcome => {
             report.handled_natively = true;
@@ -777,18 +779,14 @@ fn render_single_pane_mode(ui: &mut egui::Ui, app: &UiApp, target: SinglePaneTar
                 SplitPaneSlot::Primary => &mut views.results_view,
                 SplitPaneSlot::Secondary => &mut views.center_stage.secondary_results_view,
             };
+            let mut res_rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
             let res_rep = render_results_view_for_sheet_with_options(
                 ui,
-                app,
+                &mut res_rcx,
                 sheet_id,
                 res_state,
                 Some(&mut views.excluded_cell_counts),
-                ctx_in.tokens,
-                enabled,
-                pane_focused,
-                true,
-                meta,
-                intents,
+                super::results_view::ResultsViewOptions { enabled, pane_focused, suppress_nl_banner: true },
             );
             if report.scrollbar_rect_pt.is_none() {
                 report.scrollbar_rect_pt = res_rep.scrollbar_rect_pt;

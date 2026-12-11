@@ -199,7 +199,7 @@ fn render_mv_variable_selector(
         ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
         let max_w = (ui.available_width() * 0.48).max(60.0);
         for (idx, var) in mv.variables.iter().enumerate() {
-            let hl = state.mv_operand_highlights.iter().find(|h| h.variable_index == idx).map(MvOperandHighlight::color32);
+            let hl = state.mv.operand_highlights.iter().find(|h| h.variable_index == idx).map(MvOperandHighlight::color32);
             let wid = format!("inspector.mv.col.{idx}");
             let r = studio_chip(
                 ui,
@@ -211,13 +211,13 @@ fn render_mv_variable_selector(
                     .with_border(hl),
             );
             if r {
-                state.mv_selected_col = idx;
-                state.mv_synced_sheet = Some(ds.id.clone());
-                state.mv_synced_col = Some(idx);
-                state.mv_synced_source = Some(var.source.clone());
-                state.mv_draft_dirty = false;
-                state.mv_title_draft = var.title.clone();
-                state.mv_formula_draft = match &var.source {
+                state.mv.selected_col = idx;
+                state.mv.synced_sheet = Some(ds.id.clone());
+                state.mv.synced_col = Some(idx);
+                state.mv.synced_source = Some(var.source.clone());
+                state.mv.draft_dirty = false;
+                state.mv.title_draft = var.title.clone();
+                state.mv.formula_draft = match &var.source {
                     VariableSource::Calculated { formula } => formula.clone(),
                     VariableSource::Entered => String::new(),
                 };
@@ -234,40 +234,40 @@ fn render_mv_variable_selector(
         );
         if new_col_clicked {
             if creating_new_col {
-                state.mv_saved_new_calc_draft = Some((state.mv_title_draft.clone(), state.mv_formula_draft.clone()));
-                let fallback_col = state.mv_prev_selected_col.min(col_count.saturating_sub(1));
-                state.mv_selected_col = fallback_col;
-                state.mv_synced_sheet = Some(ds.id.clone());
-                state.mv_synced_col = Some(fallback_col);
+                state.mv.saved_new_calc_draft = Some((state.mv.title_draft.clone(), state.mv.formula_draft.clone()));
+                let fallback_col = state.mv.prev_selected_col.min(col_count.saturating_sub(1));
+                state.mv.selected_col = fallback_col;
+                state.mv.synced_sheet = Some(ds.id.clone());
+                state.mv.synced_col = Some(fallback_col);
                 if let Some(var) = mv.variables.get(fallback_col) {
-                    state.mv_synced_source = Some(var.source.clone());
-                    state.mv_title_draft = var.title.clone();
-                    state.mv_formula_draft = match &var.source {
+                    state.mv.synced_source = Some(var.source.clone());
+                    state.mv.title_draft = var.title.clone();
+                    state.mv.formula_draft = match &var.source {
                         VariableSource::Calculated { formula } => formula.clone(),
                         VariableSource::Entered => String::new(),
                     };
                 } else {
-                    state.mv_synced_source = None;
-                    state.mv_title_draft.clear();
-                    state.mv_formula_draft.clear();
+                    state.mv.synced_source = None;
+                    state.mv.title_draft.clear();
+                    state.mv.formula_draft.clear();
                 }
-                state.mv_draft_dirty = false;
+                state.mv.draft_dirty = false;
             } else {
-                state.mv_prev_selected_col = active_col;
-                state.mv_selected_col = col_count;
-                state.mv_synced_sheet = Some(ds.id.clone());
-                state.mv_synced_col = Some(col_count);
-                state.mv_synced_source = None;
-                if let Some((saved_title, saved_formula)) = state.mv_saved_new_calc_draft.clone() {
-                    state.mv_title_draft = if saved_title.trim().is_empty() { unique_new_calc_title(mv, "") } else { saved_title };
-                    state.mv_formula_draft = saved_formula;
-                    state.mv_draft_dirty = !state.mv_formula_draft.is_empty();
+                state.mv.prev_selected_col = active_col;
+                state.mv.selected_col = col_count;
+                state.mv.synced_sheet = Some(ds.id.clone());
+                state.mv.synced_col = Some(col_count);
+                state.mv.synced_source = None;
+                if let Some((saved_title, saved_formula)) = state.mv.saved_new_calc_draft.clone() {
+                    state.mv.title_draft = if saved_title.trim().is_empty() { unique_new_calc_title(mv, "") } else { saved_title };
+                    state.mv.formula_draft = saved_formula;
+                    state.mv.draft_dirty = !state.mv.formula_draft.is_empty();
                 } else {
-                    state.mv_draft_dirty = false;
-                    state.mv_title_draft = unique_new_calc_title(mv, "");
-                    state.mv_formula_draft.clear();
+                    state.mv.draft_dirty = false;
+                    state.mv.title_draft = unique_new_calc_title(mv, "");
+                    state.mv.formula_draft.clear();
                 }
-                state.mv_sub_tab = 0;
+                state.mv.sub_tab = 0;
             }
         }
     });
@@ -276,31 +276,31 @@ fn render_mv_variable_selector(
 fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_col: usize, state: &mut TrailingStudioEguiState) {
     let col_count = mv.variables.len();
     let current_source = mv.variables.get(active_col).map(|v| &v.source);
-    let sheet_or_col_changed = state.mv_synced_sheet.as_ref() != Some(&ds.id) || state.mv_synced_col != Some(active_col);
-    let source_changed = match (state.mv_synced_source.as_ref(), current_source) {
+    let sheet_or_col_changed = state.mv.synced_sheet.as_ref() != Some(&ds.id) || state.mv.synced_col != Some(active_col);
+    let source_changed = match (state.mv.synced_source.as_ref(), current_source) {
         (Some(prev), Some(curr)) => prev != curr,
         (None, Some(VariableSource::Calculated { .. })) | (Some(_), None) => true,
         (None, Some(VariableSource::Entered)) | (None, None) => false,
     };
-    if sheet_or_col_changed || (source_changed && !state.mv_draft_dirty) {
-        state.mv_synced_sheet = Some(ds.id.clone());
-        state.mv_synced_col = Some(active_col);
-        state.mv_synced_source = current_source.cloned();
-        state.mv_draft_dirty = false;
+    if sheet_or_col_changed || (source_changed && !state.mv.draft_dirty) {
+        state.mv.synced_sheet = Some(ds.id.clone());
+        state.mv.synced_col = Some(active_col);
+        state.mv.synced_source = current_source.cloned();
+        state.mv.draft_dirty = false;
         if let Some(var) = mv.variables.get(active_col) {
             if sheet_or_col_changed || matches!(var.source, VariableSource::Calculated { .. }) {
-                state.mv_title_draft = var.title.clone();
+                state.mv.title_draft = var.title.clone();
             }
-            state.mv_formula_draft = match &var.source {
+            state.mv.formula_draft = match &var.source {
                 VariableSource::Calculated { formula } => formula.clone(),
                 VariableSource::Entered => String::new(),
             };
         } else {
-            state.mv_title_draft = format!("Calc {}", col_count + 1);
-            state.mv_formula_draft.clear();
+            state.mv.title_draft = format!("Calc {}", col_count + 1);
+            state.mv.formula_draft.clear();
         }
-    } else if source_changed || (state.mv_synced_source.is_none() && current_source.is_some()) {
-        state.mv_synced_source = current_source.cloned();
+    } else if source_changed || (state.mv.synced_source.is_none() && current_source.is_some()) {
+        state.mv.synced_source = current_source.cloned();
     }
 }
 
@@ -327,7 +327,7 @@ fn render_mv_function_reference(
     if !fn_filter_focused && (fn_filter_top >= vis_clip.bottom() || fn_filter_top + fn_filter_h <= vis_clip.top()) {
         ui.allocate_space(Vec2::new(fn_filter_w, fn_filter_h));
     } else {
-        let mut fn_filter_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_fn_filter)
+        let mut fn_filter_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.fn_filter)
             .id(fn_filter_id)
             .desired_width(fn_filter_w)
             .hint_text(filter_hint);
@@ -344,12 +344,12 @@ fn render_mv_function_reference(
             "textbox",
             filter_hint,
             None,
-            Some(json!(state.mv_fn_filter)),
+            Some(json!(state.mv.fn_filter)),
             ctx_in.enabled,
             (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
         );
     }
-    let filter_lower = state.mv_fn_filter.trim().to_ascii_lowercase();
+    let filter_lower = state.mv.fn_filter.trim().to_ascii_lowercase();
     let fn_scroll_h = 4.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
     let fn_inner_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
     let chip_max_w = fn_inner_max_w.min(132.0);
@@ -386,14 +386,14 @@ fn render_mv_function_reference(
                             tokens,
                             meta,
                             &StudioChipSpec::new(&wid, func.name, func.summary, chip_max_w, editable)
-                                .with_selected(state.mv_selected_fn == func.name)
+                                .with_selected(state.mv.selected_fn == func.name)
                                 .with_pick_one(true)
                                 .with_disabled_reason(frozen_reason),
                         );
                         if r {
-                            state.mv_selected_fn = String::from(func.name);
-                            state.mv_formula_draft.push_str(func.insert);
-                            state.mv_draft_dirty = true;
+                            state.mv.selected_fn = String::from(func.name);
+                            state.mv.formula_draft.push_str(func.insert);
+                            state.mv.draft_dirty = true;
                         }
                     }
                 });
@@ -408,7 +408,7 @@ fn render_mv_function_reference(
         }
     }
 
-    if let Some(spec) = STUDIO_FORMULA_FUNCS.iter().find(|f| f.name == state.mv_selected_fn) {
+    if let Some(spec) = STUDIO_FORMULA_FUNCS.iter().find(|f| f.name == state.mv.selected_fn) {
         egui::Frame::NONE
             .fill(tokens.surface_recessed)
             .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider))
@@ -447,29 +447,29 @@ pub(super) fn render_mv_formula_studio(
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     let col_count = mv.variables.len();
-    // Allow `state.mv_selected_col == col_count` to represent creating a brand-new calculated column (`AUD-09-18`).
-    if state.mv_selected_col > col_count {
-        state.mv_selected_col = 0;
+    // Allow `state.mv.selected_col == col_count` to represent creating a brand-new calculated column (`AUD-09-18`).
+    if state.mv.selected_col > col_count {
+        state.mv.selected_col = 0;
     }
-    let active_col = state.mv_selected_col;
+    let active_col = state.mv.selected_col;
 
     // Sync formula & title drafts cleanly whenever selected sheet, column, or column source changes
     // (including unlinking a Calculated column into Entered values or undoing back to Calculated).
     sync_mv_formula_drafts(ds, mv, active_col, state);
 
     // Keep live colored operand column outline highlights synced with the active formula!
-    let effective_formula = if !state.mv_formula_draft.trim().is_empty() {
-        state.mv_formula_draft.as_str()
+    let effective_formula = if !state.mv.formula_draft.trim().is_empty() {
+        state.mv.formula_draft.as_str()
     } else if let Some(VariableSource::Calculated { formula }) = mv.variables.get(active_col).map(|v| &v.source) {
         formula.as_str()
     } else {
         ""
     };
-    state.mv_operand_highlights = resolve_formula_operand_highlights(&mv.variables, effective_formula);
+    state.mv.operand_highlights = resolve_formula_operand_highlights(&mv.variables, effective_formula);
 
     // Variable selector row
     render_mv_variable_selector(ui, ds, mv, active_col, state, ctx_in, meta);
-    let active_col = state.mv_selected_col.min(col_count);
+    let active_col = state.mv.selected_col.min(col_count);
     let creating_new_col = active_col == col_count;
 
     ui.add_space(4.0);
@@ -482,9 +482,9 @@ pub(super) fn render_mv_formula_studio(
         },
     ];
     if let Some(next_sub) =
-        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, state.mv_sub_tab, crate::inspect::ZLayer::Workspace)
+        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, state.mv.sub_tab, crate::inspect::ZLayer::Workspace)
     {
-        state.mv_sub_tab = next_sub;
+        state.mv.sub_tab = next_sub;
     }
     ui.add_space(4.0);
     if ds.frozen {
@@ -492,20 +492,20 @@ pub(super) fn render_mv_formula_studio(
         ui.add_space(2.0);
     }
 
-    if state.mv_sub_tab == 0 {
-        let mut resp_title = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_title_draft)
+    if state.mv.sub_tab == 0 {
+        let mut resp_title = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.title_draft)
             .desired_width(ui.available_width())
             .hint_text(tr(locale, "inspector.mv.variable_title_hint"));
         if !editable {
             resp_title = resp_title.interactive(false);
         }
         if crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(resp_title)).changed() {
-            state.mv_draft_dirty = true;
+            state.mv.draft_dirty = true;
         }
 
         ui.add_space(4.0);
         widgets::subheader_name(ui, "f(x) =");
-        let mut formula_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_formula_draft)
+        let mut formula_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.formula_draft)
             .desired_width(ui.available_width())
             .hint_text("= [Dose] * 2");
         if !editable {
@@ -513,7 +513,7 @@ pub(super) fn render_mv_formula_studio(
         }
         let f_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(formula_edit));
         if f_resp.changed() {
-            state.mv_draft_dirty = true;
+            state.mv.draft_dirty = true;
         }
         FormCtx::workspace(ui, tokens, meta).record_visible(
             &f_resp,
@@ -521,13 +521,13 @@ pub(super) fn render_mv_formula_studio(
             "textbox",
             tr(locale, "inspector.mv.formula_label"),
             Some("table.setCalculatedVariable"),
-            Some(json!(state.mv_formula_draft)),
+            Some(json!(state.mv.formula_draft)),
             editable,
             frozen_reason,
         );
 
         // Recompute operand highlights after user edit inside same frame
-        state.mv_operand_highlights = resolve_formula_operand_highlights(&mv.variables, &state.mv_formula_draft);
+        state.mv.operand_highlights = resolve_formula_operand_highlights(&mv.variables, &state.mv.formula_draft);
 
         // Live validation + cycle badge
         let valid_msg = || {
@@ -535,18 +535,18 @@ pub(super) fn render_mv_formula_studio(
                 "{} • {}: {}",
                 tr(locale, "inspector.mv.formula_valid"),
                 tr(locale, "inspector.mv.operand_highlights"),
-                state.mv_operand_highlights.len()
+                state.mv.operand_highlights.len()
             )
         };
-        let syntax_status = if state.mv_formula_draft.trim().is_empty() {
+        let syntax_status = if state.mv.formula_draft.trim().is_empty() {
             Ok(tr(locale, "inspector.mv.formula_empty_hint").to_owned())
         } else {
-            parse_formula(&state.mv_formula_draft).map(|_| valid_msg()).map_err(|e| e.to_string())
+            parse_formula(&state.mv.formula_draft).map(|_| valid_msg()).map_err(|e| e.to_string())
         };
-        let formula_status = if state.mv_formula_draft.trim().is_empty() || creating_new_col {
+        let formula_status = if state.mv.formula_draft.trim().is_empty() || creating_new_col {
             syntax_status.clone()
         } else {
-            validate_no_formula_cycle(mv, active_col, &state.mv_formula_draft).map(|()| valid_msg()).map_err(|e| e.to_string())
+            validate_no_formula_cycle(mv, active_col, &state.mv.formula_draft).map(|()| valid_msg()).map_err(|e| e.to_string())
         };
         match &formula_status {
             Ok(msg) => ui.label(egui::RichText::new(msg).size(tokens.metrics.font_ui_body_pt).color(tokens.link_green)),
@@ -554,12 +554,12 @@ pub(super) fn render_mv_formula_studio(
         };
 
         // Colored operand column outline chips
-        if !state.mv_operand_highlights.is_empty() {
+        if !state.mv.operand_highlights.is_empty() {
             ui.add_space(2.0);
             widgets::dim_name(ui, tr(locale, "inspector.mv.operand_highlights"));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-                for (i, hl) in state.mv_operand_highlights.iter().enumerate() {
+                for (i, hl) in state.mv.operand_highlights.iter().enumerate() {
                     let lbl = format!("[{}] {}", hl.variable_title, hl.color_hex);
                     let wid = format!("inspector.mv.operand_highlight.{i}");
                     let _ = studio_chip(
@@ -583,7 +583,7 @@ pub(super) fn render_mv_formula_studio(
         let is_entered_col = mv.variables.get(active_col).is_some_and(|v| matches!(v.source, VariableSource::Entered));
         let is_calculated_col =
             !creating_new_col && mv.variables.get(active_col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
-        let can_apply = editable && !state.mv_formula_draft.trim().is_empty() && formula_status.is_ok();
+        let can_apply = editable && !state.mv.formula_draft.trim().is_empty() && formula_status.is_ok();
         let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some(tr(locale, "studio.disabled.mv_enter_formula_apply")));
         let apply_label = if creating_new_col { tr(locale, "inspector.mv.add_calculated_col") } else { tr(locale, "inspector.mv.apply_formula") };
         ui.add_space(4.0);
@@ -602,16 +602,16 @@ pub(super) fn render_mv_formula_studio(
             .with_disabled_reason(apply_reason),
         ) {
             let title = if creating_new_col {
-                unique_new_calc_title(mv, &state.mv_title_draft)
-            } else if state.mv_title_draft.trim().is_empty() {
+                unique_new_calc_title(mv, &state.mv.title_draft)
+            } else if state.mv.title_draft.trim().is_empty() {
                 format!("Calc {}", col_count + 1)
             } else {
-                state.mv_title_draft.trim().to_owned()
+                state.mv.title_draft.trim().to_owned()
             };
             let mut params = json!({
                 "sheet_id": ds.id.as_str(),
                 "title": title,
-                "formula": state.mv_formula_draft.trim(),
+                "formula": state.mv.formula_draft.trim(),
             });
             if !creating_new_col
                 && active_col < col_count
@@ -620,9 +620,9 @@ pub(super) fn render_mv_formula_studio(
                 obj.insert(String::from("col"), json!(active_col));
             }
             if creating_new_col {
-                state.mv_saved_new_calc_draft = None;
+                state.mv.saved_new_calc_draft = None;
             }
-            state.mv_draft_dirty = false;
+            state.mv.draft_dirty = false;
             intents.push_engine("table.setCalculatedVariable", params);
         }
 
@@ -642,7 +642,7 @@ pub(super) fn render_mv_formula_studio(
                 .with_command_id(Some("table.unlinkCalculatedVariable"))
                 .with_disabled_reason(frozen_reason),
             ) {
-                state.mv_draft_dirty = false;
+                state.mv.draft_dirty = false;
                 intents.push_engine(
                     "table.unlinkCalculatedVariable",
                     json!({
@@ -656,7 +656,7 @@ pub(super) fn render_mv_formula_studio(
         // Always provide a safe create-new-column path when an Entered column is focused so users
         // never overwrite entered data in-place or hit self-cycle errors (`AUD-09-18`).
         if is_entered_col {
-            let can_add_new = editable && !state.mv_formula_draft.trim().is_empty() && syntax_status.is_ok();
+            let can_add_new = editable && !state.mv.formula_draft.trim().is_empty() && syntax_status.is_ok();
             let add_reason = frozen_reason.or_else(|| (!can_add_new).then_some(tr(locale, "studio.disabled.mv_enter_formula_add")));
             if studio_full_button(
                 ui,
@@ -671,14 +671,14 @@ pub(super) fn render_mv_formula_studio(
                 .with_command_id(Some("table.setCalculatedVariable"))
                 .with_disabled_reason(add_reason),
             ) {
-                let title = unique_new_calc_title(mv, &state.mv_title_draft);
-                state.mv_draft_dirty = false;
+                let title = unique_new_calc_title(mv, &state.mv.title_draft);
+                state.mv.draft_dirty = false;
                 intents.push_engine(
                     "table.setCalculatedVariable",
                     json!({
                         "sheet_id": ds.id.as_str(),
                         "title": title,
-                        "formula": state.mv_formula_draft.trim(),
+                        "formula": state.mv.formula_draft.trim(),
                     }),
                 );
             }
@@ -690,7 +690,7 @@ pub(super) fn render_mv_formula_studio(
             ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
             let max_w = (ui.available_width() * 0.48).max(56.0);
             for (idx, var) in mv.variables.iter().enumerate() {
-                let hl = state.mv_operand_highlights.iter().find(|h| h.variable_index == idx).map(MvOperandHighlight::color32);
+                let hl = state.mv.operand_highlights.iter().find(|h| h.variable_index == idx).map(MvOperandHighlight::color32);
                 let wid = format!("inspector.mv.insert_var.{idx}");
                 let r = studio_chip(
                     ui,
@@ -701,13 +701,13 @@ pub(super) fn render_mv_formula_studio(
                         .with_disabled_reason(frozen_reason),
                 );
                 if r {
-                    if !state.mv_formula_draft.is_empty() && !state.mv_formula_draft.ends_with(['(', ' ', '+', '-', '*', '/']) {
-                        state.mv_formula_draft.push(' ');
+                    if !state.mv.formula_draft.is_empty() && !state.mv.formula_draft.ends_with(['(', ' ', '+', '-', '*', '/']) {
+                        state.mv.formula_draft.push(' ');
                     }
-                    state.mv_formula_draft.push('[');
-                    state.mv_formula_draft.push_str(&var.title);
-                    state.mv_formula_draft.push(']');
-                    state.mv_draft_dirty = true;
+                    state.mv.formula_draft.push('[');
+                    state.mv.formula_draft.push_str(&var.title);
+                    state.mv.formula_draft.push(']');
+                    state.mv.draft_dirty = true;
                 }
             }
         });
@@ -735,7 +735,7 @@ pub(super) fn render_mv_formula_studio(
         let mut open_params = json!({ "sheet_id": ds.id.as_str(), "col": active_col });
         if creating_new_col {
             let new_title =
-                if state.mv_title_draft.trim().is_empty() { unique_new_calc_title(mv, "") } else { state.mv_title_draft.trim().to_owned() };
+                if state.mv.title_draft.trim().is_empty() { unique_new_calc_title(mv, "") } else { state.mv.title_draft.trim().to_owned() };
             if let Some(obj) = open_params.as_object_mut() {
                 obj.insert(String::from("title"), json!(new_title));
             }
@@ -755,7 +755,7 @@ fn render_mv_role_and_levels_tab(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let active_col = state.mv_selected_col;
+    let active_col = state.mv.selected_col;
     let Some(var) = mv.variables.get(active_col) else {
         widgets::dim_name(ui, tr(locale, "inspector.mv.create_before_role"));
         return;
@@ -833,14 +833,14 @@ fn render_mv_role_and_levels_tab(
 
         ui.add_space(4.0);
         crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-            let mut from_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_recode_from)
+            let mut from_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.recode_from)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.mv.recode_from_hint"));
             if !editable {
                 from_edit = from_edit.interactive(false);
             }
             ui.add(from_edit);
-            let mut to_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_recode_to)
+            let mut to_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.recode_to)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.mv.recode_to_hint"));
             if !editable {
@@ -848,7 +848,7 @@ fn render_mv_role_and_levels_tab(
             }
             ui.add(to_edit);
         });
-        let can_recode = editable && !state.mv_recode_from.trim().is_empty() && !state.mv_recode_to.trim().is_empty();
+        let can_recode = editable && !state.mv.recode_from.trim().is_empty() && !state.mv.recode_to.trim().is_empty();
         let recode_reason = frozen_reason.or_else(|| (!can_recode).then_some(tr(locale, "studio.disabled.mv_enter_recode_levels")));
         if studio_full_button(
             ui,
@@ -864,7 +864,7 @@ fn render_mv_role_and_levels_tab(
             .with_disabled_reason(recode_reason),
         ) {
             let mut map = serde_json::Map::new();
-            map.insert(state.mv_recode_from.trim().to_owned(), json!(state.mv_recode_to.trim()));
+            map.insert(state.mv.recode_from.trim().to_owned(), json!(state.mv.recode_to.trim()));
             intents.push_engine("table.recodeLevels", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "mappings": map }));
         }
     }

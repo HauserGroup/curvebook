@@ -19,10 +19,10 @@ fn ensure_drill_points_cache<'a>(
     state: &'a mut TrailingStudioEguiState,
 ) -> &'a [DrillBackPointEntry] {
     let seq = app.mutation_seq();
-    let hit = state.drill_cache_key.as_ref().is_some_and(|(sid, s)| sid == &gs.id && *s == seq);
+    let hit = state.drill.cache_key.as_ref().is_some_and(|(sid, s)| sid == &gs.id && *s == seq);
     if !hit {
-        state.drill_cache_key = Some((gs.id.clone(), seq));
-        state.drill_cached_points = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas")
+        state.drill.cache_key = Some((gs.id.clone(), seq));
+        state.drill.cached_points = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas")
             .map(|scene| {
                 scene
                     .plotted_points
@@ -41,7 +41,7 @@ fn ensure_drill_points_cache<'a>(
             })
             .unwrap_or_default();
     }
-    &state.drill_cached_points
+    &state.drill.cached_points
 }
 
 pub(super) fn render_data_point_drill_back_studio(

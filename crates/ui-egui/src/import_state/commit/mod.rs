@@ -216,7 +216,7 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
             return Err(EngineError::with_code(ErrorCode::BadInput, "choose an .xlsx file path or load workbook bytes before importing"));
         };
         let outcome = app.execute_command("table.importXlsx", params)?;
-        app.egui_views.import_wizard.pending_commit = None;
+        app.egui_views.import_wizard.wizard.pending_commit = None;
         app.grid.import.open = false;
         return Ok(
             json!({ "action": "ok", "command_id": "table.importXlsx", "closed": true, "mutated": outcome.mutated, "payload": outcome.payload }),
@@ -230,14 +230,14 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
             return Err(EngineError::with_code(ErrorCode::BadInput, "enter delimited text or a CSV file path before splitting by column"));
         };
         let outcome = app.execute_command("table.importCsv", params)?;
-        app.egui_views.import_wizard.pending_commit = None;
+        app.egui_views.import_wizard.wizard.pending_commit = None;
         app.grid.import.open = false;
         return Ok(
             json!({ "action": "ok", "command_id": "table.importCsv", "closed": true, "mutated": outcome.mutated, "payload": outcome.payload }),
         );
     }
 
-    let pending_meta = app.egui_views.import_wizard.pending_commit.clone().unwrap_or_default();
+    let pending_meta = app.egui_views.import_wizard.wizard.pending_commit.clone().unwrap_or_default();
     let result = app.execute_atomic_group(|app| {
         let (target_id, primary_cmd, primary_outcome) = {
             let doc = app.document();
@@ -331,7 +331,7 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
         Ok::<(String, curvebook_engine::CommandOutcome), EngineError>((primary_cmd, primary_outcome))
     })?;
 
-    app.egui_views.import_wizard.pending_commit = None;
+    app.egui_views.import_wizard.wizard.pending_commit = None;
     app.grid.import.open = false;
     Ok(json!({ "action": "ok", "command_id": result.0, "closed": true, "mutated": result.1.mutated, "payload": result.1.payload }))
 }

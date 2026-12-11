@@ -11,14 +11,14 @@ use crate::i18n::tr;
 use crate::import_state::{ImportState, encoding_display_label, resolve_unstack_value_col};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::{ImportModalCtx, ImportWizardEguiState, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, choice_pill};
+use super::super::{ImportModalCtx, ImportWizardPipelineDraft, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, choice_pill};
 use super::commit::parse_opt_window;
 use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
 
 pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     let app = cx.app;
     let tokens = cx.tokens;
-    let state = &mut *cx.state;
+    let state = &mut cx.state.wizard;
     let meta = &mut *cx.meta;
     let prepared = prepare_wizard_import_preview_cached(ui.ctx(), app, &cx.wiz, state);
     state.parse_error.clone_from(&prepared.parse_error);
@@ -50,7 +50,7 @@ pub(super) fn render_step_preview(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
 pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     let app = cx.app;
     let tokens = cx.tokens;
-    let state = &mut *cx.state;
+    let state = &mut cx.state.wizard;
     let wiz = &mut cx.wiz;
     let meta = &mut *cx.meta;
     let mut dirty = false;
@@ -339,7 +339,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     let app = cx.app;
     let tokens = cx.tokens;
-    let state = &mut *cx.state;
+    let state = &mut cx.state.wizard;
     let wiz = &mut cx.wiz;
     let meta = &mut *cx.meta;
     let mut dirty = false;
@@ -503,7 +503,7 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
 
 pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     let tokens = cx.tokens;
-    let state = &mut *cx.state;
+    let state = &mut cx.state.wizard;
     let wiz = &mut cx.wiz;
     let meta = &mut *cx.meta;
     let mut dirty = false;
@@ -600,7 +600,7 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     });
 }
 
-fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportState) {
+fn save_wizard_preset(state: &mut ImportWizardPipelineDraft, wiz: &ImportState) {
     state.saved_preset = Some(ImportWizardSavedPreset {
         delimiter: wiz.delimiter,
         decimal_separator: wiz.decimal_separator,
@@ -628,7 +628,7 @@ fn save_wizard_preset(state: &mut ImportWizardEguiState, wiz: &ImportState) {
     state.preset_saved_feedback = true;
 }
 
-fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportState) {
+fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: &mut ImportState) {
     state.saved_preset = None;
     state.preset_saved_feedback = false;
     state.missing_tokens_draft = String::from("NA, NaN, .");
@@ -662,7 +662,7 @@ fn reset_wizard_defaults(state: &mut ImportWizardEguiState, wiz: &mut ImportStat
     };
 }
 
-pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
+pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) {
     let col = state.split_filter_col_draft.trim().parse::<usize>().unwrap_or(0);
     match state.split_filter_mode {
         WizardColumnSplitMode::None => {
@@ -682,7 +682,7 @@ pub(in crate::egui_shell::import_wizard) fn sync_column_split_from_drafts(wiz: &
     }
 }
 
-pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardEguiState) {
+pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &ImportWizardPipelineDraft) {
     wiz.filter.row_window = parse_opt_window(&state.row_start_draft, &state.row_end_draft);
     if wiz.filter.unstack_group_column.is_none() {
         wiz.filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);

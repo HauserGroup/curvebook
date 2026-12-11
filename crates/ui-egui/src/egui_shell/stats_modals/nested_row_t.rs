@@ -6,7 +6,6 @@ use curvebook_doc::{
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
-use crate::UiApp;
 use crate::dialogs_canvas::toggle_sorted_col;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r4_row_t_lognormal_mode};
@@ -26,17 +25,16 @@ use super::linear_regression::{render_linear_regression_design, render_simple_lo
 
 pub(super) fn render_misc_stats_design(
     ui: &mut Ui,
-    app: &UiApp,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     spec: &AnalysisSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
     let doc = app.document();
     match &spec.kind {
         AnalysisKind::NestedComparison(n) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("Nested Model Structure");
             if let Some(val) = form.radio_grid(
                 [
@@ -55,16 +53,16 @@ pub(super) fn render_misc_stats_design(
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
         AnalysisKind::MultipleRowTTests(m) => {
-            render_row_t_design(ui, app, spec, m, tokens, meta, intents);
+            render_row_t_design(ui, rcx, spec, m);
         }
         AnalysisKind::DescriptiveStats(d) => {
-            render_descriptive_design(ui, app, state, doc, spec, d, tokens, meta, intents);
+            render_descriptive_design(ui, rcx, state, spec, d);
         }
         AnalysisKind::OutlierDetection(out) => {
-            render_outlier_design(ui, doc, spec, out, tokens, meta, intents);
+            render_outlier_design(ui, doc, spec, out, tokens, rcx.meta, rcx.intents);
         }
         AnalysisKind::BlandAltman(ba) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("Bland-Altman Comparison");
             if let Some(pct) = form.radio_grid(
                 [
@@ -81,10 +79,10 @@ pub(super) fn render_misc_stats_design(
             }
         }
         AnalysisKind::PValueStack(ps) => {
-            render_pvalue_stack_design(ui, doc, spec, ps, tokens, meta, intents);
+            render_pvalue_stack_design(ui, doc, spec, ps, tokens, rcx.meta, rcx.intents);
         }
         AnalysisKind::LeveneTest(lt) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("Deviations measured from each group's");
             if let Some(center) = form.radio_grid(
                 [
@@ -102,31 +100,31 @@ pub(super) fn render_misc_stats_design(
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
         AnalysisKind::FrequencyDistribution(fd) => {
-            render_frequency_distribution_design(ui, app, state, spec, fd, tokens, meta, intents);
+            render_frequency_distribution_design(ui, rcx, state, spec, fd);
         }
         AnalysisKind::Manova(ms) => {
-            render_manova_design(ui, doc, spec, ms, tokens, meta, intents);
+            render_manova_design(ui, doc, spec, ms, tokens, rcx.meta, rcx.intents);
         }
         AnalysisKind::CompetingRisks(cr) => {
-            render_competing_risks_design(ui, doc, spec, cr, tokens, meta, intents);
+            render_competing_risks_design(ui, doc, spec, cr, tokens, rcx.meta, rcx.intents);
         }
         AnalysisKind::CochranMantelHaenszel(cmh) => {
-            render_cmh_design(ui, spec, cmh, tokens, meta, intents);
+            render_cmh_design(ui, spec, cmh, tokens, rcx.meta, rcx.intents);
         }
         AnalysisKind::LinearRegression(lin) => {
-            render_linear_regression_design(ui, app, state, spec, lin, tokens, meta, intents);
+            render_linear_regression_design(ui, rcx, state, spec, lin);
         }
         AnalysisKind::SimpleLogisticRegression(sl) => {
-            render_simple_logistic_design(ui, app, state, spec, sl, tokens, meta, intents);
+            render_simple_logistic_design(ui, rcx, state, spec, sl);
         }
         AnalysisKind::FitSplineLowess(sp) => {
-            render_spline_lowess_design(ui, doc, spec, sp, tokens, meta, intents);
+            render_spline_lowess_design(ui, doc, spec, sp, tokens, rcx.meta, rcx.intents);
         }
         AnalysisKind::AreaUnderCurve(auc) => {
-            render_area_under_curve_design(ui, app, state, spec, auc, tokens, meta, intents);
+            render_area_under_curve_design(ui, rcx, state, spec, auc);
         }
         AnalysisKind::PassingBablok(pb) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("Method Comparison Columns (X Reference vs Y Candidate)");
             let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
             for (idx, t) in titles.iter().enumerate() {
@@ -150,7 +148,7 @@ pub(super) fn render_misc_stats_design(
             }
         }
         AnalysisKind::RocCurve(r) => {
-            let mut form = FormCtx::modal(ui, tokens, meta);
+            let (mut form, intents) = rcx.split_form(ui);
             form.section_title("ROC AUC Confidence Interval Estimator");
             if let Some(method) = form.radio_grid(
                 [
@@ -168,24 +166,19 @@ pub(super) fn render_misc_stats_design(
             }
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
-        AnalysisKind::Ancova(anc) => render_ancova_design(ui, app, spec, anc, tokens, meta, intents),
-        AnalysisKind::CurveCalculus(cc) => render_curve_calculus_design(ui, app, state, spec, cc, tokens, meta, intents),
-        AnalysisKind::RowStatistics(rs) => render_row_statistics_design(ui, doc, spec, rs, tokens, meta, intents),
-        AnalysisKind::FractionOfTotal(fot) => render_fraction_of_total_design(ui, doc, spec, fot, tokens, meta, intents),
-        _ => render_dataset_checklist(ui, doc, spec, tokens, meta, intents),
+        AnalysisKind::Ancova(anc) => render_ancova_design(ui, rcx, spec, anc),
+        AnalysisKind::CurveCalculus(cc) => render_curve_calculus_design(ui, rcx, state, spec, cc),
+        AnalysisKind::RowStatistics(rs) => render_row_statistics_design(ui, doc, spec, rs, tokens, rcx.meta, rcx.intents),
+        AnalysisKind::FractionOfTotal(fot) => render_fraction_of_total_design(ui, doc, spec, fot, tokens, rcx.meta, rcx.intents),
+        _ => render_dataset_checklist(ui, doc, spec, tokens, rcx.meta, rcx.intents),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_ancova_design(
-    ui: &mut Ui,
-    app: &UiApp,
-    spec: &AnalysisSpec,
-    anc: &curvebook_doc::AncovaSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_ancova_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, anc: &curvebook_doc::AncovaSpec) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let doc = app.document();
     let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
@@ -343,16 +336,11 @@ fn render_pvalue_stack_design(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_row_t_design(
-    ui: &mut Ui,
-    app: &UiApp,
-    spec: &AnalysisSpec,
-    m: &curvebook_doc::MultipleRowTestsSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, m: &curvebook_doc::MultipleRowTestsSpec) {
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
     let locale = normalize_locale(&app.locale);
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title("Row-Wise Comparison Test");
