@@ -86,6 +86,10 @@ Substrings flag harmless names, and a rule written for one kind of text breaks a
 A literal pattern in the scanner's source (or a process search's command line) is found by the scan.
 *In CurveBook:* `xtask/src/secrets.rs` assembles its PEM markers with `concat!`; do the same for any new self-referential pattern.
 
+**Never mask CLI exit codes before publishing or attesting artifacts.**
+Swallowing a non-zero status from a preflight check (such as `gh release view ... || true`) fails open and lets a broken or duplicate release proceed to signing or attestation (`CB-313`).
+*In CurveBook:* `.github/workflows/release.yml` distinguishes explicit "not found" states from transport or auth errors; check exit codes and error messages separately in release and CI scripts.
+
 ---
 
 ## Testing
@@ -261,6 +265,10 @@ Command lines have OS length limits (notably on Windows) and some launchers mang
 **Children of the windowed app must not open console windows.**
 On Windows each console subprocess started from a GUI process flashes a window unless told not to.
 *In CurveBook:* `ProcessCommand::spawn_child` and the Windows process-tree killer in `crates/platform/src/process.rs` set `WINDOWS_CREATE_NEW_PROCESS_GROUP | WINDOWS_CREATE_NO_WINDOW` (`0x0800_0000`, landed in `R8.13`), covering the desktop app's `powershell` helpers for clipboard, printer, and viewer integration (`crates/ui-egui/src/os_integration.rs`); preserve `CREATE_NO_WINDOW` and check the desktop app, not only the CLI, after adding any new Windows subprocess path.
+
+**PowerShell launches Windows GUI-subsystem binaries asynchronously unless told to wait.**
+Invoking a GUI-subsystem `.exe` directly in PowerShell returns immediately with an unreliable `$LASTEXITCODE`, hiding startup crashes and smoke-test failures (`CB-276`).
+*In CurveBook:* [`packaging/windows/smoke-test.ps1`](../packaging/windows/smoke-test.ps1) and `packaging/windows/package.ps1` wait explicitly (`Start-Process -Wait -PassThru` or piped output capture) and check the captured exit code; follow the same pattern for any Windows packaging or test script that invokes `curvebook.exe`.
 
 **"Not found" from spawn does not always mean the program is missing.**
 The same error is returned when a script's interpreter is missing.
