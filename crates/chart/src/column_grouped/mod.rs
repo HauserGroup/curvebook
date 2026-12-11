@@ -29,8 +29,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks, estimate_y_preview_span,
-    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
+    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -145,7 +146,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         })
         .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
-    let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let bracket_margin_pt = if active_bracket_est == 0 {
+        0.0
+    } else if legacy_v1 {
+        ((active_bracket_est.min(4) as f64) * 16.0).min(64.0)
+    } else {
+        let raw: f64 = match active_bracket_est {
+            1 => 14.0,
+            2 => 24.0,
+            3 => 36.0,
+            _ => 50.0,
+        };
+        raw.min((scene.height_pt * 0.22).max(28.0))
+    };
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
@@ -171,7 +186,11 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
 
     let include_zero_y = items.iter().any(|it| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
-    let bracket_headroom = if active_bracket_est > 0 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.05 };
+    let bracket_headroom = if active_bracket_est > 0 {
+        if legacy_v1 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.06 }
+    } else {
+        0.05
+    };
     let headroom =
         if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
@@ -188,6 +207,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         &y_preview_ticks,
         typography,
     );
+    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
+    if cat_x_extra_bottom > 0.0 {
+        configure_plot_rect_for_y_ticks_with_bottom(
+            graph,
+            Some(doc),
+            scene,
+            has_y2,
+            bracket_margin_pt + cld_margin_pt,
+            cat_x_extra_bottom,
+            legend_reserve,
+            None,
+            &y_preview_ticks,
+            typography,
+        );
+    }
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);
