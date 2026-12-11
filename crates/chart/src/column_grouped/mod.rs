@@ -29,8 +29,9 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks, estimate_y_preview_span,
-    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
+    configure_plot_rect_for_y_ticks_with_bottom, estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis,
+    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -188,6 +189,21 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         &y_preview_ticks,
         typography,
     );
+    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, &tick_positions, typography);
+    if cat_x_extra_bottom > 0.0 {
+        configure_plot_rect_for_y_ticks_with_bottom(
+            graph,
+            Some(doc),
+            scene,
+            has_y2,
+            bracket_margin_pt + cld_margin_pt,
+            cat_x_extra_bottom,
+            legend_reserve,
+            None,
+            &y_preview_ticks,
+            typography,
+        );
+    }
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);

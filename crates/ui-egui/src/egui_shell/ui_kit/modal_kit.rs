@@ -353,6 +353,52 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
+    let mut ignored = false;
+    show_scrolled_modal_inner(ctx, meta, cfg, None, &mut ignored, shared, header_extra, body_fn, footer_fn)
+}
+
+/// Variant of [`show_scrolled_modal`] that renders the standard top-right `×` dismiss icon button
+/// alongside the modal title and returns `(ModalCaptureReport, close_clicked)`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::egui_shell) fn show_scrolled_modal_with_close<S, H, B, F>(
+    ctx: &Context,
+    meta: &mut FrameInspectMeta,
+    cfg: ScrolledModalCfg<'_>,
+    close_widget_id: &str,
+    close_label: &str,
+    shared: &mut S,
+    header_extra: H,
+    body_fn: B,
+    footer_fn: F,
+) -> (ModalCaptureReport, bool)
+where
+    H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+{
+    let mut close_clicked = false;
+    let report =
+        show_scrolled_modal_inner(ctx, meta, cfg, Some((close_widget_id, close_label)), &mut close_clicked, shared, header_extra, body_fn, footer_fn);
+    (report, close_clicked)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_scrolled_modal_inner<S, H, B, F>(
+    ctx: &Context,
+    meta: &mut FrameInspectMeta,
+    cfg: ScrolledModalCfg<'_>,
+    close_btn: Option<(&str, &str)>,
+    close_clicked: &mut bool,
+    shared: &mut S,
+    header_extra: H,
+    body_fn: B,
+    footer_fn: F,
+) -> ModalCaptureReport
+where
+    H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+{
     #[allow(clippy::cast_possible_truncation)]
     let frame = egui::Frame::window(&ctx.global_style())
         .fill(cfg.tokens.panel_bg)
@@ -366,7 +412,64 @@ where
         ui.set_max_height(cfg.max_h);
         apply_platform_scroll_style(ui, cfg.tokens);
 
-        ui.label(egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong));
+        if let Some((close_wid, close_lbl)) = close_btn {
+            ui.horizontal(|ui| {
+                ui.set_width(cfg.inner_w);
+                ui.label(
+                    egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong),
+                );
+                let close_dim = cfg.tokens.metrics.min_hit_target_pt;
+                let spacer = (ui.available_width() - close_dim).max(cfg.tokens.metrics.space_sm);
+                ui.add_space(spacer);
+                let (close_rect, close_resp) = ui.allocate_exact_size(egui::Vec2::splat(close_dim), egui::Sense::click());
+                if close_resp.hovered() || close_resp.has_focus() {
+                    let border =
+                        if close_resp.has_focus() { Stroke::new(cfg.tokens.metrics.stroke_focus_pt, cfg.tokens.focus_ring) } else { Stroke::NONE };
+                    ui.painter().rect(
+                        close_rect,
+                        CornerRadius::same(cfg.tokens.metrics.radius_md),
+                        cfg.tokens.hover_bg,
+                        border,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let fg = if close_resp.hovered() { cfg.tokens.text_primary } else { cfg.tokens.text_muted };
+                crate::egui_shell::icons::paint_icon_at(
+                    ui.painter(),
+                    close_rect.center(),
+                    crate::egui_shell::icons::ICON_INLINE_PT,
+                    crate::egui_shell::icons::IconId::X,
+                    crate::egui_shell::icons::IconWeight::Regular,
+                    fg,
+                );
+                let close_a11y = close_lbl.to_owned();
+                close_resp.widget_info(move || WidgetInfo::labeled(Role::Button, true, close_a11y.clone()));
+                record_if_visible(
+                    ui,
+                    &close_resp,
+                    meta,
+                    FrameInspectEntryInput {
+                        widget_id: close_wid,
+                        role: "button",
+                        label: close_lbl,
+                        command_id: None,
+                        value: None,
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer: ZLayer::ModalDialog,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if close_resp.clicked() {
+                    *close_clicked = true;
+                }
+            });
+        } else {
+            ui.label(
+                egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong),
+            );
+        }
         ui.add_space(cfg.tokens.metrics.space_md);
         header_extra(ui, meta, shared);
         ui.add_space(cfg.tokens.metrics.space_lg);

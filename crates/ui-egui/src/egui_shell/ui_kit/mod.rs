@@ -73,7 +73,7 @@ pub(in crate::egui_shell) use modal_kit::{AnalysisParamFooterAction, AnalysisPar
 pub(crate) use modal_kit::{LinkButtonSpec, link_button};
 pub(super) use modal_kit::{
     ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke, record_if_visible, record_modal_input,
-    record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal, underline_tab_button,
+    record_modal_text, record_visible_viewport, record_widget, show_scrolled_modal, show_scrolled_modal_with_close, underline_tab_button,
 };
 
 pub(in crate::egui_shell) use surfaces::{

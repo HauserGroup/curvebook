@@ -13,7 +13,7 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, button, settings_card, show_scrolled_modal};
+use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, button, settings_card, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
@@ -124,8 +124,9 @@ pub(super) fn render_export_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
+    let close_lbl = tr(locale, "btn.close");
     let wants_kb_before = ctx.egui_wants_keyboard_input();
-    let capture = show_scrolled_modal(
+    let (capture, close_clicked) = show_scrolled_modal_with_close(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -140,6 +141,8 @@ pub(super) fn render_export_modal(
             body_max_h: (max_h - 108.0).max(100.0),
             footer_separator: true,
         },
+        "dialog.export_figure.close",
+        close_lbl,
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
@@ -209,6 +212,10 @@ pub(super) fn render_export_modal(
             );
         },
     );
+
+    if close_clicked {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    }
 
     let ef = &app.canvas_dialogs.export_figure;
     let is_vector = ef.format.is_vector();
@@ -367,14 +374,15 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
         ui.add_space(tokens.metrics.space_xs);
     }
 
+    let sheet_title = crate::egui_shell::doc_sheet_title(app.document(), sheet_id).unwrap_or_else(|| sheet_id.as_str());
     let target_kind_lbl = if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
         format!("{}: {}", tr(locale, "export.scope.selected"), selected_renderables.len())
     } else if is_layout {
-        format!("Target Layout Sheet: {}", sheet_id.as_str())
+        format!("Target Layout Sheet: {sheet_title}")
     } else if is_graph {
-        format!("Target Graph Sheet: {}", sheet_id.as_str())
+        format!("Target Graph Sheet: {sheet_title}")
     } else {
-        format!("Target Sheet ({}) is not exportable as figure/layout", sheet_id.as_str())
+        format!("Target Sheet ({sheet_title}) is not exportable as figure/layout")
     };
     ui.label(egui::RichText::new(target_kind_lbl).color(tokens.text_muted));
     ui.add_space(tokens.metrics.space_sm);
@@ -553,7 +561,7 @@ fn render_export_dimensions_section(
                 .inner_margin(egui::Margin::same(tokens.metrics.space_xxs as i8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
+                        ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
                         for mm in [85.0_f64, 114.0_f64, 174.0_f64] {
                             if export_toggle_button(
                                 ui,

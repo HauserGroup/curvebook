@@ -896,6 +896,11 @@ fn render_navigator_row(
     paint_row_badges(ui.painter(), rect, line1_y, entry, tokens, &app.locale);
 
     if show_two_line && let Some(sub) = entry.subtitle.as_deref() {
+        let sub_localized: std::borrow::Cow<'_, str> = if let Some(rest) = sub.strip_prefix("From ") {
+            std::borrow::Cow::Owned(format!("{} {rest}", tr(&app.locale, "nav.origin_badge_prefix")))
+        } else {
+            std::borrow::Cow::Borrowed(sub)
+        };
         let sub_max_w = (rect.right() - x_cur - tokens.metrics.space_sm).max(20.0);
         let sub_fg = if !enabled {
             tokens.text_disabled
@@ -906,7 +911,7 @@ fn render_navigator_row(
         };
         let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
             ui.painter(),
-            sub,
+            &sub_localized,
             FontId::proportional(tokens.metrics.font_ui_small_pt),
             sub_fg,
             sub_max_w,

@@ -140,7 +140,8 @@ pub(crate) fn compile_layout_scene_with_typography(
     }
 
     if layout.spec.align_plot_origins {
-        align_placed_panel_origins(&mut panels, &compiled_graphs);
+        let legacy_v1 = is_legacy_v1_layout(layout, doc);
+        align_placed_panel_origins(&mut panels, &compiled_graphs, legacy_v1);
     }
 
     let mut extra_table_work: usize = 0;
@@ -226,8 +227,29 @@ pub(crate) fn compile_layout_scene_with_typography(
     Ok(scene)
 }
 
+/// Returns `true` only when the document or all live-graph panels in `layout` explicitly use
+/// `FigureStyleProfile::LegacyV1` (so `UnifiedV1` graphs with `doc.figure_style == None` get modern
+/// row alignment while `LegacyV1` golden fixtures stay bit-identical).
+fn is_legacy_v1_layout(layout: &LayoutSheet, doc: &ProjectDocument) -> bool {
+    if let Some(proj_style) = &doc.figure_style {
+        return matches!(proj_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    }
+    let mut saw_graph = false;
+    for item in &layout.spec.items {
+        if let LayoutItem::LiveGraph { graph_sheet_id, .. } = item
+            && let Some(gs) = doc.graph_sheet(graph_sheet_id)
+        {
+            saw_graph = true;
+            if !matches!(gs.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+                return false;
+            }
+        }
+    }
+    saw_graph
+}
+
 /// Align inner `plot_rect_pt` origins across panels sharing a layout column (X) or layout row (Y).
-fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[CompiledGraphEntry]) {
+fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[CompiledGraphEntry], legacy_v1: bool) {
     let sub_scene_of = |panel: &PlacedPanel| -> Option<&ChartScene> {
         panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref())
     };
@@ -256,14 +278,25 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
         let peers: Vec<usize> =
             (0..panels.len()).filter(|&j| sub_scene_of(&panels[j]).is_some() && (panels[j].bounds.y - by_i).abs() <= 16.0).collect();
         if peers.len() >= 2 {
-            let max_origin_y = peers
-                .iter()
-                .filter_map(|&j| sub_scene_of(&panels[j]).map(|s| panels[j].bounds.y + panels[j].scale * s.plot_rect_pt.y))
-                .fold(by_i + panels[i].scale * sub_i.plot_rect_pt.y, f64::max);
-            row_targets[i] = Some(max_origin_y);
-            let avail_bot = (panels[i].bounds.bottom() - max_origin_y).max(8.0);
-            let span_bot = (sub_i.height_pt - sub_i.plot_rect_pt.y).max(1.0);
-            panels[i].scale = panels[i].scale.min(avail_bot / span_bot).max(0.05);
+            if legacy_v1 {
+                let max_origin_y = peers
+                    .iter()
+                    .filter_map(|&j| sub_scene_of(&panels[j]).map(|s| panels[j].bounds.y + panels[j].scale * s.plot_rect_pt.y))
+                    .fold(by_i + panels[i].scale * sub_i.plot_rect_pt.y, f64::max);
+                row_targets[i] = Some(max_origin_y);
+                let avail_bot = (panels[i].bounds.bottom() - max_origin_y).max(8.0);
+                let span_bot = (sub_i.height_pt - sub_i.plot_rect_pt.y).max(1.0);
+                panels[i].scale = panels[i].scale.min(avail_bot / span_bot).max(0.05);
+            } else {
+                // Align Cartesian plot baselines (`plot_rect_pt.bottom()`, i.e. the X-axis origin)
+                // across panels sharing a layout row using available vertical slack without
+                // shrinking sibling panel scales or dropping titles far below their A/B badges.
+                let min_origin_bottom = peers
+                    .iter()
+                    .filter_map(|&j| sub_scene_of(&panels[j]).map(|s| panels[j].bounds.y + panels[j].scale * s.plot_rect_pt.bottom()))
+                    .fold(by_i + panels[i].scale * sub_i.plot_rect_pt.bottom(), f64::min);
+                row_targets[i] = Some(min_origin_bottom);
+            }
         }
     }
 
@@ -273,7 +306,12 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
             panel.tx = target_x - panel.scale * sub.plot_rect_pt.x;
         }
         if let Some(target_y) = row_targets.get(i).copied().flatten() {
-            panel.ty = target_y - panel.scale * sub.plot_rect_pt.y;
+            panel.ty = if legacy_v1 {
+                target_y - panel.scale * sub.plot_rect_pt.y
+            } else {
+                let max_ty = (panel.bounds.bottom() - panel.scale * sub.height_pt).max(panel.bounds.y);
+                crate::clamp_f64_safe(target_y - panel.scale * sub.plot_rect_pt.bottom(), panel.bounds.y, max_ty)
+            };
         }
     }
 }

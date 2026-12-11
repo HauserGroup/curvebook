@@ -104,8 +104,8 @@ pub(super) fn compile_survival(
                 .iter()
                 .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt)
                 .fold(0.0_f64, f64::max);
-            // Right-aligned at `r.x - 6.0`; reserve +10.0 pt total (6 pt gap + 4 pt canvas breathing room).
-            (0.0, heading_w.max(max_cohort_w) + 10.0)
+            // Right-aligned at `r.x - 12.0`; reserve +16.0 pt total (12 pt gap + 4 pt canvas breathing room).
+            (0.0, heading_w.max(max_cohort_w) + 16.0)
         }
     } else {
         (0.0, 0.0)
@@ -1011,10 +1011,12 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
 }
 
 fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCurveData], x_axis: &SegmentedAxis, style: &crate::ResolvedFigureStyle) {
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let label_right_x = if legacy_v1 { r.x - 6.0 } else { r.x - 12.0 };
     let top_y = r.bottom() + 40.0;
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: parse_markup("<b>Number at risk</b>"),
-        anchor_pt: PointPt::new(r.x - 6.0, top_y),
+        anchor_pt: PointPt::new(label_right_x, top_y),
         anchor: TextAnchor::End,
         font_size_pt: style.survival_nar_pt,
         rotation_deg: 0.0,
@@ -1035,11 +1037,24 @@ fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCur
         }
     }
 
+    if !legacy_v1 {
+        for &(t_val, x_pt) in &tick_points {
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: RichText::plain(format_point_value(t_val)),
+                anchor_pt: PointPt::new(x_pt, top_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: style.survival_nar_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::rgb(70, 76, 84),
+            }));
+        }
+    }
+
     for (idx, cohort) in cohorts.iter().enumerate() {
         let row_y = top_y + 13.0 + (idx as f64) * 12.5;
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(cohort.label.clone()),
-            anchor_pt: PointPt::new(r.x - 6.0, row_y),
+            anchor_pt: PointPt::new(label_right_x, row_y),
             anchor: TextAnchor::End,
             font_size_pt: style.survival_nar_pt,
             rotation_deg: 0.0,

@@ -1887,7 +1887,7 @@ fn render_footer_trailing_controls(
                         icon: None,
                         a11y_label: None,
                         tooltip: tr_or_fallback(&app.locale, "status.gallery.zoom_fit.tip", "Fit gallery cards to stage width"),
-                        max_w: 44.0,
+                        max_w: 84.0,
                         min_w: 36.0,
                         monospace: false,
                         selected: false,
@@ -2002,7 +2002,7 @@ fn render_footer_trailing_controls(
                         icon: None,
                         a11y_label: None,
                         tooltip: "Fit canvas to viewport (ui.zoom.fitSheet)",
-                        max_w: 44.0,
+                        max_w: 84.0,
                         min_w: 36.0,
                         monospace: false,
                         selected: flags.fit_zoom_active,
@@ -2113,15 +2113,16 @@ fn render_footer_trailing_controls(
         // 9. Rulers toggle (`ui.rulers.toggle`, graph and layout only)
         if flags.show_rulers && !flags.collapse.hide_rulers {
             let rulers_on = app.canvas_dialogs.rulers_visible;
+            let rulers_lbl = tr(&app.locale, "toolbar.rulers");
             if draw_footer_chip(
                 ui,
                 ctx_in.tokens,
                 FooterChipSpec {
-                    label: "Rulers",
+                    label: rulers_lbl,
                     icon: Some(IconId::Ruler),
-                    a11y_label: Some("Rulers"),
+                    a11y_label: Some(rulers_lbl),
                     tooltip: "Toggle page rulers & margin guides",
-                    max_w: 70.0,
+                    max_w: 88.0,
                     min_w: 26.0,
                     monospace: false,
                     selected: rulers_on,

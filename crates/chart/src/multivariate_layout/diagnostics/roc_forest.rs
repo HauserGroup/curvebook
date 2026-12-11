@@ -26,6 +26,12 @@ use crate::xy::is_log_like;
 
 // 2d. ROC Curve (Sensitivity vs 1-Specificity + Diagonal + AUC)
 
+fn roc_axis_scale_factor(axis: &curvebook_doc::AxisSpec) -> f64 {
+    let seg_max = axis.segments.first().and_then(|s| s.max);
+    let title_low = axis.title.to_ascii_lowercase();
+    if seg_max.is_some_and(|m| m > 1.5) || title_low.contains('%') || title_low.contains("percent") { 100.0 } else { 1.0 }
+}
+
 pub(in crate::multivariate_layout) fn compile_roc_curve(
     graph: &GraphSheet,
     doc: &ProjectDocument,
@@ -37,11 +43,13 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     };
 
     let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", true);
-    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default(), typography);
+    let x_scale = roc_axis_scale_factor(&frame_graph.spec.x_axis);
+    let y_scale = roc_axis_scale_factor(&frame_graph.spec.y_axis);
+    let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, x_scale), (0.0, y_scale), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
     if let (Some((_, x0)), Some((_, y0)), Some((_, x1)), Some((_, y1))) =
-        (x_axis.map_value(0.0), y_axis.map_value(0.0), x_axis.map_value(1.0), y_axis.map_value(1.0))
+        (x_axis.map_value(0.0), y_axis.map_value(0.0), x_axis.map_value(x_scale), y_axis.map_value(y_scale))
     {
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::line(PointPt::new(x0, y0), PointPt::new(x1, y1)),
@@ -58,7 +66,7 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(
     let mut last_px = r.right();
     for &(fpr, tpr) in &points {
         let (Some((_, px)), Some((_, py))) =
-            (x_axis.map_value(crate::clamp_f64_safe(fpr, 0.0, 1.0)), y_axis.map_value(crate::clamp_f64_safe(tpr, 0.0, 1.0)))
+            (x_axis.map_value(crate::clamp_f64_safe(fpr, 0.0, 1.0) * x_scale), y_axis.map_value(crate::clamp_f64_safe(tpr, 0.0, 1.0) * y_scale))
         else {
             continue;
         };
