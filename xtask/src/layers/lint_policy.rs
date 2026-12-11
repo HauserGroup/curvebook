@@ -19,8 +19,17 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("xtask", "docs_site"),
 ];
 
-const LEGACY_INDEXING_ALLOWLIST: &[&str] =
-    &["crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/text", "crates/ui-egui", "crates/testkit", "xtask"];
+const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
+    "crates/stats",
+    "crates/fit",
+    "crates/transform",
+    "crates/chart",
+    "crates/text",
+    "crates/ui-egui",
+    "crates/testkit",
+    "tools/interop-corpus",
+    "xtask",
+];
 const DOC_SCREENSHOTS_REL: &str = "crates/ui-egui/examples/doc_screenshots.rs";
 
 fn is_banned_test_stem(stem: &str) -> bool {
@@ -126,7 +135,7 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
 
 pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
     let mut pkg_dirs = Vec::new();
-    for group in ["crates", "apps"] {
+    for group in ["crates", "apps", "tools"] {
         let dir = root.join(group);
         if is_real_dir(&dir)
             && let Ok(entries) = read_dir_paths_sorted(&dir)
@@ -216,7 +225,7 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
     if !has_string_slice_deny {
         push_hyg(violations, "Cargo.toml", 1, "lint-policy", "string_slice = \"deny\"");
     }
-    for group in ["crates", "apps"] {
+    for group in ["crates", "apps", "tools"] {
         let group_dir = root.join(group);
         let Ok(meta) = std::fs::symlink_metadata(&group_dir) else { continue };
         if meta.file_type().is_symlink() {
@@ -243,7 +252,8 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
     }
     let files = cache.files.clone();
     for rel in files {
-        let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/")) && rel.contains("/src/") || rel.starts_with("xtask/src/");
+        let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/") || rel.starts_with("tools/")) && rel.contains("/src/")
+            || rel.starts_with("xtask/src/");
         if !in_any && rel != DOC_SCREENSHOTS_REL {
             continue;
         }

@@ -7,9 +7,9 @@ use super::profile::{
     CandidateStructure, ConformanceReport, DeclaredCoverage, DialectProfile, FeatureOutcome, StaticFeatureCoverage,
     check_conformance_with_warned_gaps, verify_static_coverage_table,
 };
-use crate::interop_corpus::observe::observe_pzfx_bytes;
-use crate::interop_corpus::report::{AnalysisClassDiagnosticSummary, CorpusRunSummary, format_map};
-use crate::interop_corpus::{MIN_CONFORMANCE_FILES, MIN_CONFORMANCE_SOURCES, bump_count, bump_key};
+use crate::observe::observe_pzfx_bytes;
+use crate::report::{AnalysisClassDiagnosticSummary, CorpusRunSummary, format_map};
+use crate::{MIN_CONFORMANCE_FILES, MIN_CONFORMANCE_SOURCES, bump_count, bump_key};
 
 fn fold_conformance_report(
     conf: &ConformanceReport,
@@ -33,7 +33,7 @@ fn fold_conformance_report(
     }
 }
 
-pub(in crate::interop_corpus) fn evaluate_pzfx_corpus_conformance(
+pub(crate) fn evaluate_pzfx_corpus_conformance(
     pzfx_profile: &DialectProfile,
     reexported_candidates: &[(CandidateStructure, BTreeSet<String>)],
     out: &mut PzfxConformanceSummary,
@@ -410,7 +410,7 @@ pub(super) fn format_error_class(err: &curvebook_format::FormatError) -> &'stati
     }
 }
 
-pub(in crate::interop_corpus) fn check_verified_design_gates(
+pub(crate) fn check_verified_design_gates(
     diagnostics: &BTreeMap<String, AnalysisClassDiagnosticSummary>,
     verified_designs: &[curvebook_format::VerifiedAnalysisDesign],
     failures: &mut Vec<String>,
@@ -466,7 +466,7 @@ pub(in crate::interop_corpus) fn check_verified_design_gates(
     }
 }
 
-pub(in crate::interop_corpus) fn enforce_strict_gates(summary: &CorpusRunSummary) -> Result<(), String> {
+pub(crate) fn enforce_strict_gates(summary: &CorpusRunSummary) -> Result<(), String> {
     let mut failures = Vec::new();
     if !summary.provenance_present {
         failures.push(String::from("provenance.tsv is missing"));

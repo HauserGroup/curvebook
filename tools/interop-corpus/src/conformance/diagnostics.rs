@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::pipeline::{class_mapping_status, classify_blocking_option};
-use crate::interop_corpus::observe::ObservedArchiveCache;
-use crate::interop_corpus::report::{AnalysisClassDiagnosticSummary, EnginePipelineSummary};
-use crate::interop_corpus::{bump_count, bump_key, merge_counts};
+use crate::observe::ObservedArchiveCache;
+use crate::report::{AnalysisClassDiagnosticSummary, EnginePipelineSummary};
+use crate::{bump_count, bump_key, merge_counts};
 
-pub(in crate::interop_corpus) fn resolve_transform_output_dataset_indices(
+pub(crate) fn resolve_transform_output_dataset_indices(
     sheet_obj: &serde_json::Map<String, Value>,
     source_uid: Option<&str>,
     selected_data_sets: &[usize],

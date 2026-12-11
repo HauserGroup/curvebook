@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
-use crate::rust_lex::{RustLexer, blank_comments_and_literals, find_fn_body_braces, find_matching_delim, is_ident_byte, mask_cfg_test_items};
+use crate::rust_lex::{
+    RustLexer, Tok, TokKind, blank_comments_and_literals, find_fn_body_braces, find_matching_delim, is_ident_byte, mask_cfg_test_items,
+    tokenize_blanked_code,
+};
 use crate::scan_util::line_of;
 
 pub const MAX_RAW_COLORS: usize = 52;
@@ -395,55 +398,6 @@ fn find_unconstrained_area_popups(
         }
         i += 4;
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokKind<'a> {
-    Ident(&'a str),
-    ColonColon,
-    LParen,
-    LBrace,
-    Dot,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Tok<'a> {
-    kind: TokKind<'a>,
-    start: usize,
-    end: usize,
-}
-
-fn tokenize_blanked_code(code: &str) -> Vec<Tok<'_>> {
-    let (b, mut out, mut i) = (code.as_bytes(), Vec::new(), 0usize);
-    while i < b.len() {
-        if b[i].is_ascii_whitespace() {
-            i += 1;
-        } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
-            let start = i;
-            i += 1;
-            while i < b.len() && is_ident_byte(b[i]) {
-                i += 1;
-            }
-            if let Some(ident) = code.get(start..i) {
-                out.push(Tok { kind: TokKind::Ident(ident), start, end: i });
-            }
-        } else if b.get(i..i + 2) == Some(b"::") {
-            out.push(Tok { kind: TokKind::ColonColon, start: i, end: i + 2 });
-            i += 2;
-        } else {
-            let kind = match b[i] {
-                b'(' => TokKind::LParen,
-                b'{' => TokKind::LBrace,
-                b'.' => TokKind::Dot,
-                _ => TokKind::Other,
-            };
-            let step = code.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
-            out.push(Tok { kind, start: i, end: i + step });
-            i += step;
-        }
-    }
-    out
 }
 
 fn balanced_body(code: &str, open_pos: usize, open: u8, close: u8) -> Option<(&str, usize)> {

@@ -904,6 +904,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "curvebook-interop-corpus"
+version = "0.1.0-beta.4"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-engine",
+ "curvebook-format",
+ "curvebook-palette",
+ "curvebook-platform",
+ "rawzip",
+ "serde_json",
+ "xtask",
+]
+
+[[package]]
 name = "curvebook-math"
 version = "0.1.0-beta.4"
 dependencies = [
