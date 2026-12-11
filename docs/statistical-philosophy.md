@@ -216,10 +216,10 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 
 - No prior elicitation, posterior sampling, or Bayesian model fitting: users cannot be expected to defend custom priors (which can yield widely different posteriors from identical data; Rafi & Greenland, 2020), silent defaults would be hidden opinions (§1.2), and sampled output conflicts with `D1` deterministic verification.
 - A Bayesian complement is offered only if it uses a published default prior, has a closed-form or deterministic answer verifiable against an oracle, and answers a question the *P* value cannot (such as evidence for "no difference"). It MUST show its prior and be labelled as a complement.
-- Nested designs use REML mixed models, not Bayesian fitting. Partial pooling of treatment groups in place of multiplicity correction is out of scope: small lab designs with deliberately chosen treatments cannot estimate between-treatment variance reliably.
+- Nested designs use REML mixed models with small-sample (Kenward–Roger) degrees of freedom, not Bayesian fitting: with few units, uncorrected likelihood intervals are too short, and Bayesian results move with the prior placed on between-unit variance (McNeish & Stapleton, 2016). Partial pooling of treatment groups in place of multiplicity correction is out of scope: small lab designs with deliberately chosen treatments cannot estimate between-treatment variance reliably.
 
 **Costs.** Users wanting posteriors or informative priors need other software.
-**Today.** Two-group tests report a default JZS Bayes factor (`r = √2/2`) with a footnote citing its prior; BIC in regression is a model-selection criterion, not Bayesian inference.
+**Today.** Two-group tests report a default JZS Bayes factor (`r = √2/2`) with a footnote citing its prior; nested tests default to REML with Kenward–Roger degrees of freedom (Satterthwaite selectable) and flag zero variance estimates; BIC in regression is a model-selection criterion, not Bayesian inference.
 
 ### SP10 Explain once, then get out of the way
 
@@ -364,6 +364,7 @@ Known gaps between requirements above and current code (not yet exhaustively aud
 - **Lazic, S. E., Clarke-Williams, C. J. & Munafò, M. R. (2018).** What exactly is 'N' in cell culture and animal experiments? *PLoS Biology* **16**(4), e2005282. <https://doi.org/10.1371/journal.pbio.2005282>
 - **Lew, M. (2007).** Good statistical practice in pharmacology: Problem 2. *British Journal of Pharmacology* **152**(3), 299–303. <https://doi.org/10.1038/sj.bjp.0707372>
 - **Lord, S. J., Velle, K. B., Mullins, R. D. & Fritz-Laylin, L. K. (2020).** SuperPlots: Communicating reproducibility and variability in cell biology. *Journal of Cell Biology* **219**(6), e202001064. <https://doi.org/10.1083/jcb.202001064>
+- **McNeish, D. & Stapleton, L. M. (2016).** Modeling clustered data with very few clusters. *Multivariate Behavioral Research* **51**(4), 495–518. <https://doi.org/10.1080/00273171.2016.1167008>
 - **Motulsky, H. J. & Brown, R. E. (2006).** Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate. *BMC Bioinformatics* **7**, 123. <https://doi.org/10.1186/1471-2105-7-123>
 - **Motulsky, H. & Christopoulos, A. (2004).** *Fitting Models to Biological Data Using Linear and Nonlinear Regression: A Practical Guide to Curve Fitting*. Oxford University Press.
 - **Percie du Sert, N., Hurst, V., Ahluwalia, A., Alam, S., Avey, M. T., Baker, M., et al. (2020).** The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research. *PLoS Biology* **18**(7), e3000410. <https://doi.org/10.1371/journal.pbio.3000410>
