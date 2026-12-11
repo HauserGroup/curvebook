@@ -22,59 +22,20 @@ pub type AnalysisCategory = AnalysisUiCategory;
 pub const ADVERTISED_ANALYZE_SEARCH_EXAMPLES: &[&str] = &["t-test", "ANOVA", "nonlinear", "PCA"];
 
 /// Normalize both typed search queries and indexed catalog text with one canonical rule so
-/// hyphenated, dashed, underscored, slashed, and spaced variants match identically (`R10.39`).
+/// hyphenated, dashed, underscored, slashed, accented, and spaced variants match identically (`R10.39`).
 #[must_use]
 pub fn normalize_analyze_search_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut prev_space = true;
-    for ch in input.chars() {
-        let mapped = match ch {
-            'A'..='Z' => ch.to_ascii_lowercase(),
-            '-' | '\u{2010}'..='\u{2015}' | '_' | '/' | '(' | ')' | ',' | ':' | ';' | '.' => ' ',
-            c if c.is_whitespace() => ' ',
-            other => other,
-        };
-        if mapped == ' ' {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(mapped);
-            prev_space = false;
-        }
-    }
-    if out.ends_with(' ') {
-        out.pop();
-    }
-    out
+    crate::search_match::normalize_text(input)
 }
 
-/// Match `query` against `indexed_text` using [`normalize_analyze_search_text`] on both sides.
+/// Match `query` against `indexed_text` using the unified `frizbee`-backed matcher.
 ///
 /// Single-character query tokens (such as `"t"` in `"t-test"` or `"p"` in `"p-value"`) match
 /// whole normalized tokens (or prefix when it is the sole single-char query) to avoid noisy
 /// mid-word false positives.
 #[must_use]
 pub fn analyze_search_matches(indexed_text: &str, query: &str) -> bool {
-    let norm_query = normalize_analyze_search_text(query);
-    if norm_query.is_empty() {
-        return true;
-    }
-    let norm_haystack = normalize_analyze_search_text(indexed_text);
-    let terms: Vec<&str> = norm_query.split_whitespace().collect();
-    if terms.is_empty() {
-        return true;
-    }
-    let single_sole = terms.len() == 1 && terms[0].chars().count() == 1;
-    let haystack_words: Vec<&str> = norm_haystack.split_whitespace().collect();
-    terms.iter().all(|term| {
-        if term.chars().count() == 1 {
-            if single_sole { haystack_words.iter().any(|w| w.starts_with(term)) } else { haystack_words.contains(term) }
-        } else {
-            norm_haystack.contains(term)
-        }
-    })
+    crate::search_match::matches_filter(query, &[indexed_text])
 }
 
 /// Static descriptor for an entry shown inside `Analyze...`, backed by

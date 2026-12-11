@@ -605,7 +605,7 @@ impl WorkspaceNavState {
         let active = doc.active_sheet_id.as_ref();
         let selected = &self.gallery.selected_ids;
         let filter = self.gallery.filter_folder;
-        let needle = search_query.trim().to_ascii_lowercase();
+        let query = search_query.trim();
         let family_ids = current_family_only.then(|| collect_current_family_ids_with_index(doc, &index));
         let mut cards = Vec::new();
         let mut nav_idx = 0usize;
@@ -616,12 +616,10 @@ impl WorkspaceNavState {
             {
                 return false;
             }
-            if needle.is_empty() {
+            if query.is_empty() {
                 return true;
             }
-            card.title.to_ascii_lowercase().contains(&needle)
-                || card.badge_label.to_ascii_lowercase().contains(&needle)
-                || card.subtitle.to_ascii_lowercase().contains(&needle)
+            crate::search_match::matches_filter(query, &[card.title.as_str(), card.badge_label.as_str(), card.subtitle.as_str()])
         };
 
         for s in &doc.data_sheets {
@@ -916,9 +914,9 @@ impl WorkspaceNavState {
         let raw_entries = build_raw_entries(doc, &up_set, &down_set);
         let ordered_all = order_entries_by_nesting(doc, raw_entries, self.nesting_mode);
 
-        let needle = self.search_query.trim().to_lowercase();
+        let query = self.search_query.trim();
         self.all_entries = ordered_all;
-        self.entries = self.all_entries.iter().filter(|e| matches_search(e, &needle)).cloned().collect();
+        self.entries = self.all_entries.iter().filter(|e| matches_search(e, query)).cloned().collect();
         self.folders = build_folders(&self.entries, self.nesting_mode, &self.collapsed_sections);
 
         self.family_anchor_sheet_id = doc.family_anchor_sheet_id.clone();

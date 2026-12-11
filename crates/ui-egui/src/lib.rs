@@ -27,6 +27,7 @@ pub mod os_integration;
 pub mod power_wizard;
 pub mod preferences;
 pub mod search_engine;
+pub mod search_match;
 pub mod text_bridge;
 pub mod theme;
 pub mod workspace_nav;

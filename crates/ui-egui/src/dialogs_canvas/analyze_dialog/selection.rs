@@ -6,7 +6,7 @@ use curvebook_doc::{
 use curvebook_tools::ToolCommandIntent;
 
 use super::super::analysis_catalog::{
-    ANALYSIS_CATALOG, AnalysisCatalogItem, analyze_search_matches, catalog_item_by_id, curated_entry_ids_for_table_kind, default_analysis_kind_for_id,
+    ANALYSIS_CATALOG, AnalysisCatalogItem, catalog_item_by_id, curated_entry_ids_for_table_kind, default_analysis_kind_for_id,
 };
 use super::super::edit_params::toggle_sorted_col;
 use super::candidates::{collect_result_tab_candidates, collect_variable_candidates};
@@ -254,42 +254,75 @@ impl AnalyzeDialogState {
         ANALYSIS_CATALOG.iter().filter(|item| self.item_matches(item, &self.search_query)).collect()
     }
 
-    /// Compatible entries matching the active search query, ordered with curated entries first.
+    /// Compatible entries matching the active search query.
+    ///
+    /// Preserves curated-first catalog order when `search_query` is empty; when a query is typed,
+    /// orders matches by relevance score (with a small curated tie-break boost, then catalog order).
     #[must_use]
     pub fn ordered_matching_entries(&self) -> Vec<&'static AnalysisCatalogItem> {
-        let mut ordered = Vec::new();
-        for item in self.curated_entries() {
-            if self.item_matches(item, &self.search_query) {
-                ordered.push(item);
+        let query = self.search_query.trim();
+        let curated = self.curated_entries();
+        if query.is_empty() {
+            let mut ordered = Vec::new();
+            for item in curated {
+                if self.item_matches(item, query) {
+                    ordered.push(item);
+                }
             }
-        }
-        for item in ANALYSIS_CATALOG {
-            if self.item_matches(item, &self.search_query) && !ordered.iter().any(|seen| seen.id == item.id) {
-                ordered.push(item);
+            for item in ANALYSIS_CATALOG {
+                if self.item_matches(item, query) && !ordered.iter().any(|seen| seen.id == item.id) {
+                    ordered.push(item);
+                }
             }
+            return ordered;
         }
-        ordered
+
+        let mut scored: Vec<(i32, usize, &'static AnalysisCatalogItem)> = ANALYSIS_CATALOG
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let base = self.item_match_score(item, query)?;
+                let curated_boost = if curated.iter().any(|c| c.id == item.id) { 40 } else { 0 };
+                Some((base.saturating_add(curated_boost), idx, item))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, item)| item).collect()
     }
 
     fn item_is_table_compatible(&self, item: &AnalysisCatalogItem) -> bool {
         self.source_table_kind.is_none_or(|table_kind| item.is_compatible_with(table_kind))
     }
 
-    fn item_matches(&self, item: &AnalysisCatalogItem, query: &str) -> bool {
+    fn item_match_score(&self, item: &AnalysisCatalogItem, query: &str) -> Option<i32> {
+        use crate::search_match::{WeightedField, match_multi_field};
+
         if let Some(cat) = self.category_filter
             && item.category() != cat
         {
-            return false;
+            return None;
         }
         if !self.item_is_table_compatible(item) {
-            return false;
+            return None;
         }
         if query.trim().is_empty() {
-            return true;
+            return Some(0);
         }
         let desc = item.descriptor();
-        let haystack = format!("{} {} {} {} {} {}", item.id, desc.slug, item.label, item.category().label(), desc.title, item.keywords);
-        analyze_search_matches(&haystack, query)
+        let fields = [
+            WeightedField::primary(item.label, 30),
+            WeightedField::secondary(desc.title, 20),
+            WeightedField::secondary(item.id, 10),
+            WeightedField::secondary(desc.slug, 10),
+            WeightedField::secondary(item.keywords, 0),
+            WeightedField::secondary(item.category().label(), -50),
+            WeightedField::secondary(item.summary, -100),
+        ];
+        match_multi_field(query, &fields).map(|(score, _)| score)
+    }
+
+    fn item_matches(&self, item: &AnalysisCatalogItem, query: &str) -> bool {
+        self.item_match_score(item, query).is_some()
     }
 
     /// Explicit human-readable diagnostic banner when no catalog items match the active filters.
