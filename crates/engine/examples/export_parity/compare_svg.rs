@@ -103,14 +103,40 @@ fn tokenize_svg(svg: &str) -> Vec<SvgToken> {
             // Only parse numbers inside quoted attribute values when preceded by a delimiter
             // (not inside identifiers like `clip-1` or hex colors `#123456`).
             let prev = i.checked_sub(1).and_then(|p| bytes.get(p).copied()).unwrap_or(b' ');
-            let valid_prev = matches!(prev, b'"' | b'\'' | b' ' | b',' | b'(' | b'M' | b'L' | b'C' | b'Q' | b'H' | b'V' | b'Z' | b'm' | b'l' | b'c' | b'q' | b'h' | b'v' | b'z' | b'A' | b'a');
+            let valid_prev = matches!(
+                prev,
+                b'"' | b'\''
+                    | b' '
+                    | b','
+                    | b'('
+                    | b'M'
+                    | b'L'
+                    | b'C'
+                    | b'Q'
+                    | b'H'
+                    | b'V'
+                    | b'Z'
+                    | b'm'
+                    | b'l'
+                    | b'c'
+                    | b'q'
+                    | b'h'
+                    | b'v'
+                    | b'z'
+                    | b'A'
+                    | b'a'
+            );
             if valid_prev && is_number_start(bytes, i) {
                 let end = scan_number_end(bytes, i);
                 if let Some(slice) = svg.get(i..end)
                     && let Ok(val) = slice.parse::<f64>()
                 {
                     let next_b = bytes.get(end).copied().unwrap_or(b' ');
-                    let valid_next = !next_b.is_ascii_alphabetic() || matches!(next_b, b'M' | b'L' | b'C' | b'Q' | b'H' | b'V' | b'Z' | b'm' | b'l' | b'c' | b'q' | b'h' | b'v' | b'z' | b'A' | b'a');
+                    let valid_next = !next_b.is_ascii_alphabetic()
+                        || matches!(
+                            next_b,
+                            b'M' | b'L' | b'C' | b'Q' | b'H' | b'V' | b'Z' | b'm' | b'l' | b'c' | b'q' | b'h' | b'v' | b'z' | b'A' | b'a'
+                        );
                     if valid_next {
                         if !literal.is_empty() {
                             tokens.push(SvgToken::Text(std::mem::take(&mut literal)));
@@ -183,12 +209,7 @@ fn extract_font_faces(svg: &str) -> Result<Vec<FontFaceRecord>, String> {
         if decoded.is_empty() {
             return Err(String::from("@font-face decoded font payload is empty"));
         }
-        records.push(FontFaceRecord {
-            weight,
-            style,
-            payload_sha256: sha256_hex(&decoded),
-            payload_bytes: decoded.len(),
-        });
+        records.push(FontFaceRecord { weight, style, payload_sha256: sha256_hex(&decoded), payload_bytes: decoded.len() });
         rest = after.get(open + close + 1..).unwrap_or("");
     }
     Ok(records)
@@ -199,13 +220,7 @@ fn snippet(s: &str) -> String {
     trimmed.replace('\n', "\\n")
 }
 
-pub fn compare_svg_bytes(
-    mode: &str,
-    fixture: &str,
-    baseline: &[u8],
-    candidate: &[u8],
-    metrics: &mut ComparisonMetrics,
-) -> Result<(), String> {
+pub fn compare_svg_bytes(mode: &str, fixture: &str, baseline: &[u8], candidate: &[u8], metrics: &mut ComparisonMetrics) -> Result<(), String> {
     let base_str = std::str::from_utf8(baseline).map_err(|e| format!("baseline SVG is not valid UTF-8: {e}"))?;
     let cand_str = std::str::from_utf8(candidate).map_err(|e| format!("candidate SVG is not valid UTF-8: {e}"))?;
 
@@ -227,11 +242,7 @@ pub fn compare_svg_bytes(
         let base_faces = extract_font_faces(base_str)?;
         let cand_faces = extract_font_faces(cand_str)?;
         if base_faces.len() != cand_faces.len() {
-            return Err(format!(
-                "svg_embedded @font-face count differs: baseline {} vs candidate {}",
-                base_faces.len(),
-                cand_faces.len()
-            ));
+            return Err(format!("svg_embedded @font-face count differs: baseline {} vs candidate {}", base_faces.len(), cand_faces.len()));
         }
         for (idx, (bf, cf)) in base_faces.iter().zip(cand_faces.iter()).enumerate() {
             if bf.weight != cf.weight || bf.style != cf.style {
@@ -259,11 +270,7 @@ pub fn compare_svg_bytes(
         match (bt, ct) {
             (Some(SvgToken::Text(a)), Some(SvgToken::Text(b))) => {
                 if a != b {
-                    return Err(format!(
-                        "SVG structure/text mismatch at token {idx}: baseline {:?} vs candidate {:?}",
-                        snippet(a),
-                        snippet(b)
-                    ));
+                    return Err(format!("SVG structure/text mismatch at token {idx}: baseline {:?} vs candidate {:?}", snippet(a), snippet(b)));
                 }
             }
             (Some(SvgToken::Number(a, sa)), Some(SvgToken::Number(b, sb))) => {
@@ -283,11 +290,7 @@ pub fn compare_svg_bytes(
     }
 
     if base_tokens.len() != cand_tokens.len() {
-        return Err(format!(
-            "SVG token stream length differs: baseline {} vs candidate {}",
-            base_tokens.len(),
-            cand_tokens.len()
-        ));
+        return Err(format!("SVG token stream length differs: baseline {} vs candidate {}", base_tokens.len(), cand_tokens.len()));
     }
 
     Ok(())

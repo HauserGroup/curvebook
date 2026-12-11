@@ -35,14 +35,14 @@ pub(super) struct GalleryFrameIo<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
-pub(super) const GALLERY_DEFAULT_CARD_W_PT: f32 = 148.0;
+pub(super) const GALLERY_DEFAULT_CARD_W_PT: f32 = 210.0;
 
 /// Compute a responsive Portfolio Gallery card width so visible cards fit neatly across `stage_w_pt`.
 #[must_use]
 pub(super) fn compute_gallery_fit_zoom_pt(stage_w_pt: f32, card_count: usize) -> f32 {
-    let inner_w = (stage_w_pt - 32.0).max(140.0);
+    let inner_w = (stage_w_pt - 32.0).max(160.0);
     let spacing = 10.0_f32;
-    let max_cols = ((inner_w + spacing) / (150.0 + spacing)).floor().clamp_or_lo(1.0, 6.0) as usize;
+    let max_cols = ((inner_w + spacing) / (200.0 + spacing)).floor().clamp_or_lo(1.0, 5.0) as usize;
     let target_cols = if card_count == 0 { max_cols.min(3) } else { card_count.min(max_cols).max(1) };
     let fitted = (inner_w - spacing * (target_cols.saturating_sub(1) as f32)) / (target_cols as f32);
     fitted.clamp_or_lo(120.0, 260.0)
@@ -111,11 +111,6 @@ impl<'a> GalleryBtnSpec<'a> {
         self
     }
 
-    const fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
     const fn command(mut self, command_id: &'a str) -> Self {
         self.command_id = Some(command_id);
         self
@@ -157,18 +152,8 @@ fn open_gallery_sheet(sheet_id: &SheetId, views: &mut EguiShellViewState, intent
 
 fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpec<'_>, meta: &mut FrameInspectMeta) -> egui::Response {
     let min_h = tokens.metrics.min_hit_target_pt;
-    let fill = if spec.selected { tokens.accent_strong } else { tokens.panel_bg };
-    let fg = if !spec.enabled {
-        tokens.text_disabled
-    } else if spec.selected {
-        tokens.on_accent
-    } else {
-        tokens.text_primary
-    };
-    let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
-        .min_size(Vec2::new(min_h, min_h))
-        .fill(fill)
-        .stroke(super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, false));
+    let role = if spec.selected { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let btn = super::ui_kit::egui_button(ui, RichText::new(spec.label).small(), role, spec.selected).min_size(Vec2::new(min_h, min_h));
     let mut resp = ui.add_enabled(spec.enabled, btn);
     let tip = if !spec.enabled { spec.disabled_reason.unwrap_or(spec.tooltip) } else { spec.tooltip };
     resp = show_tooltip(&resp, tokens, TooltipSpec::new(tip));
@@ -191,23 +176,17 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     resp
 }
 
-fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, intents: &mut PendingUiIntents, ctx: &egui::Context) {
+fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, _intents: &mut PendingUiIntents, ctx: &egui::Context) {
     if targets.is_empty() {
         return;
     }
     let doc = app.document();
     let locale = app.locale.as_str();
-    let Some((plan, confirm)) = super::leading_dock::build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) else {
+    let Some((_, confirm)) = super::leading_dock::build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) else {
         return;
     };
-    if !plan.deleted_dependents.is_empty() || !plan.affected_surviving.is_empty() {
-        views.leading_dock.delete_confirm = Some(confirm);
-        ctx.request_repaint();
-    } else {
-        let cmds: Vec<(String, serde_json::Value)> =
-            plan.roots.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();
-        intents.push(UiIntent::EngineCommandGroup { commands: cmds });
-    }
+    views.leading_dock.delete_confirm = Some(confirm);
+    ctx.request_repaint();
 }
 
 fn handle_gallery_keyboard(
@@ -551,12 +530,14 @@ pub(super) fn render_portfolio_gallery(
         },
         io,
     );
-    render_gallery_batch_toolbar(
-        &mut gal_ui,
-        app,
-        GalleryBatchToolbarSpec { doc, inner_w: inner_rect.width(), tokens, enabled, selected_ordered: &selected_ordered },
-        io,
-    );
+    if selected_ordered.len() >= 2 {
+        render_gallery_batch_toolbar(
+            &mut gal_ui,
+            app,
+            GalleryBatchToolbarSpec { doc, inner_w: inner_rect.width(), tokens, enabled, selected_ordered: &selected_ordered },
+            io,
+        );
+    }
 
     gal_ui.separator();
 
@@ -589,7 +570,7 @@ pub(super) fn render_portfolio_gallery(
         let desired_card_w = io.views.center_stage.gallery_zoom_pt.clamp_or_lo(120.0, inner_w);
         let cols = ((inner_w + spacing) / (desired_card_w + spacing)).floor().max(1.0) as usize;
         let card_w = ((inner_w - spacing * (cols.saturating_sub(1) as f32)) / (cols as f32)).max(120.0);
-        let card_h = (desired_card_w * 0.54).clamp_or_lo(80.0, 148.0);
+        let card_h = (desired_card_w * 0.62).clamp_or_lo(104.0, 172.0);
         let card_size = Vec2::new(card_w, card_h);
         let render_slice = |grid_ui: &mut egui::Ui, slice: &[&PortfolioCard], io: &mut GalleryFrameIo<'_>| {
             render_gallery_card_grid_chunked(

@@ -250,6 +250,7 @@ fn adjust_index_after_removal(slot: &mut Option<usize>, removed_idx: usize) {
 pub struct CanvasViewContext<'a> {
     pub tokens: &'a Tokens,
     pub enabled: bool,
+    pub pane_focused: bool,
     pub is_secondary_split: bool,
 }
 
@@ -418,16 +419,32 @@ pub fn render_canvas_view_for_sheet(
     state.last_scene_size_pt = Some([f64::from(scene_w_pt), f64::from(scene_h_pt)]);
 
     if let (Some(tr_r), Some(lr_r)) = (top_ruler_rect, left_ruler_rect) {
+        let ruler_dpi = if ls_opt.is_some() {
+            ui.ctx().data(|d| d.get_temp::<u16>(egui::Id::unique("curvebook.trailing_studio.layout_dpi"))).map_or(300.0, f32::from)
+        } else {
+            96.0
+        };
         render_canvas_rulers(
             ui,
-            CanvasRulersSpec { mat_rect, top_r: tr_r, left_r: lr_r, paper_rect, eff_scale, unit: app.canvas_dialogs.ruler_unit, tokens },
+            CanvasRulersSpec {
+                mat_rect,
+                top_r: tr_r,
+                left_r: lr_r,
+                paper_rect,
+                eff_scale,
+                unit: app.canvas_dialogs.ruler_unit,
+                dpi: ruler_dpi,
+                enabled: ctx_in.enabled,
+                tokens,
+            },
+            meta,
         );
     }
 
-    // Paint paper card (`paper_white`, `card_edge`, two-layer `elevation_card`) inside clipped mat_rect.
+    // Paint paper card (`paper_white`, `card_edge`, two-layer `elevation_strip`) inside clipped mat_rect.
     let clipped_painter = ui.painter().with_clip_rect(mat_rect);
     let snapped_paper = crate::egui_shell::ui_kit::snap_rect_px(paper_rect, clipped_painter.pixels_per_point());
-    crate::egui_shell::ui_kit::paint_elevation_shadows(&clipped_painter, snapped_paper, CornerRadius::ZERO, tokens.elevation_card);
+    crate::egui_shell::ui_kit::paint_elevation_shadows(&clipped_painter, snapped_paper, CornerRadius::ZERO, tokens.elevation_strip);
     let edge_col = crate::egui_shell::ui_kit::card_edge_color(tokens);
     crate::egui_shell::ui_kit::paint_rect_snapped(
         &clipped_painter,

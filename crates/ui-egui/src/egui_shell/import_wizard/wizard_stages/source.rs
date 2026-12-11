@@ -200,7 +200,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail
         });
         let tr_edit = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(
-                egui::TextEdit::multiline(&mut state.raw_source_draft)
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut state.raw_source_draft)
                     .hint_text("Paste CSV / TSV table rows")
                     .desired_rows(5)
                     .desired_width((avail_w - 20.0).max(200.0)),

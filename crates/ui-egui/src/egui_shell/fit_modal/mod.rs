@@ -268,7 +268,13 @@ pub fn render_fit_modal(
     } else {
         builtin_catalog().iter().find(|e| e.id == nl.equation_id).map_or_else(|| nl.equation_id.clone(), |e| e.name.clone())
     };
-    let banner = format!("{eq_label}  |  {:?}  |  {} CI", nl.method, if nl.profile_likelihood_ci { "Profile-likelihood" } else { "Wald-t" });
+    let method_label = match nl.method {
+        curvebook_doc::FitMethod::LeastSquares => String::from("Least Squares"),
+        curvebook_doc::FitMethod::PoissonDeviance => String::from("Poisson Deviance"),
+        curvebook_doc::FitMethod::RobustCauchy => String::from("Robust (Cauchy)"),
+        curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent } => format!("ROUT (Q = {fdr_q_percent:.2}%)"),
+    };
+    let banner = format!("{eq_label}  |  {method_label}  |  {} CI", if nl.profile_likelihood_ci { "Profile-likelihood" } else { "Wald-t" });
     let param_names = resolve_parameter_names(nl);
     let locale_preset = &app.locale_preset;
     let (alerts, blocking_error) = compute_fit_alerts(nl, &param_names, state, locale_preset);

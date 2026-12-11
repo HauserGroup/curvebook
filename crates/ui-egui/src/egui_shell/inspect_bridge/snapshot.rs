@@ -813,7 +813,7 @@ fn build_ui_tree_snapshot_inner(
                         role: String::from("tab"),
                         label: tab.title.clone(),
                         command_id: None,
-                        value: Some(json!(idx == active_idx)),
+                        value: Some(json!({ "selected": idx == active_idx, "index": idx, "tab_id": tab.id })),
                         enabled: true,
                         disabled_reason: None,
                         bounds,

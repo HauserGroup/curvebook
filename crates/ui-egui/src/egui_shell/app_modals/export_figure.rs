@@ -13,19 +13,19 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{
-    ButtonSpec, ButtonWidth, ScrolledModalCfg, SegmentedOption, segmented_control, settings_card, show_scrolled_modal, toggle_button,
-};
+use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, button, settings_card, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
 use super::{AppModalFrameReport, AppModalsEguiState};
 
 fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
-    let (_, clicked) = toggle_button(
+    let role = if entry.selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
+    let (_, clicked) = button(
         ui,
         tokens,
         Some(meta),
+        role,
         ButtonSpec {
             widget_id: entry.widget_id,
             role: "button",
@@ -37,8 +37,9 @@ fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMet
             radius: Some(tokens.metrics.radius_md),
             selected: entry.selected,
             enabled: entry.enabled,
+            border_override: (!entry.selected && entry.enabled).then_some(tokens.border),
             disabled_reason: entry.disabled_reason,
-            value: Some(json!({ "selected": entry.selected })),
+            value: Some(json!(entry.selected)),
             z_layer: ZLayer::ModalDialog,
             ..ButtonSpec::new(entry.label)
         },
@@ -506,29 +507,38 @@ fn render_export_dimensions_section(
         // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
         ui.horizontal_wrapped(|ui| {
             ui.label(tr(normalize_locale(&app.locale), "export.unit"));
-            let unit_seg_w = (tokens.metrics.min_hit_target_pt * 3.0 + 48.0).min(ui.available_width().max(80.0));
-            let unit_seg_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
-            let selected_unit_idx = match ef.unit.as_str() {
-                "mm" => 1,
-                "in" => 2,
-                _ => 0,
-            };
-            let unit_opts = [
-                SegmentedOption { widget_id: "export.unit.px", label: "px", tooltip: dim_disabled_reason, value: None },
-                SegmentedOption { widget_id: "export.unit.mm", label: "mm", tooltip: dim_disabled_reason, value: None },
-                SegmentedOption { widget_id: "export.unit.in", label: "in", tooltip: dim_disabled_reason, value: None },
-            ];
-            ui.allocate_ui(egui::Vec2::new(unit_seg_w, unit_seg_h), |seg_ui| {
-                if let Some(chosen) = segmented_control(seg_ui, tokens, meta, &unit_opts, selected_unit_idx, !is_vector, ZLayer::ModalDialog) {
+            for (wid, unit_lbl) in [("export.unit.px", "px"), ("export.unit.mm", "mm"), ("export.unit.in", "in")] {
+                let selected = ef.unit == unit_lbl;
+                let role = if selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
+                let (_, clicked) = button(
+                    ui,
+                    tokens,
+                    Some(meta),
+                    role,
+                    ButtonSpec {
+                        widget_id: wid,
+                        role: "radio",
+                        a11y_role: egui::Role::RadioButton,
+                        a11y_selectable: true,
+                        width: ButtonWidth::FitText { min_w: 34.0, max_w: f32::INFINITY, pad_x: 14.0 },
+                        height: tokens.metrics.min_hit_target_pt,
+                        font_size: tokens.metrics.font_ui_body_pt,
+                        radius: Some(tokens.metrics.radius_md),
+                        selected,
+                        enabled: !is_vector,
+                        border_override: (!selected && !is_vector).then_some(tokens.border),
+                        disabled_reason: dim_disabled_reason,
+                        value: Some(json!(selected)),
+                        z_layer: ZLayer::ModalDialog,
+                        ..ButtonSpec::new(unit_lbl)
+                    },
+                );
+                if clicked && !is_vector {
                     let mut next = ef.clone();
-                    next.unit = String::from(match chosen {
-                        1 => "mm",
-                        2 => "in",
-                        _ => "px",
-                    });
+                    next.unit = String::from(unit_lbl);
                     intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
-            });
+            }
             ui.label(tr(normalize_locale(&app.locale), "export.journal_width"));
             let preset_stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
                 egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
@@ -689,12 +699,36 @@ fn render_export_appearance_and_defaults_section(
         let more_modified = count_export_more_modifications(ef);
         let emf_selected = ef.format == ExportFigureFormat::Emf;
         let more_open = state.export_more_options_open.get_or_insert(emf_selected);
-        if FormCtx::modal(ui, tokens, meta).modal_disclosure(
-            "export.more_options_toggle",
-            tr(locale, "export.more_options"),
-            *more_open,
-            more_modified,
-        ) {
+        let more_base = tr(locale, "export.more_options");
+        let arrow = if *more_open { "▾" } else { "▸" };
+        let more_lbl =
+            if !*more_open && more_modified > 0 { format!("{arrow} {more_base} ({more_modified})") } else { format!("{arrow} {more_base}") };
+        let (more_resp, more_clicked) = button(
+            ui,
+            tokens,
+            Some(meta),
+            if *more_open { ButtonRole::Toggle } else { ButtonRole::Secondary },
+            ButtonSpec {
+                widget_id: "export.more_options_toggle",
+                role: "button",
+                a11y_selectable: true,
+                width: ButtonWidth::FitText { min_w: 36.0, max_w: f32::INFINITY, pad_x: 16.0 },
+                height: tokens.metrics.min_hit_target_pt,
+                font_size: tokens.metrics.font_ui_body_pt,
+                radius: Some(tokens.metrics.radius_md),
+                selected: *more_open,
+                enabled: true,
+                border_override: (!*more_open).then_some(tokens.border),
+                value: Some(json!({ "expanded": *more_open, "modified": more_modified })),
+                z_layer: ZLayer::ModalDialog,
+                ..ButtonSpec::new(&more_lbl)
+            },
+        );
+        if let Some(resp) = more_resp {
+            let is_open = *more_open;
+            ui.ctx().accesskit_node_builder(resp.id, |b| b.set_expanded(is_open));
+        }
+        if more_clicked {
             *more_open = !*more_open;
         }
 

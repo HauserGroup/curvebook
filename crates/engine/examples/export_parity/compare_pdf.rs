@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use curvebook_platform::process::ProcessCommand;
 use flate2::read::ZlibDecoder;
 
 use super::compare_raster::compare_rgba_images_with_mae;
@@ -65,9 +65,7 @@ fn parse_name_value(dict: &str, key: &str) -> Option<String> {
     let idx = dict.find(key)?;
     let rest = dict.get(idx + key.len()..)?.trim_start();
     let rest = rest.strip_prefix('/')?;
-    let end = rest
-        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '<' | '>' | '[' | ']' | '(' | ')'))
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '<' | '>' | '[' | ']' | '(' | ')')).unwrap_or(rest.len());
     Some(rest.get(..end)?.to_owned())
 }
 
@@ -132,8 +130,7 @@ fn parse_pdf_objects(bytes: &[u8]) -> Result<BTreeMap<u32, PdfObject>, String> {
             } else if body.get(s_start) == Some(&b'\n') {
                 s_start += 1;
             }
-            let s_end = find_subslice(body.get(s_start..).unwrap_or(&[]), b"endstream")
-                .map_or(body.len(), |r| s_start + r);
+            let s_end = find_subslice(body.get(s_start..).unwrap_or(&[]), b"endstream").map_or(body.len(), |r| s_start + r);
             let mut raw_stream = body.get(s_start..s_end).unwrap_or(&[]);
             if raw_stream.ends_with(b"\r\n") {
                 raw_stream = raw_stream.get(..raw_stream.len() - 2).unwrap_or(raw_stream);
@@ -145,17 +142,12 @@ fn parse_pdf_objects(bytes: &[u8]) -> Result<BTreeMap<u32, PdfObject>, String> {
             let decompressed = if dict.contains("/FlateDecode") {
                 let mut decoder = ZlibDecoder::new(raw_stream);
                 let mut out = Vec::new();
-                decoder
-                    .read_to_end(&mut out)
-                    .map_err(|e| format!("failed to inflate PDF object {obj_id} stream: {e}"))?;
+                decoder.read_to_end(&mut out).map_err(|e| format!("failed to inflate PDF object {obj_id} stream: {e}"))?;
                 out
             } else {
                 compressed.clone()
             };
-            objects.insert(
-                obj_id,
-                PdfObject { dict, compressed_stream: Some(compressed), decompressed_stream: Some(decompressed) },
-            );
+            objects.insert(obj_id, PdfObject { dict, compressed_stream: Some(compressed), decompressed_stream: Some(decompressed) });
         } else {
             let dict = String::from_utf8_lossy(body).into_owned();
             objects.insert(obj_id, PdfObject { dict, compressed_stream: None, decompressed_stream: None });
@@ -189,7 +181,8 @@ fn parse_pdf(bytes: &[u8]) -> Result<ParsedPdf, String> {
         {
             page_count = c;
         }
-        if d.contains("/Type /Page") && !d.contains("/Type /Pages")
+        if d.contains("/Type /Page")
+            && !d.contains("/Type /Pages")
             && let Some(cid) = parse_indirect_ref(d, "/Contents ")
         {
             page_content_ids.push(cid);
@@ -236,17 +229,7 @@ fn parse_pdf(bytes: &[u8]) -> Result<ParsedPdf, String> {
         cid_to_gid_maps.push(uncomp.clone());
     }
 
-    Ok(ParsedPdf {
-        objects,
-        page_count,
-        page_content_ids,
-        base_fonts,
-        font_names,
-        w_arrays,
-        font_file2_hashes,
-        tounicode_cmaps,
-        cid_to_gid_maps,
-    })
+    Ok(ParsedPdf { objects, page_count, page_content_ids, base_fonts, font_names, w_arrays, font_file2_hashes, tounicode_cmaps, cid_to_gid_maps })
 }
 
 fn tokenize_content_stream(stream: &str) -> Vec<StreamToken> {
@@ -320,8 +303,7 @@ fn tokenize_content_stream(stream: &str) -> Vec<StreamToken> {
         }
         // Word (number or PDF operator)
         let start = i;
-        while i < bytes.len()
-            && !bytes.get(i).is_some_and(|c| c.is_ascii_whitespace() || matches!(c, b'[' | b']' | b'<' | b'>' | b'(' | b')' | b'/'))
+        while i < bytes.len() && !bytes.get(i).is_some_and(|c| c.is_ascii_whitespace() || matches!(c, b'[' | b']' | b'<' | b'>' | b'(' | b')' | b'/'))
         {
             i += 1;
         }
@@ -351,14 +333,8 @@ fn compare_content_streams(
     if exempt_paths {
         // For fallback_repertoire, verify glyph CID sequences (<XXXX>) match exactly while
         // exempting host-outlined vector path operators/coordinates.
-        let base_cids: Vec<&str> = base_toks
-            .iter()
-            .filter_map(|t| if let StreamToken::CidHex(s) = t { Some(s.as_str()) } else { None })
-            .collect();
-        let cand_cids: Vec<&str> = cand_toks
-            .iter()
-            .filter_map(|t| if let StreamToken::CidHex(s) = t { Some(s.as_str()) } else { None })
-            .collect();
+        let base_cids: Vec<&str> = base_toks.iter().filter_map(|t| if let StreamToken::CidHex(s) = t { Some(s.as_str()) } else { None }).collect();
+        let cand_cids: Vec<&str> = cand_toks.iter().filter_map(|t| if let StreamToken::CidHex(s) = t { Some(s.as_str()) } else { None }).collect();
         if base_cids != cand_cids {
             return Err(format!(
                 "PDF page {page_idx} covered glyph CID sequence differs (baseline {} CIDs vs candidate {} CIDs)",
@@ -383,58 +359,43 @@ fn compare_content_streams(
             }
             (Some(StreamToken::CidHex(a)), Some(StreamToken::CidHex(b))) => {
                 if a != b {
-                    return Err(format!(
-                        "PDF page {page_idx} content token[{i}] glyph CID differs: baseline {a} vs candidate {b}"
-                    ));
+                    return Err(format!("PDF page {page_idx} content token[{i}] glyph CID differs: baseline {a} vs candidate {b}"));
                 }
             }
             (Some(StreamToken::Operator(a)), Some(StreamToken::Operator(b))) => {
                 if a != b {
-                    return Err(format!(
-                        "PDF page {page_idx} content token[{i}] drawing operator differs: baseline {a:?} vs candidate {b:?}"
-                    ));
+                    return Err(format!("PDF page {page_idx} content token[{i}] drawing operator differs: baseline {a:?} vs candidate {b:?}"));
                 }
             }
             (Some(StreamToken::Other(a)), Some(StreamToken::Other(b))) => {
                 if a != b {
-                    return Err(format!(
-                        "PDF page {page_idx} content token[{i}] differs: baseline {a:?} vs candidate {b:?}"
-                    ));
+                    return Err(format!("PDF page {page_idx} content token[{i}] differs: baseline {a:?} vs candidate {b:?}"));
                 }
             }
             (Some(a), Some(b)) => {
-                return Err(format!(
-                    "PDF page {page_idx} content token[{i}] kind differs: baseline {a:?} vs candidate {b:?}"
-                ));
+                return Err(format!("PDF page {page_idx} content token[{i}] kind differs: baseline {a:?} vs candidate {b:?}"));
             }
             _ => {}
         }
     }
 
     if base_toks.len() != cand_toks.len() {
-        return Err(format!(
-            "PDF page {page_idx} content stream token count differs: baseline {} vs candidate {}",
-            base_toks.len(),
-            cand_toks.len()
-        ));
+        return Err(format!("PDF page {page_idx} content stream token count differs: baseline {} vs candidate {}", base_toks.len(), cand_toks.len()));
     }
     Ok(())
 }
 
 fn tool_available(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("-v")
-        .output()
-        .is_ok()
+    ProcessCommand::new(tool).arg("-v").run().is_ok()
 }
 
 fn run_pdftotext(pdf_path: &Path) -> Result<String, String> {
-    let out = Command::new("pdftotext")
-        .arg(pdf_path)
+    let out = ProcessCommand::new("pdftotext")
+        .arg(pdf_path.to_string_lossy())
         .arg("-")
-        .output()
+        .run()
         .map_err(|e| format!("failed to run pdftotext on {}: {e}", pdf_path.display()))?;
-    if !out.status.success() {
+    if !out.success {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("pdftotext failed on {}: {stderr}", pdf_path.display()));
     }
@@ -450,15 +411,15 @@ fn make_temp_dir(prefix: &str) -> Result<PathBuf, String> {
 
 fn render_pdf_with_pdftoppm(pdf_path: &Path, out_dir: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
     let out_prefix = out_dir.join(prefix);
-    let out = Command::new("pdftoppm")
+    let out = ProcessCommand::new("pdftoppm")
         .arg("-png")
         .arg("-r")
         .arg("150")
-        .arg(pdf_path)
-        .arg(&out_prefix)
-        .output()
+        .arg(pdf_path.to_string_lossy())
+        .arg(out_prefix.to_string_lossy())
+        .run()
         .map_err(|e| format!("failed to run pdftoppm on {}: {e}", pdf_path.display()))?;
-    if !out.status.success() {
+    if !out.success {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("pdftoppm failed on {}: {stderr}", pdf_path.display()));
     }
@@ -487,9 +448,7 @@ fn compare_pdf_tools(
     let has_pdftotext = tool_available("pdftotext");
     let has_pdftoppm = tool_available("pdftoppm");
     if require_pdf_tools && (!has_pdftotext || !has_pdftoppm) {
-        return Err(format!(
-            "--require-pdf-tools was set, but poppler tools are missing (pdftotext={has_pdftotext}, pdftoppm={has_pdftoppm})"
-        ));
+        return Err(format!("--require-pdf-tools was set, but poppler tools are missing (pdftotext={has_pdftotext}, pdftoppm={has_pdftoppm})"));
     }
 
     if has_pdftotext {
@@ -513,19 +472,11 @@ fn compare_pdf_tools(
             let base_pages = render_pdf_with_pdftoppm(base_path, &tmp_dir, "base")?;
             let cand_pages = render_pdf_with_pdftoppm(cand_path, &tmp_dir, "cand")?;
             if base_pages.len() != cand_pages.len() {
-                return Err(format!(
-                    "pdftoppm rendered page count differs: baseline {} vs candidate {}",
-                    base_pages.len(),
-                    cand_pages.len()
-                ));
+                return Err(format!("pdftoppm rendered page count differs: baseline {} vs candidate {}", base_pages.len(), cand_pages.len()));
             }
             for (idx, (bp, cp)) in base_pages.iter().zip(cand_pages.iter()).enumerate() {
-                let bi = image::open(bp)
-                    .map_err(|e| format!("failed to open {}: {e}", bp.display()))?
-                    .to_rgba8();
-                let ci = image::open(cp)
-                    .map_err(|e| format!("failed to open {}: {e}", cp.display()))?
-                    .to_rgba8();
+                let bi = image::open(bp).map_err(|e| format!("failed to open {}: {e}", bp.display()))?.to_rgba8();
+                let ci = image::open(cp).map_err(|e| format!("failed to open {}: {e}", cp.display()))?.to_rgba8();
                 compare_rgba_images_with_mae(&bi, &ci, 1, 0.05, &format!("pdftoppm page {}", idx + 1), metrics)?;
             }
             Ok(())
@@ -592,9 +543,7 @@ pub fn compare_pdf_files(
         let base_has_fb = base_warnings.iter().any(|w| w.code.starts_with("font_fallback_") || w.code == "missing_export_font");
         let cand_has_fb = cand_warnings.iter().any(|w| w.code.starts_with("font_fallback_") || w.code == "missing_export_font");
         if base_has_fb != cand_has_fb {
-            return Err(format!(
-                "fallback_repertoire fallback warning presence differs: baseline {base_has_fb} vs candidate {cand_has_fb}"
-            ));
+            return Err(format!("fallback_repertoire fallback warning presence differs: baseline {base_has_fb} vs candidate {cand_has_fb}"));
         }
     }
 

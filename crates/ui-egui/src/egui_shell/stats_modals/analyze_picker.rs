@@ -18,7 +18,7 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpe
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{Wave4ModalShell, render_modal_action_button, render_mv_role_badge, resolve_source_data_sheet, show_wave4_modal};
+use super::helpers::{Wave4ModalShell, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal};
 use super::{StatsModalFrameReport, StatsModalsEguiState};
 
 // ============================================================================
@@ -77,14 +77,62 @@ pub fn render_analyze_sheet_modal(
             subtitle_or_banner: Some(&banner_text),
             banner_widget_id: "analyze.status_banner",
             max_width_pt: 780.0,
-            max_height_pt: 560.0,
+            max_height_pt: 640.0,
             use_body_scroll: true,
             footer_reserve_pt: 40.0,
         },
         |ui, state, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.ui.add_space(tokens.metrics.space_xs);
+
+            let mut source_choices: Vec<(SheetId, String)> = doc
+                .data_sheets
+                .iter()
+                .map(|ds| (ds.id.clone(), format!("{} ({})", ds.title, table_kind_label(locale, ds.archetype.kind()))))
+                .collect();
+            for rs in &doc.result_sheets {
+                if rs.analyzable_data.is_some() || az.source_sheet_id.as_ref() == Some(&rs.id) {
+                    source_choices.push((rs.id.clone(), format!("{} (Result)", rs.title())));
+                }
+            }
+
             form.horizontal(|row| {
+                if !source_choices.is_empty() {
+                    let cur_label = az
+                        .source_sheet_id
+                        .as_ref()
+                        .and_then(|cur| source_choices.iter().find(|(id, _)| id == cur).map(|(_, lbl)| lbl.clone()))
+                        .unwrap_or_else(|| src_name.to_owned());
+                    let mut picked: Option<SheetId> = None;
+                    let drop_resp = crate::egui_shell::widgets::dropdown("analyze.source_table", cur_label)
+                        .width(200.0)
+                        .emphasized_border(true)
+                        .show_ui(row.ui, |ui| {
+                            for (sid, lbl) in &source_choices {
+                                let is_cur = az.source_sheet_id.as_ref() == Some(sid);
+                                if ui
+                                    .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, is_cur))
+                                    .clicked()
+                                    && !is_cur
+                                {
+                                    picked = Some(sid.clone());
+                                }
+                            }
+                        });
+                    row.record_response(
+                        &drop_resp.response,
+                        "analyze.source_table",
+                        "combobox",
+                        "Source table",
+                        None,
+                        az.source_sheet_id.as_ref().map(|id| json!(id.as_str())),
+                        true,
+                        None,
+                    );
+                    if let Some(next_id) = picked {
+                        intents.push_ui("ui.analyze.open", json!({ "sheet_id": next_id.as_str() }));
+                    }
+                }
                 let clear_w = 74.0;
                 let edit_w = (row.ui.available_width() - clear_w - tokens.metrics.space_md).max(120.0);
                 let search_id = Id::unique("analyze.search.input");
@@ -191,6 +239,62 @@ fn render_analyze_entry_radio(form: &mut FormCtx<'_>, app: &UiApp, item: &'stati
     }
 }
 
+fn analyze_category_rank(id: &str) -> (usize, &'static str) {
+    if id.starts_with("transform.") {
+        (3, "Transform & Clean")
+    } else if id.starts_with("fit.")
+        || matches!(
+            id,
+            "stats.linear_regression"
+                | "stats.multiple_linear_regression"
+                | "stats.logistic_regression"
+                | "stats.poisson_regression"
+                | "stats.deming"
+                | "stats.passing_bablok"
+                | "stats.correlation"
+                | "stats.correlation_matrix"
+                | "stats.interpolate"
+        )
+    {
+        (0, "Curve Fitting & Regression")
+    } else if matches!(
+        id,
+        "stats.descriptive"
+            | "stats.normality"
+            | "stats.frequency"
+            | "stats.outliers"
+            | "stats.levene"
+            | "stats.pca"
+            | "stats.pcr"
+            | "stats.clustering"
+            | "stats.multiple_imputation"
+            | "stats.p_value_stack"
+            | "stats.area_under_curve"
+    ) {
+        (2, "Descriptive & QC")
+    } else {
+        (1, "Compare Groups")
+    }
+}
+
+fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
+    if query_lc.contains("dose")
+        || query_lc.contains("ic50")
+        || query_lc.contains("ec50")
+        || query_lc.contains("4pl")
+        || query_lc.contains("sigmoid")
+        || query_lc.contains("hill")
+    {
+        &["fit.nonlinear"]
+    } else if query_lc.contains("kaplan") || query_lc.contains("log-rank") || query_lc.contains("logrank") {
+        &["stats.survival"]
+    } else if query_lc.contains("t-test") || query_lc.contains("ttest") || query_lc.contains("mann-whitney") {
+        &["stats.t_test"]
+    } else {
+        &[]
+    }
+}
+
 fn render_analyze_entries_pane(
     ui: &mut Ui,
     app: &UiApp,
@@ -204,7 +308,15 @@ fn render_analyze_entries_pane(
     let query_active = !az.search_query.trim().is_empty();
     if query_active {
         form.section_title(tr(locale, "analyze.section.matching"));
-        let matches = az.ordered_matching_entries();
+        let mut matches = az.ordered_matching_entries();
+        let q_lc = az.search_query.trim().to_ascii_lowercase();
+        for &alias_id in search_alias_entry_ids(&q_lc) {
+            if !matches.iter().any(|m| m.id == alias_id)
+                && let Some(item) = catalog_item_by_id(alias_id)
+            {
+                matches.insert(0, item);
+            }
+        }
         if matches.is_empty() {
             let msg = az.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
             render_clipped_text(
@@ -284,9 +396,21 @@ fn render_analyze_entries_pane(
 
             if expanded {
                 form.ui.add_space(tokens.metrics.space_xs);
-                form.section_title(tr(locale, "analyze.section.more"));
-                for item in &extra {
-                    render_analyze_entry_radio(&mut form, app, item, intents);
+                let mut grouped: [Vec<&'static AnalysisCatalogItem>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+                let titles = ["Curve Fitting & Regression", "Compare Groups", "Descriptive & QC", "Transform & Clean"];
+                for &item in &extra {
+                    let (rank, _) = analyze_category_rank(item.id);
+                    grouped[rank].push(item);
+                }
+                for (rank, items) in grouped.iter().enumerate() {
+                    if items.is_empty() {
+                        continue;
+                    }
+                    form.ui.add_space(2.0);
+                    form.section_title(titles[rank]);
+                    for &item in items {
+                        render_analyze_entry_radio(&mut form, app, item, intents);
+                    }
                 }
             }
         }
@@ -327,10 +451,7 @@ fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState)
         } else {
             az.selected_data_sets.len().min(total)
         };
-        let num_n = az.variable_candidates.iter().filter(|v| matches!(v.role, VariableRole::Continuous | VariableRole::Calculated)).count();
-        let cat_n = az.variable_candidates.iter().filter(|v| v.role == VariableRole::Categorical).count();
-        let lbl_n = az.variable_candidates.iter().filter(|v| v.role == VariableRole::Label).count();
-        return Some(format!("Columns: {selected}/{total} selected ({num_n} NUM, {cat_n} CAT, {lbl_n} LBL)"));
+        return Some(format!("Columns: {selected}/{total} selected"));
     }
     let src_id = az.source_sheet_id.as_ref()?;
     let ds = resolve_source_data_sheet(doc, src_id)?;
@@ -442,32 +563,36 @@ fn render_analyze_datasets_pane(
     }
 
     if !az.variable_candidates.is_empty() {
-        form.section_title("Variables & Role Filter");
-        if let Some(target) = form.segmented_row([
-            SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All),
-            SegmentItem::new(
-                "analyze.mv.filter.continuous",
-                "Continuous",
-                VariableRoleFilter::ContinuousOnly,
-                az.role_filter == VariableRoleFilter::ContinuousOnly,
-            ),
-            SegmentItem::new(
-                "analyze.mv.filter.categorical",
-                "Categorical",
-                VariableRoleFilter::CategoricalOnly,
-                az.role_filter == VariableRoleFilter::CategoricalOnly,
-            ),
-            SegmentItem::new("analyze.mv.filter.label", "Label", VariableRoleFilter::LabelOnly, az.role_filter == VariableRoleFilter::LabelOnly),
-            SegmentItem::new(
-                "analyze.mv.filter.calculated",
-                "Calculated",
-                VariableRoleFilter::CalculatedOnly,
-                az.role_filter == VariableRoleFilter::CalculatedOnly,
-            ),
-        ]) {
-            intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetMvRoleFilter { filter: target }));
+        let has_mixed_mv_roles = az.source_table_kind == Some(curvebook_doc::TableKind::MultipleVariables)
+            && az.variable_candidates.iter().any(|v| !matches!(v.role, VariableRole::Continuous));
+        form.section_title("Columns to analyze");
+        if has_mixed_mv_roles {
+            if let Some(target) = form.segmented_row([
+                SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All),
+                SegmentItem::new(
+                    "analyze.mv.filter.continuous",
+                    "Continuous",
+                    VariableRoleFilter::ContinuousOnly,
+                    az.role_filter == VariableRoleFilter::ContinuousOnly,
+                ),
+                SegmentItem::new(
+                    "analyze.mv.filter.categorical",
+                    "Categorical",
+                    VariableRoleFilter::CategoricalOnly,
+                    az.role_filter == VariableRoleFilter::CategoricalOnly,
+                ),
+                SegmentItem::new("analyze.mv.filter.label", "Label", VariableRoleFilter::LabelOnly, az.role_filter == VariableRoleFilter::LabelOnly),
+                SegmentItem::new(
+                    "analyze.mv.filter.calculated",
+                    "Calculated",
+                    VariableRoleFilter::CalculatedOnly,
+                    az.role_filter == VariableRoleFilter::CalculatedOnly,
+                ),
+            ]) {
+                intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetMvRoleFilter { filter: target }));
+            }
+            form.ui.add_space(tokens.metrics.space_xs);
         }
-        form.ui.add_space(tokens.metrics.space_xs);
         for var in az.filtered_variables() {
             let checked = if is_pca_or_pcr {
                 synced_pca_preds.contains(&var.col_index)
@@ -475,7 +600,6 @@ fn render_analyze_datasets_pane(
                 az.selected_data_sets.contains(&var.col_index) || (az.selected_data_sets.is_empty() && var.selected)
             };
             form.horizontal(|row| {
-                render_mv_role_badge(row.ui, tokens, var.role, var.role_inferred);
                 if row.modal_checkbox(&format!("analyze.mv.var.{}", var.col_index), &var.title, checked, &en) {
                     if is_pca_or_pcr {
                         let mut next = synced_pca_preds.clone();
@@ -490,10 +614,21 @@ fn render_analyze_datasets_pane(
                         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::ToggleMvVar { col: var.col_index }));
                     }
                 }
+                if has_mixed_mv_roles && !matches!(var.role, VariableRole::Continuous) {
+                    let tag = match var.role {
+                        VariableRole::Categorical => "Categorical",
+                        VariableRole::Label => "Label",
+                        VariableRole::Calculated => "Calculated",
+                        VariableRole::Continuous => "",
+                    };
+                    if !tag.is_empty() {
+                        row.ui.label(egui::RichText::new(tag).small().color(tokens.text_muted));
+                    }
+                }
             });
         }
     } else if let Some(src_id) = az.source_sheet_id.as_ref() {
-        form.section_title("Data Sets / Columns");
+        form.section_title("Columns to analyze");
         let titles = column_titles_for_draft(app.document(), Some(src_id));
         let all_selected = az.selected_data_sets.is_empty();
         if form.modal_checkbox("analyze.dataset.all", "All Data Sets", all_selected, &en) {
@@ -774,7 +909,15 @@ fn render_analyze_entry_specific_options(
             .emphasized_border(true)
             .show_ui(form.ui, |ui| {
                 for m in PValueStackMethod::ALL {
-                    if ui.selectable_label(m == az.pvalue_stack_method, m.label()).clicked() {
+                    if ui
+                        .add(crate::egui_shell::ui_kit::egui_button(
+                            ui,
+                            m.label(),
+                            crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                            m == az.pvalue_stack_method,
+                        ))
+                        .clicked()
+                    {
                         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetPValueStackMethod { method: m }));
                     }
                 }

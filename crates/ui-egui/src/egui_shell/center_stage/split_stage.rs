@@ -337,16 +337,37 @@ pub(super) fn render_split_stage(
         }
     }
 
-    ui.painter().rect_filled(divider_visual_rect, CornerRadius::ZERO, ctx_in.tokens.surface_backdrop);
+    let is_horizontal_split = matches!(orientation, SplitOrientation::Horizontal);
+    let active_sash = enabled && (divider_resp.hovered() || divider_resp.dragged());
+    let track_bg = if active_sash { ctx_in.tokens.hover_bg } else { ctx_in.tokens.panel_bg };
+    let track_rect = if is_horizontal_split {
+        Rect::from_center_size(divider_visual_rect.center(), vec2(divider_visual_rect.width().max(5.0), divider_visual_rect.height()))
+    } else {
+        Rect::from_center_size(divider_visual_rect.center(), vec2(divider_visual_rect.width(), divider_visual_rect.height().max(5.0)))
+    };
+    ui.painter().rect_filled(track_rect, CornerRadius::ZERO, track_bg);
     crate::egui_shell::ui_kit::paint_splitter_gutter(
         ui.painter(),
         ctx_in.tokens,
-        divider_visual_rect,
-        !matches!(orientation, SplitOrientation::Horizontal),
+        track_rect,
+        !is_horizontal_split,
         enabled,
         divider_resp.hovered(),
         divider_resp.dragged(),
     );
+    // Centered draggable grip handle pill + subtle dots (#40).
+    let grip_col = if active_sash { ctx_in.tokens.accent } else { ctx_in.tokens.text_muted };
+    let grip_pill_size = if is_horizontal_split { vec2(3.0, 28.0) } else { vec2(28.0, 3.0) };
+    let grip_pill = Rect::from_center_size(track_rect.center(), grip_pill_size);
+    ui.painter().rect_filled(grip_pill, CornerRadius::same(2), grip_col.linear_multiply(if active_sash { 0.85 } else { 0.35 }));
+    for step in [-1.0_f32, 0.0, 1.0] {
+        let dot_pos = if is_horizontal_split {
+            pos2(track_rect.center().x, track_rect.center().y + step * 6.0)
+        } else {
+            pos2(track_rect.center().x + step * 6.0, track_rect.center().y)
+        };
+        ui.painter().circle_filled(dot_pos, 1.25, grip_col);
+    }
     meta.record_response(
         ui,
         &divider_resp,
@@ -768,14 +789,20 @@ fn render_split_pane_header(
     let close_w =
         (hdr_ui.painter().layout_no_wrap(close_lbl.to_owned(), body_font.clone(), tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
             .max(tokens.metrics.min_hit_target_pt);
-    let swap_w = (hdr_ui.painter().layout_no_wrap(swap_lbl.to_owned(), body_font, tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
-        .max(tokens.metrics.min_hit_target_pt);
+    let show_swap = matches!(slot, SplitPaneSlot::Secondary);
+    let swap_w = if show_swap {
+        (hdr_ui.painter().layout_no_wrap(swap_lbl.to_owned(), body_font, tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
+            .max(tokens.metrics.min_hit_target_pt)
+    } else {
+        0.0
+    };
     let arch_w = archetype_badge_opt.as_ref().map_or(0.0, |(_, lbl)| {
         (hdr_ui.painter().layout_no_wrap((*lbl).to_owned(), small_font.clone(), tokens.text_primary).size().x + tokens.metrics.space_md + 4.0)
             .max(tokens.metrics.min_hit_target_pt)
             + tokens.metrics.space_xs
     });
-    let right_reserve = (close_w + swap_w + arch_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(104.0);
+    let right_reserve =
+        (close_w + swap_w + arch_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(if show_swap { 104.0 } else { 56.0 });
     let item_sp = hdr_ui.spacing().item_spacing.x;
     let kind_icon_reserve = if sheet_section.is_some() { crate::egui_shell::icons::ICON_TEXT_PT + item_sp } else { 0.0 };
     let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + item_sp * 2.0 } else { 0.0 };
@@ -802,7 +829,16 @@ fn render_split_pane_header(
             let all_sheets = collect_all_sheet_ids(doc, disambig);
             for (cand_id, cand_title, kind_badge) in &all_sheets {
                 let selected = sheet_id == Some(cand_id);
-                if combo_ui.selectable_label(selected, format!("[{kind_badge}] {cand_title}")).clicked() && enabled {
+                if combo_ui
+                    .add(crate::egui_shell::ui_kit::egui_button(
+                        combo_ui,
+                        format!("[{kind_badge}] {cand_title}"),
+                        crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                        selected,
+                    ))
+                    .clicked()
+                    && enabled
+                {
                     let param_key = match slot {
                         SplitPaneSlot::Primary => "primary_sheet_id",
                         SplitPaneSlot::Secondary => "secondary_sheet_id",
@@ -899,39 +935,46 @@ fn render_split_pane_header(
             intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
         }
 
-        let swap_enabled = enabled && sheet_id.is_some() && other_sheet_id.is_some();
-        let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_button(
-            right_ui,
-            tokens,
-            Some(meta),
-            crate::egui_shell::ui_kit::ButtonSpec {
-                widget_id: swap_wid,
-                command_id: Some("ui.split.toggle"),
-                enabled: swap_enabled,
-                accent_text_when_selected: true,
-                width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
-                    min_w: tokens.metrics.min_hit_target_pt,
-                    max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
-                    pad_x: tokens.metrics.space_lg,
+        if show_swap {
+            let swap_enabled = enabled && sheet_id.is_some() && other_sheet_id.is_some();
+            let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_button(
+                right_ui,
+                tokens,
+                Some(meta),
+                crate::egui_shell::ui_kit::ButtonSpec {
+                    widget_id: swap_wid,
+                    command_id: Some("ui.split.toggle"),
+                    enabled: swap_enabled,
+                    disabled_reason: (!swap_enabled).then_some(if !enabled {
+                        "Close the open dialog first"
+                    } else {
+                        "Open two sheets to swap panes"
+                    }),
+                    accent_text_when_selected: true,
+                    width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                        min_w: tokens.metrics.min_hit_target_pt,
+                        max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                        pad_x: tokens.metrics.space_lg,
+                    },
+                    height: tokens.metrics.min_hit_target_pt,
+                    action_rank: Some(crate::menus::ActionRank::Secondary),
+                    ..crate::egui_shell::ui_kit::ButtonSpec::new(swap_lbl)
                 },
-                height: tokens.metrics.min_hit_target_pt,
-                action_rank: Some(crate::menus::ActionRank::Secondary),
-                ..crate::egui_shell::ui_kit::ButtonSpec::new(swap_lbl)
-            },
-        );
-        if swap_clicked && let (Some(cur), Some(other)) = (sheet_id, other_sheet_id) {
-            let (next_prim, next_sec) = match slot {
-                SplitPaneSlot::Primary => (other, cur),
-                SplitPaneSlot::Secondary => (cur, other),
-            };
-            intents.push_ui(
-                "ui.split.toggle",
-                json!({
-                    "enabled": true,
-                    "primary_sheet_id": next_prim.as_str(),
-                    "secondary_sheet_id": next_sec.as_str(),
-                }),
             );
+            if swap_clicked && let (Some(cur), Some(other)) = (sheet_id, other_sheet_id) {
+                let (next_prim, next_sec) = match slot {
+                    SplitPaneSlot::Primary => (other, cur),
+                    SplitPaneSlot::Secondary => (cur, other),
+                };
+                intents.push_ui(
+                    "ui.split.toggle",
+                    json!({
+                        "enabled": true,
+                        "primary_sheet_id": next_prim.as_str(),
+                        "secondary_sheet_id": next_sec.as_str(),
+                    }),
+                );
+            }
         }
 
         if let Some((ds_id, arch_lbl)) = archetype_badge_opt {

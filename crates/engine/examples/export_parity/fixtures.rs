@@ -4,9 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, Cell, ConnectingLineStyle, CurveSamplePoint, DataSheet, FittedCurveOverlay,
-    GraphAnnotation, GraphSheet, GraphicalDataObject, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind,
-    NonlinearFitSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, Cell, ConnectingLineStyle, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphAnnotation,
+    GraphSheet, GraphicalDataObject, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, NonlinearFitSpec, ProjectDocument,
+    RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_engine::methods_report::ReportScope;
 use curvebook_engine::services::{
@@ -29,15 +29,7 @@ pub const COVERED_SCI_SYMBOLS: &str = "° ± ² ³ · × ÷ Δ α β γ μ σ χ
 fn build_xy_scientific_doc() -> Result<(ProjectDocument, SheetId), String> {
     let mut doc = ProjectDocument::new("R32_3_XyScientific").map_err(|e| e.to_string())?;
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 7).map_err(|e| e.to_string())?;
-    let rows = [
-        (0.01_f64, 1.2_f64),
-        (0.1, 4.8),
-        (1.0, 18.5),
-        (10.0, 62.0),
-        (100.0, 180.0),
-        (500.0, 420.0),
-        (1000.0, 780.0),
-    ];
+    let rows = [(0.01_f64, 1.2_f64), (0.1, 4.8), (1.0, 18.5), (10.0, 62.0), (100.0, 180.0), (500.0, 420.0), (1000.0, 780.0)];
     for (r, (x, y)) in rows.into_iter().enumerate() {
         xy.set_x_cell(r, Cell::number(x)).map_err(|e| e.to_string())?;
         if let Some(ds) = xy.data_sets.first_mut()
@@ -51,8 +43,7 @@ fn build_xy_scientific_doc() -> Result<(ProjectDocument, SheetId), String> {
             }
         }
     }
-    doc.add_data_sheet(DataSheet::new("d-sci", "Agonist Kinetics", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("d-sci", "Agonist Kinetics", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
 
     let fit_spec = AnalysisSpec::new("fit-sci", "d-sci", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten"))))
         .map_err(|e| e.to_string())?;
@@ -62,14 +53,7 @@ fn build_xy_scientific_doc() -> Result<(ProjectDocument, SheetId), String> {
         .map(|i| {
             let x = 0.01 + (f64::from(i) / 80.0) * 999.99;
             let y = 1.0 + 820.0 * x / (120.0 + x);
-            CurveSamplePoint {
-                x,
-                y,
-                ci_lower: Some((y * 0.88).max(0.5)),
-                ci_upper: Some(y * 1.12),
-                pred_lower: None,
-                pred_upper: None,
-            }
+            CurveSamplePoint { x, y, ci_lower: Some((y * 0.88).max(0.5)), ci_upper: Some(y * 1.12), pred_lower: None, pred_upper: None }
         })
         .collect();
     fit_res.fitted_curves.push(FittedCurveOverlay {
@@ -142,8 +126,7 @@ fn build_multipage_layout_doc() -> Result<(ProjectDocument, Vec<SheetId>), Strin
             *c0 = Cell::number(y);
         }
     }
-    doc.add_data_sheet(DataSheet::new("d-panel-b", "Time Course", TableArchetype::Xy(xy2)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("d-panel-b", "Time Course", TableArchetype::Xy(xy2)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let d_b = doc.data_sheet(&SheetId::new("d-panel-b")).ok_or("missing d-panel-b")?;
     let mut g2 = GraphSheet::new_uninitialized_for_data("g-panel-b", d_b).map_err(|e| e.to_string())?;
     g2.spec.title = String::from("<b>Time Course</b> (<i>τ</i> = 3.2 s)");
@@ -246,8 +229,7 @@ fn build_fallback_repertoire_doc() -> Result<(ProjectDocument, SheetId), String>
             *c0 = Cell::number(y);
         }
     }
-    doc.add_data_sheet(DataSheet::new("d-fb", "Fallback Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("d-fb", "Fallback Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let d_fb = doc.data_sheet(&SheetId::new("d-fb")).ok_or("missing d-fb")?;
     let mut graph = GraphSheet::new_uninitialized_for_data("g-fallback", d_fb).map_err(|e| e.to_string())?;
     graph.spec.title = String::from("Covered: μ ± α ≤ Δ° · Uncovered: ✓ ✗ 濃度 تركيز ריכוז");
@@ -279,21 +261,13 @@ fn record_artifact(
     }
     fs::write(&full, &artifact.bytes).map_err(|e| format!("failed to write {}: {e}", full.display()))?;
 
-    let warnings: Vec<WarningRecord> = artifact
-        .warnings
-        .iter()
-        .map(|w| WarningRecord { code: w.code.clone(), message: w.message.clone() })
-        .collect();
+    let warnings: Vec<WarningRecord> = artifact.warnings.iter().map(|w| WarningRecord { code: w.code.clone(), message: w.message.clone() }).collect();
 
     if forbid_fallback_warnings {
-        let fallback_warns: Vec<&WarningRecord> = warnings
-            .iter()
-            .filter(|w| w.code.starts_with("font_fallback_") || w.code == "missing_export_font")
-            .collect();
+        let fallback_warns: Vec<&WarningRecord> =
+            warnings.iter().filter(|w| w.code.starts_with("font_fallback_") || w.code == "missing_export_font").collect();
         if !fallback_warns.is_empty() {
-            return Err(format!(
-                "fixture '{fixture}' mode '{mode}' emitted unexpected export fallback warning(s): {fallback_warns:?}"
-            ));
+            return Err(format!("fixture '{fixture}' mode '{mode}' emitted unexpected export fallback warning(s): {fallback_warns:?}"));
         }
     }
 
@@ -412,11 +386,7 @@ fn generate_xy_scientific(
                 },
             },
         ),
-        (
-            "emf",
-            "figure.emf",
-            ExportArtifactRequest { target: target.clone(), format: ExportArtifactFormat::Emf { require_kind: None } },
-        ),
+        ("emf", "figure.emf", ExportArtifactRequest { target: target.clone(), format: ExportArtifactFormat::Emf { require_kind: None } }),
         (
             "pptx_svg",
             "figure_svg.pptx",
@@ -519,11 +489,7 @@ fn generate_multipage_layout(
     record_artifact(out_dir, "multipage_layout", "pdf", "layout.pdf", &art, forbid_fallback_warnings, entries)
 }
 
-fn generate_fallback_repertoire(
-    out_dir: &Path,
-    typography: &ExportTypography,
-    entries: &mut Vec<ManifestEntry>,
-) -> Result<(), String> {
+fn generate_fallback_repertoire(out_dir: &Path, typography: &ExportTypography, entries: &mut Vec<ManifestEntry>) -> Result<(), String> {
     let (doc, gid) = build_fallback_repertoire_doc()?;
     let target = ExportTarget::Explicit(gid);
 
@@ -547,9 +513,7 @@ fn generate_fallback_repertoire(
 
     let svg_req = ExportArtifactRequest {
         target,
-        format: ExportArtifactFormat::Svg {
-            options: SvgExportOptions { outline_text: true, embed_fonts: false, ..SvgExportOptions::default() },
-        },
+        format: ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, embed_fonts: false, ..SvgExportOptions::default() } },
     };
     let svg_art = export_document_artifact_with_typography(&doc, &svg_req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating fallback_repertoire/figure_outlined.svg: {e}"))?;
@@ -576,12 +540,8 @@ pub fn run_generate(out_dir: &Path, allow_font_free: bool) -> Result<Manifest, S
     generate_multipage_layout(out_dir, typography, forbid_fallback, &mut entries)?;
     generate_fallback_repertoire(out_dir, typography, &mut entries)?;
 
-    let manifest = Manifest {
-        os: String::from(std::env::consts::OS),
-        arch: String::from(std::env::consts::ARCH),
-        has_bundled_fonts: has_bundled,
-        entries,
-    };
+    let manifest =
+        Manifest { os: String::from(std::env::consts::OS), arch: String::from(std::env::consts::ARCH), has_bundled_fonts: has_bundled, entries };
 
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| format!("failed to serialize manifest.json: {e}"))?;
     let manifest_path = out_dir.join("manifest.json");

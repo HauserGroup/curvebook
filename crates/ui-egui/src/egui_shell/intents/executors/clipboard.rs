@@ -40,6 +40,9 @@ pub(super) fn execute_canvas_paste(app: &mut UiApp, target_sheet_id: &SheetId, a
         return execute_paste_image_from_clipboard(app, target_sheet_id, anchor_pt);
     }
     if let Some(copied) = app.interaction.last_copied_result_table.clone() {
+        if copied.has_unselected_cells {
+            return Err(EngineError::with_code(ErrorCode::Conflict, app.tr("r13.canvas.paste_table_contiguous")));
+        }
         let mut params = serde_json::Map::new();
         params.insert(String::from("source_sheet_id"), serde_json::json!(copied.source_sheet_id.as_str()));
         params.insert(String::from("target_sheet_id"), serde_json::json!(target_sheet_id.as_str()));

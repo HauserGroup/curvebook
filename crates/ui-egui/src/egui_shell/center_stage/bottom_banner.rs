@@ -7,9 +7,15 @@ use super::{
 };
 
 #[derive(Debug, Clone)]
+pub(super) struct GraphBannerNotice {
+    pub(super) code: String,
+    pub(super) message: String,
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum BottomBannerKind {
     ResultDiagnostic { sheet_id: SheetId, banner: AssumptionDiagnosticBanner },
-    GraphClipping { sheet_id: SheetId, count: usize, details: Vec<String> },
+    GraphClipping { sheet_id: SheetId, count: usize, notices: Vec<GraphBannerNotice>, show_fit_range: bool },
     DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId> },
 }
 
@@ -65,9 +71,9 @@ pub(super) fn detect_bottom_banner(
     }
 
     if let Some(gs) = doc.graph_sheet(sheet_id) {
-        let (count, details) = collect_graph_clipping_warnings(ctx, app, gs);
+        let (count, notices, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
         if count > 0 {
-            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, details });
+            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range });
         }
     }
 
@@ -98,34 +104,86 @@ pub(super) fn detect_bottom_banner(
 #[derive(Clone)]
 struct CachedGraphClipWarnings {
     mutation_seq: u64,
-    details: Vec<String>,
+    notices: Vec<GraphBannerNotice>,
+    show_fit_range: bool,
 }
 
-fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphSheet) -> (usize, Vec<String>) {
+fn has_manual_axis_bounds(gs: &GraphSheet) -> bool {
+    let any_manual = |axis: &curvebook_doc::AxisSpec| axis.segments.iter().any(|s| s.min.is_some() || s.max.is_some());
+    any_manual(&gs.spec.x_axis) || any_manual(&gs.spec.y_axis) || gs.spec.y2_axis.as_ref().is_some_and(any_manual)
+}
+
+fn is_axis_range_or_data_clipping_code(code: &str) -> bool {
+    matches!(
+        code,
+        "invalid_axis_domain"
+            | "invalid_axis_bounds"
+            | "axis_segment_out_of_range"
+            | "axis_break_gap_skipped"
+            | "axis_domain_clip"
+            | "log_axis_floor_clip"
+            | "non_positive_on_log_axis"
+            | "violin_tails_clamped"
+            | "data_clipped"
+            | "points_outside_axis_range"
+    )
+}
+
+fn humanize_graph_notice(message: &str) -> String {
+    let trimmed = message.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    if first.is_ascii_lowercase() {
+        out.push(first.to_ascii_uppercase());
+    } else {
+        out.push(first);
+    }
+    out.push_str(chars.as_str());
+    out
+}
+
+fn push_unique_notice(notices: &mut Vec<GraphBannerNotice>, code: &str, raw_message: &str) {
+    let message = humanize_graph_notice(raw_message);
+    if message.is_empty() {
+        return;
+    }
+    if notices.iter().any(|existing| existing.code == code && existing.message == message) {
+        return;
+    }
+    notices.push(GraphBannerNotice { code: code.to_owned(), message });
+}
+
+fn collect_graph_clipping_warnings(ctx: &egui::Context, app: &UiApp, gs: &GraphSheet) -> (usize, Vec<GraphBannerNotice>, bool) {
     let seq = app.mutation_seq();
     let cache_id = egui::Id::unique(("egui_shell.graph_clip_warnings", gs.id.as_str()));
     if let Some(cached) = ctx.data(|d| d.get_temp::<CachedGraphClipWarnings>(cache_id))
         && cached.mutation_seq == seq
     {
-        return (cached.details.len(), cached.details);
+        return (cached.notices.len(), cached.notices, cached.show_fit_range);
     }
 
-    let mut details = Vec::new();
+    let mut notices = Vec::new();
     if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas") {
         for w in &scene.warnings {
-            details.push(format!("{}: {}", w.code, w.message));
+            push_unique_notice(&mut notices, &w.code, &w.message);
         }
         for pf in preflight_check_scene(&scene) {
             if !pf.severity.eq_ignore_ascii_case("info") {
-                details.push(format!("{}: {}", pf.code, pf.message));
+                push_unique_notice(&mut notices, &pf.code, &pf.message);
             }
         }
     }
-    if details.is_empty() && gs.spec.x_axis.segments.iter().any(|s| s.min.is_some() && s.max.is_some() && s.min >= s.max) {
-        details.push(String::from("Invalid axis segment bounds clip plotted data."));
+    if notices.is_empty() && gs.spec.x_axis.segments.iter().any(|s| s.min.is_some() && s.max.is_some() && s.min >= s.max) {
+        push_unique_notice(&mut notices, "invalid_axis_bounds", "Invalid axis segment bounds clip plotted data.");
     }
-    ctx.data_mut(|d| d.insert_temp(cache_id, CachedGraphClipWarnings { mutation_seq: seq, details: details.clone() }));
-    (details.len(), details)
+    let show_fit_range = has_manual_axis_bounds(gs) || notices.iter().any(|n| is_axis_range_or_data_clipping_code(&n.code));
+    ctx.data_mut(|d| {
+        d.insert_temp(cache_id, CachedGraphClipWarnings { mutation_seq: seq, notices: notices.clone(), show_fit_range });
+    });
+    (notices.len(), notices, show_fit_range)
 }
 
 struct BannerBtnSpec<'a> {
@@ -138,14 +196,15 @@ struct BannerBtnSpec<'a> {
 
 fn render_banner_action_btn(btns: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
     let m = tokens.metrics;
-    let stroke_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.button_border } else { tokens.divider };
     let resp = btns.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(spec.label).size(m.font_ui_small_pt).color(if enabled { tokens.text_primary } else { tokens.text_disabled }))
-            .fill(if enabled { tokens.surface_card } else { tokens.panel_bg })
-            .stroke(Stroke::new(m.stroke_thin_pt, stroke_col))
-            .corner_radius(CornerRadius::same(m.radius_md))
-            .min_size(vec2(spec.min_w, 22.0)),
+        crate::egui_shell::ui_kit::egui_button(
+            btns,
+            RichText::new(spec.label).size(m.font_ui_small_pt),
+            crate::egui_shell::ui_kit::ButtonRole::Secondary,
+            false,
+        )
+        .min_size(vec2(spec.min_w, 22.0)),
     );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
@@ -216,9 +275,9 @@ pub(super) fn render_bottom_banner(
             let why = if banner.limitation_note.is_empty() { banner.diagnostic_metric.clone() } else { Some(banner.limitation_note.clone()) };
             (sheet_id, "result.diagnostic_banner", banner.summary.clone(), why)
         }
-        BottomBannerKind::GraphClipping { sheet_id, count, details } => {
-            let unconverged_count = details.iter().filter(|d| d.starts_with("unconverged_fitted_curve:")).count();
-            let banner_summary = if unconverged_count > 0 && unconverged_count == details.len() {
+        BottomBannerKind::GraphClipping { sheet_id, count, notices, .. } => {
+            let unconverged_count = notices.iter().filter(|n| n.code == "unconverged_fitted_curve").count();
+            let banner_summary = if unconverged_count > 0 && unconverged_count == notices.len() {
                 if unconverged_count == 1 {
                     tr(locale, "banner.fit_unconverged_one").to_owned()
                 } else {
@@ -229,7 +288,12 @@ pub(super) fn render_bottom_banner(
             } else {
                 format!("{count} {}", tr(locale, "banner.chart_clipping_notices"))
             };
-            (sheet_id, "canvas.clipping_banner", banner_summary, details.first().cloned())
+            let why = match notices.as_slice() {
+                [] => None,
+                [single] => Some(single.message.clone()),
+                many => Some(many.iter().map(|n| format!("• {}", n.message)).collect::<Vec<_>>().join("\n")),
+            };
+            (sheet_id, "canvas.clipping_banner", banner_summary, why)
         }
         BottomBannerKind::DataLinkedRegion { sheet_id, region_count, .. } => (
             sheet_id,
@@ -386,25 +450,27 @@ pub(super) fn render_bottom_banner(
                     }
                 }
             }
-            BottomBannerKind::GraphClipping { sheet_id, .. } => {
-                let fit_lbl = tr(locale, "banner.fit_range");
-                if render_banner_action_btn(
-                    btns,
-                    tokens,
-                    meta,
-                    BannerBtnSpec {
-                        widget_id: "canvas.clipping_banner.fit_range",
-                        label: fit_lbl,
-                        command_id: Some("graph.setAxes"),
-                        min_w: 62.0,
-                        rank: None,
-                    },
-                    enabled,
-                ) {
-                    intents.push_engine(
-                        "graph.setAxes",
-                        json!({ "sheet_id": sheet_id.as_str(), "x_axis": { "min": null, "max": null }, "y_axis": { "min": null, "max": null } }),
-                    );
+            BottomBannerKind::GraphClipping { sheet_id, show_fit_range, .. } => {
+                if *show_fit_range {
+                    let fit_lbl = tr(locale, "banner.fit_range");
+                    if render_banner_action_btn(
+                        btns,
+                        tokens,
+                        meta,
+                        BannerBtnSpec {
+                            widget_id: "canvas.clipping_banner.fit_range",
+                            label: fit_lbl,
+                            command_id: Some("graph.setAxes"),
+                            min_w: 62.0,
+                            rank: None,
+                        },
+                        enabled,
+                    ) {
+                        intents.push_engine(
+                            "graph.setAxes",
+                            json!({ "sheet_id": sheet_id.as_str(), "x_axis": { "min": null, "max": null }, "y_axis": { "min": null, "max": null } }),
+                        );
+                    }
                 }
             }
             BottomBannerKind::DataLinkedRegion { sheet_id, upstream_id, .. } => {
@@ -450,8 +516,10 @@ pub(super) fn render_bottom_banner(
     if views.center_stage.banner_details_open.as_ref() == Some(sheet_id)
         && let Some(detail) = why_text
     {
+        let line_count = detail.lines().count().max(1) as f32;
+        let est_h = (52.0 + line_count * 18.0).min(240.0);
         let pop_rect = Rect::from_min_max(
-            pos2(rect.left() + 8.0, (rect.top() - 68.0).max(0.0)),
+            pos2(rect.left() + 8.0, (rect.top() - est_h).max(0.0)),
             pos2((rect.right() - 8.0).max(rect.left() + 200.0), rect.top() - 2.0),
         );
         if enabled {

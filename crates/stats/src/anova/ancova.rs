@@ -1074,10 +1074,10 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         let parallel_ok = hom.p_value.is_finite() && hom.p_value >= alpha;
         out.checklist.push(checklist_item(
             "Homogeneity of regression slopes",
-            if parallel_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            if parallel_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             Some(format!("F({:.0}, {:.0}) = {:.4}, P = {:.4}", hom.df_interaction, hom.df_residual_full, hom.f_statistic, hom.p_value)),
             if parallel_ok {
-                "Group-by-covariate interaction test shows weak evidence against parallel slopes at this sample size; a large P value does not prove equal slopes, so inspect group regression lines visually."
+                "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power."
             } else {
                 "Group-by-covariate interaction test suggests slopes may differ across groups; inspect per-group regression lines and interpret covariate-adjusted means with caution."
             },
@@ -1168,10 +1168,10 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
     match crate::column::shapiro_wilk(residuals, alpha) {
         Ok(sw) => checklist_item(
             "Residual normality (Shapiro-Wilk)",
-            if sw.passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            if sw.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             Some(format!("Shapiro-Wilk W = {:.4}, P = {:.4}", sw.statistic, sw.p_value)),
             if sw.passed {
-                "Shapiro-Wilk test shows weak evidence against Gaussian normality of ANCOVA residuals; a large P value does not prove normality, so inspect the Normal Q-Q plot."
+                "No violation detected by Shapiro-Wilk on the ANCOVA residuals. Small samples can give this check low power."
             } else {
                 "Shapiro-Wilk test suggests ANCOVA residuals depart from Gaussian normality; inspect the Normal Q-Q plot and residual distribution."
             },
@@ -1358,7 +1358,7 @@ mod tests {
             .iter()
             .find(|c| c.assumption == "Residual normality (Shapiro-Wilk)")
             .ok_or("missing Shapiro-Wilk residual checklist item")?;
-        assert!(matches!(sw_item.status, curvebook_doc::ChecklistStatus::Pass | curvebook_doc::ChecklistStatus::Warn));
+        assert!(matches!(sw_item.status, curvebook_doc::ChecklistStatus::Info | curvebook_doc::ChecklistStatus::Warn));
         assert!(sw_item.diagnostic_metric.as_deref().is_some_and(|m| m.starts_with("Shapiro-Wilk W = ")));
 
         // XY sheet end-to-end
@@ -1380,7 +1380,8 @@ mod tests {
             .iter()
             .find(|c| c.assumption == "Residual normality (Shapiro-Wilk)")
             .ok_or("missing XY Shapiro-Wilk residual checklist item")?;
-        assert_eq!(xy_sw.status, curvebook_doc::ChecklistStatus::Pass);
+        assert_eq!(xy_sw.status, curvebook_doc::ChecklistStatus::Info);
+        assert!(xy_sw.explanation.starts_with("No violation detected"));
         assert!(xy_sw.diagnostic_metric.as_deref().is_some_and(|m| m.starts_with("Shapiro-Wilk W = ")));
 
         // Collinear constant covariate -> typed SingularMatrix error (no panic)

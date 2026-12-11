@@ -17,24 +17,18 @@ fn unzip_all(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut iter = archive.entries();
 
     while let Some(header) = iter.next_entry().map_err(|e| format!("ZIP central directory error: {e}"))? {
-        let name = std::str::from_utf8(header.file_path().as_bytes())
-            .map_err(|e| format!("non-UTF-8 ZIP entry path: {e}"))?
-            .to_owned();
+        let name = std::str::from_utf8(header.file_path().as_bytes()).map_err(|e| format!("non-UTF-8 ZIP entry path: {e}"))?.to_owned();
         if name.ends_with('/') {
             continue;
         }
-        let local = archive
-            .get_entry(header.wayfinder())
-            .map_err(|e| format!("failed to read ZIP entry '{name}': {e}"))?;
+        let local = archive.get_entry(header.wayfinder()).map_err(|e| format!("failed to read ZIP entry '{name}': {e}"))?;
         let raw = local.data();
         let data = match header.compression_method() {
             CompressionMethod::STORE => raw.to_vec(),
             CompressionMethod::DEFLATE => {
                 let mut decoder = DeflateDecoder::new(raw);
                 let mut out = Vec::new();
-                decoder
-                    .read_to_end(&mut out)
-                    .map_err(|e| format!("failed to inflate ZIP entry '{name}': {e}"))?;
+                decoder.read_to_end(&mut out).map_err(|e| format!("failed to inflate ZIP entry '{name}': {e}"))?;
                 out
             }
             other => return Err(format!("unsupported ZIP compression method {other:?} for '{name}'")),
@@ -45,13 +39,7 @@ fn unzip_all(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     Ok(entries)
 }
 
-pub fn compare_ooxml_bytes(
-    fixture: &str,
-    mode: &str,
-    baseline: &[u8],
-    candidate: &[u8],
-    metrics: &mut ComparisonMetrics,
-) -> Result<(), String> {
+pub fn compare_ooxml_bytes(fixture: &str, mode: &str, baseline: &[u8], candidate: &[u8], metrics: &mut ComparisonMetrics) -> Result<(), String> {
     let base_entries = unzip_all(baseline)?;
     let cand_entries = unzip_all(candidate)?;
 
@@ -67,8 +55,7 @@ pub fn compare_ooxml_bytes(
         };
         if name.ends_with(".svg") {
             let mut sub = ComparisonMetrics::default();
-            compare_svg_bytes("svg_outlined", fixture, base_data, cand_data, &mut sub)
-                .map_err(|e| format!("OOXML entry '{name}': {e}"))?;
+            compare_svg_bytes("svg_outlined", fixture, base_data, cand_data, &mut sub).map_err(|e| format!("OOXML entry '{name}': {e}"))?;
             metrics.merge_from(&sub);
         } else if name.ends_with(".emf") {
             let mut sub = ComparisonMetrics::default();
@@ -76,8 +63,7 @@ pub fn compare_ooxml_bytes(
             metrics.merge_from(&sub);
         } else if name.ends_with(".png") {
             let mut sub = ComparisonMetrics::default();
-            compare_raster_bytes(RasterKind::Png, base_data, cand_data, &mut sub)
-                .map_err(|e| format!("OOXML entry '{name}': {e}"))?;
+            compare_raster_bytes(RasterKind::Png, base_data, cand_data, &mut sub).map_err(|e| format!("OOXML entry '{name}': {e}"))?;
             metrics.merge_from(&sub);
         } else if base_data != cand_data {
             return Err(format!(

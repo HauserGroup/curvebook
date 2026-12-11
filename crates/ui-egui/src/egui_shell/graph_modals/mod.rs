@@ -172,6 +172,9 @@ pub fn render_graph_modal(
 
     modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
     let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
+    if state.page_callout_draft.is_empty() && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents) {
+        reset_graph_modal_on_close(state);
+    }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
     handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, wants_kb_before);
     GraphModalFrameReport {
@@ -201,72 +204,74 @@ fn render_dialog_scroll_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx:
 
 fn render_dialog_footer(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
     let active = &gctx.app.canvas_dialogs.active_dialog;
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(gctx.body_w);
-        let cancel_lbl = tr(gctx.locale, "btn.cancel");
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry { widget_id: "modal.cancel", label: cancel_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
-            gctx.tokens,
-        )
-        .clicked()
-        {
-            reset_graph_modal_on_close(state);
-            gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-        }
+    let supports_apply = matches!(
+        active,
+        ActiveDialog::ChangeGraphType { .. }
+            | ActiveDialog::PairwiseComparisons { .. }
+            | ActiveDialog::FormatEmbeddedTable { .. }
+            | ActiveDialog::FormatImage { .. }
+    );
+    let ok_lbl = tr(gctx.locale, "btn.ok");
+    let (ok_enabled, ok_reason) = evaluate_graph_modal_button(gctx.app, state, "ok");
+    let cancel_lbl = tr(gctx.locale, "btn.cancel");
 
-        let supports_apply = matches!(
-            active,
-            ActiveDialog::ChangeGraphType { .. }
-                | ActiveDialog::PairwiseComparisons { .. }
-                | ActiveDialog::FormatEmbeddedTable { .. }
-                | ActiveDialog::FormatImage { .. }
-        );
-        if supports_apply {
-            let apply_lbl = tr(gctx.locale, "btn.apply");
-            let (apply_enabled, apply_reason) = evaluate_graph_modal_button(gctx.app, state, "apply");
+    ui.allocate_ui_with_layout(
+        egui::vec2(gctx.body_w, gctx.tokens.metrics.min_hit_target_pt),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let (ok_resp, ok_clicked) = super::ui_kit::primary_button(
+                ui,
+                gctx.tokens,
+                Some(gctx.meta),
+                super::ui_kit::ButtonSpec {
+                    widget_id: "modal.ok",
+                    enabled: ok_enabled,
+                    disabled_reason: ok_reason.as_deref(),
+                    z_layer: ZLayer::ModalDialog,
+                    ..super::ui_kit::ButtonSpec::new(ok_lbl)
+                },
+            );
+            let _ = ok_resp;
+            if ok_clicked && ok_enabled {
+                gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+            }
+
+            if supports_apply {
+                let apply_lbl = tr(gctx.locale, "btn.apply");
+                let (apply_enabled, apply_reason) = evaluate_graph_modal_button(gctx.app, state, "apply");
+                if record_button(
+                    ui,
+                    gctx.meta,
+                    ButtonEntry {
+                        widget_id: "modal.apply",
+                        label: apply_lbl,
+                        command_id: None,
+                        selected: false,
+                        enabled: apply_enabled,
+                        disabled_reason: apply_reason.as_deref(),
+                    },
+                    gctx.tokens,
+                )
+                .clicked()
+                    && apply_enabled
+                {
+                    gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
+                }
+            }
+
             if record_button(
                 ui,
                 gctx.meta,
-                ButtonEntry {
-                    widget_id: "modal.apply",
-                    label: apply_lbl,
-                    command_id: None,
-                    selected: false,
-                    enabled: apply_enabled,
-                    disabled_reason: apply_reason.as_deref(),
-                },
+                ButtonEntry { widget_id: "modal.cancel", label: cancel_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
                 gctx.tokens,
             )
             .clicked()
-                && apply_enabled
             {
-                gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
+                reset_graph_modal_on_close(state);
+                gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
-        }
-
-        let ok_lbl = tr(gctx.locale, "btn.ok");
-        let (ok_enabled, ok_reason) = evaluate_graph_modal_button(gctx.app, state, "ok");
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "modal.ok",
-                label: ok_lbl,
-                command_id: None,
-                selected: true,
-                enabled: ok_enabled,
-                disabled_reason: ok_reason.as_deref(),
-            },
-            gctx.tokens,
-        )
-        .clicked()
-            && ok_enabled
-        {
-            gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-        }
-    });
+        },
+    );
 }
 
 #[cfg(test)]

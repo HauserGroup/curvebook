@@ -949,7 +949,7 @@ pub(super) fn collect_captioned_groups(
             );
 
             let pairwise_btn = b.ui_act("toolbar.pairwise", IconId::PairwiseBrackets, "Pairwise", "ui.graph.pairwise.open", true, false);
-            let cld_btn = b.ui_act("toolbar.compact_letter_display", IconId::LettersAbc, "CLD", "ui.graph.compactLetterDisplay", true, false);
+            let cld_btn = b.ui_act("toolbar.compact_letter_display", IconId::LettersAbc, "Letters", "ui.graph.compactLetterDisplay", true, false);
             let shape_btn = b
                 .ui_act("toolbar.draw_shape", IconId::Shapes, tr(locale, "toolbar.group.draw"), "", !active_id_str.is_empty(), false)
                 .with_dropdown(vec![
