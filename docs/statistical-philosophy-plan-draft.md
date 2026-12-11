@@ -1,6 +1,6 @@
 # Implementation Plan: Adopting CurveBook's Statistical Philosophy (`SP1`–`SP11`) (draft)
 
-> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA27`, `SPD1`–`SPD11`, resolved design decisions 1–10, and open questions 11–14). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
+> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA27`, `SPD1`–`SPD11`, resolved design decisions 1–11, and open questions 12–14). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
 
 ## Goal Description
 
@@ -73,8 +73,8 @@ flowchart LR
 #### PR 2.1: Schema v13 Backward-Reproducibility Guard (`SP4`, `SP8.1`)
 - **`crates/doc/src/error.rs`, `crates/doc/src/schema.rs`, migration path:** Bump `CURRENT_SCHEMA_VERSION` from `12` to `13`. On load of `schema_version <= 12`, explicitly populate `OrdinaryAnova`, `MultiplicityMethod::None`, `ErrorBarMetric::Sd`, and `TwoGroupMethod::UnpairedT` wherever omitted. Remove `skip_serializing_if = "is_default"` on statistical method, multiplicity, and error-bar fields so v13+ files always record the executed choice explicitly—preserving exact reproducibility both when **reopening** saved output and when **rerunning** an unchanged analysis on the same data. Regenerate JSON schemas.
 
-#### PR 2.2: Welch's *t* & Welch's ANOVA Defaults (`SP4` — Q1)
-- **`crates/doc/src/analysis/biostats_anova.rs`, `crates/stats/src/anova/`, `crates/ui-egui`:** Add `OneWayMethod::WelchAnova` (pending Open Decision 1) and set new-analysis defaults to `TwoGroupMethod::WelchT` and `OneWayMethod::WelchAnova`. Label `UnpairedT` and `OrdinaryAnova` as assuming equal variances; add a `"Why this default?"` popover with a reviewer-ready sentence (`SP10`) and a details note on Welch's ANOVA limit for small skewed groups (`n < 50`; Delacre et al., 2019).
+#### PR 2.2: Welch's *t* & Welch's ANOVA Defaults (`SP4` — Q1, Q11)
+- **`crates/doc/src/analysis/biostats_anova.rs`, `crates/stats/src/anova/`, `crates/ui-egui`:** Add `OneWayMethod::WelchAnova` (pending Open Decision 1) and set new-analysis defaults to `TwoGroupMethod::WelchT` and `OneWayMethod::WelchAnova`. Label `UnpairedT` and `OrdinaryAnova` as assuming equal variances; add a `"Why this default?"` popover with a reviewer-ready sentence (`SP10`), and when any group has `n <= 5` independent observations, add the one-line Details note on imprecise variance estimates and skew sensitivity (decision 11; Mendeş & Akkartal, 2010; Zimmerman, 2004; Fay & Proschan, 2010; Delacre et al., 2019).
 
 #### PR 2.3: Post-Hoc FWER Multiplicity Defaults (`SP8.4` — Q6)
 - **`crates/doc/src/analysis/multiplicity.rs`, `crates/ui-egui`, `crates/stats/src/anova/`:** Default new post-hoc families to `GamesHowell` (Welch ANOVA), `TukeyHsd` all-pairs / `Dunnett` vs-control (ordinary ANOVA), and `HolmBonferroni` (general families), keeping `None` (labelled + expected false positives) and `BenjaminiHochbergFdr` (*q* values) one click away.

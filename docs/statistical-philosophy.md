@@ -149,7 +149,7 @@ Each position states CurveBook's choice, its concrete requirements, its trade-of
 **Position.** CurveBook owns its defaults as explicit statistical choices—not universal laws—and keeps familiar alternatives one click away, named for what they assume.
 
 - **SP4.1 Defaults state their reason.** Every statistical default (test, correction, interval, error bar, α, prior scale) SHOULD have a stated reason in documentation, including where the supporting evidence has limits; convention alone is a weak reason (virtues V1, V2; Delacre et al., 2017, 2019; Benjamini et al., 2021; Rouder et al., 2009).
-- CurveBook chooses **Welch's *t* test** and **Welch's ANOVA** as its defaults for unpaired mean comparisons to avoid assuming equal variances and to report one clear omnibus test rather than two competing tests (Welch and Brown–Forsythe together). Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances. Because Delacre et al. (2019)'s ANOVA simulations begin at *n* = 20 and warn of poor Type I control for small skewed groups—directly relevant to CurveBook's *n* = 3–10 audience—the details state that limit honestly rather than claiming Welch is universally best.
+- CurveBook chooses **Welch's *t* test** (Delacre et al., 2017; Zimmerman, 2004; Fay & Proschan, 2010) and **Welch's ANOVA** (Delacre et al., 2019; Mendeş & Akkartal, 2010) as its defaults for unpaired mean comparisons to avoid assuming equal variances and to avoid variance-pretest switching (`SP3.4`). Student's *t* test and ordinary ANOVA remain available and labelled as assuming equal variances. Because Welch's reference distribution is approximate—showing mild inflation at severe small-sample imbalance (Zimmerman, 2004; Fay & Proschan, 2010, Appendix D.1) and drifting up to ~8.3 % at nominal 5 % in small skewed unequal-variance ANOVA groups (Mendeş & Akkartal, 2010, Table 1; Delacre et al., 2019)—whenever any group has *n* ≤ 5 independent observations, the Details drawer notes: *"At least one group has five or fewer independent observations. Its variance is imprecisely estimated, and strong skew or extreme values can make Welch's approximate P value unreliable."* (no change in method at that boundary; `SP10`, decision 11).
 - **Saved results never shift silently.** Changing a default applies only to new analyses; a saved project reopens with the method it used and reports that method.
 
 **Costs.** Numbers may differ slightly from older software; CurveBook provides a one-sentence rationale users can pass to reviewers (`SP10`).
@@ -268,14 +268,13 @@ Being opinionated does not mean refusing what scientists need for papers. These 
 
 ### 5.1 Open questions
 
-11. **Welch's tests at small *n*.** Delacre et al. (2019) begin at *n* = 20; at *n* = 3–10 Welch's degrees of freedom rest on two very noisy variance estimates. Does `SP4` need a small-sample source before adoption, and should the details say more at *n* ≤ 5? (Delacre et al., 2017, 2019)
 12. **The reason for the FWER default.** `SP8.4` defaults to family-wise control while citing authors who argue against routine adjustment (Rothman, 1990; Gelman et al., 2009); `SP4.1` asks each default for a stated reason. Which reason does CurveBook give?
 13. **Combining independent experiments.** Lab results often pool "three independent experiments". Should CurveBook take a position—one value per experiment, the experiment as a block, or a mixed model (`SP9`)—and how does it sit with `SP7`? (Lazic et al., 2018; Lord et al., 2020; Lew, 2007)
 14. **Welch-only ANOVA or Brown–Forsythe with Welch.** Default to a single Welch omnibus test, or keep reporting both (`SP4`; plan open decision 1)? (Delacre et al., 2019)
 
-### 5.2 Resolved decisions (1–10)
+### 5.2 Resolved decisions (1–11)
 
-All ten open questions from the initial draft are resolved (numbering preserved for [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) locators). Provenance note: `SP6.5`, `SP6.6`, `SPA22`, and `SPA23` rest in part on a structured chapter summary of Motulsky & Christopoulos (2004), remain provisional, and stay `SHOULD` until verified against printed passages or primary papers (e.g. Spiess & Neumeyer, 2010; Wagenmakers & Farrell, 2004).
+Decisions 1–11 are resolved (numbering preserved for [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md) locators). Provenance note: `SP6.5`, `SP6.6`, `SPA22`, and `SPA23` rest in part on a structured chapter summary of Motulsky & Christopoulos (2004), remain provisional, and stay `SHOULD` until verified against printed passages or primary papers (e.g. Spiess & Neumeyer, 2010; Wagenmakers & Farrell, 2004).
 
 | # | Question | Decision | Where |
 |---|---|---|---|
@@ -289,6 +288,7 @@ All ten open questions from the initial draft are resolved (numbering preserved 
 | 8 | Default error bar | 95 % CI over points for new graphs; at *n* ≤ 3 (presentation threshold), points + mean/median mark only (never overrides explicit user choice or saved figures) | `SP2` |
 | 9 | Small-sample threshold | Drop error bars at *n* ≤ 3; note unstable uncertainty in details at *n* ≤ 5 | `SP2`, `SP7.5` |
 | 10 | Pre-specified vs exploratory | Optional tag (unset by default) carried into the methods report; still show exact *P* values for exploratory work, clearly labelled | `SP8.5` |
+| 11 | Welch's tests at small *n* | Keep Welch's *t* and Welch's ANOVA defaults with separate citations (Zimmerman, 2004; Fay & Proschan, 2010; Mendeş & Akkartal, 2010; Delacre et al., 2017, 2019); add a one-line Details note at *n* ≤ 5 on imprecise variances and skew sensitivity without switching methods | `SP4`, `SP7.5` |
 
 ---
 
@@ -365,6 +365,7 @@ Known gaps between requirements above and current code (not yet exhaustively aud
 - **Lew, M. (2007).** Good statistical practice in pharmacology: Problem 2. *British Journal of Pharmacology* **152**(3), 299–303. <https://doi.org/10.1038/sj.bjp.0707372>
 - **Lord, S. J., Velle, K. B., Mullins, R. D. & Fritz-Laylin, L. K. (2020).** SuperPlots: Communicating reproducibility and variability in cell biology. *Journal of Cell Biology* **219**(6), e202001064. <https://doi.org/10.1083/jcb.202001064>
 - **McNeish, D. & Stapleton, L. M. (2016).** Modeling clustered data with very few clusters. *Multivariate Behavioral Research* **51**(4), 495–518. <https://doi.org/10.1080/00273171.2016.1167008>
+- **Mendeş, M. & Akkartal, E. (2010).** Comparison of ANOVA *F* and WELCH tests with their respective permutation versions in terms of Type I error rates and test power. *Kafkas Üniversitesi Veteriner Fakültesi Dergisi* **16**(5), 711–716. <https://doi.org/10.9775/kvfd.2009.1507>
 - **Motulsky, H. J. & Brown, R. E. (2006).** Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate. *BMC Bioinformatics* **7**, 123. <https://doi.org/10.1186/1471-2105-7-123>
 - **Motulsky, H. & Christopoulos, A. (2004).** *Fitting Models to Biological Data Using Linear and Nonlinear Regression: A Practical Guide to Curve Fitting*. Oxford University Press.
 - **Percie du Sert, N., Hurst, V., Ahluwalia, A., Alam, S., Avey, M. T., Baker, M., et al. (2020).** The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research. *PLoS Biology* **18**(7), e3000410. <https://doi.org/10.1371/journal.pbio.3000410>
@@ -381,3 +382,4 @@ Known gaps between requirements above and current code (not yet exhaustively aud
 - **Vaux, D. L. (2012).** Know when your numbers are significant. *Nature* **492**, 180–181. <https://doi.org/10.1038/492180a>
 - **Wasserstein, R. L., Schirm, A. L. & Lazar, N. A. (2019).** Moving to a world beyond "*p* < 0.05". *The American Statistician* **73**(sup1), 1–19. <https://doi.org/10.1080/00031305.2019.1583913>
 - **Weissgerber, T. L., Milic, N. M., Winham, S. J. & Garovic, V. D. (2015).** Beyond bar and line graphs: time for a new data presentation paradigm. *PLoS Biology* **13**(4), e1002128. <https://doi.org/10.1371/journal.pbio.1002128>
+- **Zimmerman, D. W. (2004).** A note on preliminary tests of equality of variances. *British Journal of Mathematical and Statistical Psychology* **57**(1), 173–181. <https://doi.org/10.1348/000711004849222>

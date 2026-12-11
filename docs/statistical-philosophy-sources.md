@@ -60,6 +60,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Lord et al. 2020 | Viewpoint, *Journal of Cell Biology* 219(6), e202001064, "SuperPlots: Communicating reproducibility and variability in cell biology", <https://doi.org/10.1083/jcb.202001064>. Read in full apart from the reference list; the supplement's software tutorials (Figs. S2–S5) were skimmed, and Table S1 (online only) was not read. Triaged 2026-12-10: CurveBook's nested tables and nested tests already use the experiments as *n*, but its nested-table graphs are not SuperPlots and fall back to technical replicates for a single unit (see Ideas reported). To return to: p. 3, Fig. 1, and p. S1, Fig. S1 (SuperPlot designs; colour by experiment; linking an experiment's means across conditions). | 1–5, S1–S5 |
 | Mayo & Spanos 2006 | Journal version, *British Journal for the Philosophy of Science* 57, "Severe testing as a basic concept in a Neyman–Pearson philosophy of induction", <https://doi.org/10.1093/bjps/axl003>. Triaged 2026-12-10: adds nothing new; its practical points are covered by SP7.2, SP7.1, and SP7.3. Severity curves are input for virtue V5 when complements to the *P* value are taken up. | 323–357 |
 | McNeish & Stapleton 2016 | Journal version, *Multivariate Behavioral Research* 51(4), open access (CC BY-NC-ND), "Modeling clustered data with very few clusters", <https://doi.org/10.1080/00273171.2016.1167008>. Read: introduction, methods overview, simulation design, results text, and discussion; results tables skimmed; motivating-data analysis and Appendices A–B not read. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11: CurveBook's nested tests already use REML with Kenward–Roger df by default. | 495–512 |
+| Mendeş & Akkartal 2010 | Journal version, *Kafkas Üniversitesi Veteriner Fakültesi Dergisi* 16(5), "Comparison of ANOVA F and WELCH Tests with Their Respective Permutation Versions in Terms of Type I Error Rates and Test Power", <https://doi.org/10.9775/kvfd.2009.1507>. Read in full apart from the reference list. Triaged 2026-12-11 (resolves decision 11: small-*n* skewed Welch ANOVA calibration). | 711–716 |
 | Motulsky & Brown 2006 | Journal version, *BMC Bioinformatics* 7, article 123, open access (CC BY 2.0), "Detecting outliers when fitting data with nonlinear regression – a new method based on robust nonlinear regression and the false discovery rate", <https://doi.org/10.1186/1471-2105-7-123>. Read in full apart from the reference list. Triaged 2026-12-11: already CurveBook's reference for `RobustCauchy` and ROUT. | 1–20 |
 | Motulsky & Christopoulos 2004 | *Fitting Models to Biological Data Using Linear and Nonlinear Regression* (Oxford University Press, 2004; originally 2003). **Structured chapter summary (Ch. 2–44) reviewed**; exact page numbers not verified against the printed book (chapter locators used). Triaged 2026-12-10. | Ch. 2–44 (summary) |
 | Percie du Sert et al. 2020 | Perspective, *PLoS Biology* 18(7), e3000410, "The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research", <https://doi.org/10.1371/journal.pbio.3000410>, open access (CC0). Read in full apart from the reference list; the Explanation and Elaboration document and the supplements were not read. Triaged 2026-12-10. Mapped against CurveBook's methods report: it fills items 1a, 2a, 3c, 7a, 10a, and 10b; partly fills 3b (excluded-cell counts and how many have a note, for the whole analysis) and 7b (the assumption checklist, not what was done when an assumption failed); could fill 2b and 4a from a linked power analysis and the randomisation record on an Info sheet; items 1b (apart from nested tables), 3a, 4b, 5, 6, 8, 9, and 11–21 are outside its view. | 1–12 |
@@ -79,6 +80,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Vovk & Wang 2021 | Journal version, *Annals of Statistics* 49(3), "E-values: calibration, combination and applications", <https://doi.org/10.1214/20-AOS2020>. Read: §1–2, the opening of §5, and §8. Triaged 2026-12-10: adds nothing new (e-values as bets against the null). To return to: p. 1738 for virtue V5: the Bayes factor bound in Wasserstein et al. (2019) is an upper bound, not a valid e-value, and would be labelled as one. Unrelated to VanderWeele & Ding's E-value. | 1736–1754 |
 | Wasserstein et al. 2019 | Editorial, *The American Statistician* 73(sup1), open access (CC BY-NC-ND) | 1–19 |
 | Weissgerber et al. 2015 | Journal version, *PLoS Biology* 13(4), e1002128, perspective, open access (CC BY), paginated 1–10. Read in full apart from the reference list; the supplements (review methods and tables, templates) not read. To return to: Figs. 1–3, pp. 2–4 (one bar graph, many data sets; paired data drawn as lines) for `figure-design.md`; Box 1, pp. 5–6 (show medians when a rank test is used) for the register of defaults. | 1–10 |
+| Zimmerman 2004 | Journal version, *British Journal of Mathematical and Statistical Psychology* 57(1), "A note on preliminary tests of equality of variances", <https://doi.org/10.1348/000711004849222>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11 (resolves decision 11 and replaces the unread secondary citation under Rochon et al., 2012). | 173–181 |
 
 ---
 
@@ -590,6 +592,15 @@ Simulation study comparing 12 methods (ML, REML, REML + Kenward–Roger, Bayesia
 | SP9 (check) | — | CurveBook's nested tests (`crates/stats/src/anova/nested.rs`) already fit REML with Kenward–Roger df by default (Satterthwaite selectable), report ICC, flag a zero variance estimate, and name the df method in the methods report. | ours |
 | SP9, §1.3 | — | The paper's smallest design (4 clusters of 7–34 observations, ICC 0.20) is larger than typical bench nested tables (3–6 experimental units per group), so its findings are a guide rather than a guarantee at that size. | ours |
 
+## Mendeş & Akkartal (2010), small-sample Welch ANOVA
+
+Monte Carlo simulation (50,000 trials) comparing ordinary ANOVA *F*, Welch's *W*, and their permutation versions across symmetric (`Beta(5, 5)`) and skewed (`χ²(3)`, `Exp(0.75)`) groups down to *n* = `3:4:5` and `5:5:5`.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP4, decision 11 | p. 713, Table 1 | At small skewed groups with unequal variances (1:1:9), Welch's ANOVA still beats ordinary *F* (which reaches 10.9 % or collapses to 2.0–2.2 %), but nominal 5 % rejection still drifts to 8.3 % (`χ²(3)`, `5:5:5`) and 7.2 % (`3:4:5`). | figure; stated |
+| SP4, decision 11 | p. 713, Table 1 | Under equal variances (`1:1:1`) at `3:4:5`, Welch's nominal 5 % rejection rates were 4.8 % (`χ²(3)`), 4.4 % (`Exp(0.75)`), and 6.5 % (`Beta(5, 5)`). | figure |
+
 ## Motulsky & Brown (2006), ROUT outlier detection in nonlinear regression
 
 Introduces the ROUT method (adaptive Lorentzian robust nonlinear regression + RSDR + Benjamini–Hochberg FDR on the largest 30 % of residuals). Names commercial software, which CurveBook's documents do not.
@@ -701,7 +712,7 @@ Overview of dose–response modelling behind R's `drc` package across continuous
 | SP7.3 | p. 6; p. 9 | At large *n*, Shapiro–Wilk detects departures with nearly 100 % power. | stated |
 | SP7.3 ("flag trivial departures") | — | That such departures may be too small to matter for the analysis. | ours |
 | SP3.4 | pp. 9–10 | Support for normality should come from outside the data, such as earlier trials or pilot studies. | stated |
-| Decision 1 (variance pretest) | pp. 2–3 | Citing Zimmerman: choosing the pooled or separate-variance *t* test from the sample data keeps neither the significance level nor the power. | stated (secondary; Zimmerman not yet read) |
+| Decision 1 (variance pretest) | pp. 2–3 | Citing Zimmerman (2004, now read below): choosing the pooled or separate-variance *t* test from the sample data keeps neither the significance level nor the power. | stated |
 
 ## Rothman (1990)
 
@@ -811,6 +822,15 @@ A perspective resting on a systematic review of 703 papers in physiology journal
 | Decision 8 | p. 3 | 85.6 % of papers had a bar graph, mostly mean ± SE; 13.4 % had a univariate scatterplot. | figure |
 | SP3.1, SPA11 | p. 2, Fig. 2 | Bar graphs of paired data suggest the groups are independent and hide whether changes are consistent across subjects. | stated |
 | SP3.1 | p. 6, Box 1 | For paired data analysed with a rank test, report the median of the differences, not the medians of each condition: medians are not additive, so the two differ. | stated |
+
+## Zimmerman (2004), preliminary variance tests and Welch's *t*
+
+Monte Carlo simulation (50,000–200,000 trials) comparing unconditional Student's *t*, unconditional Welch's *t*, and a Levene-gated two-stage procedure across unequal variances (`σ₁/σ₂ = 1.0–2.5`) and unequal group sizes (`5:25` to `50:10`). Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP4, SP3.4, decision 11 | p. 173; pp. 175–176, Table 1, Fig. 1; p. 179 | Unconditional Welch's *t* keeps Type I error near nominal α across unequal variances and unequal group sizes, whereas gating Student/Welch on a preliminary Levene test fails to protect α—worst when variance disparities are slight and sample sizes smaller—and spoils Welch's validity when run only after Levene rejects (Table 2, p. 178). | stated; figure |
+| SP4, decision 11 | p. 175, Table 1 | Even under normality and equal variances, Welch's approximate df shows mild small-sample inflation at extreme imbalance (`n = 5, 25`: 0.057–0.058 at α = 0.05; 0.016 at α = 0.01). | figure |
 
 ## CurveBook's own choices
 
