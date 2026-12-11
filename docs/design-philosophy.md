@@ -1,0 +1,152 @@
+# CurveBook Design Philosophy
+
+> **Draft for discussion.** This is a contributor guide to the choices CurveBook makes and why. The [design specs](#8-where-the-rules-live-today) hold the binding rules.
+
+## 1. The philosophy
+
+> **Opinionated, and we show our work.** CurveBook makes deliberate choices about statistics, figures and the interface. It makes consequential defaults visible and gives scientists a way to choose a defensible alternative. Results show how they were produced. Design decisions state their reasons and how far the evidence supports them.
+
+Scientists bring the question, the experimental design and the judgment needed to draw a conclusion. CurveBook can recommend a method when it has the facts the recommendation depends on. It can also make the routine parts of the work familiar, so someone coming back after weeks away can pick up where they left off. Stable labels and locations serve both returning users and frequent users who work by keyboard or search.
+
+### 1.1 The scientist's work
+
+Use the investigative cycle (Problem, Plan, Data, Analysis, Conclusion) to review what a scientist needs to know or do at each point. A surprising fit can send someone back to inspect their data or revisit the question. A collaborator can enter the cycle by reopening a project months later. Sharing is a task in its own right, and reproducibility starts at import. [Wild and Pfannkuch, 1999](https://doi.org/10.1111/j.1751-5823.1999.tb00442.x)
+
+| Work | What CurveBook should support |
+|---|---|
+| Problem | Keep the question and its context with the project so the result can be read in light of both. |
+| Plan | Capture the parts of the design that affect the analysis, such as the experimental unit and whether observations are paired. |
+| Data | Make import problems, transformations and exclusions visible. Keep a way back to the source data. |
+| Analysis | Show the method that ran, the settings it used, the data it used and changes that affect the result. |
+| Conclusion | Put estimates, uncertainty and relevant diagnostics where the scientist can use them to interpret the result. |
+| Share and reproduce | Carry the method and provenance forward in the project or methods report. Make the choices that affect interpretation recoverable from what is shared. |
+
+Finding a command, recovering from a mistake and returning to earlier work matter throughout. The task determines what a surface needs to make possible. The shared principles determine how it makes that clear, predictable and accessible.
+
+---
+
+## 2. When to take a position
+
+First ask what the choice could change, who has the information needed to decide and what it costs to undo. A choice deserves more attention if it changes a scientific conclusion, obscures how a result was made or makes a common task hard to find.
+
+- **Recommend a default** when the grounds are clear and CurveBook knows they apply. Show what was selected and make defensible alternatives easy to reach.
+- **Ask for the missing fact** when the scientist knows something the software cannot infer. For example, two columns of equal length leave open whether the measurements are paired. Ask about the design before choosing a method that depends on pairing.
+- **Explain the choice** when several consequential options remain defensible. Name the assumption or trade-off that would lead someone to choose each one. A visible, easily reversible default can still help if the choice can be checked before someone relies on the result.
+- **Use the shared pattern** for routine presentation decisions. A panel header can inherit its height from the common layout. A departure that makes a warning easier to see has a reason worth recording.
+
+Some boundaries protect the meaning of what CurveBook produces. A bar chart includes its baseline because its lengths encode values. That boundary still leaves scientists free to choose a plot with another encoding. [Figure design, F4.4](figure-design.md#4-honest-defaults)
+
+For a consequential or surprising choice, record the decision, its reason and the strength of the evidence. Say what users can change, what the trade-off is and where they can see it. Cite research for the claim it supports. Name convention, familiarity or judgment when that is the basis. Routine spec rules can share a rationale at the level where the choice was made.
+
+## 3. Where we show our work
+
+- **At the decision.** Show the selected method or setting and the input or assumption that could change the choice. Keep the short explanation close to the control and make fuller detail easy to reach.
+- **At the result.** Show which data and method produced it. If it could not recompute, put the stale status where someone reading or exporting the result will notice it. A quiet header gives way to a status cue that matters. [Interface feedback and progress](interface-design.md#8-feedback-and-progress)
+- **In the methods report and saved work.** Carry the settings actually used and relevant transformations or exclusions forward so someone can reconstruct what happened after closing the dialog or reopening the project.
+- **In the manual and specs.** Explain when to use a feature and what its output means in the manual. Record the design rationale and its limits in the owning spec.
+
+---
+
+## 4. Shared principles
+
+### DP1 One hand everywhere *(draft)*
+
+**Position.** The same action, word and cue carry the same meaning across dialogs, results, figures and the manual. A scientist who learns how to set up and run one analysis can reuse that knowledge on another.
+
+The interface, figure and documentation specs apply this to interaction, exports and label consistency. [Interface design](interface-design.md), [Figure design](figure-design.md), [Documentation design](documentation-design.md)
+
+A local improvement has to justify the cost of making people learn a second pattern.
+
+---
+
+### DP2 The scientist stays in control and can see what happened *(draft)*
+
+**Position.** Show the result of an action and offer Undo for reversible edits. The scientist decides when to change source data, switch methods or overwrite a file. Derived work can recompute in response to an edit while preserving the chosen method and making its status clear.
+
+This can add a decision at import or analysis setup. It makes changes to the underlying work deliberate, while linked results can stay current. [Command hierarchy and Undo](interface-design.md#4-commands-and-action-hierarchy), [Feedback and recomputation](interface-design.md#8-feedback-and-progress)
+
+---
+
+## 5. Statistics
+
+The Statistical Philosophy draft develops the method and reporting commitments in detail. It puts estimates and uncertainty first, keeps the method visible, and preserves the method a saved result used. Its reporting commitment is about where readers can recover the number. If a contrast was tested, the result reports the numeric *P* value where available. Optional symbols on a figure can refer back to the result. [Statistical Philosophy draft, SP1, SP4 and SP8](https://github.com/HauserGroup/curvebook/pull/315), [Figure design, F4.6](figure-design.md#4-honest-defaults)
+
+---
+
+## 6. Figures
+
+Choose a default figure that exposes the information readers need to interpret it. The default column and grouped graphs show individual replicates with the summary because a summary can conceal different distributions. At print size, keep labels readable and scales clear. A reader should be able to tell what error bars represent and what a fitted line or annotation refers to. [Figure design principles](figure-design.md#1-principles), [Figure defaults](figure-design.md#4-honest-defaults)
+
+Keep defensible alternatives available and explain advisories where they apply. When a scientist reopens a saved figure, preserve its appearance so a change of default cannot silently change what a collaborator sees. [Figure design, saved projects](figure-design.md#25-saved-projects), [Figure design, advisory warnings](figure-design.md#54-advice-not-enforcement)
+
+---
+
+## 7. Interface
+
+### 7.1 A known place for everything
+
+A reviewer may ask for a rare correction and a journal may require a particular export. Each should have a predictable home. For a correction that changes a setting within an analysis, start in that analysis's settings. Give common actions a visible place on their sheet and give specialists stable routes to the rest through browsable menus and search. Within a sheet type, preserve the location of actions as the selection changes. Explain why an action is disabled. [Interface design, I4.1–I4.7](interface-design.md#4-commands-and-action-hierarchy)
+
+### 7.2 What informs placement
+
+- **Recognisable labels and a visible fast path.** A scientist can browse by familiar terms and pick up keyboard shortcuts from the menu. The menu-performance model distinguishes visual search from learned selection. CurveBook uses that distinction to support both patterns. [Cockburn, Gutwin and Greenberg, 2007](https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full), [Interface rationale](interface-design.md#10-why-cognitive-load-information-scent-and-motor-cost)
+- **Stable locations.** The static split menu in Findlater and McGrenere's experiment was faster than the version that adapted to the user's activity. CurveBook favours stable command locations within a context, with explicit changes the user controls. [Findlater and McGrenere, 2004](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf)
+- **Shallow groups with meaningful labels.** Deep nesting asks users to make more navigation decisions. In one web navigation experiment, moderate breadth and depth performed better than the broadest, shallowest structure. CurveBook should judge grouping by whether users can find the command they need. [Larson and Czerwinski, 1998](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf)
+- **Useful features can share a catalogue.** People using the same software can differ in which functions they use and want. Judge the effect of an addition on the common path as well as whether people who need the new command can find it. [McGrenere and Moore, 2000](https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf)
+
+### DP3 The work carries the weight *(draft)*
+
+**Position.** Give the data, results and figures most of the space and visual emphasis. Make the command target, warnings and stale results prominent whenever missing them would affect the work. Convey their meaning through words and accessible cues as well as colour.
+
+Quiet controls still need clear labels, focus and affordances. [Visual principles](design-language.md#1-principles), [Non-visual accessibility](interface-design.md#9-non-visual-accessibility)
+
+---
+
+### DP4 A known place for everything *(draft)*
+
+**Position.** Give each command a predictable home based on what it acts on. Use frequency to decide how close to the work it appears. Keep a browsable route for recognition and search for people who know a name or synonym. Add shortcuts where repetition makes them worth learning.
+
+These proposals give us concrete placements to review.
+
+- **DP4.1 Browsing and working.** Menus and the command palette provide routes to find commands. The toolbar, Inspector and context menus bring applicable actions close to the current work. Shortcuts give frequent actions another route.
+- **DP4.2 Place by object, then by frequency.** Put a command near the sheet or object it acts on when it earns space there. Use the existing action ranks to decide where it appears. [Interface design, I4.1–I4.3](interface-design.md#4-commands-and-action-hierarchy)
+- **DP4.3 Put settings with their method.** Put a correction or other parameter in the analysis dialog where people can see what it belongs to. Give less common settings a clearly named group.
+- **DP4.4 Respect the space budget.** When a surface fills up, use the existing overflow order. Consider a top-level category when it would give a family of actions a clearer home. [Interface design, I4.2–I4.3](interface-design.md#4-commands-and-action-hierarchy)
+- **DP4.5 Preserve learned locations.** Keep menu order stable across uses. Within a sheet type, keep applicable actions in place as selection changes. [Interface design, I4.7](interface-design.md#4-commands-and-action-hierarchy)
+- **DP4.6 Search in the scientist's words.** For example, searching for “dose response” should surface **Nonlinear Regression (Curve Fit)** even when the query differs from the command label.
+- **DP4.7 Keep navigation shallow enough to scan.** Start with named groups and use a submenu when its label makes the path clearer. Review the real menu before choosing a depth limit.
+- **DP4.8 Review the placement.** Ask what the command acts on, who needs it frequently and where someone would look for it the first time. If it gets visible space, consider how that affects the existing actions.
+
+Some infrequent actions will take another step. A stable path makes that step easier to find again.
+
+---
+
+### DP5 Familiar placement *(draft)*
+
+**Position.** Start from familiar platform and scientific-workflow conventions. Explain a departure by the task it improves and weigh that gain against the cost of relearning. Apply CurveBook's own visual and interaction design within the clean-room rules. [Platform conventions](interface-design.md#1-platform-conventions), [Clean-room policy](clean-room.md)
+
+---
+
+## 8. Where the rules live today
+
+| Topic | Spec |
+|---|---|
+| Statistical defaults, reporting and methods | [Statistics implementation](implementation/statistics-implementation.md) and the [Statistical Philosophy draft](https://github.com/HauserGroup/curvebook/pull/315) |
+| Colour, spacing, type, controls, icons | [`design-language.md`](design-language.md) |
+| Figures on paper and in exports | [`figure-design.md`](figure-design.md) |
+| Behaviour, commands, dialogs, wording, usability review | [`interface-design.md`](interface-design.md) |
+| Shell regions and per-surface layout | [`implementation/gui-layout-spec.md`](implementation/gui-layout-spec.md) |
+| Manual and release notes | [`documentation-design.md`](documentation-design.md) |
+| Familiar placement and clean-room limits | [`clean-room.md`](clean-room.md) |
+
+---
+
+## 9. Open questions
+
+In a design review, ask whether the scientist can see what CurveBook did, understand why and act on it when a choice affects their conclusion.
+
+1. **What do scientists need to recognise when they return after time away?** Walk through an existing project and see which names, locations and status cues help them get oriented.
+2. **What should a scientist expect to find on the toolbar when switching sheet types** (`DP4.1`)? The toolbar has familiar landmarks and a changing set of sheet-specific actions.
+3. **Where do existing menus make commands hard to find** (`DP4`)? Walk through representative tasks before deciding when to add a group or category.
+4. **Where do palette synonyms live** (`DP4.6`), and how are they translated?
+5. **Which decisions need an explicit boundary** (§2)? For each candidate, identify what the product can guarantee and which alternatives preserve the scientific meaning.
