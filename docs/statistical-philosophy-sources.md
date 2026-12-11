@@ -58,11 +58,13 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Motulsky & Christopoulos 2004 | *Fitting Models to Biological Data Using Linear and Nonlinear Regression* (Oxford University Press, 2004; originally 2003). **Structured chapter summary (Ch. 2–44) reviewed**; exact page numbers not verified against the printed book (chapter locators used). Triaged 2026-12-10. | Ch. 2–44 (summary) |
 | Percie du Sert et al. 2020 | Perspective, *PLoS Biology* 18(7), e3000410, "The ARRIVE guidelines 2.0: Updated guidelines for reporting animal research", <https://doi.org/10.1371/journal.pbio.3000410>, open access (CC0). Read in full apart from the reference list; the Explanation and Elaboration document and the supplements were not read. Triaged 2026-12-10. Mapped against CurveBook's methods report: it fills items 1a, 2a, 3c, 7a, 10a, and 10b; partly fills 3b (excluded-cell counts and how many have a note, for the whole analysis) and 7b (the assumption checklist, not what was done when an assumption failed); could fill 2b and 4a from a linked power analysis and the randomisation record on an Info sheet; items 1b (apart from nested tables), 3a, 4b, 5, 6, 8, 9, and 11–21 are outside its view. | 1–12 |
 | Piepho 2018 | Journal version, *Agronomy Journal* 110(2), forum article. Read in full apart from the reference list. To return to: p. 434 (no pairwise comparisons for a quantitative factor such as a dose, which calls for a regression; in a factorial design with an interaction, compare one factor's levels within each level of the other) for the register of defaults; p. 434 (letter displays stop helping beyond about ten groups) for `figure-design.md`. | 431–434 |
+| Pocock et al. 2002 | Journal version, *The Lancet* 359(9318), "Survival plots of time-to-event outcomes in clinical trials: good practice and pitfalls", <https://doi.org/10.1016/S0140-6736(02)08594-X>. Read in full apart from the reference list. Triaged 2026-12-11. | 1686–1689 |
 | Rafi & Greenland 2020 | Journal version, *BMC Medical Research Methodology* 20, article 244, open access (CC BY 4.0), "Semantic and cognitive tools to aid statistical science: replace confidence and significance by compatibility and surprise", <https://doi.org/10.1186/s12874-020-01105-9>. Read in full apart from the reference list; supplements not read. Triaged 2026-12-10: CurveBook already cites it in `interpreting-results.md` and shows S-values on *P*-value hover. | 1–13 |
 | Ritz et al. 2015 | Journal version, *PLoS ONE* 10(12), e0146021, open access (CC BY), "Dose-Response Analysis Using R", <https://doi.org/10.1371/journal.pone.0146021>. Read in full apart from the reference list; S1 File not read. Triaged 2026-12-10. | 1–13 |
 | Rochon et al. 2012 | Journal version, *BMC Medical Research Methodology* 12, article 81, open access (CC BY 2.0) | 1–11 |
 | Rothman 1990 | Journal version, *Epidemiology* 1(1), JSTOR copy. Read in full. | 43–46 |
 | Rouder et al. 2009 | Journal version, *Psychonomic Bulletin & Review* 16(2), "Bayesian *t* tests for accepting and rejecting the null hypothesis", <https://doi.org/10.3758/PBR.16.2.225>. Read in full apart from the reference list. Triaged 2026-12-10: already CurveBook's reference for its JZS Bayes factor (one-sample, paired, and pooled two-sample *t* tests), its methods-report sentence, and its oracle cases, which reproduce the paper's B01 = 1.56 example (t = 2.03, N = 80, r = 1). Its view that confidence intervals are for reporting, not inference (p. 227), differs from SP1; it is a reference for virtue V5 when that is taken up. To return to: pp. 226–227, Fig. 1 (a *P* value of .02 can favour the null against typical effects); p. 232, Table 1 (critical *t* values for given Bayes factors); p. 233, Fig. 5 (small true effects at large *n*). | 225–237 |
+| Royston & Parmar 2013 | Journal version, *BMC Medical Research Methodology* 13, article 152, open access (CC BY 2.0), "Restricted mean survival time: an alternative to the hazard ratio for the design and analysis of randomized trials with a time-to-event outcome", <https://doi.org/10.1186/1471-2288-13-152>. Read in full apart from the reference list. Names commercial software, which CurveBook's documents do not. Triaged 2026-12-11. | 1–15 |
 | Sebaugh 2011 | Journal version, *Pharmaceutical Statistics* 10(2), "Guidelines for accurate EC50/IC50 estimation", <https://doi.org/10.1002/pst.426>. Read in full apart from the reference list. Triaged 2026-12-10: already CurveBook's reference for `absolute_ic50_4pl`. | 128–134 |
 | Steegen et al. 2016 | Journal version, *Perspectives on Psychological Science* 11(5). Read in full apart from the reference list. To return to: pp. 706–708, Figures 1 and 2 (stability displays), for `figure-design.md`. | 702–712 |
 | Tukey 1980 | Journal version, *The American Statistician* 34(1), "We need both exploratory and confirmatory", <https://doi.org/10.1080/00031305.1980.10482706>. Triaged 2026-12-10: adds nothing new; its points reach the Statistical Philosophy through Gelman & Loken and Gigerenzer, who cite it. Possible input for open question 6 (multiplicity, p. 24). | 23–25 |
@@ -569,6 +571,19 @@ A short forum article from agronomy, by the author of the algorithm CurveBook us
 | SP7.4 | p. 433 | The meaning of the letters is the same however complex the model they come from (unbalanced designs, mixed models). | stated |
 | `SPD6` | — | No caption or methods-report sentence stating what CurveBook's letters mean was found; the glossary's wording is correct but names neither the test nor the level. | ours (search not exhaustive) |
 
+## Pocock, Clayton & Altman (2002), survival plots
+
+Review of 35 randomised-trial survival plots published in four general medical journals in 1999, with five recommendations for survival displays and interpretation.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP1.1 | p. 1686; p. 1688, Panel | Of 35 survival plots surveyed across *The Lancet*, *NEJM*, *BMJ*, and *JAMA*, 18 showed no statistical uncertainty at all (no SEs, CIs, or HR with CI); survival plots should indicate uncertainty on the plot or in the legend. | figure; stated |
+| Ideas reported (`figure-design.md`) | pp. 1686–1687, Fig. 1; p. 1688, Panel | Prefer cumulative-event plots going up (especially when the event rate is < 30 %) rather than survival curves going down over 0–100 % or using a broken Y-axis, which misleads readers. | stated; figure |
+| Ideas reported (`figure-design.md`) | pp. 1687–1688, Figs. 2–3, Panel | Curtail the plotted time axis once the proportion still at risk becomes unduly small (~10–20 %) because the eye is drawn to the noisy right-hand tail, while retaining all events in the statistical analysis. | stated; figure |
+| SP8.3 | p. 1688, Panel | Survival plots and reports should state the extent of follow-up (median follow-up time) and show the number at risk at regular intervals beneath the time axis. | stated |
+| SP3.2, SPA1 | p. 1689 | Post-hoc time-split or treatment–time interaction tests chosen after seeing where survival curves visually diverge (e.g. splitting 4S at 18 months) are data-driven subgrouping and should be avoided. | stated |
+| SP1.1, SP8.3 (check) | — | CurveBook already computes Greenwood CIs, reverse-KM median follow-up (Schemper & Smith, 1996), and number-at-risk tables, but does not yet default to going-up cumulative event plots at low event rates or offer right-tail axis curtailment. | ours |
+
 ## Rafi & Greenland (2020), compatibility and S-values
 
 Argues for cognitive and semantic reforms to frequentist reporting—compatibility intervals, binary S-values (surprisals), and compatibility curves—without abandoning *P* values.
@@ -637,6 +652,18 @@ Derives the default (JZS) Bayes factor for one- and two-sample *t* tests and arg
 | SP4.1 | p. 233 | The Cauchy prior scale *r* should be chosen before the analysis and without influence from the data; *r* = 1 is recommended as a benchmark, with smaller values when small effects are expected. | stated |
 | SP4.1 | p. 235 | The default settings suit generic situations and should not be used blindly; principled inference cannot be performed by rigid adherence to defaults. | stated |
 | SP4.1 (check) | — | CurveBook's default prior scale is *r* = √2/2, not the paper's *r* = 1; the code gives a later convention as its reason, and the methods report states *r* but not why it was chosen. | ours |
+
+## Royston & Parmar (2013), restricted mean survival time
+
+Proposes restricted mean survival time (RMST) and RMST difference as a distribution-free, time-scale alternative to the hazard ratio for designing and analysing time-to-event studies. Names commercial software, which CurveBook's documents do not.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP1.3, SPA25 | pp. 1–2 | The hazard ratio assumes proportional hazards (PH); when PH fails (crossing curves, delayed or waning treatment effects), an "average HR" is uninterpretable and depends on the follow-up period. | stated |
+| SP1.3, SPA25 | p. 13 | Even when PH holds, the HR is a relative-only measure that obscures absolute survival benefit: ASTEC and OE02 had nearly identical log HRs yet a 3.4-fold difference in 5-year RMST difference (0.09 vs. 0.29 years). | figure; stated |
+| SP1.3 | pp. 2–3; p. 11, Table 5 | RMST μ(*t*\*) = ∫<sub>0</sub><sup>*t*\*</sup> *S*(*t*) d*t* and its difference Δ = μ<sub>1</sub>(*t*\*) − μ<sub>0</sub>(*t*\*) require no PH assumption, are expressed in absolute time units, and summarize the whole survival curve up to *t*\* (unlike median survival or a single-timepoint survival difference). | stated |
+| SP3.2, SPA25 | p. 7; p. 12 | The restriction horizon *t*\* must be pre-specified—never chosen after seeing the data to minimize *P*—and must not exceed *t*<sub>max</sub> (the largest uncensored event time) to avoid extrapolation. | stated |
+| Ideas reported (`ROADMAP.md`, check) | — | CurveBook currently provides KM median survival, ratio of medians, Cox PH hazard ratios with Schoenfeld PH checks, and Aalen–Johansen CIF, but has no RMST estimator yet. | ours |
 
 ## Sebaugh (2011), accurate EC50/IC50 estimation
 
@@ -748,4 +775,7 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Add a no-effect test (dose–response curve vs. flat horizontal line) and model-averaged effective doses / benchmark dose (BMD) | Ritz et al. 2015, pp. 9–10 | `ROADMAP.md` (curve fitting) | Open |
 | Audit CurveBook's Lineweaver–Burk transform (`crates/stats`) and nonlinear fit result sheets to ensure linearizing transforms are labelled display-only, AICc wording never says "significant", and *R*² is paired with *s*<sub>*y·x*</sub> and residual diagnostics | Motulsky & Christopoulos 2004, Ch. 4–6, 13–15, 23 | `ROADMAP.md` (curve fitting review) | Open |
 | Add Sebaugh's bend-point plateau check (≥ 2 concentrations beyond *c* · *k*<sup>±1/*b*</sup>, *k* = 4.6805 for relative 4PL EC50/IC50; ≥ 2 below and ≥ 2 above 50 % for absolute EC50/IC50) as a factual diagnostics-only notice on 4PL fits alongside `R13.1` | Sebaugh 2011, pp. 130, 132–133, Eq. 3 | `ROADMAP.md` (curve fitting) | Assigned in plan draft (PR 3.3) |
+| Add Restricted Mean Survival Time (RMST) and RMST difference Δ(*t*\*) with CI (KM or flexible-parametric integration up to a user-specified *t*\* ≤ *t*<sub>max</sub>) as a non-PH-robust, absolute-time effect size in survival analyses | Royston & Parmar 2013, pp. 2–3, 7, 11–13 | `ROADMAP.md` (survival analysis) | Open |
+| Support and recommend cumulative-event ("going up") survival plots without broken Y-axes when the event rate is low (< 30 %) | Pocock et al. 2002, pp. 1686–1688, Fig. 1 | `figure-design.md` | Open |
+| Optional right-tail X-axis curtailment on Kaplan–Meier plots when remaining number at risk drops below ~10–20 %, clearly noting that all events remain in the statistical analysis | Pocock et al. 2002, pp. 1687–1688, Figs. 2–3 | `figure-design.md` | Open |
 
