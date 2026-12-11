@@ -7,7 +7,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::CsvExportTargetKind;
 use crate::i18n::{normalize_locale, tr};
 
-use super::super::form_ctx::FormCtx;
+use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalFrameReport;
@@ -224,9 +224,20 @@ pub(super) fn render_csv_export_options_modal(
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.set_max_width(body_w);
-                    if FormCtx::modal(ui, tokens, meta)
-                        .modal_tab("csv_export.tab.all", tr(locale, "export.csv.all_tabs_tidy"), opts.tab_id.is_none())
-                        .clicked()
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "csv_export.tab.all",
+                            label: tr(locale, "export.csv.all_tabs_tidy"),
+                            command_id: None,
+                            selected: opts.tab_id.is_none(),
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
                     {
                         opts.tab_id = None;
                         *changed = true;
@@ -234,7 +245,14 @@ pub(super) fn render_csv_export_options_modal(
                     for (idx, tab) in res.tabs.iter().enumerate() {
                         let selected = opts.tab_id.as_deref() == Some(tab.id.as_str());
                         let wid = format!("csv_export.tab.{idx}");
-                        if FormCtx::modal(ui, tokens, meta).modal_tab(&wid, &tab.title, selected).clicked() {
+                        if app_button(
+                            ui,
+                            meta,
+                            AppBtn { widget_id: &wid, label: &tab.title, command_id: None, selected, enabled: true, disabled_reason: None },
+                            tokens,
+                        )
+                        .clicked()
+                        {
                             opts.tab_id = Some(tab.id.clone());
                             *changed = true;
                         }
@@ -245,42 +263,42 @@ pub(super) fn render_csv_export_options_modal(
 
             ui.label(egui::RichText::new(tr(locale, "export.csv.delimiter_label")).strong().color(tokens.text_primary));
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(body_w);
-                let delims = [
-                    (',', "csv_export.delim.comma", tr(locale, "export.csv.delim_comma")),
-                    (';', "csv_export.delim.semicolon", tr(locale, "export.csv.delim_semicolon")),
-                    ('\t', "csv_export.delim.tab", tr(locale, "export.csv.delim_tab")),
+            {
+                let mut fctx = FormCtx::modal(ui, tokens, meta);
+                let delim_items = [
+                    RadioItem::new("csv_export.delim.comma", tr(locale, "export.csv.delim_comma"), ','),
+                    RadioItem::new("csv_export.delim.semicolon", tr(locale, "export.csv.delim_semicolon"), ';'),
+                    RadioItem::new("csv_export.delim.tab", tr(locale, "export.csv.delim_tab"), '\t'),
                 ];
-                for (ch, wid, lbl) in delims {
-                    let selected = opts.normalized_delimiter() == ch;
-                    if FormCtx::modal(ui, tokens, meta).modal_tab(wid, lbl, selected).clicked() && !selected {
-                        opts.delimiter = ch;
-                        *changed = true;
-                    }
+                let current_delim = opts.normalized_delimiter();
+                if let Some(next_delim) = fctx.radio_grid(delim_items, |ch| *ch == current_delim)
+                    && next_delim != current_delim
+                {
+                    opts.delimiter = next_delim;
+                    *changed = true;
                 }
-            });
+            }
 
             ui.add_space(8.0);
             ui.label(egui::RichText::new(tr(locale, "export.csv.decimal_label")).strong().color(tokens.text_primary));
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(body_w);
-                let decs = [
-                    ('.', "csv_export.decimal.period", tr(locale, "export.csv.decimal_period")),
-                    (',', "csv_export.decimal.comma", tr(locale, "export.csv.decimal_comma")),
+            {
+                let mut fctx = FormCtx::modal(ui, tokens, meta);
+                let dec_items = [
+                    RadioItem::new("csv_export.decimal.period", tr(locale, "export.csv.decimal_period"), '.'),
+                    RadioItem::new("csv_export.decimal.comma", tr(locale, "export.csv.decimal_comma"), ','),
                 ];
-                for (ch, wid, lbl) in decs {
-                    let selected = opts.normalized_decimal_separator() == ch;
-                    if FormCtx::modal(ui, tokens, meta).modal_tab(wid, lbl, selected).clicked() && !selected {
-                        opts.decimal_separator = ch;
-                        if ch == ',' && opts.normalized_delimiter() == ',' {
-                            opts.delimiter = ';';
-                        }
-                        *changed = true;
+                let current_dec = opts.normalized_decimal_separator();
+                if let Some(next_dec) = fctx.radio_grid(dec_items, |ch| *ch == current_dec)
+                    && next_dec != current_dec
+                {
+                    opts.decimal_separator = next_dec;
+                    if next_dec == ',' && opts.normalized_delimiter() == ',' {
+                        opts.delimiter = ';';
                     }
+                    *changed = true;
                 }
-            });
+            }
 
             ui.add_space(8.0);
             let hint = tr(locale, "export.csv.tsv_hint");

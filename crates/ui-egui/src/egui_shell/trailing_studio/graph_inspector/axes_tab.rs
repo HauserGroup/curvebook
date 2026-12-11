@@ -490,9 +490,26 @@ pub(super) fn render_axes_tab(
                     json!({
                         "sheet_id": gs.id.as_str(),
                         "frame_preset": fp,
-                        "y2_axis": AxisSpec::linear("Right Y"),
+                        "y2_axis": default_y2,
                     }),
                 );
+            } else if gs.spec.frame_preset == FramePreset::DualYSecondaryRight
+                && fp != FramePreset::DualYSecondaryRight
+                && gs.spec.y2_axis.as_ref() == Some(&default_y2)
+                && !gs.spec.series.iter().any(|series| series.bind_to_right_y2)
+                && (target != 2 || axis_batch.axis == default_y2)
+            {
+                intents.push_engine(
+                    "graph.setAxes",
+                    json!({
+                        "sheet_id": gs.id.as_str(),
+                        "frame_preset": fp,
+                        "y2_axis": serde_json::Value::Null,
+                    }),
+                );
+                if state.graph_axis_target == 2 {
+                    pending_target_switch = Some(1);
+                }
             } else {
                 intents.push_engine("graph.setAxes", json!({ "sheet_id": gs.id.as_str(), "frame_preset": fp }));
             }
@@ -571,20 +588,27 @@ fn render_axes_bounds_controls(
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let auto_lbl = tr(locale, "axes.auto");
+    // #41a: Group Range label + Auto toggle cleanly on a compact row and show explicit Min / Max labels.
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.axes.range"));
     let is_auto = state.graph_inspector.axis_min_draft.trim().is_empty()
         && state.graph_inspector.axis_max_draft.trim().is_empty()
         && seg.min.is_none()
         && seg.max.is_none();
-    let auto_toggled = studio_switch_patch_row(
-        ui,
-        tokens,
-        meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.axes.auto", auto_lbl, is_auto, ctx_in.enabled)
-            .with_tooltip(tr(locale, "studio.tip.axis_auto_range")),
-        |_| {},
-    );
+    let mut auto_toggled = false;
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
+        widgets::dim_name(row, tr(locale, "inspector.axes.range"));
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec::new("inspector.graph.axes.auto", auto_lbl, tr(locale, "studio.tip.axis_auto_range"), 64.0, ctx_in.enabled)
+                .with_selected(is_auto)
+                .with_command_id(Some("graph.setAxes")),
+        ) {
+            auto_toggled = true;
+        }
+    });
     if auto_toggled {
         if is_auto {
             let (lo, hi) = compute_auto_axis_bounds(app.document(), gs, target, seg);
@@ -621,16 +645,16 @@ fn render_axes_bounds_controls(
                 widget_id: "inspector.graph.axes.min",
                 label: tr(locale, "axes.min"),
                 hint: auto_lbl,
-                inline_prefix: None,
+                inline_prefix: Some(tr(locale, "axes.min")),
             },
             max: StudioRangeFieldSpec {
                 id: max_id,
                 widget_id: "inspector.graph.axes.max",
                 label: tr(locale, "axes.max"),
                 hint: auto_lbl,
-                inline_prefix: None,
+                inline_prefix: Some(tr(locale, "axes.max")),
             },
-            width: 68.0,
+            width: 58.0,
             enabled: ctx_in.enabled,
             track_events: !auto_toggled,
             error_widget_id: "inspector.graph.axes.bounds_error",

@@ -268,7 +268,7 @@ fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &E
     }
     let dot_r = 2.4_f64;
     let offsets = if style.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.15, style.max_half_w) };
-    let base_marker = diag_circle_marker(style.color.with_alpha(205), dot_r * 2.0, 0.45);
+    let base_marker = diag_circle_marker(&graph.spec, style.color.with_alpha(205), dot_r * 2.0, 0.45);
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {
         let Some(marker) =
@@ -492,7 +492,7 @@ fn render_floating_difference_axis(
         emit_vertical_whisker(scene, effect_x, y_ci_lo, y_ci_hi, 3.5, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_clip);
     }
     if let Some((_, y_eff_pt)) = y_axis.map_value(effect_anchor_value(data, data.diff)) {
-        let eff_marker = diag_circle_marker(Rgba8::BLACK, 6.8, 0.9);
+        let eff_marker = diag_circle_marker(&graph.spec, Rgba8::BLACK, 6.8, 0.9);
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
     }
 

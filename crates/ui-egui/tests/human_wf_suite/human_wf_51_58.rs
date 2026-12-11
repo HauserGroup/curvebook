@@ -784,6 +784,7 @@ fn wf55_human_grouped_transpose_batch_graphs_and_gallery_apply_style() -> TestRe
 
     let donor_title = run.document().graph_sheet(&donor_id).ok_or("WF-55 missing donor graph")?.title.clone();
     run.open_menu_and_click("menu.view", &[], "menu.ui.gallery.toggle")?;
+    run.click("gallery.filter")?;
     run.click("gallery.filter.graphs")?;
     let p_first = run.widget_center(&format!("gallery.card.{}", donor_id.as_str()))?;
     run.click_at_button(p_first, PointerButton::Primary, KeyModifiers { ctrl: true, ..Default::default() })?;
@@ -1173,7 +1174,7 @@ fn wf58_human_result_slice_paste_table_transpose_borderless_reactive() -> TestRe
     let c0_pos = run.widget_center("result.cell.0.0")?;
     let c1_pos = run.widget_center("result.cell.2.2")?;
     run.drag(c0_pos, c1_pos)?;
-    run.click("result.copy_selection")?;
+    run.click("toolbar.copy")?;
 
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;

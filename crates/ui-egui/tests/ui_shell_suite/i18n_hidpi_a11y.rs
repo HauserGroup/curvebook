@@ -1496,7 +1496,7 @@ fn r10_15_aspect_ratio_viewport_and_hover_selected_only_chrome() {
         |ui, meta, st| {
             st.vp = Some(ui.max_rect());
             let tokens = Tokens::for_mode(st.app.theme.mode);
-            let ctx = CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false };
+            let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
             st.paper = render_canvas_view(ui, &st.app, &mut st.view, ctx, meta, &mut st.intents).paper_rect_pt;
         },
     );

@@ -6,7 +6,7 @@ use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography
 use super::brackets_cld::{
     CldSlotMeta, count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented, resolve_cld_overlay,
 };
-use super::items::{render_before_after_connectors_oriented, render_single_item_oriented};
+use super::items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::xy::{
@@ -140,7 +140,16 @@ pub(super) fn compile_horizontal_column_or_grouped(
         if matches!(item.gdo, GraphicalDataObject::BeforeAfterLines { .. }) {
             continue;
         }
-        let right_x = render_single_item_oriented(scene, &override_idx, item, &y_axis, &x_axis, &mut stacks, true);
+        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+        let right_x = render_single_item_oriented(
+            scene,
+            &override_idx,
+            item,
+            &y_axis,
+            &x_axis,
+            &mut stacks,
+            ItemRenderFlags { is_horizontal: true, legacy_v1 },
+        );
         if let Some((_, y_pt)) = y_axis.map_value(item.x_pos) {
             horiz_bounds.push(RenderedSlotBound {
                 group_key: item.group_key,

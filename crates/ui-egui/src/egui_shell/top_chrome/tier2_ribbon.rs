@@ -15,7 +15,9 @@ use crate::menus::{command_tooltip, format_shortcut_for_platform};
 use crate::tr;
 
 use super::dropdowns::emit_tier2_action_intent;
-use super::icons::{BrandHomeGridAction, paint_band_divider, paint_toolbar_divider, render_brand_home_button, render_brand_home_grid_column};
+use super::icons::{
+    BrandHomeGridAction, paint_band_divider, paint_toolbar_divider, render_brand_home_button, render_brand_home_grid_column, render_brand_mark_cell,
+};
 use super::right_group::{UnifiedRightGroupSpec, render_unified_right_group};
 use super::tier2_buttons::{
     SPLIT_CHEVRON_W_PT, render_anchor_button, render_anchor_split_button, render_band_item_button, render_band_item_button_sized,
@@ -493,7 +495,7 @@ pub(super) fn render_captioned_toolbar(
     let utilities_width = if compact_mode {
         cell
     } else {
-        (cell * 2.0 + gap)
+        (cell * 3.0 + gap * 2.0)
             .max(
                 ui.painter().layout_no_wrap(utilities_title.to_owned(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x
                     + gap * 2.0,
@@ -538,16 +540,11 @@ pub(super) fn render_captioned_toolbar(
             }
             paint_toolbar_divider(ui, tokens, band_h);
         } else {
-            match render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta) {
-                BrandHomeGridAction::OpenAbout if enabled => {
-                    state.close_all_popups();
-                    intents.push_ui("app.about", json!({}));
-                }
-                BrandHomeGridAction::ToggleLauncher if enabled => {
-                    state.close_all_popups();
-                    intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
-                }
-                _ => {}
+            if matches!(render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta), BrandHomeGridAction::ToggleLauncher)
+                && enabled
+            {
+                state.close_all_popups();
+                intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
             }
             paint_band_divider(ui, tokens, band_h, meta);
         }
@@ -831,7 +828,7 @@ fn render_trailing_utilities_section(
                 intents.push(UiIntent::SetPaletteOpen { open: true });
             }
         }
-        // Row 2: Cite | Help (two cells)
+        // Row 2: Cite | Help | About (`toolbar.brand_mark`) (three cells, per #51)
         if !compact_mode {
             let cite_lbl = tr(&app.locale, "menu.help.cite");
             let cite_act = Tier2ActionSpec {
@@ -869,7 +866,7 @@ fn render_trailing_utilities_section(
             };
             ui.allocate_ui_with_layout(Vec2::new(utilities_width, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                let row2_pad = ((utilities_width - (cell * 2.0 + gap)) * 0.5).max(0.0);
+                let row2_pad = ((utilities_width - (cell * 3.0 + gap * 2.0)) * 0.5).max(0.0);
                 if row2_pad > 0.0 {
                     ui.add_space(row2_pad);
                 }
@@ -882,6 +879,10 @@ fn render_trailing_utilities_section(
                 if help_clicked && enabled {
                     state.close_all_popups();
                     intents.push(UiIntent::OpenHelpLinksModal);
+                }
+                if render_brand_mark_cell(ui, app, tokens, cell, enabled, meta) {
+                    state.close_all_popups();
+                    intents.push_ui("app.about", json!({}));
                 }
             });
         }

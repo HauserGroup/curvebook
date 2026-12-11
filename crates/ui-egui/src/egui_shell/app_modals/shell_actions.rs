@@ -13,7 +13,7 @@ use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
 use super::super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
 use super::super::ui_kit;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -142,7 +142,7 @@ fn record_singleline_input(
     buf: &mut String,
     width: f32,
 ) -> egui::Response {
-    let resp = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(buf).desired_width(width));
+    let resp = ui_kit::input_border_scope(ui, tokens, |ui| ui.add(ui_kit::singleline_text_edit(buf).desired_width(width)));
     FormCtx::modal(ui, tokens, meta).record_input(&resp, widget_id, label, buf, true);
     resp
 }
@@ -345,7 +345,10 @@ pub(crate) fn render_shell_action_modal(
     let locale = normalize_locale(&app.locale);
     let close_lbl = tr(locale, "btn.close");
     let cancel_lbl = tr(locale, "btn.cancel");
-    let apply_lbl = tr(locale, "btn.apply");
+    let commit_lbl = match &dialog {
+        ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
+        _ => tr(locale, "btn.apply"),
+    };
 
     let (widget_id, title_owned, preferred_w) = match &dialog {
         ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
@@ -354,7 +357,7 @@ pub(crate) fn render_shell_action_modal(
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
-        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help"), 420.0),
+        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 440.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -397,8 +400,8 @@ pub(crate) fn render_shell_action_modal(
                     ShellActionModal::ReorderSheets { section, items, selected_idx } => {
                         render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
                     }
-                    ShellActionModal::RenameSheet { sheet_id, title: edit_title, .. } => {
-                        let (valid, submitted) = render_rename_body(ui, tokens, meta, sheet_id, edit_title);
+                    ShellActionModal::RenameSheet { title: edit_title, .. } => {
+                        let (valid, submitted) = render_rename_body(ui, tokens, meta, edit_title);
                         enter_submitted = submitted;
                         valid
                     }
@@ -432,11 +435,11 @@ pub(crate) fn render_shell_action_modal(
                         mv_role_idx,
                     ),
                     ShellActionModal::UserManual { section } => {
-                        render_user_manual_body(ui, tokens, meta, section);
+                        render_user_manual_body(ui, app, tokens, body_w, meta, section, intents);
                         false
                     }
                     ShellActionModal::HelpLinks => {
-                        render_help_links_body(ui, tokens, body_w, meta, intents);
+                        render_help_links_body(ui, app, tokens, body_w, meta, intents);
                         false
                     }
                 };
@@ -444,7 +447,7 @@ pub(crate) fn render_shell_action_modal(
 
         ui.add_space(8.0);
         let leading: &[&str] = &[];
-        let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, apply_lbl] };
+        let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, commit_lbl] };
         let mut footer_ctx = (&mut keep_open, &dialog, &mut close_now);
         render_trailing_modal_footer(
             ui,
@@ -484,7 +487,7 @@ pub(crate) fn render_shell_action_modal(
                     meta,
                     AppBtn {
                         widget_id: "modal.ok",
-                        label: apply_lbl,
+                        label: commit_lbl,
                         command_id: None,
                         selected: true,
                         enabled: can_commit,
@@ -624,9 +627,7 @@ fn render_reorder_body(
     items.len() >= 2
 }
 
-fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sheet_id: &SheetId, title: &mut String) -> (bool, bool) {
-    ui.label(egui::RichText::new(format!("Sheet ID: {}", sheet_id.as_str())).small().color(tokens.text_muted));
-    ui.add_space(4.0);
+fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, title: &mut String) -> (bool, bool) {
     ui.label("Sheet name:");
     let input_resp = record_singleline_input(ui, tokens, meta, "dialog.sheet.rename.input", "Sheet name", title, 280.0);
     let enter_submitted = input_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -678,12 +679,17 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             }
             if !*automatic {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Decimals (0-15):");
-                    let mut val = u32::from(*decimals);
-                    ui.add(egui::DragValue::new(&mut val).range(0..=15));
-                    *decimals = u8::try_from(val).unwrap_or(3).min(15);
-                });
+                let dec_text = decimals.to_string();
+                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                    "dialog.table.decimal_format.decimals",
+                    "Decimals (0-15)",
+                    &dec_text,
+                ));
+                if step < 0 {
+                    *decimals = decimals.saturating_sub(1);
+                } else if step > 0 {
+                    *decimals = decimals.saturating_add(1).min(15);
+                }
             }
             true
         }
@@ -699,12 +705,17 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                     *automatic_sig = next_auto;
                 }
                 if !*automatic_sig {
-                    ui.horizontal(|ui| {
-                        ui.label("Digits (1-15):");
-                        let mut val = u32::from(*sig_digits);
-                        ui.add(egui::DragValue::new(&mut val).range(1..=15));
-                        *sig_digits = bound_u8(u8::try_from(val).unwrap_or(4), 1, 15);
-                    });
+                    let sig_text = sig_digits.to_string();
+                    let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                        "dialog.table.decimal_format.sig_digits",
+                        "Digits (1-15)",
+                        &sig_text,
+                    ));
+                    if step < 0 {
+                        *sig_digits = bound_u8(sig_digits.saturating_sub(1), 1, 15);
+                    } else if step > 0 {
+                        *sig_digits = bound_u8(sig_digits.saturating_add(1), 1, 15);
+                    }
                 }
                 ui.add_space(6.0);
             }
@@ -737,12 +748,17 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                 };
             }
             if let PValueFormat::Custom { decimals, .. } = p_value_format {
-                ui.horizontal(|ui| {
-                    ui.label("P-value decimals (1-15):");
-                    let mut val = u32::from(*decimals);
-                    ui.add(egui::DragValue::new(&mut val).range(1..=15));
-                    *decimals = bound_u8(u8::try_from(val).unwrap_or(4), 1, 15);
-                });
+                let p_text = decimals.to_string();
+                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                    "dialog.table.decimal_format.p_decimals",
+                    "P-value decimals (1-15)",
+                    &p_text,
+                ));
+                if step < 0 {
+                    *decimals = bound_u8(decimals.saturating_sub(1), 1, 15);
+                } else if step > 0 {
+                    *decimals = bound_u8(decimals.saturating_add(1), 1, 15);
+                }
             }
             true
         }
@@ -821,12 +837,14 @@ fn render_insert_body(
     ui.add_space(6.0);
 
     if !*insert_column {
-        ui.horizontal(|ui| {
-            ui.label("Number of blank rows:");
-            let mut val = u32::try_from(*row_count).unwrap_or(1).max(1);
-            ui.add(egui::DragValue::new(&mut val).range(1..=500));
-            *row_count = bound_usize(val as usize, 1, 500);
-        });
+        let count_text = row_count.to_string();
+        let step =
+            FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new("dialog.table.insert.row_count", "Number of blank rows", &count_text));
+        if step < 0 {
+            *row_count = bound_usize(row_count.saturating_sub(1), 1, 500);
+        } else if step > 0 {
+            *row_count = bound_usize(row_count.saturating_add(1), 1, 500);
+        }
         if let Some(sel_r) = at_row {
             let label = format!("Insert above selected row {}", sel_r + 1);
             if FormCtx::modal(ui, tokens, meta).modal_checkbox(
@@ -870,7 +888,112 @@ fn render_insert_body(
     }
 }
 
-fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, section: &mut usize) {
+fn format_env_info() -> String {
+    let ver = env!("CARGO_PKG_VERSION");
+    let sha = option_env!("CURVEBOOK_BUILD_SHA").unwrap_or("dev");
+    format!("CurveBook {ver} ({sha})\nOS: {} ({})", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn render_feedback_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    body_w: f32,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
+    let card_stroke = egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
+    ui.label(
+        egui::RichText::new("Feedback & Support").font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong),
+    );
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(tokens.surface_recessed)
+        .stroke(card_stroke)
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width((body_w - 24.0).max(160.0));
+            ui_kit::wrapped_prose(
+                ui,
+                egui::RichText::new("Found a bug, numerical edge case, or missing workflow? Open an issue on GitHub or email Jakob directly.")
+                    .size(tokens.metrics.font_ui_small_pt)
+                    .color(tokens.text_muted),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "dialog.help.github_issues",
+                        label: "GitHub Issues ↗",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    intents.push(UiIntent::OpenGitHubIssues);
+                }
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "dialog.help.email",
+                        label: "Email jakob@curvebook.org",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                {
+                    intents.push(UiIntent::OpenHelpEmail);
+                }
+                let copied_id = egui::Id::unique(("egui_shell_app_modal", "dialog.help.env_copied"));
+                let copied = ui.ctx().data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
+                let copy_lbl = if copied { "Copied Env Info" } else { "Copy Env Info" };
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: "dialog.help.copy_env",
+                        label: copy_lbl,
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                    && !ui.ctx().will_discard()
+                {
+                    let status = app
+                        .write_clipboard_text(&format_env_info())
+                        .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
+                    ui.ctx().data_mut(|d| d.insert_temp(copied_id, status.available));
+                }
+            });
+        });
+}
+
+fn render_user_manual_body(
+    ui: &mut Ui,
+    app: &UiApp,
+    tokens: &Tokens,
+    body_w: f32,
+    meta: &mut FrameInspectMeta,
+    section: &mut usize,
+    intents: &mut PendingUiIntents,
+) {
     const SECTIONS: [(&str, &str); 5] = [
         (
             "1. Tables & Archetypes",
@@ -923,38 +1046,34 @@ fn render_user_manual_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
     ui.label(egui::RichText::new(heading).strong().size(tokens.metrics.font_ui_section_pt));
     ui.add_space(4.0);
     ui.label(egui::RichText::new(body).color(tokens.text_primary));
+    ui.add_space(12.0);
+    render_feedback_section(ui, app, tokens, body_w, meta, intents);
 }
 
-fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let entries = [
-        (
-            "dialog.help.website",
-            crate::egui_shell::icons::IconId::Globe,
-            Some(crate::egui_shell::icons::ToolbarIconInk::Cyan),
-            "CurveBook Manual ↗",
-            "curvebook.org/manual/latest/index.html",
-            crate::os_integration::MANUAL_WEBSITE_URL,
-            UiIntent::OpenManualWebsite,
-        ),
-        (
-            "dialog.help.github_issues",
-            crate::egui_shell::icons::IconId::GithubLogo,
-            None,
-            "GitHub Issues ↗",
-            "github.com/HauserGroup/curvebook/issues",
-            crate::os_integration::GITHUB_ISSUES_URL,
-            UiIntent::OpenGitHubIssues,
-        ),
-    ];
+fn render_help_links_body(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let entries = [(
+        "dialog.help.website",
+        crate::egui_shell::icons::IconId::Globe,
+        Some(crate::egui_shell::icons::ToolbarIconInk::Cyan),
+        "CurveBook Manual ↗",
+        "curvebook.org/manual/latest/index.html",
+        crate::os_integration::MANUAL_WEBSITE_URL,
+        UiIntent::OpenManualWebsite,
+    )];
 
     ui.spacing_mut().item_spacing.y = 8.0;
+    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
     for (wid, icon_id, ink, title, url_short, full_url, intent) in entries {
         let card_h = 52.0_f32;
         let (rect, mut resp) = ui.allocate_exact_size(egui::Vec2::new(body_w, card_h), egui::Sense::click());
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let hovered = resp.hovered();
         let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
-        let stroke = if resp.has_focus() { egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { egui::Stroke::NONE };
+        let stroke = if resp.has_focus() {
+            egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+        } else {
+            egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge })
+        };
         ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_lg), bg, stroke, egui::StrokeKind::Inside);
 
         let icon_center = egui::Pos2::new(rect.left() + 24.0, rect.center().y);
@@ -1018,6 +1137,9 @@ fn render_help_links_body(ui: &mut egui::Ui, tokens: &Tokens, body_w: f32, meta:
             intents.push(intent);
         }
     }
+
+    ui.add_space(4.0);
+    render_feedback_section(ui, app, tokens, body_w, meta, intents);
 }
 
 fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {

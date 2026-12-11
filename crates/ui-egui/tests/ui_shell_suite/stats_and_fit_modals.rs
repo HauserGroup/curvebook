@@ -2127,7 +2127,12 @@ mod analyze_picker_and_fit_defer_tests {
         let unique_ids: BTreeSet<&str> = entry_ids.iter().copied().collect();
         assert_eq!(entry_ids.len(), unique_ids.len(), "expanded picker must never duplicate analyze.entry.<id>");
         assert!(entry_ids.len() > 3, "expanded picker must reveal additional compatible analyses beyond curated 3");
-        assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_some());
+        // Statistical analyses appear ahead of Transform & Clean (#46); verify an expanded stat entry is immediately visible.
+        assert!(
+            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.normality").is_some()
+                || d_col.frame_meta().find_by_widget_id("analyze.entry.stats.outliers").is_some(),
+            "expanded picker must reveal statistical analyses ahead of Transform & Clean"
+        );
         d_col.click_widget_id("analyze.show_all_toggle").unwrap();
         assert!(!d_col.state().app.canvas_dialogs.analyze.show_all_analyses);
         assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_none());
