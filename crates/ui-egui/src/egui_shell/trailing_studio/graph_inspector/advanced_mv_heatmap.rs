@@ -588,6 +588,9 @@ pub(super) fn render_mv_advanced(
         ),
     );
     let xy_enabled = ctx_in.enabled && !var_names.is_empty();
+    let prev_lbl = localized_prev_label(locale);
+    let prev_x_lbl = format!("{prev_lbl} X");
+    let prev_y_lbl = format!("{prev_lbl} Y");
     studio_chip_wrap_row(
         ui,
         tokens,
@@ -597,12 +600,28 @@ pub(super) fn render_mv_advanced(
         Some("graph.setSpec"),
         [
             StudioChipOption::new(
+                "inspector.graph.mv.x_prev",
+                &prev_x_lbl,
+                tr(locale, "studio.tip.mv_cycle_x"),
+                false,
+                xy_enabled,
+                0u8,
+            ),
+            StudioChipOption::new(
                 "inspector.graph.mv.x_next",
                 tr(locale, "inspector.mv.next_x_col"),
                 tr(locale, "studio.tip.mv_cycle_x"),
                 false,
                 xy_enabled,
-                true,
+                1u8,
+            ),
+            StudioChipOption::new(
+                "inspector.graph.mv.y_prev",
+                &prev_y_lbl,
+                tr(locale, "studio.tip.mv_cycle_y"),
+                false,
+                xy_enabled,
+                2u8,
             ),
             StudioChipOption::new(
                 "inspector.graph.mv.y_next",
@@ -610,16 +629,27 @@ pub(super) fn render_mv_advanced(
                 tr(locale, "studio.tip.mv_cycle_y"),
                 false,
                 xy_enabled,
-                false,
+                3u8,
             ),
         ],
-        |is_x| {
-            if !var_names.is_empty() {
-                if is_x {
-                    enc.x_column = (enc.x_column + 1) % var_names.len();
-                    enc.x_level_order_override = None;
-                } else {
-                    enc.y_column = (enc.y_column + 1) % var_names.len();
+        |action| {
+            let n = var_names.len();
+            if n > 0 {
+                match action {
+                    0 => {
+                        enc.x_column = (enc.x_column + n - 1) % n;
+                        enc.x_level_order_override = None;
+                    }
+                    1 => {
+                        enc.x_column = (enc.x_column + 1) % n;
+                        enc.x_level_order_override = None;
+                    }
+                    2 => {
+                        enc.y_column = (enc.y_column + n - 1) % n;
+                    }
+                    _ => {
+                        enc.y_column = (enc.y_column + 1) % n;
+                    }
                 }
                 enc_changed = true;
             }
@@ -655,6 +685,7 @@ pub(super) fn render_mv_advanced(
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             for (wid, op, lbl) in [
+                ("inspector.graph.mv.level_prev", "prev", prev_lbl),
                 ("inspector.graph.mv.level_cycle", "cycle", tr(locale, "inspector.mv.level.next")),
                 ("inspector.graph.mv.level_top", "top", tr(locale, "inspector.mv.level.top")),
                 ("inspector.graph.mv.level_up", "up", tr(locale, "inspector.mv.level.up")),
@@ -666,9 +697,13 @@ pub(super) fn render_mv_advanced(
                     tokens,
                     meta,
                     &StudioChipSpec::new(wid, lbl, tr(locale, "studio.tip.mv_reorder_cat"), 80.0, ctx_in.enabled)
-                        .with_command_id((op != "cycle").then_some("graph.setSpec")),
+                        .with_command_id((op != "cycle" && op != "prev").then_some("graph.setSpec")),
                 ) {
-                    if op == "cycle" {
+                    if op == "prev" {
+                        let cur = levels.iter().position(|l| l == &sel_level).unwrap_or(0);
+                        let prev = (cur + levels.len() - 1) % levels.len();
+                        state.graph_inspector.mv_selected_level = levels.get(prev).cloned();
+                    } else if op == "cycle" {
                         let cur = levels.iter().position(|l| l == &sel_level).unwrap_or(0);
                         let next = (cur + 1) % levels.len();
                         state.graph_inspector.mv_selected_level = levels.get(next).cloned();
@@ -841,6 +876,21 @@ pub(super) fn render_mv_advanced(
     }
 }
 
+fn localized_prev_label(locale: &str) -> &'static str {
+    match locale {
+        "de" => "Zurück",
+        "es" => "Ant.",
+        "fr" => "Préc.",
+        "it" => "Prec.",
+        "pt" => "Ant.",
+        "nl" => "Vorige",
+        "ja" => "前へ",
+        "ko" => "이전",
+        "zh-Hans" | "zh-Hant" => "上一項",
+        _ => "Prev",
+    }
+}
+
 fn render_mv_color_channel_controls(
     ui: &mut egui::Ui,
     gs: &GraphSheet,
@@ -912,34 +962,62 @@ fn render_mv_color_channel_controls(
         }
         ColorChannelMapping::Constant(_) => tr(locale, "inspector.mv.next_color_col").to_owned(),
     };
-    if studio_chip(
-        ui,
-        tokens,
-        meta,
-        &StudioChipSpec::new(
-            "inspector.graph.mv.color_col_next",
-            &col_btn_lbl,
-            tr(locale, "studio.tip.mv_cycle_color"),
-            180.0,
-            ctx_in.enabled && (is_cat || is_cont) && !var_names.is_empty(),
-        )
-        .with_command_id(Some("graph.setSpec"))
-        .with_disabled_reason((!is_cat && !is_cont).then_some(tr(locale, "studio.disabled.need_color_mapping"))),
-    ) && !var_names.is_empty()
-    {
-        match &mut enc.color {
-            ColorChannelMapping::Categorical { column, level_order_override, .. } => {
-                *column = (*column + 1) % var_names.len();
-                *level_order_override = None;
-                enc_changed = true;
+    let color_col_enabled = ctx_in.enabled && (is_cat || is_cont) && !var_names.is_empty();
+    let color_disabled_reason = (!is_cat && !is_cont).then_some(tr(locale, "studio.disabled.need_color_mapping"));
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::splat(gap);
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec::new(
+                "inspector.graph.mv.color_col_prev",
+                localized_prev_label(locale),
+                tr(locale, "studio.tip.mv_cycle_color"),
+                64.0,
+                color_col_enabled,
+            )
+                .with_command_id(Some("graph.setSpec"))
+                .with_disabled_reason(color_disabled_reason),
+        ) && !var_names.is_empty()
+        {
+            let n = var_names.len();
+            match &mut enc.color {
+                ColorChannelMapping::Categorical { column, level_order_override, .. } => {
+                    *column = (*column + n - 1) % n;
+                    *level_order_override = None;
+                    enc_changed = true;
+                }
+                ColorChannelMapping::Continuous { column, .. } => {
+                    *column = (*column + n - 1) % n;
+                    enc_changed = true;
+                }
+                ColorChannelMapping::Constant(_) => {}
             }
-            ColorChannelMapping::Continuous { column, .. } => {
-                *column = (*column + 1) % var_names.len();
-                enc_changed = true;
-            }
-            ColorChannelMapping::Constant(_) => {}
         }
-    }
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec::new("inspector.graph.mv.color_col_next", &col_btn_lbl, tr(locale, "studio.tip.mv_cycle_color"), 160.0, color_col_enabled)
+                .with_command_id(Some("graph.setSpec"))
+                .with_disabled_reason(color_disabled_reason),
+        ) && !var_names.is_empty()
+        {
+            match &mut enc.color {
+                ColorChannelMapping::Categorical { column, level_order_override, .. } => {
+                    *column = (*column + 1) % var_names.len();
+                    *level_order_override = None;
+                    enc_changed = true;
+                }
+                ColorChannelMapping::Continuous { column, .. } => {
+                    *column = (*column + 1) % var_names.len();
+                    enc_changed = true;
+                }
+                ColorChannelMapping::Constant(_) => {}
+            }
+        }
+    });
     enc_changed
 }
 
@@ -1035,23 +1113,45 @@ fn render_mv_symbol_sizing_controls(
             );
         }
         SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } => {
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec::new(
-                    "inspector.graph.mv.size_col_next",
-                    &format!("{}: #{} {}", tr(locale, "inspector.mv.size_col"), column + 1, var_name(var_names, column, locale)),
-                    tr(locale, "studio.tip.mv_cycle_size"),
-                    160.0,
-                    ctx_in.enabled && !var_names.is_empty(),
-                )
-                .with_command_id(Some("graph.setSpec")),
-            ) && !var_names.is_empty()
-            {
-                enc.size = SizeChannelMapping::Variable { column: (column + 1) % var_names.len(), min_radius_pt, max_radius_pt };
-                enc_changed = true;
-            }
+            let size_col_enabled = ctx_in.enabled && !var_names.is_empty();
+            ui.horizontal_wrapped(|row| {
+                row.spacing_mut().item_spacing = Vec2::splat(gap);
+                if studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec::new(
+                        "inspector.graph.mv.size_col_prev",
+                        localized_prev_label(locale),
+                        tr(locale, "studio.tip.mv_cycle_size"),
+                        64.0,
+                        size_col_enabled,
+                    )
+                        .with_command_id(Some("graph.setSpec")),
+                ) && !var_names.is_empty()
+                {
+                    let n = var_names.len();
+                    enc.size = SizeChannelMapping::Variable { column: (column + n - 1) % n, min_radius_pt, max_radius_pt };
+                    enc_changed = true;
+                }
+                if studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec::new(
+                        "inspector.graph.mv.size_col_next",
+                        &format!("{}: #{} {}", tr(locale, "inspector.mv.size_col"), column + 1, var_name(var_names, column, locale)),
+                        tr(locale, "studio.tip.mv_cycle_size"),
+                        160.0,
+                        size_col_enabled,
+                    )
+                    .with_command_id(Some("graph.setSpec")),
+                ) && !var_names.is_empty()
+                {
+                    enc.size = SizeChannelMapping::Variable { column: (column + 1) % var_names.len(), min_radius_pt, max_radius_pt };
+                    enc_changed = true;
+                }
+            });
             ui.add_space(gap);
             let (raw_min_r, raw_max_r) = match raw_enc.size {
                 SizeChannelMapping::Variable { min_radius_pt: lo, max_radius_pt: hi, .. } => (lo, hi),
