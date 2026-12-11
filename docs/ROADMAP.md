@@ -27,6 +27,7 @@ Active tracks grouped by horizon.
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold), [`R24.8`](#r248-nested-table-graphs-no-inferential-bars-from-technical-replicates) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **Design analysis** | [`R26.15`](#r2615-type-s-errors-and-exaggeration-ratios-in-the-power-tool) | Builds on the power tool (`R8.7`, done) | Post-Beta (non-blocking) |
 | **Robust estimation** | [`R26.13`](#r2613-trimmed-means-and-yuens-test), [`R26.14`](#r2614-robust-spread-and-quantiles) | Independent; `R26.13` reuses the bootstrap module (`R26.7`, done) | Post-Beta (non-blocking) |
+| **Curve comparison & independent-run pooling** | [`R26.16`](#r2616-direct-parameter-contrasts-and-pairwise-comparisons-across-fitted-curves), [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
 | **CI & build infrastructure** | [`R0.28`](#r028-ci-pipeline-latency-trigger-hygiene--workflow-deduplication) | None | Ongoing (non-blocking) |
 | **Figure export typography** | [`R32.1`](#r321-one-export-font-in-every-release) → [`R32.2`](#r322-unicode-pdf-fonts-whole-faces) (Unicode PDF) → [`R32.3`](#r323-prove-identical-figure-exports-across-platforms) (cross-OS proof) → [`R32.4`](#r324-subset-embedded-pdf-fonts) (PDF subsets) | Chain in order | Post-Beta (non-blocking) |
@@ -161,6 +162,26 @@ Extend the power tool so that planning a study reports, beside power, the probab
 - [ ] **Reporting:** results and the methods report name the assumed effect and its source as entered by the user; the generated sentence is of the form "if the true difference is …, a significant result would have the wrong sign with probability … and would overstate the difference by about … on average".
 - [ ] **Graph:** beside the existing power curve, offer a companion graph of the Type S rate and the exaggeration ratio against power (or against sample size) for the assumed effect, after Gelman & Carlin's Fig. 2 (p. 644), with a reference line at an exaggeration of 1. Mark the planned design on both curves.
 - [ ] **Wiring:** extend the existing power analysis spec, engine command, schema, and desktop dialog through the seams in [`extending.md`](extending.md); regenerate derived files.
+
+### R26.16 Direct parameter contrasts and pairwise comparisons across fitted curves
+Owner: open · Status: todo · Was: statistical-philosophy curve-comparison review 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Extend `crates/fit` curve comparison so it leads with the estimated parameter difference and its CI (`SP1`, `SP6.4`) rather than only an omnibus *F*/*P* value, and supports compact pairwise contrasts when 3+ curves are compared (`SP8.4`).
+
+- [ ] **Direct two-curve parameter contrast:** Report `Δθ = θ_B − θ_A` with its 95 % CI (and back-transformed fold-change ratio with asymmetric CI for log-scale potency parameters such as `LogEC50` / `LogIC50`, `SP6.1`) computed from the **joint global fit** (preferring profile-likelihood CIs where available, `SP6.8`, never a naive separate-fit Wald *t* test on asymptotic SEs).
+- [ ] **Pairwise contrasts for 3+ curves:** When comparing ≥ 3 curves in a global fit, offer a compact pairwise-contrasts section/tab matching the family to the question (`SP8.4`: each curve vs. a designated control, or all pairs) with Holm/FWER adjustment by default, unadjusted and FDR one click away, and the family size and error rate stated in the result and methods report.
+- [ ] **Edge cases (`D1`):** singular/unidentifiable parameters (`Ambiguous` curves omit invalid contrast CIs, `SP6.3`), non-parallel curves where relative potency depends on response level (`SP6.2`), `NaN`/`±Inf`, shared vs. unshared nuisance parameters.
+- [ ] **Oracles & wiring:** verify joint contrasts and profile CIs against `drc::compParm` / `lmtest` / `scipy` in `fit_suite`; register through [`extending.md`](extending.md) seams.
+
+### R26.17 Two-stage comparison of independent-experiment curves
+Owner: open · Status: todo · Was: statistical-philosophy curve-comparison review 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Support the standard bench workflow of running *n* = 3–4 independent dose–response experiments per condition without pooling raw points across experiments (pseudoreplication, `SPA6`; Lazic et al., 2018) and without requiring a full nonlinear mixed-effects (NLME) engine.
+
+- [ ] **Per-experiment parameter extraction:** Provide a clean headless engine command and UI action to fit one curve per independent experiment and extract a chosen parameter (e.g. `LogEC50`, `Emax`, `HillSlope`) into a linked Column or Paired/Blocked summary comparison where each independent experiment is *n* = 1 unit (`SP3.1`, `SP6.1`).
+- [ ] **Reporting & log-scale back-transformation:** For log-scale potency parameters (`LogEC50` / `LogIC50` / `LogKd`), compare on the log scale and report geometric means and fold-change ratios with back-transformed asymmetric CIs (`SP6.1`; Christopoulos, 1998).
+- [ ] **Guardrails:** Flag or exclude `Ambiguous` / poorly constrained individual curves (`SP6.3`, `SPA24`) before pooling their parameters, carry the small-*n* Details note at *n* ≤ 5 (`SP7.5`), and record which curves were included or excluded in the methods report (`SP5.1`, `SP5.2`).
+- [ ] **Verification & wiring:** add headless engine round-trip tests (paired and unpaired independent-run curves, including an ambiguous-curve case) and a GUI workflow test; register through [`extending.md`](extending.md) seams.
 
 ### R7.5 MCP 2.0 (2026-07-28) protocol readiness
 Owner: open · Status: todo · Was: MCP protocol review 2026-12-08 · Depends on: `R7.3` (done) · Gate: post-Beta (non-blocking)
