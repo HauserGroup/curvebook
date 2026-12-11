@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn viridis_cividis_and_plasma_increase_monotonically_in_perceptual_lightness() {
-        for cmap in [ColormapId::Viridis, ColormapId::Cividis, ColormapId::Plasma, ColormapId::Grayscale] {
+        for cmap in ColormapId::SEQUENTIAL {
             let samples = cmap.sample_discrete(17);
             assert_eq!(samples.len(), 17);
             for pair in samples.windows(2) {
@@ -159,6 +159,38 @@ mod tests {
         assert_eq!(ColormapId::Viridis.sample(1.0), Rgba8::rgb(253, 231, 37));
         assert!(ColormapId::Viridis.sample_discrete(0).is_empty());
         assert_eq!(ColormapId::Viridis.sample_discrete(1).len(), 1);
+    }
+
+    #[test]
+    fn diverging_colormaps_mirror_oklab_lightness_or_label_unbalanced() {
+        for cmap in ColormapId::DIVERGING {
+            let samples = cmap.sample_discrete(17);
+            assert_eq!(samples.len(), 17);
+            let mut max_asym = 0.0_f64;
+            for i in 0..8 {
+                let l_lo = samples[i].to_oklab().l;
+                let l_hi = samples[16 - i].to_oklab().l;
+                max_asym = max_asym.max((l_lo - l_hi).abs());
+            }
+            if cmap == ColormapId::PuOr {
+                // ColorBrewer PuOr ends differ by ~0.20 in OKLab lightness (purple ~0.24 vs orange ~0.44);
+                // F4.10 requires unbalanced diverging maps to be explicitly labelled.
+                assert!(max_asym > 0.10, "expected documented PuOr lightness asymmetry > 0.10, got {max_asym:.4}");
+                assert!(cmap.label().contains("Unbalanced"), "unbalanced diverging map {cmap:?} must be labelled Unbalanced, got {:?}", cmap.label());
+            } else {
+                assert!(max_asym <= 0.05, "{cmap:?}: mirrored OKLab lightness asymmetry {max_asym:.4} exceeds 0.05 tolerance (F4.10)");
+            }
+        }
+        // F4.11: dark-centre diverging maps must be explicitly labelled.
+        let berlin_mid = ColormapId::Berlin.sample(0.5).to_oklab().l;
+        let berlin_lo = ColormapId::Berlin.sample(0.0).to_oklab().l;
+        let berlin_hi = ColormapId::Berlin.sample(1.0).to_oklab().l;
+        assert!(berlin_mid < berlin_lo && berlin_mid < berlin_hi, "Berlin must have a dark center");
+        assert!(
+            ColormapId::Berlin.label().contains("Dark Center"),
+            "dark-centre diverging map Berlin must be labelled Dark Center, got {:?}",
+            ColormapId::Berlin.label()
+        );
     }
 
     #[test]

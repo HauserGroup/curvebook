@@ -2,6 +2,7 @@
 //! discontinuous multi-segment axes, frame presets, thresholds, legends, and annotations.
 
 mod annotations;
+pub mod bubble;
 pub(crate) mod label_layout;
 mod mapping;
 mod segments;
@@ -15,6 +16,9 @@ pub(crate) use annotations::{
     render_annotations_with_budget, render_legend_with_placement,
 };
 pub use annotations::{LegendEntry, legend_entries_from_graph_spec, render_annotations, render_legend, summarize_warnings};
+pub use bubble::{
+    BubbleMarkKind, BubbleSizeScale, NO_SIZE_RADIUS_PT, NO_SIZE_STROKE_COLOR, ZERO_DOT_RADIUS_PT, bubble_size_guide_width_pt, draw_bubble_size_guide,
+};
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
 #[cfg(test)]
 pub(crate) use segments::resolve_sample_segment_domain;

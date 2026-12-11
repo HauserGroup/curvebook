@@ -1747,6 +1747,9 @@ pub struct GraphSpec {
     /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
     #[serde(default)]
     pub figure_style: crate::figure_style::FigureStyle,
+    /// When `true`, suppresses rendering excluded numeric observations as open grey marks under `UnifiedV1` (`F4.3`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_excluded_points: bool,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -1986,6 +1989,7 @@ impl GraphSpec {
             estimation: EstimationPlotSpec::default(),
             volcano: VolcanoSpec::default(),
             figure_style: crate::figure_style::FigureStyle::unified_v1(),
+            hide_excluded_points: false,
             custom_title: false,
         }
     }
@@ -2617,6 +2621,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             volcano: VolcanoSpec,
             #[serde(default)]
             figure_style: crate::figure_style::FigureStyle,
+            #[serde(default)]
+            hide_excluded_points: bool,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -2657,6 +2663,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             estimation: raw.estimation,
             volcano: raw.volcano,
             figure_style: raw.figure_style,
+            hide_excluded_points: raw.hide_excluded_points,
         };
         spec.figure_style.validate().map_err(serde::de::Error::custom)?;
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;

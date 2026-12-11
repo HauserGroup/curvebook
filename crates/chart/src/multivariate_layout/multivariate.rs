@@ -17,6 +17,7 @@ use crate::column_grouped::{
     render_floating_bar_bounds, render_violin_obs,
 };
 use crate::markers::{emit_marker, rotated_ellipse_path};
+use crate::scales::{BubbleMarkKind, BubbleSizeScale, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
 };
@@ -53,7 +54,7 @@ struct BubblePoint {
     y: f64,
     color_cat_idx: Option<usize>,
     color_scalar: Option<f64>,
-    size_scalar: f64,
+    size_scalar: Option<f64>,
     label: Option<String>,
 }
 
@@ -142,17 +143,29 @@ fn compile_bubble_scatter(
 
     let (cat_levels, cat_palette, continuous_ramp, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
     let mut unassigned_color_count = 0_usize;
     let mut points = Vec::new();
+    let mut excluded_xy: Vec<(f64, f64)> = Vec::new();
     for row in 0..mv.row_count() {
-        let Some(yv) = y_col.cells.get(row).and_then(|c| c.active_number()) else { continue };
-        let xv = if x_is_cat {
-            let Some(tok) = cell_token(x_col, row) else { continue };
-            x_levels.iter().position(|l| l == &tok).map(|i| i as f64)
+        let y_cell = y_col.cells.get(row);
+        let y_active = y_cell.and_then(|c| c.active_number());
+        let y_excl = y_cell.and_then(|c| c.excluded_number_value());
+        let (x_active, x_excl) = if x_is_cat {
+            let active = cell_token(x_col, row).and_then(|tok| x_levels.iter().position(|l| l == &tok).map(|i| i as f64));
+            (active, None)
         } else {
-            x_col.cells.get(row).and_then(|c| c.active_number())
+            let x_cell = x_col.cells.get(row);
+            (x_cell.and_then(|c| c.active_number()), x_cell.and_then(|c| c.excluded_number_value()))
         };
-        let Some(xv) = xv else { continue };
+
+        let (Some(xv), Some(yv)) = (x_active, y_active) else {
+            if draw_excluded && let (Some(ex), Some(ey)) = (x_active.or(x_excl), y_active.or(y_excl)) {
+                excluded_xy.push((ex, ey));
+            }
+            continue;
+        };
 
         let (cat_idx, col_scalar) = extract_row_color(mv, &enc.color, &cat_levels, row);
         if is_cat_color && cat_idx.is_none() {
@@ -162,6 +175,24 @@ fn compile_bubble_scatter(
         let label = enc.label_column.and_then(|lc| mv.variables.get(lc)).and_then(|c| cell_token(c, row));
         points.push(BubblePoint { row, x: xv, y: yv, color_cat_idx: cat_idx, color_scalar: col_scalar, size_scalar, label });
     }
+
+    let bubble_scale: Option<(BubbleSizeScale, String)> =
+        if !legacy_v1 && let SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } = enc.size {
+            let scale = BubbleSizeScale::from_values(points.iter().map(|p| p.size_scalar), min_radius_pt, max_radius_pt);
+            if scale.missing_count > 0 {
+                scene.warnings.push(ChartWarning::new(
+                    "missing_bubble_size",
+                    format!(
+                        "{} observation(s) have missing or excluded bubble size values; rendered with a distinct no-size marker",
+                        scale.missing_count
+                    ),
+                ));
+            }
+            let title = mv.variables.get(column).map_or_else(|| String::from("Size"), |v| v.title.clone());
+            Some((scale, title))
+        } else {
+            None
+        };
 
     if unassigned_color_count > 0 {
         scene.warnings.push(ChartWarning::new(
@@ -191,6 +222,11 @@ fn compile_bubble_scatter(
     }
     let has_cat_legend = !legend_labels.is_empty();
     let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_labels, doc, info_id, typography);
+    let size_guide_extra_right = match &bubble_scale {
+        Some((scale, title)) if !has_cat_legend && !has_colorbar => bubble_size_guide_width_pt(scale, title),
+        Some((scale, title)) => bubble_size_guide_width_pt(scale, title).max(0.0) * 0.4,
+        None => 0.0,
+    };
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
@@ -201,14 +237,20 @@ fn compile_bubble_scatter(
             y2_bounds: None,
             cat_x: x_cats_opt.as_deref(),
             cat_y: None,
-            margins: PlotMarginConfig { has_legend: has_cat_legend, legend_box_width_pt, has_colorbar, ..PlotMarginConfig::default() },
+            margins: PlotMarginConfig {
+                has_legend: has_cat_legend,
+                legend_box_width_pt,
+                has_colorbar,
+                extra_right_pt: size_guide_extra_right,
+                ..PlotMarginConfig::default()
+            },
         },
         typography,
     );
 
     let r = scene.plot_rect_pt;
     let (col_lo, col_hi) = resolve_continuous_color_domain(&points, domain_clamp);
-    let max_abs_s = points.iter().map(|p| p.size_scalar.abs()).fold(0.0_f64, f64::max);
+    let max_abs_s = points.iter().map(|p| p.size_scalar.unwrap_or(1.0).abs()).fold(0.0_f64, f64::max);
 
     let mut grouped_screen: Vec<Vec<(f64, f64)>> = vec![Vec::new(); cat_levels.len().max(1)];
     let mut mapped_points = Vec::with_capacity(points.len());
@@ -226,6 +268,7 @@ fn compile_bubble_scatter(
 
     draw_hulls_and_ellipses(scene, &grouped_screen, enc, cat_palette, r);
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     for &(px, py, pt) in &mapped_points {
         let is_unassigned = is_cat_color && pt.color_cat_idx.is_none();
@@ -240,16 +283,12 @@ fn compile_bubble_scatter(
                 },
             }
         };
-        let radius = bubble_radius_pt(enc.size, pt.size_scalar, max_abs_s);
-        let (shape, fill_mode, fill_color, stroke_color, stroke_width_pt) = if is_unassigned {
-            (MarkerShape::Circle, MarkerFillMode::Open, Rgba8::rgba(fill.r, fill.g, fill.b, 180), UNASSIGNED_STROKE, 1.0)
-        } else {
-            let s = match pt.color_cat_idx {
-                Some(idx) if !cat_levels.is_empty() => GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle),
-                _ => MarkerShape::Circle,
-            };
-            (s, MarkerFillMode::Filled, Rgba8::rgba(fill.r, fill.g, fill.b, 210), Rgba8::rgba(25, 25, 25, 210), 0.75)
-        };
+        let (radius, shape, fill_mode, fill_color, stroke_color, stroke_width_pt) = bubble_mark_style(
+            &BubbleStyleCtx { scale: bubble_scale.as_ref().map(|(s, _)| s), enc, cat_levels: &cat_levels, max_abs_s },
+            pt,
+            is_unassigned,
+            fill,
+        );
         let base_marker = MarkerStyle { shape, fill_mode, size_pt: radius * 2.0, fill_color, stroke_color, stroke_width_pt };
         let Some(marker) = override_idx.resolve_marker_for_col(&graph.spec.primary_source_sheet_id, enc.y_column, pt.row, Some(0), base_marker)
         else {
@@ -270,7 +309,6 @@ fn compile_bubble_scatter(
             value_summary: format!("X={}, Y={}", format_point_value(pt.x), format_point_value(pt.y)),
         });
         if let Some(lbl) = &pt.label {
-            let style = crate::resolve_figure_style(doc, &graph.spec);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: curvebook_text::RichText::plain(lbl),
                 anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
@@ -282,53 +320,33 @@ fn compile_bubble_scatter(
         }
     }
 
+    if draw_excluded {
+        draw_excluded_xy_marks(scene, &excluded_xy, (&x_axis, &y_axis), style.marker_diameter_pt);
+    }
+
+    let mut guide_x = r.right() + 10.0;
     if let Some(ramp) = continuous_ramp {
-        let style = crate::resolve_figure_style(doc, &graph.spec);
         let title = match &enc.color {
             ColorChannelMapping::Continuous { column, .. } => mv.variables.get(*column).map_or("", |v| v.title.as_str()),
             _ => "",
         };
         draw_colorbar(scene, &ramp, col_lo, col_hi, title, RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)), &style);
+        guide_x = r.right() + 48.0;
     } else if has_cat_legend {
-        let mut entries: Vec<LegendEntry> = cat_levels
-            .iter()
-            .enumerate()
-            .map(|(idx, lbl)| {
-                let col = cat_palette.color_at(idx);
-                let shape = GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle);
-                LegendEntry {
-                    label: lbl.clone(),
-                    color: col,
-                    marker: Some(MarkerStyle {
-                        shape,
-                        fill_color: col,
-                        stroke_color: Rgba8::BLACK,
-                        stroke_width_pt: 0.6,
-                        size_pt: 5.5,
-                        fill_mode: MarkerFillMode::Filled,
-                    }),
-                    dash: None,
-                    is_line: false,
-                }
-            })
-            .collect();
-        if is_cat_color && unassigned_color_count > 0 {
-            entries.push(LegendEntry {
-                label: String::from("Unassigned"),
-                color: UNASSIGNED_COLOR,
-                marker: Some(MarkerStyle {
-                    shape: MarkerShape::Circle,
-                    fill_color: UNASSIGNED_COLOR,
-                    stroke_color: UNASSIGNED_STROKE,
-                    stroke_width_pt: 1.0,
-                    size_pt: 5.5,
-                    fill_mode: MarkerFillMode::Open,
-                }),
-                dash: None,
-                is_line: false,
-            });
-        }
+        let entries = categorical_legend_entries(&cat_levels, cat_palette, is_cat_color && unassigned_color_count > 0);
         draw_legend_entries(scene, &graph.spec, &entries, doc, typography);
+        guide_x = r.right() + 10.0;
+    }
+
+    if let Some((scale, title)) = &bubble_scale {
+        let guide_y = if has_cat_legend && !has_colorbar {
+            (r.y + 18.0 + (cat_levels.len() as f64 + f64::from(u8::from(unassigned_color_count > 0))) * 13.0).min(r.bottom() - 28.0)
+        } else {
+            r.y + 4.0
+        };
+        let guide_w = (scene.width_pt - guide_x - 4.0).max(40.0);
+        let guide_h = (r.bottom() - guide_y).max(24.0);
+        draw_bubble_size_guide(scene, scale, title, RectPt::new(guide_x, guide_y, guide_w, guide_h), &style);
     }
 
     Ok(())
@@ -370,12 +388,10 @@ fn extract_row_color(
     }
 }
 
-fn extract_row_size(mv: &curvebook_doc::MultipleVariablesTable, size: SizeChannelMapping, row: usize) -> f64 {
+fn extract_row_size(mv: &curvebook_doc::MultipleVariablesTable, size: SizeChannelMapping, row: usize) -> Option<f64> {
     match size {
-        SizeChannelMapping::Constant { .. } => 1.0,
-        SizeChannelMapping::Variable { column, .. } => {
-            mv.variables.get(column).and_then(|c| c.cells.get(row)).and_then(|cell| cell.active_number()).unwrap_or(1.0)
-        }
+        SizeChannelMapping::Constant { .. } => Some(1.0),
+        SizeChannelMapping::Variable { column, .. } => mv.variables.get(column).and_then(|c| c.cells.get(row)).and_then(|cell| cell.active_number()),
     }
 }
 
@@ -849,13 +865,20 @@ fn compile_categorical_summary(
     let level_index: HashMap<&str, usize> = levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
     let per_bucket = mv.row_count() / levels.len().max(1);
     let mut groups: Vec<Vec<RawObs>> = (0..levels.len()).map(|_| Vec::with_capacity(per_bucket)).collect();
+    let mut excluded_by_group: Vec<Vec<f64>> = (0..levels.len()).map(|_| Vec::new()).collect();
+    let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
     for row in 0..mv.row_count() {
         let Some(tok) = cell_token_cow(x_col, row) else { continue };
-        let Some(yv) = y_col.cells.get(row).and_then(|c| c.active_number()).filter(|v| v.is_finite()) else { continue };
-        if let Some(&pos) = level_index.get(tok.as_ref())
-            && let Some(bucket) = groups.get_mut(pos)
+        let Some(&pos) = level_index.get(tok.as_ref()) else { continue };
+        if let Some(yv) = y_col.cells.get(row).and_then(|c| c.active_number()).filter(|v| v.is_finite()) {
+            if let Some(bucket) = groups.get_mut(pos) {
+                bucket.push(RawObs { value: yv, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: enc.y_column, subcol: 0 } });
+            }
+        } else if draw_excluded
+            && let Some(yv) = y_col.cells.get(row).and_then(|c| c.excluded_number_value())
+            && let Some(bucket) = excluded_by_group.get_mut(pos)
         {
-            bucket.push(RawObs { value: yv, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: enc.y_column, subcol: 0 } });
+            bucket.push(yv);
         }
     }
 
@@ -983,5 +1006,116 @@ fn compile_categorical_summary(
     }
     emit_categorical_connecting_line(scene, gdo, &line_centers, r);
 
+    if draw_excluded {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let pts: Vec<(f64, f64)> =
+            excluded_by_group.iter().enumerate().flat_map(|(idx, vals)| vals.iter().map(move |&yv| ((idx as f64) + 0.5, yv))).collect();
+        draw_excluded_xy_marks(scene, &pts, (&x_axis, &y_axis), style.marker_diameter_pt);
+    }
+
     Ok(())
+}
+
+struct BubbleStyleCtx<'a> {
+    scale: Option<&'a BubbleSizeScale>,
+    enc: &'a MultivariateGraphEncoding,
+    cat_levels: &'a [String],
+    max_abs_s: f64,
+}
+
+fn group_shape_for(pt: &BubblePoint, cat_levels: &[String]) -> MarkerShape {
+    match pt.color_cat_idx {
+        Some(idx) if !cat_levels.is_empty() => GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle),
+        _ => MarkerShape::Circle,
+    }
+}
+
+/// Resolve `(radius, shape, fill mode, fill, stroke, stroke width)` for one bubble (`F5.1`; `LegacyV1` when `scale` is `None`).
+fn bubble_mark_style(
+    ctx: &BubbleStyleCtx<'_>,
+    pt: &BubblePoint,
+    is_unassigned: bool,
+    fill: Rgba8,
+) -> (f64, MarkerShape, MarkerFillMode, Rgba8, Rgba8, f64) {
+    let shape = if is_unassigned { MarkerShape::Circle } else { group_shape_for(pt, ctx.cat_levels) };
+    let filled = || {
+        if is_unassigned {
+            (MarkerFillMode::Open, Rgba8::rgba(fill.r, fill.g, fill.b, 180), UNASSIGNED_STROKE, 1.0)
+        } else {
+            (MarkerFillMode::Filled, Rgba8::rgba(fill.r, fill.g, fill.b, 210), Rgba8::rgba(25, 25, 25, 210), 0.75)
+        }
+    };
+    let Some(scale) = ctx.scale else {
+        let radius = bubble_radius_pt(ctx.enc.size, pt.size_scalar.unwrap_or(1.0), ctx.max_abs_s);
+        let (mode, f, s, w) = filled();
+        return (radius, shape, mode, f, s, w);
+    };
+    match scale.map(pt.size_scalar) {
+        BubbleMarkKind::Positive { radius_pt, .. } => {
+            let (mode, f, s, w) = filled();
+            (radius_pt, shape, mode, f, s, w)
+        }
+        BubbleMarkKind::Negative { radius_pt, .. } => {
+            let stroke_c = if is_unassigned { UNASSIGNED_STROKE } else { Rgba8::rgba(fill.r, fill.g, fill.b, 235) };
+            (radius_pt, shape, MarkerFillMode::Open, Rgba8::TRANSPARENT, stroke_c, 1.2)
+        }
+        BubbleMarkKind::Zero { radius_pt } => {
+            let stroke_c = if is_unassigned { UNASSIGNED_STROKE } else { Rgba8::rgba(25, 25, 25, 210) };
+            (radius_pt, MarkerShape::Circle, MarkerFillMode::Filled, Rgba8::rgba(fill.r, fill.g, fill.b, 230), stroke_c, 0.5)
+        }
+        BubbleMarkKind::Missing { radius_pt } => (radius_pt, MarkerShape::Cross, MarkerFillMode::Open, Rgba8::TRANSPARENT, NO_SIZE_STROKE_COLOR, 1.0),
+    }
+}
+
+fn draw_excluded_xy_marks(scene: &mut ChartScene, points: &[(f64, f64)], axes: (&SegmentedAxis, &SegmentedAxis), marker_diameter_pt: f64) {
+    let (x_axis, y_axis) = axes;
+    let clip = scene.plot_rect_pt;
+    let marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    for &(ex, ey) in points {
+        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex), y_axis.map_value(ey)) {
+            emit_marker(&mut scene.primitives, PointPt::new(px, py), &marker, Some(clip));
+        }
+    }
+}
+
+fn categorical_legend_entries(cat_levels: &[String], cat_palette: PaletteId, with_unassigned: bool) -> Vec<LegendEntry> {
+    let mut entries: Vec<LegendEntry> = cat_levels
+        .iter()
+        .enumerate()
+        .map(|(idx, lbl)| {
+            let col = cat_palette.color_at(idx);
+            let shape = GROUP_SHAPES.get(idx % GROUP_SHAPES.len()).copied().unwrap_or(MarkerShape::Circle);
+            LegendEntry {
+                label: lbl.clone(),
+                color: col,
+                marker: Some(MarkerStyle {
+                    shape,
+                    fill_color: col,
+                    stroke_color: Rgba8::BLACK,
+                    stroke_width_pt: 0.6,
+                    size_pt: 5.5,
+                    fill_mode: MarkerFillMode::Filled,
+                }),
+                dash: None,
+                is_line: false,
+            }
+        })
+        .collect();
+    if with_unassigned {
+        entries.push(LegendEntry {
+            label: String::from("Unassigned"),
+            color: UNASSIGNED_COLOR,
+            marker: Some(MarkerStyle {
+                shape: MarkerShape::Circle,
+                fill_color: UNASSIGNED_COLOR,
+                stroke_color: UNASSIGNED_STROKE,
+                stroke_width_pt: 1.0,
+                size_pt: 5.5,
+                fill_mode: MarkerFillMode::Open,
+            }),
+            dash: None,
+            is_line: false,
+        });
+    }
+    entries
 }

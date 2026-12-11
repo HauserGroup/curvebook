@@ -58,6 +58,7 @@ pub(super) struct ResolvedBracket {
     pub(super) x_hi: f64,
     pub(super) style: BracketStyle,
     pub(super) label: RichText,
+    pub(super) is_custom_label: bool,
     pub(super) stroke_width_pt: f64,
     pub(super) font_size_pt: f64,
     pub(super) step_pt: f64,
@@ -543,6 +544,11 @@ pub(super) fn render_pairwise_brackets_oriented(
     if resolved.is_empty() {
         return;
     }
+    for br in &resolved {
+        if br.is_custom_label {
+            scene.custom_bracket_labels.push(br.label.plain_text());
+        }
+    }
 
     // Sort shortest spans first so wider comparison brackets auto-stack cleanly beyond inner ones.
     resolved.sort_by(|a, b| {
@@ -706,6 +712,7 @@ pub(super) fn resolve_brackets(
             x_hi: slot_a.x_pt.max(slot_b.x_pt),
             style: spec.style,
             label,
+            is_custom_label: matches!(spec.label_mode, BracketLabelMode::Custom(_)),
             stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { resolved_style.axis_pt },
             font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { resolved_style.annotation_pt },
             step_pt: if spec.bracket_step_pt > 0.0 { spec.bracket_step_pt } else { 14.0 },

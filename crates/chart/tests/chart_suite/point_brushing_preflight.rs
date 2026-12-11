@@ -366,3 +366,33 @@ fn preflight_check_scene_detects_all_issues_and_passes_clean_figure() {
     assert!(issues.iter().any(|i| i.code == "hairline_stroke"));
     assert!(issues.iter().any(|i| i.code == "text_outside_canvas"));
 }
+
+#[test]
+fn custom_bracket_label_emits_preflight_provenance_entry_f4_6() -> TestResult {
+    use crate::common::{col_sheet, doc_with_sheets, graph_for};
+    use curvebook_doc::{BracketLabelMode, BracketStyle, GraphKind, PairwiseBracketSpec};
+
+    let ds = col_sheet("col-cb-pf", "BracketPreflight", &[("Ctrl", &[10.0, 12.0, 11.0]), ("Drug", &[20.0, 22.0, 21.0])])?;
+    let mut gs = graph_for("g-cb-pf", &ds, ds.id.clone(), GraphKind::Column)?;
+    gs.spec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-none"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::Custom(String::from("Manual p < 0.01")),
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: 14.0,
+    });
+    let doc = doc_with_sheets(vec![ds], vec![])?;
+    let scene = compile_graph(&gs, &doc)?;
+    assert_eq!(scene.custom_bracket_labels, vec![String::from("Manual p < 0.01")]);
+
+    let issues = preflight_check_scene(&scene);
+    let custom_issue = issues.iter().find(|i| i.code == "custom_bracket_labels").expect("custom_bracket_labels preflight entry");
+    assert_eq!(custom_issue.severity, "info");
+    assert!(custom_issue.message.contains("Manual p < 0.01"), "preflight message must quote custom label: {}", custom_issue.message);
+    assert!(custom_issue.message.contains("user-typed text"), "preflight message must state user-typed text: {}", custom_issue.message);
+    Ok(())
+}

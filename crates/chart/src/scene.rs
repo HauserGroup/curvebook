@@ -392,6 +392,9 @@ pub struct ChartScene {
     pub warnings: Vec<ChartWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plotted_points: Vec<PlottedPointMeta>,
+    /// User-typed custom bracket labels (`BracketLabelMode::Custom`) rendered in this scene (`F4.6`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_bracket_labels: Vec<String>,
 }
 
 impl ChartScene {
@@ -420,6 +423,7 @@ impl ChartScene {
             primitives,
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            custom_bracket_labels: Vec::new(),
         }
     }
 
@@ -647,6 +651,18 @@ pub fn preflight_check_scene_with_typography(scene: &ChartScene, typography: &Ex
         ) {
             issues.push(PreflightIssue { code: w.code.clone(), severity: String::from("warn"), message: w.message.clone() });
         }
+    }
+    if !scene.custom_bracket_labels.is_empty() {
+        let quoted: Vec<String> = scene.custom_bracket_labels.iter().map(|s| format!("\"{s}\"")).collect();
+        issues.push(PreflightIssue {
+            code: String::from("custom_bracket_labels"),
+            severity: String::from("info"),
+            message: format!(
+                "figure contains {} custom bracket label(s) (user-typed text, not live statistical result output): {}",
+                scene.custom_bracket_labels.len(),
+                quoted.join(", ")
+            ),
+        });
     }
     issues
 }

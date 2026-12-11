@@ -272,7 +272,7 @@ impl ColormapId {
             Self::DivergingBlueRed => "Diverging Blue-Red",
             Self::Bam => "Bam (Green-Magenta)",
             Self::Berlin => "Berlin (Dark Center)",
-            Self::PuOr => "PuOr (Purple-Orange)",
+            Self::PuOr => "PuOr (Unbalanced)",
             Self::Grayscale => "Grayscale",
         }
     }

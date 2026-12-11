@@ -374,6 +374,9 @@ fn build_manuscript_methods_blocks(
     if let Some(sample_block) = build_manuscript_sample_size_paragraph(res, source_ds) {
         blocks.push(sample_block);
     }
+    if let Some(custom_block) = build_custom_bracket_provenance_paragraph(doc, res) {
+        blocks.push(custom_block);
+    }
 
     blocks
 }
@@ -437,8 +440,43 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
     } else if let Some(accounting) = res.observation_accounting() {
         bullets.push(observation_accounting_bullet(accounting));
     }
+    let custom_brackets = collect_custom_bracket_labels_for_result(doc, res);
+    if !custom_brackets.is_empty() {
+        let items: Vec<String> = custom_brackets.iter().map(|(graph_title, label)| format!("\"{label}\" on figure \"{graph_title}\"")).collect();
+        bullets.push(bullet_kv("Custom bracket labels (user-typed text, not live result output)", [plain(items.join("; "))]));
+    }
 
     blocks.push(ReportBlock::Bullets(bullets));
+}
+
+fn collect_custom_bracket_labels_for_result(doc: &ProjectDocument, res: &ResultSheet) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for gs in &doc.graph_sheets {
+        let shares_source = res.analysis.source_sheet_id.as_ref().is_some_and(|sid| gs.spec.primary_source_sheet_id == *sid);
+        for cmp in &gs.spec.comparisons {
+            if let curvebook_doc::BracketLabelMode::Custom(raw) = &cmp.label_mode
+                && (cmp.result_sheet_id == res.id || shares_source)
+            {
+                let entry = (gs.title.clone(), raw.clone());
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_custom_bracket_provenance_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
+    let custom_brackets = collect_custom_bracket_labels_for_result(doc, res);
+    if custom_brackets.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = custom_brackets.iter().map(|(graph_title, label)| format!("\"{label}\" (figure \"{graph_title}\")")).collect();
+    Some(ReportBlock::Paragraph(vec![plain(format!(
+        "Custom significance bracket label(s) are user-typed text rather than live statistical result output: {}.",
+        items.join("; ")
+    ))]))
 }
 
 fn status_run(status: &ResultStatus) -> TextRun {

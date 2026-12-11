@@ -2466,10 +2466,19 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     );
 
     let hidden_lines = plotted_line_segments(&hidden_scene, line_color);
-    assert_eq!(hidden_lines.len(), 1, "connecting line must skip hidden middle vertex instead of bending through it: {hidden_lines:?}");
+    assert_eq!(
+        hidden_lines.len(),
+        0,
+        "UnifiedV1 connecting line must break at hidden middle vertex rather than bridging across it (F4.9): {hidden_lines:?}"
+    );
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_hidden_scene = compile_graph(&gs_legacy, &doc)?;
+    let legacy_hidden_lines = plotted_line_segments(&legacy_hidden_scene, line_color);
+    assert_eq!(legacy_hidden_lines.len(), 1, "LegacyV1 must preserve legacy bridging across hidden middle vertex (F2.11): {legacy_hidden_lines:?}");
     assert!(
-        !hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
-        "connecting line must not contain a vertex at hidden point x={}: {hidden_lines:?}",
+        !legacy_hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
+        "connecting line must not contain a vertex at hidden point x={}: {legacy_hidden_lines:?}",
         p1.x
     );
 

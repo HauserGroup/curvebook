@@ -63,6 +63,7 @@ struct CategorySlotItem {
     default_color: Rgba8,
     bind_to_right_y2: bool,
     payload: ExtractedKind,
+    excluded_values: Vec<f64>,
     stack_group: Option<usize>,
     cached_unclipped_kde: Option<Vec<(f64, f64)>>,
 }
@@ -235,6 +236,25 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
                 x_pt,
                 top_y_pt: top_y.unwrap_or(r.bottom()),
             });
+        }
+    }
+
+    if crate::should_draw_excluded_points(&graph.spec) {
+        let style = crate::resolve_figure_style(doc, &graph.spec);
+        let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
+        for item in &items {
+            if item.excluded_values.is_empty() {
+                continue;
+            }
+            let Some((_, x_pt)) = x_axis.map_value(item.x_pos) else {
+                continue;
+            };
+            let target_y = if item.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
+            for &val in &item.excluded_values {
+                if let Some((_, y_pt)) = target_y.map_value(val) {
+                    crate::markers::emit_marker(&mut scene.primitives, crate::scene::PointPt::new(x_pt, y_pt), &excl_marker, Some(r));
+                }
+            }
         }
     }
 
@@ -465,7 +485,11 @@ fn extract_column_items(
         };
         tick_positions.push((x_pos, label.clone()));
 
+        let mut excluded_values = Vec::new();
         let payload = if table.subcolumn_mode.is_pre_summarized() {
+            if let Some(val) = ds.cells.first().and_then(|s| s.first()).and_then(curvebook_doc::Cell::excluded_number_value) {
+                excluded_values.push(val);
+            }
             let mut scratch = None;
             let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
             extract_column_presummarized(sheet_id, c, table, gdo_summary_measure(&style.gdo), eff_err, warnings)
@@ -475,6 +499,8 @@ fn extract_column_items(
                 for (subcol, cell) in subcells.iter().enumerate() {
                     if let Some(value) = cell.active_number() {
                         obs.push(RawObs { value, source: SourceCellId { sheet_id: sheet_id.clone(), row, col: c, subcol } });
+                    } else if let Some(value) = cell.excluded_number_value() {
+                        excluded_values.push(value);
                     }
                 }
             }
@@ -498,6 +524,7 @@ fn extract_column_items(
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
             payload,
+            excluded_values,
             stack_group: None,
             cached_unclipped_kde: None,
         });
@@ -757,6 +784,14 @@ fn extract_nested_items(
             }
         }
 
+        let mut excluded_values = Vec::new();
+        for row_cells in &group.cells {
+            for cell in row_cells {
+                if let Some(value) = cell.excluded_number_value() {
+                    excluded_values.push(value);
+                }
+            }
+        }
         items.push(CategorySlotItem {
             group_key: g_idx,
             col_index: g_idx,
@@ -774,6 +809,7 @@ fn extract_nested_items(
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
             payload: ExtractedKind::Raw(unit_means),
+            excluded_values,
             stack_group: None,
             cached_unclipped_kde: None,
         });
@@ -941,8 +977,12 @@ fn push_grouped_cell(
     let col_title = table.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
     let row_label = row_display_label(&table.row_titles, r);
     let subcells = table.data_sets.get(c).and_then(|d| d.cells.get(r));
+    let mut excluded_values = Vec::new();
     let payload = if table.subcolumn_mode.is_pre_summarized() {
         let cells = subcells.map_or(&[][..], Vec::as_slice);
+        if let Some(val) = cells.first().and_then(curvebook_doc::Cell::excluded_number_value) {
+            excluded_values.push(val);
+        }
         let mut scratch = None;
         let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
         if let Some((center, lower, upper)) = summarize_subcells(table.subcolumn_mode, cells, SummaryMeasure::Mean, eff_err, warnings) {
@@ -962,6 +1002,8 @@ fn push_grouped_cell(
             for (subcol, cell) in cells.iter().enumerate() {
                 if let Some(value) = cell.active_number() {
                     obs.push(RawObs { value, source: SourceCellId { sheet_id: sheet_id.clone(), row: r, col: c, subcol } });
+                } else if let Some(value) = cell.excluded_number_value() {
+                    excluded_values.push(value);
                 }
             }
         }
@@ -986,6 +1028,7 @@ fn push_grouped_cell(
         default_color: style.default_color,
         bind_to_right_y2: style.bind_to_right_y2,
         payload,
+        excluded_values,
         stack_group: slot.stack_group,
         cached_unclipped_kde: None,
     });

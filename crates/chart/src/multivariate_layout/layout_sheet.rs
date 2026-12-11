@@ -350,6 +350,7 @@ fn emit_placed_panel(
         for w in &sub.warnings {
             scene.warnings.push(ChartWarning::new(w.code.clone(), format!("panel {}: {}", panel.panel_idx + 1, w.message)));
         }
+        scene.custom_bracket_labels.extend(sub.custom_bracket_labels.iter().cloned());
     } else {
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(bounds),

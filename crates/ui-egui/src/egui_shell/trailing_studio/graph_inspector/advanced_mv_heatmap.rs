@@ -26,16 +26,16 @@ use super::InspectorMvOorPolicy;
 
 fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
     match cmap {
-        ColormapId::Viridis => "Viridis",
         ColormapId::Cividis => tr(locale, "inspector.colormap.cividis_cvd"),
-        ColormapId::Plasma => "Plasma",
-        ColormapId::Batlow => "Batlow",
-        ColormapId::Lipari => "Lipari",
         ColormapId::DivergingBlueRed => tr(locale, "inspector.colormap.diverging_blue_red"),
-        ColormapId::Bam => "Bam",
-        ColormapId::Berlin => "Berlin",
-        ColormapId::PuOr => "PuOr",
         ColormapId::Grayscale => tr(locale, "inspector.cvd.grayscale"),
+        ColormapId::Viridis
+        | ColormapId::Plasma
+        | ColormapId::Batlow
+        | ColormapId::Lipari
+        | ColormapId::Bam
+        | ColormapId::Berlin
+        | ColormapId::PuOr => cmap.label(),
     }
 }
 

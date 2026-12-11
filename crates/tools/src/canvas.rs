@@ -1702,6 +1702,7 @@ mod tests {
             primitives: Vec::new(),
             warnings: Vec::new(),
             plotted_points: Vec::new(),
+            custom_bracket_labels: Vec::new(),
         }
     }
 

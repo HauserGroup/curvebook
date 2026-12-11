@@ -585,7 +585,87 @@ pub(crate) fn compile_histogram_graph_with_typography(
         }
     }
 
+    draw_histogram_excluded_marks(scene, graph, doc, &x_axis, y_zero_pt, style.marker_diameter_pt);
+
     let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
     render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
     Ok(())
+}
+
+fn draw_histogram_excluded_marks(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    x_axis: &SegmentedAxis,
+    y_zero_pt: f64,
+    marker_diameter_pt: f64,
+) {
+    if !crate::should_draw_excluded_points(&graph.spec) {
+        return;
+    }
+    let clip = scene.plot_rect_pt;
+    let excl_marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    for v in collect_histogram_excluded_values(graph, doc) {
+        if let Some((_, px)) = x_axis.map_value(v) {
+            emit_marker(&mut scene.primitives, PointPt::new(px, y_zero_pt), &excl_marker, Some(clip));
+        }
+    }
+}
+
+fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<f64> {
+    let source_ds = doc.data_sheet(&graph.spec.primary_source_sheet_id).or_else(|| {
+        doc.result_sheet(&graph.spec.primary_source_sheet_id)
+            .and_then(|res| res.analysis.source_sheet_id.as_ref())
+            .and_then(|sid| doc.data_sheet(sid))
+    });
+    let Some(ds) = source_ds else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match &ds.archetype {
+        curvebook_doc::TableArchetype::Column(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::Grouped(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::Xy(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::MultipleVariables(t) => {
+            for var in &t.variables {
+                for cell in &var.cells {
+                    if let Some(v) = cell.excluded_number_value() {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
