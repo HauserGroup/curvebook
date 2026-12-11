@@ -4,6 +4,7 @@
 //! OS chrome/menu dispatch, IME text composition, trackpad gesture inertia, file drop routing,
 //! clipboard pasteboard integration, isolated crash-recovery journals, and JSONL playback.
 
+mod error;
 mod file_ops;
 mod recovery;
 mod runtime;
@@ -22,6 +23,7 @@ pub use curvebook_ui_egui::os_integration::{
     NativeFileDialogKind, NativeFileDialogRequest, PlatformClipboardAdapter as OsClipboardAdapter,
     PlatformFileDialogAdapter as NativeFileDialogAdapter, StubPlatformFileDialogAdapter as StubNativeFileDialogAdapter,
 };
+pub use error::DesktopHostError;
 pub use file_ops::{
     DEFAULT_TEMPLATE_FILE_NAME, NATIVE_IMAGE_FILE_EXTENSIONS, NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, StartupImportWarnings,
     execute_native_import_at_path, execute_native_import_at_path_with_params, menu_action_triggers_native_file_dialog,

@@ -2463,11 +2463,11 @@ fn build_contingency_app(rows: usize, cols: usize, id: &str) -> Result<UiApp, St
 struct FailingWriteClipboardAdapter;
 
 impl PlatformClipboardAdapter for FailingWriteClipboardAdapter {
-    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, String> {
-        Err(String::from("simulated clipboard backend write failure"))
+    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+        Err(curvebook_ui_egui::UiError::Clipboard(String::from("simulated clipboard backend write failure")))
     }
-    fn write_bundle(&self, _bundle: &ClipboardBundle) -> Result<OsAdapterStatus, String> {
-        Err(String::from("simulated clipboard backend write failure"))
+    fn write_bundle(&self, _bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+        Err(curvebook_ui_egui::UiError::Clipboard(String::from("simulated clipboard backend write failure")))
     }
 }
 
