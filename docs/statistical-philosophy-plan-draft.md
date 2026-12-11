@@ -1,6 +1,6 @@
 # Implementation Plan: Adopting CurveBook's Statistical Philosophy (`SP1`–`SP11`) (draft)
 
-> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA27`, `SPD1`–`SPD11`, resolved design decisions 1–11, and open questions 12–14). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
+> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA27`, `SPD1`–`SPD11`, resolved design decisions 1–12, and open questions 13–14). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
 
 ## Goal Description
 
@@ -76,8 +76,8 @@ flowchart LR
 #### PR 2.2: Welch's *t* & Welch's ANOVA Defaults (`SP4` — Q1, Q11)
 - **`crates/doc/src/analysis/biostats_anova.rs`, `crates/stats/src/anova/`, `crates/ui-egui`:** Add `OneWayMethod::WelchAnova` (pending Open Decision 1) and set new-analysis defaults to `TwoGroupMethod::WelchT` and `OneWayMethod::WelchAnova`. Label `UnpairedT` and `OrdinaryAnova` as assuming equal variances; add a `"Why this default?"` popover with a reviewer-ready sentence (`SP10`), and when any group has `n <= 5` independent observations, add the one-line Details note on imprecise variance estimates and skew sensitivity (decision 11; Mendeş & Akkartal, 2010; Zimmerman, 2004; Fay & Proschan, 2010; Delacre et al., 2019).
 
-#### PR 2.3: Post-Hoc FWER Multiplicity Defaults (`SP8.4` — Q6)
-- **`crates/doc/src/analysis/multiplicity.rs`, `crates/ui-egui`, `crates/stats/src/anova/`:** Default new post-hoc families to `GamesHowell` (Welch ANOVA), `TukeyHsd` all-pairs / `Dunnett` vs-control (ordinary ANOVA), and `HolmBonferroni` (general families), keeping `None` (labelled + expected false positives) and `BenjaminiHochbergFdr` (*q* values) one click away.
+#### PR 2.3: Post-Hoc FWER Multiplicity Defaults (`SP8.4` — Q6, Q12)
+- **`crates/doc/src/analysis/multiplicity.rs`, `crates/ui-egui`, `crates/stats/src/anova/`:** Default new post-hoc families to `GamesHowell` (Welch ANOVA, labelled as approximate FWER control, especially at *n* < 6; Games & Howell, 1976), `TukeyHsd` all-pairs / `Dunnett` vs-control (ordinary ANOVA), and `HolmBonferroni` (general families), keeping `None` (labelled + expected false positives) and `BenjaminiHochbergFdr` (*q* values) one click away and carrying the stated FWER rationale (decision 12; Bender & Lange, 2001).
 
 #### PR 2.4: Group Graph Default Error Bar (`SP2` — Q8 & Q9)
 - **`crates/doc/src/graph.rs`, `crates/chart/src/column_grouped/`, `docs/figure-design.md`:** Change new-graph default in `default_gdo_for_archetype` from `ErrorBarMetric::Sd` to `ErrorBarMetric::ConfidenceInterval95` overlaid on individual points. For the **default** new-graph view only (never overriding explicit user-selected bars or altering saved figures), render individual points + mean/median mark with no error bar when a group has `n <= 3` (presentation threshold). Update `figure-design.md` `F4.1` and chart-suite golden tests.

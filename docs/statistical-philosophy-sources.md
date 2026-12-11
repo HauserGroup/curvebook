@@ -32,6 +32,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; formulas and per-figure results skimmed, supplement not read. To return to: pp. 9–10 (against Brown–Forsythe's *F*\*; when Welch's *W* loses power; small skewed samples) for the register of defaults. | 1–12 |
 | Fay & Proschan 2010 | **NIH-PA Author Manuscript** (available in PMC 2010 April 21, paginated 1–37); published version of record is *Statistics Surveys* 4, 1–39 (<https://doi.org/10.1214/09-SS051>), whose page numbers differ. Locators here use the author manuscript pages. Read in full apart from the reference list and Appendices B–C. Triaged 2026-12-11. | 1–37 (manuscript) |
+| Games & Howell 1976 | Journal version, *Journal of Educational Statistics* 1(2), "Pairwise Multiple Comparison Procedures with Unequal N's and/or Variances: A Monte Carlo Study", <https://doi.org/10.3102/10769986001002113>. Read in full apart from the reference list. Triaged 2026-12-11 (resolves decision 12: approximate small-*n* FWER control for Games–Howell). | 113–125 |
 | Gelman & Carlin 2014 | Journal version, *Perspectives on Psychological Science* 9(6). Read in full, including the notes and appendix code. | 641–651 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman et al. 2009 | **Preprint**, arXiv:0907.2478v1, 13 July 2009, 30 pages. The version of record (*Journal of Research on Educational Effectiveness* 5(2), 189–211, 2012) was not read; its text and pages may differ, and locators here use the preprint pages. The caption of Fig. 4 is garbled in this version. To return to: pp. 8–12 (partial pooling) for the register of defaults, if estimates for many groups are taken up; p. 7 and Fig. 2 (errors of magnitude in noisy studies) for SP7. | 1–27 read (28–30 are references) |
@@ -266,6 +267,15 @@ Survey of two-sample decision rules showing how the same test statistic and *P* 
 | SP8.3 | §1, p. 1; §3, p. 5; §4, p. 7 | A hypothesis test is a decision rule paired with a set of assumptions (a perspective) delineating the null and alternative hypotheses; the same *P* value supports different interpretations depending on which assumptions hold. | stated |
 | SP8.3 | §5.1.1–5.1.2, pp. 8–12; Table 1, p. 36 | The exact Wilcoxon–Mann–Whitney test is valid under an equal-distributions null (*F* = *G*)—including stochastic ordering (Perspective 2), the Mann–Whitney functional under equal nulls (Perspective 3), and location shift / median difference (Perspective 6)—but is **invalid** for the nonparametric Behrens–Fisher null $\phi(F, G) = \tfrac{1}{2}$ when the two distributions differ (Perspective 10), where Brunner–Munzel ($\delta_{NBF_a}$, $\delta_{NBF_p}$) is asymptotically valid. | stated |
 | SP8.3 (check) | — | CurveBook's two-group reference (`docs/reference/analyses/column.md`) already documents Mann–Whitney alongside Brunner–Munzel for unequal-shape stochastic superiority; `SP8.3` states the general rule to report each test's null hypothesis and supporting assumptions. | ours |
+
+## Games & Howell (1976), pairwise comparisons under unequal variances
+
+Monte Carlo study of all-pairs multiple comparisons under unequal *n* and heterogeneous variances introducing the Behrens–Fisher / Welch-df studentized-range procedure (Games–Howell).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP8.4, decision 12 | p. 113; p. 118, Table I | With unequal *n* (≥ 6) and heterogeneous variances, only the Behrens–Fisher / Welch-df procedure controls family-wise Type I error stably across conditions, though its control is approximate (mean FWER slightly above 0.05: 95 % CI 0.0545–0.0631). | stated; figure |
+| SP8.4, decision 12 | p. 113; pp. 120–122, Table III | With tiny unequal groups (*n* = `3, 4, 8, 11`), FWER control becomes dubious when the smallest group (*n* = 3) has the largest variance (FWER 0.080–0.092 at nominal 0.05), though still markedly better than pooled-variance methods (0.124–0.166). | stated; figure |
 
 ## Gelman & Carlin (2014), "Beyond power calculations"
 
