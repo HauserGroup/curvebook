@@ -1219,6 +1219,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "relational_constraints",
             "plot_distribution",
             "emit_extra_gof",
+            "parameter_contrasts",
         ],
         supports_multiplicity: false,
         supports_info_hooks: true,

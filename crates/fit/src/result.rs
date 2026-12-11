@@ -22,10 +22,11 @@ use curvebook_doc::result_builder::{
     text_cell,
 };
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveSamplePoint, DataSheet,
-    DemingErrorSpec, ErrorCode, FitFlagRules, FittedCurveOverlay, IdentifiabilityMode, LinearRegressionSpec, NonlinearFitSpec, ObservationAccounting,
-    OutlierHandling, ReplicateFitMode, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind, SourceCellId,
-    SubcolumnMode, TableArchetype, XColumnMode, XyTable, format_significant_digits,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastFamily,
+    CurveParameterContrastSpec, CurveSamplePoint, DataSheet, DemingErrorSpec, ErrorCode, FitFlagRules, FittedCurveOverlay, IdentifiabilityMode,
+    LinearRegressionSpec, ModelComparisonQuestion, NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode,
+    ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind, SourceCellId, SubcolumnMode, TableArchetype,
+    XColumnMode, XyTable, format_significant_digits,
 };
 use curvebook_math::PValueFormat;
 use curvebook_math::dist::norm_ppf;
@@ -40,9 +41,9 @@ use crate::linear::{
     linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
 };
 use crate::solver::{
-    FittedDatasetResult, FittedParameterSummary, HorizontalLineComparisonReport, InterpolatedUnknown, ModelComparisonOutcome, NonlinearFitResult,
-    SolverConfig, compare_models_question, compare_vs_horizontal_line, evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable,
-    ordered_nested_roles,
+    ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, FittedParameterSummary, HorizontalLineComparisonReport, InterpolatedUnknown,
+    ModelComparisonOutcome, NonlinearFitResult, SolverConfig, compare_models_question, compare_vs_horizontal_line, compute_curve_parameter_contrasts,
+    evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable, ordered_nested_roles,
 };
 use crate::types::{
     DataPoint, DatasetSeries, ExtractedFitData, HookContext, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
@@ -642,7 +643,63 @@ pub fn execute_nonlinear_analysis_cancellable(
         }
     }
 
-    if let Some((comp_method, comp_question)) = nl_spec.effective_comparison() {
+    let effective_comp = nl_spec.effective_comparison();
+    let is_curve_comparison = matches!(
+        &effective_comp,
+        Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
+    );
+    let mut contrast_report: Option<CurveParameterContrastReport> = None;
+    if datasets.len() >= 2 && (nl_spec.parameter_contrasts.is_some() || is_curve_comparison) {
+        let contrast_spec = nl_spec.parameter_contrasts.clone().unwrap_or_else(|| CurveParameterContrastSpec {
+            prefer_profile_ci: nl_spec.profile_likelihood_ci,
+            ..CurveParameterContrastSpec::default()
+        });
+        let (contrast_cfg, target_params): (SolverConfig, Option<&[String]>) = match &effective_comp {
+            Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params })) => {
+                let mut cfg = config.clone();
+                for rule in &mut cfg.parameter_rules {
+                    if shared_params.iter().any(|sp| sp.eq_ignore_ascii_case(&rule.name)) && matches!(rule.scope, ParameterScope::SharedGlobal) {
+                        rule.scope = ParameterScope::Local;
+                    }
+                }
+                (cfg, Some(shared_params.as_slice()))
+            }
+            Some((_, ModelComparisonQuestion::SingleGlobalCurveVsSeparate)) => {
+                let mut cfg = config.clone();
+                for rule in &mut cfg.parameter_rules {
+                    if matches!(rule.scope, ParameterScope::SharedGlobal) {
+                        rule.scope = ParameterScope::Local;
+                    }
+                }
+                (cfg, None)
+            }
+            _ => (config.clone(), None),
+        };
+        match compute_curve_parameter_contrasts(model.as_ref(), &datasets, hooks, &contrast_cfg, &contrast_spec, target_params) {
+            Ok(report) => {
+                append_parameter_contrasts_tab(&mut result, &report, spec.p_value_format);
+                contrast_report = Some(report);
+            }
+            Err(FitError::InvalidParameter { name: "parameter_contrasts", reason }) => {
+                if nl_spec.parameter_contrasts.is_some() {
+                    result.checklist.push(ChecklistItem {
+                        assumption: "Parameter contrasts".to_owned(),
+                        status: ChecklistStatus::Violated,
+                        diagnostic_metric: None,
+                        explanation: format!("Skipped parameter contrasts: {reason}"),
+                        remediation: None,
+                    });
+                }
+            }
+            Err(err) => {
+                if nl_spec.parameter_contrasts.is_some() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    if let Some((comp_method, comp_question)) = effective_comp {
         if matches!(fit.status, FitStatus::Converged | FitStatus::Ambiguous) {
             match compare_models_question(
                 model.as_ref(),
@@ -662,6 +719,7 @@ pub fn execute_nonlinear_analysis_cancellable(
                     &comp.model_b_label,
                     &comp.model_b_fit,
                     &comp.outcome,
+                    contrast_report.as_ref(),
                     spec.p_value_format,
                 ),
                 Err(FitError::InvalidParameter { name: "comparison", reason }) => {
@@ -2580,6 +2638,186 @@ fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &NonlinearFitResult
     }
 }
 
+fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &CurveParameterContrastReport, p_fmt: PValueFormat) {
+    if report.contrasts.is_empty() {
+        return;
+    }
+    let alpha = result.analysis.confidence_level.alpha();
+    let show_stars = result.analysis.show_significance_stars;
+    let ci_pct = format_percent_label(report.confidence_level * 100.0);
+    let has_fold_change = report.contrasts.iter().any(|c| c.fold_change_ratio.is_some());
+
+    let mut headers: Vec<String> = vec![
+        "Parameter".to_owned(),
+        "Comparison (B - A)".to_owned(),
+        "Estimate A".to_owned(),
+        "Estimate B".to_owned(),
+        "Diff (B - A)".to_owned(),
+        "SE (joint)".to_owned(),
+        format!("{ci_pct}% CI"),
+    ];
+    if has_fold_change {
+        headers.push("Fold-change ratio (B/A)".to_owned());
+        headers.push(format!("Ratio {ci_pct}% CI"));
+    }
+    headers.push("Unadjusted P".to_owned());
+    headers.push("Adjusted P".to_owned());
+    headers.push("CI Method".to_owned());
+
+    let mut tab = TabBuilder::new("curve_parameter_contrasts", "Parameter Contrasts", ResultTabKind::MultipleComparisons).headers(headers);
+
+    for entry in &report.contrasts {
+        let comparison_label = format!("{} - {}", entry.dataset_b_label, entry.dataset_a_label);
+        let row_label = format!("{}: {comparison_label}", entry.parameter_name);
+        let ci_cell_val =
+            if entry.ci_method == ContrastCiMethod::Omitted { text_cell("Omitted") } else { ci_bounds_cell(entry.ci_lower, entry.ci_upper) };
+        let mut cells: Vec<ResultCell> = vec![
+            text_cell(&entry.parameter_name),
+            text_cell(&comparison_label),
+            num_cell(entry.estimate_a),
+            num_cell(entry.estimate_b),
+            num_cell(entry.difference),
+            opt_num_cell(entry.se_joint),
+            ci_cell_val,
+        ];
+        if has_fold_change {
+            cells.push(opt_num_cell(entry.fold_change_ratio));
+            let ratio_ci_cell = match (entry.fold_change_ci_lower, entry.fold_change_ci_upper) {
+                (Some(lo), Some(hi)) if entry.ci_method != ContrastCiMethod::Omitted => ci_bounds_cell(lo, hi),
+                _ => ResultCell::Empty,
+            };
+            cells.push(ratio_ci_cell);
+        }
+        cells.push(match entry.p_value_unadjusted {
+            Some(p) => p_cell_opt_stars(p, p_fmt, alpha, false),
+            None => text_cell("Omitted"),
+        });
+        cells.push(match entry.p_value_adjusted {
+            Some(p) => p_cell_opt_stars(p, p_fmt, alpha, show_stars),
+            None => text_cell("Omitted"),
+        });
+        let method_text = match &entry.ci_fallback_reason {
+            Some(reason) if entry.ci_method == ContrastCiMethod::Omitted => format!("Omitted ({reason})"),
+            _ => entry.ci_method.label().to_owned(),
+        };
+        cells.push(text_cell(method_text));
+        tab = tab.row(row_label, cells);
+    }
+
+    let (prof_n, wald_n, omit_n) = report.ci_method_counts();
+    let family_desc = match report.family {
+        CurveContrastFamily::AllPairs => format!("All pairs (m = {} per parameter)", report.family_size_per_parameter),
+        CurveContrastFamily::VsControl { control_dataset_index } => {
+            format!("Vs control dataset index {control_dataset_index} (m = {} per parameter)", report.family_size_per_parameter)
+        }
+    };
+    let nuisance_desc = if report.has_shared_nuisance_parameters {
+        "shared global nuisance parameters"
+    } else {
+        "unshared nuisance parameters with pooled joint residual variance"
+    };
+    tab = tab.footnote(format!(
+        "Computed from the joint global fit ({} curves, df = {}, {nuisance_desc}). Family: {family_desc}. Multiplicity: {}.",
+        report.curve_count,
+        report.joint_df,
+        report.error_rate_label(),
+    ));
+    tab = tab.footnote(format!("Executed CI methods: {prof_n} profile likelihood, {wald_n} joint-covariance Wald, {omit_n} omitted."));
+    for warning in &report.warnings {
+        tab = tab.footnote(warning.as_str());
+    }
+    result.tabs.push(tab.build());
+
+    // Emit structured runtime scalars so methods_report can state the executed contrast method honestly (Pitfall #10).
+    result.scalars.push(ResultScalarEntry {
+        key: "contrast_family_size".to_owned(),
+        data_set_index: None,
+        value: report.family_size_per_parameter as f64,
+        units: None,
+    });
+    result.scalars.push(ResultScalarEntry { key: "contrast_joint_df".to_owned(), data_set_index: None, value: report.joint_df as f64, units: None });
+    result.scalars.push(ResultScalarEntry { key: "contrast_profile_ci_count".to_owned(), data_set_index: None, value: prof_n as f64, units: None });
+    result.scalars.push(ResultScalarEntry { key: "contrast_wald_ci_count".to_owned(), data_set_index: None, value: wald_n as f64, units: None });
+    result.scalars.push(ResultScalarEntry { key: "contrast_omitted_ci_count".to_owned(), data_set_index: None, value: omit_n as f64, units: None });
+
+    if let Some(first) = report.contrasts.first() {
+        if first.difference.is_finite() {
+            result.scalars.push(ResultScalarEntry {
+                key: "contrast_leading_diff".to_owned(),
+                data_set_index: None,
+                value: first.difference,
+                units: None,
+            });
+        }
+        if let Some(ratio) = first.fold_change_ratio {
+            result.scalars.push(ResultScalarEntry {
+                key: "contrast_leading_fold_change".to_owned(),
+                data_set_index: None,
+                value: ratio,
+                units: None,
+            });
+        }
+    }
+
+    for entry in &report.contrasts {
+        if let Some(ref warn) = entry.non_parallel_warning {
+            let already = result.checklist.iter().any(|c| c.assumption == "Curve parallelism" && c.explanation == *warn);
+            if !already {
+                result.checklist.push(ChecklistItem {
+                    assumption: "Curve parallelism".to_owned(),
+                    status: ChecklistStatus::Warn,
+                    diagnostic_metric: None,
+                    explanation: warn.clone(),
+                    remediation: None,
+                });
+            }
+        }
+    }
+    if omit_n > 0 {
+        result.checklist.push(ChecklistItem {
+            assumption: "Parameter contrast identifiability".to_owned(),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(format!("{omit_n} omitted")),
+            explanation: format!(
+                "{omit_n} parameter contrast CI(s) were omitted because the joint fit or contrasted parameters were ambiguous, unstable, singular, or fitted under Robust (Cauchy) mode."
+            ),
+            remediation: None,
+        });
+    }
+}
+
+fn prepend_leading_contrast_rows(mut kv: KvTabBuilder, contrast_report: Option<&CurveParameterContrastReport>) -> KvTabBuilder {
+    let Some(report) = contrast_report else {
+        return kv;
+    };
+    let Some(lead) = report.contrasts.first() else {
+        return kv;
+    };
+    let ci_pct = format_percent_label(report.confidence_level * 100.0);
+    let pair_lbl = format!("{} - {}", lead.dataset_b_label, lead.dataset_a_label);
+    kv = kv.num(format!("Estimated {} difference ({pair_lbl})", lead.parameter_name), lead.difference);
+    let ci_val = if lead.ci_method == ContrastCiMethod::Omitted {
+        text_cell("Omitted (unidentifiable / not applicable)")
+    } else {
+        ci_bounds_cell(lead.ci_lower, lead.ci_upper)
+    };
+    kv = kv.cell(format!("{} difference {ci_pct}% CI ({})", lead.parameter_name, lead.ci_method.label()), ci_val);
+    if let Some(ratio) = lead.fold_change_ratio {
+        kv = kv.num(format!("Fold-change ratio ({} / {})", lead.dataset_b_label, lead.dataset_a_label), ratio);
+        if let (Some(lo), Some(hi)) = (lead.fold_change_ci_lower, lead.fold_change_ci_upper)
+            && lead.ci_method != ContrastCiMethod::Omitted
+        {
+            kv = kv.cell(format!("Fold-change ratio {ci_pct}% CI"), ci_bounds_cell(lo, hi));
+        }
+    }
+    if report.contrasts.len() > 1 {
+        kv = kv
+            .text("Pairwise contrasts", format!("{} contrasts ({}); see Parameter Contrasts tab", report.contrasts.len(), report.error_rate_label()));
+    }
+    kv
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_comparison_tab(
     result: &mut ResultSheet,
     model_a_label: &str,
@@ -2587,6 +2825,7 @@ fn append_comparison_tab(
     model_b_label: &str,
     alt: &NonlinearFitResult,
     outcome: &ModelComparisonOutcome,
+    contrast_report: Option<&CurveParameterContrastReport>,
     p_fmt: PValueFormat,
 ) {
     let alpha = result.analysis.confidence_level.alpha();
@@ -2609,22 +2848,33 @@ fn append_comparison_tab(
                 "Comparison of Models (Extra sum-of-squares F test)",
                 ResultTabKind::ModelComparison,
                 "Value",
-            )
-            .text("Null hypothesis model", null_lbl)
-            .text("Alternative model", complex_lbl)
-            .text("F (DFn, DFd)", format!("{:.4} ({}, {})", f.f_stat, f.df_num, f.df_den))
-            .cell("P value", p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars))
-            .text("Preferred model", preferred_label(null_lbl, complex_lbl, f.preferred_complex_model));
+            );
+            kv = prepend_leading_contrast_rows(kv, contrast_report)
+                .text("Null hypothesis model", null_lbl)
+                .text("Alternative model", complex_lbl)
+                .text("F (DFn, DFd)", format!("{:.4} ({}, {})", f.f_stat, f.df_num, f.df_den))
+                .cell("P value", p_cell_opt_stars(f.p_value, p_fmt, alpha, show_stars))
+                .text("Preferred model", preferred_label(null_lbl, complex_lbl, f.preferred_complex_model));
             if swapped {
                 kv.push_footnote(swapped_note());
             }
             result.tabs.push(kv.build());
         }
         ModelComparisonOutcome::Aicc(a) => {
+            let mut tab = TabBuilder::new("model_comparison_aicc", "Comparison of Models (AICc)", ResultTabKind::ModelComparison)
+                .headers([model_a_label, model_b_label]);
+            if let Some(report) = contrast_report
+                && let Some(lead) = report.contrasts.first()
+            {
+                let ci_val =
+                    if lead.ci_method == ContrastCiMethod::Omitted { text_cell("Omitted") } else { ci_bounds_cell(lead.ci_lower, lead.ci_upper) };
+                tab = tab.row(
+                    format!("Estimated {} difference ({} - {})", lead.parameter_name, lead.dataset_b_label, lead.dataset_a_label),
+                    [num_cell(lead.difference), ci_val],
+                );
+            }
             result.tabs.push(
-                TabBuilder::new("model_comparison_aicc", "Comparison of Models (AICc)", ResultTabKind::ModelComparison)
-                    .headers([model_a_label, model_b_label])
-                    .row("AICc", [num_cell(a.aicc_a), num_cell(a.aicc_b)])
+                tab.row("AICc", [num_cell(a.aicc_a), num_cell(a.aicc_b)])
                     .row("Akaike weight", [num_cell(a.weight_a), num_cell(a.weight_b)])
                     .row("Difference in AICc", [num_cell(a.delta_aicc), ResultCell::Empty])
                     .row("Evidence ratio", [num_cell(a.evidence_ratio), ResultCell::Empty])
@@ -2635,13 +2885,14 @@ fn append_comparison_tab(
             let (_null_fit, _complex_fit, swapped) = ordered_nested_roles(primary, alt);
             let (null_lbl, complex_lbl) = if swapped { (model_b_label, model_a_label) } else { (model_a_label, model_b_label) };
             let mut kv =
-                KvTabBuilder::new("model_comparison_lrt", "Comparison of Models (Likelihood Ratio Test)", ResultTabKind::ModelComparison, "Value")
-                    .text("Null hypothesis model", null_lbl)
-                    .text("Alternative model", complex_lbl)
-                    .num("LR statistic D = 2*(ln L_alt - ln L_null)", lrt.lr_statistic)
-                    .count("DF (diff)", lrt.df_diff)
-                    .cell("P value", p_cell_opt_stars(lrt.p_value, p_fmt, alpha, show_stars))
-                    .text("Preferred model", preferred_label(null_lbl, complex_lbl, lrt.preferred_complex_model));
+                KvTabBuilder::new("model_comparison_lrt", "Comparison of Models (Likelihood Ratio Test)", ResultTabKind::ModelComparison, "Value");
+            kv = prepend_leading_contrast_rows(kv, contrast_report)
+                .text("Null hypothesis model", null_lbl)
+                .text("Alternative model", complex_lbl)
+                .num("LR statistic D = 2*(ln L_alt - ln L_null)", lrt.lr_statistic)
+                .count("DF (diff)", lrt.df_diff)
+                .cell("P value", p_cell_opt_stars(lrt.p_value, p_fmt, alpha, show_stars))
+                .text("Preferred model", preferred_label(null_lbl, complex_lbl, lrt.preferred_complex_model));
             if swapped {
                 kv.push_footnote(swapped_note());
             }
