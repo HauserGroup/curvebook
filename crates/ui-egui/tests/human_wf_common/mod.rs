@@ -645,7 +645,7 @@ fn execute_intercepted_spreadsheet_import_request(
     } else {
         req
     };
-    app.open_spreadsheet_import_request(&resolved)
+    Ok(app.open_spreadsheet_import_request(&resolved)?)
 }
 
 fn interchange_import_command_for_extension(path: &Path) -> Option<&'static str> {

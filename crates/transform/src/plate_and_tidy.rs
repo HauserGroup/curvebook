@@ -206,7 +206,10 @@ impl PlateMapTemplate {
             });
         }
         validate_well_role(&role, self.geometry, idx)?;
-        self.wells[idx] = role;
+        let Some(slot) = self.wells.get_mut(idx) else {
+            return Err(TransformError::InvalidSpec { message: format!("template well index {idx} missing") });
+        };
+        *slot = role;
         Ok(())
     }
 
@@ -516,15 +519,19 @@ fn build_plate_xy_sheet(title: &str, template: &PlateMapTemplate, collected: &Co
         grid.x_values.len(),
     )?;
     xy.x_title = non_empty_or(&template.x_title, "X");
-    for (r, &x) in grid.x_values.iter().enumerate() {
-        xy.x_cells[r][0] = Cell::number(x);
+    for (x_row, &x) in xy.x_cells.iter_mut().zip(grid.x_values.iter()) {
+        if let Some(cell) = x_row.first_mut() {
+            *cell = Cell::number(x);
+        }
     }
-    for (c, name) in grid.groups.iter().enumerate() {
-        xy.data_sets[c].title = name.clone();
+    for (ds, name) in xy.data_sets.iter_mut().zip(grid.groups.iter()) {
+        ds.title = name.clone();
     }
     let mut origins = Vec::with_capacity(grid.cells.len());
     for (&(r, c, s), (val, well)) in &grid.cells {
-        xy.data_sets[c].cells[r][s] = Cell::number(*val);
+        if let Some(cell) = xy.data_sets.get_mut(c).and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.get_mut(s)) {
+            *cell = Cell::number(*val);
+        }
         origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, s), well: well.clone() });
     }
 
@@ -552,12 +559,14 @@ fn build_plate_grouped_sheet(title: &str, template: &PlateMapTemplate, collected
     grouped.row_factor_title = non_empty_or(&template.x_title, "Dilution");
     grouped.column_factor_title = String::from("Group");
     grouped.row_titles = grid.x_values.iter().map(|x| format_compact_f64(*x)).collect();
-    for (c, name) in grid.groups.iter().enumerate() {
-        grouped.data_sets[c].title = name.clone();
+    for (ds, name) in grouped.data_sets.iter_mut().zip(grid.groups.iter()) {
+        ds.title = name.clone();
     }
     let mut origins = Vec::with_capacity(grid.cells.len());
     for (&(r, c, s), (val, well)) in &grid.cells {
-        grouped.data_sets[c].cells[r][s] = Cell::number(*val);
+        if let Some(cell) = grouped.data_sets.get_mut(c).and_then(|ds| ds.cells.get_mut(r)).and_then(|row| row.get_mut(s)) {
+            *cell = Cell::number(*val);
+        }
         origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, s), well: well.clone() });
     }
 
@@ -618,9 +627,11 @@ fn build_plate_column_sheet(
             pt.group_name.clone()
         };
         let c = ensure_column_bucket(&bucket_title, &mut col_names, &mut col_map, &mut col_cells);
-        let r = col_cells[c].len();
-        col_cells[c].push(Cell::number(val));
-        origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: pt.well_label.clone() });
+        if let Some(bucket) = col_cells.get_mut(c) {
+            let r = bucket.len();
+            bucket.push(Cell::number(val));
+            origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: pt.well_label.clone() });
+        }
     }
 
     append_control_column("Positive Control", &collected.positive_controls, &mut col_names, &mut col_map, &mut col_cells, &mut origins)?;
@@ -632,17 +643,19 @@ fn build_plate_column_sheet(
     let excluded_with_values: Vec<&ExcludedWellEntry> = collected.excluded.iter().filter(|e| e.raw_value.is_some()).collect();
     if !excluded_with_values.is_empty() {
         let c = allocate_distinct_bucket("Excluded", &mut col_names, &mut col_map, &mut col_cells)?;
-        for entry in excluded_with_values {
-            if let Some(val) = entry.raw_value {
-                let r = col_cells[c].len();
-                col_cells[c].push(Cell::excluded_number(val));
-                notes.push(CellExclusionNote {
-                    coord: CellCoord::new(r, c, 0),
-                    reason_tag: String::from("plate-well-excluded"),
-                    note: format!("Well {} excluded by plate map", entry.label),
-                    timestamp_utc: String::new(),
-                });
-                origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: entry.label.clone() });
+        if let Some(bucket) = col_cells.get_mut(c) {
+            for entry in excluded_with_values {
+                if let Some(val) = entry.raw_value {
+                    let r = bucket.len();
+                    bucket.push(Cell::excluded_number(val));
+                    notes.push(CellExclusionNote {
+                        coord: CellCoord::new(r, c, 0),
+                        reason_tag: String::from("plate-well-excluded"),
+                        note: format!("Well {} excluded by plate map", entry.label),
+                        timestamp_utc: String::new(),
+                    });
+                    origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: entry.label.clone() });
+                }
             }
         }
     }
@@ -656,10 +669,10 @@ fn build_plate_column_sheet(
     validate_rows(rows)?;
     validate_cell_budget(rows, col_names.len(), 1, 0, "plate Column sheet")?;
     let mut table = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, col_names.len(), rows)?;
-    for (c, name) in col_names.into_iter().enumerate() {
-        table.data_sets[c].title = name;
-        for (r, cell) in col_cells[c].iter().enumerate() {
-            if let Some(slot) = table.data_sets[c].cells.get_mut(r).and_then(|row| row.get_mut(0)) {
+    for ((ds, name), cells) in table.data_sets.iter_mut().zip(col_names).zip(col_cells.iter()) {
+        ds.title = name;
+        for (dst_row, cell) in ds.cells.iter_mut().zip(cells.iter()) {
+            if let Some(slot) = dst_row.first_mut() {
                 *slot = cell.clone();
             }
         }
@@ -736,10 +749,12 @@ fn append_control_column(
         return Ok(());
     }
     let c = allocate_distinct_bucket(name, col_names, col_map, col_cells)?;
-    for (well, v) in populated {
-        let r = col_cells[c].len();
-        col_cells[c].push(Cell::number(v));
-        origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: well.to_owned() });
+    if let Some(bucket) = col_cells.get_mut(c) {
+        for (well, v) in populated {
+            let r = bucket.len();
+            bucket.push(Cell::number(v));
+            origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: well.to_owned() });
+        }
     }
     Ok(())
 }
@@ -756,72 +771,105 @@ fn build_plate_mv_sheet(
     let blank_offset = collected.blank_mean_applied.map_or(0.0, |(m, _)| m);
     let mut mv = MultipleVariablesTable::new(8, rows)?;
     let titles = ["Well", "PlateRow", "PlateCol", "Role", "Group", &non_empty_or(&template.x_title, "DilutionX"), "Replicate", "Value"];
-    for (idx, var_title) in titles.iter().enumerate() {
-        mv.variables[idx].title = (*var_title).to_owned();
+    for (var, var_title) in mv.variables.iter_mut().zip(titles.iter()) {
+        var.title = (*var_title).to_owned();
     }
 
     let mut notes = Vec::new();
     let mut origins = Vec::new();
-    for (r, (role, maybe_val)) in template.wells.iter().zip(values.iter()).enumerate() {
-        let plate_row = r / cols;
-        let plate_col = r % cols;
-        let label = geometry.well_label(plate_row, plate_col)?;
-        let row_byte = u8::try_from(plate_row).unwrap_or(0);
-        let row_letter = char::from(b'A'.saturating_add(row_byte));
+    if let [v0, v1, v2, v3, v4, v5, v6, v7] = mv.variables.as_mut_slice() {
+        for (r, (role, maybe_val)) in template.wells.iter().zip(values.iter()).enumerate() {
+            let plate_row = r / cols;
+            let plate_col = r % cols;
+            let label = geometry.well_label(plate_row, plate_col)?;
+            let row_byte = u8::try_from(plate_row).unwrap_or(0);
+            let row_letter = char::from(b'A'.saturating_add(row_byte));
 
-        mv.variables[0].cells[r] = Cell::text(label.clone());
-        mv.variables[1].cells[r] = Cell::text(row_letter.to_string());
-        #[allow(clippy::cast_precision_loss)]
-        {
-            mv.variables[2].cells[r] = Cell::number((plate_col + 1) as f64);
-        }
+            if let Some(c) = v0.cells.get_mut(r) {
+                *c = Cell::text(label.clone());
+            }
+            if let Some(c) = v1.cells.get_mut(r) {
+                *c = Cell::text(row_letter.to_string());
+            }
+            #[allow(clippy::cast_precision_loss)]
+            if let Some(c) = v2.cells.get_mut(r) {
+                *c = Cell::number((plate_col + 1) as f64);
+            }
 
-        match role {
-            PlateWellRole::Treatment { group_name, dilution_x, replicate } => {
-                mv.variables[3].cells[r] = Cell::text("Treatment");
-                mv.variables[4].cells[r] = Cell::text(group_name.trim());
-                mv.variables[5].cells[r] = Cell::number(*dilution_x);
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    mv.variables[6].cells[r] = Cell::number(*replicate as f64);
-                }
-                if let Some(val) = maybe_val {
-                    mv.variables[7].cells[r] = Cell::number(*val - blank_offset);
-                    origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label });
-                }
-            }
-            PlateWellRole::Blank => {
-                mv.variables[3].cells[r] = Cell::text("Blank");
-                mv.variables[4].cells[r] = Cell::text("Blank");
-                if let Some(val) = maybe_val {
-                    mv.variables[7].cells[r] = Cell::number(*val - blank_offset);
-                    origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label });
-                }
-            }
-            PlateWellRole::PositiveControl => {
-                mv.variables[3].cells[r] = Cell::text("PositiveControl");
-                mv.variables[4].cells[r] = Cell::text("PositiveControl");
-                if let Some(val) = maybe_val {
-                    mv.variables[7].cells[r] = Cell::number(*val - blank_offset);
-                    origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label });
-                }
-            }
-            PlateWellRole::Excluded => {
-                mv.variables[3].cells[r] = Cell::text("Excluded");
-                mv.variables[4].cells[r] = Cell::text("Excluded");
-                mv.variables[7].cells[r] = match maybe_val {
-                    Some(v) => {
-                        origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label.clone() });
-                        Cell::excluded_number(*v)
+            match role {
+                PlateWellRole::Treatment { group_name, dilution_x, replicate } => {
+                    if let Some(c) = v3.cells.get_mut(r) {
+                        *c = Cell::text("Treatment");
                     }
-                    None => Cell { value: CellValue::Empty, excluded: true },
-                };
-                notes.push(CellExclusionNote {
-                    coord: CellCoord::new(r, 7, 0),
-                    reason_tag: String::from("plate-well-excluded"),
-                    note: format!("Well {label} excluded by plate map"),
-                    timestamp_utc: String::new(),
-                });
+                    if let Some(c) = v4.cells.get_mut(r) {
+                        *c = Cell::text(group_name.trim());
+                    }
+                    if let Some(c) = v5.cells.get_mut(r) {
+                        *c = Cell::number(*dilution_x);
+                    }
+                    #[allow(clippy::cast_precision_loss)]
+                    if let Some(c) = v6.cells.get_mut(r) {
+                        *c = Cell::number(*replicate as f64);
+                    }
+                    if let Some(val) = maybe_val {
+                        if let Some(c) = v7.cells.get_mut(r) {
+                            *c = Cell::number(*val - blank_offset);
+                        }
+                        origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label });
+                    }
+                }
+                PlateWellRole::Blank => {
+                    if let Some(c) = v3.cells.get_mut(r) {
+                        *c = Cell::text("Blank");
+                    }
+                    if let Some(c) = v4.cells.get_mut(r) {
+                        *c = Cell::text("Blank");
+                    }
+                    if let Some(val) = maybe_val {
+                        if let Some(c) = v7.cells.get_mut(r) {
+                            *c = Cell::number(*val - blank_offset);
+                        }
+                        origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label });
+                    }
+                }
+                PlateWellRole::PositiveControl => {
+                    if let Some(c) = v3.cells.get_mut(r) {
+                        *c = Cell::text("PositiveControl");
+                    }
+                    if let Some(c) = v4.cells.get_mut(r) {
+                        *c = Cell::text("PositiveControl");
+                    }
+                    if let Some(val) = maybe_val {
+                        if let Some(c) = v7.cells.get_mut(r) {
+                            *c = Cell::number(*val - blank_offset);
+                        }
+                        origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label });
+                    }
+                }
+                PlateWellRole::Excluded => {
+                    if let Some(c) = v3.cells.get_mut(r) {
+                        *c = Cell::text("Excluded");
+                    }
+                    if let Some(c) = v4.cells.get_mut(r) {
+                        *c = Cell::text("Excluded");
+                    }
+                    let val_cell = match maybe_val {
+                        Some(v) => {
+                            origins.push(PlateCellOrigin { coord: CellCoord::new(r, 7, 0), well: label.clone() });
+                            Cell::excluded_number(*v)
+                        }
+                        None => Cell { value: CellValue::Empty, excluded: true },
+                    };
+                    if let Some(c) = v7.cells.get_mut(r) {
+                        *c = val_cell;
+                    }
+                    notes.push(CellExclusionNote {
+                        coord: CellCoord::new(r, 7, 0),
+                        reason_tag: String::from("plate-well-excluded"),
+                        note: format!("Well {label} excluded by plate map"),
+                        timestamp_utc: String::new(),
+                    });
+                }
             }
         }
     }
@@ -984,8 +1032,10 @@ fn extract_raw_cell_grid_from_datasheet(sheet: &DataSheet) -> Result<Vec<Vec<Cel
             let cols = mv.variables.len();
             let mut grid = vec![vec![Cell::empty(); cols]; rows];
             for (c, var) in mv.variables.iter().enumerate() {
-                for (r, cell) in var.cells.iter().enumerate().take(rows) {
-                    grid[r][c] = cell.clone();
+                for (row_vec, cell) in grid.iter_mut().zip(var.cells.iter()) {
+                    if let Some(slot) = row_vec.get_mut(c) {
+                        *slot = cell.clone();
+                    }
                 }
             }
             Ok(grid)
@@ -999,10 +1049,12 @@ fn extract_raw_cell_grid_from_datasheet(sheet: &DataSheet) -> Result<Vec<Vec<Cel
             let cols = 1 + xy.data_sets.len();
             let mut grid = vec![vec![Cell::empty(); cols]; rows];
             for (r, row_vec) in grid.iter_mut().enumerate().take(rows) {
-                row_vec[0] = xy.materialized_x_cell_at(r);
-                for (c, ds) in xy.data_sets.iter().enumerate() {
-                    if let Some(cell) = ds.cells.get(r).and_then(|rc| rc.first()) {
-                        row_vec[c + 1] = cell.clone();
+                if let Some((first, rest)) = row_vec.split_first_mut() {
+                    *first = xy.materialized_x_cell_at(r);
+                    for (slot, ds) in rest.iter_mut().zip(xy.data_sets.iter()) {
+                        if let Some(cell) = ds.cells.get(r).and_then(|rc| rc.first()) {
+                            *slot = cell.clone();
+                        }
                     }
                 }
             }
@@ -1012,12 +1064,14 @@ fn extract_raw_cell_grid_from_datasheet(sheet: &DataSheet) -> Result<Vec<Vec<Cel
             let cols = 1 + surv.cohorts.len();
             let mut grid = vec![vec![Cell::empty(); cols]; rows];
             for (r, row_vec) in grid.iter_mut().enumerate().take(rows) {
-                if let Some(t_cell) = surv.times.get(r) {
-                    row_vec[0] = t_cell.clone();
-                }
-                for (c, ds) in surv.cohorts.iter().enumerate() {
-                    if let Some(cell) = ds.cells.get(r).and_then(|rc| rc.first()) {
-                        row_vec[c + 1] = cell.clone();
+                if let Some((first, rest)) = row_vec.split_first_mut() {
+                    if let Some(t_cell) = surv.times.get(r) {
+                        *first = t_cell.clone();
+                    }
+                    for (slot, ds) in rest.iter_mut().zip(surv.cohorts.iter()) {
+                        if let Some(cell) = ds.cells.get(r).and_then(|rc| rc.first()) {
+                            *slot = cell.clone();
+                        }
                     }
                 }
             }
@@ -1033,9 +1087,9 @@ fn extract_dataset_primary_grid(data_sets: &[DataSetColumn], rows: usize) -> Vec
     let cols = data_sets.len();
     let mut grid = vec![vec![Cell::empty(); cols]; rows];
     for (c, ds) in data_sets.iter().enumerate() {
-        for (r, row_cells) in ds.cells.iter().enumerate().take(rows) {
-            if let Some(cell) = row_cells.first() {
-                grid[r][c] = cell.clone();
+        for (row_vec, row_cells) in grid.iter_mut().zip(ds.cells.iter()) {
+            if let (Some(slot), Some(cell)) = (row_vec.get_mut(c), row_cells.first()) {
+                *slot = cell.clone();
             }
         }
     }
@@ -1078,12 +1132,11 @@ fn detect_strict_plate_grid_geometry(
     grid_name: &str,
 ) -> Result<PlateGeometry, TransformError> {
     let widths: Vec<usize> = col_lens.into_iter().collect();
-    if rows == 0 || widths.is_empty() {
+    let Some(&first_width) = (rows > 0).then(|| widths.first()).flatten() else {
         return Err(TransformError::InvalidSpec {
             message: format!("{grid_name} is empty; expected strictly 8x12 (96-well) or 16x24 (384-well) plate grid"),
         });
-    }
-    let first_width = widths[0];
+    };
     for (r, &w) in widths.iter().enumerate() {
         if w != first_width {
             return Err(TransformError::InvalidSpec {
@@ -1193,7 +1246,7 @@ fn extract_plate_values_well_per_row(
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .or_else(|| mv.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_owned));
-                let val = mv.variables[val_col].cells.get(r).and_then(Cell::active_number);
+                let val = mv.variables.get(val_col).and_then(|v| v.cells.get(r)).and_then(Cell::active_number);
                 out.push((label, val));
             }
             out
@@ -1216,14 +1269,15 @@ fn collect_dataset_well_per_row(
     col_needle: &str,
     sheet_title: &str,
 ) -> Result<Vec<LabeledPlateEntry>, TransformError> {
-    let Some(val_col) = find_header_index_case_insensitive(data_sets.iter().map(|d| d.title.as_str()), col_needle) else {
+    let Some(val_ds) = find_header_index_case_insensitive(data_sets.iter().map(|d| d.title.as_str()), col_needle).and_then(|i| data_sets.get(i))
+    else {
         return Err(TransformError::InvalidSpec { message: format!("value_column `{col_needle}` not found in sheet `{sheet_title}`") });
     };
-    let rows = data_sets[val_col].row_count().max(row_titles.len());
+    let rows = val_ds.row_count().max(row_titles.len());
     let mut out = Vec::with_capacity(rows);
     for r in 0..rows {
         let label = row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
-        let val = dataset_row_active_value(&data_sets[val_col], r, mode);
+        let val = dataset_row_active_value(val_ds, r, mode);
         out.push((label, val));
     }
     Ok(out)
@@ -1350,15 +1404,19 @@ fn assemble_extracted_plate_values(
                     continue;
                 };
                 let well_name = geometry.label_for_index(well_idx)?;
-                if seen[well_idx] {
-                    return Err(TransformError::InvalidInput {
-                        message: format!("duplicate well ID `{well_name}` encountered while extracting plate values from `{sheet_title}`"),
-                    });
+                if let Some(seen_slot) = seen.get_mut(well_idx) {
+                    if *seen_slot {
+                        return Err(TransformError::InvalidInput {
+                            message: format!("duplicate well ID `{well_name}` encountered while extracting plate values from `{sheet_title}`"),
+                        });
+                    }
+                    *seen_slot = true;
                 }
-                seen[well_idx] = true;
                 matched += 1;
                 if let Some(v) = maybe_val {
-                    values[well_idx] = Some(*v);
+                    if let Some(val_slot) = values.get_mut(well_idx) {
+                        *val_slot = Some(*v);
+                    }
                 } else {
                     unavailable_wells.push(well_name);
                 }
@@ -1402,8 +1460,8 @@ fn assemble_extracted_plate_values(
             }
             let take = entries.len().min(well_count);
             let mut unavailable_wells = Vec::new();
-            for (idx, (_, maybe_val)) in entries.iter().take(take).enumerate() {
-                values[idx] = *maybe_val;
+            for ((idx, slot), (_, maybe_val)) in values.iter_mut().enumerate().zip(entries.iter().take(take)) {
+                *slot = *maybe_val;
                 if maybe_val.is_none()
                     && let Ok(lbl) = geometry.label_for_index(idx)
                 {
@@ -1856,11 +1914,12 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
         let mut col_counts: Vec<usize> = vec![0; group_names.len()];
         for rec in records {
             let Some(&g) = group_map.get(&rec.group) else { continue };
-            let r = col_counts[g];
+            let Some(count_slot) = col_counts.get_mut(g) else { continue };
+            let r = *count_slot;
             if r >= MAX_ROWS {
                 return Err(DocError::TooManyRows { count: r + 1, max: MAX_ROWS }.into());
             }
-            col_counts[g] += 1;
+            *count_slot += 1;
             placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
         }
         col_counts.into_iter().max().unwrap_or(0).max(1)
@@ -1870,8 +1929,8 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
     validate_rows(rows)?;
     validate_cell_budget(rows, group_names.len(), 1, 0, "tidy Column pivot")?;
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, group_names.len(), rows)?;
-    for (c, name) in group_names.into_iter().enumerate() {
-        col.data_sets[c].title = name;
+    for (ds, name) in col.data_sets.iter_mut().zip(group_names) {
+        ds.title = name;
     }
     let notes = fill_y_cells_and_notes(&mut col.data_sets, placed);
 
@@ -2002,11 +2061,13 @@ fn pivot_tidy_to_xy(
     {
         xy.x_title = h.trim().to_owned();
     }
-    for (r, &x) in x_vals.iter().enumerate() {
-        xy.x_cells[r][0] = Cell { value: CellValue::Number(x), excluded: x_row_excluded(normalize_zero(x).to_bits()) };
+    for (x_row, &x) in xy.x_cells.iter_mut().zip(x_vals.iter()) {
+        if let Some(cell) = x_row.first_mut() {
+            *cell = Cell { value: CellValue::Number(x), excluded: x_row_excluded(normalize_zero(x).to_bits()) };
+        }
     }
-    for (c, name) in group_names.into_iter().enumerate() {
-        xy.data_sets[c].title = name;
+    for (ds, name) in xy.data_sets.iter_mut().zip(group_names) {
+        ds.title = name;
     }
 
     let notes = fill_y_cells_and_notes(&mut xy.data_sets, placed);
@@ -2128,8 +2189,8 @@ fn pivot_tidy_to_grouped(
     {
         grouped.column_factor_title = h.trim().to_owned();
     }
-    for (c, name) in group_names.into_iter().enumerate() {
-        grouped.data_sets[c].title = name;
+    for (ds, name) in grouped.data_sets.iter_mut().zip(group_names) {
+        ds.title = name;
     }
 
     let notes = fill_y_cells_and_notes(&mut grouped.data_sets, placed);
@@ -2167,30 +2228,42 @@ fn pivot_tidy_to_mv(
     let x_var = has_x.then(|| {
         let i = next_idx;
         next_idx += 1;
-        mv.variables[i].title = x_title;
+        if let Some(v) = mv.variables.get_mut(i) {
+            v.title = x_title;
+        }
         i
     });
     let grp_var = next_idx;
     next_idx += 1;
-    mv.variables[grp_var].title = grp_title;
+    if let Some(v) = mv.variables.get_mut(grp_var) {
+        v.title = grp_title;
+    }
     let rep_var = has_rep.then(|| {
         let i = next_idx;
         next_idx += 1;
-        mv.variables[i].title = rep_title;
+        if let Some(v) = mv.variables.get_mut(i) {
+            v.title = rep_title;
+        }
         i
     });
     let val_var = next_idx;
-    mv.variables[val_var].title = val_title;
+    if let Some(v) = mv.variables.get_mut(val_var) {
+        v.title = val_title;
+    }
 
     let mut notes = Vec::new();
     for (r, rec) in records.iter().enumerate() {
         if let Some(xi) = x_var {
-            mv.variables[xi].cells[r] = match (rec.x_num, rec.x_token.as_ref()) {
+            let x_cell = match (rec.x_num, rec.x_token.as_ref()) {
                 (Some(n), _) => Cell { value: CellValue::Number(n), excluded: rec.x_excluded },
                 (None, Some(tok)) => Cell { value: CellValue::Text(tok.clone()), excluded: rec.x_excluded },
                 (None, None) => Cell::empty(),
             };
-            if mv.variables[xi].cells[r].excluded {
+            let is_excl = x_cell.excluded;
+            if let Some(slot) = mv.variables.get_mut(xi).and_then(|v| v.cells.get_mut(r)) {
+                *slot = x_cell;
+            }
+            if is_excl {
                 notes.push(CellExclusionNote {
                     coord: CellCoord::new(r, xi, 0),
                     reason_tag: String::from("asterisk-excluded"),
@@ -2199,16 +2272,21 @@ fn pivot_tidy_to_mv(
                 });
             }
         }
-        mv.variables[grp_var].cells[r] = Cell::text(rec.group.clone());
+        if let Some(slot) = mv.variables.get_mut(grp_var).and_then(|v| v.cells.get_mut(r)) {
+            *slot = Cell::text(rec.group.clone());
+        }
         if let Some(ri) = rep_var
             && !rec.replicate.is_empty()
+            && let Some(slot) = mv.variables.get_mut(ri).and_then(|v| v.cells.get_mut(r))
         {
-            mv.variables[ri].cells[r] = match parse_finite_with_decimal_sep(&rec.replicate, decimal_sep) {
+            *slot = match parse_finite_with_decimal_sep(&rec.replicate, decimal_sep) {
                 Some(n) => Cell::number(n),
                 None => Cell::text(rec.replicate.clone()),
             };
         }
-        mv.variables[val_var].cells[r] = rec.value.clone();
+        if let Some(slot) = mv.variables.get_mut(val_var).and_then(|v| v.cells.get_mut(r)) {
+            *slot = rec.value.clone();
+        }
         if rec.value.excluded {
             let (tag, note) = rec.exclusion_note.clone().unwrap_or_else(|| (String::from("excluded"), String::from("Excluded value")));
             notes.push(CellExclusionNote { coord: CellCoord::new(r, val_var, 0), reason_tag: tag, note, timestamp_utc: String::new() });

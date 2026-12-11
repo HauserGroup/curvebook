@@ -170,7 +170,12 @@ pub fn render_egui_shell_frame_with_host(
     views.last_shell_layout = Some(layout);
 
     let enabled = !decision.modal_backdrop_active;
-    let project_title = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("CurveBook Project");
+    let project_title = app
+        .session()
+        .file_path()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or_else(|| crate::i18n::tr(&app.locale, "w6.view.shell.filter_project"));
     let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
     let (is_fullscreen, is_maximized) = ctx.input(|i| {
         let vp = i.viewport();

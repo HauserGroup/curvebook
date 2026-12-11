@@ -437,14 +437,27 @@ impl ConstantHookPickerState {
         self.selected_index = (!self.options.is_empty()).then_some(0);
     }
 
-    /// Options matching `search_query`.
+    /// Options matching `search_query`, sorted by relevance when a query is typed.
     #[must_use]
     pub fn filtered_options(&self) -> Vec<&AvailableHookOption> {
-        let q = self.search_query.trim().to_ascii_lowercase();
-        self.options
+        use crate::search_match::{WeightedField, match_multi_field};
+
+        let q = self.search_query.trim();
+        if q.is_empty() {
+            return self.options.iter().collect();
+        }
+        let mut scored: Vec<(i32, usize, &AvailableHookOption)> = self
+            .options
             .iter()
-            .filter(|opt| q.is_empty() || opt.label.to_ascii_lowercase().contains(&q) || opt.template_token.to_ascii_lowercase().contains(&q))
-            .collect()
+            .enumerate()
+            .filter_map(|(idx, opt)| {
+                let fields = [WeightedField::primary(&opt.label, 20), WeightedField::secondary(&opt.template_token, 0)];
+                let (score, _) = match_multi_field(q, &fields)?;
+                Some((score, idx, opt))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, opt)| opt).collect()
     }
 
     /// Return the currently selected [`AvailableHookOption`].

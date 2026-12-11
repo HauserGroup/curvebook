@@ -62,6 +62,13 @@ impl RectPt {
     pub fn center(self) -> PointPt {
         PointPt::new(self.x + 0.5 * self.width, self.y + 0.5 * self.height)
     }
+
+    /// Expand the rectangle uniformly on all four sides by `pad_pt` (clamped to `>= 0`).
+    #[must_use]
+    pub fn expand(self, pad_pt: f64) -> Self {
+        let p = if pad_pt.is_finite() { pad_pt.max(0.0) } else { 0.0 };
+        Self::new(self.x - p, self.y - p, self.width + 2.0 * p, self.height + 2.0 * p)
+    }
 }
 
 impl From<curvebook_doc::RectPt> for RectPt {

@@ -42,7 +42,7 @@ use async_raster::{AsyncRasterWorkerHandle, CompositeSceneSpec, composite_async_
 use async_raster::{AsyncRasterWorkerOwner, RasterWorkerResults};
 #[cfg(test)]
 use graph_overlays::build_km_risk_rows;
-use graph_overlays::{GraphHudInput, render_graph_hud_overlays, should_show_km_track};
+use graph_overlays::{GraphHudInput, render_graph_hud_overlays};
 use layout_hud::{CanvasRulersSpec, LayoutHudInput, render_canvas_rulers, render_layout_hud_overlays};
 #[cfg(test)]
 use spatial_hover::{PlottedPointSpatialIndex, hit_test_point_indexed};
@@ -390,13 +390,9 @@ pub fn render_canvas_view_for_sheet(
     let point_index = cached_scene.as_ref().and_then(|entry| entry.point_index.as_deref());
     let (scene_w_pt, scene_h_pt) = scene.as_ref().map_or((480.0_f32, 340.0_f32), |s| (s.width_pt.max(60.0) as f32, s.height_pt.max(60.0) as f32));
 
-    // Reserve space below paper for KM Number-at-Risk alignment track when Survival graph enables it
-    let km_reserve_h = if gs_opt.is_some_and(should_show_km_track) { 64.0 } else { 0.0 };
     #[allow(clippy::cast_possible_truncation)]
     let zoom = (state.manual_zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
-    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt)
-        .min((mat_rect.height() - 28.0 - km_reserve_h).max(40.0) / scene_h_pt)
-        .clamp_or_lo(0.2, 4.0);
+    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt).min((mat_rect.height() - 28.0).max(40.0) / scene_h_pt).clamp_or_lo(0.2, 4.0);
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
@@ -410,7 +406,7 @@ pub fn render_canvas_view_for_sheet(
     if !app.split.enabled {
         pan += vec2(app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32);
     }
-    let unpanned_paper_center = mat_rect.center() + vec2(0.0, -km_reserve_h * 0.4);
+    let unpanned_paper_center = mat_rect.center();
     let paper_center = unpanned_paper_center + pan;
     let paper_rect = Rect::from_center_size(paper_center, paper_size);
     report.paper_rect_pt = Some(paper_rect);

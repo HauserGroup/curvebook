@@ -27,7 +27,7 @@ use super::file_ops::{
 use super::recovery::validate_path_with_policy;
 use super::session::DesktopWindowSession;
 use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostConfig, DesktopWindowId, ExistingExportFilePolicy, PendingAllTablesExport};
-use super::{NativeFileDialogAdapter, NativeFileDialogKind, OsClipboardAdapter};
+use super::{DesktopHostError, NativeFileDialogAdapter, NativeFileDialogKind, OsClipboardAdapter};
 
 macro_rules! define_debug_hook {
     ($name:ident, $inner:ty) => {
@@ -152,7 +152,7 @@ impl DesktopHostRuntime {
             .unwrap_or(&self.config.path_policy)
     }
 
-    pub(super) fn validate_host_path_for_window(&self, window_id: Option<DesktopWindowId>, path: &Path) -> Result<PathBuf, String> {
+    pub(super) fn validate_host_path_for_window(&self, window_id: Option<DesktopWindowId>, path: &Path) -> Result<PathBuf, DesktopHostError> {
         validate_path_with_policy(self.effective_path_policy_for_window(window_id), path)
     }
 
@@ -160,23 +160,25 @@ impl DesktopHostRuntime {
         &self,
         window_id: Option<DesktopWindowId>,
         path: &Path,
-    ) -> Result<curvebook_platform::ConfinedDir, String> {
+    ) -> Result<curvebook_platform::ConfinedDir, DesktopHostError> {
         let raw = path.to_string_lossy();
         if raw.trim().is_empty() {
-            return Err(format!("{}: path must not be empty", curvebook_doc::ErrorCode::BadInput.as_str()));
+            return Err(DesktopHostError::PathPolicy(format!("{}: path must not be empty", curvebook_doc::ErrorCode::BadInput.as_str())));
         }
         if raw.contains('\0') {
-            return Err(format!("{}: path must not contain NUL bytes", curvebook_doc::ErrorCode::BadInput.as_str()));
+            return Err(DesktopHostError::PathPolicy(format!("{}: path must not contain NUL bytes", curvebook_doc::ErrorCode::BadInput.as_str())));
         }
         match self.effective_path_policy_for_window(window_id) {
             curvebook_engine::ExternalPathPolicy::Unconstrained => curvebook_platform::ConfinedDir::create_ambient_dir_all_and_open(path)
-                .map_err(|err| format!("failed to prepare export folder `{}`: {err}", path.display())),
-            curvebook_engine::ExternalPathPolicy::Workdir(guard) => guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| err.to_string()),
-            curvebook_engine::ExternalPathPolicy::RejectExternal => Err(format!(
+                .map_err(|err| DesktopHostError::PathPolicy(format!("failed to prepare export folder `{}`: {err}", path.display()))),
+            curvebook_engine::ExternalPathPolicy::Workdir(guard) => {
+                guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string()))
+            }
+            curvebook_engine::ExternalPathPolicy::RejectExternal => Err(DesktopHostError::PathPolicy(format!(
                 "{}: external filesystem access to `{}` is disabled by policy",
                 curvebook_doc::ErrorCode::PathEscape.as_str(),
                 path.display()
-            )),
+            ))),
         }
     }
 
@@ -243,7 +245,11 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if the adapter fails, no export target sheet exists, or loading/saving/exporting fails.
-    pub fn dispatch_native_file_command(&mut self, window_id: DesktopWindowId, command_id: &str) -> Result<Option<DesktopEventOutcome>, String> {
+    pub fn dispatch_native_file_command(
+        &mut self,
+        window_id: DesktopWindowId,
+        command_id: &str,
+    ) -> Result<Option<DesktopEventOutcome>, DesktopHostError> {
         self.dispatch_native_file_command_with_params(window_id, command_id, &json!({}))
     }
 
@@ -255,19 +261,19 @@ impl DesktopHostRuntime {
     /// unified spreadsheet import preview (`ActiveDialog::ImportDataPreview`).
     ///
     /// # Errors
-    /// Returns an error if another blocking modal dialog is open, the file chooser fails, the path
+    /// Returns [`DesktopHostError`] if another blocking modal dialog is open, the file chooser fails, the path
     /// is rejected by policy, or the file cannot be read or decoded.
     pub fn handle_spreadsheet_import_request(
         &mut self,
         window_id: DesktopWindowId,
         request: curvebook_ui_egui::SpreadsheetImportRequest,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         {
             let win = self.window(window_id)?;
             let replacing_own_preview =
                 matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportDataPreview);
             if win.app().has_open_modal() && !replacing_own_preview {
-                return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+                return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
             }
         }
 
@@ -280,7 +286,7 @@ impl DesktopHostRuntime {
                     &["xlsx", "csv", "tsv"],
                     None,
                 );
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(chosen) => {
                         let validated = self.validate_host_path_for_window(Some(window_id), &chosen)?;
                         curvebook_ui_egui::SpreadsheetImportRequest::for_path(validated.to_string_lossy().into_owned(), request.trigger)
@@ -313,13 +319,13 @@ impl DesktopHostRuntime {
     /// desktop host file/save flow (`R15-GUI-13`, `R15-GUI-23`).
     ///
     /// # Errors
-    /// Returns an error if the adapter fails, no export target sheet exists, or loading/saving/exporting fails.
+    /// Returns [`DesktopHostError`] if the adapter fails, no export target sheet exists, or loading/saving/exporting fails.
     pub fn dispatch_native_file_command_with_params(
         &mut self,
         window_id: DesktopWindowId,
         command_id: &str,
         params: &Value,
-    ) -> Result<Option<DesktopEventOutcome>, String> {
+    ) -> Result<Option<DesktopEventOutcome>, DesktopHostError> {
         let wants_new_window = params.get("new_window").and_then(Value::as_bool) == Some(true);
         let merge_param = params.get("merge").and_then(Value::as_bool);
         if command_id == "ui.import.data.open"
@@ -342,7 +348,7 @@ impl DesktopHostRuntime {
                 let answering_import_prompt =
                     matches!(win.app().canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ImportProjectMode { .. });
                 if win.app().has_open_modal() && !answering_import_prompt {
-                    return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+                    return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
                 if answering_import_prompt {
@@ -354,7 +360,7 @@ impl DesktopHostRuntime {
                 return self.open_or_prompt_interchange_in_window(window_id, PathBuf::from(explicit_path)).map(Some);
             }
             if command_id == "project.instantiateTemplate" && self.window(window_id)?.app().has_open_modal() {
-                return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+                return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
             }
         }
         if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx")
@@ -378,11 +384,11 @@ impl DesktopHostRuntime {
         {
             if self.window(window_id)?.app().has_open_modal() {
                 self.open_file_dialog_hook = Some(hook);
-                return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+                return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
             }
             let picked = (hook.0)(window_id);
             self.open_file_dialog_hook = Some(hook);
-            return match picked? {
+            return match picked.map_err(DesktopHostError::InvalidInput)? {
                 Some(path) => self.open_or_prompt_interchange_in_window(window_id, path).map(Some),
                 None => Ok(Some(Self::cancelled_file_dialog_outcome(window_id, command_id))),
             };
@@ -403,7 +409,7 @@ impl DesktopHostRuntime {
         let outcome = match command_id {
             "project.open" | "file.open" => {
                 if self.window(window_id)?.app().has_open_modal() {
-                    return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+                    return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 let initial_dir = params
                     .get("directory")
@@ -421,14 +427,14 @@ impl DesktopHostRuntime {
                     None,
                 );
                 req.initial_directory = initial_dir;
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => self.open_or_prompt_interchange_in_window(window_id, path)?,
                     None => cancel(),
                 }
             }
             "project.merge" => {
                 if self.window(window_id)?.app().has_open_modal() {
-                    return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+                    return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 let req = file_dialog_req(
                     "project.merge",
@@ -437,7 +443,7 @@ impl DesktopHostRuntime {
                     &["curvebook", "cbtemplate"],
                     None,
                 );
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => {
                         let win = self.window_mut(window_id)?;
                         execute_native_import_at_path_with_params(win, "project.merge", &path, true, params)?;
@@ -448,10 +454,10 @@ impl DesktopHostRuntime {
             }
             "file.open_unpacked_dir" => {
                 if self.window(window_id)?.app().has_open_modal() {
-                    return Err(String::from(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
+                    return Err(DesktopHostError::DialogBlocked(OPEN_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 let req = file_dialog_req(command_id, NativeFileDialogKind::PickFolder, "CurveBook Unpacked Project", &[], None);
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => self.open_path_in_window(window_id, path)?,
                     None => cancel(),
                 }
@@ -466,7 +472,7 @@ impl DesktopHostRuntime {
                     NATIVE_TEMPLATE_FILE_EXTENSIONS,
                     Some(String::from(DEFAULT_TEMPLATE_FILE_NAME)),
                 );
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
                         self.window_mut(window_id)?.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSaveTemplate(
@@ -489,7 +495,7 @@ impl DesktopHostRuntime {
                 // Refuse before showing the picker: neither replace-or-merge prompts nor file
                 // imports/templates may open behind an active modal dialog (`R0.36`).
                 if merge_param.is_none() && self.window(window_id)?.app().has_open_modal() {
-                    return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
+                    return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE));
                 }
                 let (filter_key, extensions): (&str, &[&str]) = match command_id {
                     "project.instantiateTemplate" => ("w6.view.shell.filter_template", NATIVE_TEMPLATE_FILE_EXTENSIONS),
@@ -499,7 +505,7 @@ impl DesktopHostRuntime {
                     _ => ("w6.view.shell.filter_xml_project", &["pzfx"]),
                 };
                 let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, tr(&win_locale, filter_key), extensions, None);
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => {
                         let win = self.window_mut(window_id)?;
                         if matches!(command_id, "table.importPrism" | "table.importPzfx" | "table.importXlsx") && merge_param.is_none() {
@@ -510,7 +516,7 @@ impl DesktopHostRuntime {
                                     command_id,
                                     Some(json!({ "path": path.to_string_lossy(), "prompted": true })),
                                 ),
-                                ImportModePrompt::Blocked => return Err(String::from(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
+                                ImportModePrompt::Blocked => return Err(DesktopHostError::DialogBlocked(IMPORT_BLOCKED_BY_DIALOG_MESSAGE)),
                                 ImportModePrompt::NotNeeded => {
                                     execute_native_import_at_path_with_params(win, command_id, &path, false, params)?;
                                     Self::completed_file_dialog_outcome(window_id, command_id, &path)
@@ -528,10 +534,10 @@ impl DesktopHostRuntime {
                 let win = self.window_mut(window_id)?;
                 win.pending_all_tables_export = None;
                 if win.app().document().data_sheets.is_empty() {
-                    return Err(String::from("no data tables available to export"));
+                    return Err(DesktopHostError::InvalidInput(String::from("no data tables available to export")));
                 }
                 let req = file_dialog_req("ui.export.allTablesCsv", NativeFileDialogKind::PickFolder, "Export All Data Tables", &[], None);
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(dir) => {
                         let delimiter = params.get("delimiter").and_then(Value::as_str).unwrap_or(",").to_owned();
                         let default_decimal =
@@ -550,7 +556,7 @@ impl DesktopHostRuntime {
                     resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint, command_id)?
                 };
                 let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
                         let img_cmd = if command_id == "graph.insertImage" {
@@ -573,7 +579,8 @@ impl DesktopHostRuntime {
                 }
             }
             _ => {
-                let spec = native_export_spec_for_command(command_id).ok_or_else(|| format!("unhandled file command `{command_id}`"))?;
+                let spec = native_export_spec_for_command(command_id)
+                    .ok_or_else(|| DesktopHostError::InvalidInput(format!("unhandled file command `{command_id}`")))?;
                 let target_sheet_id = if let Some(kind) = spec.target_kind {
                     let sheet_hint = Self::extract_native_export_sheet_hint(params, true)?;
                     let win = self.window(window_id)?;
@@ -591,7 +598,7 @@ impl DesktopHostRuntime {
                     spec.default_name.to_owned()
                 };
                 let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
-                match adapter.pick(&req)? {
+                match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
                         let export_params = Self::build_native_export_params(spec, target_sheet_id.as_ref(), &path, &path_str, params);
@@ -613,7 +620,7 @@ impl DesktopHostRuntime {
         Ok(Some(outcome))
     }
 
-    fn extract_native_export_sheet_hint(params: &Value, allow_result_sheet_id: bool) -> Result<Option<&str>, String> {
+    fn extract_native_export_sheet_hint(params: &Value, allow_result_sheet_id: bool) -> Result<Option<&str>, DesktopHostError> {
         let raw_val = params
             .get("sheet_id")
             .filter(|v| !v.is_null())
@@ -621,7 +628,7 @@ impl DesktopHostRuntime {
         match raw_val {
             None => Ok(None),
             Some(Value::String(s)) => Ok(Some(s.as_str())),
-            Some(other) => Err(format!("invalid target sheet identifier `{other}`: expected string")),
+            Some(other) => Err(DesktopHostError::InvalidInput(format!("invalid target sheet identifier `{other}`: expected string"))),
         }
     }
 
@@ -689,7 +696,11 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if the window is unknown or saving/checkpointing fails.
-    pub fn dispatch_native_save_overwrite(&mut self, window_id: DesktopWindowId, target_path: PathBuf) -> Result<DesktopEventOutcome, String> {
+    pub fn dispatch_native_save_overwrite(
+        &mut self,
+        window_id: DesktopWindowId,
+        target_path: PathBuf,
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         self.execute_native_save_at_path(window_id, "project.save", target_path, true)
     }
 
@@ -699,7 +710,7 @@ impl DesktopHostRuntime {
         command_id: &str,
         force_dialog: bool,
         adapter: &dyn NativeFileDialogAdapter,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let existing_path = self.window(window_id).ok().and_then(|win| win.app().session().file_path().map(Path::to_path_buf));
         let target_path = if !force_dialog && let Some(path) = existing_path {
             path
@@ -711,7 +722,7 @@ impl DesktopHostRuntime {
                 &["curvebook"],
                 Some(String::from("untitled.curvebook")),
             );
-            match adapter.pick(&req)? {
+            match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                 Some(path) => path,
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
             }
@@ -725,7 +736,7 @@ impl DesktopHostRuntime {
         command_id: &str,
         target_path: PathBuf,
         allow_overwrite: bool,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let is_unpacked = is_unpacked_project_dir(&target_path) || has_unpacked_dir_suffix(&target_path);
         let path_str = target_path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
@@ -762,7 +773,7 @@ impl DesktopHostRuntime {
                     ));
                 }
             }
-            return Err(err.to_string());
+            return Err(err.into());
         }
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
@@ -787,9 +798,9 @@ impl DesktopHostRuntime {
         kind: InterchangeExportKind,
         win_locale: &str,
         adapter: &dyn NativeFileDialogAdapter,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         if self.window(window_id)?.app().has_open_modal() {
-            return Err(String::from(kind.blocked_error()));
+            return Err(DesktopHostError::DialogBlocked(kind.blocked_error()));
         }
         let preflight = {
             let doc = self.window(window_id)?.app().document();
@@ -822,10 +833,10 @@ impl DesktopHostRuntime {
         kind: InterchangeExportKind,
         win_locale: &str,
         adapter: &dyn NativeFileDialogAdapter,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let win_app = self.window(window_id)?.app();
         if win_app.has_open_modal() && !kind.is_own_confirm_dialog(&win_app.canvas_dialogs.active_dialog) {
-            return Err(String::from(kind.blocked_error()));
+            return Err(DesktopHostError::DialogBlocked(kind.blocked_error()));
         }
         self.execute_native_interchange_export_with_adapter(window_id, kind, win_locale, adapter)
     }
@@ -836,7 +847,7 @@ impl DesktopHostRuntime {
         kind: InterchangeExportKind,
         win_locale: &str,
         adapter: &dyn NativeFileDialogAdapter,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let cmd = kind.export_command();
         let req = file_dialog_req(
             cmd,
@@ -845,7 +856,7 @@ impl DesktopHostRuntime {
             &[kind.extension()],
             Some(String::from(kind.default_file_name())),
         );
-        let Some(path) = adapter.pick(&req)? else {
+        let Some(path) = adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? else {
             return Ok(Self::cancelled_file_dialog_outcome(window_id, cmd));
         };
         let path_str = path.to_string_lossy().into_owned();
@@ -909,7 +920,7 @@ impl DesktopHostRuntime {
         window_id: DesktopWindowId,
         mut batch: PendingAllTablesExport,
         policy: Option<ExistingExportFilePolicy>,
-    ) -> Result<DesktopEventOutcome, String> {
+    ) -> Result<DesktopEventOutcome, DesktopHostError> {
         const COMMAND_ID: &str = "ui.export.allTablesCsv";
         let _ = self.validate_host_path_for_window(Some(window_id), &batch.dir)?;
         let sheets: Vec<(SheetId, String)> = {
@@ -917,7 +928,7 @@ impl DesktopHostRuntime {
             win.app().document().data_sheets.iter().map(|ds| (ds.id.clone(), ds.title.clone())).collect()
         };
         if sheets.is_empty() {
-            return Err(String::from("no data tables available to export"));
+            return Err(DesktopHostError::InvalidInput(String::from("no data tables available to export")));
         }
         let confined_dir = self.open_or_create_export_dir_for_window(Some(window_id), &batch.dir)?;
         let dir = confined_dir.display_root().to_path_buf();
@@ -948,21 +959,19 @@ impl DesktopHostRuntime {
         // Render and validate every table before modifying any file on disk (`GAP-07-05`).
         let mut staged_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(planned.len());
         for (sheet_id, file_name) in planned {
-            let outcome = win
-                .app_mut()
-                .execute_typed(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
+            let outcome =
+                win.app_mut().execute_typed(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
                     sheet_id: sheet_id.as_str().to_owned(),
                     path: None,
                     delimiter: Some(batch.delimiter.clone()),
                     decimal_separator: Some(batch.decimal_separator.clone()),
                     neutralize_formulas: None,
-                }))
-                .map_err(|err| err.to_string())?;
+                }))?;
             let csv_text = outcome
                 .payload
                 .get("csv")
                 .and_then(Value::as_str)
-                .ok_or_else(|| format!("table `{}` export did not produce CSV payload", sheet_id.as_str()))?;
+                .ok_or_else(|| DesktopHostError::InvalidInput(format!("table `{}` export did not produce CSV payload", sheet_id.as_str())))?;
             staged_entries.push((file_name, csv_text.as_bytes().to_vec()));
         }
         let report = write_staged_export_batch_in_dir(&confined_dir, &staged_entries)?;
@@ -985,20 +994,26 @@ impl DesktopHostRuntime {
     ///
     /// `choice` is `replace`, `keep_both`, or `cancel`. The folder comes from the held batch, never
     /// from the caller, so this path cannot be used to write into a folder the user did not pick.
-    pub(super) fn resume_all_tables_export(&mut self, window_id: DesktopWindowId, choice: &str) -> Result<DesktopEventOutcome, String> {
+    pub(super) fn resume_all_tables_export(&mut self, window_id: DesktopWindowId, choice: &str) -> Result<DesktopEventOutcome, DesktopHostError> {
         const COMMAND_ID: &str = "ui.export.allTablesCsv";
         let policy = match choice {
             "replace" => Some(ExistingExportFilePolicy::Replace),
             "keep_both" => Some(ExistingExportFilePolicy::KeepBoth),
             "cancel" => None,
-            other => return Err(format!("unknown `on_existing` choice `{other}`; expected `replace`, `keep_both`, or `cancel`")),
+            other => {
+                return Err(DesktopHostError::InvalidInput(format!(
+                    "unknown `on_existing` choice `{other}`; expected `replace`, `keep_both`, or `cancel`"
+                )));
+            }
         };
         let pending = self.window_mut(window_id)?.pending_all_tables_export.take();
         let Some(policy) = policy else {
             return Ok(Self::cancelled_file_dialog_outcome(window_id, COMMAND_ID));
         };
         let Some(batch) = pending else {
-            return Err(String::from("no Export All Data Tables batch is waiting for a decision about existing files"));
+            return Err(DesktopHostError::InvalidInput(String::from(
+                "no Export All Data Tables batch is waiting for a decision about existing files",
+            )));
         };
         self.export_all_tables_to_dir(window_id, batch, Some(policy))
     }
@@ -1094,7 +1109,7 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if `window_id` is not an open window.
-    pub fn focus_window(&mut self, window_id: DesktopWindowId) -> Result<bool, String> {
+    pub fn focus_window(&mut self, window_id: DesktopWindowId) -> Result<bool, DesktopHostError> {
         let changed = self.focused_window != Some(window_id);
         let _ = self.handle_window_focused(window_id)?;
         Ok(changed)
@@ -1105,8 +1120,8 @@ impl DesktopHostRuntime {
     /// Returns [`CloseDisposition::Closed`] once every open window has closed cleanly.
     ///
     /// # Errors
-    /// Returns an error if closing a window fails.
-    pub fn request_app_quit(&mut self, preferred_window: Option<DesktopWindowId>, force: bool) -> Result<DesktopEventOutcome, String> {
+    /// Returns [`DesktopHostError`] if closing a window fails.
+    pub fn request_app_quit(&mut self, preferred_window: Option<DesktopWindowId>, force: bool) -> Result<DesktopEventOutcome, DesktopHostError> {
         if force {
             for id in self.window_ids() {
                 self.persist_window_preferences(id);
@@ -1177,16 +1192,16 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if `window_id` is not open.
-    pub fn window(&self, window_id: DesktopWindowId) -> Result<&DesktopWindowSession, String> {
-        self.windows.get(&window_id).ok_or_else(|| format!("unknown desktop window `{window_id}`"))
+    pub fn window(&self, window_id: DesktopWindowId) -> Result<&DesktopWindowSession, DesktopHostError> {
+        self.windows.get(&window_id).ok_or(DesktopHostError::UnknownWindow(window_id))
     }
 
     /// Mutable reference to an open window session.
     ///
     /// # Errors
-    /// Returns an error if `window_id` is not open.
-    pub fn window_mut(&mut self, window_id: DesktopWindowId) -> Result<&mut DesktopWindowSession, String> {
-        self.windows.get_mut(&window_id).ok_or_else(|| format!("unknown desktop window `{window_id}`"))
+    /// Returns [`DesktopHostError::UnknownWindow`] if `window_id` is not open.
+    pub fn window_mut(&mut self, window_id: DesktopWindowId) -> Result<&mut DesktopWindowSession, DesktopHostError> {
+        self.windows.get_mut(&window_id).ok_or(DesktopHostError::UnknownWindow(window_id))
     }
 
     /// Immutable reference to the currently focused window, if any.
@@ -1247,7 +1262,7 @@ impl DesktopHostRuntime {
     ///
     /// # Errors
     /// Returns an error if loading `initial_file` or initializing crash recovery fails.
-    pub fn open_window(&mut self, initial_file: Option<PathBuf>, viewport: ViewportMetrics) -> Result<DesktopWindowId, String> {
+    pub fn open_window(&mut self, initial_file: Option<PathBuf>, viewport: ViewportMetrics) -> Result<DesktopWindowId, DesktopHostError> {
         let files: Vec<PathBuf> = match initial_file {
             Some(path) => {
                 let validated = validate_path_with_policy(&self.config.path_policy, &path)?;

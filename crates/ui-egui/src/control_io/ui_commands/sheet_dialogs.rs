@@ -13,6 +13,7 @@ use crate::control_io::params::{
     resolve_target_result_sheet_id, resolve_target_sheet_matching,
 };
 use crate::dialogs_canvas::{ActiveDialog, ExportFigureFormat};
+use crate::error::UiError;
 use crate::grid_view::ImportReshapeMode;
 use crate::workspace_nav::WelcomeMode;
 
@@ -51,10 +52,10 @@ impl SheetDialogTarget {
         }
     }
 
-    fn resolve(self, doc: &ProjectDocument, params: &Value) -> Result<Option<SheetId>, String> {
+    fn resolve(self, doc: &ProjectDocument, params: &Value) -> Result<Option<SheetId>, UiError> {
         match self {
             Self::None => Ok(None),
-            Self::Data | Self::DataSource => resolve_target_data_id(doc, params).map(Some),
+            Self::Data | Self::DataSource => resolve_target_data_id(doc, params).map(Some).map_err(UiError::NotFound),
             Self::Analyzable => resolve_target_sheet_matching(
                 doc,
                 params,
@@ -69,17 +70,18 @@ impl SheetDialogTarget {
                 },
                 |d| d.data_sheets.first().map(|ds| ds.id.clone()),
             )
-            .map(Some),
-            Self::Graph => resolve_target_graph_id(doc, params).map(Some),
-            Self::Layout => resolve_target_layout_id(doc, params).map(Some),
-            Self::Renderable => resolve_renderable_sheet_id(doc, params).map(Some),
+            .map(Some)
+            .map_err(UiError::NotFound),
+            Self::Graph => resolve_target_graph_id(doc, params).map(Some).map_err(UiError::NotFound),
+            Self::Layout => resolve_target_layout_id(doc, params).map(Some).map_err(UiError::NotFound),
+            Self::Renderable => resolve_renderable_sheet_id(doc, params).map(Some).map_err(UiError::NotFound),
         }
     }
 }
 
 enum DialogOpenAction {
     Sheet(fn(&mut UiApp, &ProjectDocument, &SheetId) -> bool),
-    Custom(fn(&mut UiApp, &ProjectDocument, Option<&SheetId>, &Value) -> Result<(), String>),
+    Custom(fn(&mut UiApp, &ProjectDocument, Option<&SheetId>, &Value) -> Result<(), UiError>),
 }
 
 type SheetDialogExtraFn = fn(&UiApp) -> Value;
@@ -103,7 +105,7 @@ impl SheetDialogSpec {
         cmd: &'static str,
         dlg: &'static str,
         t: SheetDialogTarget,
-        f: fn(&mut UiApp, &ProjectDocument, Option<&SheetId>, &Value) -> Result<(), String>,
+        f: fn(&mut UiApp, &ProjectDocument, Option<&SheetId>, &Value) -> Result<(), UiError>,
     ) -> Self {
         Self::new(cmd, dlg, t, DialogOpenAction::Custom(f))
     }
@@ -113,8 +115,8 @@ impl SheetDialogSpec {
     }
 }
 
-fn require_open_ok(opened: bool, target: SheetDialogTarget, id: Option<&SheetId>) -> Result<(), String> {
-    if opened { Ok(()) } else { Err(format!("{} `{}` not found", target.kind_label(), id.map_or("", SheetId::as_str))) }
+fn require_open_ok(opened: bool, target: SheetDialogTarget, id: Option<&SheetId>) -> Result<(), UiError> {
+    if opened { Ok(()) } else { Err(UiError::NotFound(format!("{} `{}` not found", target.kind_label(), id.map_or("", SheetId::as_str)))) }
 }
 
 const IMPORT_RESHAPE_MODES: &[(ImportReshapeMode, &[&str])] = &[
@@ -150,11 +152,11 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         })
     }),
     SheetDialogSpec::custom("ui.analyze.open", "AnalyzeSheet", SheetDialogTarget::Analyzable, |a, d, id, _| {
-        let sid = id.ok_or_else(|| String::from("no data or analyzable sheet available"))?;
+        let sid = id.ok_or_else(|| UiError::NotFound(String::from("no data or analyzable sheet available")))?;
         if a.canvas_dialogs.open_analyze_dialog(d, sid) {
             Ok(())
         } else {
-            Err(format!("sheet `{}` is not a data sheet or tabular result sheet", sid.as_str()))
+            Err(UiError::InvalidParam(format!("sheet `{}` is not a data sheet or tabular result sheet", sid.as_str())))
         }
     })
     .extra(|a| json!({ "extracted_result_tab_id": a.canvas_dialogs.analyze.extracted_result_tab_id })),
@@ -204,18 +206,18 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     })
     .extra(|a| json!({ "result_sheet_id": a.canvas_dialogs.insert_model_equation.result_sheet_id.as_ref().map(SheetId::as_str), "mode": a.canvas_dialogs.insert_model_equation.mode })),
     SheetDialogSpec::custom("ui.graph.create.open", "CreateGraph", SheetDialogTarget::None, |a, d, _, params| {
-        let preferred = opt_non_empty_str_param(params, CREATE_GRAPH_ID_KEYS)?.map(SheetId::new);
+        let preferred = opt_non_empty_str_param(params, CREATE_GRAPH_ID_KEYS).map_err(UiError::InvalidParam)?.map(SheetId::new);
         if a.canvas_dialogs.open_create_graph(d, preferred.as_ref()) {
             Ok(())
         } else {
-            Err(String::from("no source data sheet available to create a graph"))
+            Err(UiError::NotFound(String::from("no source data sheet available to create a graph")))
         }
     })
     .extra(|a| json!({ "source_sheet_id": a.canvas_dialogs.create_graph.source_sheet_id.as_ref().map(SheetId::as_str) })),
     SheetDialogSpec::custom("ui.export.figure.open", "ExportFigure", SheetDialogTarget::Renderable, |a, _, id, params| {
         let Some(sid) = id else { return require_open_ok(false, SheetDialogTarget::Renderable, None) };
         let mut parsed_format = None;
-        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["format"])? {
+        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["format"]).map_err(UiError::InvalidParam)? {
             match raw_fmt.trim().to_ascii_lowercase().as_str() {
                 "svg" => parsed_format = Some(ExportFigureFormat::Svg),
                 "pdf" => parsed_format = Some(ExportFigureFormat::Pdf),
@@ -224,7 +226,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
                 "tiff_lzw" | "lzw" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Lzw)),
                 "tiff_none" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::None)),
                 "emf" => parsed_format = Some(ExportFigureFormat::Emf),
-                other => return Err(format!("unsupported export format `{other}`; expected svg, pdf, png, tiff, or emf")),
+                other => return Err(UiError::InvalidParam(format!("unsupported export format `{other}`; expected svg, pdf, png, tiff, or emf"))),
             }
         }
         let mut parsed_dpi = None;
@@ -232,9 +234,9 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
             let dpi_num = dpi_val
                 .as_u64()
                 .or_else(|| dpi_val.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.round() as u64))
-                .ok_or_else(|| String::from("ui.export.figure.open 'dpi' must be a positive number between 72 and 2400"))?;
+                .ok_or_else(|| UiError::InvalidParam(String::from("ui.export.figure.open 'dpi' must be a positive number between 72 and 2400")))?;
             if !(72..=2400).contains(&dpi_num) {
-                return Err(format!("ui.export.figure.open 'dpi' must be between 72 and 2400 (got {dpi_num})"));
+                return Err(UiError::InvalidParam(format!("ui.export.figure.open 'dpi' must be between 72 and 2400 (got {dpi_num})")));
             }
             parsed_dpi = Some(dpi_num as u16);
         }
@@ -258,25 +260,25 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
                     preferred.push(SheetId::new(raw));
                 }
             }
-        } else if let Some(raw) = opt_non_empty_str_param(params, &["sheet_id"])? {
+        } else if let Some(raw) = opt_non_empty_str_param(params, &["sheet_id"]).map_err(UiError::InvalidParam)? {
             preferred.push(SheetId::new(raw));
         }
         if !a.canvas_dialogs.open_export_pptx_for_doc(d, &preferred) {
-            return Err(String::from("create at least one graph or layout sheet before exporting to PowerPoint"));
+            return Err(UiError::NotFound(String::from("create at least one graph or layout sheet before exporting to PowerPoint")));
         }
-        if let Some(raw_size) = opt_non_empty_str_param(params, &["slide_size"])? {
+        if let Some(raw_size) = opt_non_empty_str_param(params, &["slide_size"]).map_err(UiError::InvalidParam)? {
             match raw_size.trim().to_ascii_lowercase().as_str() {
                 "16:9" | "widescreen" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Widescreen16x9,
                 "4:3" | "standard" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Standard4x3,
-                other => return Err(format!("unsupported slide_size `{other}`; expected 16:9 or 4:3")),
+                other => return Err(UiError::InvalidParam(format!("unsupported slide_size `{other}`; expected 16:9 or 4:3"))),
             }
         }
-        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"])? {
+        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"]).map_err(UiError::InvalidParam)? {
             match raw_fmt.trim().to_ascii_lowercase().as_str() {
                 "svg" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Svg,
                 "emf" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Emf,
                 "png" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Png,
-                other => return Err(format!("unsupported vector_format `{other}`; expected svg, emf, or png")),
+                other => return Err(UiError::InvalidParam(format!("unsupported vector_format `{other}`; expected svg, emf, or png"))),
             }
         }
         Ok(())
@@ -284,14 +286,14 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     .extra(|a| json!({ "selected_count": a.canvas_dialogs.export_pptx.selected_sheet_ids.len() })),
     SheetDialogSpec::custom("ui.export.docx.open", "ExportDocx", SheetDialogTarget::None, |a, d, _, params| {
         if !a.canvas_dialogs.open_export_docx_for_doc(d) {
-            return Err(String::from("create at least one graph, layout, or result sheet before exporting to Word"));
+            return Err(UiError::NotFound(String::from("create at least one graph, layout, or result sheet before exporting to Word")));
         }
-        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"])? {
+        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"]).map_err(UiError::InvalidParam)? {
             match raw_fmt.trim().to_ascii_lowercase().as_str() {
                 "svg" => a.canvas_dialogs.export_docx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Svg,
                 "emf" => a.canvas_dialogs.export_docx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Emf,
                 "png" => a.canvas_dialogs.export_docx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Png,
-                other => return Err(format!("unsupported vector_format `{other}`; expected svg, emf, or png")),
+                other => return Err(UiError::InvalidParam(format!("unsupported vector_format `{other}`; expected svg, emf, or png"))),
             }
         }
         Ok(())
@@ -324,12 +326,12 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     })
     .extra(|a| json!({ "open": true, "count": a.import_warnings.warnings.len(), "command_id": a.import_warnings.command_id, "source_label": a.import_warnings.source_label })),
     SheetDialogSpec::custom("ui.import.reshape.open", "ImportReshape", SheetDialogTarget::None, |a, _, _, params| {
-        if let Some(raw) = opt_non_empty_str_param(params, &["mode"])? {
+        if let Some(raw) = opt_non_empty_str_param(params, &["mode"]).map_err(UiError::InvalidParam)? {
             let norm = raw.to_ascii_lowercase();
             a.grid.import_reshape.mode = IMPORT_RESHAPE_MODES
                 .iter()
                 .find_map(|(m, aliases)| aliases.contains(&norm.as_str()).then_some(*m))
-                .ok_or_else(|| format!("unknown import reshape mode `{norm}`"))?;
+                .ok_or_else(|| UiError::InvalidParam(format!("unknown import reshape mode `{norm}`")))?;
         }
         a.canvas_dialogs.open_import_reshape();
         Ok(())
@@ -341,7 +343,7 @@ pub(in crate::control_io) fn lookup_sheet_dialog(command_id: &str) -> Option<&'s
     SHEET_DIALOGS.iter().find(|spec| spec.command_id == command_id)
 }
 
-pub(super) fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &SheetDialogSpec) -> Result<Value, String> {
+pub(super) fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &SheetDialogSpec) -> Result<Value, UiError> {
     let doc = app.document().clone();
     let sheet_id = spec.target.resolve(&doc, params)?;
     match spec.open {
@@ -361,7 +363,7 @@ pub(super) fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &She
     Ok(Value::Object(obj))
 }
 
-pub(super) fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
     let has_explicit_target = params.get("sheet_id").and_then(Value::as_str).is_some()
         || params.get("graph_id").and_then(Value::as_str).is_some()
@@ -374,13 +376,13 @@ pub(super) fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) ->
             .iter()
             .find(|g| g.spec.primary_source_sheet_id == ds.id || g.spec.series.iter().any(|s| s.source_sheet_id == ds.id))
             .map(|g| g.id.clone())
-            .ok_or_else(|| String::from("Create or link a graph for this data table first"))?
+            .ok_or_else(|| UiError::NotFound(String::from("Create or link a graph for this data table first")))?
     } else {
-        resolve_target_graph_id(&doc, params)?
+        resolve_target_graph_id(&doc, params).map_err(UiError::NotFound)?
     };
-    let _graph = doc.graph_sheet(&graph_id).ok_or_else(|| format!("graph sheet `{}` not found", graph_id.as_str()))?;
+    let _graph = doc.graph_sheet(&graph_id).ok_or_else(|| UiError::NotFound(format!("graph sheet `{}` not found", graph_id.as_str())))?;
     let mut points: Vec<(usize, usize, Option<usize>)> = match params.get("points") {
-        Some(v) if !v.is_null() => parse_selected_points_with_subcols(v, "points")?,
+        Some(v) if !v.is_null() => parse_selected_points_with_subcols(v, "points").map_err(UiError::InvalidParam)?,
         _ => crate::modal_predicates::resolve_format_points_targets_for_graph(app, &graph_id),
     };
     points.sort_unstable();
@@ -393,10 +395,10 @@ pub(super) fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) ->
     }))
 }
 
-pub(super) fn dispatch_ui_clone_pipeline_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_clone_pipeline_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document();
-    let target = if let Some(id) = resolve_sheet_id_param(params)? {
-        let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{}` not found for clone pipeline", id.as_str()))?;
+    let target = if let Some(id) = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+        let ds = doc.data_sheet(&id).ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found for clone pipeline", id.as_str())))?;
         Some((ds.id.clone(), ds.title.clone()))
     } else {
         doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).or_else(|| doc.data_sheets.first()).map(|ds| (ds.id.clone(), ds.title.clone()))
@@ -411,24 +413,25 @@ pub(super) fn dispatch_ui_clone_pipeline_open(app: &mut UiApp, params: &Value) -
     }
 }
 
-pub(in crate::control_io) fn dispatch_ui_edit_params_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(in crate::control_io) fn dispatch_ui_edit_params_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
-    let has_explicit = params.get("result_sheet_id").and_then(Value::as_str).is_some() || resolve_sheet_id_param(params)?.is_some();
+    let has_explicit =
+        params.get("result_sheet_id").and_then(Value::as_str).is_some() || resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?.is_some();
     let rs_id = if has_explicit {
-        resolve_target_result_sheet_id(&doc, params)?
+        resolve_target_result_sheet_id(&doc, params).map_err(UiError::NotFound)?
     } else if let Some(focused_or_active) = crate::interaction::resolve_result_sheet_for_shortcut(app, true) {
         focused_or_active
     } else {
-        resolve_target_result_sheet_id(&doc, params)?
+        resolve_target_result_sheet_id(&doc, params).map_err(UiError::NotFound)?
     };
     if doc.result_sheet(&rs_id).is_some_and(curvebook_doc::ResultSheet::is_imported) {
-        return Err(format!(
+        return Err(UiError::InvalidParam(format!(
             "result sheet `{}` is a read-only imported snapshot; re-run it as a CurveBook analysis to edit parameters",
             rs_id.as_str()
-        ));
+        )));
     }
     if !app.canvas_dialogs.open_edit_parameters(&doc, &rs_id) {
-        return Err(format!("result sheet `{}` not found", rs_id.as_str()));
+        return Err(UiError::NotFound(format!("result sheet `{}` not found", rs_id.as_str())));
     }
     if let Some(tab) = params.get("tab").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
         app.canvas_dialogs.edit_params.active_tab = tab.to_owned();
@@ -436,7 +439,7 @@ pub(in crate::control_io) fn dispatch_ui_edit_params_open(app: &mut UiApp, param
     Ok(json!({ "dialog": "EditAnalysisParameters", "result_sheet_id": rs_id.as_str(), "opened": true }))
 }
 
-pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
     let multi_targets_response = |app: &UiApp| {
         json!({
@@ -448,7 +451,7 @@ pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value)
         let targets: Vec<SheetId> = arr.iter().filter_map(Value::as_str).map(SheetId::new).collect();
         if !targets.is_empty() {
             if !app.canvas_dialogs.open_apply_style_from_targets(&doc, &targets) {
-                return Err(String::from("none of the requested `target_sheet_ids` matched existing graph sheets"));
+                return Err(UiError::NotFound(String::from("none of the requested `target_sheet_ids` matched existing graph sheets")));
             }
             return Ok(multi_targets_response(app));
         }
@@ -458,7 +461,7 @@ pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value)
         let _ = app.canvas_dialogs.open_apply_style_from_targets(&doc, &gallery_graphs);
         return Ok(multi_targets_response(app));
     }
-    let graph_id = resolve_target_graph_id(&doc, params)?;
+    let graph_id = resolve_target_graph_id(&doc, params).map_err(UiError::NotFound)?;
     require_open_ok(app.canvas_dialogs.open_apply_style_from(&doc, &graph_id), SheetDialogTarget::Graph, Some(&graph_id))?;
     Ok(json!({ "dialog": "ApplyStyleFrom", "graph_sheet_id": graph_id.as_str() }))
 }
@@ -491,26 +494,26 @@ fn resolve_target_embedded_index(doc: &ProjectDocument, sheet_id: &SheetId, expl
     }
 }
 
-pub(super) fn dispatch_ui_embedded_object_format_open(app: &mut UiApp, params: &Value, want_image: bool) -> Result<Value, String> {
+pub(super) fn dispatch_ui_embedded_object_format_open(app: &mut UiApp, params: &Value, want_image: bool) -> Result<Value, UiError> {
     let doc = app.document().clone();
-    let sheet_id = resolve_renderable_sheet_id(&doc, params)?;
-    let explicit_idx = opt_usize_param(params, &["annotation_index", "panel_index", "item_index"])?;
+    let sheet_id = resolve_renderable_sheet_id(&doc, params).map_err(UiError::NotFound)?;
+    let explicit_idx = opt_usize_param(params, &["annotation_index", "panel_index", "item_index"]).map_err(UiError::InvalidParam)?;
     let (label, dialog_name) = if want_image { ("embedded image", "FormatImage") } else { ("embedded result table", "FormatEmbeddedTable") };
     let idx = resolve_target_embedded_index(&doc, &sheet_id, explicit_idx, want_image)
-        .ok_or_else(|| format!("no {label} found on `{}`", sheet_id.as_str()))?;
+        .ok_or_else(|| UiError::NotFound(format!("no {label} found on `{}`", sheet_id.as_str())))?;
     let opened = if want_image {
         app.canvas_dialogs.open_format_image(&doc, &sheet_id, idx)
     } else {
         app.canvas_dialogs.open_format_embedded_table(&doc, &sheet_id, idx)
     };
     if !opened {
-        return Err(format!("failed opening {dialog_name} on `{}` index {idx}", sheet_id.as_str()));
+        return Err(UiError::NotFound(format!("failed opening {dialog_name} on `{}` index {idx}", sheet_id.as_str())));
     }
     let is_layout = if want_image { app.canvas_dialogs.format_image.is_layout } else { app.canvas_dialogs.format_embedded_table.is_layout };
     Ok(json!({ "dialog": dialog_name, "sheet_id": sheet_id.as_str(), "target_index": idx, "is_layout": is_layout }))
 }
 
-pub(super) fn dispatch_ui_sheet_find(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_sheet_find(app: &mut UiApp, _params: &Value) -> Result<Value, UiError> {
     let doc = app.document();
     let active_sheet_id = doc
         .active_sheet_id
@@ -520,7 +523,7 @@ pub(super) fn dispatch_ui_sheet_find(app: &mut UiApp, _params: &Value) -> Result
         .or_else(|| doc.result_sheets.first().map(|s| &s.id))
         .map(|sid| sid.as_str().to_owned());
     let Some(sheet_id) = active_sheet_id else {
-        return Err(String::from("no data or result sheet available to search"));
+        return Err(UiError::NotFound(String::from("no data or result sheet available to search")));
     };
     {
         if let Ok(sid) = SheetId::try_new(&sheet_id) {
@@ -540,21 +543,21 @@ pub(super) enum CsvExportOpenMode {
     AllDataTables,
 }
 
-pub(super) fn dispatch_ui_csv_export_open(app: &mut UiApp, params: &Value, mode: CsvExportOpenMode) -> Result<Value, String> {
+pub(super) fn dispatch_ui_csv_export_open(app: &mut UiApp, params: &Value, mode: CsvExportOpenMode) -> Result<Value, UiError> {
     use crate::dialogs_canvas::CsvExportTargetKind;
 
     let (target_kind, target_label, sheet_id_opt, table_count_opt) = match mode {
         CsvExportOpenMode::DataTable => {
-            let id = resolve_target_data_id(app.document(), params)?;
+            let id = resolve_target_data_id(app.document(), params).map_err(UiError::NotFound)?;
             (CsvExportTargetKind::DataTable { sheet_id: id.clone() }, "DataTable", Some(id), None)
         }
         CsvExportOpenMode::ResultSheet => {
-            let id = resolve_target_result_sheet_id(app.document(), params)?;
+            let id = resolve_target_result_sheet_id(app.document(), params).map_err(UiError::NotFound)?;
             (CsvExportTargetKind::ResultSheet { sheet_id: id.clone() }, "ResultSheet", Some(id), None)
         }
         CsvExportOpenMode::AllDataTables => {
             if app.document().data_sheets.is_empty() {
-                return Err(String::from("no data tables available to export"));
+                return Err(UiError::NotFound(String::from("no data tables available to export")));
             }
             (CsvExportTargetKind::AllDataTables, "AllDataTables", None, Some(app.document().data_sheets.len()))
         }
@@ -578,14 +581,14 @@ pub(super) fn dispatch_ui_csv_export_open(app: &mut UiApp, params: &Value, mode:
     Ok(payload)
 }
 
-pub(super) fn dispatch_ui_export_all_tables_csv_fallback(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_export_all_tables_csv_fallback(app: &mut UiApp, _params: &Value) -> Result<Value, UiError> {
     if app.document().data_sheets.is_empty() {
-        return Err(String::from("no data tables available to export"));
+        return Err(UiError::NotFound(String::from("no data tables available to export")));
     }
-    Err(String::from("ui.export.allTablesCsv requires the native desktop host folder picker"))
+    Err(UiError::DialogBlocked(String::from("ui.export.allTablesCsv requires the native desktop host folder picker")))
 }
 
-fn dispatch_ui_interchange_export_open(app: &mut UiApp, is_archive: bool) -> Result<Value, String> {
+fn dispatch_ui_interchange_export_open(app: &mut UiApp, is_archive: bool) -> Result<Value, UiError> {
     let preflight =
         if is_archive { curvebook_format::preflight_archive_export(app.document()) } else { curvebook_format::preflight_pzfx_export(app.document()) };
     let total_dropped = preflight.total_dropped_count();
@@ -604,25 +607,28 @@ fn dispatch_ui_interchange_export_open(app: &mut UiApp, is_archive: bool) -> Res
     }
 }
 
-pub(super) fn dispatch_ui_pzfx_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_pzfx_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, UiError> {
     dispatch_ui_interchange_export_open(app, false)
 }
 
-pub(super) fn dispatch_ui_archive_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_archive_export_open(app: &mut UiApp, _params: &Value) -> Result<Value, UiError> {
     dispatch_ui_interchange_export_open(app, true)
 }
 
-pub(super) fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
-    let sheet_override = resolve_sheet_id_param(params)?;
-    let copies_opt = opt_usize_param(params, &["copies"])?;
+pub(super) fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let sheet_override = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    let copies_opt = opt_usize_param(params, &["copies"]).map_err(UiError::InvalidParam)?;
     let printer_present = params.get("printer").is_some();
-    let printer_opt =
-        if printer_present { opt_str_param(params, &["printer"])?.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned) } else { None };
-    let scale_opt = opt_finite_f64_param(params, &["scale_percent"])?;
-    let crop_marks_opt = opt_bool_param(params, &["crop_marks"])?;
-    let bleed_pt_opt = opt_finite_f64_param(params, &["bleed_pt"])?;
-    let spool = opt_bool_param(params, &["spool"])?.unwrap_or(false);
-    let submit = opt_bool_param(params, &["submit_to_os"])?.unwrap_or(false);
+    let printer_opt = if printer_present {
+        opt_str_param(params, &["printer"]).map_err(UiError::InvalidParam)?.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+    } else {
+        None
+    };
+    let scale_opt = opt_finite_f64_param(params, &["scale_percent"]).map_err(UiError::InvalidParam)?;
+    let crop_marks_opt = opt_bool_param(params, &["crop_marks"]).map_err(UiError::InvalidParam)?;
+    let bleed_pt_opt = opt_finite_f64_param(params, &["bleed_pt"]).map_err(UiError::InvalidParam)?;
+    let spool = opt_bool_param(params, &["spool"]).map_err(UiError::InvalidParam)?.unwrap_or(false);
+    let submit = opt_bool_param(params, &["submit_to_os"]).map_err(UiError::InvalidParam)?.unwrap_or(false);
 
     let active = app.session.document().active_sheet_id.clone();
     app.open_print_dialog_for(sheet_override.as_ref().or(active.as_ref()));
@@ -723,24 +729,24 @@ pub(super) fn dispatch_ui_sheet_reorder_open(app: &mut UiApp) -> Value {
     json!({ "dialog": "ReorderSheets", "open": true })
 }
 
-pub(super) fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
-    let sheet_id = match resolve_sheet_id_param(params)? {
+    let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
         Some(id) => id,
         None => match doc.active_sheet_id.clone() {
             Some(id) => id,
             None => return Ok(json!({ "applied": false, "reason": "no active sheet to rename" })),
         },
     };
-    let modal =
-        crate::egui_shell::app_modals::build_rename_sheet_modal(&doc, &sheet_id).ok_or_else(|| format!("sheet `{}` not found", sheet_id.as_str()))?;
+    let modal = crate::egui_shell::app_modals::build_rename_sheet_modal(&doc, &sheet_id)
+        .ok_or_else(|| UiError::NotFound(format!("sheet `{}` not found", sheet_id.as_str())))?;
     open_shell_action_modal(app, modal);
     Ok(json!({ "dialog": "RenameSheet", "sheet_id": sheet_id.as_str() }))
 }
 
-pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
-    let sheet_id = match resolve_sheet_id_param(params)? {
+    let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
         Some(id) => id,
         None => match doc
             .active_sheet_id
@@ -759,15 +765,15 @@ pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -
         .and_then(|v| usize::try_from(v).ok())
         .or_else(|| app.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
     let Some(modal) = crate::egui_shell::app_modals::build_decimal_format_modal(&doc, &sheet_id, preferred_col) else {
-        return Err(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str()));
+        return Err(UiError::InvalidParam(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str())));
     };
     open_shell_action_modal(app, modal);
     Ok(json!({ "dialog": "DecimalFormat", "sheet_id": sheet_id.as_str() }))
 }
 
-pub(super) fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
-    let sheet_id = match resolve_sheet_id_param(params)? {
+    let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
         Some(id) => id,
         None => match doc
             .active_sheet_id
@@ -785,15 +791,15 @@ pub(super) fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) ->
         .and_then(|v| usize::try_from(v).ok())
         .or_else(|| app.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
     let Some(modal) = crate::egui_shell::app_modals::build_recode_levels_modal(&doc, &sheet_id, preferred_col) else {
-        return Err(format!("sheet `{}` is not an editable Multiple Variables table", sheet_id.as_str()));
+        return Err(UiError::InvalidParam(format!("sheet `{}` is not an editable Multiple Variables table", sheet_id.as_str())));
     };
     open_shell_action_modal(app, modal);
     Ok(json!({ "dialog": "RecodeLevels", "sheet_id": sheet_id.as_str() }))
 }
 
-pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
     let doc = app.document().clone();
-    let sheet_id = match resolve_sheet_id_param(params)? {
+    let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
         Some(id) => id,
         None => match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
         {
@@ -806,7 +812,7 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
     let at_row = active_cell.map(|c| c.row).or_else(|| app.grid.active_x_cell_for_sheet(&sheet_id).map(|(r, _)| r));
     let at_col = active_cell.map(|c| c.col);
     let modal = crate::egui_shell::app_modals::build_insert_col_or_rows_modal(&doc, &sheet_id, default_column, at_row, at_col)
-        .ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
+        .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
     open_shell_action_modal(app, modal);
     Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
 }

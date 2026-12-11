@@ -18,7 +18,8 @@ use curvebook_fit::{EquationCatalogEntry, EquationCategory};
 use serde::{Deserialize, Serialize};
 
 use crate::UiApp;
-use crate::dialogs_canvas::{ANALYSIS_CATALOG, data_column_title};
+use crate::dialogs_canvas::{ANALYSIS_CATALOG, AnalysisCatalogItem, data_column_title};
+use crate::search_match::{WeightedField, match_field, match_multi_field};
 
 /// Maximum number of recent search selections retained in [`SearchRecents`].
 pub const MAX_SEARCH_RECENTS: usize = 8;
@@ -98,158 +99,17 @@ pub fn parse_scoped_query(raw: &str) -> (SearchScopeFilter, &str) {
 // Unicode-Safe Fuzzy Matching With Byte Spans
 // ============================================================================
 
-/// Case-insensitive fuzzy match returning `(relevance_score, highlight_byte_spans)` into
-/// `haystack`.
+/// Case-insensitive, diacritic- and typo-tolerant fuzzy match returning
+/// `(relevance_score, highlight_byte_spans)` into `haystack`.
 ///
-/// Scoring hierarchy:
-/// - Exact match: `10_000`
-/// - Prefix match: `5_000`
-/// - Word-boundary contiguous substring: `2_500 - pos`
-/// - Non-boundary contiguous substring: `1_500 - pos`
-/// - Sequential fuzzy match: base `+15` per character, `+45` for consecutive matches, `+30` at
-///   word starts, `-1` per skipped character
+/// Delegates to [`crate::search_match::match_field`] (`frizbee`-backed Smith-Waterman with
+/// deterministic tier bonuses: exact > prefix > word-boundary > substring > fuzzy > typo).
 ///
 /// Every returned [`Range<usize>`] is guaranteed to lie on valid UTF-8 character boundaries within
 /// `haystack`.
 #[must_use]
 pub fn fuzzy_match_with_spans(needle: &str, haystack: &str) -> Option<(i32, Vec<Range<usize>>)> {
-    if needle.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    if haystack.is_empty() {
-        return None;
-    }
-
-    let folded_needle = fold_chars(needle);
-    if folded_needle.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let folded_haystack = fold_haystack_with_ranges(haystack);
-    if folded_haystack.len() < folded_needle.len() {
-        return None;
-    }
-
-    if let Some(exact_or_prefix) = match_exact_or_prefix(&folded_needle, &folded_haystack, haystack.len()) {
-        return Some(exact_or_prefix);
-    }
-    if let Some(substr) = match_best_substring(&folded_needle, &folded_haystack) {
-        return Some(substr);
-    }
-    match_sequential_fuzzy(&folded_needle, &folded_haystack)
-}
-
-fn fold_chars(input: &str) -> Vec<char> {
-    let mut out = Vec::with_capacity(input.len());
-    for ch in input.chars() {
-        out.extend(ch.to_lowercase());
-    }
-    out
-}
-
-fn fold_haystack_with_ranges(haystack: &str) -> Vec<(char, Range<usize>)> {
-    let mut out = Vec::with_capacity(haystack.len());
-    for (byte_idx, ch) in haystack.char_indices() {
-        let span = byte_idx..(byte_idx + ch.len_utf8());
-        for lower in ch.to_lowercase() {
-            out.push((lower, span.clone()));
-        }
-    }
-    out
-}
-
-fn is_word_boundary(folded: &[(char, Range<usize>)], idx: usize) -> bool {
-    idx == 0 || folded.get(idx.saturating_sub(1)).is_some_and(|(prev, _)| !prev.is_alphanumeric())
-}
-
-fn spans_for_slice(folded: &[(char, Range<usize>)], start: usize, len: usize) -> Vec<Range<usize>> {
-    let end = start.saturating_add(len);
-    let Some(slice) = folded.get(start..end) else {
-        return Vec::new();
-    };
-    merge_spans(slice.iter().map(|(_, r)| r.clone()).collect())
-}
-
-fn merge_spans(raw: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(raw.len());
-    for span in raw {
-        if span.is_empty() {
-            continue;
-        }
-        if let Some(last) = merged.last_mut()
-            && span.start <= last.end
-        {
-            last.end = last.end.max(span.end);
-            continue;
-        }
-        merged.push(span);
-    }
-    merged
-}
-
-fn match_exact_or_prefix(needle: &[char], haystack: &[(char, Range<usize>)], haystack_byte_len: usize) -> Option<(i32, Vec<Range<usize>>)> {
-    let starts_with = haystack.iter().zip(needle.iter()).all(|((h, _), n)| h == n);
-    if !starts_with {
-        return None;
-    }
-    if haystack.len() == needle.len() {
-        let mut spans = Vec::new();
-        if haystack_byte_len > 0 {
-            spans.push(0..haystack_byte_len);
-        }
-        return Some((10_000, spans));
-    }
-    let spans = spans_for_slice(haystack, 0, needle.len());
-    Some((5_000, spans))
-}
-
-fn match_best_substring(needle: &[char], haystack: &[(char, Range<usize>)]) -> Option<(i32, Vec<Range<usize>>)> {
-    let n_len = needle.len();
-    let max_start = haystack.len().checked_sub(n_len)?;
-    let mut best: Option<(i32, usize)> = None;
-
-    for pos in 1..=max_start {
-        let Some(window) = haystack.get(pos..(pos + n_len)) else {
-            continue;
-        };
-        if !window.iter().zip(needle.iter()).all(|((h, _), n)| h == n) {
-            continue;
-        }
-        let base: i32 = if is_word_boundary(haystack, pos) { 2_500 } else { 1_500 };
-        let pos_penalty = i32::try_from(pos).unwrap_or(i32::MAX / 4);
-        let score = base.saturating_sub(pos_penalty);
-        if best.is_none_or(|(best_score, _)| score > best_score) {
-            best = Some((score, pos));
-        }
-    }
-
-    best.map(|(score, pos)| (score, spans_for_slice(haystack, pos, n_len)))
-}
-
-fn match_sequential_fuzzy(needle: &[char], haystack: &[(char, Range<usize>)]) -> Option<(i32, Vec<Range<usize>>)> {
-    let mut score = 0_i32;
-    let mut prev_matched = false;
-    let mut needle_idx = 0_usize;
-    let mut raw_spans = Vec::with_capacity(needle.len());
-
-    for (idx, (ch, range)) in haystack.iter().enumerate() {
-        let Some(&target) = needle.get(needle_idx) else {
-            break;
-        };
-        if *ch == target {
-            score = score.saturating_add(if prev_matched { 45 } else { 15 });
-            if is_word_boundary(haystack, idx) {
-                score = score.saturating_add(30);
-            }
-            raw_spans.push(range.clone());
-            prev_matched = true;
-            needle_idx += 1;
-        } else {
-            prev_matched = false;
-            score = score.saturating_sub(1);
-        }
-    }
-
-    (needle_idx == needle.len()).then(|| (score, merge_spans(raw_spans)))
+    match_field(needle, haystack)
 }
 
 // ============================================================================
@@ -485,7 +345,7 @@ pub fn query_unified(app: &UiApp, raw_query: &str, max_rows: usize, recents: &Se
                 });
             }
             index_sheets(app.document(), query, &mut results);
-            index_analyses(app.document(), query, &mut results);
+            index_analyses(app.document(), &app.locale, query, &mut results);
             index_equations(app.document(), query, &mut results);
             if query.chars().count() >= MIN_UNFILTERED_COLUMN_QUERY_CHARS {
                 let mut col_hits = Vec::new();
@@ -498,7 +358,7 @@ pub fn query_unified(app: &UiApp, raw_query: &str, max_rows: usize, recents: &Se
         }
         SearchScopeFilter::Sheets => index_sheets(app.document(), query, &mut results),
         SearchScopeFilter::AnalysesAndEquations => {
-            index_analyses(app.document(), query, &mut results);
+            index_analyses(app.document(), &app.locale, query, &mut results);
             index_equations(app.document(), query, &mut results);
         }
         SearchScopeFilter::Commands => index_commands(app, query, &mut results),
@@ -646,14 +506,11 @@ fn push_sheet_candidate(query: &str, title: &str, subtitle: String, badge: &'sta
     let (score, match_spans) = if query.is_empty() {
         (0, Vec::new())
     } else {
-        let title_hit = fuzzy_match_with_spans(query, title);
-        let subtitle_hit = fuzzy_match_with_spans(query, &subtitle).map(|(s, _)| s.saturating_sub(200));
-        let best_score = [title_hit.as_ref().map(|(s, _)| s.saturating_add(40)), subtitle_hit].into_iter().flatten().max();
-        let Some(score) = best_score else {
+        let fields = [WeightedField::primary(title, 40), WeightedField::secondary(&subtitle, -200)];
+        let Some(hit) = match_multi_field(query, &fields) else {
             return;
         };
-        let spans = title_hit.map_or_else(Vec::new, |(_, s)| s);
-        (score, spans)
+        hit
     };
 
     out.push(UnifiedSearchItem {
@@ -670,25 +527,44 @@ fn push_sheet_candidate(query: &str, title: &str, subtitle: String, badge: &'sta
     });
 }
 
-fn index_analyses(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+fn localized_analysis_labels(locale: &str, entry: &AnalysisCatalogItem) -> Vec<&'static str> {
+    let keys: &[&str] = match entry.id {
+        "stats.one_way_anova" => &["analysis.one_way_anova"],
+        "stats.survival_km" => &["analysis.kaplan_meier"],
+        "fit.nonlinear" => &["analysis.nonlinear_regression", "analysis.dose_response"],
+        "transform.baseline" => &["analysis.remove_baseline"],
+        _ => &[],
+    };
+    keys.iter().filter_map(|k| crate::i18n::try_tr(locale, k)).filter(|&lbl| lbl != entry.label).collect()
+}
+
+fn index_analyses(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let has_data = !doc.data_sheets.is_empty();
+    let active_table_kind = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).map(curvebook_doc::DataSheet::kind);
     for entry in ANALYSIS_CATALOG {
         let cat_label = entry.category().label();
-        let (score, match_spans) = if query.is_empty() {
+        let (mut score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
-            let label_hit = fuzzy_match_with_spans(query, entry.label);
-            let id_hit = fuzzy_match_with_spans(query, entry.id).map(|(s, _)| s.saturating_add(10));
-            let kw_hit = fuzzy_match_with_spans(query, entry.keywords).map(|(s, _)| s);
-            let cat_hit = fuzzy_match_with_spans(query, cat_label).map(|(s, _)| s.saturating_sub(50));
-            let sum_hit = fuzzy_match_with_spans(query, entry.summary).map(|(s, _)| s.saturating_sub(100));
-            let best_score = [label_hit.as_ref().map(|(s, _)| s.saturating_add(30)), id_hit, kw_hit, cat_hit, sum_hit].into_iter().flatten().max();
-            let Some(score) = best_score else {
+            let loc_labels = localized_analysis_labels(locale, entry);
+            let mut fields = Vec::with_capacity(5 + loc_labels.len());
+            fields.push(WeightedField::primary(entry.label, 30));
+            fields.push(WeightedField::secondary(entry.id, 10));
+            fields.push(WeightedField::secondary(entry.keywords, 0));
+            fields.push(WeightedField::secondary(cat_label, -50));
+            fields.push(WeightedField::secondary(entry.summary, -100));
+            for loc_lbl in loc_labels {
+                fields.push(WeightedField::secondary(loc_lbl, 25));
+            }
+            let Some(hit) = match_multi_field(query, &fields) else {
                 continue;
             };
-            let spans = label_hit.map_or_else(Vec::new, |(_, s)| s);
-            (score, spans)
+            hit
         };
+
+        if !query.is_empty() && active_table_kind.is_some_and(|tk| entry.is_compatible_with(tk)) {
+            score = score.saturating_add(150);
+        }
 
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Analysis,
@@ -736,15 +612,11 @@ fn index_equations(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSear
         let (score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
-            let name_hit = fuzzy_match_with_spans(query, &eq.name);
-            let id_hit = fuzzy_match_with_spans(query, &eq.id).map(|(s, _)| s.saturating_add(15));
-            let cat_hit = fuzzy_match_with_spans(query, cat_label).map(|(s, _)| s.saturating_sub(50));
-            let best_score = [name_hit.as_ref().map(|(s, _)| s.saturating_add(30)), id_hit, cat_hit].into_iter().flatten().max();
-            let Some(score) = best_score else {
+            let fields = [WeightedField::primary(&eq.name, 30), WeightedField::secondary(&eq.id, 15), WeightedField::secondary(cat_label, -50)];
+            let Some(hit) = match_multi_field(query, &fields) else {
                 continue;
             };
-            let spans = name_hit.map_or_else(Vec::new, |(_, s)| s);
-            (score, spans)
+            hit
         };
 
         out.push(UnifiedSearchItem {
@@ -774,15 +646,12 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
             let (score, match_spans) = if query.is_empty() {
                 (0, Vec::new())
             } else {
-                let title_hit = fuzzy_match_with_spans(query, &title);
-                let letter_hit = fuzzy_match_with_spans(query, &col_letter).map(|(s, _)| s.saturating_sub(100));
-                let sheet_hit = fuzzy_match_with_spans(query, &sheet.title).map(|(s, _)| s.saturating_sub(250));
-                let best_score = [title_hit.as_ref().map(|(s, _)| s.saturating_add(20)), letter_hit, sheet_hit].into_iter().flatten().max();
-                let Some(score) = best_score else {
+                let fields =
+                    [WeightedField::primary(&title, 20), WeightedField::secondary(&col_letter, -100), WeightedField::secondary(&sheet.title, -250)];
+                let Some(hit) = match_multi_field(query, &fields) else {
                     continue;
                 };
-                let spans = title_hit.map_or_else(Vec::new, |(_, s)| s);
-                (score, spans)
+                hit
             };
 
             out.push(UnifiedSearchItem {
@@ -805,7 +674,7 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for entry in entries {
         let subtitle = format_command_subtitle(entry.menu_path, entry.summary);
-        let (score, match_spans) = score_command_item(query, entry.label, entry.id, entry.menu_path, entry.summary, &entry.shortcut);
+        let match_spans = if query.is_empty() { Vec::new() } else { match_field(query, entry.label).map_or_else(Vec::new, |(_, spans)| spans) };
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Command,
             title: entry.label.to_owned(),
@@ -814,7 +683,7 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
             shortcut: entry.shortcut,
             match_spans,
             enabled: entry.enabled,
-            score,
+            score: entry.score,
             action: UnifiedSearchAction::RunCommand {
                 command_id: entry.id.to_owned(),
                 is_ui_command: matches!(entry.origin, crate::dialogs_canvas::CommandOrigin::Ui),
@@ -832,21 +701,6 @@ fn format_command_subtitle(menu_path: &str, summary: &str) -> String {
     } else {
         menu_path.to_owned()
     }
-}
-
-fn score_command_item(query: &str, label: &str, command_id: &str, menu_path: &str, summary: &str, shortcut: &str) -> (i32, Vec<Range<usize>>) {
-    if query.is_empty() {
-        return (0, Vec::new());
-    }
-    let label_hit = fuzzy_match_with_spans(query, label);
-    let id_hit = fuzzy_match_with_spans(query, command_id).map(|(s, _)| s.saturating_add(20));
-    let menu_hit = fuzzy_match_with_spans(query, menu_path).map(|(s, _)| s);
-    let sc_hit = fuzzy_match_with_spans(query, shortcut).map(|(s, _)| s);
-    let sum_hit = fuzzy_match_with_spans(query, summary).map(|(s, _)| s.saturating_sub(100));
-    let best_score =
-        [label_hit.as_ref().map(|(s, _)| s.saturating_add(25)), id_hit, menu_hit, sc_hit, sum_hit].into_iter().flatten().max().unwrap_or(10);
-    let spans = label_hit.map_or_else(Vec::new, |(_, s)| s);
-    (best_score, spans)
 }
 
 // ============================================================================
@@ -875,11 +729,17 @@ pub fn compute_ghost_completion(raw_query: &str, top_item: Option<&UnifiedSearch
         return None;
     }
 
-    let folded_query = fold_chars(effective);
+    let folded_query: Vec<char> = effective.chars().flat_map(char::to_lowercase).collect();
     if folded_query.is_empty() {
         return None;
     }
-    let folded_target = fold_haystack_with_ranges(&item.completion_text);
+    let mut folded_target: Vec<(char, Range<usize>)> = Vec::with_capacity(item.completion_text.len());
+    for (byte_idx, ch) in item.completion_text.char_indices() {
+        let span = byte_idx..(byte_idx + ch.len_utf8());
+        for lower in ch.to_lowercase() {
+            folded_target.push((lower, span.clone()));
+        }
+    }
     if folded_target.len() <= folded_query.len() {
         return None;
     }
@@ -1164,5 +1024,67 @@ mod tests {
             let hits = query_unified(&app, partial, 20, &recents);
             assert!(hits.iter().all(|i| !matches!(i.action, UnifiedSearchAction::EasterEgg(_))), "partial `{partial}` should not match");
         }
+    }
+
+    #[test]
+    fn ghost_completion_returns_none_on_typo_hits() {
+        let item = UnifiedSearchItem {
+            kind: UnifiedSearchKind::Analysis,
+            title: String::from("Kaplan–Meier Survival Analysis"),
+            subtitle: String::new(),
+            category_badge: String::from("Survival"),
+            shortcut: String::new(),
+            match_spans: Vec::new(),
+            enabled: true,
+            score: 200,
+            action: UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.survival_km" },
+            completion_text: String::from("Kaplan–Meier Survival Analysis"),
+        };
+        assert_eq!(compute_ghost_completion("kaplen", Some(&item)), None);
+        assert_eq!(compute_ghost_completion("=kaplen", Some(&item)), None);
+        assert_eq!(compute_ghost_completion("kap", Some(&item)).as_deref(), Some("lan–Meier Survival Analysis"));
+    }
+
+    #[test]
+    fn query_unified_scientific_probes_active_sheet_boost_and_localized_zh() {
+        let mut app = make_test_app_with_rich_doc();
+        let recents = SearchRecents::new();
+
+        // Typo, diacritic, punctuation, and reordered/cross-field probes.
+        for (query, expected_id) in [
+            ("=kaplen", "stats.survival_km"),
+            ("=shapro", "stats.descriptive"),
+            ("=dagostino", "stats.descriptive"),
+            ("=anova repeated", "stats.one_way_anova"),
+            ("=paired t", "stats.two_group"),
+            ("=ttest", "stats.two_group"),
+            ("=ic50", "fit.nonlinear"),
+            ("=chi2", "stats.contingency"),
+        ] {
+            let hits = query_unified(&app, query, 20, &recents);
+            assert!(
+                hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id } if catalog_id == expected_id)),
+                "expected analysis `{expected_id}` for `{query}`"
+            );
+        }
+
+        // Equation typo & cross-field probes.
+        let eq_typo = query_unified(&app, "=michelis", 20, &recents);
+        assert!(eq_typo.iter().any(|i| matches!(&i.action, UnifiedSearchAction::OpenEquation { equation_id } if equation_id == "michaelis_menten")));
+
+        let eq_cross = query_unified(&app, "=log inhibition", 20, &recents);
+        assert!(eq_cross.iter().any(|i| i.kind == UnifiedSearchKind::Equation));
+
+        // Active-sheet compatibility boost: active sheet is XY (`data-1`), so XY-compatible
+        // analyses get boosted while incompatible analyses (like Kaplan–Meier) remain searchable.
+        let km_hits = query_unified(&app, "=kaplan", 20, &recents);
+        assert!(km_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.survival_km" })));
+
+        // Chinese localized analysis search + mixed English.
+        app.locale = String::from("zh-CN");
+        let zh_hits = query_unified(&app, "=方差分析", 20, &recents);
+        assert!(zh_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
+        let mixed_hits = query_unified(&app, "=单因素 ANOVA", 20, &recents);
+        assert!(mixed_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
     }
 }

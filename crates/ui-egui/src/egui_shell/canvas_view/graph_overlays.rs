@@ -13,7 +13,7 @@ use curvebook_fit::tex_format::{
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_tools::GridCellCoord;
-use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, Id, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -43,7 +43,6 @@ pub(super) struct GraphHudInput<'a> {
 }
 
 pub(super) struct GraphOverlayCtx<'a> {
-    pub(super) painter: &'a egui::Painter,
     pub(super) gs: &'a GraphSheet,
     pub(super) doc: &'a ProjectDocument,
     pub(super) scene: &'a ChartScene,
@@ -220,7 +219,7 @@ pub(super) fn render_graph_hud_overlays(
         );
     }
 
-    let ov = GraphOverlayCtx { painter, gs, doc, scene, paper_rect, tokens };
+    let ov = GraphOverlayCtx { gs, doc, scene, paper_rect, tokens };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
     let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
@@ -245,10 +244,11 @@ pub(super) fn render_graph_hud_overlays(
 
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     let GraphOverlayCtx { gs, doc, paper_rect, tokens, .. } = *ov;
+    let brackets_lbl = crate::i18n::tr(tokens.locale, "inspector.annotations.pw.brackets");
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
-        (false, true) => format!("Brackets ({}) + Letters", gs.spec.comparisons.len()),
+        (false, true) => format!("{brackets_lbl} ({}) + Letters", gs.spec.comparisons.len()),
         (true, true) => String::from("Letters Active"),
-        (false, false) => format!("Brackets ({})", gs.spec.comparisons.len()),
+        (false, false) => format!("{brackets_lbl} ({})", gs.spec.comparisons.len()),
         (true, false) => String::from("Pairwise / Letters"),
     };
     let hud_w = (paper_rect.width() - 12.0).clamp_or_lo(160.0, 268.0);
@@ -327,6 +327,7 @@ pub(super) fn should_show_km_track(gs: &GraphSheet) -> bool {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(super) struct KmCohortRiskRow {
     pub(super) label: String,
     pub(super) color: Color32,
@@ -339,7 +340,7 @@ fn render_km_number_at_risk_track(
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Option<Rect> {
-    let GraphOverlayCtx { painter, gs, doc, scene, paper_rect, tokens } = *ov;
+    let GraphOverlayCtx { gs, doc, scene, paper_rect, tokens, .. } = *ov;
     let ticks = extract_x_axis_ticks_pt(gs, scene);
     if ticks.is_empty() {
         state.km_at_risk_rows = 0;
@@ -351,54 +352,14 @@ fn render_km_number_at_risk_track(
         return None;
     }
 
-    let row_h = 15.0_f32;
-    let track_h = 20.0 + (rows.len() as f32) * row_h;
-    let track_rect = Rect::from_min_size(pos2(paper_rect.left(), paper_rect.bottom() + 4.0), vec2(paper_rect.width(), track_h));
-    painter.rect_filled(track_rect, CornerRadius::same(2), tokens.panel_bg);
-    painter.rect_stroke(track_rect, CornerRadius::same(2), Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
-
-    let sx = paper_rect.width() / (scene.width_pt.max(1.0) as f32);
-    let label_right = paper_rect.left() + (scene.plot_rect_pt.x as f32) * sx - 6.0;
-    painter.text(
-        pos2(label_right.max(track_rect.left() + 82.0), track_rect.top() + 10.0),
-        egui::Align2::RIGHT_CENTER,
-        "Number at risk",
-        FontId::proportional(tokens.metrics.font_ui_small_pt),
-        tokens.text_strong,
-    );
-
-    // Paint tick headers synchronized directly to X-axis tick screen X coordinates
-    for &(t_val, x_pt) in &ticks {
-        let tx = paper_rect.left() + (x_pt as f32) * sx;
-        painter.text(
-            pos2(tx, track_rect.top() + 10.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{t_val:.4}").trim_end_matches('0').trim_end_matches('.'),
-            FontId::monospace(tokens.metrics.font_ui_small_pt),
-            tokens.text_muted,
-        );
-    }
-
-    for (r_idx, row) in rows.iter().enumerate() {
-        let ry = track_rect.top() + 24.0 + (r_idx as f32) * row_h;
-        painter.text(
-            pos2(label_right.max(track_rect.left() + 82.0), ry),
-            egui::Align2::RIGHT_CENTER,
-            &row.label,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
-            row.color,
-        );
-        for (&(_, x_pt), &count) in ticks.iter().zip(row.counts.iter()) {
-            let tx = paper_rect.left() + (x_pt as f32) * sx;
-            painter.text(
-                pos2(tx, ry),
-                egui::Align2::CENTER_CENTER,
-                format!("{count}"),
-                FontId::monospace(tokens.metrics.font_ui_small_pt),
-                tokens.text_primary,
-            );
-        }
-    }
+    // The canonical Kaplan-Meier "Number at risk" table is rendered in-canvas by
+    // `curvebook-chart` inside the lower margin of `paper_rect` (so screen and SVG/PDF/PNG
+    // exports stay identical without a duplicate chrome strip below the page). Register an
+    // invisible AccessKit / inspection region aligned to that in-canvas band.
+    let sy = paper_rect.height() / (scene.height_pt.max(1.0) as f32);
+    let plot_bottom_y = paper_rect.top() + ((scene.plot_rect_pt.y + scene.plot_rect_pt.height) as f32) * sy;
+    let band_top = (plot_bottom_y + 18.0 * sy).clamp_or_lo(paper_rect.top(), (paper_rect.bottom() - 12.0).max(paper_rect.top()));
+    let track_rect = Rect::from_min_max(pos2(paper_rect.left(), band_top), paper_rect.max);
 
     let track_vis = track_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
     if track_vis.width() >= 2.0 && track_vis.height() >= 2.0 {
