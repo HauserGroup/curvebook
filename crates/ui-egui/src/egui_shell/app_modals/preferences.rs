@@ -575,9 +575,12 @@ fn render_prefs_shortcuts(
                 let combo_txt = if binding.active_combo.is_empty() { "(Unbound)" } else { binding.active_combo.as_str() };
                 let custom_tag = if binding.is_customized() { " *" } else { "" };
                 let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
-                let btn = egui::Button::new(egui::RichText::new(&row_lbl).small())
-                    .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-                    .stroke(crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, false));
+                let btn = crate::egui_shell::ui_kit::egui_button(
+                    ui,
+                    egui::RichText::new(&row_lbl).small(),
+                    crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                    selected,
+                );
                 let resp = ui.add_sized([list_w, 22.0], btn);
                 FormCtx::modal(ui, tokens, meta).record_if_visible(
                     &resp,

@@ -1539,7 +1539,10 @@ impl ComboProbeState {
     fn render_items(&mut self, ui: &mut egui::Ui, prefix: &str) {
         self.popup_clip_rect = Some(ui.clip_rect());
         for idx in 0..self.item_count {
-            let resp = ui.selectable_value(&mut self.selected, idx, format!("{prefix} {idx}"));
+            let resp = ui.add(egui::Button::new(format!("{prefix} {idx}")).selected(self.selected == idx));
+            if resp.clicked() {
+                self.selected = idx;
+            }
             self.item_clipped.push(!ui.clip_rect().contains_rect(resp.rect));
         }
         self.popup_min_rect = Some(ui.min_rect());

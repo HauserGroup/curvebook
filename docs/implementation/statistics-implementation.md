@@ -164,7 +164,9 @@ Supports both classic `Survival` sheets and `MultipleVariables` variable assignm
 
 ## 6. Plain-Language Analysis Checklists & Verification Standard
 
-Every `ResultSheet` produced by `curvebook-stats` includes a structured `checklist: Vec<ChecklistItem>` (`crates/doc/src/result.rs`: `assumption`, `status: ChecklistStatus` = `Pass | Warn | Violated | Info`, `diagnostic_metric`, `explanation`, optional `remediation`) written in original clean-room scientific prose following the strictly **diagnostics-only** policy (`QOL-7` / `R9.7`: reports objective assumption metrics and methodological limits without recommending replacement tests, data exclusions, or transformations — checking independence, normality/lognormality test results, SD ratio / variance homogeneity, sample size adequacy, sphericity $\hat{\varepsilon}$, expected contingency counts $< 5$, proportional hazards).
+A non-rejecting assumption test on a newly calculated statistical result is informational (`Info`). Its explanation says what the test could detect, while `Pass` is used for explicit criteria such as minimum counts and solver convergence. A variance test suggesting unequal spread can warn about the assumptions of a pooled comparison and leaves the selected method in place.
+
+Every `ResultSheet` produced by `curvebook-stats` includes a structured `checklist: Vec<ChecklistItem>` (`crates/doc/src/result/mod.rs`: `assumption`, `status: ChecklistStatus` = `Pass | Warn | Violated | Info`, `diagnostic_metric`, `explanation`, optional `remediation`) written in original clean-room scientific prose following the strictly **diagnostics-only** policy (`QOL-7` / `R9.7`: reports objective assumption metrics and methodological limits without recommending replacement tests, data exclusions, or transformations — checking independence, normality/lognormality test results, SD ratio / variance homogeneity, sample size adequacy, sphericity $\hat{\varepsilon}$, expected contingency counts $< 5$, proportional hazards).
 
 **Mandatory test gate:** Every statistical module in `crates/stats` must carry:
 1. Analytical / textbook exact-value unit tests,

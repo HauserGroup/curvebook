@@ -281,10 +281,10 @@ pub(super) fn append_spearman_heteroscedasticity(
         );
         out.checklist.push(checklist_item(
             "Homoscedasticity (Spearman rank test)",
-            if homoscedastic { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            if homoscedastic { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             Some(format!("rho = {:.4}, P = {:.4}", sp.r, sp.p_value)),
             if homoscedastic {
-                "No significant monotonic relationship between fitted values and residual magnitude was detected."
+                "No violation detected by the Spearman test of fitted values against residual magnitude."
             } else {
                 "Absolute residuals correlate significantly with fitted cell means, indicating heteroscedasticity."
             },

@@ -111,7 +111,11 @@ pub fn render_analyze_sheet_modal(
                         .show_ui(row.ui, |ui| {
                             for (sid, lbl) in &source_choices {
                                 let is_cur = az.source_sheet_id.as_ref() == Some(sid);
-                                if ui.selectable_label(is_cur, lbl).clicked() && !is_cur {
+                                if ui
+                                    .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, is_cur))
+                                    .clicked()
+                                    && !is_cur
+                                {
                                     picked = Some(sid.clone());
                                 }
                             }
@@ -906,7 +910,15 @@ fn render_analyze_entry_specific_options(
             .emphasized_border(true)
             .show_ui(form.ui, |ui| {
                 for m in PValueStackMethod::ALL {
-                    if ui.selectable_label(m == az.pvalue_stack_method, m.label()).clicked() {
+                    if ui
+                        .add(crate::egui_shell::ui_kit::egui_button(
+                            ui,
+                            m.label(),
+                            crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                            m == az.pvalue_stack_method,
+                        ))
+                        .clicked()
+                    {
                         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetPValueStackMethod { method: m }));
                     }
                 }

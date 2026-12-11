@@ -187,7 +187,7 @@ pub fn render_exclude_with_reason_modal(
             }
             let nr = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
                 ui.add(
-                    egui::TextEdit::multiline(&mut state.exclude_note_draft)
+                    crate::egui_shell::ui_kit::multiline_text_edit(&mut state.exclude_note_draft)
                         .id(note_id)
                         .hint_text(RichText::new("Optional note").color(tokens.text_muted))
                         .desired_rows(2)

@@ -202,8 +202,16 @@ pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens,
 
 /// Single-line [`egui::TextEdit`] configured with vertical centring so both text and
 /// placeholder hints sit centred on the face's cap height inside the control height (`V5.8`).
-pub(crate) fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
+#[allow(clippy::disallowed_methods)]
+pub fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
+/// Multi-line [`egui::TextEdit`] wrapper paired with [`input_border_scope`] so resting
+/// borders remain visible under `V3.6` transparent inactive visuals.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn multiline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
+    egui::TextEdit::multiline(text)
 }
 
 /// [`Sense`] for hand-painted static text: hover, plus drag-to-select when the style allows
