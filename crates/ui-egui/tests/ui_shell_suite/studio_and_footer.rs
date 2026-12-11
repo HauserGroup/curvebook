@@ -1584,6 +1584,82 @@ fn layout_graph_ids(app: &UiApp) -> Result<Vec<String>, String> {
 }
 
 #[test]
+fn layout_grid_round_trip_restores_reflow_bounds_and_keeps_intervening_edits() -> TestRes {
+    let mut app = make_xy_two_graph_layout_app()?;
+    exec_batch(
+        &mut app,
+        &[
+            ("layout.setSpec", json!({ "sheet_id": "lay-1", "grid_template": [1, 2] })),
+            (
+                "layout.addPanel",
+                json!({
+                    "sheet_id": "lay-1", "kind": "text", "markdown": "Original note", "bounds_pt": [40, 294, 160, 32]
+                }),
+            ),
+            ("sheet.select", json!({ "sheet_id": "lay-1" })),
+        ],
+    )?;
+    let original_bounds = panel_bounds(&app, "lay-1", 0)?;
+    let mut driver = make_merge_driver(app, 1440.0, 1000.0);
+    driver.click_widget_id("inspector.layout.grid.2x2")?;
+    assert_ne!(panel_bounds(&driver.state().app, "lay-1", 0)?, original_bounds);
+    inline_edit_widget(&mut driver, "canvas.layout_panel.2", "Updated note", "Enter")?;
+
+    let mut items = layout_spec(&driver.state().app, "lay-1")?.items.clone();
+    let Some(LayoutItem::LiveGraph { bounds_pt, badge_override, .. }) = items.get_mut(1) else {
+        return Err("missing second graph panel".into());
+    };
+    bounds_pt.width -= 10.0;
+    *badge_override = Some("B2".into());
+    let edited_panel = items.get(1).cloned().ok_or("missing edited panel")?;
+    exec(&mut driver.state_mut().app, "layout.setSpec", json!({ "sheet_id": "lay-1", "spec": { "items": items } }))?;
+    driver.run_settled();
+    driver.click_widget_id("inspector.layout.grid.1x2")?;
+
+    let spec = layout_spec(&driver.state().app, "lay-1")?;
+    assert_eq!(spec.grid_template, Some((1, 2)));
+    assert_eq!(panel_bounds(&driver.state().app, "lay-1", 0)?, original_bounds);
+    assert_eq!(spec.items.get(1), Some(&edited_panel));
+    assert!(matches!(spec.items.get(2), Some(LayoutItem::TextCallout { markdown, .. }) if markdown == "Updated note"));
+    Ok(())
+}
+
+#[test]
+fn frame_preset_switch_clears_an_unused_default_y2_and_preserves_a_bound_axis() -> TestRes {
+    let app = make_xy_two_graph_layout_app()?;
+    let gid = SheetId::new("g-1");
+    let mut driver = make_merge_driver(app, 1440.0, 1100.0);
+    open_graph_inspector_human(&mut driver, &gid, "axes")?;
+    let dual_y = "inspector.graph.frame.DualYSecondaryRight";
+    let open_l = "inspector.graph.frame.OpenL";
+    click_all_inspector(&mut driver, &[dual_y])?;
+    assert_eq!(gs(&driver, "g-1")?.spec.y2_axis, Some(AxisSpec::linear("Right Y")));
+    click_all_inspector(&mut driver, &[open_l])?;
+    assert!(gs(&driver, "g-1")?.spec.y2_axis.is_none());
+
+    click_all_inspector(&mut driver, &[dual_y])?;
+    let mut y2 = AxisSpec::linear("Concentration");
+    let segment = y2.segments.first_mut().ok_or("missing Y2 segment")?;
+    segment.scale = curvebook_doc::GraphAxisScale::Log10;
+    segment.min = Some(1.0);
+    segment.max = Some(1000.0);
+    exec_batch(
+        &mut driver.state_mut().app,
+        &[
+            ("graph.setAxes", json!({ "sheet_id": "g-1", "y2_axis": y2 })),
+            ("graph.setSeries", json!({ "sheet_id": "g-1", "series_index": 0, "bind_to_right_y2": true })),
+        ],
+    )?;
+    driver.run_settled();
+    click_all_inspector(&mut driver, &[open_l])?;
+    let graph = gs(&driver, "g-1")?;
+    assert_eq!(graph.spec.frame_preset, FramePreset::OpenL);
+    assert_eq!(graph.spec.y2_axis.as_ref(), Some(&y2));
+    assert!(graph.spec.series.first().is_some_and(|series| series.bind_to_right_y2));
+    Ok(())
+}
+
+#[test]
 fn fa_sec17_01_live_selection_context_reaches_trailing_studio() -> TestRes {
     let mut app = make_xy_two_graph_layout_app()?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "lay-1" }))?;
@@ -1722,7 +1798,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
                 ap,
                 Some(&SheetId::new("lay-1")),
                 vw,
-                CanvasViewContext { tokens: &t, enabled: true, is_secondary_split: false },
+                CanvasViewContext { tokens: &t, enabled: true, pane_focused: true, is_secondary_split: false },
                 meta,
                 &mut intents,
             );
@@ -2507,6 +2583,52 @@ fn gap_07_01_split_secondary_canvas_selection_targets_layout_and_graph_inspector
     assert!(
         matches!(&driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatImage { sheet_id, target_index: 1, is_layout: false } if sheet_id.as_str() == "g-2")
     );
+    Ok(())
+}
+
+#[test]
+fn split_layout_delete_only_removes_the_selected_panel_in_the_focused_pane() -> TestRes {
+    let mut app = open_app(
+        ShellFixture::new("Split Layout Delete")
+            .with_column_grid("data", "Data", 2, 2)
+            .with_graph("graph", "Graph", "data", None, false)
+            .with_layout(
+                "primary",
+                "Primary",
+                LayoutSpec { items: vec![live_graph_panel("p", "graph", 20.0, 20.0, 220.0, 160.0)], ..Default::default() },
+            )
+            .with_layout(
+                "secondary",
+                "Secondary",
+                LayoutSpec {
+                    items: vec![
+                        live_graph_panel("s1", "graph", 20.0, 20.0, 220.0, 160.0),
+                        live_graph_panel("s2", "graph", 20.0, 210.0, 220.0, 120.0),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .with_active_sheet("primary"),
+        false,
+    );
+    app.split.enabled = true;
+    app.split.primary_sheet_id = Some(SheetId::new("primary"));
+    app.split.secondary_sheet_id = Some(SheetId::new("secondary"));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_sync_raster(), ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+    driver.click_widget_id("canvas.layout_panel.0")?;
+    driver.click_widget_id("canvas.layout_panel.1")?;
+    let views = &driver.state().views;
+    assert_eq!(views.canvas_view.selected_panel_index, Some(0));
+    assert_eq!(views.center_stage.secondary_canvas_view.selected_panel_index, Some(1));
+    assert_eq!(views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
+
+    driver.press_egui_key(Key::Delete, Modifiers::NONE);
+    let app = &driver.state().app;
+    let ids = |layout_id| -> Result<Vec<String>, String> { Ok(layout_spec(app, layout_id)?.items.iter().map(|item| item.id().to_owned()).collect()) };
+    assert_eq!(ids("primary")?, ["p"]);
+    assert_eq!(ids("secondary")?, ["s1"]);
     Ok(())
 }
 
@@ -4142,5 +4264,55 @@ fn copy_results_table_and_layout_paste_both_omit_collapsed_rows() -> TestRes {
     let selected_rows = copied.selected_rows.as_ref().ok_or("full-table copy with collapsed sections must populate selected_rows")?;
     assert!(!selected_rows.contains(&3), "selected_rows must omit collapsed row index 3: {selected_rows:?}");
     assert!(selected_rows.contains(&1), "selected_rows must include visible row index 1: {selected_rows:?}");
+    Ok(())
+}
+
+#[test]
+fn sparse_results_copy_keeps_tsv_holes_and_blocks_live_paste() -> TestRes {
+    let mut app = open_app(
+        ShellFixture::new("Sparse Results Clipboard")
+            .with_column_grid("data", "Data", 2, 2)
+            .with_result("result", "Summary", "data", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |result| {
+                result.status = ResultStatus::UpToDate;
+                let cell = |text: &str| ResultCell::Text(text.to_owned());
+                result.tabs = vec![make_result_tab(
+                    "main",
+                    "Summary",
+                    ResultTabKind::MainSummary,
+                    &["A", "B"],
+                    &["First", "Second"],
+                    vec![vec![cell("A1"), cell("B1")], vec![cell("A2"), cell("B2")]],
+                )];
+            })
+            .with_graph("graph", "Graph", "data", None, false)
+            .with_layout("layout", "Layout", LayoutSpec::default())
+            .with_active_sheet("result"),
+        false,
+    );
+    app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver =
+        make_shell_driver_with_state(ShellTestState::new(app).with_commit_all().with_sync_raster(), ViewportMetrics::new(1440.0, 900.0, 1.0), tokens);
+    driver.click_widget_id("result.cell.0.0")?;
+    driver.click_at_button(widget_center(&driver, "result.cell.1.1")?, PointerButton::Primary, KeyModifiers { ctrl: true, ..Default::default() })?;
+    driver.press_egui_key(Key::C, Modifiers::COMMAND);
+    assert_eq!(driver.state().app.interaction.last_clipboard_text.as_deref(), Some("A1\t\n\tB2"));
+
+    let is_embedded_table = |annotation: &GraphAnnotation| matches!(annotation, GraphAnnotation::EmbeddedResultTable { .. });
+    for sheet_id in ["graph", "layout"] {
+        select_sheet(&mut driver, sheet_id)?;
+        driver.state_mut().last_intent_error = None;
+        driver.press_egui_key(Key::V, Modifiers::COMMAND);
+        assert!(driver.state().last_intent_error.as_deref().is_some_and(|err| err.contains("Copy a contiguous selection")));
+    }
+    assert!(!gs(&driver, "graph")?.spec.annotations.iter().any(is_embedded_table));
+    assert!(layout_spec(&driver.state().app, "layout")?.items.is_empty());
+
+    select_sheet(&mut driver, "result")?;
+    driver.click_widget_id("result.cell.0.0")?;
+    driver.press_egui_key(Key::C, Modifiers::COMMAND);
+    select_sheet(&mut driver, "graph")?;
+    driver.press_egui_key(Key::V, Modifiers::COMMAND);
+    assert!(gs(&driver, "graph")?.spec.annotations.iter().any(is_embedded_table), "a new rectangular copy allows live paste");
     Ok(())
 }

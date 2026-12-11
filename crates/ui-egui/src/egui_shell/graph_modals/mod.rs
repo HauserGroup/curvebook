@@ -172,7 +172,7 @@ pub fn render_graph_modal(
 
     modal_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, title));
     let capture = finalize_egui_modal_response(ctx, &modal_resp, ModalCaptureSpec { widget_id, title, z_dialog: ZLayer::ModalDialog }, meta);
-    if super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents) {
+    if state.page_callout_draft.is_empty() && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, &modal_resp, intents) {
         reset_graph_modal_on_close(state);
     }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };

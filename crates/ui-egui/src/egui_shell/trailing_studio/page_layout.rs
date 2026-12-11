@@ -1,5 +1,7 @@
 //! Page Layout Composer studio surface.
 
+use std::collections::BTreeMap;
+
 use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, RectPt};
 use curvebook_math::SafeClamp;
 use egui::Vec2;
@@ -87,9 +89,63 @@ fn arrange_layout_grid_items_with_doc(
 
 #[derive(Clone)]
 struct GridPreReflowSnapshot {
-    sheet_id: curvebook_doc::SheetId,
-    grid: Option<(u8, u8)>,
-    items: Vec<LayoutItem>,
+    grid: (u8, u8),
+    panels: BTreeMap<String, ReflowBounds>,
+}
+
+#[derive(Clone, Copy)]
+struct ReflowBounds {
+    original: RectPt,
+    arranged: RectPt,
+}
+
+fn grid_panel_bounds(item: &LayoutItem) -> Option<RectPt> {
+    match item {
+        LayoutItem::LiveGraph { bounds_pt, .. } | LayoutItem::LiveTable { bounds_pt, .. } => Some(*bounds_pt),
+        LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => None,
+    }
+}
+
+fn grid_preset_items(ctx: &egui::Context, app: &UiApp, layout: &LayoutSheet, grid: (u8, u8), margin_mm: u16) -> Vec<LayoutItem> {
+    let spec = &layout.spec;
+    let key = egui::Id::unique(("curvebook.page_layout.grid_snapshot", layout.id.as_str()));
+    let snapshot = ctx.data(|d| d.get_temp::<GridPreReflowSnapshot>(key)).filter(|snap| Some(snap.grid) != spec.grid_template);
+    if let Some(snapshot) = &snapshot
+        && snapshot.grid == grid
+    {
+        let mut items = spec.items.clone();
+        for item in &mut items {
+            if let Some(bounds) = snapshot.panels.get(item.id())
+                && grid_panel_bounds(item) == Some(bounds.arranged)
+                && let Some(current) = layout_item_bounds_mut_ref(item)
+            {
+                *current = bounds.original;
+            }
+        }
+        ctx.data_mut(|d| d.remove::<GridPreReflowSnapshot>(key));
+        return items;
+    }
+
+    let items = arrange_layout_grid_items_with_doc(Some(app.document()), spec, grid.0, grid.1, margin_mm);
+    if let Some(original_grid) = snapshot.as_ref().map(|snap| snap.grid).or(spec.grid_template) {
+        let panels = spec
+            .items
+            .iter()
+            .zip(&items)
+            .filter_map(|(old, new)| {
+                let before = grid_panel_bounds(old)?;
+                let arranged = grid_panel_bounds(new)?;
+                let original = snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.panels.get(old.id()))
+                    .filter(|bounds| bounds.arranged == before)
+                    .map_or(before, |bounds| bounds.original);
+                Some((old.id().to_owned(), ReflowBounds { original, arranged }))
+            })
+            .collect();
+        ctx.data_mut(|d| d.insert_temp(key, GridPreReflowSnapshot { grid: original_grid, panels }));
+    }
+    items
 }
 
 fn render_layout_section_header(
@@ -326,7 +382,6 @@ pub(super) fn render_page_layout_composer_studio(
     );
     if state.layout_section_arrange_open {
         widgets::subheader_name(ui, tr(locale, "inspector.layout.grid"));
-        let snap_key = egui::Id::unique(("curvebook.page_layout.grid_snapshot", ls.id.as_str()));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
             for (rows, cols, lbl) in [(1u8, 1u8, "1×1"), (1, 2, "1×2"), (2, 1, "2×1"), (2, 2, "2×2"), (2, 3, "2×3")] {
@@ -344,26 +399,7 @@ pub(super) fn render_page_layout_composer_studio(
                     if spec.items.is_empty() {
                         intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "grid_template": [rows, cols] }));
                     } else {
-                        let existing_snap = ui.ctx().data(|d| d.get_temp::<GridPreReflowSnapshot>(snap_key));
-                        let same_item_ids =
-                            |a: &[LayoutItem], b: &[LayoutItem]| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.id() == y.id());
-                        let next_items = if let Some(ref snap) = existing_snap
-                            && snap.sheet_id == ls.id
-                            && snap.grid == Some((rows, cols))
-                            && same_item_ids(&snap.items, &spec.items)
-                        {
-                            snap.items.clone()
-                        } else {
-                            if existing_snap.as_ref().is_none_or(|s| s.sheet_id != ls.id || !same_item_ids(&s.items, &spec.items)) {
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(
-                                        snap_key,
-                                        GridPreReflowSnapshot { sheet_id: ls.id.clone(), grid: spec.grid_template, items: spec.items.clone() },
-                                    );
-                                });
-                            }
-                            arrange_layout_grid_items_with_doc(Some(app.document()), spec, rows, cols, state.layout_margin_mm)
-                        };
+                        let next_items = grid_preset_items(ui.ctx(), app, ls, (rows, cols), state.layout_margin_mm);
                         intents.push_engine(
                             "layout.setSpec",
                             json!({

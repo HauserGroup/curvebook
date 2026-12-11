@@ -602,7 +602,7 @@ pub(crate) fn data_column_title(sheet: &DataSheet, col_idx: usize) -> Option<&st
 /// Copies in visible-row terms (`R10.56`): rows hidden inside collapsed sections are omitted so
 /// the clipboard matches what is shown on screen.
 pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, force_full: bool) -> crate::interaction::UiEventOutcome {
-    let (source_sheet_id, tab_id, tsv, sel_rows, sel_cols, total_tab_rows) = {
+    let (source_sheet_id, tab_id, tsv, sel_rows, sel_cols, has_unselected_cells) = {
         let Some(rs) = app.document().result_sheets.iter().find(|r| r.id.as_str() == sheet_id) else {
             return crate::interaction::UiEventOutcome::default();
         };
@@ -643,25 +643,29 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         let is_survival_summary =
             matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Survival(_)) && matches!(tab.kind, curvebook_doc::ResultTabKind::MainSummary);
         let sig_figs = rs.analysis.kind.output_significant_digits();
-        let (tsv, copied_rows, copied_cols) = if let Some(cells) = discontiguous {
-            let (text, rows, cols) =
+        let (tsv, copied_rows, copied_cols, has_unselected_cells) = if let Some(cells) = discontiguous {
+            let (text, rows, cols, has_unselected_cells) =
                 format_tab_discontiguous_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, cells);
-            (text, rows, Some(cols))
+            (text, rows, Some(cols), has_unselected_cells)
         } else {
             let (text, rows) = format_tab_selection_tsv(tab, &visible_rows, rs.analysis.p_value_format, is_survival_summary, sig_figs, sel);
-            (text, rows, sel.map(|(_, _, c0, c1)| (c0..=c1).collect()))
+            (text, rows, sel.map(|(_, _, c0, c1)| (c0..=c1).collect()), false)
         };
         let has_selection = discontiguous.is_some() || sel.is_some();
         let has_hidden_rows = copied_rows.len() < tab.rows.len();
-        (rs.id.clone(), tab.id.clone(), tsv, (has_selection || has_hidden_rows).then_some(copied_rows), copied_cols, tab.rows.len())
+        (rs.id.clone(), tab.id.clone(), tsv, (has_selection || has_hidden_rows).then_some(copied_rows), copied_cols, has_unselected_cells)
     };
-    let _ = total_tab_rows;
     app.canvas_dialogs.result_view.last_copied_tsv = Some(tsv.clone());
     app.interaction.last_clipboard_bundle = None;
     app.interaction.last_clipboard_image_png = None;
     app.interaction.last_clipboard_text = Some(tsv.clone());
-    app.interaction.last_copied_result_table =
-        Some(crate::interaction::ResultTableClipboard { source_sheet_id, tab_id: Some(tab_id), selected_rows: sel_rows, selected_cols: sel_cols });
+    app.interaction.last_copied_result_table = Some(crate::interaction::ResultTableClipboard {
+        source_sheet_id,
+        tab_id: Some(tab_id),
+        selected_rows: sel_rows,
+        selected_cols: sel_cols,
+        has_unselected_cells,
+    });
     if let Err(err) = app.write_clipboard_text(&tsv) {
         app.canvas_dialogs.publish_notice(
             crate::dialogs_canvas::NoticeSeverity::Warning,
@@ -752,28 +756,29 @@ fn format_tab_discontiguous_tsv(
     is_survival_summary: bool,
     sig_figs: Option<u8>,
     selected_cells: &std::collections::BTreeSet<(usize, usize)>,
-) -> (String, Vec<usize>, Vec<usize>) {
+) -> (String, Vec<usize>, Vec<usize>, bool) {
     let num_cols = tab_column_count(tab);
     if tab.rows.is_empty() || num_cols == 0 || visible_rows.is_empty() || selected_cells.is_empty() {
-        return (String::new(), Vec::new(), Vec::new());
+        return (String::new(), Vec::new(), Vec::new(), true);
     }
     let copied_rows: Vec<usize> = visible_rows
         .rows()
         .iter()
-        .filter(|vr| !vr.is_section && selected_cells.iter().any(|&(r, c)| r == vr.raw_row && c < num_cols))
+        .filter(|vr| !vr.is_section && selected_cells.range((vr.raw_row, 0)..(vr.raw_row, num_cols)).next().is_some())
         .map(|vr| vr.raw_row)
         .collect();
     if copied_rows.is_empty() {
-        return (String::new(), Vec::new(), Vec::new());
+        return (String::new(), Vec::new(), Vec::new(), true);
     }
     let mut cols: Vec<usize> =
         selected_cells.iter().filter(|&&(r, c)| c < num_cols && copied_rows.binary_search(&r).is_ok()).map(|&(_, c)| c).collect();
     cols.sort_unstable();
     cols.dedup();
     if cols.is_empty() {
-        return (String::new(), Vec::new(), Vec::new());
+        return (String::new(), Vec::new(), Vec::new(), true);
     }
     let mut lines = Vec::with_capacity(copied_rows.len());
+    let mut has_unselected_cells = false;
     for &r in &copied_rows {
         let mut parts = Vec::with_capacity(cols.len());
         for &c in &cols {
@@ -781,12 +786,13 @@ fn format_tab_discontiguous_tsv(
                 let cell = tab.rows.get(r).and_then(|row| row.get(c)).unwrap_or(&ResultCell::Empty);
                 parts.push(ResultSheetViewState::format_result_cell_with_sig_figs(cell, p_fmt, is_survival_summary, sig_figs));
             } else {
+                has_unselected_cells = true;
                 parts.push(String::new());
             }
         }
         lines.push(parts.join("\t"));
     }
-    (lines.join("\n"), copied_rows, cols)
+    (lines.join("\n"), copied_rows, cols, has_unselected_cells)
 }
 
 fn cell_to_result_cell(cell: Option<&curvebook_doc::Cell>, preset: &crate::i18n::LocalePreset) -> ResultCell {

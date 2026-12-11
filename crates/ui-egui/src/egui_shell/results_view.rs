@@ -168,19 +168,22 @@ fn render_results_tab_strip(
         natural_widths.push(w);
     }
 
-    let all_sum: f32 = natural_widths.iter().sum::<f32>() + gap * (tab_count.saturating_sub(1) as f32);
+    let gap_sum = gap * (tab_count.saturating_sub(1) as f32);
     let overflow_btn_w = 54.0_f32;
-    let needs_overflow = tab_count > 1 && all_sum > avail_strip_w + 0.5;
-    let scroll_strip_rect = if needs_overflow && avail_strip_w > overflow_btn_w + gap + 24.0 {
+    let needs_overflow = tab_count > 1 && natural_widths.iter().sum::<f32>() + gap_sum > avail_strip_w + 0.5;
+    let show_overflow = needs_overflow && avail_strip_w >= overflow_btn_w + gap + min_tab_w;
+    let scroll_strip_rect = if show_overflow {
         Rect::from_min_max(tabs_area_rect.min, pos2(tabs_area_rect.right() - overflow_btn_w - gap, tabs_area_rect.bottom()))
     } else {
         tabs_area_rect
     };
-    let overflow_rect = if needs_overflow && avail_strip_w > overflow_btn_w + gap + 24.0 {
-        Some(Rect::from_min_max(pos2(scroll_strip_rect.right() + gap, tabs_area_rect.top()), tabs_area_rect.max))
-    } else {
-        None
-    };
+    let overflow_rect =
+        if show_overflow { Some(Rect::from_min_max(pos2(scroll_strip_rect.right() + gap, tabs_area_rect.top()), tabs_area_rect.max)) } else { None };
+    let view_w = scroll_strip_rect.width().max(1.0);
+    for width in &mut natural_widths {
+        *width = width.min(view_w.max(tokens.metrics.min_hit_target_pt));
+    }
+    let all_sum = natural_widths.iter().sum::<f32>() + gap_sum;
 
     let tab_h = hdr_rect.height();
     let mut overflow_tabs: Vec<(usize, String, String)> = Vec::new();
@@ -193,10 +196,9 @@ fn render_results_tab_strip(
         let active_x: f32 = natural_widths.iter().take(*active_idx).sum::<f32>() + gap * (*active_idx as f32);
         let active_w = natural_widths.get(*active_idx).copied().unwrap_or(0.0);
         let active_right = active_x + active_w;
-        let view_w = scroll_strip_rect.width().max(1.0);
         let cur_x = state.tab_strip_scroll_x;
         let max_scroll = (all_sum - view_w).max(0.0);
-        if active_x < cur_x {
+        if active_x < cur_x || active_w >= view_w {
             Some(active_x.max(0.0).min(max_scroll))
         } else if active_right > cur_x + view_w {
             Some((active_right - view_w).max(0.0).min(max_scroll))
@@ -229,12 +231,13 @@ fn render_results_tab_strip(
                     if fully_in_viewport || (!painted_any && x_cursor >= viewport.min.x - 1.0 && x_cursor < viewport.max.x - 1.0) {
                         let render_w = if fully_in_viewport { w } else { (viewport.max.x - x_cursor).max(min_tab_w).min(w) };
                         let wid = format!("result.tab.{}", tab.id);
-                        let (tab_resp, clicked) = underline_tab_button(
+                        let (_, clicked) = underline_tab_button(
                             ui,
                             tokens,
                             meta,
                             &wid,
                             &tab_labels[idx],
+                            &tab.title,
                             render_w,
                             tab_h,
                             selected,
@@ -243,9 +246,6 @@ fn render_results_tab_strip(
                         );
                         if render_w < w {
                             ui.allocate_space(vec2((w - render_w).max(0.0), tab_h));
-                        }
-                        if tab_labels[idx] != tab.title {
-                            let _ = show_tooltip(&tab_resp, tokens, TooltipSpec::new(&tab.title));
                         }
                         if clicked && !selected {
                             *active_idx = idx;

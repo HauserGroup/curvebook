@@ -46,8 +46,12 @@ pub(super) fn render_graph_context_menu(
     let target_is_table =
         opt_ann_idx.and_then(|i| gs.spec.annotations.get(i)).is_some_and(|a| matches!(a, GraphAnnotation::EmbeddedResultTable { .. }));
     let target_is_image = opt_ann_idx.and_then(|i| gs.spec.annotations.get(i)).is_some_and(|a| matches!(a, GraphAnnotation::EmbeddedImage { .. }));
-    let has_copied_table = ov.app.interaction.last_copied_result_table.is_some();
     let locale = ov.tokens.locale;
+    let paste_disabled = match ov.app.interaction.last_copied_result_table.as_ref() {
+        Some(copied) if copied.has_unselected_cells => Some(tr(locale, "r13.canvas.paste_table_contiguous")),
+        Some(_) => None,
+        None => Some("Copy a result table selection first"),
+    };
 
     let mut entries = vec![
         ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.graph_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy"))),
@@ -55,8 +59,8 @@ pub(super) fn render_graph_context_menu(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_table", tr(locale, "r13.canvas.paste_table"))
                 .command_id(Some("edit.pasteResultTable"))
-                .enabled(has_copied_table)
-                .disabled_reason((!has_copied_table).then_some("Copy a result table selection first")),
+                .enabled(paste_disabled.is_none())
+                .disabled_reason(paste_disabled),
         ),
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_image", tr(locale, "r13.canvas.paste_image")).command_id(Some("edit.pasteImage")),

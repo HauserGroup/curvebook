@@ -344,45 +344,27 @@ fn update_result_cell_selection_from_pointer(
     let active_tab_idx = cell.tab_idx;
     let r_idx = cell.r_idx;
     let c_idx = cell.c_idx;
-    if ptr.ptr_pressed && ptr.ptr_pos.is_some_and(|p| cell_vis.contains(p)) {
-        if ptr.mod_cmd_now {
+    if ptr.mod_cmd_now {
+        if cell_resp.clicked() {
             state.toggle_discontiguous_cell(rs_id, active_tab_idx, r_idx, c_idx, visible_rows);
             state.hovered_row = Some(r_idx);
             state.dragging_selection = false;
             state.selection_sync_needed = true;
-        } else {
-            state.discontiguous_cells = None;
-            if !ptr.mod_shift_now {
-                state.selection_anchor = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
-            } else if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
-                let same_tab_selected = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == rs_id && *t == active_tab_idx).cloned();
-                state.selection_anchor = same_tab_selected.or_else(|| Some((rs_id.clone(), active_tab_idx, r_idx, c_idx)));
-            }
-            state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
-            state.hovered_row = Some(r_idx);
-            state.dragging_selection = true;
         }
     } else if state.dragging_selection && ptr.ptr_down && ptr.ptr_pos.is_some_and(|p| cell_vis.contains(p)) {
         state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
         state.hovered_row = Some(r_idx);
-    } else if cell_resp.clicked() {
-        if ptr.mod_cmd_now {
-            state.toggle_discontiguous_cell(rs_id, active_tab_idx, r_idx, c_idx, visible_rows);
-            state.hovered_row = Some(r_idx);
-            state.selection_sync_needed = true;
-        } else {
-            state.discontiguous_cells = None;
-            if ptr.mod_shift_now {
-                if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
-                    let same_tab_selected = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == rs_id && *t == active_tab_idx).cloned();
-                    state.selection_anchor = same_tab_selected.or_else(|| Some((rs_id.clone(), active_tab_idx, r_idx, c_idx)));
-                }
-            } else {
-                state.selection_anchor = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
-            }
-            state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
-            state.hovered_row = Some(r_idx);
+    } else if (ptr.ptr_pressed && ptr.ptr_pos.is_some_and(|p| cell_vis.contains(p))) || cell_resp.clicked() {
+        state.discontiguous_cells = None;
+        if !ptr.mod_shift_now {
+            state.selection_anchor = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        } else if state.selection_anchor.as_ref().is_none_or(|(sid, t, _, _)| sid != rs_id || *t != active_tab_idx) {
+            let same_tab_selected = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == rs_id && *t == active_tab_idx).cloned();
+            state.selection_anchor = same_tab_selected.or_else(|| Some((rs_id.clone(), active_tab_idx, r_idx, c_idx)));
         }
+        state.selected_cell = Some((rs_id.clone(), active_tab_idx, r_idx, c_idx));
+        state.hovered_row = Some(r_idx);
+        state.dragging_selection = ptr.ptr_pressed;
     }
     if cell_resp.secondary_clicked() {
         let clicked_inside = state.is_cell_selected(rs_id, active_tab_idx, r_idx, c_idx);

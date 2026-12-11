@@ -2210,7 +2210,7 @@ fn a5_async_canvas_raster_reuses_single_worker_and_converges_on_resize_drag() ->
         |ui, meta, (app, canvas)| {
             let (tokens, mut intents) = (Tokens::get(ui.ctx()), PendingUiIntents::new());
             egui::CentralPanel::default().show(ui, |ui| {
-                let ctx = CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false };
+                let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
                 let _ = render_canvas_view(ui, app, canvas, ctx, meta, &mut intents);
             });
         },
@@ -2759,7 +2759,7 @@ fn collect_cmd_v_intents(app: &UiApp) -> Vec<UiIntent> {
 fn click_secondary_canvas_ctx(app: &UiApp, sheet_id: SheetId, view: CanvasViewEguiState, wid: &str) -> Result<Vec<UiIntent>, String> {
     let mut drv = run_panel_driver((app.clone(), view, PendingUiIntents::new()), 800.0, 600.0, move |ui, meta, (ap, vw, ints)| {
         let tokens = Tokens::for_mode(ap.theme.mode);
-        let ctx = CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: true };
+        let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: true };
         let _ = render_canvas_view_for_sheet(ui, ap, Some(&sheet_id), vw, ctx, meta, ints);
     });
     drv.click_widget_id(wid)?;
@@ -3065,7 +3065,14 @@ fn fa_sec16_10_insert_image_targets_pane_sheet_zero_drag_no_dirty_and_per_sheet_
     select_sheet(&mut app, g1.as_str())?;
     let mut pan_drv = run_panel_driver((app, sheet_state, PendingUiIntents::new()), 800.0, 600.0, |ui, meta, (ap, vw, ints)| {
         let tokens = Tokens::for_mode(ap.theme.mode);
-        let _ = render_canvas_view(ui, ap, vw, CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false }, meta, ints);
+        let _ = render_canvas_view(
+            ui,
+            ap,
+            vw,
+            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false },
+            meta,
+            ints,
+        );
     });
     assert_eq!(pan_drv.state().1.pan_pt, [40.0, 25.0]);
     select_sheet(&mut pan_drv.state_mut().0, "g-2")?;

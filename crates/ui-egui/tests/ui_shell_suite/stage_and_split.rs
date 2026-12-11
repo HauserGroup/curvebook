@@ -886,7 +886,7 @@ fn make_canvas_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static
                 ui,
                 &st.app,
                 &mut st.view,
-                CanvasViewContext { tokens: &tokens, enabled: true, is_secondary_split: false },
+                CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false },
                 meta,
                 &mut st.intents,
             );
@@ -2885,6 +2885,7 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
 
 #[test]
 fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
+    let wide_title = "Multiple comparisons: ".to_owned() + &"Long experimental comparison group ".repeat(8);
     let mut app = ShellFixture::default_project().with_xy("xy-s1", "XY 1", "X", &[1.0, 2.0, 3.0], &[("Y", &[2.0, 4.0, 6.0])]).into_app();
     let mut doc = app.document().clone();
     for rs_id in ["res-split-a", "res-split-b"] {
@@ -2896,9 +2897,10 @@ fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
         rs.status = ResultStatus::UpToDate;
         rs.tabs = (0..7)
             .map(|i| {
+                let title = if i == 6 && rs_id == "res-split-a" { wide_title.clone() } else { format!("Very Long Summary Tab Header {i}") };
                 make_tab(
                     &format!("tab-{i}"),
-                    &format!("Very Long Summary Tab Header {i}"),
+                    &title,
                     if i == 0 { ResultTabKind::MainSummary } else { ResultTabKind::Diagnostics },
                     &["Metric"],
                     &["R2"],
@@ -2921,9 +2923,20 @@ fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
     assert!(driver.frame_meta().find_by_widget_id("result.tabs.overflow").is_some(), "expected overflowing result tabs in split view");
     driver.click_widget_id("result.tabs.overflow")?;
     assert!(driver.frame_meta().find_by_widget_id("popup.result.tabs.overflow").is_some(), "overflow popup must open cleanly");
+    driver.click_widget_id("result.tab.overflow.tab-6")?;
+    driver.run_settled();
+    let wide_tab = driver.frame_meta().find_by_widget_id("result.tab.tab-6").ok_or("selected wide tab must appear in the strip")?;
+    assert_eq!(wide_tab.value.as_ref(), Some(&json!({ "selected": true, "index": 6, "tab_id": "tab-6" })));
+    assert!(wide_tab.ellipsized);
+    assert_eq!(wide_tab.full_label.as_deref(), Some(wide_title.as_str()));
+    let tab_node = driver
+        .accesskit_tree()
+        .and_then(|tree| tree.nodes.iter().find(|(id, _)| *id == wide_tab.accesskit_id))
+        .map(|(_, node)| node)
+        .ok_or("missing selected wide tab in AccessKit")?;
+    assert_eq!(accesskit_accessible_name(tab_node), Some(wide_title.as_str()));
 
-    // Close overflow popup, focus secondary Result pane, and advance its tab via Ctrl+PageDown without altering primary's tab index.
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    // Focus secondary Result pane and advance its tab via Ctrl+PageDown without altering primary's tab index.
     let sec_hdr = driver.frame_meta().find_by_widget_id("split.header.secondary").ok_or("missing split.header.secondary")?.clipped_rect;
     driver.click_at(pos2(sec_hdr.center().x, sec_hdr.bottom() + 80.0))?;
     assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
@@ -2931,6 +2944,7 @@ fn n6_split_pane_result_tab_overflow_and_ctrl_pagedown_switching() -> BoxRes {
     let secondary_after =
         driver.state().views.center_stage.secondary_results_view.per_sheet_active_tab.get(&SheetId::new("res-split-b")).copied().unwrap_or(0);
     assert_eq!(secondary_after, secondary_before + 1, "Ctrl+PageDown in focused secondary pane must advance its active tab");
+    assert_eq!(driver.state().views.results_view.per_sheet_active_tab.get(&SheetId::new("res-split-a")), Some(&6));
     Ok(())
 }
 

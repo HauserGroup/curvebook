@@ -490,11 +490,15 @@ pub(super) fn render_axes_tab(
                     json!({
                         "sheet_id": gs.id.as_str(),
                         "frame_preset": fp,
-                        "y2_axis": AxisSpec::linear("Right Y"),
+                        "y2_axis": default_y2,
                     }),
                 );
-            } else if fp != FramePreset::DualYSecondaryRight && gs.spec.y2_axis.is_some() {
-                // #31: Switching away from Dual Y clears y2_axis so no orphaned right-Y ticks/label remain.
+            } else if gs.spec.frame_preset == FramePreset::DualYSecondaryRight
+                && fp != FramePreset::DualYSecondaryRight
+                && gs.spec.y2_axis.as_ref() == Some(&default_y2)
+                && !gs.spec.series.iter().any(|series| series.bind_to_right_y2)
+                && (target != 2 || axis_batch.axis == default_y2)
+            {
                 intents.push_engine(
                     "graph.setAxes",
                     json!({

@@ -1164,6 +1164,9 @@ pub struct ResultTableClipboard {
     pub selected_rows: Option<Vec<usize>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_cols: Option<Vec<usize>>,
+    /// The copied text contains holes that a live table's row and column lists cannot represent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unselected_cells: bool,
 }
 
 /// Structured outcome emitted by [`dispatch_ui_event`].

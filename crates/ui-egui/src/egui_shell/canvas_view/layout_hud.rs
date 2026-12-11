@@ -327,7 +327,7 @@ pub(super) fn render_layout_hud_overlays(
         || pointer_in_panel_resize
         || resize_or_rot_active
         || panel_resize_active;
-    handle_layout_canvas_deselect_and_delete(ui, ls, canvas_resp, ctx_in.enabled, suppress_deselect, state, intents);
+    handle_layout_canvas_deselect_and_delete(ui, ls, canvas_resp, ctx_in, suppress_deselect, state, intents);
 
     if let Some((sel_idx, init_bounds, rot_deg, lock_aspect)) = selected_img {
         render_selected_image_handles(
@@ -428,19 +428,19 @@ fn handle_layout_canvas_deselect_and_delete(
     ui: &mut egui::Ui,
     ls: &LayoutSheet,
     canvas_resp: &egui::Response,
-    enabled: bool,
+    ctx_in: &CanvasViewContext<'_>,
     suppress_deselect: bool,
     state: &mut CanvasViewEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    if !enabled {
+    if !ctx_in.enabled {
         return;
     }
     if !suppress_deselect && canvas_resp.clicked() {
         state.selected_panel_index = None;
         state.selected_graph_annotation = None;
     }
-    if state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+    if ctx_in.pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         if state.selected_panel_index.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             state.selected_panel_index = None;
             state.selected_graph_annotation = None;

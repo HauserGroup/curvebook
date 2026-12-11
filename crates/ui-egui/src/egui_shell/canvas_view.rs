@@ -250,6 +250,7 @@ fn adjust_index_after_removal(slot: &mut Option<usize>, removed_idx: usize) {
 pub struct CanvasViewContext<'a> {
     pub tokens: &'a Tokens,
     pub enabled: bool,
+    pub pane_focused: bool,
     pub is_secondary_split: bool,
 }
 

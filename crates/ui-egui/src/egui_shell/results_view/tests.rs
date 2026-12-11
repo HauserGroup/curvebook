@@ -1024,27 +1024,30 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         },
     );
     out3.textures_delta.clear();
-    let mut out4 = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
-            events: vec![
-                egui::Event::PointerMoved(cell_2_0),
-                egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::COMMAND },
-                egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::COMMAND },
-            ],
-            ..Default::default()
-        },
-        |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
-            let mut intents4 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents4);
-        },
-    );
-    out4.textures_delta.clear();
-    assert!(rv.is_cell_selected(&rs_id, 0, 0, 0));
-    assert!(!rv.is_cell_selected(&rs_id, 0, 1, 0), "middle row (1,0) must NOT be selected in discontiguous mode");
-    assert!(rv.is_cell_selected(&rs_id, 0, 2, 0));
+    for (modifiers, selected) in [(Modifiers::COMMAND, true), (Modifiers::CTRL, false)] {
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(cell_2_0),
+                        egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed, modifiers },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    meta = FrameInspectMeta::new();
+                    meta.begin_pass(ui.ctx());
+                    let mut intents = PendingUiIntents::new();
+                    let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(rv.is_cell_selected(&rs_id, 0, 0, 0));
+        assert!(!rv.is_cell_selected(&rs_id, 0, 1, 0), "the middle row stays outside the selection");
+        assert_eq!(rv.is_cell_selected(&rs_id, 0, 2, 0), selected, "one click must toggle the cell exactly once");
+    }
 
     // #7: Manual column width override updates rendered width and clearing restores auto-fit width.
     let target_w = initial_col0_w + 80.0;
