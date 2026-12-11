@@ -2421,12 +2421,12 @@ pub(in crate::anova) fn append_group_normality_checklist(checklist: &mut Vec<Che
         let violated = !sw.passed;
         checklist.push(checklist_item(
             assumption,
-            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
             if violated {
                 "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
-                "Shapiro-Wilk test shows weak evidence against Gaussian normality across groups; a large P value does not prove normality, so inspect group distributions and Normal Q-Q plots."
+                "No violation detected by Shapiro-Wilk among the groups tested. Small samples can give this check low power."
             },
         ));
     }
@@ -2444,10 +2444,8 @@ pub(in crate::anova) fn append_one_way_checklist(
         let equal_var_ok = res.variance_tests.brown_forsythe_p >= alpha;
         let (var_status, var_explanation) = if equal_var_ok {
             (
-                ChecklistStatus::Pass,
-                String::from(
-                    "Brown-Forsythe test shows weak evidence of unequal group variances; a large P value does not prove equal variances, so inspect group spread plots before assuming homoscedasticity.",
-                ),
+                ChecklistStatus::Info,
+                String::from("No violation detected by the Brown-Forsythe variance test. Small samples can give this check low power."),
             )
         } else if is_welch {
             (
