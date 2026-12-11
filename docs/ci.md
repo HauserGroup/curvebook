@@ -119,6 +119,36 @@ The `--native-chrome` flag selects the macOS title-strip layout in full-window
 renders. OS-drawn window controls and native window interaction require live desktop
 verification. Visual pull requests link the render run for review.
 
+## Cross-OS figure export parity
+
+[`.github/workflows/export-parity.yml`](../.github/workflows/export-parity.yml) (`R32.3`)
+verifies that release builds on `ubuntu-latest`, `macos-latest`, and `windows-latest`
+satisfy the `R32.1` + `R32.2` cross-platform figure export guarantee without requiring a
+pull-request label. It runs automatically on `pull_request` and `push` to `main` whenever
+export-relevant paths change (`crates/text/**`, `crates/chart/**`, `crates/render/**`,
+`crates/svg/**`, `crates/pdf/**`, `crates/engine/src/services/**`,
+`crates/engine/examples/export_parity*`, `crates/format/src/ooxml/**`, `packaging/**`, or
+the workflow itself), as well as on manual `workflow_dispatch`. It pins
+`permissions: contents: read`, cancels superseded PR runs via a per-ref concurrency group,
+and runs in two stages:
+
+1. **`generate` (`ubuntu-latest`, `macos-latest`, `windows-latest`):** stages pinned
+   Liberation Sans 2.1.5 using the shared release scripts
+   (`packaging/fonts/stage-export-fonts.sh` on Unix,
+   `packaging/fonts/stage-export-fonts.ps1` on Windows), builds and runs
+   `cargo run --locked --release -p curvebook-engine --example export_parity -- generate --out-dir target/export-parity`
+   with `CURVEBOOK_FONTS_DIR` and `CURVEBOOK_FONTS_REQUIRED=1`, and uploads
+   `export-parity-<os>` (14-day retention).
+2. **`compare` (`ubuntu-latest`, `needs: [generate]`):** restores the three OS artifacts,
+   installs `poppler-utils` (`pdftotext`, `pdftoppm`) via `.github/actions/ci-setup`
+   (`install-pdf-qa: 'true'`), and runs `export_parity compare --require-pdf-tools` for
+   both `macos-latest` and `windows-latest` against the `ubuntu-latest` baseline. Both
+   Markdown summary tables are appended to `$GITHUB_STEP_SUMMARY` and JSON/Markdown
+   reports are uploaded as `export-parity-reports` (`if: always()`, 14-day retention).
+
+Fixture coverage, exact structural checks, and documented numeric/pixel tolerances are
+specified in [`implementation/graphing-and-layouts.md` §7.2](implementation/graphing-and-layouts.md#72-cross-os-export-parity-proof-r323).
+
 ## TCP fixture failure behavior
 
 Tests using the in-process TCP listener run their bodies in child test processes
