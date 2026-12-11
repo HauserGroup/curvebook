@@ -20,6 +20,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Key | Version read | Pages |
 |---|---|---|
 | Aguinis et al. 2013 | **OnlineFirst version**, *Organizational Research Methods*, published online 14 January 2013, paginated 1–32. The version of record is 16(2), 270–301; its pages differ, and locators here use the OnlineFirst pages. | 1–29 read (30–32 are references) |
+| Altman & Royston 2006 | Journal version, *BMJ* 332(7549), "The cost of dichotomising continuous variables", <https://doi.org/10.1136/bmj.332.7549.1080>. Read in full. Triaged 2026-12-11. | 1080 |
 | Baguley 2009 | Journal version, *British Journal of Psychology* 100(3). Read in full apart from the reference list. Triaged 2026-12-10. To return to: pp. 605–607 (reliability and range-restriction corrections, Fig. 1), for the register of defaults if CurveBook ever offers corrected standardized effects; p. 612 (odds ratios over φ for categorical outcomes). | 603–617 |
 | Bender & Lange 2001 | Journal version, *Journal of Clinical Epidemiology* 54(4). Read in full apart from the reference list. To return to: p. 345 (Holm rather than Bonferroni; Tukey, Dunnett, and REGW after an ANOVA; Duncan's test does not control the family-wise error rate; multistage tests give no simultaneous intervals; the three-group closed-testing rule) and p. 346 (summary measures such as the area under the curve for repeated measurements) for the register of defaults. | 343–349 |
 | Benjamini et al. 2021 | Journal version, *Annals of Applied Statistics* 15(3), "The ASA president's task force statement on statistical significance and replicability". Read in full; the supplements (biographies, Chinese translation) not read. | 1084–1085 |
@@ -93,6 +94,18 @@ This file records which passage of each source the Statistical Philosophy rests 
 | SP5.4 | p. 22; p. 24; p. 27 | For influential outliers, report results with and without the chosen handling technique (deletion, robust methods, or respecification), and explain any difference. | stated |
 | SP5.5 | Table 2, pp. 7–9 | Different techniques detect different things: single-variable extremes, distance from the centroid or the fit, or influence on estimates (Cook's *D*, DFFITS, DFBETAS). | stated |
 | SP5.4, `SPD4` | — | Applying "with and without" to CurveBook's automatic outlier removal in curve fitting. | ours (the paper covers regression, SEM, and multilevel models) |
+
+## Altman & Royston (2006), dichotomising continuous variables
+
+Statistics Notes column in *BMJ* summarizing the statistical costs of splitting continuous predictors into two groups ("high" vs. "low").
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP3.4, SPA26 | p. 1080, left col. | Dichotomising a continuous variable discards information and reduces power (for a bivariate normal split at the median, comparable to discarding roughly a third of the data—a model-dependent illustration citing Cohen 1983 and MacCallum et al. 2002), can increase false-positive risk, underestimates within-group variation, treats values near opposite sides of the cutpoint as very different, and conceals nonlinearity. | stated; figure |
+| SPA26 | p. 1080, left col. | Using the sample median produces different cutpoints in every study, preventing direct comparison and hampering meta-analysis. | stated |
+| SP3.2, SPA26 | p. 1080, right col. | Choosing an "optimal" (minimum-*P*) cutpoint runs a high risk of a spuriously significant result, overestimates the group difference (perhaps considerably), and produces too-narrow confidence intervals; this strategy should never be used. | stated |
+| SP3.4, SPA26 | p. 1080, right col. | Dichotomising a confounding variable in regression leaves substantial residual confounding; keeping predictors continuous (e.g. regression or a nonlinear/log model) is preferable (in primary biliary cirrhosis, continuous bilirubin explained 31 % more variability than median-split bilirubin). | stated; figure |
+| SPA26 | — | CurveBook guides users toward modelling continuous predictors on their measured scale (`SP3.4`), never offers a minimum-*P* cutpoint finder (`SP3.2`), records any user-chosen substantive threshold and its rationale (`SP5.1`), and allows outcome-searched cutoffs brought from outside to be tagged Exploratory (`SP8.5`). | ours |
 
 ## Baguley (2009), simple and standardized effect sizes
 
