@@ -113,14 +113,14 @@ A compact side-by-side sensitivity comparison for an existing analysis that answ
 - [ ] **Verification:** Add headless engine comparison tests (including partial-failure and zero-variance cases) and a desktop GUI test exercising the one-click entry point from an existing result sheet.
 
 ### R7.5 MCP 2.0 (2026-07-28) protocol readiness
-Owner: open · Status: todo · Was: MCP protocol review 2026-12-08 · Depends on: `R7.3` (done) · Gate: post-Beta (non-blocking)
+Owner: claimed: antigravity, 2026-12-11, branch feature/R7.5-mcp-2-0-readiness · Status: in-progress · Was: MCP protocol review 2026-12-08 · Depends on: `R7.3` (done) · Gate: post-Beta (non-blocking)
 
 Prepare `curvebook-mcp` for the MCP 2.0 (`2026-07-28`) protocol revision while keeping full backwards compatibility with `2024-11-05`–`2025-11-25` stateful `initialize` clients.
 
-- [ ] **Stateless per-request `_meta` protocol versioning:** Parse and validate per-request `_meta` protocol version metadata on incoming JSON-RPC requests and return JSON-RPC error `-32022` (`UnsupportedProtocolVersionError`) when an unsupported revision is requested, while preserving legacy `initialize` version negotiation for `2024-11-05`–`2025-11-25` clients.
-- [ ] **`server/discover` capability discovery:** Implement `server/discover` returning `serverInfo`, capabilities, and supported protocol revisions without requiring a stateful `initialize` handshake.
-- [ ] **Optional `io.modelcontextprotocol/tasks` extension:** Add opt-in asynchronous task support for long-running analyses, multi-curve fits, and `command_batch` executions (task submission, status/result retrieval, and cooperative cancellation) while keeping synchronous `tools/call` and mid-flight `notifications/progress` intact.
-- [ ] **Verification:** Add protocol tests in `crates/mcp` covering stateless `_meta` versioning, `-32022` `UnsupportedProtocolVersionError`, `server/discover`, async task lifecycles, and `2024-11-05`–`2025-11-25` backwards compatibility.
+- [x] **Stateless per-request `_meta` protocol versioning:** Parse and validate per-request `_meta` protocol version metadata on incoming JSON-RPC requests and return JSON-RPC error `-32022` (`UnsupportedProtocolVersionError`) when an unsupported revision is requested, while preserving legacy `initialize` version negotiation for `2024-11-05`–`2025-11-25` clients.
+- [x] **`server/discover` capability discovery:** Implement `server/discover` returning `serverInfo`, capabilities, and supported protocol revisions without requiring a stateful `initialize` handshake.
+- [x] **Optional `io.modelcontextprotocol/tasks` extension:** Add opt-in asynchronous task support for long-running analyses, multi-curve fits, and `command_batch` executions (task submission, status/result retrieval, and cooperative cancellation) while keeping synchronous `tools/call` and mid-flight `notifications/progress` intact.
+- [x] **Verification:** Add protocol tests in `crates/mcp` covering stateless `_meta` versioning, `-32022` `UnsupportedProtocolVersionError`, `server/discover`, async task lifecycles, and `2024-11-05`–`2025-11-25` backwards compatibility.
 
 ### R0.28 CI pipeline latency, trigger hygiene & workflow deduplication
 Owner: open · Status: todo · Was: CI architecture review 2026-12-10 · Depends on: none · Gate: none (ongoing)

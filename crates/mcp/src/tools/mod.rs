@@ -247,6 +247,14 @@ pub struct McpServerState {
     shutting_down: bool,
     cancellation: CancellationRegistry,
     active_cancel_token: Option<Arc<AtomicBool>>,
+    session_mutation_generation: u64,
+    tasks: crate::protocol::tasks::TaskRegistry,
+}
+
+impl Drop for McpServerState {
+    fn drop(&mut self) {
+        self.tasks.cancel_all();
+    }
 }
 
 impl fmt::Debug for McpServerState {
@@ -270,6 +278,8 @@ impl fmt::Debug for McpServerState {
             .field("require_initialize", &self.require_initialize)
             .field("shutting_down", &self.shutting_down)
             .field("cancellation", &self.cancellation)
+            .field("session_mutation_generation", &self.session_mutation_generation)
+            .field("active_task_count", &self.tasks.active_count())
             .finish()
     }
 }
@@ -312,6 +322,8 @@ impl McpServerState {
             shutting_down: false,
             cancellation: CancellationRegistry::new(),
             active_cancel_token: None,
+            session_mutation_generation: 0,
+            tasks: crate::protocol::tasks::TaskRegistry::new(),
         }
     }
 
@@ -418,6 +430,7 @@ impl McpServerState {
     /// Execute `f` against the active [`Session`] (the attached `GuiSessionHost` session when
     /// available, otherwise `self.session`), and notify the GUI host after mutation.
     pub(crate) fn mutate_active_session<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
         if let Some(host) = self.gui_host.as_mut()
             && host.hosted_session().is_some()
             && let Some(hosted) = host.hosted_session_mut()
@@ -432,6 +445,7 @@ impl McpServerState {
     /// Replace the active [`Session`] (or hosted `GuiSessionHost` session) while preserving
     /// configured `--workdir` policies across `open_file` reloads and rollbacks.
     pub(crate) fn install_session(&mut self, mut session: Session) {
+        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
         let current_policy = self.effective_path_policy();
         if current_policy != ExternalPathPolicy::Unconstrained {
             session.set_path_policy(current_policy);
@@ -444,6 +458,31 @@ impl McpServerState {
             return;
         }
         self.session = session;
+    }
+
+    /// Monotonic generation counter bumped whenever the backing [`Session`] is mutated or replaced.
+    #[must_use]
+    pub(crate) const fn session_mutation_generation(&self) -> u64 {
+        self.session_mutation_generation
+    }
+
+    /// Snapshot this headless state into a `Send` transfer payload for background async task execution.
+    #[must_use]
+    pub(crate) fn snapshot_for_async_task(&self) -> HeadlessTaskSnapshot {
+        HeadlessTaskSnapshot {
+            session: self.session.clone(),
+            workdir_guard: self.workdir_guard.clone(),
+            gui_toolset_enabled: self.gui_toolset_enabled,
+            enabled_toolsets: self.enabled_toolsets.clone(),
+            log_level: self.log_level,
+            initialized: self.initialized,
+        }
+    }
+
+    /// Consume this standalone state and return its owned [`Session`].
+    #[must_use]
+    pub(crate) fn into_session(self) -> Session {
+        self.session.clone()
     }
 
     /// Active [`WorkdirGuard`] confinement root, when configured.
@@ -464,6 +503,7 @@ impl McpServerState {
 
     /// Mutably borrow the active backing [`Session`].
     pub fn session_mut(&mut self) -> &mut Session {
+        self.session_mutation_generation = self.session_mutation_generation.wrapping_add(1);
         let has_hosted = self.gui_host.as_deref().and_then(GuiSessionHost::hosted_session).is_some();
         if has_hosted
             && let Some(host) = self.gui_host.as_mut()
@@ -825,6 +865,13 @@ impl McpServerState {
     /// Mark this server state as shutting down so subsequent operational requests are rejected.
     pub fn mark_shutting_down(&mut self) {
         self.shutting_down = true;
+        self.tasks.cancel_all();
+    }
+
+    /// Return a cloneable handle to this server's bounded async [`TaskRegistry`].
+    #[must_use]
+    pub(crate) fn task_registry(&self) -> crate::protocol::tasks::TaskRegistry {
+        self.tasks.clone()
     }
 
     /// Return a cloneable handle to this server's thread-safe [`CancellationRegistry`].
@@ -880,6 +927,29 @@ impl McpServerState {
         let changed = self.gui_toolset_enabled != enabled;
         self.gui_toolset_enabled = enabled;
         changed
+    }
+}
+
+/// `Send`-safe headless state snapshot transferred to an async MCP task worker thread.
+pub(crate) struct HeadlessTaskSnapshot {
+    session: Session,
+    workdir_guard: Option<WorkdirGuard>,
+    gui_toolset_enabled: bool,
+    enabled_toolsets: BTreeSet<CommandGroup>,
+    log_level: Option<McpLogLevel>,
+    initialized: bool,
+}
+
+impl HeadlessTaskSnapshot {
+    #[must_use]
+    pub(crate) fn into_state(self) -> McpServerState {
+        let mut state = McpServerState::from_session(self.session);
+        state.workdir_guard = self.workdir_guard;
+        state.gui_toolset_enabled = self.gui_toolset_enabled;
+        state.enabled_toolsets = self.enabled_toolsets;
+        state.log_level = self.log_level;
+        state.initialized = self.initialized;
+        state
     }
 }
 
