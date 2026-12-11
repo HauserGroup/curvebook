@@ -824,6 +824,35 @@ fn render_grouped_arrangement_grid(
     }
 }
 
+/// Map palette and neutral RGB swatches to plain human colour names (`#53`).
+fn human_series_color_name(locale: &str, c: Rgba8) -> String {
+    match (c.r, c.g, c.b) {
+        (0, 0, 0) => tr(locale, "inspector.color.black").to_owned(),
+        (119, 119, 119) | (128, 128, 128) => tr(locale, "inspector.color.gray").to_owned(),
+        (255, 255, 255) => String::from("White"),
+        // Okabe-Ito
+        (0, 114, 178) => String::from("Blue"),
+        (213, 94, 0) => String::from("Vermilion"),
+        (0, 158, 115) => String::from("Green"),
+        (230, 159, 0) => String::from("Orange"),
+        (86, 180, 233) => String::from("Sky Blue"),
+        (204, 121, 167) => String::from("Purple"),
+        (240, 228, 66) => String::from("Yellow"),
+        // Flexoki / Nature / Tol / common scientific swatches
+        (32, 94, 166) | (31, 119, 180) | (55, 126, 184) | (68, 119, 170) => String::from("Blue"),
+        (175, 48, 41) | (214, 39, 40) | (228, 26, 28) | (238, 102, 119) | (204, 51, 17) => String::from("Red"),
+        (102, 128, 11) | (44, 160, 44) | (77, 175, 74) | (34, 136, 51) => String::from("Green"),
+        (188, 82, 21) | (255, 127, 14) | (255, 127, 0) | (238, 119, 51) => String::from("Orange"),
+        (94, 64, 157) | (148, 103, 189) | (152, 78, 163) | (170, 51, 119) => String::from("Purple"),
+        (36, 131, 123) | (23, 190, 207) | (102, 204, 238) | (51, 187, 238) | (0, 153, 136) => String::from("Teal"),
+        (173, 131, 1) | (188, 189, 34) | (204, 187, 68) => String::from("Yellow"),
+        (160, 47, 111) | (227, 119, 194) | (247, 129, 191) => String::from("Magenta"),
+        (140, 86, 75) | (166, 86, 40) => String::from("Brown"),
+        (187, 187, 187) => String::from("Light Gray"),
+        _ => format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_series_color_picker(
     ui: &mut egui::Ui,
@@ -839,55 +868,174 @@ fn render_series_color_picker(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let uniform = uniform_rgb(targets);
-    let value_text = uniform.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
+    let value_text = uniform.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |c| human_series_color_name(locale, c));
     let swatch = uniform.map(|c| rgba8_to_color32(c.with_alpha(255)));
-    let swatch_lbl = tr(locale, "inspector.graph.swatch");
-    let mut choices: Vec<(String, String, Rgba8)> = gs
-        .spec
-        .palette
-        .swatches()
-        .iter()
-        .take(8)
-        .enumerate()
-        .map(|(i, &c)| (format!("inspector.graph.color.{i}"), format!("{swatch_lbl} {} (#{:02X}{:02X}{:02X})", i + 1, c.r, c.g, c.b), c))
-        .collect();
-    choices.push((String::from("inspector.graph.color.black"), format!("{} (#000000)", tr(locale, "inspector.color.black")), Rgba8::BLACK));
-    choices.push((
-        String::from("inspector.graph.color.gray"),
-        format!("{} (#777777)", tr(locale, "inspector.color.gray")),
-        Rgba8::rgb(119, 119, 119),
-    ));
-    let options: Vec<StudioDropdownOption<'_, Rgba8>> = choices
-        .iter()
-        .map(|(wid, lbl, c)| StudioDropdownOption {
-            widget_id: wid,
-            label: lbl,
-            selected: uniform.is_some_and(|cur| c.r == cur.r && c.g == cur.g && c.b == cur.b),
-            value: *c,
-        })
-        .collect();
-    studio_menu_patch_row(
+
+    let mut choices: Vec<(String, String, Rgba8)> = Vec::with_capacity(10);
+    let mut has_black = false;
+    let mut has_gray = false;
+    for (i, &c) in gs.spec.palette.swatches().iter().take(8).enumerate() {
+        if c.r == 0 && c.g == 0 && c.b == 0 {
+            has_black = true;
+        }
+        if c.r == 119 && c.g == 119 && c.b == 119 {
+            has_gray = true;
+        }
+        choices.push((format!("inspector.graph.color.{i}"), human_series_color_name(locale, c), c));
+    }
+    if !has_black {
+        choices.push((String::from("inspector.graph.color.black"), tr(locale, "inspector.color.black").to_owned(), Rgba8::BLACK));
+    }
+    if !has_gray {
+        choices.push((String::from("inspector.graph.color.gray"), tr(locale, "inspector.color.gray").to_owned(), Rgba8::rgb(119, 119, 119)));
+    }
+
+    let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::SeriesColor);
+    let (trig_resp, trig_clicked) = crate::egui_shell::trailing_studio::helpers::studio_menu_trigger(
         ui,
         tokens,
         meta,
-        &mut state.graph_inspector.active_popup,
-        &StudioMenuPatchSpec {
-            popup_tag: GraphInspectorPopup::SeriesColor,
-            popup_id: egui::Id::unique(("inspector_graph_color_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.series_color",
-            popup_title: tr(locale, "inspector.graph.series_color"),
+        &crate::egui_shell::trailing_studio::helpers::StudioMenuTriggerSpec {
             widget_id: "inspector.graph.series_color",
             label: tr(locale, "inspector.graph.color"),
             value_text: &value_text,
             is_mixed: uniform.is_none(),
             tooltip: tr(locale, "studio.tip.palette_choose"),
             swatch,
+            open: is_open,
             enabled: ctx_in.enabled,
             command_id: Some("graph.setSeries"),
         },
-        &options,
-        |picked| push_series_field(gs, sel_idx, apply_all, "color", json!(picked), intents),
     );
+    if trig_clicked {
+        state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::SeriesColor) };
+    }
+    if state.graph_inspector.active_popup != Some(GraphInspectorPopup::SeriesColor) || !ctx_in.enabled {
+        return;
+    }
+
+    let popup_id = egui::Id::unique(("inspector_graph_color_popup", gs.id.as_str()));
+    let popup_w = trig_resp.rect.width().max(168.0);
+    let row_h = tokens.metrics.min_hit_target_pt.max(24.0);
+    let pad = 6.0_f32;
+    let total_h = (choices.len() as f32) * row_h + pad * 2.0;
+    let screen = ui.ctx().content_rect();
+    let pos_x = trig_resp.rect.left().clamp_or_lo(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
+    let below_y = trig_resp.rect.bottom() + 2.0;
+    let pos_y = if below_y + total_h <= screen.bottom() - 4.0 { below_y } else { (trig_resp.rect.top() - total_h - 2.0).max(screen.top() + 4.0) };
+
+    let mut picked: Option<Rgba8> = None;
+    // popup-size-exempt: fixed-width series color swatch popover with painted color circles
+    let area_resp = egui::Area::new(popup_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(pos_x, pos_y))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(tokens.surface_bg)
+                .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))
+                .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+                .inner_margin(egui::Margin::same(pad as i8))
+                .shadow(tokens.elevation_float.ambient)
+                .show(ui, |ui| {
+                    ui.set_min_width(popup_w - pad * 2.0);
+                    ui.set_max_width(popup_w - pad * 2.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (wid, lbl, col) in &choices {
+                        let is_selected = uniform.is_some_and(|cur| col.r == cur.r && col.g == cur.g && col.b == cur.b);
+                        let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                        if ui.is_rect_visible(row_rect) {
+                            let bg = if resp.hovered() {
+                                tokens.hover_bg
+                            } else if is_selected {
+                                tokens.active_bg
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            if bg != Color32::TRANSPARENT {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(tokens.metrics.radius_sm), bg);
+                            }
+                            let dot_r = 5.5_f32;
+                            let dot_center = egui::pos2(row_rect.left() + 12.0, row_rect.center().y);
+                            let fill = rgba8_to_color32(col.with_alpha(255));
+                            ui.painter().circle(dot_center, dot_r, fill, egui::Stroke::new(1.0, tokens.border));
+                            let fg = if is_selected { tokens.text_strong } else { tokens.text_primary };
+                            let text_x = dot_center.x + dot_r + 8.0;
+                            let max_lbl_w = (row_rect.right() - text_x - 18.0).max(24.0);
+                            let (galley, _) = crate::egui_shell::ui_kit::elided_galley(
+                                ui.painter(),
+                                lbl,
+                                egui::FontId::proportional(tokens.metrics.font_ui_body_pt),
+                                fg,
+                                max_lbl_w,
+                                false,
+                            );
+                            ui.painter().with_clip_rect(row_rect).galley(egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5), galley, fg);
+                            if is_selected {
+                                ui.painter().text(
+                                    egui::pos2(row_rect.right() - 10.0, row_rect.center().y),
+                                    egui::Align2::CENTER_CENTER,
+                                    "✓",
+                                    egui::FontId::proportional(tokens.metrics.font_ui_small_pt),
+                                    tokens.text_strong,
+                                );
+                            }
+                        }
+                        let ak_lbl = lbl.clone();
+                        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, true, is_selected, ak_lbl.clone()));
+                        meta.record_response(
+                            ui,
+                            &resp,
+                            crate::egui_shell::FrameInspectEntryInput {
+                                widget_id: wid,
+                                role: "menuitem",
+                                label: lbl,
+                                command_id: Some("graph.setSeries"),
+                                value: Some(json!({ "selected": is_selected })),
+                                enabled: true,
+                                disabled_reason: None,
+                                z_layer: crate::inspect::ZLayer::DropdownMenu,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if resp.clicked() {
+                            picked = Some(*col);
+                        }
+                    }
+                });
+        })
+        .response;
+
+    meta.record_response(
+        ui,
+        &area_resp,
+        crate::egui_shell::FrameInspectEntryInput {
+            widget_id: "popup.inspector.graph.series_color",
+            role: "menu",
+            label: tr(locale, "inspector.graph.series_color"),
+            command_id: Some("graph.setSeries"),
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer: crate::inspect::ZLayer::DropdownMenu,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+
+    if let Some(color) = picked {
+        state.graph_inspector.active_popup = None;
+        push_series_field(gs, sel_idx, apply_all, "color", json!(color), intents);
+        return;
+    }
+
+    let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let clicked_outside = !trig_clicked
+        && ui.input(|i| i.pointer.any_pressed())
+        && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area_resp.rect.contains(p) && !trig_resp.rect.contains(p));
+    if esc_pressed || clicked_outside {
+        state.graph_inspector.active_popup = None;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

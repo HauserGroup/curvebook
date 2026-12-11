@@ -208,7 +208,7 @@ A separate GPG or Minisign signature would only add protection if its key were k
 
 ### Repository Settings That Protect Release Provenance and Signing Authority
 
-Signing secrets (`APPLE_*`, `KEYCHAIN_PASSWORD`, and future Windows signing secrets) and write-authority release publishing (`contents: write`, `id-token: write`, `attestations: write`) are scoped strictly to the `release` GitHub Environment (`macos-sign`, `windows-sign`, and `publish` in `.github/workflows/release.yml`, enforced statically by `cargo xtask telemetry`). Maintainers must configure **Settings → Environments → `release`**:
+Signing secrets (`APPLE_*`, `KEYCHAIN_PASSWORD`, and Windows signing secrets) and write-authority release publishing (`contents: write`, `id-token: write`, `attestations: write`) are scoped strictly to the `release` GitHub Environment (`macos-sign`, `windows-sign`, and `publish` in `.github/workflows/release.yml`, enforced statically by `cargo xtask telemetry`). Maintainers must configure **Settings → Environments → `release`**:
 
 | Setting | Value | Why |
 |---|---|---|

@@ -8,11 +8,11 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::survival::kaplan_meier_curve;
-use curvebook_text::{RichText, parse_markup};
+use curvebook_text::{RichText, measure_text_pt_with_typography, parse_markup};
 
 use super::shared::{
     LegendEntry, PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, draw_legend_entries, layout_and_render_segmented_chrome,
-    path_line, path_move, polygon_path, resolve_fresh_data_sheet_or_upstream, solid_stroke, text_metrics,
+    path_line, path_move, polygon_path, resolve_fresh_data_sheet_or_upstream, solid_stroke,
 };
 use crate::scales::compute_segment_tick_values;
 use crate::scene::{
@@ -88,9 +88,28 @@ pub(super) fn compile_survival(
         .max(1.0);
 
     let show_nar = graph.spec.survival_number_at_risk && cohorts.iter().any(|c| c.n_total > 0 || !c.observations.is_empty());
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let extra_bottom = if show_nar { 20.0 + (cohorts.len() as f64) * 13.0 } else { 0.0 };
-    let max_cohort_lbl_w =
-        if show_nar { cohorts.iter().map(|c| text_metrics(&c.label, 8.0, typography).width_pt + 10.0).fold(0.0_f64, f64::max) } else { 0.0 };
+    let (extra_left_pt, min_left_pt) = if show_nar {
+        if legacy_v1 {
+            let max_cohort_lbl_w = cohorts
+                .iter()
+                .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), 8.0, typography, None).width_pt + 10.0)
+                .fold(0.0_f64, f64::max);
+            ((max_cohort_lbl_w - 36.0).max(0.0), 0.0)
+        } else {
+            let heading_w = measure_text_pt_with_typography(&parse_markup("<b>Number at risk</b>"), style.survival_nar_pt, typography, None).width_pt;
+            let max_cohort_w = cohorts
+                .iter()
+                .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt)
+                .fold(0.0_f64, f64::max);
+            // Right-aligned at `r.x - 6.0`; reserve +10.0 pt total (6 pt gap + 4 pt canvas breathing room).
+            (0.0, heading_w.max(max_cohort_w) + 10.0)
+        }
+    } else {
+        (0.0, 0.0)
+    };
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let legend_box_width_pt =
@@ -107,7 +126,8 @@ pub(super) fn compile_survival(
             cat_y: None,
             margins: PlotMarginConfig {
                 extra_bottom_pt: extra_bottom,
-                extra_left_pt: max_cohort_lbl_w.saturating_sub_nonneg(36.0),
+                extra_left_pt,
+                min_left_pt,
                 has_legend: !cohorts.is_empty(),
                 legend_box_width_pt,
                 ..PlotMarginConfig::default()
@@ -131,20 +151,10 @@ pub(super) fn compile_survival(
     }
 
     if show_nar {
-        let style = crate::resolve_figure_style(doc, &graph.spec);
         draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style);
     }
     draw_legend_entries(scene, &graph.spec, &legend_entries, doc, typography);
     Ok(())
-}
-
-trait NonNegSub {
-    fn saturating_sub_nonneg(self, rhs: f64) -> f64;
-}
-impl NonNegSub for f64 {
-    fn saturating_sub_nonneg(self, rhs: f64) -> f64 {
-        (self - rhs).max(0.0)
-    }
 }
 
 fn survival_y_scale_factor(spec: &GraphSpec) -> f64 {

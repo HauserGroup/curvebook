@@ -259,7 +259,10 @@ pub(super) fn render_two_group_design(
             t.bayes_factor.is_some() && bf_en.enabled,
             TwoGroupOption::BayesFactor,
         )
-        .with_enablement(bf_en.clone()),
+        .with_enablement(bf_en.clone())
+        .with_tooltip(
+            "Yes, it's Bayesian — computes the default JZS Bayes factor (BF₁₀) quantifying evidence for the alternative vs. null hypothesis.",
+        ),
         CheckItem::new(
             "edit.two_group.graph_differences",
             "Graph differences",

@@ -27,6 +27,7 @@ pub(crate) struct PlotMarginConfig {
     pub extra_top_pt: f64,
     pub extra_bottom_pt: f64,
     pub extra_left_pt: f64,
+    pub min_left_pt: f64,
     pub extra_right_pt: f64,
     pub has_legend: bool,
     pub legend_box_width_pt: Option<f64>,
@@ -40,6 +41,7 @@ impl Default for PlotMarginConfig {
             extra_top_pt: 0.0,
             extra_bottom_pt: 0.0,
             extra_left_pt: 0.0,
+            min_left_pt: 0.0,
             extra_right_pt: 0.0,
             has_legend: false,
             legend_box_width_pt: None,
@@ -223,7 +225,7 @@ pub(crate) fn update_plot_rect_for_labels(
     let measured_left = title_clearance + spine_offset + 6.5 + max_y_w;
     let legacy_left = max_y_w + y_title_space + 16.0;
     let left_base = if cfg.suppress_y_axis_labels { 20.0 } else { measured_left.max(legacy_left).max(38.0) };
-    let left = (left_base + cfg.extra_left_pt).min(scene.width_pt * 0.48);
+    let left = (left_base + cfg.extra_left_pt).max(cfg.min_left_pt).min(scene.width_pt * 0.48);
 
     let top = (if spec.title.trim().is_empty() { 20.0 } else { 34.0 } + cfg.extra_top_pt.max(0.0)).min(scene.height_pt * 0.42);
     let right_legend: f64 = if cfg.has_colorbar {
