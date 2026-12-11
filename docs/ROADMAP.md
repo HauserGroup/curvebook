@@ -24,7 +24,7 @@ Active tracks grouped by horizon.
 |---|---|---|---|
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Current focus |
 | **1.0 signing & desktop QA** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24`; Windows signing account for `R8.11` | **1.0 gate** |
-| **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold), [`R24.8`](#r248-nested-table-graphs-no-inferential-bars-from-technical-replicates) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
+| **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) (`R24.8` done) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **Design analysis** | [`R26.15`](#r2615-type-s-errors-and-exaggeration-ratios-in-the-power-tool) | Builds on the power tool (`R8.7`, done) | Post-Beta (non-blocking) |
 | **Robust estimation** | [`R26.13`](#r2613-trimmed-means-and-yuens-test), [`R26.14`](#r2614-robust-spread-and-quantiles) | Independent; `R26.13` reuses the bootstrap module (`R26.7`, done) | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.16`](#r2616-direct-parameter-contrasts-and-pairwise-comparisons-across-fitted-curves), [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
@@ -129,13 +129,13 @@ A compact side-by-side sensitivity comparison for an existing analysis that answ
 - [ ] **Verification:** Add headless engine comparison tests (including partial-failure and zero-variance cases) and a desktop GUI test exercising the one-click entry point from an existing result sheet.
 
 ### R24.8 Nested-table graphs: no inferential bars from technical replicates
-Owner: open · Status: todo · Was: statistical-philosophy triage of Lord et al. (2020), 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: maintainers · Status: done (2026-12-11) · Was: statistical-philosophy triage of Lord et al. (2020), 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
 
 A column or grouped graph of a nested table summarises the unit means when a group has two or more biological units, but falls back to every technical value when a group has only one (`extract_nested_items` in `crates/chart/src/column_grouped/mod.rs`). Mean ± SEM or CI is then computed from technical replicates, which describes how well the replicates were made rather than the experiment, and no warning is shown. Box and violin plots also switch silently between unit means and technical values at five units.
 
-- [ ] With a single experimental unit in a group, draw no inferential (SEM or CI) bar from technical replicates and add a chart warning that the group has *n* = 1 unit.
-- [ ] Do not silently mix unit-level and technical-replicate-level box or violin distributions side by side on the same axis: keep every group on the same summary level (or draw raw unit points for groups below the box/violin threshold) and state the summary level in the graph's warnings/legend.
-- [ ] **Verification:** chart-suite tests for one, two, and five units per group, covering bar with SEM, bar with CI, box, and violin.
+- [x] With a single experimental unit in a group, draw no inferential (SEM or CI) bar from technical replicates and add a chart warning (`nested_single_unit_no_inferential_bar` / `nested_single_unit`) that the group has *n* = 1 unit.
+- [x] Do not silently mix unit-level and technical-replicate-level box or violin distributions side by side on the same axis: always summarize at the experimental-unit mean level, count only experimental units toward the *n* ≥ 5 box/violin cutoff, draw raw unit-mean points for groups below *n* = 5, and state the summary level in the graph's `nested_summary_level` warning (pointing to a SuperPlot view for inspecting technical-replicate spread alongside unit means).
+- [x] **Verification:** chart-suite tests (`crates/chart/tests/chart_suite/xy_col.rs`) for one, two, and five experimental units per group, covering bar with SEM, bar with CI, box, and violin.
 
 ### R26.13 Trimmed means and Yuen's test
 Owner: open · Status: todo · Was: statistical-philosophy review 2026-12-10 · Depends on: none · Gate: post-Beta (non-blocking)
