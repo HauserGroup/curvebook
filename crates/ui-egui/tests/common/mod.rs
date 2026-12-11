@@ -4,6 +4,8 @@
 
 pub mod shell_fixture;
 pub use shell_fixture::*;
+pub mod suite_helpers;
+pub use suite_helpers::*;
 
 use curvebook_doc::{
     Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, GraphKind, GraphSheet, ProjectDocument, ResultSheet,

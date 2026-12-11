@@ -57,8 +57,8 @@ use crate::common::{
 };
 use crate::helpers::{
     assert_widgets, click_input, dbl_click_widget, exec, gui, has_widget, inline_edit_widget, inspector_click, inspector_set_textbox,
-    make_merge_driver, make_result_sheet, make_result_tab, run_egui_pass_with_ctx, run_panel_driver, scroll_inspector_to, seed_column_app,
-    select_sheet_driver as select_sheet, ui_cmd, widget_enabled, widget_label, widget_value,
+    make_result_sheet, make_result_tab, make_sync_commit_driver, make_sync_driver, run_egui_pass_with_ctx, run_panel_driver, scroll_inspector_to,
+    seed_column_app, select_sheet_driver as select_sheet, ui_cmd, widget_enabled, widget_label, widget_value,
 };
 
 // ---------------------------------------------------------------------------
@@ -128,16 +128,6 @@ fn ds<'a>(d: &'a EguiHumanPathDriver<'_, ShellTestState>, id: &str) -> Result<&'
 
 fn active_sheet_str(app: &UiApp) -> Option<&str> {
     app.document().active_sheet_id.as_ref().map(SheetId::as_str)
-}
-
-fn make_sync_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster(), ViewportMetrics::new(w, h, 1.0), tokens)
-}
-
-fn make_sync_commit_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster().with_commit_all(), ViewportMetrics::new(w, h, 1.0), tokens)
 }
 
 fn assert_clean_frame(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
@@ -1234,7 +1224,7 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> TestRes 
     app.host_draws_menu_bar = false;
     app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     let read_mv = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<MultipleVariablesTable, String> {
         match &ds(d, "mv-r23")?.archetype {
             TableArchetype::MultipleVariables(t) => Ok(t.clone()),
@@ -1600,7 +1590,7 @@ fn layout_grid_round_trip_restores_reflow_bounds_and_keeps_intervening_edits() -
         ],
     )?;
     let original_bounds = panel_bounds(&app, "lay-1", 0)?;
-    let mut driver = make_merge_driver(app, 1440.0, 1000.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 1000.0);
     driver.click_widget_id("inspector.layout.grid.2x2")?;
     assert_ne!(panel_bounds(&driver.state().app, "lay-1", 0)?, original_bounds);
     inline_edit_widget(&mut driver, "canvas.layout_panel.2", "Updated note", "Enter")?;
@@ -1628,7 +1618,7 @@ fn layout_grid_round_trip_restores_reflow_bounds_and_keeps_intervening_edits() -
 fn frame_preset_switch_clears_an_unused_default_y2_and_preserves_a_bound_axis() -> TestRes {
     let app = make_xy_two_graph_layout_app()?;
     let gid = SheetId::new("g-1");
-    let mut driver = make_merge_driver(app, 1440.0, 1100.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 1100.0);
     open_graph_inspector_human(&mut driver, &gid, "axes")?;
     let dual_y = "inspector.graph.frame.DualYSecondaryRight";
     let open_l = "inspector.graph.frame.OpenL";
@@ -1775,7 +1765,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
     let mut app = make_xy_two_graph_layout_app()?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "lay-1" }))?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1440.0, 1100.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 1100.0);
     let b_before = panel_bounds(&driver.state().app, "lay-1", 0)?;
     driver.click_widget_id("inspector.layout.margin.inc")?;
     driver.advance_time(0.6);
@@ -1819,7 +1809,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
     (col_app.nav.welcome.open, col_app.nav.inspector_open) = (false, true);
     col_app.egui_views.trailing_collapsed_rail = false;
     col_app.sync_views();
-    let mut col_drv = make_merge_driver(col_app, 1280.0, 760.0);
+    let mut col_drv = ShellFixture::merge_driver_at(col_app, 1280.0, 760.0);
     col_drv.click_widget_id("inspector.table.decimals.inc")?;
     assert_eq!(widget_value(&col_drv, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23"));
     assert_eq!(widget_value(&col_drv, "grid.cell.1.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("0.00"));
@@ -1844,7 +1834,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-xy" }))?;
     app.grid.tool.active = Some(GridCellCoord::new(0, 0, 0));
     app.sync_views();
-    let mut drv = make_merge_driver(app, 1280.0, 760.0);
+    let mut drv = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     for wid in ["grid.x_title.0", "grid.col_title.0", "grid.row_title.0"] {
         assert!(!widget_enabled(&drv, wid)?, "`{wid}` must be disabled when frozen");
     }
@@ -1885,7 +1875,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     (mv_app.nav.welcome.open, mv_app.nav.inspector_open) = (false, true);
     mv_app.grid.select_single_for_sheet(&SheetId::new("ds-mv"), GridCellCoord::new(0, 0, 0));
     mv_app.sync_views();
-    let mut frozen_mv = make_merge_driver(mv_app.clone(), 1280.0, 960.0);
+    let mut frozen_mv = ShellFixture::merge_driver_at(mv_app.clone(), 1280.0, 960.0);
     for wid in ["inspector.mv.apply_formula", "inspector.mv.insert_var.0", "inspector.mv.fn.0"] {
         assert!(!widget_enabled(&frozen_mv, wid)?, "`{wid}` disabled when frozen");
     }
@@ -1897,7 +1887,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
         Ok(())
     })?;
     mv_app.sync_views();
-    let mut linked = make_merge_driver(mv_app, 1280.0, 800.0);
+    let mut linked = ShellFixture::merge_driver_at(mv_app, 1280.0, 800.0);
     linked.press_key("F2", KeyModifiers::default())?;
     assert!(linked.state().views.column_grid.inline_edit.is_none() && linked.state().views.column_grid.active_link_popover.is_some());
     linked.press_key("Escape", KeyModifiers::default())?;
@@ -1946,7 +1936,7 @@ fn fa_sec17_06_survival_codes_validated_and_parts_dead_checkbox_removed() -> Tes
     ] {
         assert!(app.execute_command("sheet.createData", bad).is_err());
     }
-    let mut drv = make_merge_driver(UiApp::new(), 1200.0, 800.0);
+    let mut drv = ShellFixture::merge_driver_at(UiApp::new(), 1200.0, 800.0);
     click_seq(&mut drv, &["welcome.arch.additional_toggle", "welcome.arch.parts_of_whole"])?;
     assert!(!has_widget(&drv, "welcome.pow.check_total"));
     click_seq(&mut drv, &["welcome.arch.survival", "welcome.survival.event_code.inc", "welcome.survival.censored_code.dec", "welcome.btn.create"])?;
@@ -2059,7 +2049,7 @@ fn fa_sec17_08_drill_back_checks_source_sheet_and_emits_structured_points() -> T
     app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-other"), row: 0, col: 1, subcol: 2 });
     app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
-    assert!(!widget_enabled(&make_merge_driver(app.clone(), 1200.0, 800.0), "inspector.drill_back.format_point")?);
+    assert!(!widget_enabled(&ShellFixture::merge_driver_at(app.clone(), 1200.0, 800.0), "inspector.drill_back.format_point")?);
     app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-1"), row: 0, col: 1, subcol: 2 });
     app.sync_views();
     let intents = click_trailing_studio_panel(&app, GraphStudioTab::Data, None, "inspector.drill_back.format_point")?;
@@ -2085,7 +2075,7 @@ fn fa_sec17_09_popovers_discard_retry_and_meta_toggle() -> TestRes {
     )?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-mv" }))?;
     app.sync_views();
-    let mut drv = make_merge_driver(app.clone(), 1200.0, 760.0);
+    let mut drv = ShellFixture::merge_driver_at(app.clone(), 1200.0, 760.0);
     drv.click_widget_id("mv_formula.role_badge.0")?;
     assert!(has_widget(&drv, "mv_formula.role_opt.0.continuous"));
     drv.click_at_button(pos2(1180.0, 740.0), PointerButton::Primary, KeyModifiers::default())?;
@@ -2135,7 +2125,7 @@ fn fa_sec17_10_trailing_studio_shortcut_follows_app_shortcuts() -> TestRes {
     let mut app = make_xy_two_graph_layout_app()?;
     ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": "ui.inspector.toggle", "combo": "Ctrl+Shift+U" }))?;
     app.sync_views();
-    let mut drv = make_merge_driver(app, 1280.0, 800.0);
+    let mut drv = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     assert!(has_widget(&drv, "inspector.collapse_rail"));
     drv.press_egui_key(Key::I, Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE });
     assert!(has_widget(&drv, "inspector.collapse_rail"));
@@ -2204,7 +2194,7 @@ fn fa_sec17_11_polish_headers_date_validation_mv_roles_and_template_error() -> T
     (info_app.nav.welcome.open, info_app.nav.inspector_open) = (false, true);
     info_app.egui_views.trailing_collapsed_rail = false;
     info_app.sync_views();
-    let mut info_drv = make_merge_driver(info_app, 1200.0, 800.0);
+    let mut info_drv = ShellFixture::merge_driver_at(info_app, 1200.0, 800.0);
     info_drv.state_mut().views.trailing_studio.info_selected_constant = Some(String::from("startdate"));
     info_drv.run_settled();
     assert!(has_widget(&info_drv, "inspector.info.const.0"));
@@ -3616,7 +3606,7 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(1)), vec![json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 1 })]);
     app.grid.clear_selection();
 
-    let driver = make_merge_driver(app, 1280.0, 760.0);
+    let driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     assert_eq!(widget_value(&driver, "grid.xcell.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("2.5"));
     assert_eq!(widget_value(&driver, "grid.cell.0.0.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.200"));
     assert_eq!(widget_value(&driver, "grid.cell.0.1.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23456"));
