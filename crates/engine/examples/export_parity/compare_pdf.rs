@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use curvebook_platform::process::ProcessCommand;
 use flate2::read::ZlibDecoder;
 
 use super::compare_raster::compare_rgba_images_with_mae;
@@ -386,13 +386,16 @@ fn compare_content_streams(
 }
 
 fn tool_available(tool: &str) -> bool {
-    Command::new(tool).arg("-v").output().is_ok()
+    ProcessCommand::new(tool).arg("-v").run().is_ok()
 }
 
 fn run_pdftotext(pdf_path: &Path) -> Result<String, String> {
-    let out =
-        Command::new("pdftotext").arg(pdf_path).arg("-").output().map_err(|e| format!("failed to run pdftotext on {}: {e}", pdf_path.display()))?;
-    if !out.status.success() {
+    let out = ProcessCommand::new("pdftotext")
+        .arg(pdf_path.to_string_lossy())
+        .arg("-")
+        .run()
+        .map_err(|e| format!("failed to run pdftotext on {}: {e}", pdf_path.display()))?;
+    if !out.success {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("pdftotext failed on {}: {stderr}", pdf_path.display()));
     }
@@ -408,15 +411,15 @@ fn make_temp_dir(prefix: &str) -> Result<PathBuf, String> {
 
 fn render_pdf_with_pdftoppm(pdf_path: &Path, out_dir: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
     let out_prefix = out_dir.join(prefix);
-    let out = Command::new("pdftoppm")
+    let out = ProcessCommand::new("pdftoppm")
         .arg("-png")
         .arg("-r")
         .arg("150")
-        .arg(pdf_path)
-        .arg(&out_prefix)
-        .output()
+        .arg(pdf_path.to_string_lossy())
+        .arg(out_prefix.to_string_lossy())
+        .run()
         .map_err(|e| format!("failed to run pdftoppm on {}: {e}", pdf_path.display()))?;
-    if !out.status.success() {
+    if !out.success {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("pdftoppm failed on {}: {stderr}", pdf_path.display()));
     }
