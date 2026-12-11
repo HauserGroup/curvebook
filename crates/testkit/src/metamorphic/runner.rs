@@ -790,7 +790,9 @@ fn check_ci_pvalue_agreement(sheet: &ResultSheet, violations: &mut Vec<Coherence
 
 fn two_group_exact_dual_null(method: TwoGroupMethod) -> Option<f64> {
     match method {
-        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT => Some(0.0),
+        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => {
+            Some(0.0)
+        }
         TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => Some(1.0),
         TwoGroupMethod::OneSampleT { hypothetical } => Some(hypothetical),
         TwoGroupMethod::OneSampleRatioT { .. } => Some(1.0),

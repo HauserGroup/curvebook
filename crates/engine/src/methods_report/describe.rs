@@ -376,8 +376,28 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
             )
         }
     });
+    let trimmed_note = if s.visible_metrics.trimmed_mean {
+        let up_to_date = res.is_computed_up_to_date();
+        let trim_prop = if up_to_date {
+            res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
+        } else {
+            s.trim_proportion
+        };
+        let trim_pct = format_exact_float(trim_prop * 100.0);
+        let counts: Vec<String> = if up_to_date {
+            res.scalars.iter().filter(|sc| sc.key == "TrimmedPerTail").map(|sc| format!("{} per tail", sc.value.round() as usize)).collect()
+        } else {
+            Vec::new()
+        };
+        let counts_clause = if counts.is_empty() { String::new() } else { format!(" ({} trimmed across groups)", counts.join(", ")) };
+        format!(
+            " Symmetric {trim_pct}% trimmed means{counts_clause}, Winsorized variances, and Tukey-McLaughlin (1963) standard errors of the trimmed mean were also computed."
+        )
+    } else {
+        String::new()
+    };
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{quant_note}{pct_note}{robust_spread_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
+        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

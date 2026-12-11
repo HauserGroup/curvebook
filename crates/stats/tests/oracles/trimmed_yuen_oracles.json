@@ -1,0 +1,557 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/trimmed_yuen_oracles.py",
+  "notes": "Independent SciPy 1.18.1 (trim_mean, ttest_ind(equal_var=False, trim=...), winsorize) and 50-digit mpmath published-formula oracles for R26.13 trimmed means, unpaired/paired Yuen tests, and Wilcox (2017) heteroscedastic trimmed-means one-way ANOVA.",
+  "cases": [
+    {
+      "id": "column_trimmed_mean_20pct",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.trim_mean(x, 0.20), scipy.stats.mstats.winsorize(x, limits=(0.20, 0.20)), Tukey & McLaughlin (1963) SE",
+      "inputs": {
+        "x": [
+          1.2,
+          2.3,
+          2.9,
+          3.1,
+          3.5,
+          4.0,
+          4.2,
+          4.8,
+          5.1,
+          18.5
+        ],
+        "trim_proportion": 0.2
+      },
+      "assertions": [
+        {
+          "name": "trimmed_mean",
+          "expected": 3.75,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "winsorized_variance",
+          "expected": 0.68988888888888888,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "winsorized_sd",
+          "expected": 0.83059550256962555,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "trimmed_se",
+          "expected": 0.45493589291972408,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 2.5805500572815698,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 4.9194499427184297,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "yuen_unpaired_20pct_scipy",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.ttest_ind(a, b, equal_var=False, trim=0.20)",
+      "inputs": {
+        "a": [
+          1.2,
+          2.3,
+          2.9,
+          3.1,
+          3.5,
+          4.0,
+          4.2,
+          4.8,
+          5.1,
+          18.5
+        ],
+        "b": [
+          2.0,
+          2.5,
+          3.0,
+          3.2,
+          3.8,
+          4.1,
+          4.5,
+          5.0,
+          6.2,
+          7.0,
+          25.0,
+          30.0
+        ],
+        "trim_proportion": 0.2
+      },
+      "assertions": [
+        {
+          "name": "t_statistic",
+          "expected": -0.98246905222663239,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "df",
+          "expected": 11.102595898181907,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "p_two_sided",
+          "expected": 0.34679387159044373,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "p_greater",
+          "expected": 0.82660306420477814,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "p_less",
+          "expected": 0.17339693579522186,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": -2.7520755060649424,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 1.0520755060649434,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "yuen_unpaired_0pct_matches_welch",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.ttest_ind(a, b, equal_var=False, trim=0.0)",
+      "inputs": {
+        "a": [
+          1.2,
+          2.3,
+          2.9,
+          3.1,
+          3.5,
+          4.0,
+          4.2,
+          4.8,
+          5.1,
+          18.5
+        ],
+        "b": [
+          2.0,
+          2.5,
+          3.0,
+          3.2,
+          3.8,
+          4.1,
+          4.5,
+          5.0,
+          6.2,
+          7.0,
+          25.0,
+          30.0
+        ],
+        "trim_proportion": 0.0
+      },
+      "assertions": [
+        {
+          "name": "t_statistic",
+          "expected": -0.99113829244445839,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "df",
+          "expected": 17.238449619205614,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "p_two_sided",
+          "expected": 0.3353272929856313,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": -9.5825340819345097,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 3.4525340819345089,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "yuen_paired_within_pair_diff_20pct",
+      "kind": "exact",
+      "source": "Wilcox (2017) §5.9 / Tukey & McLaughlin (1963) evaluated in 50-digit mpmath",
+      "inputs": {
+        "x": [
+          10.2,
+          12.1,
+          11.5,
+          13.0,
+          14.2,
+          15.1,
+          16.0,
+          17.5,
+          18.2,
+          45.0
+        ],
+        "y": [
+          9.5,
+          11.0,
+          10.8,
+          12.2,
+          13.0,
+          14.0,
+          14.2,
+          15.5,
+          16.1,
+          17.0
+        ],
+        "trim_proportion": 0.2
+      },
+      "assertions": [
+        {
+          "name": "estimate",
+          "expected": 1.3333333333333333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_estimate",
+          "expected": 0.29005746557076123,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_statistic",
+          "expected": 4.5967902626111128,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "df",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "p_two_sided",
+          "expected": 0.0058573665391390478,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 0.58771688104642861,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 2.0789497856202379,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "yuen_paired_marginal_trimmed_means_20pct",
+      "kind": "exact",
+      "source": "Wilcox (2017) §5.9.1 marginal trimmed-mean difference (yuend formula) evaluated in 50-digit mpmath",
+      "inputs": {
+        "x": [
+          10.2,
+          12.1,
+          11.5,
+          13.0,
+          14.2,
+          15.1,
+          16.0,
+          17.5,
+          18.2,
+          45.0
+        ],
+        "y": [
+          9.5,
+          11.0,
+          10.8,
+          12.2,
+          13.0,
+          14.0,
+          14.2,
+          15.5,
+          16.1,
+          17.0
+        ],
+        "trim_proportion": 0.2
+      },
+      "assertions": [
+        {
+          "name": "estimate",
+          "expected": 1.3333333333333333,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "se_estimate",
+          "expected": 0.25794056162870804,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "t_statistic",
+          "expected": 5.1691495316374354,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "df",
+          "expected": 5,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "p_two_sided",
+          "expected": 0.0035574091098540131,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": 0.67027601093674682,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 1.9963906557299198,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "trimmed_means_one_way_anova_20pct",
+      "kind": "exact",
+      "source": "Wilcox (2017) §7.1 heteroscedastic one-way ANOVA on trimmed means (t1way formula) evaluated in 50-digit mpmath",
+      "inputs": {
+        "g1": [
+          1.0,
+          2.0,
+          2.5,
+          3.0,
+          3.2,
+          3.8,
+          4.0,
+          4.5,
+          5.0,
+          22.0
+        ],
+        "g2": [
+          3.1,
+          3.5,
+          4.0,
+          4.4,
+          4.9,
+          5.2,
+          5.8,
+          6.1,
+          6.9,
+          7.5,
+          35.0
+        ],
+        "g3": [
+          5.0,
+          5.5,
+          6.0,
+          6.8,
+          7.2,
+          7.9,
+          8.5,
+          9.0,
+          9.8,
+          10.5,
+          11.2,
+          50.0
+        ],
+        "trim_proportion": 0.2
+      },
+      "assertions": [
+        {
+          "name": "f_statistic",
+          "expected": 12.343300287437904,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "df1",
+          "expected": 2,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "df2",
+          "expected": 11.940473462305214,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.0012410923898732457,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "grand_weighted_trimmed_mean",
+          "expected": 4.9000093518220407,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        }
+      ]
+    }
+  ],
+  "versions": {
+    "mpmath": "1.4.1",
+    "numpy": "2.5.5",
+    "python": "3.13.14",
+    "scipy": "1.18.1"
+  }
+}

@@ -270,6 +270,8 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
         | TwoGroupMethod::RatioPairedT
         | TwoGroupMethod::LognormalUnpairedT
         | TwoGroupMethod::LognormalWelchT
+        | TwoGroupMethod::YuenT
+        | TwoGroupMethod::PairedYuenT
         | TwoGroupMethod::MannWhitneyU
         | TwoGroupMethod::WilcoxonSignedRank
         | TwoGroupMethod::PairedSignTest => match t.effective_alternative() {
@@ -300,6 +302,8 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
         TwoGroupMethod::OneSampleRatioT { .. } => "One-sample ratio t-test",
         TwoGroupMethod::LognormalWelchT => "Lognormal Welch t-test",
         TwoGroupMethod::ShiftFunction => "Doksum shift function (deciles)",
+        TwoGroupMethod::YuenT => "Yuen's trimmed-mean t-test",
+        TwoGroupMethod::PairedYuenT => "Paired Yuen trimmed-mean t-test",
     };
     let tost_suffix = if t.equivalence.is_some() && curvebook_stats::two_group::two_group_method_supports_tost(t.method) { " + TOST" } else { "" };
     let boot = match t.bootstrap_ci {

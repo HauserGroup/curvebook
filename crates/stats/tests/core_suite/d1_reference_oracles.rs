@@ -339,6 +339,7 @@ fn oracle_descriptive_type6_percentiles_visibility_and_precision_validation() {
         skewness_kurtosis: false,
         sum: false,
         robust_spread: false,
+        trimmed_mean: false,
     };
     assert_eq!(none_vis.hidden_count(), 12);
     let res_min = run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec { visible_metrics: none_vis, ..Default::default() })).unwrap();

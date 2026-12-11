@@ -22,9 +22,10 @@ mod sheet;
 mod wilcoxon;
 
 pub use moments::{
-    DescriptiveSummary, MedianCi, NormalityBatteryResult, NormalityTestOutcome, PooledSummaryResult, PreferredDistribution, anderson_darling,
-    dagostino_pearson_k2, exact_binomial_median_ci, lilliefors_ks, normality_battery, qq_expected_quantiles, shapiro_wilk, summarize_column,
-    summarize_column_with_options, summarize_pre_summarized_points,
+    DescriptiveSummary, MedianCi, NormalityBatteryResult, NormalityTestOutcome, PooledSummaryResult, PreferredDistribution, TrimmedMeanSummary,
+    anderson_darling, dagostino_pearson_k2, exact_binomial_median_ci, lilliefors_ks, normality_battery, qq_expected_quantiles, shapiro_wilk,
+    summarize_column, summarize_column_with_options, summarize_pre_summarized_points, summarize_trimmed_mean, trimmed_count_per_tail,
+    validate_trim_proportion,
 };
 pub use outliers::{GrubbsResult, OutlierFlag, RoutResult, grubbs_outliers, rout_outliers};
 pub use robust_spread::{

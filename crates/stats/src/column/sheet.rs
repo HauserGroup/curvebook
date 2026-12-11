@@ -32,7 +32,7 @@ use crate::error::StatsError;
 
 use super::moments::{
     DescriptiveSummary, NormalityBatteryResult, NormalityTestOutcome, normality_battery, qq_expected_quantiles, summarize_column_with_options,
-    summarize_pre_summarized_points,
+    summarize_pre_summarized_points, summarize_trimmed_mean, validate_trim_proportion,
 };
 use super::outliers::{grubbs_outliers, rout_outliers};
 use super::wilcoxon::{one_sample_t_test, one_sample_wilcoxon};
@@ -475,26 +475,28 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         Ok(res)
     };
     if !pooled_series.is_empty() {
-        if desc.normality_only || desc.bootstrap_ci.is_some() {
+        if desc.normality_only || desc.bootstrap_ci.is_some() || desc.visible_metrics.trimmed_mean {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_pooled_descriptive_sheet(&mut res, &pooled_series, conf, desc, p_fmt)?;
         return finalize(res, pooled_series.iter().map(|p| p.points.len()).sum());
     }
     if !no_n_series.is_empty() {
-        if desc.normality_only || desc.bootstrap_ci.is_some() {
+        if desc.normality_only || desc.bootstrap_ci.is_some() || desc.visible_metrics.trimmed_mean {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_spread_only_descriptive_sheet(&mut res, &no_n_series, desc)?;
         return finalize(res, no_n_series.iter().map(|s| s.rows.len()).sum());
     }
     if !interval_series.is_empty() {
-        if desc.normality_only || desc.bootstrap_ci.is_some() {
+        if desc.normality_only || desc.bootstrap_ci.is_some() || desc.visible_metrics.trimmed_mean {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_interval_summary_descriptive_sheet(&mut res, &interval_series, desc)?;
         return finalize(res, interval_series.iter().map(|s| s.rows.len()).sum());
     }
+
+    validate_trim_proportion(desc.trim_proportion)?;
 
     let mut summaries = Vec::with_capacity(raw_series.len());
     for series in &raw_series {
@@ -506,6 +508,9 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
             desc.custom_upper_percentile,
             desc.quantile_estimator,
         )?;
+        if !desc.normality_only && desc.visible_metrics.trimmed_mean {
+            s.trimmed_mean_summary = Some(summarize_trimmed_mean(&series.values, desc.trim_proportion, conf)?);
+        }
         if !desc.normality_only
             && let Some(boot_spec) = desc.bootstrap_ci
         {
@@ -527,7 +532,14 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         summaries.push(s);
     }
     if !desc.normality_only {
-        res.tabs.push(build_descriptive_tab(&summaries, conf, &desc.visible_metrics, desc.bootstrap_ci, desc.quantile_estimator));
+        res.tabs.push(build_descriptive_tab(
+            &summaries,
+            conf,
+            &desc.visible_metrics,
+            desc.bootstrap_ci,
+            desc.quantile_estimator,
+            desc.trim_proportion,
+        ));
     }
 
     for (series, s) in raw_series.iter().zip(&summaries) {
@@ -548,6 +560,15 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
                 push_scalar(&mut res, "MadScaled", ds_idx, rs.mad_scaled);
                 push_opt_scalar(&mut res, "RobustSn", ds_idx, rs.sn);
                 push_opt_scalar(&mut res, "RobustQn", ds_idx, rs.qn);
+            }
+            if let Some(tm) = s.trimmed_mean_summary {
+                push_scalar(&mut res, "TrimmedMean", ds_idx, tm.trimmed_mean);
+                push_opt_scalar(&mut res, "WinsorizedVariance", ds_idx, tm.winsorized_variance);
+                push_opt_scalar(&mut res, "WinsorizedSD", ds_idx, tm.winsorized_sd);
+                push_opt_scalar(&mut res, "TrimmedMeanSE", ds_idx, tm.trimmed_se);
+                push_scalar(&mut res, "TrimmedPerTail", ds_idx, tm.trimmed_per_tail as f64);
+                push_scalar(&mut res, "TrimmedEffectiveN", ds_idx, tm.effective_n as f64);
+                push_scalar(&mut res, "TrimProportion", ds_idx, tm.trim_proportion);
             }
             if let Some(boot) = s.median_bootstrap_ci {
                 push_scalar(&mut res, "BootstrapMedianLower", ds_idx, boot.lower);
@@ -1269,6 +1290,7 @@ fn build_descriptive_tab(
     visible: &DescriptiveMetricVisibility,
     bootstrap_ci: Option<BootstrapCiSpec>,
     quantile_estimator: QuantileEstimator,
+    trim_proportion: f64,
 ) -> ResultTab {
     let custom_pair = summaries.iter().find_map(|s| match (s.custom_lower_percentile, s.custom_upper_percentile) {
         (Some((p_lo, _)), Some((p_hi, _))) => Some((p_lo, p_hi)),
@@ -1310,6 +1332,37 @@ fn build_descriptive_tab(
     }
     if visible.ci_of_mean {
         tab.push_row(format!("{pct}% CI of Mean"), summaries.iter().map(|s| opt_ci_cell(s.mean_ci)));
+    }
+    if visible.trimmed_mean {
+        let trim_pct = trim_proportion * 100.0;
+        tab.push_row(
+            format!("Trimmed mean ({trim_pct:.0}% per tail)"),
+            summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.map(|t| t.trimmed_mean))),
+        )
+        .push_row("Winsorized variance", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.winsorized_variance))))
+        .push_row("Winsorized SD", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.winsorized_sd))))
+        .push_row("Std. Error of Trimmed mean", summaries.iter().map(|s| opt_num_cell(s.trimmed_mean_summary.and_then(|t| t.trimmed_se))))
+        .push_row(
+            format!("{pct}% CI of Trimmed mean"),
+            summaries.iter().map(|s| opt_ci_cell(s.trimmed_mean_summary.and_then(|t| t.trimmed_mean_ci))),
+        )
+        .push_row(
+            "Values trimmed per tail",
+            summaries.iter().map(|s| match s.trimmed_mean_summary {
+                Some(t) => count_cell(t.trimmed_per_tail),
+                None => opt_num_cell(None),
+            }),
+        )
+        .push_row(
+            "Effective N (after trimming)",
+            summaries.iter().map(|s| match s.trimmed_mean_summary {
+                Some(t) => count_cell(t.effective_n),
+                None => opt_num_cell(None),
+            }),
+        )
+        .push_footnote(format!(
+            "Trimmed mean trims {trim_pct:.1}% (g = floor({trim_proportion:.4} * n)) from each tail; Winsorized variance and SE of the trimmed mean follow Tukey & McLaughlin (1963) and Wilcox (2017, §3.3)."
+        ));
     }
     if visible.ci_of_median {
         tab.push_row(format!("{pct}% CI of Median"), summaries.iter().map(|s| opt_ci_cell(s.median_ci.map(|m| (m.lower, m.upper)))))

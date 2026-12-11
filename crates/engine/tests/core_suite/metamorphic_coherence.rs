@@ -174,8 +174,8 @@ fn build_xy_replicates(id: &str, xs: &[f64], reps: &[&[f64]]) -> DataSheet {
 fn metamorphic_applicability_table_exhaustively_covers_all_kinds_and_core_enums() {
     assert_eq!(verify_applicability_table_exhaustiveness(), Ok(()));
     assert_eq!(AnalysisKindId::ALL.len(), 33);
-    assert_eq!(ALL_TWO_GROUP_METHODS.len(), 15);
-    assert_eq!(ALL_ONE_WAY_METHODS.len(), 8);
+    assert_eq!(ALL_TWO_GROUP_METHODS.len(), 17);
+    assert_eq!(ALL_ONE_WAY_METHODS.len(), 9);
     assert_eq!(ALL_CONTINGENCY_METHODS.len(), 9);
     assert_eq!(ALL_CORRELATION_METHODS.len(), 3);
     assert!(KEY_NONLINEAR_EQUATIONS.contains(&"polynomial_2"));

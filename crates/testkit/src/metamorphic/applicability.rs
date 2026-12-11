@@ -158,11 +158,13 @@ pub const fn two_group_sub_method_key(method: TwoGroupMethod) -> &'static str {
         TwoGroupMethod::OneSampleRatioT { .. } => "one_sample_ratio_t",
         TwoGroupMethod::LognormalWelchT => "lognormal_welch_t",
         TwoGroupMethod::ShiftFunction => "shift_function",
+        TwoGroupMethod::YuenT => "yuen_t",
+        TwoGroupMethod::PairedYuenT => "paired_yuen_t",
     }
 }
 
 /// Complete list of representative [`TwoGroupMethod`] variants for exhaustiveness checks.
-pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 15] = [
+pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 17] = [
     TwoGroupMethod::UnpairedT,
     TwoGroupMethod::WelchT,
     TwoGroupMethod::PairedT,
@@ -178,6 +180,8 @@ pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 15] = [
     TwoGroupMethod::OneSampleRatioT { hypothetical: 10.0 },
     TwoGroupMethod::LognormalWelchT,
     TwoGroupMethod::ShiftFunction,
+    TwoGroupMethod::YuenT,
+    TwoGroupMethod::PairedYuenT,
 ];
 
 /// Exhaustive canonical sub-method key for every [`OneWayMethod`] variant.
@@ -192,11 +196,12 @@ pub const fn one_way_sub_method_key(method: OneWayMethod) -> &'static str {
         OneWayMethod::LognormalOrdinary => "lognormal_ordinary",
         OneWayMethod::LognormalWelchBf => "lognormal_welch_bf",
         OneWayMethod::LognormalRepeatedMeasures { .. } => "lognormal_repeated_measures",
+        OneWayMethod::TrimmedMeansAnova => "trimmed_means_anova",
     }
 }
 
 /// Complete list of representative [`OneWayMethod`] variants for exhaustiveness checks.
-pub const ALL_ONE_WAY_METHODS: [OneWayMethod; 8] = [
+pub const ALL_ONE_WAY_METHODS: [OneWayMethod; 9] = [
     OneWayMethod::OrdinaryAnova,
     OneWayMethod::BrownForsytheAndWelch,
     OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
@@ -205,6 +210,7 @@ pub const ALL_ONE_WAY_METHODS: [OneWayMethod; 8] = [
     OneWayMethod::LognormalOrdinary,
     OneWayMethod::LognormalWelchBf,
     OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false },
+    OneWayMethod::TrimmedMeansAnova,
 ];
 
 /// Exhaustive canonical sub-method key for every [`ContingencyMethod`] variant.
@@ -306,7 +312,9 @@ pub const APPLICABILITY_TABLE: &[ApplicabilityRow] = &[
     row(AnalysisKindId::TwoGroupComparison, "paired_sign_test", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::TwoGroupComparison, "one_sample_ratio_t", NA_POS_Y, APP, NA_NO_X, APP, NA_ONE_GRP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::TwoGroupComparison, "shift_function", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
-    // --- OneWayAnova (all 8 OneWayMethod variants + AR(1) REML scenario) ---
+    row(AnalysisKindId::TwoGroupComparison, "yuen_t", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
+    row(AnalysisKindId::TwoGroupComparison, "paired_yuen_t", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
+    // --- OneWayAnova (all 9 OneWayMethod variants + AR(1) REML scenario) ---
     row(AnalysisKindId::OneWayAnova, "ordinary_anova", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP),
     row(AnalysisKindId::OneWayAnova, "brown_forsythe_and_welch", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP),
     row(AnalysisKindId::OneWayAnova, "repeated_measures", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
@@ -316,6 +324,7 @@ pub const APPLICABILITY_TABLE: &[ApplicabilityRow] = &[
     row(AnalysisKindId::OneWayAnova, "lognormal_ordinary", NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::OneWayAnova, "lognormal_welch_bf", NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::OneWayAnova, "lognormal_repeated_measures", NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
+    row(AnalysisKindId::OneWayAnova, "trimmed_means_anova", APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     // --- Contingency (all 9 ContingencyMethod variants) ---
     row(AnalysisKindId::Contingency, "pearson_chi_square", NA_COUNTS, NA_COUNTS, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),
     row(AnalysisKindId::Contingency, "likelihood_ratio_g2", NA_COUNTS, NA_COUNTS, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N),

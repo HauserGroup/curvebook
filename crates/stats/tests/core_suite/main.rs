@@ -37,4 +37,5 @@ mod seeded_stats;
 mod stats_v9_no_n_modes;
 mod summary_mode_matrix_oracles;
 mod survival;
+mod trimmed_yuen;
 mod two_group_and_nonparametric;

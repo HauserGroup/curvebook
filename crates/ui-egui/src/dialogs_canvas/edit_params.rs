@@ -80,7 +80,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::OneSampleRatioT { .. } => {
                 self.saved_one_sample_ratio = true;
             }
-            TwoGroupMethod::OneSampleWilcoxon { .. } => {}
+            TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => {}
         }
     }
 
@@ -695,7 +695,7 @@ impl EditAnalysisParametersState {
                         self.saved_rm_geisser_greenhouse = geisser_greenhouse;
                         self.saved_one_way_rm_lognormal = true;
                     }
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => {}
                 }
                 if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
                     self.saved_one_way_param_posthoc = spec.multiplicity.method;

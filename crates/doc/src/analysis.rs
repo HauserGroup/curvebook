@@ -184,6 +184,8 @@ impl AnalysisKind {
                 TwoGroupMethod::OneSampleRatioT { .. } => String::from("One-sample ratio t test"),
                 TwoGroupMethod::LognormalWelchT => String::from("Lognormal Welch's t test"),
                 TwoGroupMethod::ShiftFunction => String::from("Shift function (Doksum)"),
+                TwoGroupMethod::YuenT => String::from("Yuen's trimmed-mean t test"),
+                TwoGroupMethod::PairedYuenT => String::from("Paired Yuen trimmed-mean t test"),
             },
             Self::BlandAltman(_) => String::from("Bland-Altman method comparison"),
             Self::MultipleRowTTests(s) => match (s.nonparametric, s.paired, s.lognormal_mode) {
@@ -205,6 +207,7 @@ impl AnalysisKind {
                 OneWayMethod::LognormalOrdinary => String::from("Lognormal one-way ANOVA"),
                 OneWayMethod::LognormalWelchBf => String::from("Lognormal Brown-Forsythe and Welch ANOVA"),
                 OneWayMethod::LognormalRepeatedMeasures { .. } => String::from("Lognormal RM one-way ANOVA"),
+                OneWayMethod::TrimmedMeansAnova => String::from("Trimmed-means one-way ANOVA"),
             },
             Self::FactorialAnova(s) => {
                 if !s.multifactor_columns.is_empty() {

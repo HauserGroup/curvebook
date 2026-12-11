@@ -71,10 +71,15 @@ pub(crate) struct AnalysisStatsExtrasSchema {
     normality_only: Option<bool>,
     /// Emit normal and lognormal Q-Q coordinate tabs.
     emit_qq_tabs: Option<bool>,
-    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`, `robust_spread`).
+    /// Per-metric visibility toggles for Descriptive Statistics (`min_max_range`, `quartiles`, `mean_sd_sem`, `ci_of_mean`, `ci_of_sd`, `ci_of_median`, `cv_percent`, `geometric_mean`, `harmonic_mean`, `quadratic_mean`, `skewness_kurtosis`, `sum`, `robust_spread`, `trimmed_mean`).
     visible_metrics: Option<Value>,
     /// Sample quantile estimator for Descriptive Statistics (`hyndman_fan_type6` default or `harrell_davis`).
     quantile_estimator: Option<String>,
+    /// Proportion trimmed from each tail in `[0.0, 0.5)` for trimmed-mean descriptive stats, Yuen's test, and trimmed-means one-way ANOVA (default `0.20`).
+    #[schemars(range(min = 0.0, max = 0.4999))]
+    trim_proportion: Option<f64>,
+    /// Target population estimand for paired Yuen's test (`within_pair_differences` or `marginal_trimmed_means`).
+    paired_trimmed_estimand: Option<String>,
     /// Displayed significant-digit precision (1..=15) for Descriptive Statistics tables.
     #[schemars(range(min = 1, max = 15))]
     significant_digits: Option<u8>,
@@ -564,6 +569,9 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
             }
         }
         AnalysisKind::DescriptiveStats(desc) => {
+            if !desc.trim_proportion.is_finite() || !(0.0..0.5).contains(&desc.trim_proportion) {
+                return Err(bad_input(format!("DescriptiveStats `trim_proportion` ({}) must be finite and lie in [0.0, 0.5)", desc.trim_proportion)));
+            }
             if let Some(d) = desc.significant_digits
                 && !(1..=15).contains(&d)
             {
@@ -670,6 +678,9 @@ pub(super) fn apply_descriptive_overrides(kind: &mut AnalysisKind, norm: &Value)
     match kind {
         AnalysisKind::DescriptiveStats(spec) => {
             apply_enum_field(norm, "quantile_estimator", &mut spec.quantile_estimator, "DescriptiveStats `quantile_estimator`")?;
+            if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
+                spec.trim_proportion = tp;
+            }
             if let Some(boot) = spec.bootstrap_ci {
                 validate_bootstrap_ci_spec(boot)?;
             }

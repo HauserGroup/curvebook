@@ -43,7 +43,8 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
     match kind {
         AnalysisKind::Transform(transform) => transform_first_non_finite_float(transform),
         AnalysisKind::DescriptiveStats(d) => non_finite_opt(d.custom_upper_percentile, at("custom_upper_percentile"))
-            .or_else(|| non_finite_opt(d.hypothetical_value, at("hypothetical_value"))),
+            .or_else(|| non_finite_opt(d.hypothetical_value, at("hypothetical_value")))
+            .or_else(|| non_finite(d.trim_proportion, at("trim_proportion"))),
         AnalysisKind::OutlierDetection(o) => match o {
             OutlierSpec::Grubbs { alpha, .. } => non_finite(*alpha, at("outlier.alpha")),
             OutlierSpec::Rout { fdr_q_percent } => non_finite(*fdr_q_percent, at("outlier.fdr_q_percent")),
@@ -59,6 +60,8 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                 | TwoGroupMethod::RatioPairedT
                 | TwoGroupMethod::LognormalUnpairedT
                 | TwoGroupMethod::LognormalWelchT
+                | TwoGroupMethod::YuenT
+                | TwoGroupMethod::PairedYuenT
                 | TwoGroupMethod::MannWhitneyU
                 | TwoGroupMethod::BrunnerMunzel
                 | TwoGroupMethod::WilcoxonSignedRank
@@ -67,6 +70,7 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                 | TwoGroupMethod::ShiftFunction => None,
             };
             method_err
+                .or_else(|| non_finite(t.trim_proportion, at("trim_proportion")))
                 .or_else(|| {
                     t.equivalence
                         .and_then(|eq| non_finite(eq.lower, at("equivalence.lower")).or_else(|| non_finite(eq.upper, at("equivalence.upper"))))
@@ -74,7 +78,9 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                 .or_else(|| t.bayes_factor.and_then(|bf| non_finite(bf.prior_scale_r, at("bayes_factor.prior_scale_r"))))
         }
         AnalysisKind::MultipleRowTTests(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
-        AnalysisKind::OneWayAnova(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
+        AnalysisKind::OneWayAnova(s) => {
+            non_finite(s.multiplicity.threshold, at("multiplicity.threshold")).or_else(|| non_finite(s.trim_proportion, at("trim_proportion")))
+        }
         AnalysisKind::FactorialAnova(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
         AnalysisKind::NestedComparison(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
         AnalysisKind::Contingency(c) => c

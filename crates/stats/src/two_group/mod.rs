@@ -104,6 +104,7 @@ mod parametric;
 mod sheet;
 mod shift_function;
 mod variance;
+mod yuen;
 
 #[cfg(test)]
 mod tests;
@@ -138,3 +139,5 @@ pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, ru
 pub use shift_function::{SHIFT_FUNCTION_DECILES, ShiftFunctionDecile, ShiftFunctionResult, doksum_shift_function};
 pub(crate) use variance::levene_variance_core;
 pub use variance::{LeveneTestResult, VarianceFTestResult, f_test_variances, levene_variance_test};
+pub use yuen::{PairedYuenResult, UnpairedYuenResult, yuen_paired_test, yuen_unpaired_test};
+pub(crate) use yuen::{yuen_paired_estimate_and_se, yuen_unpaired_diff_and_se};
