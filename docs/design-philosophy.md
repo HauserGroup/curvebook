@@ -38,6 +38,8 @@ Some boundaries protect the meaning of what CurveBook produces. A bar chart incl
 
 For a consequential or surprising choice, record the decision, its reason and the strength of the evidence. Say what users can change, what the trade-off is and where they can see it. Cite research for the claim it supports. Name convention, familiarity or judgment when that is the basis. Routine spec rules can share a rationale at the level where the choice was made.
 
+Use the [source triage and reading notes](design-philosophy-sources.md) to record what a source supports and which decision it bears on.
+
 ## 3. Where we show our work
 
 - **At the decision.** Show the selected method or setting and the input or assumption that could change the choice. Keep the short explanation close to the control and make fuller detail easy to reach.
