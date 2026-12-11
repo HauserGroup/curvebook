@@ -54,7 +54,7 @@ flowchart LR
 - **`crates/stats/src/two_group/sheet.rs` & `crates/stats/src/regression.rs`:** Replace `ChecklistStatus::Pass` on non-rejecting normality/variance checks with `ChecklistStatus::Info`. Remove the `ChecklistStatus::Violated` variance-pretest gate on Student's *t* (`SPD5`); report factual spread summaries and state the concrete statistical consequence for *this* result (`SP3.3`) without naming a replacement test.
 
 #### PR 1.2: Compact Letter Display Explanations (`SPD6` — `SP7.4`)
-- **`crates/chart/src/column_grouped/brackets_cld.rs` & methods-report generator (`crates/stats`):** Emit a generated caption/legend/methods-report sentence whenever a compact letter display is active: *"Means sharing at least one letter are not significantly different by `<test>` at α = `<alpha>`."* (Piepho, 2018).
+- **`crates/chart/src/column_grouped/brackets_cld.rs` & methods-report generator (`crates/stats`):** Emit a generated caption/legend/methods-report sentence whenever a compact letter display is active: *"Means sharing at least one letter are not significantly different by `<test>` at α = `<alpha>`."* (Piepho, 2018; scoped under §4 to defining test-derived displays rather than declaring scientific conclusions).
 - **`docs/reference/glossary.md`:** Update the CLD definition to match `SP7.4`.
 
 #### PR 1.3: Power Tool Label & Planning-Only Wording (`SPD8` — `SP11.1`)
@@ -71,7 +71,7 @@ flowchart LR
 ### Phase 2 — Schema v13 Guard & New-Analysis Defaults (5 scoped PRs)
 
 #### PR 2.1: Schema v13 Backward-Reproducibility Guard (`SP4`, `SP8.1`)
-- **`crates/doc/src/error.rs`, `crates/doc/src/schema.rs`, migration path:** Bump `CURRENT_SCHEMA_VERSION` from `12` to `13`. On load of `schema_version <= 12`, explicitly populate `OrdinaryAnova`, `MultiplicityMethod::None`, `ErrorBarMetric::Sd`, and `TwoGroupMethod::UnpairedT` wherever omitted. Remove `skip_serializing_if = "is_default"` on statistical method, multiplicity, and error-bar fields so v13+ files always record the executed choice explicitly. Regenerate JSON schemas.
+- **`crates/doc/src/error.rs`, `crates/doc/src/schema.rs`, migration path:** Bump `CURRENT_SCHEMA_VERSION` from `12` to `13`. On load of `schema_version <= 12`, explicitly populate `OrdinaryAnova`, `MultiplicityMethod::None`, `ErrorBarMetric::Sd`, and `TwoGroupMethod::UnpairedT` wherever omitted. Remove `skip_serializing_if = "is_default"` on statistical method, multiplicity, and error-bar fields so v13+ files always record the executed choice explicitly—preserving exact reproducibility both when **reopening** saved output and when **rerunning** an unchanged analysis on the same data. Regenerate JSON schemas.
 
 #### PR 2.2: Welch's *t* & Welch's ANOVA Defaults (`SP4` — Q1)
 - **`crates/doc/src/analysis/biostats_anova.rs`, `crates/stats/src/anova/`, `crates/ui-egui`:** Add `OneWayMethod::WelchAnova` (pending Open Decision 1) and set new-analysis defaults to `TwoGroupMethod::WelchT` and `OneWayMethod::WelchAnova`. Label `UnpairedT` and `OrdinaryAnova` as assuming equal variances; add a `"Why this default?"` popover with a reviewer-ready sentence (`SP10`) and a details note on Welch's ANOVA limit for small skewed groups (`n < 50`; Delacre et al., 2019).
@@ -80,7 +80,7 @@ flowchart LR
 - **`crates/doc/src/analysis/multiplicity.rs`, `crates/ui-egui`, `crates/stats/src/anova/`:** Default new post-hoc families to `GamesHowell` (Welch ANOVA), `TukeyHsd` all-pairs / `Dunnett` vs-control (ordinary ANOVA), and `HolmBonferroni` (general families), keeping `None` (labelled + expected false positives) and `BenjaminiHochbergFdr` (*q* values) one click away.
 
 #### PR 2.4: Group Graph Default Error Bar (`SP2` — Q8 & Q9)
-- **`crates/doc/src/graph.rs`, `crates/chart/src/column_grouped/`, `docs/figure-design.md`:** Change new-graph default in `default_gdo_for_archetype` from `ErrorBarMetric::Sd` to `ErrorBarMetric::ConfidenceInterval95` overlaid on individual points. When a group has `n <= 3`, render individual points + mean/median mark with no error bar. Update `figure-design.md` `F4.1` and chart-suite golden tests.
+- **`crates/doc/src/graph.rs`, `crates/chart/src/column_grouped/`, `docs/figure-design.md`:** Change new-graph default in `default_gdo_for_archetype` from `ErrorBarMetric::Sd` to `ErrorBarMetric::ConfidenceInterval95` overlaid on individual points. For the **default** new-graph view only (never overriding explicit user-selected bars or altering saved figures), render individual points + mean/median mark with no error bar when a group has `n <= 3` (presentation threshold). Update `figure-design.md` `F4.1` and chart-suite golden tests.
 
 #### PR 2.5: Explicit Equivalence Bounds (`SPD9` — `SP3.5`)
 - **`crates/doc/src/analysis/biostats.rs`, `crates/ui-egui`, `crates/stats/src/two_group/`:** Add `reason: Option<String>` to `EquivalenceSpec` (carried into results and methods reports). Remove the silent `±0.5` prefill when enabling TOST in the UI dialog; require explicit user entry for lower and upper bounds (no stock `d = 0.2/0.5/0.8` presets).
@@ -90,7 +90,7 @@ flowchart LR
 ### Phase 3 — Curve Fitting & Dose–Response (`SP6`, 3 scoped PRs)
 
 #### PR 3.1: ROUT All-Points Comparison Fit (`SPD4` — `SP5.4`)
-- **`crates/fit/src/result.rs`, `crates/fit/src/solver/`, `crates/ui-egui`:** Whenever `OutlierHandling::Eliminate` removes ≥ 1 point, attach the all-points least-squares comparison fit (one click away in the result sheet) and state in the methods report whether key parameters (`LogEC50`/`EC50`) shifted meaningfully.
+- **`crates/fit/src/result.rs`, `crates/fit/src/solver/`, `crates/ui-egui`:** Whenever `OutlierHandling::Eliminate` removes ≥ 1 point, attach the all-points least-squares comparison fit (one click away in the result sheet) and report the **observed change in key parameter estimates and CIs** in the methods report (leaving whether the shift is scientifically important to the user, and noting that the filtered fit still follows data-dependent selection).
 
 #### PR 3.2: Parameter Uncertainty in Pure Robust Mode (`SPD10` — `SP6.3`)
 - **`crates/fit/src/result.rs`, `crates/fit/src/diagnostics.rs`:** Compute residual-bootstrap or information-type sandwich CIs for `FitMethod::RobustCauchy` instead of emitting `NotApplicableInRobustMode` for parameter uncertainty (keeping model-comparison *F*/LRT/AICc disabled in robust mode per Motulsky & Brown, 2006, `SP6.6`).
@@ -103,7 +103,7 @@ flowchart LR
 ### Phase 4 — Cross-Cutting Features & `SP10` Quietness Pass (5 scoped PRs)
 
 #### PR 4.1: SE-Driven Display Rounding (`SPD1` — `SP1.6`, Q7)
-- **`crates/ui-egui` & `crates/engine` formatters:** Round displayed estimates to match 2 significant digits of their SE, align CI decimals to the estimate (fallback 3 sig digits), and format *P* values to 3 decimals in `[0.001, 0.10)`, 2 decimals at `≥ 0.10`, and `< 0.0001` below `0.0001`. Preserve full `f64` precision in stored values, raw copy, and exports.
+- **`crates/ui-egui` & `crates/engine` formatters (reconciled with [`interface-design.md`](interface-design.md) `I6.10`):** Round displayed estimates to match 2 significant digits of their SE, align CI decimals to the estimate (fallback 3 sig digits), and format default *P* values to 2 decimals at `≥ 0.10`, 3 decimals in `[0.001, 0.10)`, 4 decimals in `[0.0001, 0.001)`, and `< 0.0001` below `0.0001` (keeping alternate display formats selectable). Preserve full `f64` precision in stored values, raw copy, and exports.
 
 #### PR 4.2: Small-Sample Details Note & Unreachable α (`SP7.5` — Q9)
 - **`crates/stats/src/`:** Add a details-drawer line when `n <= 5` noting unstable uncertainty and small-sample exaggeration (`SP10`), and emit a factual note on exact rank tests when the smallest attainable *P* value (after multiplicity correction) exceeds α.
