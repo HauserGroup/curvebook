@@ -1383,3 +1383,306 @@ fn r32_2_missing_greek_uses_runtime_fallback_parity_not_symbol() {
         "expected RuntimeFontsDir fallback event for 'α', got: {fallbacks:?}"
     );
 }
+
+fn parse_sfnt_num_glyphs_and_tables(sfnt: &[u8]) -> Result<(u16, Vec<[u8; 4]>), String> {
+    if sfnt.len() < 12 {
+        return Err(format!("SFNT too short: {} bytes", sfnt.len()));
+    }
+    let tag = &sfnt[0..4];
+    if tag != [0x00, 0x01, 0x00, 0x00] && tag != b"true" {
+        return Err(format!("unexpected SFNT magic: {tag:02X?}"));
+    }
+    let num_tables = usize::from(u16::from_be_bytes([sfnt[4], sfnt[5]]));
+    let mut table_tags = Vec::with_capacity(num_tables);
+    let mut maxp_num_glyphs: Option<u16> = None;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if rec + 16 > sfnt.len() {
+            return Err(format!("truncated SFNT table record {i}"));
+        }
+        let t: [u8; 4] = sfnt[rec..rec + 4].try_into().expect("4-byte tag");
+        let off = usize::try_from(u32::from_be_bytes(sfnt[rec + 8..rec + 12].try_into().expect("off"))).expect("usize off");
+        let len = usize::try_from(u32::from_be_bytes(sfnt[rec + 12..rec + 16].try_into().expect("len"))).expect("usize len");
+        if off.checked_add(len).is_none_or(|end| end > sfnt.len()) {
+            return Err(format!("SFNT table {:?} out of bounds ({off}..+{len} > {})", std::str::from_utf8(&t), sfnt.len()));
+        }
+        if &t == b"maxp" {
+            if len < 6 {
+                return Err(format!("maxp table too short: {len}"));
+            }
+            maxp_num_glyphs = Some(u16::from_be_bytes([sfnt[off + 4], sfnt[off + 5]]));
+        }
+        table_tags.push(t);
+    }
+    let num_glyphs = maxp_num_glyphs.ok_or_else(|| String::from("missing maxp table in SFNT"))?;
+    Ok((num_glyphs, table_tags))
+}
+
+fn extract_pdf_name_after<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rest) = dict.split_once(key)?;
+    let rest = rest.strip_prefix('/')?;
+    let end = rest
+        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '[' | ']' | '<' | '>' | '(' | ')'))
+        .unwrap_or(rest.len());
+    rest.get(..end)
+}
+
+fn is_valid_subset_tag(prefix: &str) -> bool {
+    prefix.len() == 6 && prefix.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+#[test]
+fn r32_4_user_custom_ttf_is_never_subsetted() {
+    use curvebook_pdf::render_pdf_with_typography;
+    use curvebook_text::ExportTypography;
+
+    let entries: Vec<(u16, u16)> = (0x0020u16..=0x007Eu16).map(|cp| (cp, 550)).collect();
+    let custom_bytes = build_synthetic_sfnt("UserCustom", "UserCustom-Regular", &entries, false, false);
+    let (full_num_glyphs, _) = parse_sfnt_num_glyphs_and_tables(&custom_bytes).expect("parse synthetic SFNT");
+
+    let mut scene = ChartScene::new("r32-4-custom", "Custom TTF Whole Embed", 320.0, 120.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    // Both `PdfExportOptions::embedded_truetype_font` and `ExportTypography::with_custom_ttf`
+    // must embed the untrusted user TTF whole without ever calling `subsetter`.
+    let pdf_via_opts =
+        render_pdf(&scene, &PdfExportOptions { embedded_truetype_font: Some(custom_bytes.clone()), ..PdfExportOptions::default() })
+            .expect("render custom TTF via options");
+    let custom_typo = ExportTypography::with_custom_ttf(&custom_bytes).expect("custom typo").without_fallbacks();
+    let pdf_via_typo =
+        render_pdf_with_typography(&scene, &PdfExportOptions::default(), &custom_typo, None).expect("render custom TTF via typography");
+
+    for (label, pdf) in [("options", pdf_via_opts), ("typography", pdf_via_typo)] {
+        let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse custom TTF PDF");
+        let type0_dict = parsed
+            .objects
+            .values()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .find(|s| s.contains("/Subtype /Type0"))
+            .expect("Type0 dict");
+        let cid_dict = parsed
+            .objects
+            .values()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .find(|s| s.contains("/Subtype /CIDFontType2"))
+            .expect("CIDFontType2 dict");
+        let desc_dict = parsed
+            .objects
+            .values()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .find(|s| s.contains("/Type /FontDescriptor"))
+            .expect("FontDescriptor dict");
+
+        let t0_name = extract_pdf_name_after(&type0_dict, "/BaseFont ").expect("Type0 /BaseFont");
+        let cid_name = extract_pdf_name_after(&cid_dict, "/BaseFont ").expect("CID /BaseFont");
+        let desc_name = extract_pdf_name_after(&desc_dict, "/FontName ").expect("Descriptor /FontName");
+        assert_eq!(t0_name, "UserCustom-Regular", "{label}: custom TTF must NOT carry a subset tag prefix");
+        assert_eq!(cid_name, "UserCustom-Regular", "{label}: CID /BaseFont must NOT carry a subset tag prefix");
+        assert_eq!(desc_name, "UserCustom-Regular", "{label}: Descriptor /FontName must NOT carry a subset tag prefix");
+        assert!(!t0_name.contains('+'), "{label}: custom TTF font name must not contain '+'");
+
+        let (_, ff2_dict, ff2_bytes) =
+            parsed.streams.iter().find(|(_, dict, _)| dict.contains("/Length1 ")).expect("FontFile2 stream");
+        let len1 = extract_pdf_int(ff2_dict, "/Length1 ").expect("/Length1");
+        assert_eq!(len1, custom_bytes.len(), "{label}: custom TTF /Length1 must equal full SFNT byte length");
+        assert_eq!(ff2_bytes, &custom_bytes, "{label}: custom TTF /FontFile2 must match original bytes unmodified");
+        let (embedded_num_glyphs, _) = parse_sfnt_num_glyphs_and_tables(ff2_bytes).expect("parse embedded custom SFNT");
+        assert_eq!(embedded_num_glyphs, full_num_glyphs, "{label}: custom TTF must retain all glyphs");
+    }
+}
+
+#[test]
+fn r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa() {
+    use curvebook_pdf::render_pdf_pages;
+    use curvebook_text::{EXPORT_FONTS, ExportTypography};
+
+    let typo = ExportTypography::global_default();
+    if !typo.uses_bundled_export_faces() {
+        return;
+    }
+
+    const P1_SAMPLE: &str = "α-synuclein β ≤ 5 \u{00B5}M (\u{03BC}) ± 2 Ω Δ χ ∞ ≈ ≠ ≥ ° × ÷ café naïve Ångström ö";
+
+    let mut page1 = ChartScene::new("r32-4-p1", "Subset Page 1", 520.0, 180.0, Some(Rgba8::WHITE));
+    page1.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain(P1_SAMPLE),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let mut page2 = ChartScene::new("r32-4-p2", "Subset Page 2", 520.0, 180.0, Some(Rgba8::WHITE));
+    page2.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: parse_markup("<b>Bold é</b> <i>Italic ö</i> <b><i>BoldItalic Å</i></b>"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = PdfExportOptions::default();
+    let pdf_a = render_pdf_pages(&[page1.clone(), page2.clone()], &opts).expect("render subsetted Liberation Sans PDF");
+    let pdf_b = render_pdf_pages(&[page1, page2], &opts).expect("deterministic re-render");
+    assert_eq!(pdf_a, pdf_b, "subsetted Liberation Sans PDF must be 100% byte-deterministic");
+
+    let parsed = parse_pdf_strict(&pdf_a, b"%PDF-1.7\n").expect("strict parse subsetted PDF");
+    let all_objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
+
+    // Zero Standard-14 font references remain.
+    assert!(!all_objs.contains("/BaseFont /Helvetica"), "subsetted PDF must contain zero /Helvetica:\n{all_objs}");
+    assert!(!all_objs.contains("/BaseFont /Symbol"), "subsetted PDF must contain zero /Symbol:\n{all_objs}");
+
+    // Full bundled Liberation Sans totals for size/glyph-count comparison.
+    let full_bundled_total_bytes: usize = EXPORT_FONTS.iter().map(|(_, bytes)| bytes.len()).sum();
+    let full_regular_glyphs = EXPORT_FONTS
+        .iter()
+        .find(|(name, _)| name.ends_with("LiberationSans-Regular.ttf"))
+        .map(|(_, bytes)| parse_sfnt_num_glyphs_and_tables(bytes).expect("parse full LiberationSans-Regular").0)
+        .expect("bundled LiberationSans-Regular.ttf");
+
+    let mut type0_count = 0usize;
+    let mut total_subset_ff2_bytes = 0usize;
+    for body in parsed.objects.values() {
+        let dict = String::from_utf8_lossy(body);
+        if !dict.contains("/Subtype /Type0") {
+            continue;
+        }
+        type0_count += 1;
+
+        let t0_name = extract_pdf_name_after(&dict, "/BaseFont ").expect("Type0 /BaseFont");
+        let (tag, ps_name) = t0_name.split_once('+').unwrap_or_else(|| panic!("expected ABCDEF+PsName, got {t0_name:?}"));
+        assert!(is_valid_subset_tag(tag), "subset tag must match ^[A-Z]{{6}}$, got {tag:?} in {t0_name:?}");
+        assert!(ps_name.starts_with("LiberationSans"), "unexpected PostScript name {ps_name:?}");
+
+        let cid_id = extract_pdf_int(&dict, "/DescendantFonts [").expect("DescendantFonts id");
+        let tu_id = extract_pdf_int(&dict, "/ToUnicode ").expect("ToUnicode id");
+        let cid_dict = String::from_utf8_lossy(parsed.objects.get(&cid_id).expect("CIDFontType2 obj"));
+        let cid_name = extract_pdf_name_after(&cid_dict, "/BaseFont ").expect("CIDFontType2 /BaseFont");
+        assert_eq!(cid_name, t0_name, "CIDFontType2 /BaseFont must match Type0 /BaseFont");
+
+        let desc_id = extract_pdf_int(&cid_dict, "/FontDescriptor ").expect("FontDescriptor id");
+        let ctg_id = extract_pdf_int(&cid_dict, "/CIDToGIDMap ").expect("CIDToGIDMap id");
+        let desc_dict = String::from_utf8_lossy(parsed.objects.get(&desc_id).expect("FontDescriptor obj"));
+        let desc_name = extract_pdf_name_after(&desc_dict, "/FontName ").expect("FontDescriptor /FontName");
+        assert_eq!(desc_name, t0_name, "FontDescriptor /FontName must match Type0 /BaseFont");
+
+        let ff2_id = extract_pdf_int(&desc_dict, "/FontFile2 ").expect("FontFile2 id");
+        let (_, ff2_dict, ff2_bytes) = parsed.streams.iter().find(|(id, _, _)| *id == ff2_id).expect("FontFile2 stream");
+        let len1 = extract_pdf_int(ff2_dict, "/Length1 ").expect("/Length1");
+        assert_eq!(len1, ff2_bytes.len(), "/Length1 must equal uncompressed subset SFNT byte length");
+        total_subset_ff2_bytes += ff2_bytes.len();
+
+        let (subset_num_glyphs, tables) = parse_sfnt_num_glyphs_and_tables(ff2_bytes).expect("parse subset SFNT");
+        for required in [*b"head", *b"hhea", *b"hmtx", *b"maxp", *b"loca", *b"glyf"] {
+            assert!(tables.contains(&required), "subset SFNT missing required table {:?}", std::str::from_utf8(&required));
+        }
+        assert!(
+            subset_num_glyphs < full_regular_glyphs / 10,
+            "subset numGlyphs ({subset_num_glyphs}) must be drastically smaller than full Liberation Sans ({full_regular_glyphs})"
+        );
+
+        // Every /CIDToGIDMap entry must map to a valid subset GID < subset_num_glyphs.
+        let (_, _, ctg_bytes) = parsed.streams.iter().find(|(id, _, _)| *id == ctg_id).expect("CIDToGIDMap stream");
+        assert_eq!(ctg_bytes.len() % 2, 0);
+        assert!(ctg_bytes.len() >= 4, "CIDToGIDMap must contain CID 0 + at least one mapped CID");
+        assert_eq!(&ctg_bytes[0..2], &[0x00, 0x00], "CID 0 must map to GID 0");
+        for (cid, pair) in ctg_bytes.as_chunks::<2>().0.iter().enumerate() {
+            let gid = u16::from_be_bytes(*pair);
+            assert!(
+                gid < subset_num_glyphs,
+                "{t0_name}: CID {cid} mapped to GID {gid} >= subset numGlyphs ({subset_num_glyphs})"
+            );
+        }
+
+        // Verify /ToUnicode stream is present and decodes valid bfchar entries.
+        let (_, _, tu_bytes) = parsed.streams.iter().find(|(id, _, _)| *id == tu_id).expect("ToUnicode stream");
+        let tu_str = std::str::from_utf8(tu_bytes).expect("UTF-8 ToUnicode CMap");
+        assert!(tu_str.contains("beginbfchar"), "ToUnicode CMap must contain beginbfchar entries");
+    }
+
+    assert_eq!(type0_count, 4, "expected all 4 used Liberation Sans styles as subsetted Type0 fonts");
+    assert!(
+        total_subset_ff2_bytes < full_bundled_total_bytes / 10,
+        "subset SFNTs ({total_subset_ff2_bytes} B) must shrink dramatically vs full bundled fonts ({full_bundled_total_bytes} B)"
+    );
+    assert!(
+        pdf_a.len() < 120_000,
+        "subsetted 4-style scientific PDF ({} bytes) should be compact (< 120 KiB vs > 1.4 MiB unsubsetted)",
+        pdf_a.len()
+    );
+
+    // ToUnicode CMap round-trip for Latin, Greek, scientific symbols, and accented/composite glyphs.
+    let p1_text = parsed.decode_page_text(0);
+    let p2_text = parsed.decode_page_text(1);
+    assert!(p1_text.contains(P1_SAMPLE), "page 1 ToUnicode round-trip failed:\n{p1_text}");
+    assert!(
+        p2_text.contains("Bold é") && p2_text.contains("Italic ö") && p2_text.contains("BoldItalic Å"),
+        "page 2 ToUnicode round-trip failed:\n{p2_text}"
+    );
+
+    verify_poppler_subset_qa(&pdf_a);
+}
+
+fn verify_poppler_subset_qa(pdf_bytes: &[u8]) {
+    let scratch_pdf = std::env::temp_dir().join(format!("cb-r32-4-subset-{}.pdf", std::process::id()));
+    std::fs::write(&scratch_pdf, pdf_bytes).expect("write temp pdf for poppler QA");
+
+    if let Ok(out) = std::process::Command::new("pdffonts").arg(&scratch_pdf).output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let font_lines: Vec<&str> = stdout.lines().skip(2).filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(font_lines.len(), 4, "pdffonts must report exactly 4 embedded fonts:\n{stdout}");
+        for line in font_lines {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            let name = cols.first().copied().unwrap_or("");
+            let (tag, ps) = name.split_once('+').unwrap_or_else(|| panic!("pdffonts expected subset tag in {line:?}"));
+            assert!(is_valid_subset_tag(tag), "pdffonts invalid subset tag in {line:?}");
+            assert!(ps.starts_with("LiberationSans"), "pdffonts unexpected font {line:?}");
+            assert!(!line.contains("Helvetica") && !line.contains("Symbol"), "pdffonts leaked Standard-14 font: {line:?}");
+            assert!(
+                cols.windows(3).any(|w| w == ["yes", "yes", "yes"]),
+                "pdffonts must report emb=yes sub=yes uni=yes:\n{stdout}"
+            );
+        }
+    }
+
+    if let Ok(out) = std::process::Command::new("pdftotext").arg(&scratch_pdf).arg("-").output()
+        && out.status.success()
+    {
+        let extracted = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            extracted.contains("α-synuclein β ≤ 5 \u{00B5}M (\u{03BC}) ± 2 Ω")
+                && extracted.contains("café naïve Ångström ö")
+                && extracted.contains("Bold é")
+                && extracted.contains("Italic ö")
+                && extracted.contains("BoldItalic Å"),
+            "pdftotext must extract exact Latin, Greek, scientific, and composite accented glyphs:\n{extracted}"
+        );
+    }
+
+    let ppm_prefix = std::env::temp_dir().join(format!("cb-r32-4-ppm-{}", std::process::id()));
+    if let Ok(out) = std::process::Command::new("pdftoppm").args(["-png", "-r", "150"]).arg(&scratch_pdf).arg(&ppm_prefix).output()
+        && out.status.success()
+    {
+        for page_num in [1, 2] {
+            let png_path = std::env::temp_dir().join(format!("cb-r32-4-ppm-{}-{page_num}.png", std::process::id()));
+            let png_bytes = std::fs::read(&png_path).unwrap_or_else(|e| panic!("missing rendered PNG {png_path:?}: {e}"));
+            assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "pdftoppm output must be a valid PNG");
+            assert!(png_bytes.len() > 1000, "rendered PNG for page {page_num} unexpectedly tiny: {} bytes", png_bytes.len());
+            let _ = std::fs::remove_file(&png_path);
+        }
+    }
+
+    let _ = std::fs::remove_file(&scratch_pdf);
+}

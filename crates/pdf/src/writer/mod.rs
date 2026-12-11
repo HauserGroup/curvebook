@@ -8,7 +8,6 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
 use std::io::Write as IoWrite;
@@ -22,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::{PdfColorSpace, PdfVersion};
 
 use self::fonts::{
-    EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, build_cid_to_gid_map, build_tounicode_cmap, is_truetype_sfnt,
+    EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, is_truetype_sfnt, prepare_doc_embedded_face,
     resolve_embedded_pdf_fonts, write_pdf_bytes_literal, write_type0_truetype_font_objects,
 };
 #[cfg(test)]
@@ -245,7 +244,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
     let raw_stream_limit = if options.compress_streams { max_raw_stream_bytes } else { max_output_bytes };
     let mut cumulative_raw_stream_bytes = 0_usize;
     let mut cumulative_stream_bytes = 0_usize;
-    let mut doc_ttf_compressed: Vec<Option<Cow<'_, [u8]>>> = vec![None; embedded_fonts.faces().len()];
+    let mut doc_face_used: Vec<bool> = vec![false; embedded_fonts.faces().len()];
     let mut doc_face_usage: Vec<EmbeddedFaceUsage> = (0..embedded_fonts.faces().len()).map(|_| EmbeddedFaceUsage::default()).collect();
 
     let mut encoded_pages = Vec::with_capacity(pages.len());
@@ -285,28 +284,8 @@ fn render_pdf_page_refs_with_limits_and_typography(
         }
         if !options.outline_text {
             for &face_idx in &used.embedded_faces {
-                if let Some(slot) = doc_ttf_compressed.get_mut(face_idx)
-                    && slot.is_none()
-                    && let Some(face) = embedded_fonts.faces().get(face_idx)
-                {
-                    let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
-                    let compressed: Cow<'_, [u8]> = if let Some(precompressed) = face.precompressed() {
-                        if precompressed.len() > remaining {
-                            return Err(PdfError::ResourceLimit {
-                                message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}"),
-                            });
-                        }
-                        Cow::Borrowed(precompressed)
-                    } else {
-                        Cow::Owned(compress_slice_bounded(face.raw_bytes(), remaining, "embedded PDF font")?)
-                    };
-                    cumulative_stream_bytes = cumulative_stream_bytes.checked_add(compressed.len()).ok_or_else(|| PdfError::ResourceLimit {
-                        message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}"),
-                    })?;
-                    if cumulative_stream_bytes > max_output_bytes {
-                        return Err(PdfError::ResourceLimit { message: format!("embedded PDF font exceeds output byte limit {max_output_bytes}") });
-                    }
-                    *slot = Some(compressed);
+                if let Some(flag) = doc_face_used.get_mut(face_idx) {
+                    *flag = true;
                 }
             }
         }
@@ -332,35 +311,11 @@ fn render_pdf_page_refs_with_limits_and_typography(
     }
 
     let mut doc_embedded_faces: Vec<DocEmbeddedFace<'_>> = Vec::new();
-    for ((face, comp), usage) in embedded_fonts.faces().iter().zip(doc_ttf_compressed.iter()).zip(doc_face_usage.iter()) {
-        let Some(font_bytes) = comp.as_deref() else {
+    for ((face, &was_used), usage) in embedded_fonts.faces().iter().zip(doc_face_used.iter()).zip(doc_face_usage.iter()) {
+        if !was_used {
             continue;
-        };
-        let ctg_raw = build_cid_to_gid_map(usage);
-        let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
-        let cid_to_gid_bytes = compress_slice_bounded(&ctg_raw, remaining, "PDF CIDToGIDMap")?;
-        cumulative_stream_bytes = cumulative_stream_bytes
-            .checked_add(cid_to_gid_bytes.len())
-            .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF CIDToGIDMap exceeds output byte limit {max_output_bytes}") })?;
-        if cumulative_stream_bytes > max_output_bytes {
-            return Err(PdfError::ResourceLimit { message: format!("PDF CIDToGIDMap exceeds output byte limit {max_output_bytes}") });
         }
-        let cmap_text = build_tounicode_cmap(usage);
-        let remaining = max_output_bytes.saturating_sub(cumulative_stream_bytes);
-        let tounicode_bytes = compress_slice_bounded(cmap_text.as_bytes(), remaining, "PDF ToUnicode CMap")?;
-        cumulative_stream_bytes = cumulative_stream_bytes
-            .checked_add(tounicode_bytes.len())
-            .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF ToUnicode CMap exceeds output byte limit {max_output_bytes}") })?;
-        if cumulative_stream_bytes > max_output_bytes {
-            return Err(PdfError::ResourceLimit { message: format!("PDF ToUnicode CMap exceeds output byte limit {max_output_bytes}") });
-        }
-        doc_embedded_faces.push(DocEmbeddedFace {
-            face,
-            usage,
-            compressed_font: font_bytes,
-            compressed_cid_to_gid: cid_to_gid_bytes,
-            compressed_tounicode: tounicode_bytes,
-        });
+        doc_embedded_faces.push(prepare_doc_embedded_face(face, usage, max_output_bytes, &mut cumulative_stream_bytes)?);
     }
     let doc_resources =
         PdfDocResources { all_gs_both: &all_gs_both, all_gs_stroke: &all_gs_stroke, embedded_faces: &doc_embedded_faces, images: &image_registry };
@@ -396,7 +351,9 @@ struct EncodedPage {
 struct DocEmbeddedFace<'a> {
     face: &'a EmbeddedTrueTypeFace<'a>,
     usage: &'a EmbeddedFaceUsage,
-    compressed_font: &'a [u8],
+    pdf_font_name: String,
+    uncompressed_font_len: usize,
+    compressed_font: Vec<u8>,
     compressed_cid_to_gid: Vec<u8>,
     compressed_tounicode: Vec<u8>,
 }
@@ -580,16 +537,7 @@ fn assemble_pdf_document(
     }
 
     for (entry, ids) in embedded_font_entries {
-        write_type0_truetype_font_objects(
-            &mut pdf,
-            &mut offsets,
-            entry.face,
-            entry.usage,
-            entry.compressed_font,
-            &entry.compressed_cid_to_gid,
-            &entry.compressed_tounicode,
-            ids,
-        );
+        write_type0_truetype_font_objects(&mut pdf, &mut offsets, entry, ids);
     }
 
     for (&alpha, &obj_id) in &gs_ids.both {

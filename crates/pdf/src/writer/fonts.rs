@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
 use std::sync::OnceLock;
 
@@ -9,9 +9,16 @@ use curvebook_text::{
     ExportFallbackEvent, ExportTypography, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, TrueTypeFont, TrueTypeFontInfo,
     effective_span_scale, is_invisible_ignorable_char, outline_visual_rich_text_rotated_with_typography,
 };
+use subsetter::GlyphRemapper;
 use unicode_normalization::UnicodeNormalization;
 
-use super::{MAX_PDF_OUTPUT_BYTES, PdfError, compress_slice_bounded, write_pdf_obj, write_pdf_stream_obj};
+use super::{DocEmbeddedFace, MAX_PDF_OUTPUT_BYTES, PdfError, compress_slice_bounded, write_pdf_obj, write_pdf_stream_obj};
+
+/// Hard ceiling on input SFNT byte length accepted by the PDF font subsetter (8 MiB, `R32.4`).
+pub(super) const MAX_SUBSET_INPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Hard ceiling on distinct original glyph IDs included in a single PDF font subset (`R32.4`).
+pub(super) const MAX_SUBSET_GLYPHS: usize = 16_384;
 
 /// Canonical 4-slot static font style index for embedded PDF TrueType faces (`R32.1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,7 +76,7 @@ pub(super) struct EmbeddedTrueTypeFace<'a> {
     canonical_font_id: PdfFontId,
     is_natively_bold: bool,
     is_natively_italic: bool,
-    precompressed: Option<&'static [u8]>,
+    should_subset: bool,
 }
 
 impl EmbeddedTrueTypeFace<'_> {
@@ -97,8 +104,8 @@ impl EmbeddedTrueTypeFace<'_> {
         self.is_natively_italic
     }
 
-    pub(super) const fn precompressed(&self) -> Option<&'static [u8]> {
-        self.precompressed
+    pub(super) const fn should_subset(&self) -> bool {
+        self.should_subset
     }
 
     /// Look up the TrueType glyph ID, quantized advance width in ems, and 1000-unit PDF `/W` width
@@ -215,7 +222,6 @@ struct CachedBundledPdfFace {
     canonical_font_id: PdfFontId,
     is_natively_bold: bool,
     is_natively_italic: bool,
-    compressed: Vec<u8>,
 }
 
 struct CachedBundledPdfFonts {
@@ -230,30 +236,19 @@ fn cached_bundled_pdf_faces() -> &'static CachedBundledPdfFonts {
         let Ok(resolved) = resolve_embedded_pdf_fonts_uncached(typography, MAX_PDF_OUTPUT_BYTES) else {
             return CachedBundledPdfFonts { faces: Vec::new(), slot_face: [None; 4] };
         };
-        let mut faces = Vec::with_capacity(resolved.faces.len());
-        let mut slot_remap: Vec<Option<usize>> = Vec::with_capacity(resolved.faces.len());
-        for face in resolved.faces {
-            let Ok(compressed) = compress_slice_bounded(face.raw_bytes, MAX_PDF_OUTPUT_BYTES, "embedded PDF font") else {
-                slot_remap.push(None);
-                continue;
-            };
-            let new_idx = faces.len();
-            faces.push(CachedBundledPdfFace {
+        let faces = resolved
+            .faces
+            .into_iter()
+            .map(|face| CachedBundledPdfFace {
                 raw_bytes: face.raw_bytes,
                 info: face.info,
                 ps_name: face.ps_name,
                 canonical_font_id: face.canonical_font_id,
                 is_natively_bold: face.is_natively_bold,
                 is_natively_italic: face.is_natively_italic,
-                compressed,
-            });
-            slot_remap.push(Some(new_idx));
-        }
-        let mut slot_face = [None; 4];
-        for (dst, src) in slot_face.iter_mut().zip(resolved.slot_face.iter()) {
-            *dst = src.and_then(|old_idx| slot_remap.get(old_idx).copied().flatten());
-        }
-        CachedBundledPdfFonts { faces, slot_face }
+            })
+            .collect();
+        CachedBundledPdfFonts { faces, slot_face: resolved.slot_face }
     })
 }
 
@@ -344,7 +339,7 @@ fn resolve_embedded_pdf_fonts_uncached<'a>(typography: &'a ExportTypography, max
             canonical_font_id: slot.pdf_font_id(),
             is_natively_bold,
             is_natively_italic,
-            precompressed: None,
+            should_subset: typography.uses_bundled_export_faces(),
         });
         if let Some(entry) = slot_face.get_mut(slot.index()) {
             *entry = Some(idx);
@@ -396,7 +391,7 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
                 canonical_font_id: c.canonical_font_id,
                 is_natively_bold: c.is_natively_bold,
                 is_natively_italic: c.is_natively_italic,
-                precompressed: Some(c.compressed.as_slice()),
+                should_subset: true,
             })
             .collect();
         return Ok(EmbeddedPdfFonts { faces, slot_face: cached.slot_face });
@@ -404,19 +399,153 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
     resolve_embedded_pdf_fonts_uncached(typography, max_raw_bytes)
 }
 
+/// Compute a deterministic ISO 32000-1 §9.6.4 6-uppercase-ASCII-letter subset tag (`ABCDEF`)
+/// from the PostScript font name and sorted original glyph IDs via FNV-1a 64-bit hashing (`R32.4`).
+pub(super) fn compute_subset_tag(ps_name: &str, sorted_orig_gids: &[u16]) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    feed(ps_name.as_bytes());
+    feed(&[0u8]);
+    for &gid in sorted_orig_gids {
+        feed(&gid.to_be_bytes());
+    }
+    let mut tag = String::with_capacity(6);
+    let mut rem = hash;
+    for _ in 0..6 {
+        let letter_idx = u8::try_from(rem % 26).unwrap_or(0);
+        rem /= 26;
+        tag.push(char::from(b'A' + letter_idx));
+    }
+    tag
+}
+
+/// Subset a bundled TrueType face to the glyphs recorded in `usage` (plus `.notdef` / GID 0 and
+/// any composite-glyph components retained by `subsetter`), returning `(subset_sfnt, remapper,
+/// tag_prefixed_pdf_font_name)`.
+fn subset_embedded_face(face: &EmbeddedTrueTypeFace<'_>, usage: &EmbeddedFaceUsage) -> Result<(Vec<u8>, GlyphRemapper, String), PdfError> {
+    if face.raw_bytes().len() > MAX_SUBSET_INPUT_BYTES {
+        return Err(PdfError::ResourceLimit {
+            message: format!(
+                "embedded PDF font '{}' size {} bytes exceeds subsetting input budget {} bytes",
+                face.ps_name(),
+                face.raw_bytes().len(),
+                MAX_SUBSET_INPUT_BYTES
+            ),
+        });
+    }
+    let mut orig_gid_set = BTreeSet::new();
+    orig_gid_set.insert(0u16);
+    for &(orig_gid, _, _) in usage.cid_map.values() {
+        orig_gid_set.insert(orig_gid);
+    }
+    if orig_gid_set.len() > MAX_SUBSET_GLYPHS {
+        return Err(PdfError::ResourceLimit {
+            message: format!(
+                "embedded PDF font '{}' glyph count {} exceeds subsetting budget {}",
+                face.ps_name(),
+                orig_gid_set.len(),
+                MAX_SUBSET_GLYPHS
+            ),
+        });
+    }
+    let orig_gids: Vec<u16> = orig_gid_set.into_iter().collect();
+    let remapper = GlyphRemapper::new_from_glyphs_sorted(&orig_gids);
+    let subset_sfnt = subsetter::subset(face.raw_bytes(), 0, &remapper).map_err(|err| PdfError::InvalidScene {
+        message: format!("failed to subset embedded PDF font '{}': {err}", face.ps_name()),
+    })?;
+    if subset_sfnt.len() > MAX_SUBSET_INPUT_BYTES {
+        return Err(PdfError::ResourceLimit {
+            message: format!(
+                "subsetted PDF font '{}' size {} bytes exceeds subsetting output budget {} bytes",
+                face.ps_name(),
+                subset_sfnt.len(),
+                MAX_SUBSET_INPUT_BYTES
+            ),
+        });
+    }
+    let tag = compute_subset_tag(face.ps_name(), &orig_gids);
+    let pdf_font_name = format!("{tag}+{}", face.ps_name());
+    Ok((subset_sfnt, remapper, pdf_font_name))
+}
+
 /// Build the raw big-endian `/CIDToGIDMap` stream (ISO 32000-1 §9.7.4.2) of `2 * (max_cid + 1)`
 /// bytes where entry `cid` holds the 2-byte big-endian TrueType GID (CID 0 -> GID 0).
-pub(super) fn build_cid_to_gid_map(usage: &EmbeddedFaceUsage) -> Vec<u8> {
+/// When `remapper` is `Some`, each original GID is mapped to its new subset GID.
+pub(super) fn build_cid_to_gid_map(usage: &EmbeddedFaceUsage, remapper: Option<&GlyphRemapper>) -> Result<Vec<u8>, PdfError> {
     let max_cid = usage.cid_map.keys().next_back().copied().unwrap_or(0);
     let entry_count = usize::from(max_cid) + 1;
     let mut bytes = vec![0u8; entry_count * 2];
-    for (&cid, &(gid, _, _)) in &usage.cid_map {
+    for (&cid, &(orig_gid, _, _)) in &usage.cid_map {
+        let target_gid = match remapper {
+            Some(map) => map.get(orig_gid).ok_or_else(|| PdfError::InvalidScene {
+                message: format!("subset glyph remapper missing original GID {orig_gid} for CID {cid}"),
+            })?,
+            None => orig_gid,
+        };
         let offset = usize::from(cid) * 2;
         if let Some(dst) = bytes.get_mut(offset..offset + 2) {
-            dst.copy_from_slice(&gid.to_be_bytes());
+            dst.copy_from_slice(&target_gid.to_be_bytes());
         }
     }
-    bytes
+    Ok(bytes)
+}
+
+fn account_stream_bytes(cumulative: &mut usize, added: usize, max_output_bytes: usize, label: &str) -> Result<(), PdfError> {
+    *cumulative = cumulative
+        .checked_add(added)
+        .ok_or_else(|| PdfError::ResourceLimit { message: format!("{label} exceeds output byte limit {max_output_bytes}") })?;
+    if *cumulative > max_output_bytes {
+        return Err(PdfError::ResourceLimit { message: format!("{label} exceeds output byte limit {max_output_bytes}") });
+    }
+    Ok(())
+}
+
+/// Prepare a used embedded TrueType face for PDF serialization: subset bundled export faces
+/// (leaving untrusted custom `--ttf-font` faces whole), Flate-compress `/FontFile2`,
+/// `/CIDToGIDMap`, and `/ToUnicode` within the remaining document byte budget.
+pub(super) fn prepare_doc_embedded_face<'a>(
+    face: &'a EmbeddedTrueTypeFace<'a>,
+    usage: &'a EmbeddedFaceUsage,
+    max_output_bytes: usize,
+    cumulative_stream_bytes: &mut usize,
+) -> Result<DocEmbeddedFace<'a>, PdfError> {
+    let (pdf_font_name, uncompressed_font_len, compressed_font, remapper) = if face.should_subset() {
+        let (subset_sfnt, remapper, name) = subset_embedded_face(face, usage)?;
+        let remaining = max_output_bytes.saturating_sub(*cumulative_stream_bytes);
+        let compressed = compress_slice_bounded(&subset_sfnt, remaining, "embedded PDF font")?;
+        account_stream_bytes(cumulative_stream_bytes, compressed.len(), max_output_bytes, "embedded PDF font")?;
+        (name, subset_sfnt.len(), compressed, Some(remapper))
+    } else {
+        let remaining = max_output_bytes.saturating_sub(*cumulative_stream_bytes);
+        let compressed = compress_slice_bounded(face.raw_bytes(), remaining, "embedded PDF font")?;
+        account_stream_bytes(cumulative_stream_bytes, compressed.len(), max_output_bytes, "embedded PDF font")?;
+        (face.ps_name().to_owned(), face.raw_bytes().len(), compressed, None)
+    };
+
+    let ctg_raw = build_cid_to_gid_map(usage, remapper.as_ref())?;
+    let remaining = max_output_bytes.saturating_sub(*cumulative_stream_bytes);
+    let compressed_cid_to_gid = compress_slice_bounded(&ctg_raw, remaining, "PDF CIDToGIDMap")?;
+    account_stream_bytes(cumulative_stream_bytes, compressed_cid_to_gid.len(), max_output_bytes, "PDF CIDToGIDMap")?;
+
+    let cmap_text = build_tounicode_cmap(usage);
+    let remaining = max_output_bytes.saturating_sub(*cumulative_stream_bytes);
+    let compressed_tounicode = compress_slice_bounded(cmap_text.as_bytes(), remaining, "PDF ToUnicode CMap")?;
+    account_stream_bytes(cumulative_stream_bytes, compressed_tounicode.len(), max_output_bytes, "PDF ToUnicode CMap")?;
+
+    Ok(DocEmbeddedFace {
+        face,
+        usage,
+        pdf_font_name,
+        uncompressed_font_len,
+        compressed_font,
+        compressed_cid_to_gid,
+        compressed_tounicode,
+    })
 }
 
 /// Build the uncompressed Adobe `/ToUnicode` CMap stream (ISO 32000-1 §9.10.3) mapping every used
@@ -496,35 +625,31 @@ pub(super) struct Type0FontObjIds {
     pub(super) tounicode_id: usize,
 }
 
-/// Emit the 6 PDF objects for a whole-font composite `Type0` / `CIDFontType2` TrueType face
+/// Emit the 6 PDF objects for a composite `Type0` / `CIDFontType2` TrueType face
 /// (`Type0` Font, `CIDFontType2` descendant, `FontDescriptor`, compressed `FontFile2`, compressed
 /// `CIDToGIDMap`, and compressed `ToUnicode` CMap).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn write_type0_truetype_font_objects(
     pdf: &mut Vec<u8>,
     offsets: &mut [usize],
-    face: &EmbeddedTrueTypeFace<'_>,
-    usage: &EmbeddedFaceUsage,
-    compressed_font_bytes: &[u8],
-    compressed_cid_to_gid_bytes: &[u8],
-    compressed_tounicode_bytes: &[u8],
+    entry: &DocEmbeddedFace<'_>,
     ids: Type0FontObjIds,
 ) {
+    let face = entry.face;
     let info = face.info();
-    let ps_name = face.ps_name();
+    let pdf_font_name = entry.pdf_font_name.as_str();
 
     let type0_dict = format!(
         "<< /Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>\n",
-        ps_name, ids.cid_id, ids.tounicode_id
+        pdf_font_name, ids.cid_id, ids.tounicode_id
     );
     write_pdf_obj(pdf, offsets, ids.type0_id, type0_dict.as_bytes());
 
     let default_w = face.default_width_1000();
     let default_w_int = if default_w.is_finite() { default_w.round() as i64 } else { 1000 };
-    let widths_str = format_cid_widths_array(usage);
+    let widths_str = format_cid_widths_array(entry.usage);
     let cid_dict = format!(
         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /CIDToGIDMap {} 0 R /DW {} /W [{}] >>\n",
-        ps_name, ids.desc_id, ids.cid_to_gid_id, default_w_int, widths_str
+        pdf_font_name, ids.desc_id, ids.cid_to_gid_id, default_w_int, widths_str
     );
     write_pdf_obj(pdf, offsets, ids.cid_id, cid_dict.as_bytes());
 
@@ -534,18 +659,19 @@ pub(super) fn write_type0_truetype_font_objects(
         if info.italic_angle.is_finite() && info.italic_angle.abs() >= 0.05 { format!("{:.2}", info.italic_angle) } else { String::from("0") };
     let desc_dict = format!(
         "<< /Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {} 0 R >>\n",
-        ps_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, ids.stream_id
+        pdf_font_name, flags, b0, b1, b2, b3, italic_str, info.ascender_1000, info.descender_1000, info.cap_height_1000, info.stem_v, ids.stream_id
     );
     write_pdf_obj(pdf, offsets, ids.desc_id, desc_dict.as_bytes());
 
-    let font_header = format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", compressed_font_bytes.len(), face.raw_bytes().len());
-    write_pdf_stream_obj(pdf, offsets, ids.stream_id, &font_header, compressed_font_bytes);
+    let font_header =
+        format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n", entry.compressed_font.len(), entry.uncompressed_font_len);
+    write_pdf_stream_obj(pdf, offsets, ids.stream_id, &font_header, &entry.compressed_font);
 
-    let ctg_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_cid_to_gid_bytes.len());
-    write_pdf_stream_obj(pdf, offsets, ids.cid_to_gid_id, &ctg_header, compressed_cid_to_gid_bytes);
+    let ctg_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", entry.compressed_cid_to_gid.len());
+    write_pdf_stream_obj(pdf, offsets, ids.cid_to_gid_id, &ctg_header, &entry.compressed_cid_to_gid);
 
-    let cmap_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed_tounicode_bytes.len());
-    write_pdf_stream_obj(pdf, offsets, ids.tounicode_id, &cmap_header, compressed_tounicode_bytes);
+    let cmap_header = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", entry.compressed_tounicode.len());
+    write_pdf_stream_obj(pdf, offsets, ids.tounicode_id, &cmap_header, &entry.compressed_tounicode);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -952,4 +1078,62 @@ pub(super) fn write_pdf_bytes_literal(out: &mut String, bytes: &[u8]) {
 
 pub(super) fn effective_span_font_size(base_font_size_pt: f64, span: &RichSpan) -> f64 {
     (base_font_size_pt * effective_span_scale(span)).max(0.5)
+}
+
+#[cfg(test)]
+mod subset_unit_tests {
+    use super::*;
+
+    #[test]
+    fn compute_subset_tag_is_deterministic_six_uppercase_ascii_letters() {
+        let tag_a = compute_subset_tag("LiberationSans", &[0, 3, 17, 42]);
+        let tag_b = compute_subset_tag("LiberationSans", &[0, 3, 17, 42]);
+        let tag_diff_gids = compute_subset_tag("LiberationSans", &[0, 3, 17, 43]);
+        let tag_diff_name = compute_subset_tag("LiberationSans-Bold", &[0, 3, 17, 42]);
+
+        assert_eq!(tag_a, tag_b);
+        assert_eq!(tag_a.len(), 6);
+        assert!(tag_a.bytes().all(|b| b.is_ascii_uppercase()), "expected 6 uppercase ASCII letters, got {tag_a:?}");
+        assert_ne!(tag_a, tag_diff_gids);
+        assert_ne!(tag_a, tag_diff_name);
+    }
+
+    #[test]
+    fn subset_embedded_face_enforces_input_byte_and_glyph_budgets() {
+        let minimal = curvebook_text::build_minimal_truetype_font();
+        let Ok(dummy_info) = curvebook_text::parse_truetype_font_info(&minimal) else {
+            return;
+        };
+
+        // 1. Exceeding MAX_SUBSET_INPUT_BYTES returns PdfError::ResourceLimit without invoking subsetter.
+        let oversized = vec![0u8; MAX_SUBSET_INPUT_BYTES + 1];
+        let oversized_face = EmbeddedTrueTypeFace {
+            raw_bytes: &oversized,
+            info: dummy_info.clone(),
+            ps_name: String::from("Oversized-Regular"),
+            canonical_font_id: PdfFontId::EmbeddedRegular,
+            is_natively_bold: false,
+            is_natively_italic: false,
+            should_subset: true,
+        };
+        let usage = EmbeddedFaceUsage::default();
+        assert!(matches!(subset_embedded_face(&oversized_face, &usage), Err(PdfError::ResourceLimit { .. })));
+
+        // 2. Exceeding MAX_SUBSET_GLYPHS returns PdfError::ResourceLimit without invoking subsetter.
+        let small = [0u8; 64];
+        let small_face = EmbeddedTrueTypeFace {
+            raw_bytes: &small,
+            info: dummy_info,
+            ps_name: String::from("TooManyGlyphs-Regular"),
+            canonical_font_id: PdfFontId::EmbeddedRegular,
+            is_natively_bold: false,
+            is_natively_italic: false,
+            should_subset: true,
+        };
+        let mut big_usage = EmbeddedFaceUsage::default();
+        for g in 1..=u16::try_from(MAX_SUBSET_GLYPHS).unwrap_or(u16::MAX) {
+            let _ = big_usage.allocate(g, 500.0, 'A');
+        }
+        assert!(matches!(subset_embedded_face(&small_face, &big_usage), Err(PdfError::ResourceLimit { .. })));
+    }
 }
