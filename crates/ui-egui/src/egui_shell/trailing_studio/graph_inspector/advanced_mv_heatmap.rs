@@ -28,14 +28,11 @@ fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
     match cmap {
         ColormapId::Cividis => tr(locale, "inspector.colormap.cividis_cvd"),
         ColormapId::DivergingBlueRed => tr(locale, "inspector.colormap.diverging_blue_red"),
+        ColormapId::Bam => "Bam",
+        ColormapId::Berlin => tr(locale, "inspector.colormap.berlin_dark_center"),
+        ColormapId::PuOr => tr(locale, "inspector.colormap.puor_unbalanced"),
         ColormapId::Grayscale => tr(locale, "inspector.cvd.grayscale"),
-        ColormapId::Viridis
-        | ColormapId::Plasma
-        | ColormapId::Batlow
-        | ColormapId::Lipari
-        | ColormapId::Bam
-        | ColormapId::Berlin
-        | ColormapId::PuOr => cmap.label(),
+        ColormapId::Viridis | ColormapId::Plasma | ColormapId::Batlow | ColormapId::Lipari => cmap.label(),
     }
 }
 

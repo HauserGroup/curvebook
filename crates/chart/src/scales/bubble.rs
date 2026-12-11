@@ -230,7 +230,7 @@ pub fn draw_bubble_size_guide(scene: &mut ChartScene, scale: &BubbleSizeScale, t
                 rows.push(GuideRow { mark: scale.map(Some(-mid_val)), label: format!("\u{2212}{}", format_scalar_clean(mid_val)) });
             }
             if !scale.has_positive && scale.has_clamped_small {
-                rows.push(GuideRow { mark: scale.map(Some(-thresh * 0.5)), label: format!("\u{2264} \u{2212}{}", format_scalar_clean(thresh)) });
+                rows.push(GuideRow { mark: scale.map(Some(-thresh * 0.5)), label: format!("\u{2265} \u{2212}{}", format_scalar_clean(thresh)) });
             }
         }
     }
