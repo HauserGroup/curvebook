@@ -194,3 +194,23 @@ Generated from `cargo test -p curvebook-ui-egui --test ui_shell_suite gui_sanity
 [layout_fig] `status.kind.results` mutated document, but Ctrl+Z did not restore prior state
 [layout_fig] `status.kind.graphs` mutated document, but Ctrl+Z did not restore prior state
 ```
+
+## 6. Leaked Machine Text & Rust Debug Enums in User-Facing UI (11)
+
+```text
+# Runtime sweep (gui_sanity_sweeps::no_machine_text_leaked_in_rendered_ui):
+[all workspace surfaces] leaked machine token `(log_agonist_vs_response_4pl)` in `Nonlinear regression (log_agonist_vs_response_4pl)`
+
+# Static scan of user-facing {:?} and .code leaks in crates/ui-egui/src/:
+crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs:116: details.push(format!("{}: {}", w.code, w.message));
+crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs:120: details.push(format!("{}: {}", pf.code, pf.message));
+crates/ui-egui/src/dialogs_canvas/workspace_dialogs.rs:59: format!("Diagnostic status for {} ({:?}); inspect the Diagnostics tab on this ResultSheet.", item.assumption, item.status)
+crates/ui-egui/src/egui_shell/fit_modal/mod.rs:271: format!("{eq_label}  |  {:?}  |  {} CI", nl.method, ...)
+crates/ui-egui/src/egui_shell/graph_modals/change_graph_type.rs:293: format!("{} ({:?} -> {})", tr(locale, "cgt.hint.cross_table"), kind, o.label)
+crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:146: format!("Cox PH ({} covariates, {:?} ties)", predictor_columns.len(), tie_method)
+crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:174: format!("{:?} / {:?}{}", distance, linkage, ...)
+crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:365: format!("{:?} | Normality & lognormality battery{qq}", d.aggregation)
+crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:367: format!("{:?} + Normality battery{qq}{boot}", d.aggregation)
+crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs:369: format!("{:?}{qq}{boot}", d.aggregation)
+crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs:78: format!("{:.1} × {:.1} {:?}", spec.width, spec.height, spec.unit)
+```

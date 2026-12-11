@@ -280,3 +280,51 @@ fn mutating_buttons_are_reverted_by_undo() -> TestRes {
     }
     Ok(())
 }
+
+fn looks_like_machine_token(token: &str) -> bool {
+    let t = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '.' && c != ':');
+    if t.len() < 4 {
+        return false;
+    }
+    // Rust debug/path syntax
+    if t.contains("::") || t.starts_with("Some(") || t.starts_with("Err(") || t.starts_with("Ok(") {
+        return true;
+    }
+    // snake_case identifiers (e.g. text_outside_canvas, sheet_id), excluding file paths / extensions
+    if t.contains('_') && !t.contains('/') && !t.starts_with('.') {
+        let parts: Vec<&str> = t.split('_').collect();
+        if parts.len() >= 2
+            && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+            && parts[0].len() >= 2
+        {
+            return true;
+        }
+    }
+    // Unresolved i18n keys like `menu.file.open` (3+ lowercase dot segments, excluding .curvebook.d / URLs / decimals)
+    if !t.starts_with('.') && !t.contains('@') && !t.contains("curvebook.org") && !t.contains("hausergroup.org") {
+        let dot_parts: Vec<&str> = t.split('.').collect();
+        if dot_parts.len() >= 3 && dot_parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn no_machine_text_leaked_in_rendered_ui() -> TestRes {
+    let mut leaks = Vec::new();
+    for (surface, app) in canonical_surfaces()? {
+        let driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        for run in extract_rendered_text_runs(driver.clipped_shapes()) {
+            for word in run.full_text.split_whitespace() {
+                if looks_like_machine_token(word) {
+                    leaks.push(format!("[{surface}] leaked machine token `{word}` in `{}`", run.full_text));
+                }
+            }
+        }
+    }
+    if !leaks.is_empty() {
+        return Err(format!("machine text leaked to UI ({}):\n{}", leaks.len(), leaks.join("\n")));
+    }
+    Ok(())
+}
