@@ -1421,9 +1421,7 @@ fn parse_sfnt_num_glyphs_and_tables(sfnt: &[u8]) -> Result<(u16, Vec<[u8; 4]>), 
 fn extract_pdf_name_after<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
     let (_, rest) = dict.split_once(key)?;
     let rest = rest.strip_prefix('/')?;
-    let end = rest
-        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '[' | ']' | '<' | '>' | '(' | ')'))
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '[' | ']' | '<' | '>' | '(' | ')')).unwrap_or(rest.len());
     rest.get(..end)
 }
 
@@ -1452,21 +1450,16 @@ fn r32_4_user_custom_ttf_is_never_subsetted() {
 
     // Both `PdfExportOptions::embedded_truetype_font` and `ExportTypography::with_custom_ttf`
     // must embed the untrusted user TTF whole without ever calling `subsetter`.
-    let pdf_via_opts =
-        render_pdf(&scene, &PdfExportOptions { embedded_truetype_font: Some(custom_bytes.clone()), ..PdfExportOptions::default() })
-            .expect("render custom TTF via options");
+    let pdf_via_opts = render_pdf(&scene, &PdfExportOptions { embedded_truetype_font: Some(custom_bytes.clone()), ..PdfExportOptions::default() })
+        .expect("render custom TTF via options");
     let custom_typo = ExportTypography::with_custom_ttf(&custom_bytes).expect("custom typo").without_fallbacks();
     let pdf_via_typo =
         render_pdf_with_typography(&scene, &PdfExportOptions::default(), &custom_typo, None).expect("render custom TTF via typography");
 
     for (label, pdf) in [("options", pdf_via_opts), ("typography", pdf_via_typo)] {
         let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse custom TTF PDF");
-        let type0_dict = parsed
-            .objects
-            .values()
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .find(|s| s.contains("/Subtype /Type0"))
-            .expect("Type0 dict");
+        let type0_dict =
+            parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Subtype /Type0")).expect("Type0 dict");
         let cid_dict = parsed
             .objects
             .values()
@@ -1488,8 +1481,7 @@ fn r32_4_user_custom_ttf_is_never_subsetted() {
         assert_eq!(desc_name, "UserCustom-Regular", "{label}: Descriptor /FontName must NOT carry a subset tag prefix");
         assert!(!t0_name.contains('+'), "{label}: custom TTF font name must not contain '+'");
 
-        let (_, ff2_dict, ff2_bytes) =
-            parsed.streams.iter().find(|(_, dict, _)| dict.contains("/Length1 ")).expect("FontFile2 stream");
+        let (_, ff2_dict, ff2_bytes) = parsed.streams.iter().find(|(_, dict, _)| dict.contains("/Length1 ")).expect("FontFile2 stream");
         let len1 = extract_pdf_int(ff2_dict, "/Length1 ").expect("/Length1");
         assert_eq!(len1, custom_bytes.len(), "{label}: custom TTF /Length1 must equal full SFNT byte length");
         assert_eq!(ff2_bytes, &custom_bytes, "{label}: custom TTF /FontFile2 must match original bytes unmodified");
@@ -1598,10 +1590,7 @@ fn r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa() {
         assert_eq!(&ctg_bytes[0..2], &[0x00, 0x00], "CID 0 must map to GID 0");
         for (cid, pair) in ctg_bytes.as_chunks::<2>().0.iter().enumerate() {
             let gid = u16::from_be_bytes(*pair);
-            assert!(
-                gid < subset_num_glyphs,
-                "{t0_name}: CID {cid} mapped to GID {gid} >= subset numGlyphs ({subset_num_glyphs})"
-            );
+            assert!(gid < subset_num_glyphs, "{t0_name}: CID {cid} mapped to GID {gid} >= subset numGlyphs ({subset_num_glyphs})");
         }
 
         // Verify /ToUnicode stream is present and decodes valid bfchar entries.
@@ -1615,11 +1604,7 @@ fn r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa() {
         total_subset_ff2_bytes < full_bundled_total_bytes / 10,
         "subset SFNTs ({total_subset_ff2_bytes} B) must shrink dramatically vs full bundled fonts ({full_bundled_total_bytes} B)"
     );
-    assert!(
-        pdf_a.len() < 120_000,
-        "subsetted 4-style scientific PDF ({} bytes) should be compact (< 120 KiB vs > 1.4 MiB unsubsetted)",
-        pdf_a.len()
-    );
+    assert!(pdf_a.len() < 120_000, "subsetted 4-style scientific PDF ({} bytes) should be compact (< 120 KiB vs > 1.4 MiB unsubsetted)", pdf_a.len());
 
     // ToUnicode CMap round-trip for Latin, Greek, scientific symbols, and accented/composite glyphs.
     let p1_text = parsed.decode_page_text(0);
@@ -1650,10 +1635,7 @@ fn verify_poppler_subset_qa(pdf_bytes: &[u8]) {
             assert!(is_valid_subset_tag(tag), "pdffonts invalid subset tag in {line:?}");
             assert!(ps.starts_with("LiberationSans"), "pdffonts unexpected font {line:?}");
             assert!(!line.contains("Helvetica") && !line.contains("Symbol"), "pdffonts leaked Standard-14 font: {line:?}");
-            assert!(
-                cols.windows(3).any(|w| w == ["yes", "yes", "yes"]),
-                "pdffonts must report emb=yes sub=yes uni=yes:\n{stdout}"
-            );
+            assert!(cols.windows(3).any(|w| w == ["yes", "yes", "yes"]), "pdffonts must report emb=yes sub=yes uni=yes:\n{stdout}");
         }
     }
 

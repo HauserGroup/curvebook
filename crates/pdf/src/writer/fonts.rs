@@ -455,9 +455,8 @@ fn subset_embedded_face(face: &EmbeddedTrueTypeFace<'_>, usage: &EmbeddedFaceUsa
     }
     let orig_gids: Vec<u16> = orig_gid_set.into_iter().collect();
     let remapper = GlyphRemapper::new_from_glyphs_sorted(&orig_gids);
-    let subset_sfnt = subsetter::subset(face.raw_bytes(), 0, &remapper).map_err(|err| PdfError::InvalidScene {
-        message: format!("failed to subset embedded PDF font '{}': {err}", face.ps_name()),
-    })?;
+    let subset_sfnt = subsetter::subset(face.raw_bytes(), 0, &remapper)
+        .map_err(|err| PdfError::InvalidScene { message: format!("failed to subset embedded PDF font '{}': {err}", face.ps_name()) })?;
     if subset_sfnt.len() > MAX_SUBSET_INPUT_BYTES {
         return Err(PdfError::ResourceLimit {
             message: format!(
@@ -482,9 +481,9 @@ pub(super) fn build_cid_to_gid_map(usage: &EmbeddedFaceUsage, remapper: Option<&
     let mut bytes = vec![0u8; entry_count * 2];
     for (&cid, &(orig_gid, _, _)) in &usage.cid_map {
         let target_gid = match remapper {
-            Some(map) => map.get(orig_gid).ok_or_else(|| PdfError::InvalidScene {
-                message: format!("subset glyph remapper missing original GID {orig_gid} for CID {cid}"),
-            })?,
+            Some(map) => map
+                .get(orig_gid)
+                .ok_or_else(|| PdfError::InvalidScene { message: format!("subset glyph remapper missing original GID {orig_gid} for CID {cid}") })?,
             None => orig_gid,
         };
         let offset = usize::from(cid) * 2;
@@ -537,15 +536,7 @@ pub(super) fn prepare_doc_embedded_face<'a>(
     let compressed_tounicode = compress_slice_bounded(cmap_text.as_bytes(), remaining, "PDF ToUnicode CMap")?;
     account_stream_bytes(cumulative_stream_bytes, compressed_tounicode.len(), max_output_bytes, "PDF ToUnicode CMap")?;
 
-    Ok(DocEmbeddedFace {
-        face,
-        usage,
-        pdf_font_name,
-        uncompressed_font_len,
-        compressed_font,
-        compressed_cid_to_gid,
-        compressed_tounicode,
-    })
+    Ok(DocEmbeddedFace { face, usage, pdf_font_name, uncompressed_font_len, compressed_font, compressed_cid_to_gid, compressed_tounicode })
 }
 
 /// Build the uncompressed Adobe `/ToUnicode` CMap stream (ISO 32000-1 §9.10.3) mapping every used
@@ -628,12 +619,7 @@ pub(super) struct Type0FontObjIds {
 /// Emit the 6 PDF objects for a composite `Type0` / `CIDFontType2` TrueType face
 /// (`Type0` Font, `CIDFontType2` descendant, `FontDescriptor`, compressed `FontFile2`, compressed
 /// `CIDToGIDMap`, and compressed `ToUnicode` CMap).
-pub(super) fn write_type0_truetype_font_objects(
-    pdf: &mut Vec<u8>,
-    offsets: &mut [usize],
-    entry: &DocEmbeddedFace<'_>,
-    ids: Type0FontObjIds,
-) {
+pub(super) fn write_type0_truetype_font_objects(pdf: &mut Vec<u8>, offsets: &mut [usize], entry: &DocEmbeddedFace<'_>, ids: Type0FontObjIds) {
     let face = entry.face;
     let info = face.info();
     let pdf_font_name = entry.pdf_font_name.as_str();

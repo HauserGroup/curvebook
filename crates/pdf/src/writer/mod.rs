@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 pub use crate::{PdfColorSpace, PdfVersion};
 
 use self::fonts::{
-    EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, is_truetype_sfnt, prepare_doc_embedded_face,
-    resolve_embedded_pdf_fonts, write_pdf_bytes_literal, write_type0_truetype_font_objects,
+    EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, is_truetype_sfnt, prepare_doc_embedded_face, resolve_embedded_pdf_fonts,
+    write_pdf_bytes_literal, write_type0_truetype_font_objects,
 };
 #[cfg(test)]
 use self::images::fnv1a_64;
