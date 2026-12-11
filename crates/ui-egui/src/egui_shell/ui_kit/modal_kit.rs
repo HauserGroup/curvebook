@@ -3,7 +3,7 @@
 use super::{
     ActionRank, ButtonRole, ButtonSpec, ButtonWidth, Color32, Context, ControlEnablement, CornerRadius, FontId, FrameInspectEntryInput,
     FrameInspectMeta, ModalCaptureReport, ModalCaptureSpec, Pos2, Response, Role, ScrollBarVisibility, Sense, Stroke, StrokeKind, Tokens,
-    TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, apply_platform_scroll_style, button, control_stroke, egui_button, elided_galley,
+    TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, apply_platform_scroll_style, button, egui_button, elided_galley,
     finalize_egui_modal_response, json, paint_focus_ring_snapped, paint_rect_snapped, show_resolved_tooltip, show_tooltip,
     show_tooltip_for_control_with_mode, tr,
 };
@@ -218,11 +218,9 @@ pub(in crate::egui_shell) fn modal_tab(
     widget_id: &str,
     label: &str,
     selected: bool,
-    tokens: &Tokens,
+    _tokens: &Tokens,
 ) -> Response {
-    let resting_fill = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.surface_card } else { Color32::TRANSPARENT };
-    let btn =
-        egui::Button::new(label).fill(if selected { tokens.active_bg } else { resting_fill }).stroke(control_stroke(tokens, true, selected, false));
+    let btn = super::egui_button(ui, label, super::ButtonRole::Toggle, selected);
     let resp = ui.add(btn);
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     record_if_visible(
@@ -321,6 +319,310 @@ pub(in crate::egui_shell) fn record_widget(
     );
 }
 
+/// Vertical body scroll policy for [`show_modal_shell`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::egui_shell) enum ModalScrollMode {
+    /// Body renders directly inside the modal without an outer vertical scroll container.
+    None,
+    /// Body renders inside a vertical [`egui::ScrollArea`] with configurable drag-scroll,
+    /// scrollbar gutter reservation, and scrollbar visibility.
+    Vertical { drag_scroll: bool, gutter_pt: f32, always_visible: bool },
+}
+
+/// Unified shell specification for [`show_modal_shell`].
+pub(in crate::egui_shell) struct ModalShellSpec<'a> {
+    pub id_salt: egui::Id,
+    pub scroll_id_salt: Option<egui::Id>,
+    pub widget_id: &'a str,
+    pub title: &'a str,
+    pub min_size: Vec2,
+    pub max_size: Vec2,
+    pub constrain_to_screen: bool,
+    /// When `true`, renders the standard modal title (`modal.title`) + right-aligned X close button (`modal.close`).
+    pub show_close_x: bool,
+    /// Optional widget ID override for the top-right close button (defaults to `"modal.close"`).
+    pub close_widget_id: Option<&'a str>,
+    /// Optional accessible label/tooltip override for the top-right close button (defaults to `tr("btn.cancel")`).
+    pub close_label: Option<&'a str>,
+    /// Optional status banner rendered below the title header with `role: "status"`.
+    pub banner: Option<&'a str>,
+    pub banner_widget_id: &'a str,
+    pub scroll_mode: ModalScrollMode,
+    /// Optional explicit scroll viewport height cap (when `None`, derived from `ui.available_height()`).
+    pub scroll_max_height: Option<f32>,
+    /// When `true`, keeps the scroll viewport at `min_scrolled_height` and sets `auto_shrink([false, false])`.
+    pub fill_scroll_height: bool,
+    /// When `true`, applies muted scrollbar visuals around the body scroll area.
+    pub muted_scroll_visuals: bool,
+    /// Optional custom frame border stroke (defaults to `stroke_thin_pt` + `float_edge_color`).
+    pub border_override: Option<Stroke>,
+    /// When `true` (or when `border_override.is_some()`), applies the canonical token window frame
+    /// with `space_lg` inner margin; otherwise uses `egui::Modal`'s default compact modal frame.
+    pub use_window_frame: bool,
+    /// Optional footer height reserved below the body area (when `scroll_max_height` is `None`).
+    pub footer_reserve_pt: f32,
+    /// Whether to draw a separator above the footer.
+    pub footer_separator: bool,
+    /// Whether to render the default title label when `show_close_x` is `false`.
+    pub render_default_title: bool,
+    /// Spacing below the default title label (when `show_close_x == false && render_default_title`).
+    pub header_bottom_space: f32,
+    /// Spacing between `header_extra` and the body area.
+    pub post_header_space: f32,
+}
+
+impl<'a> ModalShellSpec<'a> {
+    /// Construct a default modal shell specification with canonical frame styling.
+    #[must_use]
+    pub(in crate::egui_shell) fn new(id_salt: egui::Id, widget_id: &'a str, title: &'a str) -> Self {
+        Self {
+            id_salt,
+            scroll_id_salt: None,
+            widget_id,
+            title,
+            min_size: Vec2::ZERO,
+            max_size: Vec2::ZERO,
+            constrain_to_screen: false,
+            show_close_x: false,
+            close_widget_id: None,
+            close_label: None,
+            banner: None,
+            banner_widget_id: "modal.banner",
+            scroll_mode: ModalScrollMode::None,
+            scroll_max_height: None,
+            fill_scroll_height: false,
+            muted_scroll_visuals: false,
+            border_override: None,
+            use_window_frame: false,
+            footer_reserve_pt: 0.0,
+            footer_separator: false,
+            render_default_title: true,
+            header_bottom_space: 4.0,
+            post_header_space: 0.0,
+        }
+    }
+}
+
+/// Capture and interaction outcome returned by [`show_modal_shell`].
+pub(in crate::egui_shell) struct ModalShellOutcome {
+    pub capture: ModalCaptureReport,
+    pub close_x_clicked: bool,
+    pub backdrop_clicked: bool,
+}
+
+/// Render a unified `egui::Modal` shell with canonical frame styling, optional title+X header,
+/// optional `role: "status"` banner, optional vertical scroll container, `Role::Dialog` AccessKit
+/// metadata, and [`finalize_egui_modal_response`] backdrop/bounds capture.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::egui_shell) fn show_modal_shell<S, H, B, F>(
+    ctx: &Context,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ModalShellSpec<'_>,
+    shared: &mut S,
+    header_extra: H,
+    body_fn: B,
+    footer_fn: F,
+) -> ModalShellOutcome
+where
+    H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    B: FnOnce(&mut Ui, f32, f32, &mut FrameInspectMeta, &mut S),
+    F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+{
+    let use_window_frame = spec.use_window_frame || spec.border_override.is_some();
+    let mut modal = egui::Modal::new(spec.id_salt).backdrop_color(tokens.scrim);
+    if use_window_frame {
+        #[allow(clippy::cast_possible_truncation)]
+        let frame = egui::Frame::window(&ctx.global_style())
+            .fill(tokens.panel_bg)
+            .stroke(spec.border_override.unwrap_or_else(|| Stroke::new(tokens.metrics.stroke_thin_pt, super::float_edge_color(tokens))))
+            .shadow(tokens.elevation_modal.ambient)
+            .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
+            .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8));
+        modal = modal.frame(frame);
+    }
+    if spec.constrain_to_screen {
+        let screen = ctx.content_rect();
+        let mut area = egui::Modal::default_area(spec.id_salt.with("area")).constrain_to(screen);
+        if spec.min_size.x > 0.0 && spec.min_size.y > 0.0 {
+            let pad = if use_window_frame { tokens.metrics.space_lg * 2.0 } else { 12.0 };
+            area = area.default_size(Vec2::new(spec.min_size.x + pad, spec.min_size.y + pad));
+        }
+        modal = modal.area(area);
+    }
+
+    let mut close_x_clicked = false;
+    let modal_resp = modal.show(ctx, |ui| {
+        if spec.min_size.x > 0.0 {
+            ui.set_min_width(spec.min_size.x);
+        }
+        if spec.min_size.y > 0.0 {
+            ui.set_min_height(spec.min_size.y);
+        }
+        if spec.max_size.x > 0.0 {
+            ui.set_max_width(spec.max_size.x);
+        }
+        if spec.max_size.y > 0.0 {
+            ui.set_max_height(spec.max_size.y);
+        }
+        apply_platform_scroll_style(ui, tokens);
+
+        let inner_w = if spec.max_size.x > 0.0 {
+            spec.max_size.x
+        } else if spec.min_size.x > 0.0 {
+            spec.min_size.x
+        } else {
+            ui.available_width().max(120.0)
+        };
+
+        if spec.show_close_x {
+            ui.horizontal(|ui| {
+                ui.set_min_width(inner_w);
+                let close_side = tokens.metrics.min_hit_target_pt;
+                let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
+                let _ = super::clipped_label(
+                    ui,
+                    meta,
+                    super::ClippedLabelSpec {
+                        widget_id: "modal.title",
+                        role: "label",
+                        text: spec.title,
+                        max_w: title_w,
+                        fixed_width: false,
+                        min_h: close_side,
+                        font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
+                        color: tokens.text_strong,
+                        z_layer: ZLayer::ModalDialog,
+                        tooltip: None,
+                        record_meta: true,
+                        record_value: true,
+                        skip_offscreen: false,
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
+                    let close_lbl = spec.close_label.unwrap_or_else(|| tr(tokens.locale, "btn.cancel"));
+                    let close_wid = spec.close_widget_id.unwrap_or("modal.close");
+                    let close_resp =
+                        super::paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+                    record_widget(ui, meta, &close_resp, close_wid, "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
+                    if close_resp.clicked() {
+                        close_x_clicked = true;
+                    }
+                });
+            });
+        } else if spec.render_default_title {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(inner_w);
+                ui.label(egui::RichText::new(spec.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+            });
+            if spec.header_bottom_space > 0.0 {
+                ui.add_space(spec.header_bottom_space);
+            }
+        }
+
+        if let Some(banner_text) = spec.banner
+            && !banner_text.trim().is_empty()
+        {
+            ui.add_space(4.0);
+            let banner_frame = egui::Frame::NONE
+                .fill(tokens.surface_recessed)
+                .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, super::card_edge_color(tokens)))
+                .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
+                .inner_margin(egui::Margin::symmetric(8, 4));
+            let bw = (inner_w - 16.0).max(120.0);
+            banner_frame.show(ui, |ui| {
+                ui.set_width(bw);
+                ui.set_max_width(bw);
+                crate::egui_shell::stat_anova_modal::render_clipped_text(
+                    ui,
+                    meta,
+                    crate::egui_shell::stat_anova_modal::ClippedTextSpec {
+                        widget_id: spec.banner_widget_id,
+                        role: "status",
+                        text: banner_text,
+                        font_size: 11.5,
+                        color: tokens.text_strong,
+                        z_layer: ZLayer::ModalDialog,
+                        tooltip: None,
+                        record_meta: true,
+                    },
+                );
+            });
+        }
+
+        header_extra(ui, meta, shared);
+        if spec.post_header_space > 0.0 {
+            ui.add_space(spec.post_header_space);
+        }
+
+        match spec.scroll_mode {
+            ModalScrollMode::None => {
+                if spec.footer_reserve_pt > 0.0 {
+                    let body_h = (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0);
+                    ui.allocate_ui(Vec2::new(inner_w, body_h), |ui| {
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        body_fn(ui, inner_w, body_h, meta, shared);
+                    });
+                } else {
+                    let body_h = ui.available_height().max(72.0);
+                    body_fn(ui, inner_w, body_h, meta, shared);
+                }
+            }
+            ModalScrollMode::Vertical { drag_scroll, gutter_pt, always_visible } => {
+                let body_h = spec.scroll_max_height.unwrap_or_else(|| (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0));
+                let scroll_w = (inner_w - gutter_pt.max(0.0)).max(160.0);
+                let saved_scroll = spec.muted_scroll_visuals.then(|| super::apply_muted_scroll_visuals(ui, tokens));
+                let scroll_id = spec.scroll_id_salt.unwrap_or_else(|| spec.id_salt.with("scroll"));
+                let mut sa = egui::ScrollArea::vertical()
+                    .id_salt(scroll_id)
+                    .max_height(body_h)
+                    .auto_shrink([false, !spec.fill_scroll_height])
+                    .scroll_bar_visibility(if always_visible { ScrollBarVisibility::AlwaysVisible } else { ScrollBarVisibility::VisibleWhenNeeded });
+                if spec.fill_scroll_height {
+                    sa = sa.min_scrolled_height(body_h);
+                }
+                if !drag_scroll {
+                    sa = sa.scroll_source(egui::scroll_area::ScrollSource {
+                        mouse_wheel: true,
+                        scroll_bar: true,
+                        ..egui::scroll_area::ScrollSource::NONE
+                    });
+                }
+                sa.show(ui, |ui| {
+                    if let Some(saved) = saved_scroll.as_ref() {
+                        saved.restore(ui);
+                    }
+                    ui.set_width(scroll_w);
+                    ui.set_max_width(scroll_w);
+                    body_fn(ui, scroll_w, body_h, meta, shared);
+                });
+                if let Some(saved) = saved_scroll {
+                    saved.restore(ui);
+                }
+            }
+        }
+
+        if spec.footer_separator {
+            ui.add_space(4.0);
+            ui.separator();
+        }
+        footer_fn(ui, meta, shared);
+    });
+
+    let title_for_ak = spec.title.to_owned();
+    modal_resp.response.widget_info(move || WidgetInfo::labeled(Role::Dialog, true, title_for_ak.clone()));
+    let backdrop_clicked = modal_resp.backdrop_response.clicked();
+    let capture = finalize_egui_modal_response(
+        ctx,
+        &modal_resp,
+        ModalCaptureSpec { widget_id: spec.widget_id, title: spec.title, z_dialog: ZLayer::ModalDialog },
+        meta,
+    );
+    ModalShellOutcome { capture, close_x_clicked, backdrop_clicked }
+}
+
 /// Configuration for [`show_scrolled_modal`], used by `app_modals` dialogs.
 pub(in crate::egui_shell) struct ScrolledModalCfg<'a> {
     pub tokens: &'a Tokens,
@@ -353,8 +655,7 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    let mut ignored = false;
-    show_scrolled_modal_inner(ctx, meta, cfg, None, &mut ignored, shared, header_extra, body_fn, footer_fn)
+    show_scrolled_modal_inner(ctx, meta, cfg, None, shared, header_extra, body_fn, footer_fn).0
 }
 
 /// Variant of [`show_scrolled_modal`] that renders the standard top-right `×` dismiss icon button
@@ -376,10 +677,7 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    let mut close_clicked = false;
-    let report =
-        show_scrolled_modal_inner(ctx, meta, cfg, Some((close_widget_id, close_label)), &mut close_clicked, shared, header_extra, body_fn, footer_fn);
-    (report, close_clicked)
+    show_scrolled_modal_inner(ctx, meta, cfg, Some((close_widget_id, close_label)), shared, header_extra, body_fn, footer_fn)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -388,123 +686,55 @@ fn show_scrolled_modal_inner<S, H, B, F>(
     meta: &mut FrameInspectMeta,
     cfg: ScrolledModalCfg<'_>,
     close_btn: Option<(&str, &str)>,
-    close_clicked: &mut bool,
     shared: &mut S,
     header_extra: H,
     body_fn: B,
     footer_fn: F,
-) -> ModalCaptureReport
+) -> (ModalCaptureReport, bool)
 where
     H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    #[allow(clippy::cast_possible_truncation)]
-    let frame = egui::Frame::window(&ctx.global_style())
-        .fill(cfg.tokens.panel_bg)
-        .stroke(Stroke::new(cfg.tokens.metrics.stroke_thin_pt, super::float_edge_color(cfg.tokens)))
-        .shadow(cfg.tokens.elevation_modal.ambient)
-        .corner_radius(CornerRadius::same(cfg.tokens.metrics.radius_lg))
-        .inner_margin(egui::Margin::same(cfg.tokens.metrics.space_lg as i8));
-    let modal_resp = egui::Modal::new(cfg.modal_id).backdrop_color(cfg.tokens.scrim).frame(frame).show(ctx, |ui| {
-        ui.set_min_width(cfg.inner_w);
-        ui.set_max_width(cfg.inner_w);
-        ui.set_max_height(cfg.max_h);
-        apply_platform_scroll_style(ui, cfg.tokens);
+    let gutter_pt = (cfg.inner_w - cfg.body_w).max(0.0);
+    let mut spec = ModalShellSpec::new(cfg.modal_id, cfg.widget_id, cfg.title);
+    spec.scroll_id_salt = Some(egui::Id::unique(cfg.scroll_id));
+    spec.min_size = Vec2::new(cfg.inner_w, 0.0);
+    spec.max_size = Vec2::new(cfg.inner_w, cfg.max_h);
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt, always_visible: false };
+    spec.scroll_max_height = Some(cfg.body_max_h);
+    spec.muted_scroll_visuals = true;
+    spec.use_window_frame = true;
+    spec.header_bottom_space = cfg.tokens.metrics.space_md;
+    spec.post_header_space = cfg.tokens.metrics.space_lg;
+    if let Some((close_wid, close_lbl)) = close_btn {
+        spec.show_close_x = true;
+        spec.close_widget_id = Some(close_wid);
+        spec.close_label = Some(close_lbl);
+    }
 
-        if let Some((close_wid, close_lbl)) = close_btn {
-            ui.horizontal(|ui| {
-                ui.set_width(cfg.inner_w);
-                ui.label(
-                    egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong),
-                );
-                let close_dim = cfg.tokens.metrics.min_hit_target_pt;
-                let spacer = (ui.available_width() - close_dim).max(cfg.tokens.metrics.space_sm);
-                ui.add_space(spacer);
-                let (close_rect, close_resp) = ui.allocate_exact_size(egui::Vec2::splat(close_dim), egui::Sense::click());
-                if close_resp.hovered() || close_resp.has_focus() {
-                    let border =
-                        if close_resp.has_focus() { Stroke::new(cfg.tokens.metrics.stroke_focus_pt, cfg.tokens.focus_ring) } else { Stroke::NONE };
-                    ui.painter().rect(
-                        close_rect,
-                        CornerRadius::same(cfg.tokens.metrics.radius_md),
-                        cfg.tokens.hover_bg,
-                        border,
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                let fg = if close_resp.hovered() { cfg.tokens.text_primary } else { cfg.tokens.text_muted };
-                crate::egui_shell::icons::paint_icon_at(
-                    ui.painter(),
-                    close_rect.center(),
-                    crate::egui_shell::icons::ICON_INLINE_PT,
-                    crate::egui_shell::icons::IconId::X,
-                    crate::egui_shell::icons::IconWeight::Regular,
-                    fg,
-                );
-                let close_a11y = close_lbl.to_owned();
-                close_resp.widget_info(move || WidgetInfo::labeled(Role::Button, true, close_a11y.clone()));
-                record_if_visible(
-                    ui,
-                    &close_resp,
-                    meta,
-                    FrameInspectEntryInput {
-                        widget_id: close_wid,
-                        role: "button",
-                        label: close_lbl,
-                        command_id: None,
-                        value: None,
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::ModalDialog,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-                if close_resp.clicked() {
-                    *close_clicked = true;
-                }
-            });
-        } else {
-            ui.label(
-                egui::RichText::new(cfg.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), cfg.tokens)).color(cfg.tokens.text_strong),
-            );
-        }
-        ui.add_space(cfg.tokens.metrics.space_md);
-        header_extra(ui, meta, shared);
-        ui.add_space(cfg.tokens.metrics.space_lg);
-
-        let saved_scroll = super::apply_muted_scroll_visuals(ui, cfg.tokens);
-        egui::ScrollArea::vertical()
-            .id_salt(cfg.scroll_id)
-            .max_height(cfg.body_max_h)
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                saved_scroll.restore(ui);
-                ui.set_width(cfg.body_w);
-                ui.set_max_width(cfg.body_w);
-                body_fn(ui, meta, shared);
-            });
-        saved_scroll.restore(ui);
-
-        if cfg.footer_separator {
-            ui.add_space(cfg.tokens.metrics.space_lg);
-            ui.separator();
-            ui.add_space(cfg.tokens.metrics.space_sm);
-        } else {
-            ui.add_space(cfg.tokens.metrics.space_lg);
-        }
-        footer_fn(ui, meta, shared);
-    });
-
-    modal_resp.response.widget_info(|| WidgetInfo::labeled(Role::Dialog, true, cfg.title));
-    finalize_egui_modal_response(
+    let tokens = cfg.tokens;
+    let footer_sep = cfg.footer_separator;
+    let out = show_modal_shell(
         ctx,
-        &modal_resp,
-        ModalCaptureSpec { widget_id: cfg.widget_id, title: cfg.title, z_dialog: ZLayer::ModalDialog },
+        tokens,
         meta,
-    )
+        spec,
+        shared,
+        header_extra,
+        |ui, _w, _h, meta, shared| body_fn(ui, meta, shared),
+        |ui, meta, shared| {
+            if footer_sep {
+                ui.add_space(tokens.metrics.space_lg);
+                ui.separator();
+                ui.add_space(tokens.metrics.space_sm);
+            } else {
+                ui.add_space(tokens.metrics.space_lg);
+            }
+            footer_fn(ui, meta, shared);
+        },
+    );
+    (out.capture, out.close_x_clicked)
 }
 
 /// Configuration for [`link_button`] (canonical borderless clickable text link, `R20.14`).

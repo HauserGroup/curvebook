@@ -264,9 +264,9 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
             let cl = leaf_clusters.as_ref().and_then(|c| c.get(leaf).copied());
             (x, 0.0, cl)
         } else {
-            let idx = usize::try_from(id).ok().filter(|&i| i < mc.len());
-            match idx {
-                Some(i) => (mc[i].0, mc[i].1, mcl[i]),
+            let idx = usize::try_from(id).ok();
+            match idx.and_then(|i| Some((mc.get(i)?, mcl.get(i)?))) {
+                Some((&(x, h), &cl)) => (x, h, cl),
                 None => (0.0, 0.0, None),
             }
         }

@@ -8,4 +8,3 @@ mod human_wf_common;
 
 mod grid_perf_s1;
 mod perf_gates;
-mod suite_helpers;

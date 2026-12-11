@@ -355,97 +355,112 @@ fn render_svg_with_bundled_fonts(scene: &ChartScene, options: &SvgExportOptions,
 }
 
 fn scene_id_prefix(scene: &ChartScene) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
+    struct SceneHasher(u64);
+    impl SceneHasher {
+        fn feed(&mut self, bytes: &[u8]) {
+            for &b in bytes {
+                self.0 ^= u64::from(b);
+                self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+            }
+            self.0 ^= 0xff;
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    };
-    feed(scene.sheet_id.as_bytes());
-    feed(scene.title.as_bytes());
-    feed(&scene.width_pt.to_bits().to_le_bytes());
-    feed(&scene.height_pt.to_bits().to_le_bytes());
-    if let Some(bg) = scene.background {
-        feed(&[1, bg.r, bg.g, bg.b, bg.a]);
-    } else {
-        feed(&[0]);
+        fn feed_f64(&mut self, v: f64) {
+            // Quantize to 1e-3 pt (matching SVG coordinate precision) so 1-ULP
+            // cross-OS libm differences do not change `<clipPath id="cb-...">`.
+            let mut buf = String::new();
+            if v.is_finite() {
+                let clean = if v.abs() < 5e-4 { 0.0 } else { v };
+                let _ = write!(buf, "{clean:.3}");
+            } else {
+                buf.push_str("nan");
+            }
+            self.feed(buf.as_bytes());
+        }
     }
-    feed(&scene.primitives.len().to_le_bytes());
+    let mut h = SceneHasher(0xcbf2_9ce4_8422_2325);
+    h.feed(scene.sheet_id.as_bytes());
+    h.feed(scene.title.as_bytes());
+    h.feed_f64(scene.width_pt);
+    h.feed_f64(scene.height_pt);
+    if let Some(bg) = scene.background {
+        h.feed(&[1, bg.r, bg.g, bg.b, bg.a]);
+    } else {
+        h.feed(&[0]);
+    }
+    h.feed(&scene.primitives.len().to_le_bytes());
     for prim in &scene.primitives {
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
-                feed(&[1]);
-                feed(&path.commands.len().to_le_bytes());
+                h.feed(&[1]);
+                h.feed(&path.commands.len().to_le_bytes());
                 if let Some(f) = fill {
-                    feed(&[f.color.r, f.color.g, f.color.b, f.color.a]);
+                    h.feed(&[f.color.r, f.color.g, f.color.b, f.color.a]);
                     if f.fill_rule == FillRule::EvenOdd {
-                        feed(&[1]);
+                        h.feed(&[1]);
                     }
                 }
                 if let Some(s) = stroke {
-                    feed(&[s.color.r, s.color.g, s.color.b, s.color.a]);
-                    feed(&s.width_pt.to_bits().to_le_bytes());
+                    h.feed(&[s.color.r, s.color.g, s.color.b, s.color.a]);
+                    h.feed_f64(s.width_pt);
                 }
                 if let Some(c) = clip {
-                    feed(&c.x.to_bits().to_le_bytes());
-                    feed(&c.y.to_bits().to_le_bytes());
-                    feed(&c.width.to_bits().to_le_bytes());
-                    feed(&c.height.to_bits().to_le_bytes());
+                    h.feed_f64(c.x);
+                    h.feed_f64(c.y);
+                    h.feed_f64(c.width);
+                    h.feed_f64(c.height);
                 }
                 for cmd in [path.commands.first(), path.commands.last()].into_iter().flatten() {
                     match cmd {
                         PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
-                            feed(&p.x.to_bits().to_le_bytes());
-                            feed(&p.y.to_bits().to_le_bytes());
+                            h.feed_f64(p.x);
+                            h.feed_f64(p.y);
                         }
                         PathCmd::QuadTo { control, to } => {
-                            feed(&control.x.to_bits().to_le_bytes());
-                            feed(&control.y.to_bits().to_le_bytes());
-                            feed(&to.x.to_bits().to_le_bytes());
-                            feed(&to.y.to_bits().to_le_bytes());
+                            h.feed_f64(control.x);
+                            h.feed_f64(control.y);
+                            h.feed_f64(to.x);
+                            h.feed_f64(to.y);
                         }
                         PathCmd::CubicTo { c1, c2, to } => {
-                            feed(&c1.x.to_bits().to_le_bytes());
-                            feed(&c1.y.to_bits().to_le_bytes());
-                            feed(&c2.x.to_bits().to_le_bytes());
-                            feed(&c2.y.to_bits().to_le_bytes());
-                            feed(&to.x.to_bits().to_le_bytes());
-                            feed(&to.y.to_bits().to_le_bytes());
+                            h.feed_f64(c1.x);
+                            h.feed_f64(c1.y);
+                            h.feed_f64(c2.x);
+                            h.feed_f64(c2.y);
+                            h.feed_f64(to.x);
+                            h.feed_f64(to.y);
                         }
-                        PathCmd::Close => feed(&[9]),
+                        PathCmd::Close => h.feed(&[9]),
                     }
                 }
             }
             ScenePrimitive::Text(t) => {
-                feed(&[2]);
-                feed(t.rich.plain_text().as_bytes());
-                feed(&t.anchor_pt.x.to_bits().to_le_bytes());
-                feed(&t.anchor_pt.y.to_bits().to_le_bytes());
-                feed(&t.font_size_pt.to_bits().to_le_bytes());
+                h.feed(&[2]);
+                h.feed(t.rich.plain_text().as_bytes());
+                h.feed_f64(t.anchor_pt.x);
+                h.feed_f64(t.anchor_pt.y);
+                h.feed_f64(t.font_size_pt);
             }
             ScenePrimitive::RasterImage(r) => {
-                feed(&[3]);
-                feed(r.asset_id.as_bytes());
-                feed(&r.pixel_size.0.to_le_bytes());
-                feed(&r.pixel_size.1.to_le_bytes());
-                feed(&crc32fast::hash(&r.rgba).to_le_bytes());
-                feed(&r.bounds_pt.x.to_bits().to_le_bytes());
-                feed(&r.bounds_pt.y.to_bits().to_le_bytes());
+                h.feed(&[3]);
+                h.feed(r.asset_id.as_bytes());
+                h.feed(&r.pixel_size.0.to_le_bytes());
+                h.feed(&r.pixel_size.1.to_le_bytes());
+                h.feed(&crc32fast::hash(&r.rgba).to_le_bytes());
+                h.feed_f64(r.bounds_pt.x);
+                h.feed_f64(r.bounds_pt.y);
             }
             ScenePrimitive::PushClip { rect } => {
-                feed(&[4]);
-                feed(&rect.x.to_bits().to_le_bytes());
-                feed(&rect.y.to_bits().to_le_bytes());
-                feed(&rect.width.to_bits().to_le_bytes());
-                feed(&rect.height.to_bits().to_le_bytes());
+                h.feed(&[4]);
+                h.feed_f64(rect.x);
+                h.feed_f64(rect.y);
+                h.feed_f64(rect.width);
+                h.feed_f64(rect.height);
             }
-            ScenePrimitive::PopClip => feed(&[5]),
+            ScenePrimitive::PopClip => h.feed(&[5]),
         }
     }
-    format!("cb-{:012x}", hash & 0x0000_ffff_ffff_ffff)
+    format!("cb-{:012x}", h.0 & 0x0000_ffff_ffff_ffff)
 }
 
 const fn svg_style_slot_index(weight: SpanWeight, slope: SpanSlope) -> usize {

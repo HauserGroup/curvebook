@@ -1,0 +1,160 @@
+name: Cross-OS figure export parity
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/export-parity.yml"
+      - "crates/text/**"
+      - "crates/chart/**"
+      - "crates/render/**"
+      - "crates/svg/**"
+      - "crates/pdf/**"
+      - "crates/engine/src/services/**"
+      - "crates/engine/examples/export_parity*"
+      - "crates/format/src/ooxml/**"
+      - "packaging/**"
+  pull_request:
+    paths:
+      - ".github/workflows/export-parity.yml"
+      - "crates/text/**"
+      - "crates/chart/**"
+      - "crates/render/**"
+      - "crates/svg/**"
+      - "crates/pdf/**"
+      - "crates/engine/src/services/**"
+      - "crates/engine/examples/export_parity*"
+      - "crates/format/src/ooxml/**"
+      - "packaging/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: export-parity-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CI: 'true'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '5'
+
+jobs:
+  generate:
+    name: Generate figure exports (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
+        with:
+          prefix-key: v0-rust-export-parity
+          shared-key: ${{ runner.os }}-${{ runner.arch }}
+          save-if: 'true'
+      - name: Stage pinned Liberation Sans 2.1.5 export fonts (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./packaging/fonts/stage-export-fonts.sh --stage-dir "$RUNNER_TEMP/curvebook-export-fonts"
+      - name: Stage pinned Liberation Sans 2.1.5 export fonts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File packaging/fonts/stage-export-fonts.ps1 -StageDir "$env:RUNNER_TEMP\curvebook-export-fonts"
+      - name: Generate figure export artifacts
+        shell: bash
+        env:
+          CURVEBOOK_FONTS_DIR: ${{ runner.temp }}/curvebook-export-fonts
+          CURVEBOOK_FONTS_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          rm -rf target/export-parity
+          cargo run --locked --release -p curvebook-engine --example export_parity -- generate --out-dir target/export-parity
+      - name: Upload figure export artifacts
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: export-parity-${{ matrix.os }}
+          path: target/export-parity
+          retention-days: 14
+          if-no-files-found: error
+
+  compare:
+    name: Compare cross-OS figure exports
+    needs: [generate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          install-gui-libs: 'false'
+          install-pdf-qa: 'true'
+          cache-key: export-parity-compare
+      - name: Download Ubuntu baseline export artifacts
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: export-parity-ubuntu-latest
+          path: target/parity-artifacts/ubuntu-latest
+      - name: Download macOS candidate export artifacts
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: export-parity-macos-latest
+          path: target/parity-artifacts/macos-latest
+      - name: Download Windows candidate export artifacts
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: export-parity-windows-latest
+          path: target/parity-artifacts/windows-latest
+      - name: Compare macOS and Windows exports against Ubuntu baseline
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p target/parity-reports
+          status=0
+          cargo run --locked --release -p curvebook-engine --example export_parity -- compare \
+            --baseline target/parity-artifacts/ubuntu-latest \
+            --candidate target/parity-artifacts/macos-latest \
+            --os-label macos-latest \
+            --require-pdf-tools \
+            --report target/parity-reports/macos-latest.json \
+            --summary-md target/parity-reports/macos-latest.md || status=$?
+          cargo run --locked --release -p curvebook-engine --example export_parity -- compare \
+            --baseline target/parity-artifacts/ubuntu-latest \
+            --candidate target/parity-artifacts/windows-latest \
+            --os-label windows-latest \
+            --require-pdf-tools \
+            --report target/parity-reports/windows-latest.json \
+            --summary-md target/parity-reports/windows-latest.md || status=$?
+          for md in target/parity-reports/macos-latest.md target/parity-reports/windows-latest.md; do
+            if [ -s "$md" ]; then
+              cat "$md" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$status"
+      - name: Upload parity comparison reports
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: export-parity-reports
+          path: target/parity-reports
+          retention-days: 14
+          if-no-files-found: warn

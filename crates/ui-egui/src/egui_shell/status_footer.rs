@@ -1436,7 +1436,7 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
 
     let mut right = 0.0_f32;
     if inp.show_zoom {
-        right += if state.zoom_menu_only { 100.0 } else { 158.0 };
+        right += if state.zoom_menu_only { 140.0 } else { 198.0 };
     }
     let show_preview = inp.show_preview_filter && !matches!(state.preview_filter, PreviewFilterCollapse::Hidden);
     let has_view_toggles = (inp.show_rulers && !state.hide_rulers) || show_preview;
@@ -1444,7 +1444,7 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
         right += 9.0;
     }
     if inp.show_rulers && !state.hide_rulers {
-        right += 74.0;
+        right += 92.0;
     }
     if show_preview {
         right += match state.preview_filter {
@@ -1517,9 +1517,9 @@ fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, prev
         let zoom_eff = if flags.collapse.ultra_narrow {
             52.0
         } else if flags.collapse.zoom_menu_only {
-            90.0
+            130.0
         } else {
-            146.0
+            186.0
         };
         w += zoom_eff * s;
     }
@@ -1529,7 +1529,7 @@ fn trailing_controls_budget_pt(tokens: &Tokens, flags: FooterTrailingFlags, prev
         w += 9.0 * s;
     }
     if flags.show_rulers && !flags.collapse.hide_rulers {
-        w += 74.0 * s;
+        w += 92.0 * s;
     }
     w += match flags.collapse.preview_filter {
         PreviewFilterCollapse::IconAndLabel => (preview_eff_w + 4.0) * s,

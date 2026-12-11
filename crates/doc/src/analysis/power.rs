@@ -337,6 +337,18 @@ pub struct PowerAnalysisSpec {
     /// Optional cumulative event probability `p_2 in (0, 1]` in arm 2 for [`PowerTestFamily::LogRankSurvival`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_prob_group2: Option<f64>,
+    /// Optional single assumed true effect *D* (from outside this study) for Gelman & Carlin (2014)
+    /// design analysis (Type S error rate and exaggeration ratio). Never auto-filled from a result sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumed_true_effect: Option<f64>,
+    /// Optional plausible range `[D_min, D_max]` of assumed true effects (from outside this study)
+    /// to sweep for Gelman & Carlin (2014) Type S error rate and exaggeration ratio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumed_true_effect_range: Option<[f64; 2]>,
+    /// Optional user-entered source/provenance label for the assumed true effect (e.g.
+    /// `"prior meta-analysis"`), reported verbatim in results and methods prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumed_effect_source: Option<String>,
 }
 
 impl Default for PowerAnalysisSpec {
@@ -361,6 +373,9 @@ impl Default for PowerAnalysisSpec {
             target_events: None,
             event_prob_group1: None,
             event_prob_group2: None,
+            assumed_true_effect: None,
+            assumed_true_effect_range: None,
+            assumed_effect_source: None,
         }
     }
 }
@@ -401,6 +416,12 @@ impl PowerAnalysisSpec {
         }
         if self.event_prob_group2.is_some_and(|v| !v.is_finite()) {
             return Some("power.event_prob_group2");
+        }
+        if self.assumed_true_effect.is_some_and(|v| !v.is_finite()) {
+            return Some("power.assumed_true_effect");
+        }
+        if self.assumed_true_effect_range.is_some_and(|[lo, hi]| !lo.is_finite() || !hi.is_finite()) {
+            return Some("power.assumed_true_effect_range");
         }
         match &self.effect {
             PowerEffectSpec::Unspecified => None,
@@ -492,6 +513,16 @@ impl PowerAnalysisSpec {
             && (p <= 0.0 || p > 1.0)
         {
             return Err(invalid("power.event_prob_group2 must lie in (0, 1]"));
+        }
+        if let Some([lo, hi]) = self.assumed_true_effect_range
+            && lo > hi
+        {
+            return Err(invalid("power.assumed_true_effect_range must satisfy min <= max"));
+        }
+        if let Some(ref src) = self.assumed_effect_source
+            && src.len() > 512
+        {
+            return Err(invalid("power.assumed_effect_source must be at most 512 bytes"));
         }
         match &self.effect {
             PowerEffectSpec::MeanDiffAndSd { sd, sd_group2, within_pair_correlation, .. } => {
@@ -586,6 +617,9 @@ impl<'de> serde::Deserialize<'de> for PowerAnalysisSpec {
             target_events: Option<f64>,
             event_prob_group1: Option<f64>,
             event_prob_group2: Option<f64>,
+            assumed_true_effect: Option<f64>,
+            assumed_true_effect_range: Option<[f64; 2]>,
+            assumed_effect_source: Option<String>,
         }
 
         impl Default for RawPowerAnalysisSpec {
@@ -611,6 +645,9 @@ impl<'de> serde::Deserialize<'de> for PowerAnalysisSpec {
                     target_events: d.target_events,
                     event_prob_group1: d.event_prob_group1,
                     event_prob_group2: d.event_prob_group2,
+                    assumed_true_effect: d.assumed_true_effect,
+                    assumed_true_effect_range: d.assumed_true_effect_range,
+                    assumed_effect_source: d.assumed_effect_source,
                 }
             }
         }
@@ -636,6 +673,9 @@ impl<'de> serde::Deserialize<'de> for PowerAnalysisSpec {
             target_events: raw.target_events,
             event_prob_group1: raw.event_prob_group1,
             event_prob_group2: raw.event_prob_group2,
+            assumed_true_effect: raw.assumed_true_effect,
+            assumed_true_effect_range: raw.assumed_true_effect_range,
+            assumed_effect_source: raw.assumed_effect_source,
         };
         spec.validate_domain().map_err(serde::de::Error::custom)?;
         Ok(spec)
@@ -843,6 +883,9 @@ impl crate::schema::JsonSchema for PowerAnalysisSpec {
                 ("target_events", nullable_schema(number_schema().with_minimum_f64(0.0))),
                 ("event_prob_group1", nullable_schema(number_schema().with_minimum_f64(0.0).with_maximum_f64(1.0))),
                 ("event_prob_group2", nullable_schema(number_schema().with_minimum_f64(0.0).with_maximum_f64(1.0))),
+                ("assumed_true_effect", nullable_schema(number_schema())),
+                ("assumed_true_effect_range", nullable_schema(crate::schema::array_schema(number_schema()))),
+                ("assumed_effect_source", nullable_schema(crate::schema::string_schema())),
             ],
             &[
                 "family",

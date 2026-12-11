@@ -178,23 +178,15 @@ pub(super) fn render_results_interpret_studio(
             widget_id: "inspector.results.tab.assumptions",
             label: tr(locale, "results.assumptions"),
             tooltip: "",
-            tooltip_title: None,
             selected: cur_tab_idx == 0,
             enabled: ctx_in.enabled,
-            role: "tab",
-            command_id: None,
-            disabled_reason: None,
         },
         StudioSegmentItem {
             widget_id: "inspector.results.tab.methods",
             label: tr(locale, "results.methods"),
             tooltip: "",
-            tooltip_title: None,
             selected: cur_tab_idx == 1,
             enabled: ctx_in.enabled,
-            role: "tab",
-            command_id: None,
-            disabled_reason: None,
         },
     ];
     if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &tab_items) {
@@ -658,7 +650,7 @@ fn render_methods_tab(
             let preview_w = ui.available_width().max(80.0);
             let mut preview_str = report.as_str();
             let preview_resp = ui.add(
-                egui::TextEdit::multiline(&mut preview_str)
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut preview_str)
                     .id_salt(("inspector.methods.preview", rs.id.as_str(), state.methods_format.as_str(), state.methods_scope.as_str()))
                     .font(egui::FontId::proportional(tokens.metrics.font_ui_body_pt))
                     .text_color(tokens.text_primary)

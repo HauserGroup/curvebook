@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -41,6 +41,7 @@ jobs:
         id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PR_ACTOR: ${{ github.actor }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HAS_PERF_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'perf') }}
@@ -81,8 +82,8 @@ jobs:
               "ROADMAP.md",
               "SECURITY.md",
           }
-          FREEBSD_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "packaging/env.sh"}
-          WIN_ARM64_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
+          FREEBSD_EXACT = {"Cargo.toml", "rust-toolchain.toml", "packaging/env.sh"}
+          WIN_ARM64_EXACT = {"Cargo.toml", "rust-toolchain.toml"}
 
           def is_docs_only_path(path: str) -> bool:
               if path in ROOT_DOCS or path == ".agents/skills.json":
@@ -98,9 +99,10 @@ jobs:
           raw = Path(os.environ["CHANGED_FILE_LIST"]).read_text(encoding="utf-8")
           files = [line.strip() for line in raw.splitlines() if line.strip()]
           is_pr = os.environ["EVENT_NAME"] == "pull_request"
+          is_dependabot = is_pr and os.environ.get("PR_ACTOR") == "dependabot[bot]"
           docs_only = bool(files) and all(is_docs_only_path(p) for p in files)
-          needs_freebsd = is_pr and any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
-          needs_win_arm64 = is_pr and any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
+          needs_freebsd = is_pr and not is_dependabot and any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
+          needs_win_arm64 = is_pr and not is_dependabot and any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
           # Search tests (search.yml): search code, site templates/publishing, brand list, landing pages, and manual guides.
           SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", ".github/workflows/search", "docs/reference/")
           SEARCH_EXACT = {"xtask/src/pages_site.rs", "xtask/src/brands.rs", "docs/mcp-for-beginners.md"}
@@ -108,8 +110,8 @@ jobs:
               p.startswith(SEARCH_PREFIXES) or p in SEARCH_EXACT or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
               for p in files
           )
-          RELEASE_PERF_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/ci.yml"}
-          RELEASE_PERF_PREFIXES = (".github/actions/ci-setup/",)
+          RELEASE_PERF_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".config/nextest.toml", ".github/workflows/ci.yml"}
+          RELEASE_PERF_PREFIXES = (".github/actions/ci-setup/", ".github/actions/run-release-perf/")
           pr_has_perf_label = os.environ.get("PR_HAS_PERF_LABEL") == "true"
           needs_release_perf = (not is_pr) or pr_has_perf_label or any(
               p in RELEASE_PERF_EXACT or p.startswith(RELEASE_PERF_PREFIXES) or "perf" in p.lower()
@@ -223,16 +225,16 @@ jobs:
         include:
           - stage: tests
             name: tests (1/4)
-            partition: hash:1/4
+            partition: count:1/4
           - stage: tests
             name: tests (2/4)
-            partition: hash:2/4
+            partition: count:2/4
           - stage: tests
             name: tests (3/4)
-            partition: hash:3/4
+            partition: count:3/4
           - stage: tests
             name: tests (4/4)
-            partition: hash:4/4
+            partition: count:4/4
           - stage: performance
             name: performance
             partition: ''
@@ -245,6 +247,7 @@ jobs:
         with:
           restore-cache: 'false'
           install-gui-libs: 'true'
+          install-linker: 'false'
           install-nextest: 'true'
           # The release-scan tests inspect release archives via libarchive (`bsdtar`).
           install-libarchive: ${{ matrix.stage == 'tests' && 'true' || 'false' }}
@@ -287,7 +290,7 @@ jobs:
           ./target/ci-examples/xtask corpus --fetch-only
       # Saved straight after verification, so a later test failure cannot discard a good corpus.
       - name: Save the verified NIST StRD corpus
-        if: matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'hash:1/4') && steps.corpus-cache.outputs.cache-hit != 'true'
+        if: matrix.stage == 'tests' && (matrix.partition == '' || matrix.partition == 'count:1/4') && steps.corpus-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -385,39 +388,7 @@ jobs:
           reclaim-disk: 'true'
           install-gui-libs: 'true'
           install-nextest: 'true'
-      - name: Enforce release performance budget gates
-        run: |
-          set -o pipefail
-          set +e
-          cargo nextest run --release --locked --profile ci --no-fail-fast --test-threads 1 \
-            -p curvebook-fit --test perf_96_and_fit_parity \
-            -p curvebook-tools --test spike_s1_grid_perf \
-            -p curvebook-cli --test pdf17_and_perf_gate \
-            -p curvebook-ui-egui --lib --test r10_perf_suite \
-            -E '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency) | test(=perf_gates::r10_22_one_million_cell_virtualized_grid_frame_budget) | test(=perf_gates::quick_stats_50k_cells_perf_budget)))' \
-            2>&1 | tee "$RUNNER_TEMP/release-perf.log"
-          status=$?
-          set -e
-          LOG_FILE="$RUNNER_TEMP/release-perf.log" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import os, re
-          from pathlib import Path
-
-          ansi = re.compile(r"\x1b\[[0-9;]*m")
-          lines = [ansi.sub("", l) for l in Path(os.environ["LOG_FILE"]).read_text(encoding="utf-8", errors="replace").splitlines()]
-          rows = []
-          for l in lines:
-              m = re.search(r"\b(PASS|FAIL|TIMEOUT|SIGKILL|SIGTERM)\s+\[\s*([\d.]+s)\]\s+(?:\([^)]+\)\s+)?(.+)$", l)
-              if m:
-                  rows.append(m.groups())
-          print("### Release performance budget gates\n")
-          print("| Result | Duration | Test |")
-          print("|---|---:|---|")
-          for res, dur, name in rows:
-              print(f"| {res} | {dur} | `{name.strip()}` |")
-          if not rows:
-              print("| (no test rows parsed) | - | see job log |")
-          PY
-          exit "$status"
+      - uses: ./.github/actions/run-release-perf
 
   docs-policy:
     name: CI / docs-only policy
@@ -458,7 +429,9 @@ jobs:
           prepare: pkg install -y bash curl git pkgconf python3 rustup-init
           run: |
             set -eu
-            rustup-init -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
+            toolchain="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
+            test -n "$toolchain"
+            rustup-init -y --profile minimal --default-toolchain "$toolchain" --no-modify-path
             . "$HOME/.cargo/env"
             rustc --version
             bash ./packaging/freebsd/package.sh
@@ -474,9 +447,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: "1.99.1"
           targets: aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
@@ -484,16 +456,9 @@ jobs:
           save-if: 'false'
       - name: Install WiX v5
         timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'curvebook-wix-arm64'
-          dotnet tool install --tool-path $tools wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
-          $tools >> $env:GITHUB_PATH
-          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.UI.wixext/5.0.2
-          if ($LASTEXITCODE -ne 0) { throw 'WixToolset.UI.wixext installation failed.' }
-          & (Join-Path $tools 'wix.exe') extension add -g WixToolset.Util.wixext/5.0.2
-          if ($LASTEXITCODE -ne 0) { throw 'WixToolset.Util.wixext installation failed.' }
+        uses: ./.github/actions/setup-wix
+        with:
+          tool-dir-name: curvebook-wix-arm64
       - name: Build and verify Windows ARM64 package
         shell: pwsh
         run: ./packaging/windows/package.ps1 -Arch arm64

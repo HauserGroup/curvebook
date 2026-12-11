@@ -3367,3 +3367,225 @@ fn off_scale_line_above_y_max_preserves_visible_area_fill_underneath() -> TestRe
     }
     Ok(())
 }
+
+fn build_nested_table_with_unit_counts(group_specs: &[(&str, &[&[f64]])]) -> TestResult<NestedTable> {
+    let max_units = group_specs.iter().map(|(_, units)| units.len()).max().unwrap_or(1);
+    let max_rows = group_specs.iter().flat_map(|(_, units)| units.iter().map(|u| u.len())).max().unwrap_or(1);
+    let mut table = NestedTable::new(group_specs.len(), max_units, max_rows)?;
+    for (g_idx, (title, units)) in group_specs.iter().enumerate() {
+        table.groups[g_idx].title = (*title).to_owned();
+        for (b_idx, tech_vals) in units.iter().enumerate() {
+            for (r_idx, &v) in tech_vals.iter().enumerate() {
+                table.groups[g_idx].cells[r_idx][b_idx] = Cell::number(v);
+            }
+        }
+    }
+    Ok(table)
+}
+
+#[test]
+fn nested_bar_suppresses_inferential_error_bars_for_single_unit() -> TestResult {
+    // OneUnit: 1 experimental unit with 4 widely spread technical replicates (mean 40, tech SD ~25.8).
+    // TwoUnits: 2 experimental units with means 30 and 50 (grand mean 40, unit SEM 10).
+    // FiveUnits: 5 experimental units with means 20, 30, 40, 50, 60 (grand mean 40, unit SEM ~7.071).
+    let nested = build_nested_table_with_unit_counts(&[
+        ("OneUnit", &[&[10.0, 30.0, 50.0, 70.0]]),
+        ("TwoUnits", &[&[28.0, 30.0, 32.0, 30.0], &[48.0, 50.0, 52.0, 50.0]]),
+        (
+            "FiveUnits",
+            &[&[19.0, 20.0, 21.0, 20.0], &[29.0, 30.0, 31.0, 30.0], &[39.0, 40.0, 41.0, 40.0], &[49.0, 50.0, 51.0, 50.0], &[59.0, 60.0, 61.0, 60.0]],
+        ),
+    ])?;
+
+    let err_color = Rgba8::rgba(0xC0, 0x11, 0x22, 0xFF);
+    for metric in [ErrorBarMetric::Sem, ErrorBarMetric::ConfidenceInterval95] {
+        let mut doc = ProjectDocument::default();
+        let ds = DataSheet::new(SheetId::new("d-nested-bar"), "NestedBar", TableArchetype::Nested(nested.clone()))?;
+        doc.add_data_sheet(ds.clone())?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-bar"), &ds)?;
+        gs.spec.y_axis.segments[0].min = Some(-100.0);
+        gs.spec.y_axis.segments[0].max = Some(200.0);
+        for s in &mut gs.spec.series {
+            s.gdo = GraphicalDataObject::BarWithReplicates {
+                summary: SummaryMeasure::Mean,
+                fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+                border_color: Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: None,
+            };
+            s.y_error_bars = Some(ErrorBarSpec {
+                metric,
+                direction: ErrorBarDirection::Both,
+                cap_width_pt: 6.0,
+                stroke_width_pt: 1.25,
+                color: Some(err_color),
+                ..ErrorBarSpec::default()
+            });
+        }
+
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene));
+
+        assert!(
+            scene.warnings.iter().any(|w| w.code == "nested_single_unit_no_inferential_bar" && w.message.contains("OneUnit")),
+            "{metric:?}: expected nested_single_unit_no_inferential_bar warning for OneUnit, got {:?}",
+            scene.warnings
+        );
+
+        let plot = scene.plot_rect_pt;
+        let slot_w = plot.width / 3.0;
+        let mut slot_err_counts = [0usize; 3];
+        for prim in &scene.primitives {
+            if let ScenePrimitive::Path { path, stroke: Some(st), .. } = prim
+                && st.color == err_color
+            {
+                let mut sum_x = 0.0;
+                let mut cnt = 0usize;
+                for cmd in &path.commands {
+                    if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) = *cmd {
+                        sum_x += p.x;
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    let mean_x = sum_x / (cnt as f64);
+                    let slot = if mean_x < plot.x + slot_w {
+                        0
+                    } else if mean_x < plot.x + 2.0 * slot_w {
+                        1
+                    } else {
+                        2
+                    };
+                    slot_err_counts[slot] += 1;
+                }
+            }
+        }
+        assert_eq!(slot_err_counts[0], 0, "{metric:?}: n = 1 unit group must draw zero inferential error bars, got {slot_err_counts:?}");
+        assert!(slot_err_counts[1] > 0, "{metric:?}: n = 2 unit group must draw between-unit error bar, got {slot_err_counts:?}");
+        assert!(slot_err_counts[2] > 0, "{metric:?}: n = 5 unit group must draw between-unit error bar, got {slot_err_counts:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -> TestResult {
+    let mixed = build_nested_table_with_unit_counts(&[
+        ("OneUnit", &[&[10.0, 30.0, 50.0, 70.0]]),
+        ("TwoUnits", &[&[28.0, 30.0, 32.0, 30.0], &[48.0, 50.0, 52.0, 50.0]]),
+        (
+            "FiveUnits",
+            &[&[19.0, 20.0, 21.0, 20.0], &[29.0, 30.0, 31.0, 30.0], &[39.0, 40.0, 41.0, 40.0], &[49.0, 50.0, 51.0, 50.0], &[59.0, 60.0, 61.0, 60.0]],
+        ),
+    ])?;
+
+    let all_two = build_nested_table_with_unit_counts(&[
+        ("Ctrl", &[&[10.0, 12.0, 14.0, 16.0], &[20.0, 22.0, 24.0, 26.0]]),
+        ("Drug", &[&[30.0, 32.0, 34.0, 36.0], &[40.0, 42.0, 44.0, 46.0]]),
+    ])?;
+
+    let all_five =
+        build_nested_table_with_unit_counts(&[("FiveUnits", &[&[10.0, 12.0], &[20.0, 22.0], &[30.0, 32.0], &[40.0, 42.0], &[50.0, 52.0]])])?;
+
+    let dist_fill = Rgba8::rgba(0x55, 0x88, 0xCC, 0xFF);
+    let dist_stroke = Rgba8::rgba(0x11, 0x22, 0x33, 0xFF);
+    let dist_gdos = [
+        (
+            "box",
+            GraphicalDataObject::BoxAndWhisker {
+                whiskers: WhiskerMethod::Tukey1_5Iqr,
+                fill_color: dist_fill,
+                stroke_color: dist_stroke,
+                show_outliers: true,
+                show_all_points: false,
+            },
+        ),
+        (
+            "violin",
+            GraphicalDataObject::Violin {
+                fill_color: dist_fill,
+                stroke_color: dist_stroke,
+                clip_to_observed_range: true,
+                show_median_and_quartiles: true,
+                half_violin_with_points: false,
+            },
+        ),
+    ];
+
+    for (label, gdo) in dist_gdos {
+        // 1. Mixed table (n = 1, 2, 5): groups < 5 draw raw unit-mean points; n = 5 draws unit-level box/violin.
+        let mut doc = ProjectDocument::default();
+        let ds = DataSheet::new(SheetId::new("d-nested-mixed"), "NestedMixed", TableArchetype::Nested(mixed.clone()))?;
+        doc.add_data_sheet(ds.clone())?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-mixed"), &ds)?;
+        for s in &mut gs.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene), "{label}: mixed scene finite");
+
+        let g0_pts: Vec<&str> = scene.plotted_points.iter().filter(|p| p.source_cell.col == 0).map(|p| p.value_summary.as_str()).collect();
+        let g1_pts: Vec<&str> = scene.plotted_points.iter().filter(|p| p.source_cell.col == 1).map(|p| p.value_summary.as_str()).collect();
+        assert_eq!(g0_pts.len(), 1, "{label}: n=1 group must plot 1 unit mean (not 4 technical replicates), got {g0_pts:?}");
+        assert!(g0_pts[0].contains("40"), "{label}: n=1 unit mean expected 40, got {g0_pts:?}");
+        assert_eq!(g1_pts.len(), 2, "{label}: n=2 group must plot 2 unit means (not 8 technical replicates), got {g1_pts:?}");
+        assert!(g1_pts.iter().any(|s| s.contains("30")) && g1_pts.iter().any(|s| s.contains("50")), "{label}: n=2 unit means {g1_pts:?}");
+
+        assert!(
+            scene.warnings.iter().any(|w| w.code == "nested_single_unit" && w.message.contains("OneUnit")),
+            "{label}: expected nested_single_unit warning, got {:?}",
+            scene.warnings
+        );
+        let summary_warn = scene
+            .warnings
+            .iter()
+            .find(|w| w.code == "nested_summary_level")
+            .unwrap_or_else(|| panic!("{label}: expected nested_summary_level warning, got {:?}", scene.warnings));
+        assert!(
+            summary_warn.message.contains("experimental-unit means")
+                && summary_warn.message.contains("OneUnit")
+                && summary_warn.message.contains("TwoUnits")
+                && summary_warn.message.contains("SuperPlot"),
+            "{label}: unexpected nested_summary_level message: {}",
+            summary_warn.message
+        );
+
+        // 2. Homogeneous n = 2 table (8 technical replicates per group, but only 2 experimental units):
+        // cutoff counts experimental units, so both groups plot 2 raw unit-mean points and no box/violin polygon.
+        let mut doc2 = ProjectDocument::default();
+        let ds2 = DataSheet::new(SheetId::new("d-nested-two"), "NestedTwo", TableArchetype::Nested(all_two.clone()))?;
+        doc2.add_data_sheet(ds2.clone())?;
+        let mut gs2 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-two"), &ds2)?;
+        for s in &mut gs2.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene2 = compile_graph(&gs2, &doc2)?;
+        assert!(all_points_finite(&scene2), "{label}: n=2 scene finite");
+        assert_eq!(scene2.plotted_points.len(), 4, "{label}: 2 groups x 2 experimental units = 4 raw unit-mean points");
+        assert!(
+            scene2.warnings.iter().any(|w| w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
+            "{label}: expected SuperPlot hint in nested_summary_level warning, got {:?}",
+            scene2.warnings
+        );
+
+        // 3. Homogeneous n = 5 table: draws unit-level box/violin with summary-level warning and no raw-point fallback.
+        let mut doc5 = ProjectDocument::default();
+        let ds5 = DataSheet::new(SheetId::new("d-nested-five"), "NestedFive", TableArchetype::Nested(all_five.clone()))?;
+        doc5.add_data_sheet(ds5.clone())?;
+        let mut gs5 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-five"), &ds5)?;
+        for s in &mut gs5.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene5 = compile_graph(&gs5, &doc5)?;
+        assert!(all_points_finite(&scene5), "{label}: n=5 scene finite");
+        assert!(
+            scene5.warnings.iter().any(|w| w.code == "nested_summary_level" && !w.message.contains("raw unit-mean points")),
+            "{label}: n=5 should draw full unit-level distribution without raw-point fallback, got {:?}",
+            scene5.warnings
+        );
+        assert!(!scene5.warnings.iter().any(|w| w.code == "nested_single_unit"), "{label}: n=5 should not emit nested_single_unit warning");
+    }
+    Ok(())
+}

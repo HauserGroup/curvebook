@@ -879,37 +879,6 @@ fn verify_manifest_crc32(entry_name: &str, crc_val: &Value, bytes: &[u8]) -> Res
     Ok(())
 }
 
-/// Persistent container scroll offsets stored on `InteractionControllerState`.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct ScrollStateStore {
-    pub offsets: BTreeMap<String, [f64; 2]>,
-}
-
-impl ScrollStateStore {
-    /// Read current `[x, y]` scroll offset for `container_id`.
-    #[must_use]
-    pub fn offset(&self, container_id: &str) -> [f64; 2] {
-        self.offsets.get(container_id).copied().unwrap_or([0.0, 0.0])
-    }
-}
-
-/// Option item inside a scrollable [`OpenDropdownState`] popup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DropdownOption {
-    pub value: String,
-    pub label: String,
-    pub enabled: bool,
-}
-
-/// Currently open dropdown menu popup state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenDropdownState {
-    pub dropdown_id: String,
-    pub label: String,
-    pub selected_value: String,
-    pub options: Vec<DropdownOption>,
-}
-
 /// Interactive single/multi-line text editing buffer (caret, selection, clipboard, IME preedit).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TextFieldEditState {
@@ -1138,10 +1107,6 @@ pub struct InteractionControllerState {
     pub pressed_widget_id: Option<String>,
     #[serde(default)]
     pub open_menu: Option<String>,
-    #[serde(default)]
-    pub open_dropdown: Option<OpenDropdownState>,
-    #[serde(default)]
-    pub scroll_offsets: ScrollStateStore,
     #[serde(default)]
     pub text_field_buffers: TextFieldBufferMap,
     #[serde(default)]
@@ -2305,7 +2270,7 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         {
             app.egui_views.top_chrome.overflow_menu_open = false;
         }
-        if app.interaction.open_dropdown.take().is_some() || app.interaction.open_menu.take().is_some() {
+        if app.interaction.open_menu.take().is_some() {
             return Ok(UiEventOutcome { handled: true, action: String::from("popup.dismissed"), ..Default::default() });
         }
         if app.nav.welcome.open {
@@ -2328,7 +2293,6 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         && !app.nav.welcome.open
         && !app.nav.gallery.open
         && app.interaction.open_menu.is_none()
-        && app.interaction.open_dropdown.is_none()
         && !text_focused
         && app.document().active_sheet_id.as_ref().is_some_and(|sid| app.document().data_sheet(sid).is_some())
     {
@@ -2431,7 +2395,7 @@ fn handle_modal_key_down(
 ) -> Result<UiEventOutcome, String> {
     if matches!(trimmed, "Escape" | "Esc") {
         clear_context_menu_state(app);
-        if app.interaction.open_dropdown.take().is_some() || app.interaction.open_menu.take().is_some() {
+        if app.interaction.open_menu.take().is_some() {
             return Ok(UiEventOutcome { handled: true, action: String::from("popup.dismissed"), ..Default::default() });
         }
         close_active_modal(app);

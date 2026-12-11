@@ -1215,8 +1215,9 @@ fn is_safe_relative_manifest_path(rel: &str) -> bool {
     if rel.is_empty() {
         return false;
     }
-    let bytes = rel.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    if let [first, b':', ..] = rel.as_bytes()
+        && first.is_ascii_alphabetic()
+    {
         return false;
     }
     let path = std::path::Path::new(rel);

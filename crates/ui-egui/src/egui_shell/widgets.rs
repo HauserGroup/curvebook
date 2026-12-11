@@ -1009,7 +1009,7 @@ mod tests {
             });
             let _ = super::chevron_cell(ui, 24.0);
             let _ = super::dropdown("unit_dropdown", "Tukey HSD").width(140.0).show_ui(ui, |ui| {
-                let _ = ui.selectable_label(true, "Tukey HSD");
+                let _ = ui.add(crate::egui_shell::ui_kit::egui_button(ui, "Tukey HSD", crate::egui_shell::ui_kit::ButtonRole::Toggle, true));
             });
         });
         output.textures_delta.clear();
@@ -1036,8 +1036,8 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 ui.add_space(450.0);
                 let out_dd = super::dropdown("lower_half_dropdown", "Item A").width(160.0).max_popup_height(180.0).show_ui(ui, |ui| {
-                    let _ = ui.selectable_label(true, "Item A");
-                    let _ = ui.selectable_label(false, "Item B");
+                    let _ = ui.add(crate::egui_shell::ui_kit::egui_button(ui, "Item A", crate::egui_shell::ui_kit::ButtonRole::Toggle, true));
+                    let _ = ui.add(crate::egui_shell::ui_kit::egui_button(ui, "Item B", crate::egui_shell::ui_kit::ButtonRole::Toggle, false));
                 });
                 trigger_rect = out_dd.response.rect;
                 if frame == 0 {

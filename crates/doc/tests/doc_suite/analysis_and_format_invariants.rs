@@ -604,6 +604,32 @@ fn r2_s07_10_power_analysis_spec_serde_validation_and_schema() {
     let kind_json = serde_json::to_value(&kind).unwrap();
     let kind_back: AnalysisKind = serde_json::from_value(kind_json).unwrap();
     assert_eq!(kind_back, kind);
+
+    // Gelman & Carlin (2014) design-analysis fields: optional serde roundtrip & finiteness validation.
+    let da_spec = PowerAnalysisSpec {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        effect: PowerEffectSpec::Standardized(0.5),
+        assumed_true_effect: Some(0.25),
+        assumed_true_effect_range: Some([-0.1, 0.4]),
+        assumed_effect_source: Some(String::from("Prior literature meta-analysis")),
+        ..PowerAnalysisSpec::default()
+    };
+    da_spec.validate().expect("valid design-analysis PowerAnalysisSpec");
+    let da_encoded = serde_json::to_value(&da_spec).unwrap();
+    let da_decoded: PowerAnalysisSpec = serde_json::from_value(da_encoded).unwrap();
+    assert_eq!(da_decoded, da_spec);
+
+    // Non-finite assumed_true_effect / range and inverted range rejected.
+    let bad_nan = PowerAnalysisSpec { assumed_true_effect: Some(f64::NAN), ..da_spec.clone() };
+    assert_eq!(bad_nan.first_non_finite_float(), Some("power.assumed_true_effect"));
+    assert!(bad_nan.validate_domain().is_err());
+
+    let bad_inf_range = PowerAnalysisSpec { assumed_true_effect_range: Some([0.0, f64::INFINITY]), ..da_spec.clone() };
+    assert_eq!(bad_inf_range.first_non_finite_float(), Some("power.assumed_true_effect_range"));
+    assert!(bad_inf_range.validate_domain().is_err());
+
+    let bad_order = PowerAnalysisSpec { assumed_true_effect_range: Some([0.5, 0.1]), ..da_spec };
+    assert!(bad_order.validate_domain().is_err());
 }
 
 #[test]

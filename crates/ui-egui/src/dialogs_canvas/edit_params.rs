@@ -68,7 +68,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT => {
                 self.saved_two_group_param_paired = method;
             }
-            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov => {
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction => {
                 self.saved_two_group_nonparam_unpaired = method;
             }
             TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => {
@@ -80,7 +80,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::OneSampleRatioT { .. } => {
                 self.saved_one_sample_ratio = true;
             }
-            TwoGroupMethod::OneSampleWilcoxon { .. } => {}
+            TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => {}
         }
     }
 
@@ -695,7 +695,7 @@ impl EditAnalysisParametersState {
                         self.saved_rm_geisser_greenhouse = geisser_greenhouse;
                         self.saved_one_way_rm_lognormal = true;
                     }
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => {}
                 }
                 if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
                     self.saved_one_way_param_posthoc = spec.multiplicity.method;

@@ -60,13 +60,14 @@ pub(crate) fn place_repelled_labels(
     }
 
     let mut order: Vec<usize> = (0..k).collect();
-    order.sort_by(|&a, &b| {
-        inputs[b]
+    order.sort_by(|&a, &b| match (inputs.get(a), inputs.get(b)) {
+        (Some(ia), Some(ib)) => ib
             .priority
-            .total_cmp(&inputs[a].priority)
-            .then_with(|| inputs[a].anchor_pt.y.total_cmp(&inputs[b].anchor_pt.y))
-            .then_with(|| inputs[a].anchor_pt.x.total_cmp(&inputs[b].anchor_pt.x))
-            .then_with(|| a.cmp(&b))
+            .total_cmp(&ia.priority)
+            .then_with(|| ia.anchor_pt.y.total_cmp(&ib.anchor_pt.y))
+            .then_with(|| ia.anchor_pt.x.total_cmp(&ib.anchor_pt.x))
+            .then_with(|| a.cmp(&b)),
+        _ => a.cmp(&b),
     });
 
     let pad = cfg.padding_pt.max(0.5);
@@ -78,7 +79,7 @@ pub(crate) fn place_repelled_labels(
 
     // 1. Greedy 8-direction initial quadrant placement in descending priority order.
     for &idx in &order {
-        let inp = &inputs[idx];
+        let Some(inp) = inputs.get(idx) else { continue };
         let w = inp.width_pt.clamp_or_lo(6.0, (plot_rect.width - 4.0).max(6.0));
         let h = inp.height_pt.clamp_or_lo(6.0, (plot_rect.height - 4.0).max(6.0));
         let ax = inp.anchor_pt.x;
@@ -101,7 +102,9 @@ pub(crate) fn place_repelled_labels(
             let r = clamp_rect_inside(RectPt::new(cx0, cy0, w, h), plot_rect);
             let mut cost = 0.0_f64;
             for &other_idx in &placed_indices {
-                cost += 20.0 * padded_overlap_area(r, boxes[other_idx], pad);
+                if let Some(&other_box) = boxes.get(other_idx) {
+                    cost += 20.0 * padded_overlap_area(r, other_box, pad);
+                }
             }
             for &obs in obstacles {
                 if (obs.x - ax).abs() <= 1e-6 && (obs.y - ay).abs() <= 1e-6 {
@@ -122,7 +125,9 @@ pub(crate) fn place_repelled_labels(
                 }
             }
         }
-        boxes[idx] = best_rect;
+        if let Some(slot) = boxes.get_mut(idx) {
+            *slot = best_rect;
+        }
         placed_indices.push(idx);
     }
 
@@ -135,11 +140,9 @@ pub(crate) fn place_repelled_labels(
         let mut any_overlap = false;
         let step_scale = 0.55 * (1.0 - 0.35 * (iter as f64) / (cfg.max_iters.max(1) as f64));
 
-        for a_pos in 0..k {
-            let i = order[a_pos];
-            for &j in &order[(a_pos + 1)..] {
-                let ra = boxes[i];
-                let rb = boxes[j];
+        for (a_pos, &i) in order.iter().enumerate() {
+            for &j in order.get((a_pos + 1)..).unwrap_or_default() {
+                let (Some(&ra), Some(&rb)) = (boxes.get(i), boxes.get(j)) else { continue };
                 let (ox, oy) = padded_overlap_axes(ra, rb, pad);
                 if ox <= 0.0 || oy <= 0.0 {
                     continue;
@@ -152,18 +155,17 @@ pub(crate) fn place_repelled_labels(
                 // Lower-priority label (`j`) yields 70%, higher-priority (`i`) yields 30%.
                 if ox < oy * 0.85 {
                     let dir = if cbx >= cax { 1.0 } else { -1.0 };
-                    forces_x[i] -= 0.30 * dir * ox;
-                    forces_x[j] += 0.70 * dir * ox;
+                    add_at(&mut forces_x, i, -0.30 * dir * ox);
+                    add_at(&mut forces_x, j, 0.70 * dir * ox);
                 } else {
                     let dir = if cby >= cay { 1.0 } else { -1.0 };
-                    forces_y[i] -= 0.30 * dir * oy;
-                    forces_y[j] += 0.70 * dir * oy;
+                    add_at(&mut forces_y, i, -0.30 * dir * oy);
+                    add_at(&mut forces_y, j, 0.70 * dir * oy);
                 }
             }
 
             // Mild repulsion from nearby point anchors (excluding own anchor).
-            let ra = boxes[i];
-            let inp = &inputs[i];
+            let (Some(&ra), Some(inp)) = (boxes.get(i), inputs.get(i)) else { continue };
             for &obs in obstacles {
                 if (obs.x - inp.anchor_pt.x).abs() <= 1e-6 && (obs.y - inp.anchor_pt.y).abs() <= 1e-6 {
                     continue;
@@ -175,10 +177,10 @@ pub(crate) fn place_repelled_labels(
                     let cay = ra.y + 0.5 * ra.height;
                     if ox < oy {
                         let dir = if cax >= obs.x { 1.0 } else { -1.0 };
-                        forces_x[i] += 0.5 * dir * ox;
+                        add_at(&mut forces_x, i, 0.5 * dir * ox);
                     } else {
                         let dir = if cay >= obs.y { 1.0 } else { -1.0 };
-                        forces_y[i] += 0.5 * dir * oy;
+                        add_at(&mut forces_y, i, 0.5 * dir * oy);
                     }
                 }
             }
@@ -187,23 +189,24 @@ pub(crate) fn place_repelled_labels(
         if !any_overlap {
             break;
         }
-        for i in 0..k {
-            let mut r = boxes[i];
+        for (((box_rect, inp), &fx), &fy) in boxes.iter_mut().zip(inputs).zip(&forces_x).zip(&forces_y) {
+            let mut r = *box_rect;
             // Gentle spring pull toward ideal anchor vicinity so non-overlapping boxes don't drift away.
-            let target_x = inputs[i].anchor_pt.x + off;
-            let target_y = inputs[i].anchor_pt.y - off - r.height;
+            let target_x = inp.anchor_pt.x + off;
+            let target_y = inp.anchor_pt.y - off - r.height;
             let pull_x = (target_x - r.x) * 0.04;
             let pull_y = (target_y - r.y) * 0.04;
-            r.x += (forces_x[i] * step_scale + pull_x).clamp_or_lo(-24.0, 24.0);
-            r.y += (forces_y[i] * step_scale + pull_y).clamp_or_lo(-24.0, 24.0);
-            boxes[i] = clamp_rect_inside(r, plot_rect);
+            r.x += (fx * step_scale + pull_x).clamp_or_lo(-24.0, 24.0);
+            r.y += (fy * step_scale + pull_y).clamp_or_lo(-24.0, 24.0);
+            *box_rect = clamp_rect_inside(r, plot_rect);
         }
     }
 
-    (0..k)
-        .map(|i| {
-            let rect = boxes[i];
-            let anchor = inputs[i].anchor_pt;
+    boxes
+        .iter()
+        .zip(inputs)
+        .map(|(&rect, inp)| {
+            let anchor = inp.anchor_pt;
             let closest_x = anchor.x.clamp_or_lo(rect.x, rect.right());
             let closest_y = anchor.y.clamp_or_lo(rect.y, rect.bottom());
             let dist = (closest_x - anchor.x).hypot(closest_y - anchor.y);
@@ -212,6 +215,12 @@ pub(crate) fn place_repelled_labels(
             RepelLabelPlacement { text_anchor_pt, leader_end_pt }
         })
         .collect()
+}
+
+fn add_at(slice: &mut [f64], idx: usize, delta: f64) {
+    if let Some(slot) = slice.get_mut(idx) {
+        *slot += delta;
+    }
 }
 
 fn clamp_rect_inside(mut r: RectPt, bounds: RectPt) -> RectPt {

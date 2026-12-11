@@ -150,7 +150,8 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
             if matches!(fit.search, SearchVisibility::Field) {
                 let edit = ui.add_sized(
                     egui::vec2(160.0, 22.0),
-                    egui::TextEdit::singleline(&mut state.search_query).hint_text(tr(&locale, "cmd.ui.palette.open")),
+                    curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query)
+                        .hint_text(tr(&locale, "cmd.ui.palette.open")),
                 );
                 record_meta(ui, meta, &edit, "appbar.search_input", "TextBox", tr(&locale, "cmd.ui.palette.open"), None);
             }
@@ -295,7 +296,7 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
             state.splitter_offset_pt += splitter_resp.drag_delta().x;
         }
         record_meta(ui, meta, &splitter_resp, "center.splitter", "Splitter", "Workspace Split Handle", None);
-        let edit = ui.add(egui::TextEdit::singleline(&mut state.search_query).hint_text("fx = "));
+        let edit = ui.add(curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query).hint_text("fx = "));
         record_meta(ui, meta, &edit, "center.formula_input", "TextBox", "fx", None);
         ui.add_space(4.0);
         egui::ScrollArea::vertical().id_salt("center.scroll").auto_shrink([false, false]).show_rows(
@@ -420,7 +421,7 @@ fn egui_driver_cjk_rendering_and_ime_preedit_commit() -> Result<(), String> {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.label(tr(loc, "menu.file.new_project"));
                     ui.label(extra);
-                    let edit = ui.add(egui::TextEdit::singleline(val).hint_text("IME Input"));
+                    let edit = ui.add(curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(val).hint_text("IME Input"));
                     record_meta(ui, meta, &edit, "ime.field", "TextBox", "IME Input", None);
                 });
             },
@@ -442,7 +443,7 @@ fn egui_driver_cjk_rendering_and_ime_preedit_commit() -> Result<(), String> {
             Tokens::default().apply_to_ctx(ui.ctx());
             egui::CentralPanel::default().show(ui, |ui| {
                 let lbl = ui.label("CJK Field");
-                ui.add(egui::TextEdit::singleline(state)).labelled_by(lbl.id);
+                ui.add(curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(state)).labelled_by(lbl.id);
             });
         },
         String::new(),

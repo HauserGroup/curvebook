@@ -365,7 +365,7 @@ fn legacy_v11_scene_equivalence_within_1e_9_pt() -> TestResult {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(&actual)?;
+        let json = serde_json::to_string(&actual)?;
         std::fs::write(&path, json)?;
     }
 

@@ -1,25 +1,20 @@
+//! Shared suite-level helper functions hoisted from `ui_shell_suite` and `r10_perf_suite`.
 #![forbid(unsafe_code)]
-#![allow(dead_code)]
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Suite-local helper functions shared across `r10_perf_suite` modules.
-
-use crate::common::{ShellTestState, TestRes, ensure, make_shell_driver_with_state, replace_focused_text, sync_app_to_driver, widget_center};
 use curvebook_doc::{DataSheet, GraphKind, GraphSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole};
 use curvebook_engine::Session;
+use curvebook_ui_egui::control_io::dispatch_gui_action;
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver};
 use curvebook_ui_egui::egui_shell::inspect_bridge::{check_accesskit_scrollbar_non_overlap, render_egui_shell_frame};
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens};
 use curvebook_ui_egui::inspect::ParityViolation;
 use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
-use curvebook_ui_egui::{UiApp, UiThemeMode, dispatch_gui_action};
+use curvebook_ui_egui::{UiApp, UiThemeMode};
+use egui::{Pos2, Vec2};
 use serde_json::{Value, json};
 
-/// Build a [`UiApp`] with welcome/launcher closed and `human_path_only` enabled.
-pub fn new_human_app(doc: ProjectDocument) -> UiApp {
-    let mut app = new_shell_app(doc);
-    app.set_human_path_only(true);
-    app
-}
+use super::{ShellTestState, TestRes, ensure, make_shell_driver_with_state, replace_focused_text, sync_app_to_driver, widget_center};
 
 /// Build a [`UiApp`] with welcome/launcher closed and views synced (without `human_path_only`).
 pub fn new_shell_app(doc: ProjectDocument) -> UiApp {
@@ -27,6 +22,13 @@ pub fn new_shell_app(doc: ProjectDocument) -> UiApp {
     app.nav.welcome.open = false;
     app.egui_views.launcher_open = false;
     app.sync_views();
+    app
+}
+
+/// Build a [`UiApp`] with welcome/launcher closed and `human_path_only` enabled.
+pub fn new_human_app(doc: ProjectDocument) -> UiApp {
+    let mut app = new_shell_app(doc);
+    app.set_human_path_only(true);
     app
 }
 
@@ -41,8 +43,14 @@ pub fn make_sync_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'stat
     make_sync_driver_metrics(app, ViewportMetrics::new(w, h, 1.0))
 }
 
-/// Build a settled `human_path_only` driver from `doc` at `w × h` (`1.0x`).
-pub fn make_human_driver(doc: ProjectDocument, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
+/// Build a settled [`EguiHumanPathDriver`] with synchronous rasterization and `commit_all` at `w × h` (`1.0x`).
+pub fn make_sync_commit_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    make_shell_driver_with_state(ShellTestState::new(app).with_sync_raster().with_commit_all(), ViewportMetrics::new(w, h, 1.0), tokens)
+}
+
+/// Build a settled `human_path_only` driver with synchronous rasterization from `doc` at `w × h` (`1.0x`).
+pub fn make_human_sync_driver(doc: ProjectDocument, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
     make_sync_driver(new_human_app(doc), w, h)
 }
 
@@ -92,34 +100,42 @@ pub fn open_graph_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>
     driver.click_widget_id(&tab_wid)
 }
 
-/// Scroll the Graph Inspector scroll area via mouse-wheel gestures until `wid` has a clickable rect.
+/// Scroll the Trailing Studio Graph Inspector until `wid` is visibly clipped inside the viewport.
 pub fn scroll_inspector_to(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
-    let is_clickable = |d: &EguiHumanPathDriver<'_, ShellTestState>| {
-        d.frame_meta()
-            .find_by_widget_id(wid)
-            .is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.width() >= 10.0 && e.clipped_rect.height() >= 10.0)
+    let is_vis = |drv: &EguiHumanPathDriver<'_, ShellTestState>| {
+        drv.frame_meta().find_by_widget_id(wid).is_some_and(|e| e.clipped_rect.is_positive() && e.clipped_rect.height() >= 8.0)
     };
-    if is_clickable(driver) {
+    if is_vis(driver) {
         return Ok(());
     }
-    let anchor = ["inspector.graph.tab.data", "inspector.graph.tab.axes", "inspector.graph.tab.legends", "inspector.graph.tab.canvas"]
-        .into_iter()
-        .find_map(|id| driver.frame_meta().find_by_widget_id(id).map(|e| e.clipped_rect))
-        .ok_or_else(|| format!("Graph Inspector not open while scrolling to `{wid}`"))?;
-    let scroll_pos = egui::Pos2::new(anchor.center().x, anchor.max.y + 120.0);
-    for _ in 0..14 {
-        driver.wheel_at(scroll_pos, egui::Vec2::new(0.0, -240.0))?;
-        if is_clickable(driver) {
+    let anchor = if let Some(dock) = driver.state().trailing_rect_pt {
+        Pos2::new(dock.center().x, dock.top() + (dock.height() * 0.55).max(80.0))
+    } else {
+        let tab_rect = ["inspector.graph.tab.data", "inspector.graph.tab.axes", "inspector.graph.tab.legends", "inspector.graph.tab.canvas"]
+            .into_iter()
+            .find_map(|id| driver.frame_meta().find_by_widget_id(id).map(|e| e.clipped_rect))
+            .ok_or_else(|| format!("Graph Inspector closed while scrolling to `{wid}`"))?;
+        Pos2::new(tab_rect.center().x, tab_rect.max.y + 120.0)
+    };
+    for _ in 0..24 {
+        driver.wheel_at(anchor, Vec2::new(0.0, -140.0))?;
+        if is_vis(driver) {
             return Ok(());
         }
     }
-    for _ in 0..20 {
-        driver.wheel_at(scroll_pos, egui::Vec2::new(0.0, 240.0))?;
-        if is_clickable(driver) {
+    for _ in 0..24 {
+        driver.wheel_at(anchor, Vec2::new(0.0, 140.0))?;
+        if is_vis(driver) {
             return Ok(());
         }
     }
-    Err(format!("widget `{wid}` not visible in Graph Inspector after scrolling"))
+    Err(format!("widget `{wid}` not found after scrolling Graph Inspector"))
+}
+
+/// Scroll the Graph Inspector to `wid` and click it.
+pub fn inspector_click(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
+    scroll_inspector_to(driver, wid)?;
+    driver.click_widget_id(wid)
 }
 
 /// Ensure the `Advanced` disclosure section is expanded on the active Graph Inspector tab (`"data"`, `"axes"`, or `"annotations"`).
@@ -137,12 +153,6 @@ pub fn ensure_inspector_advanced(driver: &mut EguiHumanPathDriver<'_, ShellTestS
     Ok(())
 }
 
-/// Scroll to `wid` inside Graph Inspector (when needed) and click it.
-pub fn click_inspector(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> TestRes {
-    scroll_inspector_to(driver, wid)?;
-    driver.click_widget_id(wid)
-}
-
 /// Open `BubblePlotInspector` for `gid` on `driver` and settle.
 pub fn open_bubble_plot(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, gid: &SheetId) -> TestRes {
     let doc = driver.state().app.document().clone();
@@ -150,11 +160,11 @@ pub fn open_bubble_plot(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, gi
     open_dialog_sync(driver, ok, format!("failed to open BubblePlotInspector for `{gid}`"))
 }
 
-/// Open `EditAnalysisParameters` for `rid` on `driver` and settle.
-pub fn open_edit_params(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, rid: &SheetId) -> TestRes {
+/// Open `EditAnalysisParameters` for `sheet_id` on `driver` and settle.
+pub fn open_edit_params_driver(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &SheetId) -> TestRes {
     let doc = driver.state().app.document().clone();
-    let ok = driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc, rid);
-    open_dialog_sync(driver, ok, format!("failed to open EditParams for `{rid}`"))
+    let ok = driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc, sheet_id);
+    open_dialog_sync(driver, ok, format!("open_edit_parameters({sheet_id}) failed"))
 }
 
 /// Click a sequence of widget IDs in order, scrolling the Graph Inspector automatically for `inspector.*` targets.
@@ -182,11 +192,15 @@ pub fn assert_widget_enabled<S>(driver: &EguiHumanPathDriver<'_, S>, wid: &str, 
     ensure(entry.enabled == expected, format!("widget `{wid}`: expected enabled={expected}, got {}", entry.enabled))
 }
 
-/// Double-click `wid` at its rendered center.
-pub fn dbl_click_widget<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
-    let pos = widget_center(driver, wid)?;
+/// Double-click at an explicit screen coordinate `pos`.
+pub fn dclick_at<S>(driver: &mut EguiHumanPathDriver<'_, S>, pos: Pos2) -> TestRes {
     driver.click_at(pos)?;
     driver.click_at(pos)
+}
+
+/// Double-click `wid` at its rendered center.
+pub fn dbl_click_widget<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
+    dclick_at(driver, widget_center(driver, wid)?)
 }
 
 /// Double-click an inline-editable widget, replace its text, and press `commit_key` (`"Enter"` or `"Escape"`).
@@ -259,7 +273,7 @@ pub fn render_grid_overlay_shown(app: &UiApp) -> bool {
     shown
 }
 
-/// Verify all 14 Beta locales × `{640x420, 1440x600}` modal capture, 3 themes × `{1.0x, 2.0x}` DPI, and AccessKit non-overlap.
+/// Verify all Beta locales × `{640x420, 1440x600}` modal capture, 3 themes × `{1.0x, 2.0x}` DPI, and AccessKit non-overlap.
 pub fn verify_r13_matrix_and_accesskit(
     base_app: UiApp,
     locale_cases: &[(&str, Value)],
@@ -283,7 +297,10 @@ pub fn verify_r13_matrix_and_accesskit(
                 let outside = egui::pos2(4.0, (h_pt as f32) * 0.5);
                 drv.wheel_at(outside, egui::vec2(0.0, -60.0))?;
                 drv.click_at(outside)?;
-                ensure(drv.state().outside_click_captured, format!("{cmd_id} `{locale}` click capture"))?;
+                // Either the scrim captured the click while keeping the modal open, or #33 cleanly
+                // dismissed an unchanged modal on outside click.
+                let dismissed_cleanly = drv.state().app.canvas_dialogs.active_dialog == curvebook_ui_egui::dialogs_canvas::ActiveDialog::None;
+                ensure(drv.state().outside_click_captured || dismissed_cleanly, format!("{cmd_id} `{locale}` click capture"))?;
                 ensure(drv.state().outside_wheel_captured, format!("{cmd_id} `{locale}` wheel capture"))?;
             }
         }

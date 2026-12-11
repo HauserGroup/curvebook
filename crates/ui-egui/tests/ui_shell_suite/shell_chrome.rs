@@ -67,7 +67,7 @@ use crate::common::{
     fill_col_values, make_default_driver, make_shell_driver, make_shell_driver_with_state, replace_focused_text, seed_xy_data_and_graph_app,
     select_nav_kind_filter, set_textbox, settled_widget, widget_center, widget_rect,
 };
-use crate::helpers::{dclick_at, exec, has_widget, make_merge_driver, run_panel_driver, select_sheet_app as select_sheet, ui_cmd, widget_label};
+use crate::helpers::{dclick_at, exec, has_widget, run_panel_driver, select_sheet_app as select_sheet, ui_cmd, widget_label};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
 
 // === Shared suite helpers ===
@@ -770,7 +770,7 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
     let leg_p = json!({ "path": set_cell_spec.menu_path, "params": { "sheet_id": "ds-menu", "row": 1, "col": 0, "value": 9.0 } });
     assert_eq!(err_s(dispatch_gui_action(&mut app, "ui.invoke_menu", leg_p))?["command_id"], "table.setCell");
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1440.0, 820.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 820.0);
     let file_subs = [
         ("menu.file.import", "menu.ui.import.reshape.open"),
         ("menu.file.export", "menu.ui.export.figure.open"),
@@ -938,7 +938,7 @@ fn broken_link_provenance_exposes_non_color_text_and_tooltip() -> TestRes {
         }
         err_s(doc.data_sheet_mut(&target_id).ok_or("missing ds-xy")?.add_linked_region(region))?;
         set_doc_and_sync(&mut app, doc);
-        let mut driver = make_merge_driver(app, 1280.0, 800.0);
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
         let indicator = settled_widget(&driver, "status.link_indicator")?.clone();
         assert!(indicator.label.contains("Broken"));
         if check_tooltip {
@@ -1028,7 +1028,7 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
         } else {
             mv_slot.take().ok_or("mv app")?
         };
-        let driver = make_merge_driver(app, 1280.0, 800.0);
+        let driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
         let rects: Vec<egui::Rect> = ordered.iter().map(|w| widget_rect(&driver, w)).collect::<Result<_, _>>()?;
         if name == "About" {
             // Lightweight I5.5 panel: stacked cards (Cite + Email on left, GitHub + Close X on right), no OK button.
@@ -1120,7 +1120,7 @@ fn r20_14_excluded_cell_role_num_and_text_link_tokens_across_themes() {
 fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
     let mut app = seed_xy_design_app()?;
     app.host_draws_menu_bar = true;
-    let mut driver = make_merge_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     driver.click_widget_id("toolbar.command_palette")?;
     assert!(has_widget(&driver, "palette.dialog"));
     let mut doc = seed_xy_design_app()?.document().clone();
@@ -1144,7 +1144,7 @@ fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
     let snap = fit_app.document().clone();
     assert!(fit_app.canvas_dialogs.open_edit_parameters(&snap, &fit_id));
     fit_app.sync_views();
-    let mut fit_drv = make_merge_driver(fit_app, 1280.0, 800.0);
+    let mut fit_drv = ShellFixture::merge_driver_at(fit_app, 1280.0, 800.0);
     fit_drv.click_widget_id("fit.tab.constraints")?;
     let linked_hook = settled_widget(&fit_drv, "fit.con.linked_hook.Bottom")?;
     assert!(linked_hook.role == "link" && linked_hook.unclipped_rect.height() >= 24.0);
@@ -1162,7 +1162,7 @@ fn r20_21_cell_exclusion_tooltip_uses_show_tooltip_card_delay_and_dismissal() ->
     err_s(doc.select_in_navigator(&SheetId::from("ds-xy")))?;
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     let cell_center = widget_center(&driver, "grid.cell.1.0.0")?;
     let has_tip = |d: &EguiHumanPathDriver<'_, ShellTestState>| d.visible_tooltip_texts().iter().any(|t| t.contains("Contaminated well"));
     driver.dispatch_events(vec![egui::Event::PointerMoved(cell_center)]);
@@ -1240,7 +1240,7 @@ fn static_guard_all_egui_shell_push_ui_literals_exist_in_catalog() -> TestRes {
 
 #[test]
 fn r15_gui_29_grid_row_context_menu_routes_registered_graph_commands() -> TestRes {
-    let mut driver = make_merge_driver(seed_xy_row_titled_app()?, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1280.0, 800.0);
     let row_pos = widget_center(&driver, "grid.row_num.1")?;
     rclick(&mut driver, row_pos)?;
     assert!(has_widget(&driver, "grid.ctx.show_row_titles") && !wid_enabled(&driver, "grid.ctx.reset_style")?);
@@ -1269,7 +1269,7 @@ fn r15_gui_29_grid_row_context_menu_routes_registered_graph_commands() -> TestRe
 
 #[test]
 fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> TestRes {
-    let mut driver = make_merge_driver(seed_xy_row_titled_app()?, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
     for (menu, item, check) in [
         ("menu.analyze", "menu.ui.analyze.open", (|d: &ActiveDialog| matches!(d, ActiveDialog::AnalyzeSheet { .. })) as fn(&ActiveDialog) -> bool),
         ("menu.change", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
@@ -1295,7 +1295,7 @@ fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> TestRes {
 
 #[test]
 fn r15_gui_31_checkpoints_modal_creates_restores_and_deletes_checkpoints() -> TestRes {
-    let mut driver = make_merge_driver(seed_xy_row_titled_app()?, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
     driver.click_widget_id("toolbar.command_palette")?;
     driver.type_text("checkpoint")?;
     driver.click_widget_id("palette.item.0")?;
@@ -1337,7 +1337,7 @@ fn r15_gui_32_column_cell_right_click_cut_and_canvas_copy_image() -> TestRes {
     ];
     exec_all(&mut app, &cmds)?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     rclick_wid(&mut driver, "grid.cell.0.0.0")?;
     driver.click_widget_id("grid.ctx.cut")?;
     assert_eq!(driver.state().last_intent_error, None);
@@ -1362,7 +1362,7 @@ fn r15_gui_32_column_cell_right_click_cut_and_canvas_copy_image() -> TestRes {
 fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter() -> TestRes {
     let mut app = seed_xy_row_titled_app()?;
     app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::default()));
-    let mut driver = make_merge_driver(app, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
     assert!(!has_widget(&driver, "toolbar.help.about"));
     click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
@@ -1390,7 +1390,7 @@ fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter(
 
 #[test]
 fn r15_gui_36_dock_splitters_resize_clamp_double_click_reset_and_hide_when_collapsed() -> TestRes {
-    let mut driver = make_merge_driver(seed_xy_row_titled_app()?, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
     let m = LayoutMetrics::CANONICAL;
     let c = widget_center(&driver, "nav.dock_splitter")?;
     driver.drag(c, Pos2::new(c.x + 60.0, c.y))?;
@@ -1421,7 +1421,7 @@ fn r15_gui_38_navigator_right_click_targets_clicked_sheet_and_confirms_cascade_d
     let desc = json!({ "source_sheet_id": "ds-xy", "sheet_id": "res-desc", "title": "Dose Descriptive", "kind": { "DescriptiveStats": { "aggregation": "PerSubcolumn", "custom_upper_percentile": null, "run_normality_battery": false, "hypothetical_value": null } } });
     exec_all(&mut app, &[("analysis.run", desc), ("sheet.select", json!({ "sheet_id": "gs-1" }))])?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
     rclick_wid(&mut driver, "nav.sheet.res-desc")?;
     assert_eq!(active_id(&driver.state().app), Some("gs-1"));
     let res_ctx =
@@ -1463,7 +1463,7 @@ fn r15_gui_39_command_search_uses_localized_label_and_platform_shortcut_formatti
         let mut app = seed_xy_row_titled_app()?;
         app.locale = locale.into();
         app.sync_views();
-        let driver = make_merge_driver(app, 1440.0, 800.0);
+        let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
         let pal_label = widget_label(&driver, "toolbar.command_palette")?;
         assert!(!pal_label.contains("Cmd+K") && pal_label == tr(locale, "toolbar.palette"));
     }
@@ -1511,7 +1511,7 @@ fn r15_gui_40_live_tex_equation_does_not_double_paint_egui_overlay_text() -> Tes
     app.egui_views.canvas_view.synchronous_raster = true;
     app.sync_views();
     let mut scan_app = app.clone();
-    let driver = make_merge_driver(app, 1440.0, 800.0);
+    let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
     let eq_node = settled_widget(&driver, "canvas.tex_equation.0")?;
     assert!(eq_node.clipped_rect.width() >= 16.0 && eq_node.clipped_rect.height() >= 12.0 && !eq_node.label.trim().is_empty());
     let cap = EguiSurfaceScanner::new().scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
@@ -1539,7 +1539,10 @@ impl ComboProbeState {
     fn render_items(&mut self, ui: &mut egui::Ui, prefix: &str) {
         self.popup_clip_rect = Some(ui.clip_rect());
         for idx in 0..self.item_count {
-            let resp = ui.selectable_value(&mut self.selected, idx, format!("{prefix} {idx}"));
+            let resp = ui.add(egui::Button::new(format!("{prefix} {idx}")).selected(self.selected == idx));
+            if resp.clicked() {
+                self.selected = idx;
+            }
             self.item_clipped.push(!ui.clip_rect().contains_rect(resp.rect));
         }
         self.popup_min_rect = Some(ui.min_rect());
@@ -2173,7 +2176,7 @@ fn a4_command_palette_routes_parameterized_commands_and_hides_unrunnable() -> Te
     for hidden_id in ["sheet.rename", "sheet.reorder", "table.setCell", "info.setConstant", "ui.event.dispatch"] {
         assert!(filter_palette_commands(&app, hidden_id, 24).iter().all(|r| r.id != hidden_id));
     }
-    let mut driver = make_merge_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
     let cmd_mod = Modifiers { command: true, mac_cmd: true, ..Modifiers::NONE };
     driver.press_egui_key(Key::K, cmd_mod);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
@@ -2777,7 +2780,7 @@ fn fa_sec16_02_info_add_constant_creates_unique_empty_constants_without_overwrit
     ];
     exec_all(&mut app, &cmds)?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     for _ in 0..2 {
         driver.click_widget_id("toolbar.info_add_constant")?;
         assert_eq!(driver.state().last_intent_error, None);
@@ -2802,7 +2805,7 @@ fn fa_sec16_03_shell_and_leading_dock_shortcuts_honor_registry_rebindings_and_un
         ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": cmd_id, "combo": combo }))?;
     }
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     driver.press_egui_key(Key::K, Modifiers::COMMAND);
     assert!(!matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
     driver.press_egui_key(Key::P, Modifiers::CTRL | Modifiers::SHIFT);
@@ -2844,7 +2847,7 @@ fn fa_sec16_03_shell_and_leading_dock_shortcuts_honor_registry_rebindings_and_un
 
 #[test]
 fn fa_sec16_04_delete_confirm_coexists_with_arbiter_and_dialog_snapshot_unifies_shell_modals() -> TestRes {
-    let mut driver = make_merge_driver(make_sec16_xy_project()?, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(make_sec16_xy_project()?, 1280.0, 760.0);
     let ds_pos = widget_center(&driver, "nav.sheet.ds-xy")?;
     rclick(&mut driver, ds_pos)?;
     driver.click_widget_id("nav.ctx.delete")?;
@@ -2887,7 +2890,7 @@ fn fa_sec16_05_rtl_mirrors_leading_trailing_docks_and_splitters() -> TestRes {
     assert_eq!(app.set_locale("ar"), "ar");
     app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     let layout = driver.state().views.last_shell_layout.ok_or("missing shell layout")?;
     assert!(layout.rtl_mirrored);
     let (trail_r, lead_r, canvas_r) = (
@@ -2940,7 +2943,7 @@ fn fa_sec16_07_command_palette_preserves_text_home_caret_and_routes_export_figur
     let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
     select_sheet(&mut app, &g_id)?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     driver.press_egui_key(Key::K, Modifiers::COMMAND);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
     driver.type_text("fit")?;
@@ -2959,7 +2962,7 @@ fn fa_sec16_08_find_replace_scans_x_cells_and_advances_with_wrap() -> TestRes {
     let mut app = make_sec16_xy_project()?;
     select_sheet(&mut app, "ds-xy")?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     let fr = &mut driver.state_mut().views.app_modals;
     fr.find_replace_open = true;
     (fr.find_replace.find_query, fr.find_replace.replace_with) = ("100".into(), "999".into());
@@ -3006,7 +3009,7 @@ fn fa_sec16_09_footer_cursor_uses_paper_coords_and_popovers_dismiss_on_esc_click
     let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
     select_sheet(&mut app, &g_id)?;
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
     let scene_sz = driver.state().views.canvas_view.last_scene_size_pt.ok_or("missing scene")?;
     driver.hover_at(paper.center())?;
@@ -3057,7 +3060,7 @@ fn fa_sec16_10_insert_image_targets_pane_sheet_zero_drag_no_dirty_and_per_sheet_
     }
     select_sheet(&mut app, lay1.as_str())?;
     let undo_before = app.session().undo_depth();
-    let mut lay_drv = make_merge_driver(app.clone(), 1280.0, 760.0);
+    let mut lay_drv = ShellFixture::merge_driver_at(app.clone(), 1280.0, 760.0);
     let panel_center = widget_center(&lay_drv, "canvas.layout_panel.0")?;
     lay_drv.drag(panel_center, panel_center)?;
     assert_eq!(lay_drv.state().app.session().undo_depth(), undo_before);
@@ -3101,7 +3104,7 @@ fn fa_sec16_11_split_preview_focus_recorded_and_note_pinned_persists_across_shee
     (app.split.enabled, app.split.primary_sheet_id, app.split.secondary_sheet_id, app.nav.welcome.open) =
         (true, Some(SheetId::new(&g_id)), Some(SheetId::new("col-big")), false);
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     assert!(has_widget(&driver, "grid.cell.0.0.0"));
     driver.click_widget_id(&format!("floating_note.{g_id}.pin-1.pin"))?;
     driver.click_widget_id("split.close")?;
@@ -3117,7 +3120,7 @@ fn fa_sec16_12_leading_dock_i18n_frozen_convert_and_drag_title() -> TestRes {
     exec(&mut app, "sheet.freeze", json!({ "sheet_id": "ds-xy" }))?;
     assert_eq!(app.set_locale("de"), "de");
     app.sync_views();
-    let mut driver = make_merge_driver(app, 1280.0, 760.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
     // R27.4: Navigator creation bottom row nav.new.data is removed; check localized Graphs header button instead.
     assert!(driver.frame_meta().find_by_widget_id("nav.new.data").is_none());
     let new_graph = widget_label(&driver, "nav.new.graphs")?;

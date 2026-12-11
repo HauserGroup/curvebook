@@ -351,8 +351,8 @@ fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>])
                 col_label: m.col_label,
             })
         };
-        if let Some(pos) = pos_opt
-            && let Some(mean) = slot_metas[pos].summary_value
+        if let Some(meta) = pos_opt.and_then(|pos| slot_metas.get(pos))
+            && let Some(mean) = meta.summary_value
             && mean.is_finite()
         {
             out.push((idx, mean));
@@ -387,7 +387,10 @@ fn match_cld_assignments_to_slots(
         let Some(pos) = pos_opt else {
             continue;
         };
-        let x_pos = slot_metas[pos].x_pos;
+        let Some(meta) = slot_metas.get(pos) else {
+            continue;
+        };
+        let x_pos = meta.x_pos;
         if let Some(&(_, prev_x)) = matched_slots.iter().find(|&&(prev_pos, prev_x)| prev_pos == pos || (prev_x - x_pos).abs() < 1e-6) {
             let reason = if matches!(grouped_arrangement, GroupedArrangement::Stacked | GroupedArrangement::Superimposed) {
                 "stacked_cld_guarded"
@@ -398,7 +401,7 @@ fn match_cld_assignments_to_slots(
             return None;
         }
         matched_slots.push((pos, x_pos));
-        labels.push(ResolvedCldSlot { group_key: slot_metas[pos].group_key, label: assign.label.clone(), letters: assign.letters.clone() });
+        labels.push(ResolvedCldSlot { group_key: meta.group_key, label: assign.label.clone(), letters: assign.letters.clone() });
     }
 
     (!labels.is_empty()).then_some(labels)
@@ -690,7 +693,7 @@ pub(super) fn render_pairwise_brackets_oriented(
     let label_gap = (default_label_gap * compress).max(if legacy_v1 { 1.5 } else { 1.8 });
 
     for item in planned {
-        let font_size_pt = (item.br.font_size_pt * font_scale).max(5.5);
+        let font_size_pt = (item.br.font_size_pt * font_scale).max(item.br.font_size_pt.min(5.5));
         let min_bar_y = ceiling_y + font_size_pt + label_gap;
         let max_bar_y = (scene.plot_rect_pt.bottom() - 8.0).max(min_bar_y);
         let bar_y = if compress < 1.0 && (legacy_v1 || item.raw_bar_y <= anchor_y) {
@@ -785,8 +788,9 @@ pub(super) fn resolve_brackets(
                 continue;
             }
         };
-        let slot_a = &bounds[idx_a];
-        let slot_b = &bounds[idx_b];
+        let (Some(slot_a), Some(slot_b)) = (bounds.get(idx_a), bounds.get(idx_b)) else {
+            continue;
+        };
         if (slot_a.x_pt - slot_b.x_pt).abs() < 1e-6 {
             if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) {
                 warnings.push(ChartWarning::new(

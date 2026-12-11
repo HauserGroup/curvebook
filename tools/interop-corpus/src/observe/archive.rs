@@ -1,48 +1,27 @@
 //! Lazy ZIP64 + JSON/CSV structural observer for `.prism` containers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Read;
 use std::path::Path;
 
-use flate2::read::DeflateDecoder;
-use rawzip::{ZipArchive as RawZipArchive, ZipArchiveEntryWayfinder};
 use serde_json::{Map, Value, json};
+use xtask::scan_util::lower_ext;
+pub(crate) use xtask::zip_read::{LazyZipEntry, LazyZipMeta, read_lazy_entry};
 
 use super::CvDiagnosticStats;
 use super::pzfx::parse_lenient_f64;
-use crate::interop_corpus::{MAX_ZIP_CSV_PROBE_BYTES, MAX_ZIP_ENTRIES, MAX_ZIP_JSON_BYTES, MAX_ZIP_TOTAL_READ_BYTES, bump_count, bump_key};
-use crate::scan_util::lower_ext;
+use crate::{MAX_ZIP_CSV_PROBE_BYTES, MAX_ZIP_ENTRIES, MAX_ZIP_JSON_BYTES, MAX_ZIP_TOTAL_READ_BYTES, bump_count, bump_key};
 
 // ================================================================================================
 // Lazy ZIP64 + JSON Structural Observer for `.prism` containers
 // ================================================================================================
 
-#[derive(Debug, Clone)]
-pub(in crate::interop_corpus) struct LazyZipEntry {
-    normalized_name: String,
-    method: u16,
-    expected_crc: u32,
-    pub(in crate::interop_corpus) uncomp_size: u64,
-    wayfinder: ZipArchiveEntryWayfinder,
-    is_dir: bool,
-}
-
-#[derive(Debug)]
-pub(in crate::interop_corpus) struct LazyZipMeta {
-    pub(in crate::interop_corpus) entries: Vec<LazyZipEntry>,
-    uses_zip64: bool,
-    has_backslash_paths: bool,
-    has_non_utf8_names: bool,
-    compression_methods: BTreeSet<u16>,
-}
-
 /// Decoded JSON and CSV payloads captured during structural observation so `.prism` fidelity
 /// checks can reuse them without decompressing and re-parsing the archive a second time (`CB-564`).
 #[derive(Debug, Default)]
-pub(in crate::interop_corpus) struct ObservedArchiveCache {
-    pub(in crate::interop_corpus) document_json: Option<Value>,
-    pub(in crate::interop_corpus) json_entries: HashMap<String, Value>,
-    pub(in crate::interop_corpus) csv_entries: HashMap<String, String>,
+pub(crate) struct ObservedArchiveCache {
+    pub(crate) document_json: Option<Value>,
+    pub(crate) json_entries: HashMap<String, Value>,
+    pub(crate) csv_entries: HashMap<String, String>,
 }
 
 /// Structural observation of a single `.prism` ZIP container (zero content/titles/filenames).
@@ -132,7 +111,7 @@ impl HighLowOffsetProbe {
         }
     }
 
-    pub(in crate::interop_corpus) fn merge(&mut self, other: &Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         self.tables += other.tables;
         self.numeric_triples += other.numeric_triples;
         self.both_non_negative += other.both_non_negative;
@@ -144,7 +123,7 @@ impl HighLowOffsetProbe {
         self.c2_lt_mean += other.c2_lt_mean;
     }
 
-    pub(in crate::interop_corpus) fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "tables": self.tables,
             "numeric_triples": self.numeric_triples,
@@ -160,7 +139,7 @@ impl HighLowOffsetProbe {
 }
 
 impl ArchiveObservation {
-    pub(in crate::interop_corpus) fn to_ledger_json(&self) -> Value {
+    pub(crate) fn to_ledger_json(&self) -> Value {
         json!({
             "file_id": self.file_id,
             "observed_at": self.observed_at,
@@ -207,7 +186,7 @@ pub fn observe_archive_bytes(bytes: &[u8], file_id: &str, observed_at: &str, sou
     observe_archive_bytes_with_cache(bytes, file_id, observed_at, source, record_id, licence).0
 }
 
-pub(in crate::interop_corpus) fn observe_archive_bytes_with_cache(
+pub(crate) fn observe_archive_bytes_with_cache(
     bytes: &[u8],
     file_id: &str,
     observed_at: &str,
@@ -524,7 +503,7 @@ fn observe_archive_table_obj(table: &Map<String, Value>, obs: &mut ArchiveObserv
     }
 }
 
-pub(in crate::interop_corpus) fn split_csv_probe_fields(line: &str) -> Vec<String> {
+pub(crate) fn split_csv_probe_fields(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
@@ -729,7 +708,7 @@ fn extract_version_fields(source_path: &str, val: &Value, obs: &mut ArchiveObser
 }
 
 fn sanitize_key_label(key: &str) -> String {
-    if crate::brands::contains_vendor_brand_word(key) { String::from("<vendor_key>") } else { key.to_owned() }
+    if xtask::brands::contains_vendor_brand_word(key) { String::from("<vendor_key>") } else { key.to_owned() }
 }
 
 /// Extract numeric version tokens (e.g. `10.2.3`) from a JSON scalar, stripping any alphabetic words
@@ -830,91 +809,10 @@ fn json_type_name(v: &Value) -> &'static str {
     }
 }
 
-pub(in crate::interop_corpus) fn file_name_ci(path: &str, target: &str) -> bool {
+pub(crate) fn file_name_ci(path: &str, target: &str) -> bool {
     Path::new(path).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(target))
 }
 
-pub(in crate::interop_corpus) fn parse_lazy_zip_cd(bytes: &[u8]) -> Result<LazyZipMeta, String> {
-    let archive = RawZipArchive::from_slice(bytes).map_err(|_| String::from("zip_invalid_archive"))?;
-    let hint = usize::try_from(archive.entries_hint()).map_err(|_| String::from("zip_entry_count_overflow"))?;
-    if hint > MAX_ZIP_ENTRIES {
-        return Err(String::from("zip_entry_limit_exceeded"));
-    }
-    let mut entries = Vec::with_capacity(hint.min(1024));
-    let mut uses_zip64 = archive.entries_hint() >= u64::from(u16::MAX);
-    let mut has_backslash_paths = false;
-    let mut has_non_utf8_names = false;
-    let mut compression_methods = BTreeSet::new();
-
-    let mut iter = archive.entries();
-    while let Some(header) = iter.next_entry().map_err(|_| String::from("zip_cd_corrupt_header"))? {
-        if entries.len() >= MAX_ZIP_ENTRIES {
-            return Err(String::from("zip_entry_limit_exceeded"));
-        }
-        let raw_name_bytes = header.file_path().as_bytes();
-        let raw_name = match std::str::from_utf8(raw_name_bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => {
-                has_non_utf8_names = true;
-                String::from_utf8_lossy(raw_name_bytes).into_owned()
-            }
-        };
-        if raw_name.contains('\\') {
-            has_backslash_paths = true;
-        }
-        let normalized_name = raw_name.replace('\\', "/");
-        let is_dir = header.is_dir() || normalized_name.ends_with('/');
-        let method = header.compression_method().as_u16();
-        let comp_size = header.compressed_size_hint();
-        let uncomp_size = header.uncompressed_size_hint();
-        if comp_size >= u64::from(u32::MAX) || uncomp_size >= u64::from(u32::MAX) {
-            uses_zip64 = true;
-        }
-        if !is_dir {
-            compression_methods.insert(method);
-        }
-        entries.push(LazyZipEntry { normalized_name, method, expected_crc: header.crc32(), uncomp_size, wayfinder: header.wayfinder(), is_dir });
-    }
-
-    Ok(LazyZipMeta { entries, uses_zip64, has_backslash_paths, has_non_utf8_names, compression_methods })
-}
-
-pub(in crate::interop_corpus) fn read_lazy_entry(
-    bytes: &[u8],
-    entry: &LazyZipEntry,
-    max_entry: usize,
-    budget: &mut usize,
-) -> Result<Vec<u8>, String> {
-    let uncomp = usize::try_from(entry.uncomp_size).map_err(|_| String::from("entry_size_overflow"))?;
-    if uncomp > max_entry || uncomp > *budget {
-        return Err(String::from("entry_budget_exceeded"));
-    }
-    let archive = RawZipArchive::from_slice(bytes).map_err(|_| String::from("zip_invalid_archive"))?;
-    let local = archive.get_entry(entry.wayfinder).map_err(|_| String::from("invalid_lfh"))?;
-    let compressed = local.data();
-
-    let out = match entry.method {
-        0 => {
-            if compressed.len() != uncomp {
-                return Err(String::from("entry_size_mismatch_or_budget_exceeded"));
-            }
-            compressed.to_vec()
-        }
-        8 => {
-            let cap = u64::try_from(uncomp.saturating_add(1)).unwrap_or(u64::MAX);
-            let mut dec = DeflateDecoder::new(compressed).take(cap);
-            let mut buf = Vec::with_capacity(uncomp.min(1024 * 1024));
-            dec.read_to_end(&mut buf).map_err(|_| String::from("deflate_error"))?;
-            buf
-        }
-        _ => return Err(String::from("unsupported_compression")),
-    };
-    if out.len() > max_entry || out.len() > *budget || out.len() != uncomp {
-        return Err(String::from("entry_size_mismatch_or_budget_exceeded"));
-    }
-    if crc32fast::hash(&out) != entry.expected_crc {
-        return Err(String::from("crc_mismatch"));
-    }
-    *budget = budget.saturating_sub(out.len());
-    Ok(out)
+pub(crate) fn parse_lazy_zip_cd(bytes: &[u8]) -> Result<LazyZipMeta, String> {
+    xtask::zip_read::parse_lazy_zip_cd(bytes, MAX_ZIP_ENTRIES)
 }

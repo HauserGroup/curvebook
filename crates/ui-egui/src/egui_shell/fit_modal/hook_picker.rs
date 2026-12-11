@@ -10,10 +10,11 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
 use super::super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::{FitModalEguiState, FitModalFrameReport};
+use super::FitModalEguiState;
 
 fn render_hook_branch(
     form: &mut FormCtx<'_>,
@@ -46,10 +47,10 @@ pub fn render_hook_constant_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> FitModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::ConstantHookPicker { .. } = &app.canvas_dialogs.active_dialog else {
         ctx.data_mut(|d| d.remove::<bool>(Id::unique("hook_modal.init_branches")));
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let hp = &app.canvas_dialogs.hook_picker;
     let init_key = Id::unique("hook_modal.init_branches");
@@ -225,10 +226,5 @@ pub fn render_hook_constant_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 
-    FitModalFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    capture
 }

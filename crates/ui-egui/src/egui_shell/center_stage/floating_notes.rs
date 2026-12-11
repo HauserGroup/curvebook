@@ -148,7 +148,8 @@ fn render_floating_note_inline_editor(
         .show(&mut editor_ui, |scroll_ui| {
             let te_w = (editor_rect.width() - 12.0).max(40.0);
             let te_h = (editor_rect.height() - 4.0).max(28.0);
-            let mut te = egui::TextEdit::multiline(&mut draft_text).id(editor_id).desired_width(te_w).desired_rows(3).lock_focus(true);
+            let mut te =
+                crate::egui_shell::ui_kit::multiline_text_edit(&mut draft_text).id(editor_id).desired_width(te_w).desired_rows(3).lock_focus(true);
             if !can_mutate {
                 te = te.interactive(false);
             }

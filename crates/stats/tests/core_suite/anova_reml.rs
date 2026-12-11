@@ -1835,6 +1835,7 @@ fn r36_1a_one_way_rm_missing_cell_cs_and_un_kr_vs_satterthwaite() {
             control_column: None,
             selected_pairs: None,
         },
+        ..OneWayAnovaSpec::default()
     };
     // Compound Symmetry: Kenward-Roger vs Satterthwaite
     let res_cs_kr = run_kind(&sheet, AnalysisKind::OneWayAnova(base.clone())).unwrap();

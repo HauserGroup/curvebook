@@ -11,7 +11,7 @@ use crate::common::{
 };
 use crate::helpers::{
     add_init_graph, assert_widgets, build_mv_sheet, call_egui_control, click_all, dbl_click_widget, ensure_inspector_advanced, exec, gui, has_widget,
-    inspector_click, make_human_driver, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot, open_edit_params_driver,
+    inspector_click, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot, open_edit_params_driver,
     open_graph_inspector, open_graph_inspector_driver, open_menu_dialog, render_grid_overlay_shown, run_cmd, run_panel_driver, run_sheet_cmd,
     scroll_inspector_to, verify_r13_matrix_and_accesskit, widget_enabled, widget_label, widget_value,
 };
@@ -1396,7 +1396,7 @@ fn add_fit_result(doc: &mut ProjectDocument, id: &str, xy_id: SheetId, eq: &str)
 #[test]
 fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestRes {
     let (doc, _, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let orig_save = driver.state().app.shortcuts.active_combo("project.save").ok_or("missing project.save")?.to_owned();
 
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenPreferences { category: Some(PreferencesCategory::General) });
@@ -1445,7 +1445,7 @@ fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestR
 fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes {
     let (mut doc, col_id, xy_id, _, _, _) = build_rich_project_doc()?;
     let fit_id = add_fit_result(&mut doc, "res-fit-06", xy_id, "michaelis_menten")?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let mut anova = AnalysisSpec::new("ANOVA", col_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).map_err(|e| e.to_string())?;
     anova.id = SheetId::new("unsaved-anova-06");
@@ -1477,7 +1477,7 @@ fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes 
 fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> TestRes {
     let (mut doc, _, xy_id, _, _, _) = build_rich_project_doc()?;
     let fit_id = add_fit_result(&mut doc, "res-fit-07", xy_id, "michaelis_menten")?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_edit_params_driver(&mut driver, &fit_id)?;
 
     driver.click_widget_id("fit.tab.compare")?;
@@ -1533,7 +1533,7 @@ fn fa_sec18_07_fit_modal_constant_dsl_r2_validation_and_untruncated_scroll() -> 
 #[test]
 fn fa_sec18_08_manage_vars_ok_commits_unapplied_drafts_and_cancel_escape_revert() -> TestRes {
     let (doc, _, _, mv_id, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: mv_id.clone(), column: Some(1) });
     set_textbox(&mut driver, "mv_formula.vars.title_input", "TreatmentArm")?;
@@ -1565,7 +1565,7 @@ fn fa_sec18_08_manage_vars_ok_commits_unapplied_drafts_and_cancel_escape_revert(
 #[test]
 fn fa_sec18_09_power_studio_stage2_pilot_modes_and_results_subtab_reset() -> TestRes {
     let (doc, _, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     driver.state_mut().app.canvas_dialogs.open_power_wizard();
     sync_app_to_driver(&mut driver);
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::PowerAndSampleSize);
@@ -1613,7 +1613,7 @@ fn fa_sec18_10_format_axes_minor_ticks_validation_and_per_axis_cache() -> TestRe
     use crate::helpers::{inspector_click, inspector_set_textbox, scroll_inspector_to};
 
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_graph_inspector_driver(&mut driver, &g_xy, "axes")?;
     inspector_click(&mut driver, "inspector.graph.axes.target.X")?;
     inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
@@ -1649,7 +1649,7 @@ fn fa_sec18_10_format_axes_minor_ticks_validation_and_per_axis_cache() -> TestRe
 #[test]
 fn fa_sec18_11_checkpoints_draft_reset_on_create_and_two_step_restore() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenCheckpointsDialog);
     set_textbox(&mut driver, "checkpoints.name", "Before Mutation")?;
@@ -1684,7 +1684,7 @@ fn fa_sec18_11_checkpoints_draft_reset_on_create_and_two_step_restore() -> TestR
 #[test]
 fn fa_sec18_12_transform_modals_formula_validation_untruncated_and_hook_gate() -> TestRes {
     let (doc, _, _, mv_id, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
@@ -1741,7 +1741,7 @@ fn fa_sec18_13_import_wizard_internal_result_sheet_tabular_preview_and_import() 
     )];
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
 
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
         UiIntent::OpenImportWizard { origin: ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id: Some(col_id.clone()) },
@@ -1768,7 +1768,7 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
     let mut rs = ResultSheet::new(rspec).map_err(|e| e.to_string())?;
     rs.id = SheetId::new("res-esc");
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     for dlg in [
         ActiveDialog::ExportFigure { sheet_id: g_xy.clone() },
@@ -1823,7 +1823,7 @@ fn fa_sec18_14_escape_closes_and_unwinds_all_modal_families() -> TestRes {
 #[test]
 fn print_modal_system_print_dialog_button_stages_pdf_and_reports_status() -> TestRes {
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     driver.state_mut().app.open_print_dialog_for(Some(&g_xy));
     sync_app_to_driver(&mut driver);
 
@@ -1846,7 +1846,7 @@ fn print_modal_system_print_dialog_button_stages_pdf_and_reports_status() -> Tes
 #[test]
 fn fa_sec18_15_anova_assume_sphericity_blocked_unless_geisser_greenhouse() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let mut spec = AnalysisSpec::new("ANOVA", col_id, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).map_err(|e| e.to_string())?;
     spec.id = SheetId::new("res-rm-15");
     open_create_analysis(&mut driver, spec);
@@ -1869,7 +1869,7 @@ fn fa_sec18_16_mv_format_graph_out_of_range_init_and_unclamped_autoscale() -> Te
     use crate::helpers::{inspector_click, inspector_set_textbox};
 
     let (doc, _, _, _, _, g_mv) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_graph_inspector_driver(&mut driver, &g_mv, "data")?;
     inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
 
@@ -1898,7 +1898,7 @@ fn fa_sec18_17_close_all_clears_stale_state_and_spinner_ids_are_series_keyed() -
     use crate::helpers::{inspector_click, scroll_inspector_to};
 
     let (doc, _, _, _, g_xy, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     {
         let am = &mut driver.state_mut().views.app_modals;
         am.find_replace_open = true;
@@ -1953,7 +1953,7 @@ fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> T
     }
     for loc in ["de", "ja", "ar"] {
         let (doc, _, _, _, _, _) = build_rich_project_doc()?;
-        let mut driver = make_human_driver(doc);
+        let mut driver = ShellFixture::from_doc(doc).into_human_driver();
         assert_eq!(driver.state_mut().app.set_locale(loc), loc);
         let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenPreferences { category: Some(PreferencesCategory::General) });
         assert_eq!(widget_label(&driver, "edit.tab.prefs.keyboard_shortcuts")?, tr(loc, "prefs.cat.shortcuts"));
@@ -1964,7 +1964,7 @@ fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> T
 #[test]
 fn fa_sec18_19_two_group_welch_enabled_and_one_sample_controls_round_trip() -> TestRes {
     let (doc, col_id, _, _, _, _) = build_rich_project_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let mut spec = AnalysisSpec::new("TwoGroup", col_id, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).map_err(|e| e.to_string())?;
     spec.id = SheetId::new("unsaved-tg-19");
     open_create_analysis(&mut driver, spec);
@@ -2000,7 +2000,7 @@ fn fa_sec18_19_two_group_welch_enabled_and_one_sample_controls_round_trip() -> T
 fn fa_sec18_20_fit_output_pvalue_controls_and_dead_state_removed() -> TestRes {
     let (mut doc, _, xy_id, _, _, _) = build_rich_project_doc()?;
     let fit_id = add_fit_result(&mut doc, "res-fit-20", xy_id, "straight_line")?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     open_edit_params_driver(&mut driver, &fit_id)?;
 
     driver.click_widget_id("fit.tab.output")?;
@@ -2619,7 +2619,7 @@ fn build_transform_doc() -> Result<(ProjectDocument, SheetId, SheetId), String> 
 
 #[test]
 fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() -> TestRes {
-    let mut driver = make_human_driver(build_import_doc()?);
+    let mut driver = ShellFixture::from_doc(build_import_doc()?).into_human_driver();
     open_default_import_wizard(&mut driver);
     assert_eq!(
         (driver.state().views.import_wizard.active_step, driver.state().app.grid.import.stage),
@@ -2683,7 +2683,7 @@ fn fa_sec18_02_import_wizard_next_back_stage_sync_and_all_stage_drafts_commit() 
 
 #[test]
 fn fa_sec18_02_save_preset_persists_across_reopen_and_reset_defaults_clears() -> TestRes {
-    let mut driver = make_human_driver(build_import_doc()?);
+    let mut driver = ShellFixture::from_doc(build_import_doc()?).into_human_driver();
     open_default_import_wizard(&mut driver);
     driver.click_widget_id("import_paste.delim.comma")?;
     driver.click_widget_id("import_paste.encoding.latin1")?;
@@ -2736,7 +2736,7 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
     use crate::helpers::{inspector_click, scroll_inspector_to, widget_value};
 
     let (doc, gid) = build_heatmap_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     open_graph_inspector_driver(&mut driver, &gid, "data")?;
     inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
@@ -2787,7 +2787,7 @@ fn fa_sec18_03_heatmap_modal_loads_existing_preserves_unmodified_and_cancels_cle
 #[test]
 fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
     let (doc, xy_id, _) = build_transform_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::OpenTransformModal { sheet_id: xy_id, kind: TransformModalKind::Simulate });
     assert_clean_parity(&driver, "Simulate XY modal")?;
     assert!(has_widget(&driver, "edit.transform.simulate.equation.linear") && !has_widget(&driver, "edit.transform.extract.role.x"));
@@ -2858,7 +2858,7 @@ fn fa_sec18_04_simulate_xy_standalone_validation_and_edit_params() -> TestRes {
 #[test]
 fn fa_sec18_04_random_sample_and_extract_bindings_round_trip() -> TestRes {
     let (doc, _, mv_id) = build_transform_doc()?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
 
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
@@ -4546,7 +4546,7 @@ fn extract_from_column_table_can_choose_later_column_as_x() -> TestRes {
         ColumnDesignHint::UnpairedReplicates,
         &[("Response", &[10.0, 20.0]), ("Dose", &[1.0, 2.0])],
     )?;
-    let mut driver = make_human_driver(doc);
+    let mut driver = ShellFixture::from_doc(doc).into_human_driver();
     let _ = crate::common::push_and_commit_intent(
         &mut driver,
         UiIntent::OpenTransformModal { sheet_id: id, kind: TransformModalKind::ExtractAndRearrange },

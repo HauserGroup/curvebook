@@ -441,7 +441,10 @@ impl SummaryModeProcedure {
             | TwoGroupMethod::PairedSignTest
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::OneSampleWilcoxon { .. }
-            | TwoGroupMethod::OneSampleRatioT { .. } => Self::TwoGroupRawOnly,
+            | TwoGroupMethod::OneSampleRatioT { .. }
+            | TwoGroupMethod::ShiftFunction
+            | TwoGroupMethod::YuenT
+            | TwoGroupMethod::PairedYuenT => Self::TwoGroupRawOnly,
         })
     }
 
@@ -456,7 +459,8 @@ impl SummaryModeProcedure {
             | OneWayMethod::Friedman
             | OneWayMethod::LognormalOrdinary
             | OneWayMethod::LognormalWelchBf
-            | OneWayMethod::LognormalRepeatedMeasures { .. } => Self::OneWayAnovaRawOnly,
+            | OneWayMethod::LognormalRepeatedMeasures { .. }
+            | OneWayMethod::TrimmedMeansAnova => Self::OneWayAnovaRawOnly,
         })
     }
 

@@ -418,19 +418,12 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
     use curvebook_format::{
         CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalLockLease, JournalRecoveryWarning, SnapshotPublishOutcome,
     };
-    use std::path::PathBuf;
+    use curvebook_testkit::TempDirGuard;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct PerfTempDir(PathBuf);
-    impl Drop for PerfTempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     struct CountingDirBackend {
         inner: DirectoryJournalBackend,
@@ -512,15 +505,14 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
     doc.select_in_navigator(&SheetId::from("col-1m-rec"))?;
 
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1_700_000_000_000, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let rec_dir = std::env::temp_dir().join(format!("curvebook-r30-15-perf-{}-{now_ms}", std::process::id()));
-    let _guard = PerfTempDir(rec_dir.clone());
-    std::fs::create_dir_all(&rec_dir)?;
+    let rec_guard = TempDirGuard::new("r30-15-perf")?;
+    let rec_dir = rec_guard.path();
 
     let snapshots = Arc::new(AtomicUsize::new(0));
     let appends = Arc::new(AtomicUsize::new(0));
     let renews = Arc::new(AtomicUsize::new(0));
     let backend = CountingDirBackend {
-        inner: DirectoryJournalBackend::open_dir(&rec_dir)?,
+        inner: DirectoryJournalBackend::open_dir(rec_dir)?,
         snapshots: Arc::clone(&snapshots),
         appends: Arc::clone(&appends),
         renews: Arc::clone(&renews),
@@ -592,8 +584,7 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
 
     // Simulate crash (drop native app without clean close) and verify full WAL replay recovery.
     drop(app);
-    let (mut recovered, rec_journal, report) =
-        Session::open_dir_with_recovery(&rec_dir, "r30-15-perf-replay", 5_000, now_ms.saturating_add(400_000))?;
+    let (mut recovered, rec_journal, report) = Session::open_dir_with_recovery(rec_dir, "r30-15-perf-replay", 5_000, now_ms.saturating_add(400_000))?;
     assert_eq!(report.recovered_commands.len(), edit_count);
     let rec_ds = recovered.document().data_sheet(&SheetId::from("col-1m-rec")).ok_or("missing recovered col-1m-rec")?;
     for row in 0..edit_count {

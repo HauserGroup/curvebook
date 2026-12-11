@@ -312,13 +312,13 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     };
     let mut working_graph = graph.clone();
     if is_ratio
-        && working_graph.spec.x_axis.segments.len() == 1
-        && working_graph.spec.x_axis.segments[0].scale == AxisScale::Linear
-        && working_graph.spec.x_axis.segments[0].min.is_none()
-        && working_graph.spec.x_axis.segments[0].max.is_none()
+        && let [seg] = working_graph.spec.x_axis.segments.as_mut_slice()
+        && seg.scale == AxisScale::Linear
+        && seg.min.is_none()
+        && seg.max.is_none()
         && entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0)
     {
-        working_graph.spec.x_axis.segments[0].scale = AxisScale::Log10;
+        seg.scale = AxisScale::Log10;
     }
     let default_x_title = if is_ratio { "Effect Ratio (95% CI)" } else { "Effect Estimate (95% CI)" };
     let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);

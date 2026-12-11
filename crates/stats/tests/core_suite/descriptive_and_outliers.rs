@@ -266,6 +266,45 @@ fn descriptive_tab_emits_geometric_harmonic_quadratic_mean_cis() {
     assert_close(np_hi, exp_np.1, 1e-12, "NonPos RMS CI hi");
 }
 #[test]
+fn two_group_assumption_checks_report_findings_without_a_gate() {
+    // AUD-05-37 (Brown & Forsythe 1974): Lognormal & Levene(median) variance checklist flags.
+    let tight: Vec<f64> = [-0.02, -0.01, 0.0, 0.01, 0.02, -0.015, 0.015, 0.005].into_iter().map(f64::exp).collect();
+    let wide: Vec<f64> = [-2.5, -1.8, -1.0, -0.3, 0.3, 1.0, 1.8, 2.5].into_iter().map(f64::exp).collect();
+    let variance_check = |sh: &DataSheet, method: TwoGroupMethod| {
+        run_kind(sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }))
+            .unwrap()
+            .checklist
+            .into_iter()
+            .find(|c| c.assumption == "Variance homogeneity check")
+            .unwrap()
+    };
+    assert_eq!(
+        variance_check(&col_sheet("ln-het", &[("Tight", &tight), ("Wide", &wide)]), TwoGroupMethod::LognormalUnpairedT).status,
+        ChecklistStatus::Warn
+    );
+    let mut bimodal = vec![-1.0; 10];
+    bimodal.extend(std::iter::repeat_n(1.0, 10));
+    let mut heavy = vec![0.0; 18];
+    heavy.extend([-10.0_f64.sqrt(), 10.0_f64.sqrt()]);
+    let lev_sh = col_sheet("lev-f", &[("Bimodal", &bimodal), ("HeavyTail", &heavy)]);
+    let student_check = variance_check(&lev_sh, TwoGroupMethod::UnpairedT);
+    assert_eq!(student_check.status, ChecklistStatus::Warn);
+    assert!(student_check.explanation.contains("rely on equal variances"));
+    assert!(student_check.remediation.is_none());
+    assert_eq!(variance_check(&lev_sh, TwoGroupMethod::WelchT).status, ChecklistStatus::Info);
+
+    let a = [1.0, 3.0, 4.0, 5.0, 7.0];
+    let b = [2.0, 4.0, 5.0, 6.0, 8.0];
+    let equal_spread = col_sheet("equal-spread", &[("A", &a), ("B", &b)]);
+    let result = run_kind(&equal_spread, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    for assumption in ["Variance homogeneity check", "Normality of group values"] {
+        let diagnostic = result.checklist.iter().find(|item| item.assumption == assumption).unwrap();
+        assert_eq!(diagnostic.status, ChecklistStatus::Info);
+        assert!(diagnostic.explanation.starts_with("No violation detected"));
+    }
+}
+
+#[test]
 fn audit_aud05_descriptive_checklist_kth_selection_welch_scale_and_zero_cis() {
     let conf = ConfidenceLevel::DEFAULT_95;
 
@@ -276,30 +315,6 @@ fn audit_aud05_descriptive_checklist_kth_selection_welch_scale_and_zero_cis() {
         let bad_desc = DescriptiveSpec { hypothetical_value: Some(bad), ..Default::default() };
         assert!(matches!(run_descriptive_analysis(&d_sh, &d_sp, &bad_desc), Err(StatsError::InvalidParameter { name: "hypothetical_value", .. })));
     }
-
-    // AUD-05-37 (Brown & Forsythe 1974): Lognormal & Levene(median) variance checklist flags.
-    let tight: Vec<f64> = [-0.02, -0.01, 0.0, 0.01, 0.02, -0.015, 0.015, 0.005].into_iter().map(f64::exp).collect();
-    let wide: Vec<f64> = [-2.5, -1.8, -1.0, -0.3, 0.3, 1.0, 1.8, 2.5].into_iter().map(f64::exp).collect();
-    let var_status = |sh: &DataSheet, method: TwoGroupMethod| {
-        run_kind(sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }))
-            .unwrap()
-            .checklist
-            .into_iter()
-            .find(|c| c.assumption == "Homogeneity of variances" || c.assumption == "Variance homogeneity check")
-            .unwrap()
-            .status
-    };
-    assert_eq!(
-        var_status(&col_sheet("ln-het", &[("Tight", &tight), ("Wide", &wide)]), TwoGroupMethod::LognormalUnpairedT),
-        ChecklistStatus::Violated
-    );
-    let mut bimodal = vec![-1.0; 10];
-    bimodal.extend(std::iter::repeat_n(1.0, 10));
-    let mut heavy = vec![0.0; 18];
-    heavy.extend([-10.0_f64.sqrt(), 10.0_f64.sqrt()]);
-    let lev_sh = col_sheet("lev-f", &[("Bimodal", &bimodal), ("HeavyTail", &heavy)]);
-    assert_eq!(var_status(&lev_sh, TwoGroupMethod::UnpairedT), ChecklistStatus::Violated);
-    assert_eq!(var_status(&lev_sh, TwoGroupMethod::WelchT), ChecklistStatus::Info);
 
     // AUD-05-44 (Johnson & Mizoguchi 1978): Monotone kth-selection validates ascending order & matches brute force.
     let asc: Vec<f64> = (1..=25).map(f64::from).collect();
