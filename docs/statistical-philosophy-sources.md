@@ -30,6 +30,7 @@ This file records which passage of each source the Statistical Philosophy rests 
 | Curran-Everett 2013 | Journal version, *Advances in Physiology Education* 37(3), "Explorations in statistics: the analysis of ratios and normalized data", <https://doi.org/10.1152/advan.00053.2013>. Read in full apart from the reference list; R companion script not read. Triaged 2026-12-10. | 213–219 |
 | Delacre et al. 2017 | Journal version, *International Review of Social Psychology* 30(1), open access (CC BY 4.0). Read in full apart from the reference list; the additional file and the published correction (irsp.661) not read. To return to: pp. 92–93 and 98 (bootstrapped and trimmed *t* tests, variance checks) for the register of defaults. | 92–101 |
 | Delacre et al. 2019 | Journal version, *International Review of Social Psychology* 32(1), article 13, open access (CC BY 4.0), paginated 1–12. Read in full apart from the reference list; formulas and per-figure results skimmed, supplement not read. To return to: pp. 9–10 (against Brown–Forsythe's *F*\*; when Welch's *W* loses power; small skewed samples) for the register of defaults. | 1–12 |
+| Fay & Proschan 2010 | **NIH-PA Author Manuscript** (available in PMC 2010 April 21, paginated 1–37); published version of record is *Statistics Surveys* 4, 1–39 (<https://doi.org/10.1214/09-SS051>), whose page numbers differ. Locators here use the author manuscript pages. Read in full apart from the reference list and Appendices B–C. Triaged 2026-12-11. | 1–37 (manuscript) |
 | Gelman & Carlin 2014 | Journal version, *Perspectives on Psychological Science* 9(6). Read in full, including the notes and appendix code. | 641–651 |
 | Gelman & Hennig 2017 | Journal version with discussion, *JRSS A* 180(4) | 967–1033 (paper 967–995) |
 | Gelman et al. 2009 | **Preprint**, arXiv:0907.2478v1, 13 July 2009, 30 pages. The version of record (*Journal of Research on Educational Effectiveness* 5(2), 189–211, 2012) was not read; its text and pages may differ, and locators here use the preprint pages. The caption of Fig. 4 is garbled in this version. To return to: pp. 8–12 (partial pooling) for the register of defaults, if estimates for many groups are taken up; p. 7 and Fig. 2 (errors of magnitude in noisy studies) for SP7. | 1–27 read (28–30 are references) |
@@ -238,6 +239,16 @@ The one-way ANOVA companion to Delacre et al. (2017), by an overlapping group of
 | Open question 4 | p. 10 | Where a distribution's shape seems to differ between groups, comparing *W* with a nonparametric test helps to understand the data. | stated |
 | Open question 1 | — | For CurveBook's typical group sizes (often well under 50), Welch's ANOVA is not a complete answer: the paper's own limit leaves skewed small samples to other tests. | ours |
 | Open question 1 | — | CurveBook's heteroscedastic option reports Brown–Forsythe's *F*\* and Welch's *W* together (`OneWayMethod::BrownForsytheAndWelch`), although the paper advises against *F*\*; showing two tests of one hypothesis also lets a user report the one that reached significance. | ours |
+
+## Fay & Proschan (2010), Wilcoxon–Mann–Whitney or *t*-test?
+
+Survey of two-sample decision rules showing how the same test statistic and *P* value support different interpretations under different null hypotheses and distributional assumptions (multiple-perspective decision rules, MPDRs).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| SP8.3 | §1, p. 1; §3, p. 5; §4, p. 7 | A hypothesis test is a decision rule paired with a set of assumptions (a perspective) delineating the null and alternative hypotheses; the same *P* value supports different interpretations depending on which assumptions hold. | stated |
+| SP8.3 | §5.1.1–5.1.2, pp. 8–12; Table 1, p. 36 | The exact Wilcoxon–Mann–Whitney test is valid under an equal-distributions null (*F* = *G*)—including stochastic ordering (Perspective 2), the Mann–Whitney functional under equal nulls (Perspective 3), and location shift / median difference (Perspective 6)—but is **invalid** for the nonparametric Behrens–Fisher null $\phi(F, G) = \tfrac{1}{2}$ when the two distributions differ (Perspective 10), where Brunner–Munzel ($\delta_{NBF_a}$, $\delta_{NBF_p}$) is asymptotically valid. | stated |
+| SP8.3 (check) | — | CurveBook's two-group reference (`docs/reference/analyses/column.md`) already documents Mann–Whitney alongside Brunner–Munzel for unequal-shape stochastic superiority; `SP8.3` states the general rule to report each test's null hypothesis and supporting assumptions. | ours |
 
 ## Gelman & Carlin (2014), "Beyond power calculations"
 
