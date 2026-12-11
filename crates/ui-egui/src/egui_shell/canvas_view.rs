@@ -440,10 +440,10 @@ pub fn render_canvas_view_for_sheet(
         );
     }
 
-    // Paint paper card (`paper_white`, `card_edge`, two-layer `elevation_card`) inside clipped mat_rect.
+    // Paint paper card (`paper_white`, `card_edge`, two-layer `elevation_strip`) inside clipped mat_rect.
     let clipped_painter = ui.painter().with_clip_rect(mat_rect);
     let snapped_paper = crate::egui_shell::ui_kit::snap_rect_px(paper_rect, clipped_painter.pixels_per_point());
-    crate::egui_shell::ui_kit::paint_elevation_shadows(&clipped_painter, snapped_paper, CornerRadius::ZERO, tokens.elevation_card);
+    crate::egui_shell::ui_kit::paint_elevation_shadows(&clipped_painter, snapped_paper, CornerRadius::ZERO, tokens.elevation_strip);
     let edge_col = crate::egui_shell::ui_kit::card_edge_color(tokens);
     crate::egui_shell::ui_kit::paint_rect_snapped(
         &clipped_painter,
