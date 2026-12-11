@@ -69,7 +69,9 @@ pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_tooltip
 pub use choices_tabs::{ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar};
 
 use modal_kit::record_visible_viewport_ranked;
-pub(in crate::egui_shell) use modal_kit::{AnalysisParamFooterAction, AnalysisParamFooterSpec, render_analysis_param_footer};
+pub(in crate::egui_shell) use modal_kit::{
+    AnalysisParamFooterAction, AnalysisParamFooterSpec, ModalScrollMode, ModalShellSpec, render_analysis_param_footer, show_modal_shell,
+};
 pub(crate) use modal_kit::{LinkButtonSpec, link_button};
 pub(super) use modal_kit::{
     ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, modal_tab, paint_dashed_rect_stroke, record_if_visible, record_modal_input,

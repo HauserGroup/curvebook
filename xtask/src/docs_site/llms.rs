@@ -9,7 +9,8 @@ use curvebook_platform::write_atomic;
 
 use super::markdown::{parse_code_span_len, parse_fence_open};
 use super::seo::{SITE_BASE_URL, manual_canonical_url, published_url};
-use super::sitemap::MANUAL_GUIDES;
+use super::sitemap::{AZ_INDEX_PAGE, MANUAL_GUIDES, MANUAL_HUB_PAGES, MANUAL_REGISTRY_PAGES};
+use crate::pages_site::{LANDING_PAGE_SPECS, LandingPageSpec};
 use crate::scan_util::{is_regular_file, normalize_newlines};
 
 pub const SITE_SUMMARY: &str = "CurveBook is a free, open-source biostatistics, nonlinear regression, and scientific graphing application for macOS, Windows, and Linux. It runs offline with zero telemetry and opens .pzfx and .prism data files.";
@@ -20,129 +21,27 @@ const MICROSOFT_STORE_URL: &str = "https://apps.microsoft.com/detail/9PJ2H7W5LDW
 const GITHUB_RELEASES_URL: &str = "https://github.com/HauserGroup/curvebook/releases";
 const INTERNAL_TARGETS: &[&str] = &["roadmap.md", "status.md", "audit/", "planning/", "evidence/", "history/"];
 
-const KEY_PAGES: &[(&str, &str, &str)] = &[
-    ("CurveBook home", "index.html", "Overview, feature summary with links into the manual, and Beta release downloads."),
-    (
-        "Open .pzfx and .prism files",
-        "open-pzfx-files.html",
-        "Open .pzfx and .prism data files offline on macOS, Windows, and Linux, recompute verified .prism analyses live with snapshot fallback for other designs, and export tables to CSV, data-only .pzfx, or CurveBook projects.",
-    ),
-    (
-        "Empirical .prism and .pzfx specification",
-        "pzfx-format-specification.html",
-        "Clean-room empirical specification of .prism (ZIP/JSON/CSV, .dt digests, and proprietary vendor blobs) and .pzfx (XML and legacy PCFF) files observed across 3,719 public Zenodo files.",
-    ),
-    (
-        "Comparison and migration guide",
-        "compare.html",
-        "Dated, factual comparison covering licensing, operating systems (including native Linux), offline privacy, .pzfx and .prism file interoperability, and common lab workflows.",
-    ),
-    (
-        "Tutorials and example datasets",
-        "tutorials.html",
-        "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
-    ),
-    (
-        "Statistical methods and feature matrix",
-        "statistical-methods.html",
-        "Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats, platforms, and offline privacy guarantees.",
-    ),
-    (
-        "Statistical verification and NIST StRD validation",
-        "verification.html",
-        "How CurveBook validates biostatistics and nonlinear regression against NIST StRD certified datasets, independent R reference oracles, and peer-reviewed literature.",
-    ),
-    (
-        "Releases",
-        "releases.html",
-        "User-facing release notes, highlights, known issues, and download verification links for each CurveBook Beta release.",
-    ),
-    (
-        "CurveBook on Linux",
-        "linux.html",
-        "Native pure-Rust biostatistics and nonlinear curve fitting AppImage for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",
-    ),
-    (
-        "Frequently asked questions",
-        "faq.html",
-        "Quick facts and direct answers on licensing, file formats, offline privacy, platforms, statistical methods, and MCP automation.",
-    ),
-    ("Privacy Policy", "privacy.html", "Local-first architecture, zero telemetry, no outbound network connections, and no auto-updater."),
-    (
-        "Agent setup guide (agents.md)",
-        "agents.md",
-        "Step-by-step installation, CLI path, MCP client registration, and verification checklist for AI agents.",
-    ),
-    (
-        "Agent usage skill (skill.md)",
-        "skill.md",
-        "Operational Agent Skill (SKILL.md) for using CurveBook's MCP server and CLI: table archetypes, batching, curve fitting, .pzfx/.prism hygiene, and figure export.",
-    ),
-    (
-        "MCP server card (.well-known/mcp/server-card.json)",
-        MCP_SERVER_CARD_REL_PATH,
-        "Machine-readable JSON metadata for CurveBook's local stdio MCP server (protocol versions, capabilities, tools, prompts, resources, and install paths).",
-    ),
-    (
-        "Full reference compilation (llms-full.txt)",
-        "llms-full.txt",
-        "Single-file plain-Markdown compilation of the CurveBook summary, quick facts, and all hand-written reference guides.",
-    ),
-];
-
-const MANUAL_HUBS_AND_REGISTRIES: &[(&str, &str, &str)] = &[
-    (
-        "index.html",
-        "CurveBook reference manual",
-        "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
-    ),
-    (
-        "reference.html",
-        "Reference",
-        "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
-    ),
-    (
-        "support.html",
-        "Support",
-        "Troubleshooting, known issues, offline privacy guarantees, dual licensing, security reporting, and contributor guides.",
-    ),
-    (
-        "registry/tables.html",
-        "Tables, analyses and error codes registry",
-        "Live typed registry of table archetypes, subcolumn modes, analysis kinds, and engine error codes.",
-    ),
-    (
-        "registry/equations.html",
-        "Parametric equations and fitting registry",
-        "Live typed registry of built-in nonlinear regression equations, parameters, and constraints.",
-    ),
-    (
-        "registry/graphs.html",
-        "Graphs, scales and palettes registry",
-        "Live typed registry of graph kinds, axis scales, error bar options, palettes, and layout features.",
-    ),
-    (
-        "registry/formats.html",
-        "Formats and schemas registry",
-        "Live typed registry of supported import/export formats, archive schemas, and user preference keys.",
-    ),
-    ("registry/commands.html", "Engine and UI command registry", "Live typed registry of CurveBook engine commands and desktop UI actions."),
-    (
-        "registry/shortcuts.html",
-        "Keyboard shortcuts and UI commands",
-        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
-    ),
-    (
-        "registry/mcp-tools.html",
-        "MCP tools, toolsets, resources and prompts",
-        "Live typed registry of CurveBook Model Context Protocol tools, resource URI schemes, and prompts.",
-    ),
-    ("registry/cli.html", "CLI subcommands and flags registry", "Live typed registry of headless curvebook-cli subcommands and flags."),
-    (
-        "az-index.html",
-        "A–Z reference index",
-        "Alphabetical index of CurveBook analyses, equations, graph kinds, tables, commands, MCP tools, CLI flags, formats, and preferences.",
-    ),
+const DISCOVERABILITY_KEY_PAGES: &[LandingPageSpec] = &[
+    LandingPageSpec {
+        rel_path: "agents.md",
+        label: "Agent setup guide (agents.md)",
+        description: "Step-by-step installation, CLI path, MCP client registration, and verification checklist for AI agents.",
+    },
+    LandingPageSpec {
+        rel_path: "skill.md",
+        label: "Agent usage skill (skill.md)",
+        description: "Operational Agent Skill (SKILL.md) for using CurveBook's MCP server and CLI: table archetypes, batching, curve fitting, .pzfx/.prism hygiene, and figure export.",
+    },
+    LandingPageSpec {
+        rel_path: MCP_SERVER_CARD_REL_PATH,
+        label: "MCP server card (.well-known/mcp/server-card.json)",
+        description: "Machine-readable JSON metadata for CurveBook's local stdio MCP server (protocol versions, capabilities, tools, prompts, resources, and install paths).",
+    },
+    LandingPageSpec {
+        rel_path: "llms-full.txt",
+        label: "Full reference compilation (llms-full.txt)",
+        description: "Single-file plain-Markdown compilation of the CurveBook summary, quick facts, and all hand-written reference guides.",
+    },
 ];
 
 const QUICK_FACTS: &[(&str, &str)] = &[
@@ -166,21 +65,21 @@ pub fn build_llms_txt(_root: &Path) -> Result<String, String> {
         "# CurveBook\n\n> {SITE_SUMMARY}\n\nCurveBook is written in pure Rust and dual-licensed under MIT OR Apache-2.0. It provides an offline desktop GUI (`curvebook`), deterministic headless CLI (`curvebook-cli`), and local stdio Model Context Protocol (MCP) server (`curvebook-cli mcp`).\n\n## Quick Setup (CLI & MCP)\n\nFor the full step-by-step agent setup playbook (OS install, client config snippets, and verification), fetch [{agents_url}]({agents_url}).\n\n- **macOS (Homebrew, puts `curvebook-cli` on `PATH`):** `brew install --cask hausergroup/tap/curvebook`\n  - Direct `.dmg` binary path: `/Applications/CurveBook.app/Contents/MacOS/curvebook-cli`\n- **Windows:** Install from the [Microsoft Store]({MICROSOFT_STORE_URL}) (recommended, signed by Microsoft) or a signed `.msi` installer from [GitHub Releases]({GITHUB_RELEASES_URL}); per-user CLI path: `%LocalAppData%\\Programs\\CurveBook\\curvebook-cli.exe`\n- **Linux (x86_64 / aarch64):** Extract `curvebook-<version>-linux-<arch>.tar.gz` from [GitHub Releases]({GITHUB_RELEASES_URL}) and run `bin/curvebook-cli` directly (or run `./install.sh` to install `curvebook` and `curvebook-cli` into `~/.local/bin` without sudo)\n- **FreeBSD (x86_64 CLI/MCP):** Extract `curvebook-<version>-freebsd-x86_64.tar.gz` from [GitHub Releases]({GITHUB_RELEASES_URL}) and run `bin/curvebook-cli`\n- **Claude Desktop one-click:** Install the platform `.mcpb` bundle from [GitHub Releases]({GITHUB_RELEASES_URL})\n- **Register headless MCP server (recommended):** Run `curvebook-cli mcp --workdir <data-dir>` (all file reads, saves, and exports stay inside `<data-dir>`)\n  - Claude Code: `claude mcp add curvebook -- <curvebook-cli> mcp --workdir <data-dir>`\n  - Codex: `codex mcp add curvebook -- <curvebook-cli> mcp --workdir <data-dir>`\n  - JSON (`mcpServers`): `{{\"command\": \"<curvebook-cli>\", \"args\": [\"mcp\", \"--workdir\", \"<data-dir>\"]}}`\n- **Live-attach to a running desktop window:** Launch `curvebook --control <port> --window` and connect with `curvebook-cli mcp --control-port <port>` (never combine `--control-port` with `--workdir`)\n- **Verify:** `curvebook-cli --version` and MCP tool `doc_inspect`; call `list_toolsets` / `enable_toolset` to load domain toolsets on demand.\n\n## Key Pages\n",
         agents_url = published_url("agents.md"),
     );
-    for &(label, rel, desc) in KEY_PAGES {
-        let _ = writeln!(out, "- [{label}]({}): {desc}", published_url(rel));
+    for page in LANDING_PAGE_SPECS.iter().chain(DISCOVERABILITY_KEY_PAGES) {
+        let _ = writeln!(out, "- [{}]({}): {}", page.label, published_url(page.rel_path), page.description);
     }
     let _ = writeln!(
         out,
         "- [Source Code & Releases]({GITHUB_REPO_URL}): GitHub repository, issue tracker, and release packages.\n\n## Documentation Manual\n"
     );
-    for &(rel, title, desc) in &MANUAL_HUBS_AND_REGISTRIES[..3] {
-        let _ = writeln!(out, "- [{title}]({}): {desc}", manual_canonical_url(rel));
+    for page in MANUAL_HUB_PAGES {
+        let _ = writeln!(out, "- [{}]({}): {}", page.title, manual_canonical_url(page.rel_path), page.description);
     }
     for g in MANUAL_GUIDES {
         let _ = writeln!(out, "- [{}]({}): {}", g.title, manual_canonical_url(g.rel_path), g.description);
     }
-    for &(rel, title, desc) in &MANUAL_HUBS_AND_REGISTRIES[3..] {
-        let _ = writeln!(out, "- [{title}]({}): {desc}", manual_canonical_url(rel));
+    for page in MANUAL_REGISTRY_PAGES.iter().chain(std::iter::once(&AZ_INDEX_PAGE)) {
+        let _ = writeln!(out, "- [{}]({}): {}", page.title, manual_canonical_url(page.rel_path), page.description);
     }
     Ok(out)
 }

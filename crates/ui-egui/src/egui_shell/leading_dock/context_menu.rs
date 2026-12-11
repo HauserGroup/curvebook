@@ -6,8 +6,9 @@ use egui::{Id, Key, Modifiers};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
+use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+use crate::egui_shell::ui_kit::{ModalShellSpec, show_modal_shell};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
 use crate::tr;
@@ -428,100 +429,107 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let heading = if is_multi { format!("{delete_lbl}: {}", confirm.title) } else { format!("{delete_lbl}: \"{}\"", confirm.title) };
     let modal_w = (ctx.content_rect().width() - 48.0).clamp_or_lo(240.0, 400.0);
 
-    let modal_resp = egui::Modal::new(Id::unique("nav_delete_confirm_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.set_min_width(modal_w);
-        ui.set_max_width(modal_w);
-        ui.label(egui::RichText::new(&heading).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-        ui.add_space(tokens.metrics.space_sm);
-        if is_multi {
-            ui.add(egui::Label::new(format!("Are you sure you want to delete these {} sheets?", confirm.titles.len())).wrap());
-            for item_title in confirm.titles.iter().take(6) {
-                ui.add(egui::Label::new(format!("• {item_title}")).wrap());
-            }
-        } else {
-            ui.add(egui::Label::new(format!("Are you sure you want to delete \"{}\"?", confirm.title)).wrap());
-        }
-        if !confirm.dependents.is_empty() {
-            ui.add_space(tokens.metrics.space_sm);
-            ui.add(egui::Label::new("The following downstream dependent sheet(s) will also be deleted:").wrap());
-            ui.add_space(tokens.metrics.space_xs);
-            for (_, dep_title) in &confirm.dependents {
-                ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
-            }
-        }
-        if !confirm.affected_surviving.is_empty() {
-            ui.add_space(tokens.metrics.space_sm);
-            ui.add(egui::Label::new("The following surviving sheet(s) will have associations, panels, or references detached:").wrap());
-            ui.add_space(tokens.metrics.space_xs);
-            for (_, aff_title) in &confirm.affected_surviving {
-                ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
-            }
-        }
-        if confirm.dependents.is_empty() && confirm.affected_surviving.is_empty() {
-            ui.add_space(tokens.metrics.space_xs);
-            ui.add(egui::Label::new(egui::RichText::new("No downstream dependent sheets rely on this selection.").color(tokens.text_muted)).wrap());
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(tokens.metrics.space_sm);
-        ui.horizontal(|ui| {
-            let cancel_btn = ui.button(cancel_lbl);
-            let cancel_vis = cancel_btn.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
-            if cancel_vis.is_positive() {
-                meta.record_response(
-                    ui,
-                    &cancel_btn,
-                    FrameInspectEntryInput {
-                        widget_id: "nav.delete_confirm.cancel",
-                        role: "button",
-                        label: cancel_lbl,
-                        command_id: None,
-                        value: None,
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::ModalDialog,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-            }
-            if cancel_btn.clicked() {
-                close_confirm = true;
-            }
+    let mut spec = ModalShellSpec::new(Id::unique("nav_delete_confirm_modal"), "dialog.nav_delete_confirm", &heading);
+    spec.min_size = egui::Vec2::new(modal_w, 0.0);
+    spec.max_size = egui::Vec2::new(modal_w, 0.0);
+    spec.header_bottom_space = tokens.metrics.space_sm;
 
-            let del_btn = ui.button(egui::RichText::new(delete_lbl).color(tokens.link_red).strong());
-            let del_vis = del_btn.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
-            if del_vis.is_positive() {
-                meta.record_response(
-                    ui,
-                    &del_btn,
-                    FrameInspectEntryInput {
-                        widget_id: "nav.delete_confirm.confirm",
-                        role: "button",
-                        label: delete_lbl,
-                        command_id: Some("sheet.delete"),
-                        value: Some(json!({ "sheet_id": confirm.sheet_id.as_str(), "count": confirm.sheet_ids.len(), "cascade": true })),
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::ModalDialog,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-            }
-            if del_btn.clicked() {
-                execute_delete = true;
-                close_confirm = true;
-            }
-        });
-    });
-
-    let capture = finalize_egui_modal_response(
+    let mut shared = (&mut close_confirm, &mut execute_delete);
+    let out = show_modal_shell(
         ctx,
-        &modal_resp,
-        ModalCaptureSpec { widget_id: "dialog.nav_delete_confirm", title: &heading, z_dialog: ZLayer::ModalDialog },
+        tokens,
         meta,
+        spec,
+        &mut shared,
+        |_, _, _| {},
+        |ui, _w, _h, meta, (close_ref, exec_ref)| {
+            if is_multi {
+                ui.add(egui::Label::new(format!("Are you sure you want to delete these {} sheets?", confirm.titles.len())).wrap());
+                for item_title in confirm.titles.iter().take(6) {
+                    ui.add(egui::Label::new(format!("• {item_title}")).wrap());
+                }
+            } else {
+                ui.add(egui::Label::new(format!("Are you sure you want to delete \"{}\"?", confirm.title)).wrap());
+            }
+            if !confirm.dependents.is_empty() {
+                ui.add_space(tokens.metrics.space_sm);
+                ui.add(egui::Label::new("The following downstream dependent sheet(s) will also be deleted:").wrap());
+                ui.add_space(tokens.metrics.space_xs);
+                for (_, dep_title) in &confirm.dependents {
+                    ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
+                }
+            }
+            if !confirm.affected_surviving.is_empty() {
+                ui.add_space(tokens.metrics.space_sm);
+                ui.add(egui::Label::new("The following surviving sheet(s) will have associations, panels, or references detached:").wrap());
+                ui.add_space(tokens.metrics.space_xs);
+                for (_, aff_title) in &confirm.affected_surviving {
+                    ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
+                }
+            }
+            if confirm.dependents.is_empty() && confirm.affected_surviving.is_empty() {
+                ui.add_space(tokens.metrics.space_xs);
+                ui.add(
+                    egui::Label::new(egui::RichText::new("No downstream dependent sheets rely on this selection.").color(tokens.text_muted)).wrap(),
+                );
+            }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(tokens.metrics.space_sm);
+            ui.horizontal(|ui| {
+                let cancel_btn = ui.button(cancel_lbl);
+                let cancel_vis = cancel_btn.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+                if cancel_vis.is_positive() {
+                    meta.record_response(
+                        ui,
+                        &cancel_btn,
+                        FrameInspectEntryInput {
+                            widget_id: "nav.delete_confirm.cancel",
+                            role: "button",
+                            label: cancel_lbl,
+                            command_id: None,
+                            value: None,
+                            enabled: true,
+                            disabled_reason: None,
+                            z_layer: ZLayer::ModalDialog,
+                            ellipsized: false,
+                            full_label: None,
+                        },
+                    );
+                }
+                if cancel_btn.clicked() {
+                    **close_ref = true;
+                }
+
+                let del_btn = ui.button(egui::RichText::new(delete_lbl).color(tokens.link_red).strong());
+                let del_vis = del_btn.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+                if del_vis.is_positive() {
+                    meta.record_response(
+                        ui,
+                        &del_btn,
+                        FrameInspectEntryInput {
+                            widget_id: "nav.delete_confirm.confirm",
+                            role: "button",
+                            label: delete_lbl,
+                            command_id: Some("sheet.delete"),
+                            value: Some(json!({ "sheet_id": confirm.sheet_id.as_str(), "count": confirm.sheet_ids.len(), "cascade": true })),
+                            enabled: true,
+                            disabled_reason: None,
+                            z_layer: ZLayer::ModalDialog,
+                            ellipsized: false,
+                            full_label: None,
+                        },
+                    );
+                }
+                if del_btn.clicked() {
+                    **exec_ref = true;
+                    **close_ref = true;
+                }
+            });
+        },
+        |_, _, _| {},
     );
+    let capture = out.capture;
 
     if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         execute_delete = true;

@@ -540,12 +540,8 @@ fn render_subcolumn_mode_section(
                         widget_id: "inspector.table.subcol.single",
                         label: single_lbl,
                         tooltip: single_lbl,
-                        tooltip_title: None,
                         selected: matches!(current_mode, SubcolumnMode::Single),
                         enabled,
-                        role: "radio",
-                        command_id: Some("table.setSubcolumnMode"),
-                        disabled_reason,
                     },
                 ));
             }
@@ -556,12 +552,8 @@ fn render_subcolumn_mode_section(
                         widget_id: "inspector.table.subcol.raw_replicates",
                         label: reps_lbl,
                         tooltip: reps_lbl,
-                        tooltip_title: None,
                         selected: matches!(current_mode, SubcolumnMode::RawReplicates(_)),
                         enabled,
-                        role: "radio",
-                        command_id: Some("table.setSubcolumnMode"),
-                        disabled_reason,
                     },
                 ));
             }
@@ -571,12 +563,8 @@ fn render_subcolumn_mode_section(
                     widget_id: item.widget_id,
                     label: item.label,
                     tooltip: item.tooltip,
-                    tooltip_title: item.tooltip_title,
                     selected: item.selected,
                     enabled: item.enabled,
-                    role: item.role,
-                    command_id: item.command_id,
-                    disabled_reason: item.disabled_reason,
                 })
                 .collect();
             if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &seg_items) {

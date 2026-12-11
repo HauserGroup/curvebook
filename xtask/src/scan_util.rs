@@ -22,7 +22,7 @@ pub(crate) fn words_has(list: &str, needle: &str) -> bool {
     !needle.is_empty() && list.split_ascii_whitespace().any(|w| w == needle)
 }
 
-pub(crate) fn norm_rel(path: &str) -> String {
+pub fn norm_rel(path: &str) -> String {
     let n = path.replace('\\', "/");
     n.strip_prefix("./").unwrap_or(&n).to_owned()
 }
@@ -370,13 +370,13 @@ pub(crate) fn read_dir_paths_sorted(dir: &Path) -> Result<Vec<PathBuf>, String> 
     paths.sort();
     Ok(paths)
 }
-pub(crate) fn rel_slash(root: &Path, path: &Path) -> Result<String, String> {
+pub fn rel_slash(root: &Path, path: &Path) -> Result<String, String> {
     Ok(path.strip_prefix(root).map_err(|e| format!("strip prefix {}: {e}", path.display()))?.to_string_lossy().replace('\\', "/"))
 }
 pub(crate) fn rel_slash_lossy(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
-pub(crate) fn lower_ext(path: &str) -> String {
+pub fn lower_ext(path: &str) -> String {
     Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default()
 }
 pub(crate) fn has_ext_ci(path: &Path, exts: &[&str]) -> bool {
@@ -557,9 +557,22 @@ fn make_tree_writable_best_effort(dir: &Path) {
 #[cfg(not(unix))]
 fn make_tree_writable_best_effort(_dir: &Path) {}
 
-#[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
 pub(crate) fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n")
+}
+
+/// Verify (when `check` is `true`) or atomically write a generated text file.
+/// `label` names the `cargo xtask <label>` subcommand that regenerates the file.
+pub(crate) fn sync_generated_file(path: &Path, expected: &str, check: bool, label: &str) -> Result<(), String> {
+    if check {
+        let existing =
+            std::fs::read_to_string(path).map_err(|e| format!("{label}: `{}` could not be read ({e}); run `cargo xtask {label}`", path.display()))?;
+        if normalize_newlines(&existing) != normalize_newlines(expected) {
+            return Err(format!("{label}: `{}` is out of sync; run `cargo xtask {label}`", path.display()));
+        }
+        return Ok(());
+    }
+    curvebook_platform::write_atomic(path, expected.as_bytes()).map_err(|e| format!("{label}: write {}: {e}", path.display()))
 }
 pub(crate) fn unquote_scalar(raw: &str) -> &str {
     let t = raw.trim();
@@ -739,15 +752,16 @@ pub(crate) fn parse_html_tag_attributes(tag_body: &str) -> Vec<(String, String)>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HtmlWalkMode {
     Strict,
-    #[cfg(feature = "docs-site")]
     Lenient,
 }
 
-#[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) enum HtmlEvent<'a> {
-    Text(&'a str),
+    Text { start: usize, text: &'a str },
+    Comment { start: usize, body: &'a str },
+    Cdata { start: usize, body: &'a str },
     Tag { start: usize, end: usize, trimmed: &'a str, tag_lower: &'a str, is_close: bool, self_closing: bool },
-    RawText { tag_lower: &'a str, body: &'a str },
+    RawText { start: usize, tag_lower: &'a str, body: &'a str },
 }
 
 pub(crate) fn walk_html_events(
@@ -756,11 +770,11 @@ pub(crate) fn walk_html_events(
     raw_tags: &[&str],
     mut on_event: impl FnMut(HtmlEvent<'_>) -> Result<std::ops::ControlFlow<()>, String>,
 ) -> Result<(), String> {
-    let (mut off, fail) = (0usize, |msg: &str| if mode == HtmlWalkMode::Strict { Err(msg.to_owned()) } else { Ok(()) });
+    let mut off = 0usize;
     while let Some(rel_lt) = html.get(off..).and_then(|r| r.find('<')) {
         let tag_abs = off + rel_lt;
         if let Some(before) = html.get(off..tag_abs).filter(|s| !s.is_empty())
-            && on_event(HtmlEvent::Text(before))?.is_break()
+            && on_event(HtmlEvent::Text { start: off, text: before })?.is_break()
         {
             return Ok(());
         }
@@ -769,44 +783,68 @@ pub(crate) fn walk_html_events(
             break;
         };
         if !is_html_tag_start(after_lt) {
+            if on_event(HtmlEvent::Text { start: tag_abs, text: "<" })?.is_break() {
+                return Ok(());
+            }
             off = tag_abs + 1;
             continue;
         }
         if let Some(after_c) = after_lt.strip_prefix("!--") {
-            let Some(end_rel) = find_html_comment_end(after_c) else { return fail("unclosed HTML comment `<!--`") };
-            off = tag_abs + 4 + end_rel;
+            let (body, end_off) = match find_html_comment_end(after_c) {
+                Some(end_rel) => (after_c.get(..end_rel).unwrap_or(after_c).trim_end_matches("-->"), tag_abs + 4 + end_rel),
+                None if mode == HtmlWalkMode::Strict => return Err(String::from("unclosed HTML comment `<!--`")),
+                None => (after_c.trim_end_matches("-->"), html.len()),
+            };
+            if on_event(HtmlEvent::Comment { start: tag_abs, body })?.is_break() {
+                return Ok(());
+            }
+            off = end_off;
             continue;
         }
-        let Some(tag_end) = find_html_tag_close(after_lt) else { return fail("unclosed HTML tag or attribute quote") };
+        if let Some(after_cdata) = after_lt.strip_prefix("![CDATA[") {
+            let (body, end_off) = match after_cdata.find("]]>") {
+                Some(rel) => (after_cdata.get(..rel).unwrap_or(""), tag_abs + 12 + rel),
+                None if mode == HtmlWalkMode::Strict => return Err(String::from("unclosed `<![CDATA[` section")),
+                None => (after_cdata, html.len()),
+            };
+            if on_event(HtmlEvent::Cdata { start: tag_abs, body })?.is_break() {
+                return Ok(());
+            }
+            off = end_off;
+            continue;
+        }
+        let Some(tag_end) = find_html_tag_close(after_lt) else {
+            if mode == HtmlWalkMode::Strict {
+                return Err(String::from("unclosed HTML tag or attribute quote"));
+            }
+            if on_event(HtmlEvent::Text { start: tag_abs, text: "<" })?.is_break() {
+                return Ok(());
+            }
+            off = tag_abs + 1;
+            continue;
+        };
         let (after_tag, trimmed) = ((tag_abs + 2 + tag_end).min(html.len()), after_lt.get(..tag_end).unwrap_or("").trim());
         let (is_close, tag_lower) = (trimmed.starts_with('/'), extract_html_tag_name(trimmed).to_ascii_lowercase());
-        if on_event(HtmlEvent::Tag {
-            start: tag_abs,
-            end: after_tag,
-            trimmed,
-            tag_lower: &tag_lower,
-            is_close,
-            self_closing: !is_close && trimmed.ends_with('/'),
-        })?
-        .is_break()
-        {
+        let self_closing = !is_close && trimmed.ends_with('/');
+        if on_event(HtmlEvent::Tag { start: tag_abs, end: after_tag, trimmed, tag_lower: &tag_lower, is_close, self_closing })?.is_break() {
             return Ok(());
         }
         off = after_tag;
-        if !is_close && raw_tags.contains(&tag_lower.as_str()) {
+        if !is_close && !self_closing && raw_tags.contains(&tag_lower.as_str()) {
             let rest = html.get(off..).unwrap_or("");
             let (body_end, after_close) = match skip_html_raw_or_rcdata_element(rest, 0, &tag_lower) {
                 Ok(pair) => pair,
-                Err(e) => return fail(&e),
+                Err(e) if mode == HtmlWalkMode::Strict => return Err(e),
+                Err(_) => (rest.len(), rest.len()),
             };
-            if on_event(HtmlEvent::RawText { tag_lower: &tag_lower, body: rest.get(..body_end).unwrap_or("") })?.is_break() {
+            if on_event(HtmlEvent::RawText { start: off, tag_lower: &tag_lower, body: rest.get(..body_end).unwrap_or("") })?.is_break() {
                 return Ok(());
             }
             off += after_close;
         }
     }
     if let Some(tail) = html.get(off..).filter(|s| !s.is_empty()) {
-        let _ = on_event(HtmlEvent::Text(tail))?;
+        let _ = on_event(HtmlEvent::Text { start: off, text: tail })?;
     }
     Ok(())
 }
@@ -861,12 +899,7 @@ pub(crate) fn parse_toml_entries(src: &str) -> Vec<TomlEntry> {
     let mut errors = Vec::new();
     parse_document(&tokens, &mut events, &mut errors);
 
-    let mut line_starts = vec![0usize];
-    for (idx, b) in src.bytes().enumerate() {
-        if b == b'\n' {
-            line_starts.push(idx + 1);
-        }
-    }
+    let line_starts = line_starts(src);
 
     let decode_key = |ev: &Event| -> Option<String> {
         let raw = source.get(*ev)?;
@@ -965,6 +998,16 @@ pub(crate) fn parse_toml_entries(src: &str) -> Vec<TomlEntry> {
         }
     }
     out
+}
+
+pub(crate) fn line_starts(src: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, b) in src.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
 }
 
 pub(crate) fn line_of(line_starts: &[usize], offset: usize) -> usize {

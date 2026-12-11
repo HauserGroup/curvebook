@@ -15,11 +15,12 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column, source_table_shape};
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
+use super::StatsModalsEguiState;
 use super::helpers::{Wave4ModalShell, render_modal_action_button, resolve_source_data_sheet, show_wave4_modal};
-use super::{StatsModalFrameReport, StatsModalsEguiState};
 
 // ============================================================================
 // 1. Analyze... Entry Picker, DuplicatePrompt, ChangeDataAnalyzed (§8.7)
@@ -33,10 +34,10 @@ pub fn render_analyze_sheet_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> StatsModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::AnalyzeSheet { .. } = &app.canvas_dialogs.active_dialog else {
         ctx.data_mut(|d| d.remove::<bool>(Id::unique("analyze_modal.init_focus")));
-        return StatsModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let az = &app.canvas_dialogs.analyze;
     let doc = app.document();
@@ -222,7 +223,7 @@ pub fn render_analyze_sheet_modal(
     } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) && ok_en.enabled {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
-    StatsModalFrameReport::from(capture)
+    capture
 }
 
 fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
@@ -977,9 +978,9 @@ pub fn render_duplicate_analysis_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> StatsModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::DuplicateAnalysisPrompt { existing_result_ids, .. } = &app.canvas_dialogs.active_dialog else {
-        return StatsModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let locale = normalize_locale(&app.locale);
     let az = &app.canvas_dialogs.analyze;
@@ -1050,7 +1051,7 @@ pub fn render_duplicate_analysis_modal(
     } else if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
-    StatsModalFrameReport::from(capture)
+    capture
 }
 
 /// Render `Change Data Analyzed...` retargeting modal.
@@ -1061,9 +1062,9 @@ pub fn render_change_data_analyzed_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> StatsModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::ChangeDataAnalyzed { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        return StatsModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let cd = &app.canvas_dialogs.change_data;
     let doc = app.document();
@@ -1176,5 +1177,5 @@ pub fn render_change_data_analyzed_modal(
     } else if !ctx.egui_wants_keyboard_input() && ok_en.enabled && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
-    StatsModalFrameReport::from(capture)
+    capture
 }

@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use super::fidelity::verify_archive_data_layer_and_analyses;
 use super::profile::{CandidateStructure, DialectProfileBuilder};
 use super::synthetic::format_error_class;
-use crate::interop_corpus::observe::{ArchiveObservation, ObservedArchiveCache, PzfxObservation, observe_pzfx_bytes};
-use crate::interop_corpus::report::{AnalysisClassDiagnosticSummary, CorpusRunSummary, EnginePipelineSummary};
-use crate::interop_corpus::{InteropFormat, bump_count, bump_key, merge_counts};
+use crate::observe::{ArchiveObservation, ObservedArchiveCache, PzfxObservation, observe_pzfx_bytes};
+use crate::report::{AnalysisClassDiagnosticSummary, CorpusRunSummary, EnginePipelineSummary};
+use crate::{InteropFormat, bump_count, bump_key, merge_counts};
 
 /// Aggregate §6.3 `.pzfx` corpus conformance and static coverage-table verification results.
 #[derive(Debug, Clone, Default)]
@@ -35,7 +35,7 @@ pub struct PzfxConformanceSummary {
 }
 
 impl PzfxConformanceSummary {
-    pub(in crate::interop_corpus) fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "evaluated": self.evaluated,
             "static_table_rows_total": self.static_table_rows_total,
@@ -60,7 +60,7 @@ impl PzfxConformanceSummary {
 }
 
 /// Per-design Step 7 cached-vs-recomputed agreement and source-diversity counters.
-pub(in crate::interop_corpus) fn fold_pzfx_observation(
+pub(crate) fn fold_pzfx_observation(
     obs: &PzfxObservation,
     summary: &mut CorpusRunSummary,
     trailing_sizes: &mut Vec<u64>,
@@ -191,11 +191,7 @@ pub(super) fn classify_blocking_option(raw: &str) -> String {
     raw.trim().replace(' ', "_")
 }
 
-pub(in crate::interop_corpus) fn fold_archive_observation(
-    obs: &ArchiveObservation,
-    summary: &mut CorpusRunSummary,
-    profile_builder: &mut DialectProfileBuilder,
-) {
+pub(crate) fn fold_archive_observation(obs: &ArchiveObservation, summary: &mut CorpusRunSummary, profile_builder: &mut DialectProfileBuilder) {
     if let Some(err) = &obs.parse_error_class {
         bump_key(&mut summary.archive_parse_errors, err);
         return;
@@ -276,7 +272,7 @@ pub(super) fn class_mapping_status(foreign_class: &str) -> &'static str {
     if whole_class { "Verified" } else { "PartiallyVerified" }
 }
 
-pub(in crate::interop_corpus) fn seed_analysis_mapping_diagnostics(map: &mut BTreeMap<String, AnalysisClassDiagnosticSummary>) {
+pub(crate) fn seed_analysis_mapping_diagnostics(map: &mut BTreeMap<String, AnalysisClassDiagnosticSummary>) {
     use curvebook_format::ANALYSIS_MAPPINGS;
     for row in ANALYSIS_MAPPINGS {
         let status = class_mapping_status(row.foreign_class);
@@ -411,7 +407,7 @@ fn run_pzfx_reexport_check(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::interop_corpus) fn run_engine_pipeline_for_file(
+pub(crate) fn run_engine_pipeline_for_file(
     fmt: InteropFormat,
     bytes: &[u8],
     observed_cache: Option<&ObservedArchiveCache>,
@@ -570,7 +566,7 @@ fn check_rebuilt_archive_graphs(
     }
 }
 
-pub(in crate::interop_corpus) fn is_documented_safety_cap_error(err: &curvebook_format::FormatError) -> bool {
+pub(crate) fn is_documented_safety_cap_error(err: &curvebook_format::FormatError) -> bool {
     use curvebook_doc::DocError;
     use curvebook_format::FormatError;
 
@@ -621,7 +617,7 @@ pub(super) fn classify_pzfx_diff_subclass(cls: &str, expected: &str, actual: &st
     format!("{cls}:other_text_diff")
 }
 
-pub(in crate::interop_corpus) fn format_error_subclass(err: &curvebook_format::FormatError) -> String {
+pub(crate) fn format_error_subclass(err: &curvebook_format::FormatError) -> String {
     use curvebook_doc::DocError;
     use curvebook_format::FormatError;
 

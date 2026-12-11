@@ -10,10 +10,10 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem};
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::AppModalFrameReport;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorMode) -> Vec<SegmentItem<'a, OoxmlVectorMode>> {
     vec![
@@ -57,7 +57,7 @@ fn render_office_export_modal(
     intents: &mut PendingUiIntents,
     spec: OfficeExportModalSpec<'_>,
     render_body: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut PendingUiIntents, f32),
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let (inner_w, max_h, body_w) = modal_bounds(ctx, spec.width_pt);
 
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
@@ -144,7 +144,7 @@ fn render_office_export_modal(
         intents.push(UiIntent::CloseAllModals);
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -157,7 +157,7 @@ pub(super) fn render_export_pptx_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
     let can_export = app.canvas_dialogs.export_pptx.can_export(doc);
@@ -255,7 +255,7 @@ pub(super) fn render_export_docx_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
     let can_export = app.canvas_dialogs.export_docx.can_export(doc);

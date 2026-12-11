@@ -6,7 +6,9 @@ use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use serde_json::json;
 
-use super::stats_and_fit_modals::{make_driver, seed_rich_project_app};
+use crate::common::ShellFixture;
+
+use super::stats_and_fit_modals::seed_rich_project_app;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -19,7 +21,7 @@ fn settings_first_analyze_cancel_and_atomic_normalize_undo() -> BoxRes {
     // 1. One-Way ANOVA: Analyze OK stages EditAnalysisParameters (0 mutations), Cancel leaves document untouched.
     let doc0 = app.document().clone();
     assert!(app.canvas_dialogs.open_analyze_dialog(&doc0, &col_id));
-    let mut driver = make_driver(app, 1120.0, 760.0);
+    let mut driver = ShellFixture::driver_at(app, 1120.0, 760.0);
     driver.click_widget_id("analyze.entry.stats.one_way_anova")?;
     driver.click_widget_id("modal.ok")?;
     driver.run_settled();
@@ -72,7 +74,7 @@ fn settings_first_duplicate_create_new_and_control_io_autograph() -> BoxRes {
     // 1. One-Way ANOVA commit + DuplicateAnalysisPrompt -> Create New stages pending_create again.
     let doc2 = app.document().clone();
     assert!(app.canvas_dialogs.open_analyze_dialog(&doc2, &col_id));
-    let mut driver = make_driver(app, 1120.0, 760.0);
+    let mut driver = ShellFixture::driver_at(app, 1120.0, 760.0);
     driver.click_widget_id("analyze.entry.stats.one_way_anova")?;
     driver.click_widget_id("modal.ok")?;
     driver.run_settled();

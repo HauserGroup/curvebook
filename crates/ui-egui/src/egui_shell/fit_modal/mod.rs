@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_fit::{EquationCatalogEntry, list_builtin_equations};
-use egui::{Context, Key, Modifiers, Rect, Stroke, Vec2};
+use egui::{Context, Key, Modifiers, Stroke, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
@@ -23,6 +23,7 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::form_ctx::FormCtx;
+use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
 use super::stats_modals::{Wave4ModalShell, show_wave4_modal};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -203,15 +204,6 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.dose_response_x_scale_cache = None;
 }
 
-/// Frame geometry and modal capture report emitted by `fit_modal`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct FitModalFrameReport {
-    pub modal_open: bool,
-    pub dialog_rect_pt: Option<Rect>,
-    pub outside_click_captured: bool,
-    pub outside_wheel_captured: bool,
-}
-
 pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {
     static CATALOG: OnceLock<Vec<EquationCatalogEntry>> = OnceLock::new();
     CATALOG.get_or_init(list_builtin_equations)
@@ -237,19 +229,19 @@ pub fn render_fit_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> FitModalFrameReport {
+) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         reset_session_drafts(state);
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
         reset_session_drafts(state);
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
     let AnalysisKind::NonlinearRegression(nl) = &spec.kind else {
         reset_session_drafts(state);
-        return FitModalFrameReport::default();
+        return ModalCaptureReport::default();
     };
 
     sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, &app.locale_preset, state, intents);
@@ -478,12 +470,7 @@ pub fn render_fit_modal(
         step_fit_tab(&tabs, state, -1, intents);
     }
 
-    FitModalFrameReport {
-        modal_open: true,
-        dialog_rect_pt: capture.dialog_rect_pt,
-        outside_click_captured: capture.outside_click_captured,
-        outside_wheel_captured: capture.outside_wheel_captured,
-    }
+    capture
 }
 
 pub(super) struct FitTabCtx<'a> {

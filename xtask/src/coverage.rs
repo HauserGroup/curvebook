@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const USAGE: &str = "usage: cargo xtask coverage [-p <crate>]... [-- <test-runner args>]";
-const EXCLUDED_PACKAGES: &[&str] = &["xtask", "curvebook-testkit"];
+const EXCLUDED_PACKAGES: &[&str] = &["xtask", "curvebook-testkit", "curvebook-interop-corpus"];
 const IGNORE_FILENAME_REGEX: &str = r"(^|[/\\])(xtask|crates[/\\]testkit)[/\\]";
 const INSTALL_HINT: &str = "install it with `cargo install --locked cargo-llvm-cov`";
 const LLVM_TOOLS_HINT: &str = "run `rustup component add llvm-tools-preview`, or, for a toolchain without that component (for example Homebrew Rust), set `LLVM_COV` and `LLVM_PROFDATA` to the `llvm-cov` / `llvm-profdata` of an LLVM whose major version matches `rustc -vV`";
@@ -217,7 +217,9 @@ mod tests {
                     "--exclude",
                     "xtask",
                     "--exclude",
-                    "curvebook-testkit"
+                    "curvebook-testkit",
+                    "--exclude",
+                    "curvebook-interop-corpus"
                 ]))
             )
         );

@@ -8,10 +8,10 @@ use crate::dialogs_canvas::CsvExportTargetKind;
 use crate::i18n::{normalize_locale, tr};
 
 use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::AppModalFrameReport;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 9b. Export All Data Tables: Existing Files Modal (R10.29)
@@ -32,7 +32,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "export.csv.existing_title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 500.0);
@@ -41,7 +41,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
         push_export_existing_files_choice(intents, "cancel");
     }
 
-    let capture = show_scrolled_modal(
+    show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -116,9 +116,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                 },
             );
         },
-    );
-
-    report_from_capture(capture)
+    )
 }
 
 // ============================================================================
@@ -181,7 +179,7 @@ pub(super) fn render_csv_export_options_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let doc = app.document();
     let (title, target_valid) = match target {
@@ -372,7 +370,7 @@ pub(super) fn render_csv_export_options_modal(
         emit_csv_export_intent(target, final_opts, intents);
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -401,7 +399,7 @@ pub(super) fn render_data_only_export_confirm_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let (title_key, dialog_id, scroll_id, prefix, data_only_key, structure_key, dropped_heading_key, confirm_cmd) = if is_archive {
         (
@@ -433,7 +431,7 @@ pub(super) fn render_data_only_export_confirm_modal(
         intents.push(UiIntent::CloseAllModals);
     }
 
-    let capture = show_scrolled_modal(
+    show_scrolled_modal(
         ctx,
         meta,
         ScrolledModalCfg {
@@ -522,7 +520,5 @@ pub(super) fn render_data_only_export_confirm_modal(
                 }
             });
         },
-    );
-
-    report_from_capture(capture)
+    )
 }

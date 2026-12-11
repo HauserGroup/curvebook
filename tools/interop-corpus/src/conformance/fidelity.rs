@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::diagnostics::{ArchiveSourceMaps, run_archive_analysis_diagnostics};
-use crate::interop_corpus::observe::{ObservedArchiveCache, file_name_ci};
-use crate::interop_corpus::report::EnginePipelineSummary;
-use crate::interop_corpus::{bump_count, bump_key};
+use crate::observe::{ObservedArchiveCache, file_name_ci};
+use crate::report::EnginePipelineSummary;
+use crate::{bump_count, bump_key};
 
 struct LoadedArchiveTableData {
     sheet_meta: curvebook_format::prism::schema::ExternalDataSheetJson,
@@ -350,7 +350,7 @@ fn compare_external_csv_x_and_titles(
     }
 }
 
-pub(in crate::interop_corpus) fn compare_external_csv_against_datasheet(
+pub(crate) fn compare_external_csv_against_datasheet(
     sheet_meta: &curvebook_format::prism::schema::ExternalDataSheetJson,
     x_set: Option<&curvebook_format::prism::schema::ExternalDataSetJson>,
     y_sets: &[curvebook_format::prism::schema::ExternalDataSetJson],

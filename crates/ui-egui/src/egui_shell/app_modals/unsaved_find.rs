@@ -7,13 +7,11 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
+use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
-use super::{
-    AppModalFrameReport, AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind,
-    WriteConflictPrompt,
-};
+use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
+use super::{AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind, WriteConflictPrompt};
 
 // ============================================================================
 // 1. Unsaved Changes Modal
@@ -26,7 +24,7 @@ pub(super) fn render_unsaved_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "w6.view.shell.unsaved_title");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 480.0);
@@ -149,7 +147,7 @@ pub(super) fn render_unsaved_modal(
         intents.push(UiIntent::ResolveUnsavedChanges { action: UnsavedCloseAction::Save });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -163,7 +161,7 @@ pub(super) fn render_write_conflict_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = match prompt.kind {
         WriteConflictKind::ExternalModification => {
@@ -292,7 +290,7 @@ pub(super) fn render_write_conflict_modal(
         intents.push(UiIntent::ResolveWriteConflict { action: WriteConflictAction::SaveAs });
     }
 
-    report_from_capture(capture)
+    capture
 }
 
 // ============================================================================
@@ -395,7 +393,7 @@ pub(super) fn render_find_replace_modal(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) -> AppModalFrameReport {
+) -> ModalCaptureReport {
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "menu.edit.find");
     let (inner_w, max_h, body_w) = modal_bounds(ctx, 460.0);
@@ -600,5 +598,5 @@ pub(super) fn render_find_replace_modal(
         }
     }
 
-    report_from_capture(capture)
+    capture
 }

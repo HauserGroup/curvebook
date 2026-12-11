@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "xtask"]
+members = ["crates/*", "apps/*", "tools/*", "xtask"]
 exclude = ["fuzz"]
 default-members = ["crates/*", "apps/curvebook", "apps/curvebook-cli", "xtask"]
 
@@ -60,6 +60,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 read-fonts = "0.47"
 rfd = "0.18"
 skrifa = "0.50"
+subsetter = { version = "0.2", default-features = false }
 subtle = { version = "2", default-features = false }
 unicode-bidi = "0.3"
 unicode-normalization = "0.1"

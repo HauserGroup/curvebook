@@ -117,6 +117,109 @@ impl ZipArchive {
     }
 }
 
+/// Central-directory metadata for a single ZIP entry parsed lazily without decompressing payloads.
+#[derive(Debug, Clone)]
+pub struct LazyZipEntry {
+    pub normalized_name: String,
+    pub method: u16,
+    pub expected_crc: u32,
+    pub uncomp_size: u64,
+    pub wayfinder: rawzip::ZipArchiveEntryWayfinder,
+    pub is_dir: bool,
+}
+
+/// Central-directory index parsed lazily via [`parse_lazy_zip_cd`] without inflating entry payloads.
+#[derive(Debug, Clone)]
+pub struct LazyZipMeta {
+    pub entries: Vec<LazyZipEntry>,
+    pub uses_zip64: bool,
+    pub has_backslash_paths: bool,
+    pub has_non_utf8_names: bool,
+    pub compression_methods: BTreeSet<u16>,
+}
+
+/// Parse only the ZIP central directory up to `max_entries`, without decompressing any payload.
+pub fn parse_lazy_zip_cd(bytes: &[u8], max_entries: usize) -> Result<LazyZipMeta, String> {
+    let archive = RawZipArchive::from_slice(bytes).map_err(|_| String::from("zip_invalid_archive"))?;
+    let hint = usize::try_from(archive.entries_hint()).map_err(|_| String::from("zip_entry_count_overflow"))?;
+    if hint > max_entries {
+        return Err(String::from("zip_entry_limit_exceeded"));
+    }
+    let mut entries = Vec::with_capacity(hint.min(1024));
+    let mut uses_zip64 = archive.entries_hint() >= u64::from(u16::MAX);
+    let mut has_backslash_paths = false;
+    let mut has_non_utf8_names = false;
+    let mut compression_methods = BTreeSet::new();
+
+    let mut iter = archive.entries();
+    while let Some(header) = iter.next_entry().map_err(|_| String::from("zip_cd_corrupt_header"))? {
+        if entries.len() >= max_entries {
+            return Err(String::from("zip_entry_limit_exceeded"));
+        }
+        let raw_name_bytes = header.file_path().as_bytes();
+        let raw_name = match std::str::from_utf8(raw_name_bytes) {
+            Ok(s) => s.to_owned(),
+            Err(_) => {
+                has_non_utf8_names = true;
+                String::from_utf8_lossy(raw_name_bytes).into_owned()
+            }
+        };
+        if raw_name.contains('\\') {
+            has_backslash_paths = true;
+        }
+        let normalized_name = raw_name.replace('\\', "/");
+        let is_dir = header.is_dir() || normalized_name.ends_with('/');
+        let method = header.compression_method().as_u16();
+        let comp_size = header.compressed_size_hint();
+        let uncomp_size = header.uncompressed_size_hint();
+        if comp_size >= u64::from(u32::MAX) || uncomp_size >= u64::from(u32::MAX) {
+            uses_zip64 = true;
+        }
+        if !is_dir {
+            compression_methods.insert(method);
+        }
+        entries.push(LazyZipEntry { normalized_name, method, expected_crc: header.crc32(), uncomp_size, wayfinder: header.wayfinder(), is_dir });
+    }
+
+    Ok(LazyZipMeta { entries, uses_zip64, has_backslash_paths, has_non_utf8_names, compression_methods })
+}
+
+/// Decompress and CRC-32-verify a single entry from [`LazyZipMeta`] within `max_entry` and `budget`.
+pub fn read_lazy_entry(bytes: &[u8], entry: &LazyZipEntry, max_entry: usize, budget: &mut usize) -> Result<Vec<u8>, String> {
+    let uncomp = usize::try_from(entry.uncomp_size).map_err(|_| String::from("entry_size_overflow"))?;
+    if uncomp > max_entry || uncomp > *budget {
+        return Err(String::from("entry_budget_exceeded"));
+    }
+    let archive = RawZipArchive::from_slice(bytes).map_err(|_| String::from("zip_invalid_archive"))?;
+    let local = archive.get_entry(entry.wayfinder).map_err(|_| String::from("invalid_lfh"))?;
+    let compressed = local.data();
+
+    let out = match entry.method {
+        0 => {
+            if compressed.len() != uncomp {
+                return Err(String::from("entry_size_mismatch_or_budget_exceeded"));
+            }
+            compressed.to_vec()
+        }
+        8 => {
+            let cap = u64::try_from(uncomp.saturating_add(1)).unwrap_or(u64::MAX);
+            let mut dec = DeflateDecoder::new(compressed).take(cap);
+            let mut buf = Vec::with_capacity(uncomp.min(1024 * 1024));
+            dec.read_to_end(&mut buf).map_err(|_| String::from("deflate_error"))?;
+            buf
+        }
+        _ => return Err(String::from("unsupported_compression")),
+    };
+    if out.len() > max_entry || out.len() > *budget || out.len() != uncomp {
+        return Err(String::from("entry_size_mismatch_or_budget_exceeded"));
+    }
+    if crc32fast::hash(&out) != entry.expected_crc {
+        return Err(String::from("crc_mismatch"));
+    }
+    *budget = budget.saturating_sub(out.len());
+    Ok(out)
+}
+
 fn read_verified_payload(
     local: &rawzip::ZipSliceEntry<'_>,
     method: CompressionMethod,
