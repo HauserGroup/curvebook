@@ -152,9 +152,8 @@ pub fn scan_repo_checked(root: &Path, files: &[String]) -> Result<Vec<BrandHit>,
         let ext = lower_ext(path);
         let handled = try_scan_doc_binary_metadata(path, &ext, &bytes, false, &mut hits).unwrap_or_else(|e| (errs.push(e), true).1);
         if is_zip_container(path, &bytes, &[]) {
-            match crate::release_scan::scan_bytes_for(path, &bytes, 0, (true, false, true), true) {
-                Ok(r) => hits.extend(r.brand_hits),
-                Err(e) => errs.push(e),
+            if let Err(e) = scan_brand_bytes_checked(path, &bytes, true, &mut hits) {
+                errs.push(e);
             }
         } else if !handled {
             match decode_text_or_skip(path, &bytes, is_binary_asset_ext(path)) {
@@ -2256,10 +2255,70 @@ pub(crate) fn scan_dist_leaf_bytes(display_path: &str, bytes: &[u8], is_zip: boo
     Ok(())
 }
 
+struct BrandDistVisitor<'a> {
+    display_prefix: Option<&'a str>,
+    strict_dist_brands: bool,
+    hits: &'a mut Vec<BrandHit>,
+}
+
+impl BrandDistVisitor<'_> {
+    fn format_display(&self, rel: &str) -> String {
+        self.display_prefix.map_or_else(|| rel.to_owned(), |p| format!("{p}/{rel}"))
+    }
+}
+
+impl crate::dist_walker::DistScanVisitor for BrandDistVisitor<'_> {
+    type FileToken = ();
+
+    fn on_file_head(&mut self, rel: &str) -> Option<()> {
+        let bd = self.format_display(rel);
+        scan_dist_file_head(&bd, rel, self.strict_dist_brands, self.hits).then_some(())
+    }
+
+    fn on_leaf_bytes(&mut self, display: &str, bytes: &[u8], _depth: usize, is_zip: bool, _token: &()) -> Result<Option<()>, String> {
+        let bd = self.format_display(display);
+        scan_dist_leaf_bytes(&bd, bytes, is_zip, self.hits)?;
+        Ok(Some(()))
+    }
+
+    fn on_zip_error(
+        &mut self,
+        display: &str,
+        _bytes: &[u8],
+        _token: &(),
+        _zip_token: &Option<()>,
+        err: crate::scan_util::ZipOpenError,
+    ) -> Result<(), String> {
+        let bd = self.format_display(display);
+        Err(crate::dist_walker::format_zip_open_err(&bd, err))
+    }
+
+    fn on_zip_comments(&mut self, display: &str, zip: &crate::zip_read::ZipArchive, _token: &()) {
+        let bd = self.format_display(display);
+        scan_dist_zip_comments(&bd, zip, self.hits);
+    }
+
+    fn on_zip_entry_head(&mut self, entry_display: &str, entry_name: &str, _parent_token: &()) -> Option<()> {
+        let be = self.format_display(entry_display);
+        scan_dist_file_head(&be, entry_name, true, self.hits).then_some(())
+    }
+}
+
+fn scan_brand_bytes_checked(display: &str, bytes: &[u8], zip_only: bool, hits: &mut Vec<BrandHit>) -> Result<(), String> {
+    let mut visitor = BrandDistVisitor { display_prefix: None, strict_dist_brands: false, hits };
+    let mut stats = DistScanStats::default();
+    if zip_only {
+        crate::dist_walker::walk_zip_bytes(display, bytes, 0, (), &mut visitor, &mut stats)
+    } else {
+        crate::dist_walker::walk_bytes(display, bytes, 0, (), &mut visitor, &mut stats)
+    }
+}
+
 fn scan_dir_files(dir: &Path, brand_display_prefix: Option<&str>, strict_dist_brands: bool) -> Result<(DistScanStats, Vec<BrandHit>), String> {
-    let cfg = crate::release_scan::CombinedDistConfig { run_brands: true, brand_display_prefix, strict_dist_brands, ..Default::default() };
-    let res = crate::release_scan::scan_dist_tree_combined(None, dir, &cfg, |_| true)?;
-    Ok((res.stats, res.brand_hits))
+    let mut hits = Vec::new();
+    let mut visitor = BrandDistVisitor { display_prefix: brand_display_prefix, strict_dist_brands, hits: &mut hits };
+    let stats = crate::dist_walker::walk_dist_tree(dir, |_| true, &mut visitor)?;
+    Ok((stats, hits))
 }
 
 fn scan_strict_label_words(source: &str, text: &str, include_adapted: bool, hits: &mut Vec<BrandHit>) {
@@ -2670,8 +2729,8 @@ mod tests {
             </Wix>\n";
         assert!(scan("packaging/windows/curvebook.wxs", ok_wxs).is_empty(), "valid .wxs extension registration must pass");
 
-        let wxs_dist_hits =
-            crate::release_scan::scan_bytes_for("installer/curvebook.wxs", ok_wxs.as_bytes(), 0, (true, false, true), false).unwrap().brand_hits;
+        let mut wxs_dist_hits = Vec::new();
+        super::scan_brand_bytes_checked("installer/curvebook.wxs", ok_wxs.as_bytes(), false, &mut wxs_dist_hits).unwrap();
         assert!(wxs_dist_hits.is_empty(), "valid dist .wxs must pass: {wxs_dist_hits:?}");
 
         let bad_wxs = "\
@@ -2766,11 +2825,13 @@ mod tests {
         let hits = scan_repo_checked(dir.path(), &[String::from("packaging/macos/dmg/DS_Store")]).unwrap();
         assert!(hits.is_empty(), "clean macOS DS_Store should pass: {hits:?}");
 
-        let dist_hits = crate::release_scan::scan_bytes_for("dmg/.DS_Store", &clean, 0, (true, false, true), false).unwrap().brand_hits;
+        let mut dist_hits = Vec::new();
+        super::scan_brand_bytes_checked("dmg/.DS_Store", &clean, false, &mut dist_hits).unwrap();
         assert!(dist_hits.is_empty(), "clean dist .DS_Store should pass: {dist_hits:?}");
 
         let bad = b"\x00\x00\x00\x01Bud1\x00\x00\xff/Volumes/LumenCraft/.background/background.tiff";
-        let bad_hits = crate::release_scan::scan_bytes_for("dmg/.DS_Store", bad, 0, (true, false, true), false).unwrap().brand_hits;
+        let mut bad_hits = Vec::new();
+        super::scan_brand_bytes_checked("dmg/.DS_Store", bad, false, &mut bad_hits).unwrap();
         assert!(bad_hits.iter().any(|h| h.brand == "lumencraft"), "leaked brand inside DS_Store must be caught: {bad_hits:?}");
     }
 
@@ -2899,7 +2960,8 @@ mod tests {
         assert!(super::check_raster_metadata_checked("bad.avif", "avif", &avif).unwrap().iter().any(|h| h.brand == "minitab"));
 
         // 5. Polyglot / renamed image binary detected by magic in dist scan.
-        let dist_poly = crate::release_scan::scan_bytes_for("app/renamed.bin", &bad_png_text, 0, (true, false, true), false).unwrap().brand_hits;
+        let mut dist_poly = Vec::new();
+        super::scan_brand_bytes_checked("app/renamed.bin", &bad_png_text, false, &mut dist_poly).unwrap();
         assert!(dist_poly.iter().any(|h| h.brand == "graphpad"), "{dist_poly:?}");
 
         // 6. SVG/HTML base64 + entity-encoded `data:image/` payloads (catch dirty, pass clean without false base64 hits, fail closed on corrupt).

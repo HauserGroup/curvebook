@@ -23,11 +23,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, DocError, FloatingNote, GroupedTable,
-    InfoConstant, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, MAX_SHEETS_PER_PROJECT,
-    MAX_TITLE_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, RectPt, SequenceProgression,
-    SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, ValidationMode, VariableRole, XColumnMode, XyTable, default_column_label,
-    truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_subcolumns,
+    Cell, CellValue, ConstantValue, DataSetColumn, DataSheet, DocError, FloatingNote, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_FLOATING_NOTE_BODY_BYTES,
+    MAX_FLOATING_NOTES_PER_SHEET, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, NestedTable, ProjectDocument, RectPt, SequenceProgression, SheetId,
+    SubcolumnMode, TableArchetype, TableKind, ValidationMode, VariableRole, XColumnMode, default_column_label, truncate_utf8_to_bytes,
+    validate_data_sets, validate_rows, validate_subcolumns,
 };
 
 use super::export::PZFX_ROOT_ELEMENT;
@@ -37,6 +36,10 @@ use super::richtext::{
 };
 use crate::archive::{validate_archive_save_limits, validate_project_document_with_mode};
 use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use crate::import_common::{
+    NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
+    link_info_to_data_sheet,
+};
 use crate::xml::{MAX_XML_OPAQUE_BYTES, ParsedXml, XmlElement, XmlLimits, XmlParseOptions, parse_xml_bytes_with_options, parse_xml_with_options};
 
 /// Maximum total dense `Cell` entries allocated across all tables of a single `.pzfx` import.
@@ -576,10 +579,9 @@ fn parse_info_element(
     let raw_title = extract_element_title(info_el).unwrap_or_else(|| format!("Info {one_based_idx}"));
     let title = clamp_title(&raw_title, id.as_str(), warnings);
 
-    let mut sheet = InfoSheet::new_preseeded(id.as_str().to_owned(), title)?;
-    sheet.constants.clear();
-    sheet.color_tag = extract_pzfx_table_color_tag(info_el);
+    let color_tag = extract_pzfx_table_color_tag(info_el);
     let decimal_comma = detect_decimal_separator_attr(info_el).or(doc_decimal.root_decimal_comma);
+    let mut constants = Vec::new();
     for c_el in info_el.children_named("Constant") {
         let name_raw = c_el
             .first_child("Name")
@@ -612,15 +614,13 @@ fn parse_info_element(
             .map(|el| clamp_title(pzfx_element_to_plain_text(el).trim(), "units", warnings))
             .or_else(|| c_el.attr("Units").map(|s| clamp_title(s.trim(), "units", warnings)))
             .filter(|u| !u.is_empty());
-        sheet.constants.push(InfoConstant::new(name, value, units)?);
+        constants.push((name, value, units));
     }
-    if let Some(notes_text) = collect_element_notes_text(info_el) {
-        sheet.notes_markdown = notes_text;
-    }
+    let notes_markdown = collect_element_notes_text(info_el);
     let mut used_note_ids = HashSet::new();
-    let info_src = sheet.id.as_str().to_owned();
-    sheet.floating_notes = extract_floating_notes(info_el, &info_src, &mut used_note_ids, warnings);
-    Ok(sheet)
+    let info_src = id.as_str().to_owned();
+    let floating_notes = extract_floating_notes(info_el, &info_src, &mut used_note_ids, warnings);
+    build_info_sheet(NormalizedInfoSheetInput { id, title, color_tag, constants, notes_markdown, floating_notes })
 }
 
 struct TableImportSummary {
@@ -664,11 +664,10 @@ fn import_table_sections(
             .cloned()
             .or_else(|| entry.el.attr("InfoID").map(str::trim).and_then(|raw| info_summary.by_raw_id.get(raw)).cloned());
         if let Some(linked_info_id) = explicit_info_id {
-            ds.info_sheet_id = Some(linked_info_id.clone());
-            if let Some(info_sheet) = doc.info_sheet_mut(&linked_info_id)
-                && !info_sheet.linked_data_sheets.contains(&ds.id)
-            {
-                info_sheet.linked_data_sheets.push(ds.id.clone());
+            if let Some(info_sheet) = doc.info_sheet_mut(&linked_info_id) {
+                link_info_to_data_sheet(info_sheet, &mut ds, true);
+            } else {
+                ds.info_sheet_id = Some(linked_info_id);
             }
         } else if ds.info_sheet_id.is_none() {
             ds.info_sheet_id = info_summary.primary_top_level_info.clone().or_else(|| doc.info_sheets.first().map(|s| s.id.clone()));
@@ -1203,119 +1202,36 @@ fn build_table_archetype(
     row_factor_title: Option<&str>,
     row_count: usize,
 ) -> Result<TableArchetype, FormatError> {
-    match kind {
-        TableKind::Xy => {
-            let mut xy = XyTable::new_with_x_mode(parsed_x.mode.clone(), subcolumn_mode, parsed_y.len(), row_count)?;
-            xy.x_title = parsed_x.title.clone();
-            xy.x_display_decimals = parsed_x.display_decimals;
-            xy.x_subcolumn_titles = build_optional_subcolumn_titles(&parsed_x.sub_titles, xy.x_mode.subcolumn_count());
-            xy.row_titles = row_titles;
-            xy.row_titles_expanded = has_row_titles;
-            for (s, sub_cells) in parsed_x.cols.iter().enumerate() {
-                if s < xy.x_mode.subcolumn_count() {
-                    for (r, cell) in sub_cells.iter().enumerate() {
-                        xy.set_x_subcell(r, s, cell.clone())?;
-                    }
-                }
-            }
-            fill_datasets(&mut xy.data_sets, parsed_y);
-            Ok(TableArchetype::Xy(xy))
-        }
-        TableKind::Column => {
-            let hint = if subcolumn_mode.is_pre_summarized() { ColumnDesignHint::PrecomputedError } else { ColumnDesignHint::UnpairedReplicates };
-            let mut col = ColumnTable::new_with_subcolumns(hint, subcolumn_mode, parsed_y.len(), row_count)?;
-            col.row_titles = row_titles;
-            col.row_titles_expanded = has_row_titles;
-            fill_datasets(&mut col.data_sets, parsed_y);
-            Ok(TableArchetype::Column(col))
-        }
-        TableKind::Grouped => {
-            let mut grp = GroupedTable::new(subcolumn_mode, parsed_y.len(), row_count)?;
-            if let Some(rf) = row_factor_title {
-                grp.row_factor_title = rf.to_owned();
-            }
-            grp.row_titles = row_titles;
-            fill_datasets(&mut grp.data_sets, parsed_y);
-            Ok(TableArchetype::Grouped(grp))
-        }
-        TableKind::Contingency => {
-            let mut cont = ContingencyTable::new(parsed_y.len(), row_count)?;
-            if let Some(rf) = row_factor_title {
-                cont.row_factor_title = rf.to_owned();
-            }
-            cont.row_titles = row_titles;
-            fill_datasets(&mut cont.data_sets, parsed_y);
-            Ok(TableArchetype::Contingency(cont))
-        }
-        TableKind::Survival => {
-            let mut surv = SurvivalTable::new(parsed_y.len(), row_count)?;
-            surv.time_title = parsed_x.title.clone();
-            surv.row_titles = row_titles;
-            surv.row_titles_expanded = has_row_titles;
-            if let Some(first_x) = parsed_x.cols.first() {
-                for (r, cell) in first_x.iter().enumerate() {
-                    if let Some(slot) = surv.times.get_mut(r) {
-                        *slot = cell.clone();
-                    }
-                }
-            }
-            fill_datasets(&mut surv.cohorts, parsed_y);
-            Ok(TableArchetype::Survival(surv))
-        }
-        TableKind::PartsOfWhole => {
-            let mut pow = PartsOfWholeTable::new(parsed_y.len(), row_count)?;
-            pow.slice_labels = if has_row_titles { row_titles } else { vec![String::new(); row_count] };
-            fill_datasets(&mut pow.data_sets, parsed_y);
-            Ok(TableArchetype::PartsOfWhole(pow))
-        }
-        TableKind::MultipleVariables => {
-            let mut mv = MultipleVariablesTable::new(parsed_y.len(), row_count)?;
-            mv.row_titles = row_titles;
-            mv.row_titles_expanded = has_row_titles;
-            for (c_idx, col) in parsed_y.iter().enumerate() {
-                let Some(var) = mv.variables.get_mut(c_idx) else {
-                    continue;
-                };
-                var.title = col.title.clone();
-                var.display_decimals = col.display_decimals;
-                if let Some(first_sub) = col.subcolumns.first() {
-                    for (r, cell) in first_sub.iter().enumerate() {
-                        if let Some(slot) = var.cells.get_mut(r) {
-                            *slot = cell.clone();
-                        }
-                    }
-                }
-                if let Some(explicit_role) = col.mv_type {
-                    var.lock_role(explicit_role);
-                } else {
-                    var.refresh_inferred_role();
-                }
-            }
-            Ok(TableArchetype::MultipleVariables(mv))
-        }
-        TableKind::Nested => {
-            let max_units = parsed_y.iter().map(|col| col.subcolumns.len().max(col.declared_subcolumns.unwrap_or(0))).max().unwrap_or(1).max(1);
-            validate_subcolumns(max_units)?;
-            let mut nested = NestedTable::new(parsed_y.len(), 1, 0)?;
-            nested.row_titles = row_titles;
-            nested.row_titles_expanded = has_row_titles;
-            for (g_idx, col) in parsed_y.iter().enumerate() {
-                let units = col.subcolumns.len().max(col.declared_subcolumns.unwrap_or(0)).max(1);
-                let mut grp = NestedGroupColumn::new(col.title.clone(), units, row_count)?;
-                for (s, sub_cells) in col.subcolumns.iter().enumerate() {
-                    for (r, cell) in sub_cells.iter().enumerate() {
-                        if let Some(slot) = grp.cells.get_mut(r).and_then(|row| row.get_mut(s)) {
-                            *slot = cell.clone();
-                        }
-                    }
-                }
-                if let Some(slot) = nested.groups.get_mut(g_idx) {
-                    *slot = grp;
-                }
-            }
-            Ok(TableArchetype::Nested(nested))
-        }
-    }
+    let x_subcolumn_titles =
+        if kind == TableKind::Xy { build_optional_subcolumn_titles(&parsed_x.sub_titles, parsed_x.mode.subcolumn_count()) } else { Vec::new() };
+    let effective_row_titles = if kind == TableKind::PartsOfWhole && !has_row_titles { vec![String::new(); row_count] } else { row_titles };
+    let datasets = parsed_y
+        .iter()
+        .map(|col| NormalizedDatasetColumn {
+            title: Some(col.title.clone()),
+            display_decimals: col.display_decimals,
+            subcolumn_titles: None,
+            subcolumns: col.subcolumns.clone(),
+            mv_role: col.mv_type,
+            mv_role_locked: true,
+            nested_units: (kind == TableKind::Nested).then(|| col.subcolumns.len().max(col.declared_subcolumns.unwrap_or(0)).max(1)),
+        })
+        .collect();
+
+    build_table_archetype_from_normalized(NormalizedTableInput {
+        kind,
+        subcolumn_mode,
+        row_count,
+        x_mode: parsed_x.mode.clone(),
+        x_title: Some(parsed_x.title.clone()),
+        x_display_decimals: parsed_x.display_decimals,
+        x_subcolumn_titles,
+        x_subcolumns: parsed_x.cols.clone(),
+        row_titles: effective_row_titles,
+        row_titles_expanded: has_row_titles,
+        row_factor_title: row_factor_title.map(str::to_owned),
+        datasets,
+    })
 }
 
 fn build_optional_subcolumn_titles(sub_titles: &[Option<String>], expected_subcols: usize) -> Vec<String> {
@@ -1763,27 +1679,6 @@ fn parse_sequence_param(
                 format!("non-finite or invalid sequence attribute {label}=\"{text}\" in table `{table_id}`; defaulted to {default}"),
             ));
             default
-        }
-    }
-}
-
-fn fill_datasets(target: &mut [DataSetColumn], parsed_y: &[ParsedYColumn]) {
-    for (c_idx, col) in parsed_y.iter().enumerate() {
-        let Some(ds) = target.get_mut(c_idx) else {
-            continue;
-        };
-        ds.title = col.title.clone();
-        ds.display_decimals = col.display_decimals;
-        let allowed_subs = ds.subcolumn_count();
-        for (s, sub_cells) in col.subcolumns.iter().enumerate() {
-            if s >= allowed_subs {
-                break;
-            }
-            for (r, cell) in sub_cells.iter().enumerate() {
-                if let Some(slot) = ds.cell_mut(r, s) {
-                    *slot = cell.clone();
-                }
-            }
         }
     }
 }

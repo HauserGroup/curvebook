@@ -35,6 +35,7 @@ mod workspace_prefs;
 pub use curvebook_chart::{ChartScene, PointPt, PreflightIssue, SourceCellId};
 use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableKind};
 use curvebook_engine::{CommandOutcome, EngineError, Session};
+pub use curvebook_format::VirtualWorkspaceFolder;
 pub use curvebook_palette::CanvasPreviewFilter;
 pub use curvebook_render::{RasterImage, RenderError, RenderTargetSpec};
 use curvebook_tools::{Cursor, GridCellCoord, GridVisibleWindow};
@@ -73,7 +74,7 @@ pub use inspect::{ImportWarningsSnapshot, ParityReport, ParityViolation, Screens
 pub use inspect::{inspect_ui_tree, inspect_ui_tree_for_metrics};
 pub use interaction::{
     CanvasDragTarget, InlineEditorState, InlineEditorTarget, InteractionControllerState, KeyModifiers, LayoutResizeHandle, PointerButton,
-    UiEventOutcome, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder, build_shortcut_candidates, dispatch_mouse_wheel, dispatch_ui_event,
+    UiEventOutcome, UiInputEvent, ViewportMetrics, build_shortcut_candidates, dispatch_mouse_wheel, dispatch_ui_event,
 };
 pub use menus::{
     ActionRank, CommandTooltip, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, HeadlessReach, MenuSectionTooltips,
