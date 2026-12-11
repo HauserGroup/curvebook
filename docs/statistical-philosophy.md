@@ -58,7 +58,7 @@ Advice written for large observational studies (most of the reform literature) i
   - **V2 Consensus:** methods cite sources; departures from familiar practice are stated and justified.
   - **V3 Impartiality:** test directions and comparisons are chosen before seeing the data; open code and independent oracles.
   - **V4 Correspondence to observable reality:** residuals, assumption diagnostics, goodness of fit; exact reproduction from saved projects.
-  - **V5 Multiple perspectives (deferred):** showing complementary quantities (e.g. *P* value alongside a Bayes factor or S-value) without declaring one the objective answer.
+  - **V5 Multiple perspectives:** showing deterministic complementary quantities (e.g. *P* value alongside a default JZS Bayes factor under `SP9`, S-values on hover under `SP7.1`, or an absolute survival-time measure alongside a hazard ratio under `SP1.3`) without declaring one the objective answer; further complements such as compatibility curves remain future roadmap items.
   - **V6 Context dependence:** CurveBook does not know the scientist's aims, so it reports and explains rather than choosing (the basis of the diagnostics-only checklist).
   - **V7 Investigation of stability:** seeing how a conclusion changes under focused one-step alternatives (with/without exclusions under `SP5.4` or one user-chosen alternative under `R26.12`).
   - *Core tension:* V2 (consensus) can favour familiar defaults, while V2 read through current literature with V1/V3 favours recommended defaults (resolved in `SP4`).

@@ -262,7 +262,7 @@ Survey of two-sample decision rules showing how the same test statistic and *P* 
 | SP11.1, SPA16 | p. 642 | Effect sizes from pilot data or earlier small studies tend to be overestimates, so planning with them leads to studies that are too small. | stated |
 | SP7.5, SPA16 | pp. 643–644, Fig. 2 | Well below 50 % power, significant estimates are greatly exaggerated; below about 10 %, their sign is unreliable. At 80 % power the exaggeration is about 1.12. | figure |
 | SP7.5 | — | With 4 points per group and a true difference of 1 SD, power is under 20 % and significant estimates overstate the difference more than twofold on average (the paper's normal-approximation method, computed with SciPy). | ours |
-| Virtue V5 (deferred) | p. 648; p. 650, note 4 | Design calculations are one of the few places classical inference formally uses outside information; a Bayesian calculation would be more direct, but the benefit does not require Bayesian inference. | stated |
+| Virtue V5 | p. 648; p. 650, note 4 | Design calculations are one of the few places classical inference formally uses outside information; a Bayesian calculation would be more direct, but the benefit does not require Bayesian inference. | stated |
 
 ## Gelman & Hennig (2017)
 
@@ -336,7 +336,7 @@ The paper's own terms ("null ritual", "replication delusion", "illusion of certa
 | SP7 rationale | p. 212 | In every study reviewed, 56 %–80 % of statistics instructors and 74 %–97 % of other academic psychologists held at least one of these misreadings. | figure |
 | Decision 5 | p. 213 | Step 1: results should not be reported as "significant" or "not significant"; *P* values, if reported, as exact values. | stated |
 | Decision 10 | p. 213 | Step 2: separate developing hypotheses from testing them, and report no *P* values for work that develops hypotheses. | stated |
-| Virtue V5 (deferred) | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
+| Virtue V5 | pp. 213–214 | Step 4: teach a toolbox (descriptive statistics, exploratory analysis, estimation, Fisher, Neyman–Pearson, Bayes) and choose the tool by informed judgment. | stated |
 | SP3.2 (level from the data) | — | CurveBook never derives the significance level from the data. | ours |
 | Decision 10 | — | For CurveBook, "no *P* values for exploratory work" is a choice to weigh, not a rule; the paper prescribes for journal editors. | ours |
 
@@ -407,7 +407,7 @@ A two-page letter proposing estimation plots for two-group and related designs.
 | SP11.1 | p. 21 | The "detectable effect size" (the effect that would have given high power, computed from the observed variability) and the power at a "biologically significant" effect are used as bounds on the true effect after a non-significant result. Both make the experiment closer to significance appear to support the null more strongly: the "power approach paradox". | stated |
 | SP11.1 | p. 22 | A value inside the 95 % confidence interval can have computed power near 0.975, so power-based reasoning would wrongly treat it as ruled out. Once the interval is known, power calculations add nothing. | stated |
 | SP11.1 | p. 22 | To show an effect is negligible, test equivalence: reverse the burden of proof and check whether a 1 − 2α interval lies within the bounds of a negligible effect. | stated |
-| Virtue V5 (deferred) | p. 23 | Researchers rarely consider which null hypothesis to test; choosing between "no difference" and "non-equivalence" decides where the burden of proof lies. | stated |
+| Virtue V5 | p. 23 | Researchers rarely consider which null hypothesis to test; choosing between "no difference" and "non-equivalence" decides where the burden of proof lies. | stated |
 | SP11.1 (check) | — | CurveBook's power tools include a "Detectable Effect" solve target, worded as a design statement; they do not yet say that they are for planning only. | ours |
 
 ## Krzywinski & Altman (2013a), "Importance of being uncertain"
@@ -655,7 +655,7 @@ Argues for cognitive and semantic reforms to frequentist reporting—compatibili
 | SP7.1 | pp. 7–8 | Reading a 95 % CI as a *compatibility interval* (values with *p* > 0.05, *s* < 4.32 bits under the model) avoids mistaking it for a posterior probability; compatibility is weaker than plausibility. | stated |
 | SP9 | p. 6; p. 10 | S-values thwart the inversion fallacy without requiring subjective priors, which can yield widely varying posterior probabilities across analysts even when frequentist results agree. | stated |
 | Decision 7 | p. 10 | Because Wald/normal *P*-value approximations deteriorate below 0.001, S-values above −log₂(0.001) ≈ 10 should be rounded to the nearest integer. | stated |
-| Virtue V5 (deferred) | pp. 8–9, Figs. 2–3 | Plotting *P*-value or *S*-value functions across candidate parameter values shows smooth gradations of compatibility (and nested CIs at 50 %, 75 %, 95 %, 99 %) rather than a single cutoff; testing multiple values of the same parameter requires no multiplicity adjustment (p. 11). | stated |
+| Virtue V5 | pp. 8–9, Figs. 2–3 | Plotting *P*-value or *S*-value functions across candidate parameter values shows smooth gradations of compatibility (and nested CIs at 50 %, 75 %, 95 %, 99 %) rather than a single cutoff; testing multiple values of the same parameter requires no multiplicity adjustment (p. 11). | stated |
 | SP7.1, SP11 (note) | p. 11 | Binary S-value (surprisal) is unrelated to Gelman & Carlin's "Type S error" (wrong sign). | stated |
 | SP7.1 (check) | — | CurveBook's `interpreting-results.md` already cites Rafi & Greenland (2020) for compatibility intervals and S-values, and the UI displays S-values on hover over *P*-value cells (omitting them for *q* values). | ours |
 
@@ -817,7 +817,7 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Idea | Source | Possible home | Status |
 |---|---|---|---|
 | A sensitivity analysis (E-value) for the relative risk in contingency tables: how strongly an unmeasured confounder would have to be tied to both exposure and outcome to explain the association away | VanderWeele & Ding 2017, Table 1, p. 4 | Roadmap (new analysis) | Open |
-| A Bayesian estimate for a proportion: a beta prior updated by successes and failures, with a credible interval | López Puga et al. 2015b, pp. 377–378 | Roadmap, once virtue V5 is taken up | Open |
+| A Bayesian estimate for a proportion: a beta prior updated by successes and failures, with a credible interval | López Puga et al. 2015b, pp. 377–378 | Roadmap (future V5 complement) | Open |
 | A probability plot for contingency tables: column widths for one variable, stacked proportions for the other | López Puga et al. 2015a, Fig. 1, p. 277 | `figure-design.md` | Open |
 | Expected counting error for count data (live and dead cells, colonies, cells per field): the binomial or Poisson SD shown beside the observed spread | Vaux 2012, glossary, p. 181 | Roadmap (descriptive output) | Open |
 | Averaging technical replicates into one value per experiment as the obvious path when subcolumns are replicates | Vaux 2012, p. 181; Cumming et al. 2007, p. 9; Lord et al. 2020, p. 2; Lazic et al. 2018, p. 12 | `interface-design.md` | Open |
@@ -835,7 +835,7 @@ Ideas a triage reported that are not statistical principles or requirements (not
 | Guide users normalizing a response *Y* by a covariate *X* (weight, protein, baseline) to plot *Y* vs. *X* and use CurveBook's existing ANCOVA (`AnalysisKind::Ancova`), and consider Model II (standardized major axis) regression for when *X* has substantial measurement error | Curran-Everett 2013, pp. 217–218 | `ROADMAP.md` (analysis guidance / regression) | Open |
 | A "why these bounds?" field on equivalence tests, carried into the methods report | Lakens et al. 2018, p. 261 | `interface-design.md` | Assigned in plan draft (PR 2.5) |
 | An equivalence plot showing the 90 % and 95 % confidence intervals against the equivalence bounds | Lakens et al. 2018, pp. 260–261 | `figure-design.md` | Open |
-| Compatibility / surprisal curve (*P*-value and *S*-value functions across candidate effect values, showing 50/75/95/99 % intervals smoothly) | Rafi & Greenland 2020, pp. 8–9, Figs. 2–3 | `figure-design.md` / `ROADMAP.md` (once V5 is taken up) | Open |
+| Compatibility / surprisal curve (*P*-value and *S*-value functions across candidate effect values, showing 50/75/95/99 % intervals smoothly) | Rafi & Greenland 2020, pp. 8–9, Figs. 2–3 | `figure-design.md` / `ROADMAP.md` (future V5 complement) | Open |
 | Round displayed S-values above 10 to the nearest integer, and keep "S-value (surprisal)" clearly distinguished from "Type S error (sign)" once `R26.15` lands | Rafi & Greenland 2020, pp. 10–11 | `interface-design.md` / `interpreting-results.md` | Open |
 | Let the user name the experimental unit (animal, litter, cage, well, day), carry it into the result and methods report (ARRIVE item 1b), and warn when *n* exceeds the number of units | Lazic et al. 2018, Box 1 | Roadmap | Open |
 | Reword nested-table "biological unit" / "technical replicate" labels around "experimental unit" (what was randomised) and measurements within it | Lazic et al. 2018, pp. 5–6, Box 2 | `interface-design.md` | Open |
