@@ -130,7 +130,7 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
         .x
         + 6.0;
 
-    let sel_lbl = (selected_count > 0).then(|| format!("{selected_count} {}", tr(locale, "nav.selected_suffix")));
+    let sel_lbl = (selected_count >= 2).then(|| format!("{selected_count} {}", tr(locale, "nav.selected_suffix")));
     let sel_badge_w = sel_lbl.as_deref().map(|lbl| {
         egui::WidgetText::from(RichText::new(lbl).small().strong())
             .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small)
@@ -140,12 +140,10 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
             + 6.0
     });
 
-    let sel_all_lbl = tr_or_fallback(locale, "gallery.select_all", "Select All");
-    let sel_all_enabled = enabled && !visible_ids.is_empty() && selected_count < visible_ids.len();
     let clear_lbl = tr_or_fallback(locale, "gallery.clear_selection", "Clear");
     let clear_enabled = enabled && selected_count > 0;
     let search_hint = tr_or_fallback(locale, "w5.gallery.search", "Search sheets");
-    let search_desired_w = (inner_w * 0.16).clamp_or_lo(88.0, 128.0);
+    let search_desired_w = (inner_w * 0.18).clamp_or_lo(96.0, 156.0);
 
     const FILTER_DEFS: [(Option<SheetFolderKind>, &str, &str, &str); 6] = [
         (None, "all", "gallery.filter.all", "gallery.filter.all_label"),
@@ -162,9 +160,10 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
             format!("{base} ({})", counts.for_filter(folder_opt))
         })
         .collect();
+    let active_filter_idx = FILTER_DEFS.iter().position(|&(f, _, _, _)| f == app.nav.gallery.filter_folder).unwrap_or(0);
+    let active_filter_label = filter_labels.get(active_filter_idx).cloned().unwrap_or_else(|| String::from("All"));
+    let _ = visible_ids;
 
-    let family_active = app.nav.gallery.current_family_only;
-    let fam_lbl = tr_or_fallback(locale, "gallery.filter.current_family", "Current Family");
     let cur_sort = app.nav.gallery.sort_order;
     let sort_text =
         format!("{}: {}", tr_or_fallback(locale, "gallery.sort.label", "Sort"), tr_or_fallback(locale, cur_sort.label_key(), cur_sort.slug()));
@@ -174,32 +173,26 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
     enum PrimaryToken {
         Heading,
         SelectionBadge,
-        SelectAll,
         Clear,
         Search,
-        Filter(usize),
-        CurrentFamily,
+        FilterDropdown,
         Sort,
         ZoomSlider,
         Close,
     }
 
-    let mut entries: Vec<(PrimaryToken, f32)> = Vec::with_capacity(15);
+    let mut entries: Vec<(PrimaryToken, f32)> = Vec::with_capacity(8);
     entries.push((PrimaryToken::Heading, heading_w));
     if let Some(bw) = sel_badge_w {
         entries.push((PrimaryToken::SelectionBadge, bw));
+        entries.push((PrimaryToken::Clear, gallery_text_item_width(ui, tokens, clear_lbl)));
     }
     entries.extend([
-        (PrimaryToken::SelectAll, gallery_text_item_width(ui, tokens, sel_all_lbl)),
-        (PrimaryToken::Clear, gallery_text_item_width(ui, tokens, clear_lbl)),
         (PrimaryToken::Search, search_desired_w + 10.0),
-    ]);
-    entries.extend(filter_labels.iter().enumerate().map(|(idx, lbl)| (PrimaryToken::Filter(idx), gallery_text_item_width(ui, tokens, lbl))));
-    entries.extend([
-        (PrimaryToken::CurrentFamily, gallery_text_item_width(ui, tokens, fam_lbl)),
+        (PrimaryToken::FilterDropdown, 128.0),
         (PrimaryToken::Sort, 146.0),
         (PrimaryToken::ZoomSlider, 140.0),
-        (PrimaryToken::Close, gallery_text_item_width(ui, tokens, close_lbl)),
+        (PrimaryToken::Close, tokens.metrics.min_hit_target_pt),
     ]);
 
     let widths: Vec<f32> = entries.iter().map(|&(_, w)| w).collect();
@@ -213,7 +206,11 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
             for item_idx in row_range {
                 match entries[item_idx].0 {
                     PrimaryToken::Heading => {
-                        bar.label(RichText::new(heading).strong().color(tokens.text_strong));
+                        bar.label(
+                            RichText::new(heading)
+                                .font(crate::egui_shell::fonts::section_heading_font_id(bar.ctx(), tokens))
+                                .color(tokens.text_strong),
+                        );
                     }
                     PrimaryToken::SelectionBadge => {
                         if let Some(ref lbl_text) = sel_lbl {
@@ -244,15 +241,6 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                                     ZLayer::Workspace,
                                 ),
                             );
-                        }
-                    }
-                    PrimaryToken::SelectAll => {
-                        let spec = GalleryBtnSpec::new("gallery.select_all", sel_all_lbl, sel_all_enabled)
-                            .tooltip(tr_or_fallback(locale, "gallery.select_all.tip", "Select all visible sheets"))
-                            .disabled_reason(Some(tr_or_fallback(locale, "gallery.select_all.disabled", "All visible sheets are already selected")));
-                        if gallery_action_button(bar, tokens, spec, meta).clicked() && sel_all_enabled {
-                            views.center_stage.gallery_anchor_id = visible_ids.first().cloned();
-                            intents.push(UiIntent::SetGallerySelection { sheet_ids: visible_ids.to_vec() });
                         }
                     }
                     PrimaryToken::Clear => {
@@ -288,25 +276,78 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                             inspect_input("gallery.search_input", "textbox", search_hint, None, None, enabled, ZLayer::Workspace),
                         );
                     }
-                    PrimaryToken::Filter(f_idx) => {
-                        let (folder_opt, folder_param, wid, _) = FILTER_DEFS[f_idx];
-                        let spec = GalleryBtnSpec::new(wid, &filter_labels[f_idx], enabled)
-                            .selected(app.nav.gallery.filter_folder == folder_opt)
-                            .command("ui.gallery.toggle");
-                        if gallery_action_button(bar, tokens, spec, meta).clicked() && enabled {
+                    PrimaryToken::FilterDropdown => {
+                        let mut chosen_folder: Option<&'static str> = None;
+                        let drop_resp = dropdown(
+                            "gallery.filter",
+                            RichText::new(&active_filter_label).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary),
+                        )
+                        .width(126.0)
+                        .height(tokens.metrics.min_hit_target_pt)
+                        .enabled(enabled)
+                        .accessible_name(active_filter_label.clone())
+                        .show_ui(bar, |pop_ui| {
+                            let row_w = pop_ui.available_width().max(136.0);
+                            for (idx, &(folder_opt, folder_param, wid, _)) in FILTER_DEFS.iter().enumerate() {
+                                let is_sel = app.nav.gallery.filter_folder == folder_opt;
+                                let opt_lbl = filter_labels.get(idx).map(String::as_str).unwrap_or("All");
+                                let (row_r, row_resp) = pop_ui.allocate_exact_size(
+                                    Vec2::new(row_w, tokens.metrics.min_hit_target_pt),
+                                    if enabled { Sense::click() } else { Sense::hover() },
+                                );
+                                crate::egui_shell::widgets::paint_hover_row(
+                                    pop_ui,
+                                    row_r,
+                                    CornerRadius::same(tokens.metrics.radius_md),
+                                    row_resp.hovered(),
+                                    is_sel,
+                                    tokens,
+                                );
+                                let col = if is_sel { tokens.selected_accent_text() } else { tokens.text_primary };
+                                pop_ui.painter().text(
+                                    Pos2::new(row_r.left() + tokens.metrics.space_sm, row_r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    opt_lbl,
+                                    FontId::proportional(tokens.metrics.font_ui_body_pt),
+                                    col,
+                                );
+                                meta.record_response(
+                                    pop_ui,
+                                    &row_resp,
+                                    FrameInspectEntryInput {
+                                        widget_id: wid,
+                                        role: "option",
+                                        label: opt_lbl,
+                                        command_id: Some("ui.gallery.toggle"),
+                                        value: is_sel.then_some(json!(true)),
+                                        enabled,
+                                        disabled_reason: (!enabled).then_some("Close the open dialog first"),
+                                        z_layer: ZLayer::DropdownMenu,
+                                        ellipsized: false,
+                                        full_label: None,
+                                    },
+                                );
+                                if row_resp.clicked() && enabled {
+                                    chosen_folder = Some(folder_param);
+                                    pop_ui.close();
+                                }
+                            }
+                        });
+                        meta.record_response(
+                            bar,
+                            &drop_resp.response,
+                            inspect_input(
+                                "gallery.filter",
+                                "combobox",
+                                &active_filter_label,
+                                Some("ui.gallery.toggle"),
+                                Some(json!(FILTER_DEFS[active_filter_idx].1)),
+                                enabled,
+                                ZLayer::Workspace,
+                            ),
+                        );
+                        if let Some(folder_param) = chosen_folder {
                             intents.push_ui("ui.gallery.toggle", json!({ "open": true, "folder": folder_param }));
-                        }
-                    }
-                    PrimaryToken::CurrentFamily => {
-                        let spec = GalleryBtnSpec::new("gallery.filter.current_family", fam_lbl, enabled)
-                            .tooltip(tr_or_fallback(locale, "gallery.filter.current_family.tip", "Show sheets linked to the active sheet's lineage"))
-                            .selected(family_active);
-                        if gallery_action_button(bar, tokens, spec, meta).clicked() && enabled {
-                            intents.push(UiIntent::SetGalleryViewOptions {
-                                search_query: None,
-                                sort_order: None,
-                                current_family_only: Some(!family_active),
-                            });
                         }
                     }
                     PrimaryToken::Sort => {
@@ -317,7 +358,7 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                         let zoom_val_text = format!("{:.0} pt", views.center_stage.gallery_zoom_pt.round());
                         let zoom_stops = [
                             TickSliderStop { value: 120.0, label: "S", widget_id: None },
-                            TickSliderStop { value: 190.0, label: "M", widget_id: None },
+                            TickSliderStop { value: 210.0, label: "M", widget_id: None },
                             TickSliderStop { value: 260.0, label: "L", widget_id: None },
                         ];
                         if let Some(next_zoom) = tick_slider(
@@ -336,7 +377,7 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                                 width: Some(140.0),
                                 compact: true,
                                 enabled,
-                                disabled_reason: None,
+                                disabled_reason: (!enabled).then_some("Close the open dialog first"),
                                 tooltip: Some("Adjust gallery thumbnail width (120–260 pt)"),
                                 z_layer: ZLayer::Workspace,
                             },
@@ -345,8 +386,34 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                         }
                     }
                     PrimaryToken::Close => {
-                        let spec = GalleryBtnSpec::new("gallery.close", close_lbl, enabled).command("ui.gallery.toggle");
-                        if gallery_action_button(bar, tokens, spec, meta).clicked() && enabled {
+                        let close_sz = tokens.metrics.min_hit_target_pt;
+                        let (_, close_alloc) = bar.allocate_exact_size(Vec2::splat(close_sz), if enabled { Sense::click() } else { Sense::hover() });
+                        let close_resp = crate::egui_shell::ui_kit::paint_icon_button_state(
+                            bar,
+                            close_alloc,
+                            crate::egui_shell::icons::IconId::X,
+                            close_lbl,
+                            close_lbl,
+                            false,
+                            enabled,
+                        );
+                        meta.record_response(
+                            bar,
+                            &close_resp,
+                            FrameInspectEntryInput {
+                                widget_id: "gallery.close",
+                                role: "button",
+                                label: close_lbl,
+                                command_id: Some("ui.gallery.toggle"),
+                                value: None,
+                                enabled,
+                                disabled_reason: (!enabled).then_some("Close the open dialog first"),
+                                z_layer: ZLayer::Workspace,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if close_resp.clicked() && enabled {
                             intents.push_ui("ui.gallery.toggle", json!({ "open": false }));
                         }
                     }

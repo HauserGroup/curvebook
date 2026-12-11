@@ -560,12 +560,13 @@ fn render_navigator_pane(
     let hdr_inner_w = hdr_ui.available_width().max(80.0);
     let icon_btn_sz = tokens.metrics.min_hit_target_pt;
     let title_w = (hdr_inner_w - icon_btn_sz * 2.0 - tokens.metrics.space_xs * 2.0).max(40.0);
+    let heading_font = crate::egui_shell::fonts::section_heading_font_id(hdr_ui.ctx(), tokens);
     render_clipped_label(
         &mut hdr_ui,
         "nav.header.title",
         tr(locale, "menu.view.navigator"),
         title_w,
-        FontId::proportional(tokens.metrics.font_ui_body_pt),
+        heading_font,
         tokens.text_strong,
         meta,
     );
@@ -792,108 +793,160 @@ fn render_kind_filter_dropdown(
     let cur_count = section_count_for_chip(app, state.kind_chip);
     let active_label = format!("{} ({cur_count})", state.kind_chip.label(locale));
     let mut chosen_chip = None;
+    let clear_btn_sz = tokens.metrics.min_hit_target_pt;
+    let gap = tokens.metrics.space_xs;
+    let combo_w = (avail_w - clear_btn_sz - gap).max(80.0);
 
-    let combo = ui
-        .scope(|ui| {
-            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
-            let visuals = &mut ui.style_mut().visuals;
-            visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
-            visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
-            super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
-                .width(avail_w)
-                .height(tokens.metrics.min_hit_target_pt)
-                .enabled(enabled)
-                .accessible_name(active_label.clone())
-                .show_ui(ui, |popup_ui| {
-                    let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
-                    let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
-                    let gap = tokens.metrics.space_sm;
-                    let pad_x = tokens.metrics.space_md;
-                    let row_h = tokens.metrics.min_hit_target_pt;
-                    let mut max_w = (avail_w - tokens.metrics.space_sm).max(80.0);
-                    let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
-                    for chip in NavigatorKindChip::ALL {
-                        let lbl = chip.label(locale).to_owned();
-                        let count_str = format!("({})", section_count_for_chip(app, chip));
-                        let lbl_w = popup_ui.painter().layout_no_wrap(lbl.clone(), row_font.clone(), tokens.text_primary).size().x;
-                        let cnt_w = popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), tokens.text_muted).size().x;
-                        max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
-                        rows.push((chip, lbl, count_str));
-                    }
-                    let row_w = max_w.ceil().min(popup_ui.max_rect().width().max(avail_w));
-                    for (chip, lbl, count_str) in rows {
-                        let is_selected = state.kind_chip == chip;
-                        let (row_rect, row_resp) =
-                            popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() });
-                        super::widgets::paint_hover_row(
-                            popup_ui,
-                            row_rect,
-                            CornerRadius::same(tokens.metrics.radius_md),
-                            row_resp.hovered(),
-                            is_selected,
-                            tokens,
-                        );
-                        let fg = if !enabled {
-                            tokens.text_disabled
-                        } else if is_selected {
-                            tokens.selected_accent_text()
-                        } else {
-                            tokens.text_primary
-                        };
-                        let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
-                        let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
-                        let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
-                        let icon_pal = IconPalette::toolbar_solid(tokens, icon_ink, enabled, false);
-                        let icon_rect = Rect::from_min_size(
-                            Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5),
-                            Vec2::splat(ICON_TEXT_PT),
-                        );
-                        paint_icon_with_palette(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_pal);
-                        let text_x = icon_rect.right() + gap;
-                        let cnt_galley =
-                            popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), if is_selected { fg } else { tokens.text_muted });
-                        let lbl_max_w = (row_rect.right() - pad_x - cnt_galley.size().x - gap - text_x).max(20.0);
-                        let (lbl_galley, elided) =
-                            crate::egui_shell::ui_kit::elided_galley(popup_ui.painter(), &lbl, row_font.clone(), fg, lbl_max_w, false);
-                        popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
-                            Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
-                            lbl_galley,
-                            fg,
-                        );
-                        popup_ui.painter().galley(
-                            Pos2::new(row_rect.right() - pad_x - cnt_galley.size().x, row_rect.center().y - cnt_galley.size().y * 0.5),
-                            cnt_galley,
-                            if is_selected { fg } else { tokens.text_muted },
-                        );
+    let (combo, clear_clicked) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let combo = ui
+                .scope(|ui| {
+                    let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
+                    let visuals = &mut ui.style_mut().visuals;
+                    visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
+                    visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
+                    super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
+                        .width(combo_w)
+                        .height(tokens.metrics.min_hit_target_pt)
+                        .enabled(enabled)
+                        .accessible_name(active_label.clone())
+                        .show_ui(ui, |popup_ui| {
+                            let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+                            let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
+                            let gap = tokens.metrics.space_sm;
+                            let pad_x = tokens.metrics.space_md;
+                            let row_h = tokens.metrics.min_hit_target_pt;
+                            let mut max_w = (combo_w - tokens.metrics.space_sm).max(80.0);
+                            let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
+                            for chip in NavigatorKindChip::ALL {
+                                let lbl = chip.label(locale).to_owned();
+                                let count_str = format!("({})", section_count_for_chip(app, chip));
+                                let lbl_w = popup_ui.painter().layout_no_wrap(lbl.clone(), row_font.clone(), tokens.text_primary).size().x;
+                                let cnt_w = popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), tokens.text_muted).size().x;
+                                max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
+                                rows.push((chip, lbl, count_str));
+                            }
+                            let row_w = max_w.ceil().min(popup_ui.max_rect().width().max(combo_w));
+                            for (chip, lbl, count_str) in rows {
+                                let is_selected = state.kind_chip == chip;
+                                let (row_rect, row_resp) =
+                                    popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() });
+                                super::widgets::paint_hover_row(
+                                    popup_ui,
+                                    row_rect,
+                                    CornerRadius::same(tokens.metrics.radius_md),
+                                    row_resp.hovered(),
+                                    is_selected,
+                                    tokens,
+                                );
+                                let fg = if !enabled {
+                                    tokens.text_disabled
+                                } else if is_selected {
+                                    tokens.selected_accent_text()
+                                } else {
+                                    tokens.text_primary
+                                };
+                                let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
+                                let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+                                let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
+                                let icon_pal = IconPalette::toolbar_solid(tokens, icon_ink, enabled, false);
+                                let icon_rect = Rect::from_min_size(
+                                    Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5),
+                                    Vec2::splat(ICON_TEXT_PT),
+                                );
+                                paint_icon_with_palette(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_pal);
+                                let text_x = icon_rect.right() + gap;
+                                let cnt_galley = popup_ui.painter().layout_no_wrap(
+                                    count_str.clone(),
+                                    row_font.clone(),
+                                    if is_selected { fg } else { tokens.text_muted },
+                                );
+                                let lbl_max_w = (row_rect.right() - pad_x - cnt_galley.size().x - gap - text_x).max(20.0);
+                                let (lbl_galley, elided) =
+                                    crate::egui_shell::ui_kit::elided_galley(popup_ui.painter(), &lbl, row_font.clone(), fg, lbl_max_w, false);
+                                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
+                                    lbl_galley,
+                                    fg,
+                                );
+                                popup_ui.painter().galley(
+                                    Pos2::new(row_rect.right() - pad_x - cnt_galley.size().x, row_rect.center().y - cnt_galley.size().y * 0.5),
+                                    cnt_galley,
+                                    if is_selected { fg } else { tokens.text_muted },
+                                );
 
-                        let full_item_lbl = format!("{lbl} {count_str}");
-                        let a11y = full_item_lbl.clone();
-                        row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y.clone()));
-                        meta.record_response(
-                            popup_ui,
-                            &row_resp,
-                            FrameInspectEntryInput {
-                                widget_id: chip.widget_id(),
-                                role: "menuitem",
-                                label: &full_item_lbl,
-                                command_id: None,
-                                value: Some(json!({ "selected": is_selected, "kind": chip.widget_id() })),
-                                enabled,
-                                disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
-                                z_layer: ZLayer::DropdownMenu,
-                                ellipsized: elided,
-                                full_label: elided.then_some(full_item_lbl.as_str()),
-                            },
-                        );
-                        if row_resp.clicked() && enabled {
-                            chosen_chip = Some(chip);
-                        }
-                    }
+                                let full_item_lbl = format!("{lbl} {count_str}");
+                                let a11y = full_item_lbl.clone();
+                                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y.clone()));
+                                meta.record_response(
+                                    popup_ui,
+                                    &row_resp,
+                                    FrameInspectEntryInput {
+                                        widget_id: chip.widget_id(),
+                                        role: "menuitem",
+                                        label: &full_item_lbl,
+                                        command_id: None,
+                                        value: Some(json!({ "selected": is_selected, "kind": chip.widget_id() })),
+                                        enabled,
+                                        disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
+                                        z_layer: ZLayer::DropdownMenu,
+                                        ellipsized: elided,
+                                        full_label: elided.then_some(full_item_lbl.as_str()),
+                                    },
+                                );
+                                if row_resp.clicked() && enabled {
+                                    chosen_chip = Some(chip);
+                                }
+                            }
+                        })
                 })
+                .inner;
+
+            // Always-visible 1-click button to return to `All sheets` (#38).
+            let is_filtered = state.kind_chip != NavigatorKindChip::All;
+            let clear_enabled = enabled && is_filtered;
+            let clear_reason = if !enabled {
+                Some(tr(locale, "tooltip.disabled.close_dialog"))
+            } else if !is_filtered {
+                Some("Already showing all sheets")
+            } else {
+                None
+            };
+            let (_, clear_alloc) = ui.allocate_exact_size(Vec2::splat(clear_btn_sz), if clear_enabled { Sense::click() } else { Sense::hover() });
+            let clear_resp = crate::egui_shell::ui_kit::paint_icon_button_state(
+                ui,
+                clear_alloc,
+                IconId::SquaresFour,
+                "All sheets",
+                "Show all sheets",
+                false,
+                clear_enabled,
+            );
+            let clear_resp = if let Some(reason) = clear_reason { clear_resp.on_disabled_hover_text(reason) } else { clear_resp };
+            meta.record_response(
+                ui,
+                &clear_resp,
+                FrameInspectEntryInput {
+                    widget_id: "nav.kind_filter.all",
+                    role: "button",
+                    label: "All sheets",
+                    command_id: None,
+                    value: Some(json!({ "active": !is_filtered })),
+                    enabled: clear_enabled,
+                    disabled_reason: clear_reason,
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+            (combo, clear_resp.clicked() && clear_enabled)
         })
         .inner;
 
-    if let Some(chip) = chosen_chip {
+    if clear_clicked {
+        state.kind_chip = NavigatorKindChip::All;
+    } else if let Some(chip) = chosen_chip {
         state.kind_chip = chip;
     }
     meta.record_response(

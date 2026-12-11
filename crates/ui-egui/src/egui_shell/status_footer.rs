@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::UiApp;
 use crate::egui_shell::canvas_view::CanvasHoverReadout;
 use crate::egui_shell::icons::{
-    ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at, sheet_section_icon,
+    ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at,
 };
 use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
 use crate::egui_shell::{
@@ -68,20 +68,22 @@ impl QuickStatsSummary {
         }
         let mut parts = Vec::with_capacity(7);
         parts.push(format!("N={}", self.n));
-        if let Some(mean) = self.mean {
-            parts.push(format!("Mean={}", format_compact_stat(mean)));
-        }
-        if let Some(sd) = self.sd {
-            parts.push(format!("SD={}", format_compact_stat(sd)));
-        }
-        if let Some(sem) = self.sem {
-            parts.push(format!("SEM={}", format_compact_stat(sem)));
-        }
-        if let Some(med) = self.median {
-            parts.push(format!("Median={}", format_compact_stat(med)));
-        }
-        if let Some(range) = self.range {
-            parts.push(format!("Range={}", format_compact_stat(range)));
+        if self.n > 1 {
+            if let Some(mean) = self.mean {
+                parts.push(format!("Mean={}", format_compact_stat(mean)));
+            }
+            if let Some(sd) = self.sd {
+                parts.push(format!("SD={}", format_compact_stat(sd)));
+            }
+            if let Some(sem) = self.sem {
+                parts.push(format!("SEM={}", format_compact_stat(sem)));
+            }
+            if let Some(med) = self.median {
+                parts.push(format!("Median={}", format_compact_stat(med)));
+            }
+            if let Some(range) = self.range {
+                parts.push(format!("Range={}", format_compact_stat(range)));
+            }
         }
         if self.excluded_count > 0 {
             parts.push(format!("Excl={}", self.excluded_count));
@@ -100,11 +102,13 @@ impl QuickStatsSummary {
         }
         let mut parts = Vec::with_capacity(3);
         parts.push(format!("N={}", self.n));
-        if let Some(mean) = self.mean {
-            parts.push(format!("Mean={}", format_compact_stat(mean)));
-        }
-        if let Some(sd) = self.sd {
-            parts.push(format!("SD={}", format_compact_stat(sd)));
+        if self.n > 1 {
+            if let Some(mean) = self.mean {
+                parts.push(format!("Mean={}", format_compact_stat(mean)));
+            }
+            if let Some(sd) = self.sd {
+                parts.push(format!("SD={}", format_compact_stat(sd)));
+            }
         }
         parts.join(" · ")
     }
@@ -988,8 +992,9 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
         }
     });
 
+    let effective_disabled_reason = if !enabled { disabled_reason.or(Some("Close the open dialog first")) } else { None };
     let resp = if !enabled {
-        if let Some(reason) = disabled_reason { resp.on_disabled_hover_text(reason) } else { resp }
+        if let Some(reason) = effective_disabled_reason { resp.on_disabled_hover_text(reason) } else { resp }
     } else if ellipsized {
         resp.on_hover_text(resolved_label)
     } else if !tooltip.is_empty() && tooltip != resolved_label {
@@ -1009,7 +1014,7 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
                 command_id,
                 value: is_toggle_chip.then_some(serde_json::json!(selected)),
                 enabled,
-                disabled_reason: (!enabled).then_some(disabled_reason).flatten(),
+                disabled_reason: effective_disabled_reason,
                 z_layer: ZLayer::Workspace,
                 ellipsized,
                 full_label: ellipsized.then_some(resolved_label),
@@ -1063,12 +1068,15 @@ fn draw_footer_divider(ui: &mut egui::Ui, tokens: &Tokens) {
 }
 
 fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v: FooterChipVisuals<'_>) {
+    let is_fit_btn = v.widget_id == "status.zoom.fit";
     let bg = if !v.enabled {
         Color32::TRANSPARENT
     } else if resp.is_pointer_button_down_on() || v.selected {
         tokens.active_bg
     } else if resp.hovered() {
         tokens.hover_bg
+    } else if is_fit_btn {
+        tokens.button_bg
     } else {
         Color32::TRANSPARENT
     };
@@ -1078,6 +1086,9 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
     } else if is_hc && v.enabled && (v.selected || resp.hovered()) {
         let stroke = super::ui_kit::control_stroke(tokens, true, v.selected, resp.hovered());
         if v.selected { Stroke::new(stroke.width, v.accent_override.unwrap_or(tokens.accent)) } else { stroke }
+    } else if is_fit_btn && v.enabled {
+        let col = if v.selected || resp.hovered() { tokens.accent } else { tokens.button_border };
+        Stroke::new(tokens.metrics.stroke_thin_pt, col)
     } else {
         Stroke::NONE
     };
@@ -1302,7 +1313,6 @@ struct FooterPopoverData<'a> {
 #[derive(Debug, Clone, Copy)]
 struct FooterKindDef {
     section: SheetSection,
-    widget_id: &'static str,
     menu_item_id: &'static str,
     short_label: &'static str,
     full_label_key: &'static str,
@@ -1311,35 +1321,30 @@ struct FooterKindDef {
 const FOOTER_KIND_DEFS: [FooterKindDef; 5] = [
     FooterKindDef {
         section: SheetSection::Data,
-        widget_id: "status.kind.data",
         menu_item_id: "status.kind.menu.data",
         short_label: "Data",
         full_label_key: "nav.data_tables",
     },
     FooterKindDef {
         section: SheetSection::Info,
-        widget_id: "status.kind.info",
         menu_item_id: "status.kind.menu.info",
         short_label: "Info",
         full_label_key: "nav.info",
     },
     FooterKindDef {
         section: SheetSection::Analyses,
-        widget_id: "status.kind.results",
         menu_item_id: "status.kind.menu.results",
         short_label: "Results",
         full_label_key: "nav.results",
     },
     FooterKindDef {
         section: SheetSection::Graphs,
-        widget_id: "status.kind.graphs",
         menu_item_id: "status.kind.menu.graphs",
         short_label: "Graphs",
         full_label_key: "nav.graphs",
     },
     FooterKindDef {
         section: SheetSection::Layouts,
-        widget_id: "status.kind.layouts",
         menu_item_id: "status.kind.menu.layouts",
         short_label: "Layouts",
         full_label_key: "nav.layouts",
@@ -1355,16 +1360,6 @@ const PREVIEW_FILTER_DEFS: [(CanvasPreviewFilter, &str, &str, &str); 5] = [
 ];
 
 const ZOOM_PRESET_PERCENTS: [u32; 6] = [50, 75, 100, 125, 150, 200];
-
-const KIND_CHIP_MAX_W: f32 = 76.0;
-
-fn footer_kind_label(def: FooterKindDef, locale: &str) -> String {
-    if def.section == SheetSection::Data && locale.starts_with("en") {
-        String::from(def.short_label)
-    } else {
-        tr_or_fallback(locale, def.full_label_key, def.short_label).to_owned()
-    }
-}
 
 fn preview_filter_short_label(filter: CanvasPreviewFilter) -> &'static str {
     match filter {
@@ -1422,25 +1417,11 @@ struct FooterCollapseInputs {
     eff_w: f32,
     show_rulers: bool,
     show_zoom: bool,
+    show_preview_filter: bool,
     has_quick_stats: bool,
     has_link: bool,
     is_graph_or_layout: bool,
-    kind_buttons_eff_w: f32,
     preview_label_eff_w: f32,
-}
-
-fn measure_kind_buttons_eff_w(ui: &egui::Ui, tokens: &Tokens) -> f32 {
-    let s = footer_ui_scale(tokens);
-    let font_id = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let icon_reserve = ICON_BADGE_PT * s.min(1.5) + tokens.metrics.space_xs;
-    let mut sum_eff = 0.0_f32;
-    for def in FOOTER_KIND_DEFS {
-        let label = footer_kind_label(def, tokens.locale);
-        let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label, font_id.clone(), tokens.text_primary).size().x);
-        let chip_eff_w = ((icon_reserve + text_w) / s + 12.0).clamp_or_lo(40.0, KIND_CHIP_MAX_W);
-        sum_eff += chip_eff_w + 4.0;
-    }
-    sum_eff
 }
 
 fn measure_preview_label_eff_w(ui: &egui::Ui, tokens: &Tokens, filter: CanvasPreviewFilter) -> f32 {
@@ -1457,7 +1438,6 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
     if !state.hide_gallery {
         left += 28.0;
     }
-    left += if state.collapse_kind_buttons { 88.0 } else { inp.kind_buttons_eff_w };
     left += 9.0; // divider before sheet switcher
     left += if state.truncate_sheet_selector { 72.0 } else { 144.0 };
     if inp.has_link {
@@ -1478,30 +1458,36 @@ fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterCollapseInputs)
 
     let mut right = 0.0_f32;
     if inp.show_zoom {
-        right += if state.zoom_menu_only { 90.0 } else { 146.0 };
+        right += if state.zoom_menu_only { 100.0 } else { 158.0 };
     }
-    let has_view_toggles = (inp.show_rulers && !state.hide_rulers) || !matches!(state.preview_filter, PreviewFilterCollapse::Hidden);
+    let show_preview = inp.show_preview_filter && !matches!(state.preview_filter, PreviewFilterCollapse::Hidden);
+    let has_view_toggles = (inp.show_rulers && !state.hide_rulers) || show_preview;
     if inp.show_zoom && has_view_toggles {
         right += 9.0;
     }
     if inp.show_rulers && !state.hide_rulers {
         right += 74.0;
     }
-    right += match state.preview_filter {
-        PreviewFilterCollapse::IconAndLabel => inp.preview_label_eff_w + 4.0,
-        PreviewFilterCollapse::IconOnly => 28.0,
-        PreviewFilterCollapse::Hidden => 0.0,
-    };
+    if show_preview {
+        right += match state.preview_filter {
+            PreviewFilterCollapse::IconAndLabel => inp.preview_label_eff_w + 4.0,
+            PreviewFilterCollapse::IconOnly => 28.0,
+            PreviewFilterCollapse::Hidden => 0.0,
+        };
+    }
 
     left + center + right
 }
 
 /// Deterministic width-collapse cascade (`R31.4`):
 /// `Rulers (hide)` -> `Preview filter (icon-only -> hide)` -> `Quick-Stats (n · Mean · SD -> n)`
-/// -> `Kind buttons merge into one kind dropdown` -> `Gallery (hide)`
-/// -> `Zoom shrinks to Fit/% menu only` -> `Sheet selector truncates to minimum width`.
+/// -> `Gallery (hide)` -> `Zoom shrinks to Fit/% menu only` -> `Sheet selector truncates to minimum width`.
 fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseState {
-    let mut state = FooterCollapseState::default();
+    let mut state = FooterCollapseState {
+        collapse_kind_buttons: true,
+        preview_filter: if inp.show_preview_filter { PreviewFilterCollapse::IconAndLabel } else { PreviewFilterCollapse::Hidden },
+        ..FooterCollapseState::default()
+    };
     if required_footer_eff_w(state, inp) <= inp.eff_w {
         return state;
     }
@@ -1511,13 +1497,15 @@ fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseStat
             return state;
         }
     }
-    state.preview_filter = PreviewFilterCollapse::IconOnly;
-    if required_footer_eff_w(state, inp) <= inp.eff_w {
-        return state;
-    }
-    state.preview_filter = PreviewFilterCollapse::Hidden;
-    if required_footer_eff_w(state, inp) <= inp.eff_w {
-        return state;
+    if inp.show_preview_filter {
+        state.preview_filter = PreviewFilterCollapse::IconOnly;
+        if required_footer_eff_w(state, inp) <= inp.eff_w {
+            return state;
+        }
+        state.preview_filter = PreviewFilterCollapse::Hidden;
+        if required_footer_eff_w(state, inp) <= inp.eff_w {
+            return state;
+        }
     }
     if inp.has_quick_stats {
         state.quick_stats = QuickStatsVerbosity::Medium;
@@ -1528,10 +1516,6 @@ fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseStat
         if required_footer_eff_w(state, inp) <= inp.eff_w {
             return state;
         }
-    }
-    state.collapse_kind_buttons = true;
-    if required_footer_eff_w(state, inp) <= inp.eff_w {
-        return state;
     }
     state.hide_gallery = true;
     if required_footer_eff_w(state, inp) <= inp.eff_w {
@@ -1682,82 +1666,10 @@ fn render_footer_navigation_cluster(
         }
     }
 
-    // 4. Five sheet-kind buttons (or collapsed kind dropdown)
-    draw_footer_divider(ui, ctx_in.tokens);
-    let mut kind_menu_anchor = None;
-    if !collapse.collapse_kind_buttons {
-        views.status_footer.kind_menu_open = false;
-        for def in FOOTER_KIND_DEFS {
-            let target_sheet = resolve_kind_target_sheet(doc, views, def.section);
-            let lbl = footer_kind_label(def, locale);
-            let full_tip = tr_or_fallback(locale, def.full_label_key, def.short_label);
-            let selected = active_section == Some(def.section);
-            let resp = draw_footer_chip(
-                ui,
-                ctx_in.tokens,
-                FooterChipSpec {
-                    label: &lbl,
-                    icon: Some(sheet_section_icon(def.section)),
-                    a11y_label: None,
-                    tooltip: full_tip,
-                    max_w: KIND_CHIP_MAX_W,
-                    min_w: 40.0,
-                    monospace: false,
-                    selected,
-                    enabled: ctx_in.enabled && target_sheet.is_some(),
-                    accent_override: None,
-                    widget_id: def.widget_id,
-                    role: "button",
-                    command_id: Some("sheet.select"),
-                    disabled_reason: target_sheet.is_none().then_some("no sheets of this kind"),
-                },
-                meta,
-            );
-            if resp.clicked()
-                && let Some(ref target_id) = target_sheet
-            {
-                emit_select_sheet_from_footer(gallery_open, target_id, intents);
-            }
-        }
-    } else {
-        let any_sheet = doc_has_any_sheet(doc);
-        let active_def = active_section.and_then(|sec| FOOTER_KIND_DEFS.iter().find(|d| d.section == sec));
-        let kind_lbl = match active_def {
-            Some(def) => format!("{} ▾", footer_kind_label(*def, locale)),
-            None => String::from("Kind ▾"),
-        };
-        let kind_icon = active_section.map(sheet_section_icon).unwrap_or(IconId::Folder);
-        let km_lbl = if collapse.ultra_narrow { String::new() } else { kind_lbl };
-        let km_resp = draw_footer_chip(
-            ui,
-            ctx_in.tokens,
-            FooterChipSpec {
-                label: &km_lbl,
-                icon: Some(kind_icon),
-                a11y_label: Some("Switch sheet kind"),
-                tooltip: "Switch sheet kind",
-                max_w: if collapse.ultra_narrow { 24.0 } else { 88.0 },
-                min_w: if collapse.ultra_narrow { 24.0 } else { 56.0 },
-                monospace: false,
-                selected: views.status_footer.kind_menu_open,
-                enabled: ctx_in.enabled && any_sheet,
-                accent_override: None,
-                widget_id: "status.kind.menu",
-                role: "button",
-                command_id: None,
-                disabled_reason: (!any_sheet).then_some("project has no sheets"),
-            },
-            meta,
-        );
-        kind_menu_anchor = Some(km_resp.rect);
-        if km_resp.clicked() {
-            let next = !views.status_footer.kind_menu_open;
-            close_all_footer_popovers(&mut views.status_footer);
-            views.status_footer.kind_menu_open = next;
-        }
-    }
-
-    // 5. Permanent Sheet selector dropdown (always shown)
+    // 4. Permanent Sheet selector dropdown (always shown; 5 redundant kind buttons removed per #6 Option A)
+    views.status_footer.kind_menu_open = false;
+    let kind_menu_anchor = None;
+    let _ = (active_section, locale);
     draw_footer_divider(ui, ctx_in.tokens);
     let active_label = if gallery_open {
         String::from("Gallery ▾")
@@ -1987,6 +1899,7 @@ fn render_footer_trailing_controls(
         // Rendered in right_to_left order: `Fit`, `+`, `% menu`, `−` => visual left-to-right: `−`, `% menu`, `+`, `Fit`.
         if flags.show_zoom && flags.gallery_open {
             let cur_w = views.center_stage.gallery_zoom_pt.clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
+            ui.add_space(4.0);
             if !flags.collapse.ultra_narrow
                 && draw_footer_chip(
                     ui,
@@ -1996,8 +1909,8 @@ fn render_footer_trailing_controls(
                         icon: None,
                         a11y_label: None,
                         tooltip: tr_or_fallback(&app.locale, "status.gallery.zoom_fit.tip", "Fit gallery cards to stage width"),
-                        max_w: 36.0,
-                        min_w: 28.0,
+                        max_w: 44.0,
+                        min_w: 36.0,
                         monospace: false,
                         selected: false,
                         enabled: ctx_in.enabled,
@@ -2101,6 +2014,7 @@ fn render_footer_trailing_controls(
             let zoom = focused_view.manual_zoom;
             let eff_scale = f64::from(focused_view.last_effective_scale.max(0.05));
 
+            ui.add_space(4.0);
             if !flags.collapse.ultra_narrow
                 && draw_footer_chip(
                     ui,
@@ -2110,8 +2024,8 @@ fn render_footer_trailing_controls(
                         icon: None,
                         a11y_label: None,
                         tooltip: "Fit canvas to viewport (ui.zoom.fitSheet)",
-                        max_w: 34.0,
-                        min_w: 26.0,
+                        max_w: 44.0,
+                        min_w: 36.0,
                         monospace: false,
                         selected: flags.fit_zoom_active,
                         enabled: ctx_in.enabled,
@@ -2248,8 +2162,9 @@ fn render_footer_trailing_controls(
             }
         }
 
-        // 8. Preview filter (`ui.previewFilter.set` — CVD / Grayscale Print)
-        if flags.collapse.preview_filter != PreviewFilterCollapse::Hidden {
+        // 8. Preview filter (`ui.previewFilter.set` — shown only while a non-Normal simulation filter is active, per #49)
+        let show_active_preview = app.preview_filter != CanvasPreviewFilter::Normal || views.status_footer.preview_filter_open;
+        if show_active_preview && flags.collapse.preview_filter != PreviewFilterCollapse::Hidden {
             let filter = app.preview_filter;
             let short_lbl = preview_filter_short_label(filter);
             let is_icon_only = flags.collapse.preview_filter == PreviewFilterCollapse::IconOnly;
@@ -2647,16 +2562,16 @@ pub fn render_status_footer(
             let total_w = ui.available_width().max(80.0);
             let s = footer_ui_scale(ctx_in.tokens);
             let eff_w = (total_w / s).max(80.0);
-            let kind_buttons_eff_w = measure_kind_buttons_eff_w(ui, ctx_in.tokens);
+            let show_preview_filter = app.preview_filter != CanvasPreviewFilter::Normal || views.status_footer.preview_filter_open;
             let preview_label_eff_w = measure_preview_label_eff_w(ui, ctx_in.tokens, app.preview_filter);
             let collapse_inputs = FooterCollapseInputs {
                 eff_w,
                 show_rulers,
                 show_zoom,
+                show_preview_filter,
                 has_quick_stats,
                 has_link,
                 is_graph_or_layout,
-                kind_buttons_eff_w,
                 preview_label_eff_w,
             };
             let collapse = solve_footer_collapse_state(&collapse_inputs);
@@ -2998,5 +2913,18 @@ mod tests {
         assert!(large.mean.is_some_and(|m| m.is_finite()), "mean={:?}", large.mean);
         assert!(large.sd.is_some_and(|s| s.is_finite() && s > 0.0), "sd={:?}", large.sd);
         assert!(large.sem.is_some_and(|s| s.is_finite() && s > 0.0), "sem={:?}", large.sem);
+    }
+
+    #[test]
+    fn quick_stats_single_cell_hides_mean_median_range_noise() {
+        use curvebook_doc::Cell;
+
+        let mut scratch = Vec::new();
+        let mut acc = StatsAccum::new(&mut scratch, 4);
+        acc.push_cell(&Cell::number(42.5));
+        let single = acc.finalize(1, false);
+        assert_eq!(single.n, 1);
+        assert_eq!(single.format_telemetry("en"), "N=1");
+        assert_eq!(single.format_medium_telemetry("en"), "N=1");
     }
 }

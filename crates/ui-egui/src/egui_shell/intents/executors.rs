@@ -24,7 +24,38 @@ use super::{UiIntent, UiIntentOutcome};
 use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
 
-fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, _select_mode_is_family: bool) {
+fn created_sheet_id_from_outcome(command_id: &str, payload: &serde_json::Value) -> Option<SheetId> {
+    let creates_sheet = matches!(
+        command_id,
+        "analysis.run"
+            | "graph.create"
+            | "sheet.createData"
+            | "sheet.createLayout"
+            | "sheet.createInfo"
+            | "sheet.duplicate"
+            | "sheet.duplicateFamily"
+    ) || command_id.starts_with("transform.")
+        || command_id.starts_with("simulate.");
+    if !creates_sheet {
+        return None;
+    }
+    for key in ["result_sheet_id", "graph_sheet_id", "output_sheet_id", "new_sheet_id", "sheet_id"] {
+        if let Some(id_str) = payload.get(key).and_then(serde_json::Value::as_str)
+            && !id_str.trim().is_empty()
+        {
+            return Some(SheetId::new(id_str));
+        }
+    }
+    None
+}
+
+fn finish_engine_intent_side_effects(
+    app: &mut UiApp,
+    command_id: &str,
+    outcome: &curvebook_engine::CommandOutcome,
+    prev_active_id: Option<&SheetId>,
+    _select_mode_is_family: bool,
+) {
     if matches!(command_id, "edit.undo" | "edit.redo" | "sheet.select") {
         crate::interaction::clear_inspector_axis_buffers(app);
     }
@@ -37,6 +68,31 @@ fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_act
     } else if command_id == "sheet.delete" {
         let doc = app.session.document().clone();
         app.split.sync_pin_invariants(&doc);
+    } else if let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)
+        && app.session.document().sheet_section(&created_id).is_some()
+    {
+        // Always navigate straight to a newly generated Result, Graph, Transform, or Simulated sheet (#39).
+        if app.session.document().active_sheet_id.as_ref() != Some(&created_id) {
+            let _ = app.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": created_id.as_str() }));
+        }
+        if app.split.enabled && prev_active_id != Some(&created_id) {
+            let prev_in_primary = prev_active_id.is_some() && app.split.primary_sheet_id.as_ref() == prev_active_id;
+            let prev_in_secondary = prev_active_id.is_some() && app.split.secondary_sheet_id.as_ref() == prev_active_id;
+            if prev_in_primary {
+                app.split.secondary_sheet_id = Some(created_id.clone());
+                app.egui_views.center_stage.focused_split_pane = super::super::center_stage::SplitPaneSlot::Secondary;
+            } else if prev_in_secondary {
+                app.split.primary_sheet_id = Some(created_id.clone());
+                app.egui_views.center_stage.focused_split_pane = super::super::center_stage::SplitPaneSlot::Primary;
+            } else {
+                app.sync_split_after_sheet_select(prev_active_id);
+            }
+        }
+        app.nav.gallery.open = false;
+        app.nav.welcome.open = false;
+        app.egui_views.launcher_open = false;
+        let doc = app.session.document().clone();
+        app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc, &created_id, false);
     }
 }
 
@@ -94,7 +150,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
                 curvebook_engine::EngineCommand::SheetSelect(ref p) if p.mode.as_deref() == Some("family")
             );
             let outcome = app.execute_typed(*cmd)?;
-            finish_engine_intent_side_effects(app, &command_id, prev_active_id.as_ref(), select_mode_is_family);
+            finish_engine_intent_side_effects(app, &command_id, &outcome, prev_active_id.as_ref(), select_mode_is_family);
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommand { command_id, mut params } => {
@@ -119,7 +175,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             let prev_active_id = app.session.document().active_sheet_id.clone();
             let select_mode_is_family = command_id == "sheet.select" && params.get("mode").and_then(serde_json::Value::as_str) == Some("family");
             let outcome = app.execute_session_ui_cmd(&command_id, params)?;
-            finish_engine_intent_side_effects(app, &command_id, prev_active_id.as_ref(), select_mode_is_family);
+            finish_engine_intent_side_effects(app, &command_id, &outcome, prev_active_id.as_ref(), select_mode_is_family);
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommandGroup { commands } => {
@@ -285,18 +341,13 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
         }
         UiIntent::RequestDeleteSheet { sheet_id } => {
             let doc = app.session.document();
-            if let Some((plan, confirm)) =
+            // Always confirm sheet deletion (including leaf sheets) to prevent single-click data loss (#18).
+            if let Some((_, confirm)) =
                 super::super::leading_dock::build_delete_confirm_state(doc, std::slice::from_ref(&sheet_id), app.mutation_seq(), &app.locale)
-                && (!plan.deleted_dependents.is_empty() || !plan.affected_surviving.is_empty())
             {
                 app.egui_views.leading_dock.delete_confirm = Some(confirm);
-                Ok(UiIntentOutcome::ShellUpdated)
-            } else {
-                let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": sheet_id.as_str(), "cascade": true }))?;
-                let doc = app.session.document().clone();
-                app.split.sync_pin_invariants(&doc);
-                Ok(UiIntentOutcome::Engine { command_id: String::from("sheet.delete"), outcome })
             }
+            Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::ClearHookPickerSearch => {
             app.canvas_dialogs.hook_picker.search_query.clear();
