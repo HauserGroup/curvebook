@@ -1,6 +1,6 @@
 # Implementation Plan: Adopting CurveBook's Statistical Philosophy (`SP1`–`SP11`) (draft)
 
-> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA28`, `SPD1`–`SPD16`, and decisions 1–14 in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md)). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
+> **Draft implementation plan.** Captures the phased execution strategy for adopting [`statistical-philosophy.md`](statistical-philosophy.md) (`SP1`–`SP11`, `SPA1`–`SPA28`, `SPD1`–`SPD16`, and decisions 1–15 in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md)). Not active roadmap policy until approved and placed into [`ROADMAP.md`](ROADMAP.md).
 
 ## Goal Description
 
@@ -70,7 +70,7 @@ flowchart LR
 
 ### Phase 2 — Schema v13 Guard & New-Analysis Defaults (5 scoped PRs)
 
-#### PR 2.1: Schema v13 Backward-Reproducibility Guard (`SP4.3`, `SP8.1`)
+#### PR 2.1: Schema v13 Backward-Reproducibility Guard (`SP4.3`, `SP8.1`, decision 15)
 - **`crates/doc/src/error.rs`, `crates/doc/src/schema.rs`, migration path:** Bump `CURRENT_SCHEMA_VERSION` from `12` to `13`. On load of `schema_version <= 12`, explicitly populate `OrdinaryAnova`, `MultiplicityMethod::None`, `ErrorBarMetric::Sd`, and `TwoGroupMethod::UnpairedT` wherever omitted. Remove `skip_serializing_if = "is_default"` on statistical method, multiplicity, error-bar, and resampling-seed fields so v13+ files record the executed specification explicitly. Verify both `SP8.1` boundaries separately: **reopening** preserves exact stored results across versions, and **rerunning** reproduces identical outputs deterministically within a release. Regenerate JSON schemas.
 
 #### PR 2.2: Welch's *t* & Welch's ANOVA Defaults (`SPD14` — `SP4.2`, decisions 1, 11, 14)
@@ -79,7 +79,7 @@ flowchart LR
 #### PR 2.3: Post-Hoc FWER Multiplicity Defaults (`SPD15` — `SP8.4`, decisions 6, 12)
 - **`crates/doc/src/analysis/multiplicity.rs`, `crates/ui-egui`, `crates/stats/src/anova/`:** Default new post-hoc families to `GamesHowell` (Welch ANOVA, labelled as approximate FWER control, especially at *n* < 6; Games & Howell, 1976), `TukeyHsd` all-pairs / `Dunnett` vs-control (ordinary ANOVA), and `HolmBonferroni` (general families), keeping `None` (labelled + expected false positives) and `BenjaminiHochbergFdr` (*q* values) one choice away and carrying the stated FWER rationale (decision 12; Bender & Lange, 2001).
 
-#### PR 2.4: Group Graph Default Error Bar (`SPD13` — `SP2`, decisions 8, 9)
+#### PR 2.4: Group Graph Default Error Bar (`SPD13` — `SP2.2`, decisions 8, 9)
 - **`crates/doc/src/graph.rs`, `crates/chart/src/column_grouped/`, `docs/figure-design.md`:** Change new-graph default in `default_gdo_for_archetype` from `ErrorBarMetric::Sd` to `ErrorBarMetric::ConfidenceInterval95` overlaid on individual points. For the **default** new-graph view only (never overriding explicit user-selected bars or altering saved figures), render individual points + mean/median mark with no error bar when a group has `n <= 3` (presentation threshold). Update `figure-design.md` `F4.1` and chart-suite golden tests.
 
 #### PR 2.5: Explicit Equivalence Bounds (`SPD9` — `SP3.5`)

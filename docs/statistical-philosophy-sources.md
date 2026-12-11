@@ -6,11 +6,11 @@ This file records which passage of each source the Statistical Philosophy rests 
 
 ## Maintaining these files
 
-- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements (`SP1`–`SP11`), deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–14), CurveBook's own thresholds, and unplaced ideas reported during triage.
+- **Two-file split:** [`statistical-philosophy.md`](statistical-philosophy.md) holds vision, foundations, positions and requirements (`SP1`–`SP11`), deviations (`SPD*`), references, and the practices lookup appendix (`SPA*`). This file holds maintenance rules, versions read, page-level claim locators (`stated`, `figure`, or `ours`), the decision log (decisions 1–15), CurveBook's own thresholds, and unplaced ideas reported during triage.
 - **Strength:** **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174, as in [`design-language.md`](design-language.md#how-to-read-this-spec).
 - **Sources first:** Record the passage here before writing the rule or decision it supports. Cite only sources listed as read; page/chapter locators and worked figures live here rather than cluttering the main file (keep main-text citations to at most ~3 key sources per rule).
 - **Triage each paper:** Start with a 2–3 sentence summary, then pick the lightest verdict: (0) adds nothing new (record only in `Versions read`); (1) strengthens an existing rule, decision, or `SPA` entry; (2) adds a rule or `SPA` entry; (3) belongs elsewhere (`figure-design.md`, `interface-design.md`, `ROADMAP.md`, or `docs/reference/`); or (4) adds a foundation. Note whether the paper sharpens, challenges, or extends a position, and wait for maintainer approval before editing.
-- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 15.
+- **One idea per position; never reuse IDs:** Split a position if it approaches ten requirements. Keep retired IDs marked as retired rather than reusing them; future open questions/decisions continue from 16.
 
 **How to read the claim tables.**
 - **Locator** is the page in the version read (journal pagination where there is one), plus the source's own section, figure, or table.
@@ -152,7 +152,7 @@ Written for clinical trials: a confirmatory study is one with a pre-specified ke
 | Decision 6 | p. 344, §3 | In exploratory studies they prefer no adjustment, with "significant" results clearly labelled as exploratory and tested again in confirmatory studies. | stated |
 | Decision 6, decision 10 | — | If users can mark analyses as pre-specified, the multiplicity default could follow from that mark. | ours |
 | SP8.4 | p. 344, §3 | Which tests form a family must be defined first: for example, comparisons with a control as one family and comparisons among the treatments as another, each adjusted separately. | stated |
-| SP8.4 | p. 344, §3 | Whatever the decision, state why and how the analyses were done, and which error rate is controlled. | stated |
+| SP8.6 | p. 344, §3 | Whatever the decision, state why and how the analyses were done, and which error rate is controlled. | stated |
 | §2.1 | p. 344, §3; p. 347, §6 | Data-driven analyses give exploratory results whether or not they are corrected; multiple test procedures cannot protect against the bias of data fishing. | stated |
 
 ## Benjamini et al. (2021), ASA president's task force statement
@@ -233,7 +233,7 @@ A tutorial in physiology on why dividing a response *Y* by a reference variable 
 | SPA19 | p. 214 | Transforming a ratio merely rescales it and does not fix its mathematical flaws. | stated |
 | SPA19, SP3.4 | pp. 216–218, Figs. 4–6 | When group relationships have a non-zero intercept, comparing *Y*/*X* ratios can claim a difference in rate per unit *X* when the true slopes are identical and only the elevations differ, or distort the magnitude when slopes differ. | figure; stated |
 | SP3.4 | pp. 217–218, Fig. 8, Table 4, Eq. 4 | Regression (ANCOVA or Model II regression) models *Y* as a function of *X* directly; even under measurement error in *X* that attenuates OLS slopes, ANCOVA estimates the group difference in slopes nearly as accurately as Model II regression. | stated; figure |
-| SP2 | p. 218, Practical Considerations & note 8 | Before using any ratio, plot *Y* against *X* to check whether the relationship is a straight line through the origin. | stated |
+| SP2.1 | p. 218, Practical Considerations & note 8 | Before using any ratio, plot *Y* against *X* to check whether the relationship is a straight line through the origin. | stated |
 | SPA19, SP3.4 (check) | — | CurveBook already implements one-way ANCOVA (`AnalysisKind::Ancova`, `crates/stats/src/anova/ancova.rs`) with homogeneity-of-slopes test, adjusted marginal means, and residual diagnostics, but has no guidance steering ratio-normalized data to it. | ours |
 
 ## Delacre, Lakens & Leys (2017)
@@ -350,7 +350,7 @@ Monte Carlo study of all-pairs multiple comparisons under unequal *n* and hetero
 | §2.1 | §3.1, pp. 8–10 | Examples: exclusion and coding rules, combining categories, choice of comparison. Each data-dependent choice feels predetermined. | stated |
 | §2.1, vision ("records choices neutrally") | §4.1, p. 11 | The problem implies no cheating, manipulation, or incompetence. | stated |
 | §2.1 | §2.1, p. 4; §4.4, p. 15 | Refining hypotheses in light of the data is reasonable, even good practice. | stated |
-| §2.1, SP8.4, SPA14 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
+| §2.1, SP8.6, SPA14 | §4.3, p. 14 | Analyse all relevant comparisons, not only those that reached significance. | stated |
 | §2.1, decision 10 | §4.3, pp. 13–14; §4.4, p. 15 | Pre-registration; following exploration with a pre-registered replication; separating exploratory from confirmatory analysis. | stated |
 | §2.1, SP3.2, SP5.1, SPA12, SPA13, decisions 1 and 3 | — | Normality-gated test choice, and outlier removal followed by a test, are data-dependent choices of the same kind. | ours (the paper's examples are from social psychology) |
 
@@ -365,7 +365,7 @@ Written for social science and education, where the authors hold that effects ar
 | Decision 6 | §4.2, pp. 18–19 | Simulation of eight groups with small true differences: 7 % of standard comparisons were significant, 63 % of them with the correct sign; with the multilevel model, 0.5 % and 89 %. | figure |
 | Decision 6 | §2.4, p. 6 | False-discovery-rate control suits fields with many truly zero effects, such as gene expression, and less so where effects are rarely exactly zero. | stated |
 | Decision 6 | — | CurveBook has REML mixed models for repeated-measures and nested designs, but no partially pooled estimates for comparing groups were found; the search was not exhaustive. | ours |
-| SP8.4 | §2.5, p. 6 | An informal alternative to correcting: note that among 20 tests at the 0.05 level, about one significant result is expected by chance. | stated |
+| SP8.6 | §2.5, p. 6 | An informal alternative to correcting: note that among 20 tests at the 0.05 level, about one significant result is expected by chance. | stated |
 
 ## Gigerenzer (2018)
 
@@ -520,7 +520,7 @@ The simulation is omics-style screening with up to 10,000 tests; CurveBook's com
 | Decision 6 | p. 356, Fig. 2 | Corrections that control the family-wise error rate (Bonferroni) cut power sharply as the number of tests grows (in the simulation, from 80 % to about 33 % at 10 tests); Holm and Hochberg help mainly below about 20 comparisons with a high effect rate. | stated; figure |
 | Decision 6 | p. 356 | Corrections that control the false discovery rate (Benjamini–Hochberg, Storey) keep more power by accepting a small proportion of false discoveries. | stated |
 | Decision 6 | p. 356 | The choice of correction depends on the tolerance for false positives (their cost against that of false negatives) and on the number of comparisons. | stated |
-| SP8.4 | p. 356 | *P* values adjusted by Benjamini–Hochberg or Storey are q values: a test's q value is the lowest FDR at which it would be called significant. | stated |
+| SP8.6 | p. 356 | *P* values adjusted by Benjamini–Hochberg or Storey are q values: a test's q value is the lowest FDR at which it would be called significant. | stated |
 | SP7.1 | p. 356 | The FDR behind a q value is a property of the whole set of tests with q at or below it, not the probability that a given test is a false positive, which is the local FDR. | stated |
 
 ## Krzywinski & Altman (2014c), "Nonparametric tests"
@@ -596,7 +596,7 @@ A pharmacology review analysing a 6-day cell-culture experiment (control, drug 1
 | SPA18, SP5.1 | p. 299; p. 300; p. 303, rec. 1 | Expressing data as percentage of control collapses the control group's variance to zero, violating ANOVA's equal-variance assumption, distorting relative variability, and obscuring the raw data; if percent of control is displayed for clarity, the analysis should still run on the raw values. | stated |
 | SPA18, SP3.1 | pp. 301–302, Tables 3–4 | In 10,000 Monte Carlo simulations (3 groups × 6 blocks, 1 SD effect), randomized block ANOVA on raw values achieved 58 % power vs 48 % for one-way ANOVA on percent-of-control (and 28 % on raw one-way) when rows were correlated (*r* = 0.5), and 32 % vs 26 % when rows were independent—percent-of-control never beat randomized block ANOVA. | figure; stated |
 | SP3.1, SP3.4 | p. 302; p. 303, recs. 2–3 | When an experiment is designed in blocks (days, plates, animals), always use randomized block ANOVA and ignore the block *P* value: in simulations with true within-block correlation (*r* = 0.5), the block *P* value failed to reject 46 % of the time. | stated; figure |
-| SP2 | p. 300, Figs. 1–2 | Plotting every raw observation connected by experimental run (with control in the centre) conveys far more information than a percent-of-control bar chart in the same space. | stated; figure |
+| SP2.1 | p. 300, Figs. 1–2 | Plotting every raw observation connected by experimental run (with control in the centre) conveys far more information than a percent-of-control bar chart in the same space. | stated; figure |
 | SP8.4 | p. 303 | When comparing treatments against a single control, Dunnett's test controls Type I error with more power than Bonferroni or all-pairs tests by omitting irrelevant treatment-vs-treatment pairs. | stated |
 | SPA18 | — | Extending Lew's zero-variance control finding to one-sample tests against 100 % on control-mean-normalized data: the control mean's own uncertainty is dropped from the test, yielding overly narrow intervals and overly small *P* values. | ours |
 
@@ -619,7 +619,7 @@ Classic BMJ paper contrasting time-point-by-time-point two-sample testing agains
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP2, SPA28 | pp. 231–233, Figs. 2–4, 6 | A curve joining group means at each time point can hide wide individual variation in curve shape and peak timing; plotting individual subject trajectories on shared axes is strongly recommended before summarising. | stated; figure |
+| SP2.4, SPA28 | pp. 231–233, Figs. 2–4, 6 | A curve joining group means at each time point can hide wide individual variation in curve shape and peak timing; plotting individual subject trajectories on shared axes is strongly recommended before summarising. | stated; figure |
 | SPA28 | pp. 231–232 | Running separate two-sample tests at each time point ignores within-subject correlation, produces an artificial "significant / not significant" boundary along a smooth biological trajectory, and inflates the count of significant *P* values as sampling becomes denser. | stated |
 | SP3.4, SPA28 | pp. 232–235, Appendices I–II | In the two-stage summary-measures method, each subject's curve is reduced to 1–3 pre-specified, scientifically relevant summaries (e.g. trapezoidal AUC, overall mean, peak $C_{\max}$, time to peak $T_{\max}$ for peaked curves; linear slope—after a linearising transform if needed—final/change value, or time to threshold for growth curves), and those subject-level summaries are compared across groups; *n* is the number of subjects, not total observations. | stated |
 | SP3.4 | p. 235 | Summary measures handle missing values and unequal observation times across subjects where repeated-measures ANOVA fails, though informative early dropout or widely varying follow-up periods still bias any analysis. | stated |
@@ -631,10 +631,10 @@ Simulation study comparing 12 methods (ML, REML, REML + Kenward–Roger, Bayesia
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP9 | p. 497; pp. 505–506 | REML reduces small-sample downward bias in variance components relative to ML (though it begins to falter around 10 clusters in moderately complex models); uncorrected likelihood intervals are too short with few clusters, and the Kenward–Roger correction largely restores nominal coverage. | stated |
-| SP9 | pp. 511–512 | With few clusters, minor changes in the prior's hyperparameters for variance components change the posterior distribution. | stated |
-| SP9 (check) | — | CurveBook's nested tests (`crates/stats/src/anova/nested.rs`) already fit REML with Kenward–Roger df by default (Satterthwaite selectable), report ICC, flag a zero variance estimate, and name the df method in the methods report. | ours |
-| SP9, §1.3 | — | The paper's smallest design (4 clusters of 7–34 observations, ICC 0.20) is larger than typical bench nested tables (3–6 experimental units per group), so its findings are a guide rather than a guarantee at that size. | ours |
+| SP9.3 | p. 497; pp. 505–506 | REML reduces small-sample downward bias in variance components relative to ML (though it begins to falter around 10 clusters in moderately complex models); uncorrected likelihood intervals are too short with few clusters, and the Kenward–Roger correction largely restores nominal coverage. | stated |
+| SP9.3 | pp. 511–512 | With few clusters, minor changes in the prior's hyperparameters for variance components change the posterior distribution. | stated |
+| SP9.3 (check) | — | CurveBook's nested tests (`crates/stats/src/anova/nested.rs`) already fit REML with Kenward–Roger df by default (Satterthwaite selectable), report ICC, flag a zero variance estimate, and name the df method in the methods report. | ours |
+| SP9.3, §1.3 | — | The paper's smallest design (4 clusters of 7–34 observations, ICC 0.20) is larger than typical bench nested tables (3–6 experimental units per group), so its findings are a guide rather than a guarantee at that size. | ours |
 
 ## Mendeş & Akkartal (2010), small-sample Welch ANOVA
 
@@ -673,7 +673,7 @@ Textbook on linear and nonlinear regression for pharmacology and biology (chapte
 | SP6.1, SP6.8 | Ch. 16–20, 37, 41–42 | Asymptotic Wald CIs are symmetric and parameterization-dependent, so fit log-scale parameters (`logEC50`, `logIC50`, `logKd`, `logKi`, `log k`) to avoid impossible negative bounds (note 10<sup>SE(log EC50)</sup> is a multiplicative factor); profile-likelihood / *F*-test contour and bootstrap CIs capture asymmetry, coupling, and unbounded intervals on scarce data. | stated |
 | SP6.6, SPA23 | Ch. 21–24 | Model comparisons (Extra-SS *F* test for nested models; small-sample AICc for nested or non-nested models) require the exact same data, *Y* scale, and weights; choose *F* test or AICc beforehand, and never use "statistically significant" or "reject" with AICc (report ΔAICc, Akaike weights, and evidence ratios). | stated |
 | SP6.4, SP6.6 | Ch. 26–28, 36 | Test a parameter against a constant (e.g. Hill slope = 1) or compare curves via nested/global model comparison (e.g. sharing nonspecific binding slope *NS* instead of subtracting nonspecific from total) rather than *t* tests on asymptotic SEs or two-way ANOVA (which ignores *X* order). | stated |
-| SP6.4 (caveat) | Ch. 30, 32 | Global fixed-effect pooling across repeated experiments assumes comparable residual scatter and independent within-curve errors; CurveBook keeps mixed-effects / per-experiment random-unit framing (`SPA6`, `SP9`) as the safeguard against treating curves from one experiment as independent units. | ours |
+| SP6.4 (caveat) | Ch. 30, 32 | Global fixed-effect pooling across repeated experiments assumes comparable residual scatter and independent within-curve errors; CurveBook keeps mixed-effects / per-experiment random-unit framing (`SPA6`, `SP9.3`) as the safeguard against treating curves from one experiment as independent units. | ours |
 
 ## Percie du Sert et al. (2020), ARRIVE 2.0
 
@@ -720,7 +720,7 @@ Argues for cognitive and semantic reforms to frequentist reporting—compatibili
 | SP7.1 | pp. 3–4 | A *P* value measures compatibility between the observed data and the test hypothesis together with all background assumptions; an S-value (*s* = −log₂*p*) translates it into bits of refutational information (fair-coin heads in a row) against that combined model, never in support of a hypothesis. | stated |
 | SP7.1 | p. 5, Fig. 1; p. 6, Table 1 | Absolute differences in *P* values near 1 (0.9999 vs 0.90: < 0.15 bits) and near 0 (0.10 vs 0.0001: ~10 bits) mean very different things; *P* = 0.05 is only 4.32 bits (barely more surprising than 4 heads in a row), and *P* = 0.06 vs 0.03 differ by only 1 bit. | stated; figure |
 | SP7.1 | pp. 7–8 | Reading a 95 % CI as a *compatibility interval* (values with *p* > 0.05, *s* < 4.32 bits under the model) avoids mistaking it for a posterior probability; compatibility is weaker than plausibility. | stated |
-| SP9 | p. 6; p. 10 | S-values thwart the inversion fallacy without requiring subjective priors, which can yield widely varying posterior probabilities across analysts even when frequentist results agree. | stated |
+| SP9.1 | p. 6; p. 10 | S-values thwart the inversion fallacy without requiring subjective priors, which can yield widely varying posterior probabilities across analysts even when frequentist results agree. | stated |
 | Decision 7 | p. 10 | Because Wald/normal *P*-value approximations deteriorate below 0.001, S-values above −log₂(0.001) ≈ 10 should be rounded to the nearest integer. | stated |
 | Virtue V5 | pp. 8–9, Figs. 2–3 | Plotting *P*-value or *S*-value functions across candidate parameter values shows smooth gradations of compatibility (and nested CIs at 50 %, 75 %, 95 %, 99 %) rather than a single cutoff; testing multiple values of the same parameter requires no multiplicity adjustment (p. 11). | stated |
 | SP7.1, SP11 (note) | p. 11 | Binary S-value (surprisal) is unrelated to Gelman & Carlin's "Type S error" (wrong sign). | stated |
@@ -768,7 +768,7 @@ An editorial in epidemiology: an argument, without data.
 | Decision 6 | pp. 44–45 | Routine adjustment rests on a "universal null hypothesis" that every association in the data is due to chance, which conflicts with empirical science; outside contrived settings, no adjustment is appropriate. | stated |
 | Decision 6 | p. 44 | As with a screening test, whether adjusting helps depends on how many of the null hypotheses are true: if all are, adjusting may be a good idea; if some are not, it weakens the information about them. | stated |
 | SP8.4 | p. 46 | The "penalty for peeking": the family's boundary is arbitrary, so a comparison of drugs A and B loses importance because a drug C was also studied, and would have kept it had C's data arrived later. | stated |
-| SP8.4 | — | SP8.4's expected count assumes every null hypothesis is true, a premise Rothman rejects; the requirement states that assumption rather than adopting it. | ours |
+| SP8.6 | — | SP8.6's expected count assumes every null hypothesis is true, a premise Rothman rejects; the requirement states that assumption rather than adopting it. | ours |
 
 ## Rouder, Speckman, Sun, Morey & Iverson (2009)
 
@@ -786,11 +786,11 @@ Proposes restricted mean survival time (RMST) and RMST difference as a distribut
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP1.3, SPA25 | pp. 1–2 | The hazard ratio assumes proportional hazards (PH); when PH fails (crossing curves, delayed or waning treatment effects), an "average HR" is uninterpretable and depends on the follow-up period. | stated |
-| SP1.3, SPA25 | p. 13 | Even when PH holds, the HR is a relative-only measure that obscures absolute survival benefit: ASTEC and OE02 had nearly identical log HRs yet a 3.4-fold difference in 5-year RMST difference (0.09 vs. 0.29 years). | figure; stated |
-| SP1.3 | pp. 2–3; p. 11, Table 5 | RMST μ(*t*\*) = ∫<sub>0</sub><sup>*t*\*</sup> *S*(*t*) d*t* and its difference Δ = μ<sub>1</sub>(*t*\*) − μ<sub>0</sub>(*t*\*) require no PH assumption, are expressed in absolute time units, and summarize the whole survival curve up to *t*\* (unlike median survival or a single-timepoint survival difference). | stated |
+| SP1.7, SPA25 | pp. 1–2 | The hazard ratio assumes proportional hazards (PH); when PH fails (crossing curves, delayed or waning treatment effects), an "average HR" is uninterpretable and depends on the follow-up period. | stated |
+| SP1.7, SPA25 | p. 13 | Even when PH holds, the HR is a relative-only measure that obscures absolute survival benefit: ASTEC and OE02 had nearly identical log HRs yet a 3.4-fold difference in 5-year RMST difference (0.09 vs. 0.29 years). | figure; stated |
+| SP1.7 | pp. 2–3; p. 11, Table 5 | RMST μ(*t*\*) = ∫<sub>0</sub><sup>*t*\*</sup> *S*(*t*) d*t* and its difference Δ = μ<sub>1</sub>(*t*\*) − μ<sub>0</sub>(*t*\*) require no PH assumption, are expressed in absolute time units, and summarize the whole survival curve up to *t*\* (unlike median survival or a single-timepoint survival difference). | stated |
 | SP3.2, SPA25 | p. 7; p. 12 | The restriction horizon *t*\* must be pre-specified—never chosen after seeing the data to minimize *P*—and must not exceed *t*<sub>max</sub> (the largest uncensored event time) to avoid extrapolation. | stated |
-| SP1.3, SP3.2 (check) | — | CurveBook already implements opt-in Kaplan–Meier RMST (`compute_rmst: false` by default) alongside KM median survival, ratio of medians, Cox PH hazard ratios with Schoenfeld PH checks, and Aalen–Johansen CIF. When `rmst_horizon` is left blank (`None`), CurveBook defaults τ to the smallest cohort's maximum follow-up time (data-determined, though not *P*-value-optimised) and allows τ up to the maximum observed follow-up (including censored times) rather than restricting to the largest uncensored event time. | ours |
+| SP1.7, SP3.2 (check) | — | CurveBook already implements opt-in Kaplan–Meier RMST (`compute_rmst: false` by default) alongside KM median survival, ratio of medians, Cox PH hazard ratios with Schoenfeld PH checks, and Aalen–Johansen CIF. When `rmst_horizon` is left blank (`None`), CurveBook defaults τ to the smallest cohort's maximum follow-up time (data-determined, though not *P*-value-optimised) and allows τ up to the maximum observed follow-up (including censored times) rather than restricting to the largest uncensored event time. | ours |
 
 ## Sebaugh (2011), accurate EC50/IC50 estimation
 
@@ -876,9 +876,9 @@ Monte Carlo simulation (50,000–200,000 trials) comparing unconditional Student
 | SP4.2, SP3.4, decision 11 | p. 173; pp. 175–176, Table 1, Fig. 1; p. 179 | Unconditional Welch's *t* keeps Type I error near nominal α across unequal variances and unequal group sizes, whereas gating Student/Welch on a preliminary Levene test fails to protect α—worst when variance disparities are slight and sample sizes smaller—and spoils Welch's validity when run only after Levene rejects (Table 2, p. 178). | stated; figure |
 | SP4.2, decision 11 | p. 175, Table 1 | Even under normality and equal variances, Welch's approximate df shows mild small-sample inflation at extreme imbalance (`n = 5, 25`: 0.057–0.058 at α = 0.05; 0.016 at α = 0.01). | figure |
 
-## Decision log (decisions 1–14)
+## Decision log (decisions 1–15)
 
-Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 15.
+Index of resolved design questions raised while drafting [`statistical-philosophy.md`](statistical-philosophy.md). The controlling wording always lives in the cited `SP*` rule; future questions continue from 16.
 
 | # | Question | Decision summary | Controlling rule |
 |---|---|---|---|
@@ -887,15 +887,16 @@ Index of resolved design questions raised while drafting [`statistical-philosoph
 | 3 | Outlier tools and data-dependent removal | Flag candidates by default; any removal (manual or user-triggered ROUT) is a recorded user act keeping the all-data result one choice away and labelled post-selection | `SP3.2`, `SP5.4`, `SP5.5` |
 | 4 | Stability (V7) scope | Focused one-step sensitivity comparisons (exclusions under `SP5.4` or one user-chosen alternative under `R26.12`), stating whether the target estimand stays fixed; no combinatorial multiverses | `SP5.4` |
 | 5 | Significance-derived displays | Opt-in and labelled; CurveBook's generated prose never declares scientific conclusions "significant" (test-derived display definitions such as CLD captions are scoped exceptions) | `SP4`, `SP7.4` |
-| 6 | Multiplicity default | FWER by default for post-hoc families; unadjusted (labelled) and FDR one choice away | `SP8.4` |
+| 6 | Multiplicity default | FWER by default for follow-up families; unadjusted (labelled) and FDR one choice away; screening analyses and user-supplied *P*-value stacks keep their own FDR default | `SP8.4`, `SP8.6` |
 | 7 | Rounding convention | SE-driven rounding (2 sig digits on SE; CI matches estimate; fallback 3 sig digits); *P*-value decimal schedule lives in `interface-design.md` `I6.10` | `SP1.6`, `I6.10` |
-| 8 | Default error bar | New-graph default: 95 % CI over points; at *n* ≤ 3 (presentation threshold for the default view only), points + mean/median mark and no error bar | `SP2`, `F4.1` |
-| 9 | Small-sample thresholds | New-graph default omits error bars at *n* ≤ 3 (`SP2`); combined small-sample instability/skew/exaggeration note appears in the details drawer at *n* ≤ 5 | `SP2`, `SP7.5` |
+| 8 | Default error bar | New-graph default: 95 % CI over points; at *n* ≤ 3 (presentation threshold for the default view only), points + mean/median mark and no error bar | `SP2.2`, `F4.1` |
+| 9 | Small-sample thresholds | New-graph default omits error bars at *n* ≤ 3 (`SP2.2`); combined small-sample instability/skew/exaggeration note appears in the details drawer at *n* ≤ 5 | `SP2.2`, `SP7.5` |
 | 10 | Pre-specified vs exploratory | Optional tag (unset by default) carried into results and methods reports; exploratory analyses still show exact *P* values, clearly labelled | `SP8.5` |
 | 11 | Welch's tests at small *n* | Keep Welch's *t* and Welch's ANOVA defaults with separate small-*n* citations; include the Welch variance/skew caveat in the shared *n* ≤ 5 details-drawer note without switching methods | `SP4.2`, `SP7.5` |
 | 12 | Stated reason for FWER default | Default to FWER because follow-up sets are interpreted together and FWER limits the chance of even one false-positive claim; match the family to the question, note approximate small-*n* control for Games–Howell, and keep Rothman / Gelman trade-offs visible | `SP8.4`, `SP4.1` |
-| 13 | Combining independent experiments | Match the unit of assignment: crossed runs with technical wells → one summary value per run × condition blocked by run; independently assigned units within runs → retain units and block by run; nested designs → one value per unit or REML + Kenward–Roger; never pool raw technical wells (`SPA6`). Combined runs under one protocol are replicates of one study | `SP3.6`, `SP7`, `SP9` |
+| 13 | Combining independent experiments | Match the unit of assignment: crossed runs with technical wells → one summary value per run × condition blocked by run; independently assigned units within runs → retain units and block by run; nested designs → one value per unit or REML + Kenward–Roger; never pool raw technical wells (`SPA6`). Combined runs under one protocol are replicates of one study | `SP3.6`, `SP7`, `SP9.3` |
 | 14 | Welch-only ANOVA vs. Brown–Forsythe + Welch | Default to a single primary omnibus test (`WelchAnova`); keep `BrownForsytheAndWelch` for saved projects and explicit sensitivity comparisons naming a primary test | `SP4.2` |
+| 15 | How far reproducibility reaches | Reopening a saved project keeps its stored results and executed method across versions; rerunning an unchanged analysis reproduces identical output within a release, with seeds recorded for resampling; changes across releases are noted, not forbidden | `SP8.1`, `SP4.3` |
 
 ## CurveBook's own choices
 
@@ -903,10 +904,11 @@ Thresholds and conventions CurveBook sets itself (plus verified code-status chec
 
 | Used in | Locator | Claim | Kind |
 |---|---|---|---|
-| SP2, decision 8 | — | At *n* ≤ 3 the default new group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
+| SP2.2, decision 8 | — | At *n* ≤ 3 the default new group graph shows points with a mean or median mark and no error bar; the cut-off is a presentation choice, not a statistical boundary. | ours |
 | SP7.5, decision 9 | — | The combined details-drawer note on unstable uncertainty, skew sensitivity, and small-sample exaggeration appears at *n* ≤ 5. | ours |
 | SP6.3 | — | A parameter correlation above \|*r*\| = 0.99 counts as severe. | ours |
-| SP1.5, SP5.3, SP6, SP9 (check) | — | Code baseline verified: exact *P* values are default; excluded cells store reason/note; `crates/fit` already supports `LogEC50`/linear `EC50`, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; two-group tests report a default JZS Bayes factor (`r = √2/2`) with a prior footnote; nested tests default to REML + Kenward–Roger df; power tools are prospective only. Remaining gaps are tracked in `SPD1`–`SPD16`. | ours |
+| SP8.1, decision 15 | — | Bit-identical reruns are promised within a release; across releases, algorithm changes are recorded rather than forbidden, so fixes can still land. | ours |
+| SP1.5, SP5.3, SP6, SP9.2, SP9.3 (check) | — | Code baseline verified: exact *P* values are default; excluded cells store reason/note; `crates/fit` already supports `LogEC50`/linear `EC50`, `absolute_ic50_4pl`, parallel potency fold-shift, Extra-SS *F*/LRT/AICc, midpoint extrapolation notices, and `Ambiguous` flagging with omitted CIs; two-group tests report a default JZS Bayes factor (`r = √2/2`) with a prior footnote; nested tests default to REML + Kenward–Roger df; power tools are prospective only. Remaining gaps are tracked in `SPD1`–`SPD16`. | ours |
 
 ## Ideas reported
 
