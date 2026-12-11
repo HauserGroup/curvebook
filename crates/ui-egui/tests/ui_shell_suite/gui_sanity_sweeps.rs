@@ -1063,3 +1063,307 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn dark_high_contrast_and_german_sanity_sweep() -> TestRes {
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+    let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
+
+    let configs = [
+        ("dark_1280", UiThemeMode::Dark, "en", 1280.0, 800.0),
+        ("hc_1280", UiThemeMode::HighContrast, "en", 1280.0, 800.0),
+        ("de_960", UiThemeMode::Light, "de", 960.0, 640.0),
+    ];
+
+    let mut issues = Vec::new();
+    for (cfg, mode, locale, w, h) in configs {
+        let mut modals: Vec<(&str, UiApp)> = Vec::new();
+        for (name, open_fn) in [
+            ("print", &(|a: &mut UiApp| a.open_print_dialog_for(Some(&gs_id))) as &dyn Fn(&mut UiApp)),
+            ("export_figure", &|a: &mut UiApp| a.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id)),
+            ("exclude_with_reason", &|a: &mut UiApp| {
+                a.canvas_dialogs.open_exclude_with_reason(ds_id.clone(), vec![curvebook_tools::GridCellCoord::new(0, 0, 0)]);
+            }),
+            ("csv_export_all", &|a: &mut UiApp| {
+                a.canvas_dialogs.active_dialog =
+                    ActiveDialog::CsvExportOptions(curvebook_ui_egui::dialogs_canvas::CsvExportTargetKind::AllDataTables);
+            }),
+        ] {
+            let mut app = base.clone();
+            app.theme.mode = mode;
+            app.locale = locale.to_owned();
+            open_fn(&mut app);
+            modals.push((name, app));
+        }
+
+        for (name, app) in modals {
+            let mut drv = make_shell_driver(app, ViewportMetrics::new(w, h, 1.0));
+            let Some(dlg_rect) = drv.state().dialog_rect_pt else {
+                issues.push(format!("[{cfg}/{name}] missing dialog_rect_pt"));
+                continue;
+            };
+            let shapes = drv.clipped_shapes();
+            let (modal_start_idx, modal_bg) = match find_modal_bg(shapes, dlg_rect) {
+                Some((idx, bg)) => (idx, Some(bg)),
+                None => (0, None),
+            };
+            let entries: Vec<_> = drv.frame_meta().entries.clone();
+            for n in &entries {
+                if !n.enabled || n.z_layer != curvebook_ui_egui::inspect::ZLayer::ModalDialog || !n.clipped_rect.is_positive() {
+                    continue;
+                }
+                let role_lc = n.role.to_ascii_lowercase();
+                if !matches!(role_lc.as_str(), "button" | "radio" | "textbox" | "spinbutton" | "combobox" | "tab") {
+                    continue;
+                }
+                if n.label.trim() == "×"
+                    || n.widget_id.ends_with(".close")
+                    || n.widget_id.contains("help_email")
+                    || n.widget_id.contains("method_ref")
+                {
+                    continue;
+                }
+                let has_vis = shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, &role_lc));
+                if !has_vis {
+                    issues.push(format!("[{cfg}/{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
+                }
+            }
+
+            // Spot-check hover feedback on Cancel / primary modal buttons in Dark/HC/de.
+            let vp = drv.viewport_rect();
+            for wid in ["modal.cancel", "modal.ok"] {
+                if let Some(btn) = drv.frame_meta().find_by_widget_id(wid).cloned()
+                    && btn.enabled
+                    && btn.clipped_rect.is_positive()
+                    && vp.contains(btn.clipped_rect.center())
+                {
+                    let _ = drv.hover_at(Pos2::new(1.0, 1.0));
+                    let before = shape_fingerprint_in_rect(drv.clipped_shapes(), btn.clipped_rect);
+                    if drv.hover_widget_id(wid).is_ok() {
+                        let after = shape_fingerprint_in_rect(drv.clipped_shapes(), btn.clipped_rect);
+                        if before == after {
+                            issues.push(format!("[{cfg}/{name}] `{wid}` had zero hover visual delta"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("dark/HC/German sanity issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_next_control_has_a_previous() -> TestRes {
+    use std::collections::HashSet;
+
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+
+    let mut surfaces = canonical_surfaces()?;
+    let mut find_app = base.clone();
+    let _ = curvebook_ui_egui::dispatch_ui_command(&mut find_app, "ui.edit.find", &json!({}));
+    surfaces.push(("modal_find", find_app));
+
+    let mut bubble_app = base.clone();
+    let _ = bubble_app.canvas_dialogs.open_bubble_plot(&doc, &gs_id);
+    surfaces.push(("modal_bubble", bubble_app));
+
+    let mut power_app = base;
+    power_app.canvas_dialogs.open_power_wizard();
+    surfaces.push(("modal_power", power_app));
+
+    let mut missing_prev = Vec::new();
+    for (surface, app) in surfaces {
+        let drv = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        let all_ids: HashSet<&str> = drv.frame_meta().entries.iter().map(|e| e.widget_id.as_str()).collect();
+        for n in &drv.frame_meta().entries {
+            if !n.clipped_rect.is_positive() {
+                continue;
+            }
+            let wid = n.widget_id.as_str();
+            let candidate_prevs: Vec<String> = if let Some(prefix) = wid.strip_suffix("_next") {
+                vec![format!("{prefix}_prev"), format!("{prefix}_previous"), format!("{prefix}_back")]
+            } else if let Some(prefix) = wid.strip_suffix(".next") {
+                vec![format!("{prefix}.prev"), format!("{prefix}.previous"), format!("{prefix}.back")]
+            } else {
+                continue;
+            };
+            if !candidate_prevs.iter().any(|p| all_ids.contains(p.as_str())) {
+                missing_prev.push(format!("[{surface}] `{wid}` (`{}`) has no matching prev/back sibling", n.label));
+            }
+        }
+    }
+
+    if !missing_prev.is_empty() {
+        return Err(format!("Next-only controls without Previous ({}):\n{}", missing_prev.len(), missing_prev.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn bundled_examples_live_reactivity_and_zero_preflight_warnings() -> TestRes {
+    let mut issues = Vec::new();
+    for spec in EXAMPLE_PROJECTS {
+        let mut session = match build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject) {
+            Ok(s) => s,
+            Err(err) => {
+                issues.push(format!("[{}] build failed: {err}", spec.slug));
+                continue;
+            }
+        };
+
+        // Find the first editable numeric cell in the primary DataSheet and nudge it by +5%.
+        let edit_target = session.document().data_sheets.first().and_then(|ds| {
+            let sid = ds.id.clone();
+            let data_sets = match &ds.archetype {
+                curvebook_doc::TableArchetype::Xy(xy) => &xy.data_sets,
+                curvebook_doc::TableArchetype::Column(col) => &col.data_sets,
+                curvebook_doc::TableArchetype::Grouped(grp) => &grp.data_sets,
+                _ => return None,
+            };
+            data_sets.first().and_then(|ds_col| {
+                ds_col.cells.iter().enumerate().find_map(|(r, row_cells)| {
+                    row_cells.first().and_then(|c| {
+                        if let curvebook_doc::CellValue::Number(v) = c.value
+                            && v.is_finite()
+                        {
+                            Some((sid.clone(), r, 0usize, 0usize, if v.abs() > 1e-6 { v * 1.05 } else { v + 1.0 }))
+                        } else {
+                            None
+                        }
+                    })
+                })
+            })
+        });
+
+        if let Some((sid, row, col, subcol, new_val)) = edit_target
+            && let Err(err) =
+                session.execute("table.setCell", json!({ "sheet_id": sid.as_str(), "row": row, "col": col, "subcol": subcol, "value": new_val }))
+        {
+            issues.push(format!("[{}] table.setCell failed: {err}", spec.slug));
+            continue;
+        }
+
+        for rs in &session.document().result_sheets {
+            if rs.status != ResultStatus::UpToDate {
+                issues.push(format!("[{}] after live edit, result `{}` status is {:?}", spec.slug, rs.title(), rs.status));
+            }
+        }
+        let scene_ids: Vec<(String, SheetId)> = session
+            .document()
+            .graph_sheets
+            .iter()
+            .map(|g| (format!("graph:{}", g.title), g.id.clone()))
+            .chain(session.document().layout_sheets.iter().map(|l| (format!("layout:{}", l.title), l.id.clone())))
+            .collect();
+        for (label, sid) in scene_ids {
+            match session.render_sheet_scene(&sid) {
+                Ok(scene) => {
+                    for w in &scene.warnings {
+                        issues.push(format!("[{} / {label}] post-edit scene warning {}: {}", spec.slug, w.code, w.message));
+                    }
+                    for pf in curvebook_chart::preflight_check_scene(&scene) {
+                        if !pf.severity.eq_ignore_ascii_case("info") {
+                            issues.push(format!("[{} / {label}] post-edit preflight [{}] {}: {}", spec.slug, pf.severity, pf.code, pf.message));
+                        }
+                    }
+                }
+                Err(err) => issues.push(format!("[{} / {label}] post-edit render_sheet_scene failed: {err}", spec.slug)),
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("bundled example live-reactivity issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn deterministic_gui_chaos_monkey() -> TestRes {
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let app = ShellFixture::rich_workspace_app();
+    let tokens = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = crate::common::make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1280.0, 800.0, 1.0),
+        tokens,
+    );
+
+    let sheet_ids = ["ds-xy", "rs-anova", "gs-xy", "ls-fig", "ds-grp"];
+    let viewports = [(1280.0, 800.0), (960.0, 640.0), (1440.0, 900.0), (800.0, 600.0)];
+    let themes = [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast];
+
+    let mut issues = Vec::new();
+    let mut seed: u64 = 0xC0DE_B00Cu64;
+    let next_rand = |s: &mut u64| -> usize {
+        *s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        usize::try_from((*s >> 33) & 0xFFFF).unwrap_or(0)
+    };
+
+    for step in 0..24usize {
+        let action = next_rand(&mut seed) % 6;
+        match action {
+            0 => {
+                let sid = sheet_ids[next_rand(&mut seed) % sheet_ids.len()];
+                let _ = drv.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": sid }));
+                drv.run_settled();
+            }
+            1 => {
+                let (w, h) = viewports[next_rand(&mut seed) % viewports.len()];
+                drv.set_viewport(ViewportMetrics::new(w, h, 1.0));
+                drv.run_settled();
+            }
+            2 => {
+                let mode = themes[next_rand(&mut seed) % themes.len()];
+                drv.state_mut().app.theme.mode = mode;
+                let t = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&drv.state().app.theme, &drv.state().app.locale);
+                drv.set_tokens(t);
+                drv.run_settled();
+            }
+            3 => {
+                let doc = drv.state().app.document().clone();
+                let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+                match next_rand(&mut seed) % 3 {
+                    0 => drv.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::About,
+                    1 => drv.state_mut().app.open_print_dialog_for(Some(&gs_id)),
+                    _ => drv.state_mut().app.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id),
+                }
+                drv.run_settled();
+                let _ = drv.press_key("Escape", KeyModifiers::default());
+                if drv.state().app.canvas_dialogs.active_dialog != ActiveDialog::None {
+                    issues.push(format!("[step {step}] Esc failed to dismiss modal: {:?}", drv.state().app.canvas_dialogs.active_dialog));
+                }
+            }
+            4 => {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, ..Default::default() });
+            }
+            _ => {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, shift: true, ..Default::default() });
+            }
+        }
+
+        if let Some(err) = drv.state().last_intent_error.clone() {
+            issues.push(format!("[step {step}] unexpected intent error: {err}"));
+            drv.state_mut().last_intent_error = None;
+        }
+        if drv.state().app.document().active_sheet_id.is_none() {
+            issues.push(format!("[step {step}] active_sheet_id became None"));
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("chaos monkey issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
