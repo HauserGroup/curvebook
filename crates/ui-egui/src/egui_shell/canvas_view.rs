@@ -418,9 +418,25 @@ pub fn render_canvas_view_for_sheet(
     state.last_scene_size_pt = Some([f64::from(scene_w_pt), f64::from(scene_h_pt)]);
 
     if let (Some(tr_r), Some(lr_r)) = (top_ruler_rect, left_ruler_rect) {
+        let ruler_dpi = if ls_opt.is_some() {
+            ui.ctx().data(|d| d.get_temp::<u16>(egui::Id::unique("curvebook.trailing_studio.layout_dpi"))).map_or(300.0, f32::from)
+        } else {
+            96.0
+        };
         render_canvas_rulers(
             ui,
-            CanvasRulersSpec { mat_rect, top_r: tr_r, left_r: lr_r, paper_rect, eff_scale, unit: app.canvas_dialogs.ruler_unit, tokens },
+            CanvasRulersSpec {
+                mat_rect,
+                top_r: tr_r,
+                left_r: lr_r,
+                paper_rect,
+                eff_scale,
+                unit: app.canvas_dialogs.ruler_unit,
+                dpi: ruler_dpi,
+                enabled: ctx_in.enabled,
+                tokens,
+            },
+            meta,
         );
     }
 

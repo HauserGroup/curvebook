@@ -142,6 +142,7 @@ pub(super) fn render_graph_context_menu(
 #[derive(Clone, Copy)]
 enum LayoutCtxAction<'a> {
     Reorder(usize, &'a str),
+    RemovePanel(usize),
     CopyImage,
     FormatTable(usize),
     FormatImage(usize),
@@ -218,6 +219,12 @@ pub(super) fn render_layout_context_menu_popup(
             ));
             actions.push(Some(LayoutCtxAction::FormatImage(panel_idx)));
         }
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.layout_ctx.remove_panel", "Remove").command_id(Some("layout.removePanel")),
+        ));
+        actions.push(Some(LayoutCtxAction::RemovePanel(panel_idx)));
+        entries.push(ActionMenuEntry::Separator);
+        actions.push(None);
     }
 
     entries.push(ActionMenuEntry::Item(
@@ -267,6 +274,19 @@ pub(super) fn render_layout_context_menu_popup(
         match *action {
             LayoutCtxAction::Reorder(panel_idx, action_str) => {
                 intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
+            }
+            LayoutCtxAction::RemovePanel(panel_idx) => {
+                if state.selected_panel_index == Some(panel_idx) {
+                    state.selected_panel_index = None;
+                } else if let Some(sel) = state.selected_panel_index
+                    && sel > panel_idx
+                {
+                    state.selected_panel_index = Some(sel - 1);
+                }
+                if state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == panel_idx) {
+                    state.editing_textbox = None;
+                }
+                intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
             }
             LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
             LayoutCtxAction::FormatTable(panel_idx) => {
