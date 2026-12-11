@@ -3116,12 +3116,12 @@ fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult, alpha: f6
     let (ph_status, ph_metric, ph_expl) = if cox.global_schoenfeld_p.is_finite() {
         let ph_ok = cox.global_schoenfeld_p >= alpha;
         (
-            if ph_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            if ph_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             Some(format!("Global chi2 = {:.3}, P = {:.4}", cox.global_schoenfeld_chi2, cox.global_schoenfeld_p)),
             if ph_ok {
-                "Global Schoenfeld test shows weak evidence against proportional hazards at this sample size; inspect scaled Schoenfeld residual plots over time before assuming constant hazard ratios."
+                "No violation detected by the global Schoenfeld test. With few events, the test can have low power."
             } else {
-                "Scaled Schoenfeld residuals suggest time-varying hazard ratios; inspect Schoenfeld residual plots and consider stratified or time-varying Cox terms."
+                "Scaled Schoenfeld residuals suggest time-varying hazard ratios. A single hazard ratio may obscure how the association changes over time."
             },
         )
     } else {

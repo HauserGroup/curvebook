@@ -777,7 +777,7 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
         let hetero = p_tarone < alpha;
         out.checklist.push(checklist_item(
             "Homogeneity of odds ratios (Breslow-Day-Tarone)",
-            if hetero { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if hetero { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!(
                 "X^2 = {:.4}, df = {:.0}, P = {}",
                 res.breslow_day_tarone_chi2.unwrap_or(0.0),
@@ -787,7 +787,7 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
             if hetero {
                 "Breslow-Day-Tarone test suggests heterogeneity of odds ratios across strata; inspect stratum-specific odds ratios and interpret the pooled common OR with caution."
             } else {
-                "Breslow-Day-Tarone test shows weak evidence of odds-ratio heterogeneity across strata; a large P value does not prove homogeneous odds ratios, so inspect stratum-specific estimates alongside the pooled common OR."
+                "No violation detected by the Breslow-Day-Tarone test. The stratum-specific estimates show how much the odds ratios vary."
             },
         ));
     }

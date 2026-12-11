@@ -8,8 +8,8 @@ One concern per PR ([`AGENTS.md §3`](../AGENTS.md#3-working-defaults-should)). 
 
 ## Phase 0 — Adoption & backlog (docs only)
 
-- **Only if the maintainer adopts the spec:** lift the banner on `docs/statistical-philosophy.md` and list it in `AGENTS.md` *Before You Start*.
-- Triage the remaining *Open* rows of the ideas table in `docs/statistical-philosophy-sources.md`.
+- **Adopted internally.** [The statistical specification](statistical-philosophy.md) is listed in [`AGENTS.md`](../AGENTS.md#before-you-start--read-by-task). The [public statement](drafts/statistical-philosophy/statement.md) is a draft.
+- Keep unassigned research ideas in [the evidence ledger](statistical-philosophy-sources.md#ideas-reported) for later triage.
 
 ---
 
@@ -17,8 +17,8 @@ One concern per PR ([`AGENTS.md §3`](../AGENTS.md#3-working-defaults-should)). 
 
 Reopened projects keep their stored result tabs; recalculated sheets gain the additions.
 
-- **PR 1.1 Assumption checks (`SPD3`, `SPD5`).** `crates/doc/src/result/mod.rs`, `crates/stats/src/two_group/sheet.rs`, `crates/stats/src/regression.rs`: emit `ChecklistStatus::Info` ("No violation detected") for non-rejecting normality and variance checks; drop the `Violated` variance gate on Student's *t*.
-- **PR 1.2 Effect-size CIs (`SPD7`).** `crates/stats/src/two_group/`, `crates/stats/src/anova/`: exact noncentral-*t* CI for paired *d*<sub>z</sub>; exact noncentral-*F* CIs for ω² and Cohen's *f* (record the source in the sources file before implementing). Pinned `D1` oracle cases in `stats_suite`. Label audit in `crates/stats` and `crates/engine/src/methods_report/`.
+- **PR 1.1 Assumption checks (`SPD3`, `SPD5`) — implemented for newly calculated statistical results.** Non-rejecting diagnostics use `Info` with test-specific wording. The Student's *t* checklist reports variance concerns as a warning and keeps the selected method. Existing checks cover normality and variance, including the distinction between Levene on raw data and the variance F-test for summary data. Nonlinear fit diagnostic wording is tracked in PR 4.4.
+- **PR 1.2 Effect-size CIs (`SPD7`, `SP1.1`, `SP1.4`).** Audit which estimates are primary and intended for inference and which effect sizes are descriptive supplements. In `crates/stats/src/two_group/` and `crates/stats/src/anova/`, add validated intervals for any of the paired *d*<sub>z</sub>, one-way ω², and Cohen's *f* estimates presented for inference. Document the population effect and interval method before implementation, and pin `D1` oracle cases in the statistics `core_suite`. Check that global tests describe the global hypothesis and that results answering a specific contrast show its estimate and uncertainty.
 - **PR 1.3 Letter displays (`SPD6`).** `crates/chart/src/column_grouped/brackets_cld.rs`, `crates/engine/src/methods_report/`, `docs/reference/glossary.md`: generated caption and methods sentence.
 - **PR 1.4 Power label (`SPD8`).** `crates/stats/src/power.rs`, `crates/ui-egui/src/egui_shell/power_studio.rs`: "Power at *n* = …" (or *n*₁/*n*₂, *N*) and a planning-only note.
 - **PR 1.5 Details-drawer notes (`SPD2`, `SP7.5`, `SP8.2`).** `crates/stats/src/`, `crates/engine/src/methods_report/`: uncheckable-assumptions block, the *n* ≤ 5 note, and the unreachable-α note on exact rank tests.
@@ -28,7 +28,7 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 
 ## Wave 2a — Reproducibility guard (1 PR)
 
-- **PR 2a.1 Schema v13 (`SP4.3`, `SP8.1`).** `crates/doc/src/schema.rs`, `crates/doc/src/error.rs`, migration path. Bump `CURRENT_SCHEMA_VERSION` 12 → 13. On loading `schema_version <= 12`, write out the legacy values that today come from `#[default]` (`OrdinaryAnova`, `MultiplicityMethod::None`, `ErrorBarMetric::Sd`, `TwoGroupMethod::UnpairedT`) and mark any data-derived RMST horizon as such. Drop `skip_serializing_if = "is_default"` on method, multiplicity, error-bar, and seed fields. New-analysis defaults move to `default_for_new_analysis()` constructors and dialog initialisers. Regenerate JSON schemas.
+- **PR 2a.1 Schema v13 (`SP4.3`, `SP8.1`).** `crates/doc/src/error.rs`, `crates/doc/src/schema.rs`, and the archive migration path. Bump `CURRENT_SCHEMA_VERSION` from 12 to 13. Keep every explicitly stored setting and materialise legacy defaults only for fields the legacy schema allowed to be omitted. Verify effective method, correction, and error-bar settings against legacy fixtures. Preserve saved result tabs and executed-method records. Record whether an RMST horizon came from the data and persist its actual value when available, along with seeds for resampling that ran. Give new analyses and graphs dedicated initialisers. Regenerate JSON schemas.
 
 ---
 
@@ -37,7 +37,7 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 - **PR 2b.1 Welch defaults (`SPD14`).** `crates/doc/src/analysis/biostats_anova.rs`, `crates/stats/src/anova/`, `crates/ui-egui`: add `OneWayMethod::WelchAnova`; new analyses default to `WelchT` / `WelchAnova`; "Why this default?" disclosure.
 - **PR 2b.2 Family-wise defaults (`SPD15`).** `crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/`, `crates/ui-egui`: `GamesHowell`, `TukeyHsd`, `Dunnett`, or `HolmBonferroni` by family; screening analyses and *P*-value stacks keep FDR.
 - **PR 2b.3 Graph default (`SPD13`).** `crates/doc/src/graph.rs` (`default_gdo_for_archetype`), `crates/chart/src/column_grouped/`: `ErrorBarMetric::ConfidenceInterval95` over points; no bar at *n* ≤ 3 in the default view. Update `figure-design.md` `F4.1` and chart golden tests.
-- **PR 2b.4 Equivalence bounds and RMST horizon (`SPD9`, `SP1.7`).** `crates/doc/src/analysis/biostats.rs`: `reason: Option<String>` on `EquivalenceSpec`; no prefill. `crates/stats/src/survival.rs`, `crates/ui-egui`: median survival with CI beside the hazard ratio; new RMST analyses require `rmst_horizon` (saved projects keep `tau_is_default`, labelled data-derived).
+- **PR 2b.4 Equivalence bounds and RMST horizon (`SPD9`, `SP1.7`).** `crates/doc/src/analysis/biostats.rs`: `reason: Option<String>` on `EquivalenceSpec`; no prefill. `crates/stats/src/survival.rs`, `crates/ui-egui`: median survival with CI beside the hazard ratio; new RMST analyses require `rmst_horizon` (saved projects keep their explicit or data-derived horizon, with provenance determined and preserved in Wave 2a).
 - **PR 2b.5 Rounding (`SPD1`).** `docs/interface-design.md` `I6.10`, `crates/ui-egui`, `crates/engine` formatters: SE-driven estimate rounding and the adaptive *P* schedule; full precision in storage, copy, and export.
 - **PR 2b.6 Fold-change ratios (`SPD16`).** `crates/stats/src/two_group/`, `crates/stats/src/anova/`, `crates/engine/src/methods_report/`.
 
@@ -57,9 +57,9 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 
 - **PR 4.1 ROUT all-points fit (`SPD4`).** `crates/fit/src/result.rs`, `crates/fit/src/solver/`, `crates/ui-egui`: when `OutlierHandling::Eliminate` removes points, keep the all-points fit and report the shift.
 - **PR 4.2 Robust-fit uncertainty (`SPD10`).** `crates/fit/src/result.rs`, `crates/fit/src/diagnostics.rs`: replace `NotApplicableInRobustMode` with the estimator chosen in the scope's open call; model comparison stays disabled in robust mode.
-- **PR 4.3 Dose–response guardrails (`SP6.1`–`SP6.7`).** `crates/fit/src/models/pharma.rs`, `crates/fit/src/result.rs`: exact dose 0 on linear-X 4PL/5PL; Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks` (`R13.1`).
-- **PR 4.4 Fit wording (`SP6.5`, `SP6.6`; after the passages are verified).** `crates/engine/src/methods_report/describe_regression.rs`: AICc wording; `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs`: display-only labels on linearising transforms.
-- **PR 4.5 / 4.6 Curve contrasts (`R26.16`) and two-stage curves (`R26.17`).** `crates/fit`, `crates/engine`, `crates/ui-egui`; one PR per roadmap ID.
+- **PR 4.3 Dose–response guardrails (`SP6.1`–`SP6.7`).** `crates/fit/src/library/pharma.rs`, `crates/fit/src/result.rs`: exact dose 0 on linear-X 4PL/5PL; Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks` (`R13.1`).
+- **PR 4.4 Fit wording (`SPD3`, `SP6.5`, `SP6.6`, `SP7.3`).** Apply the informational status to non-rejecting nonlinear fit diagnostics in `crates/fit/src/result.rs`. Review AICc wording in `crates/engine/src/methods_report/describe_regression.rs` and display-only labels on linearising transforms in `crates/ui-egui/src/egui_shell/transform_modals/transform_values.rs` after verifying the provisional passages.
+- **PR 4.5 / 4.6 Curve contrasts (`R26.16`) and [two-stage curves](ROADMAP.md#r2617-two-stage-comparison-of-independent-experiment-curves) (`R26.17`).** `crates/fit`, `crates/engine`, `crates/ui-egui`. For two-stage curves, verify in the GUI that the screening view retains failed, flagged, and excluded runs. Cover paired and unpaired selections in engine round-trip tests and check that the pooling method, selected runs or pairs, and independent count appear in the report. One PR per roadmap ID.
 
 ---
 
@@ -72,8 +72,8 @@ Reopened projects keep their stored result tabs; recalculated sheets gain the ad
 
 ## Verification plan
 
-- **Scoped suites:** `cargo test --locked -p curvebook-doc`; `-p curvebook-stats --test stats_suite`; `-p curvebook-fit --test fit_suite`; `-p curvebook-chart --test chart_suite`.
+- **Scoped suites:** `cargo test --locked -p curvebook-doc --test doc_suite`, `cargo test --locked -p curvebook-stats --test core_suite`, `cargo test --locked -p curvebook-fit --test core_suite`, and `cargo test --locked -p curvebook-chart --test chart_suite`. For calculation changes, run the owning crate’s unit tests as well.
 - **Behavioural checks:** assert on real analysis output (`Info` not `Pass`; no magnitude labels; no "significant" in AICc prose) inside the crate suites. Static text scans belong only in an existing `cargo xtask` gate, never a new subcommand without maintainer approval ([`pitfalls.md` #15](pitfalls.md#15-repository-text-tests-failing-ci-on-every-legitimate-bump)).
-- **Migration fixtures (Wave 2a):** `schema_version <= 12` files reopen with identical methods, error bars, RMST labels, and numbers; v13 analyses rerun identically, including fixed-seed resampling.
+- **Migration fixtures (Wave 2a):** Files with schema versions through 12 reopen with identical stored methods, error bars, RMST labels, and numbers. With the same inputs, settings, and recorded seeds, v13 analyses rerun identically on the same platform within a release. Cross-platform verification uses documented numerical tolerances.
 - **Workspace gates:** `cargo xtask ci quick --transitive`, `brands`, `citations`, `workflows`.
 - **UI:** five-stage `WorkflowRun` tests plus `ui_screenshot` and `ui_inspect` on every UI PR ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)).

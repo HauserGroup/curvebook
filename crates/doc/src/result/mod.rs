@@ -355,13 +355,13 @@ impl RemediationKind {
 /// Severity status of an assumption check in [`ChecklistItem`] (`docs/implementation/statistics-implementation.md` §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ChecklistStatus {
-    /// Tested statistical assumption passed at the diagnostic threshold.
+    /// An explicit criterion was met, such as a minimum count or solver convergence.
     Pass,
     /// Mild departure, low sample size, or borderline diagnostic warranting inspection.
     Warn,
     /// Tested assumption was clearly violated (often paired with a [`ChecklistItem::remediation`] suggestion).
     Violated,
-    /// Informational disclosure (for example excluded cells, listwise deletion counts, or model parameterizations).
+    /// Informational disclosure, including an assumption test that detected no violation.
     Info,
 }
 
