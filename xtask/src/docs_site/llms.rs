@@ -361,6 +361,14 @@ pub fn build_mcp_server_card_json(_root: &Path) -> Result<String, String> {
             "prompts": { "listChanged": false },
             "completions": {},
             "logging": {},
+            "extensions": {
+                curvebook_mcp::EXT_TASKS: {
+                    "cancel": true,
+                    "requests": {
+                        "tools": { "call": {} }
+                    }
+                }
+            },
         },
         "instructions": curvebook_mcp::SERVER_INSTRUCTIONS,
         "transport": {
