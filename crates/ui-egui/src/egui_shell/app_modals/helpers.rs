@@ -5,9 +5,10 @@ use egui::{Context, Response, Stroke, Ui};
 
 use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::ModalButtonSpec;
-use super::super::{FrameInspectMeta, Tokens};
+use super::super::ui_kit::{ButtonRole, TooltipSpec, egui_button, show_tooltip};
+use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use super::AppModalFrameReport;
+use crate::inspect::ZLayer;
 
 pub(super) struct AppBtn<'a> {
     pub(super) widget_id: &'a str,
@@ -64,18 +65,68 @@ pub(super) const fn report_from_capture(capture: ModalCaptureReport) -> AppModal
     }
 }
 
+fn app_button_with_role(
+    ui: &mut Ui,
+    meta: &mut FrameInspectMeta,
+    entry: AppBtn<'_>,
+    role: ButtonRole,
+    primary: bool,
+    tokens: &Tokens,
+) -> Response {
+    let label_text: egui::WidgetText = if primary && entry.enabled {
+        egui::RichText::new(entry.label).color(tokens.on_accent).into()
+    } else if role == ButtonRole::DestructiveSecondary && entry.enabled {
+        egui::RichText::new(entry.label).color(tokens.error).into()
+    } else {
+        entry.label.into()
+    };
+    let is_selected_pill = entry.selected && !primary;
+    let btn = egui_button(ui, label_text, role, is_selected_pill);
+    let mut resp = ui.add_enabled(entry.enabled, btn);
+    if is_selected_pill {
+        let lbl = entry.label.to_owned();
+        let enabled = entry.enabled;
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, true, lbl.clone()));
+    }
+    if let Some(reason) = entry.disabled_reason {
+        resp = show_tooltip(&resp, tokens, TooltipSpec::new(entry.label).with_disabled_reason(reason));
+    }
+    let clipped = resp.interact_rect.intersect(ui.clip_rect());
+    if clipped.width() > 0.0 && clipped.height() > 0.0 {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: entry.widget_id,
+                role: "button",
+                label: entry.label,
+                command_id: entry.command_id,
+                value: Some(serde_json::json!(entry.selected)),
+                enabled: entry.enabled,
+                disabled_reason: entry.disabled_reason,
+                z_layer: ZLayer::ModalDialog,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
+    resp
+}
+
 pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
     let primary = entry.selected && matches!(entry.widget_id, "modal.ok" | "dialog.button.save" | "import_project_mode.merge");
-    FormCtx::modal(ui, tokens, meta).modal_button(ModalButtonSpec {
-        widget_id: entry.widget_id,
-        label: entry.label,
-        command_id: entry.command_id,
-        selected: entry.selected,
-        primary,
-        enabled: entry.enabled,
-        disabled_reason: entry.disabled_reason,
-        ranked: false,
-    })
+    let role = if primary && entry.enabled {
+        ButtonRole::Primary
+    } else if entry.selected {
+        ButtonRole::Toggle
+    } else {
+        ButtonRole::Secondary
+    };
+    app_button_with_role(ui, meta, entry, role, primary, tokens)
+}
+
+pub(super) fn app_destructive_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
+    app_button_with_role(ui, meta, entry, ButtonRole::DestructiveSecondary, false, tokens)
 }
 
 fn estimate_egui_button_width(ui: &egui::Ui, label: &str) -> f32 {

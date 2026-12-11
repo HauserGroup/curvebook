@@ -9,7 +9,7 @@ use crate::modal_predicates::ControlEnablement;
 use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
+use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
 use super::{
     AppModalFrameReport, AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind,
     WriteConflictPrompt,
@@ -87,7 +87,7 @@ pub(super) fn render_unsaved_modal(
                 tokens,
                 intents,
                 |ui, meta, intents| {
-                    if app_button(
+                    if app_destructive_button(
                         ui,
                         meta,
                         AppBtn {
@@ -299,6 +299,98 @@ pub(super) fn render_write_conflict_modal(
 // 3. Find & Replace Modal
 // ============================================================================
 
+fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiState, intents: &mut PendingUiIntents) {
+    let find_query = state.find_replace.find_query.as_str();
+    if find_query.is_empty() {
+        return;
+    }
+    let doc = app.document();
+    let Some(ds_id) = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).cloned() else {
+        return;
+    };
+    let Some(ds) = doc.data_sheet(&ds_id) else {
+        return;
+    };
+    let match_case = state.find_replace.match_case;
+    let match_entire_cell = state.find_replace.match_entire_cell;
+    let query_cmp = if match_case { find_query.to_owned() } else { find_query.to_ascii_lowercase() };
+    let rows = ds.archetype.row_count();
+    let cols = ds.archetype.column_count();
+    let x_is_generated_seq = matches!(
+        &ds.archetype,
+        curvebook_doc::TableArchetype::Xy(xy) if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
+    );
+
+    let cell_raw = |cell: &curvebook_doc::Cell| -> Option<String> {
+        match &cell.value {
+            curvebook_doc::CellValue::Empty => None,
+            curvebook_doc::CellValue::Number(v) => Some(format!("{v}")),
+            curvebook_doc::CellValue::Text(s) => Some(s.clone()),
+        }
+    };
+
+    enum MatchTarget {
+        XCell { row: usize, subcol: usize },
+        DataCell { coord: curvebook_tools::GridCellCoord },
+    }
+    let mut matches: Vec<((usize, bool, usize, usize), MatchTarget)> = Vec::new();
+    for r in 0..rows {
+        if !x_is_generated_seq {
+            for xs in 0usize.. {
+                let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
+                    break;
+                };
+                if let Some(raw) = cell_raw(cell) {
+                    let hay = if match_case { raw } else { raw.to_ascii_lowercase() };
+                    let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
+                    if matched {
+                        matches.push(((r, false, 0, xs), MatchTarget::XCell { row: r, subcol: xs }));
+                    }
+                }
+            }
+        }
+        for c in 0..cols {
+            let subcols = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).max(1);
+            for s in 0..subcols {
+                let coord = curvebook_doc::CellCoord::new(r, c, s);
+                let Some(cell) = ds.archetype.data_cell(coord) else {
+                    continue;
+                };
+                let Some(raw) = cell_raw(cell) else {
+                    continue;
+                };
+                let hay = if match_case { raw } else { raw.to_ascii_lowercase() };
+                let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
+                if matched {
+                    matches.push(((r, true, c, s), MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) }));
+                }
+            }
+        }
+    }
+
+    state.find_replace.match_count = matches.len();
+    let cur_pos_key = if let Some((xr, xs)) = app.grid.active_x_cell_for_sheet(&ds_id) {
+        Some((xr, false, 0usize, xs))
+    } else {
+        app.grid.active_cell_for_sheet(&ds_id).map(|ac| (ac.row, true, ac.col, ac.subcol))
+    };
+    let chosen = if let Some(cur) = cur_pos_key {
+        matches.iter().rev().find(|(pos, _)| *pos < cur).or_else(|| matches.last())
+    } else {
+        matches.last()
+    };
+    if let Some((_, target)) = chosen {
+        match target {
+            MatchTarget::XCell { row, subcol } => {
+                intents.push(UiIntent::SelectXCell { sheet_id: ds_id, row: *row, subcol: *subcol });
+            }
+            MatchTarget::DataCell { coord } => {
+                intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds_id), coord: *coord });
+            }
+        }
+    }
+}
+
 pub(super) fn render_find_replace_modal(
     ctx: &Context,
     app: &UiApp,
@@ -397,6 +489,7 @@ pub(super) fn render_find_replace_modal(
         },
         |ui, meta, (state, intents)| {
             let can_search = !state.find_replace.find_query.is_empty();
+            let find_prev_lbl = tr(locale, "find.btn.previous");
             let find_lbl = tr(locale, "find.btn.next");
             let cancel_lbl = tr(locale, "btn.cancel");
             let replace_lbl = tr(locale, "find.btn.replace_all");
@@ -404,11 +497,28 @@ pub(super) fn render_find_replace_modal(
                 ui,
                 meta,
                 body_w,
-                &[find_lbl],
+                &[find_prev_lbl, find_lbl],
                 &[cancel_lbl, replace_lbl],
                 tokens,
                 &mut (&mut **state, &mut **intents),
                 |ui, meta, (state, intents)| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "find_replace.find_prev",
+                            label: find_prev_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: can_search,
+                            disabled_reason: (!can_search).then_some("Enter search text first"),
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        push_find_previous_on_active_sheet(app, state, intents);
+                    }
                     if app_button(
                         ui,
                         meta,
@@ -479,17 +589,18 @@ pub(super) fn render_find_replace_modal(
         },
     );
 
-    if !state.find_replace.find_query.is_empty()
-        && !ctx.egui_wants_keyboard_input()
-        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
-    {
-        intents.push(UiIntent::ExecuteFindReplace {
-            replace_all: false,
-            find_query: state.find_replace.find_query.clone(),
-            replace_with: state.find_replace.replace_with.clone(),
-            match_case: state.find_replace.match_case,
-            match_entire_cell: state.find_replace.match_entire_cell,
-        });
+    if !state.find_replace.find_query.is_empty() && !ctx.egui_wants_keyboard_input() {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Enter)) {
+            push_find_previous_on_active_sheet(app, state, intents);
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+            intents.push(UiIntent::ExecuteFindReplace {
+                replace_all: false,
+                find_query: state.find_replace.find_query.clone(),
+                replace_with: state.find_replace.replace_with.clone(),
+                match_case: state.find_replace.match_case,
+                match_entire_cell: state.find_replace.match_entire_cell,
+            });
+        }
     }
 
     report_from_capture(capture)

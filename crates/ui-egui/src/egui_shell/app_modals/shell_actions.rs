@@ -13,7 +13,7 @@ use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
 use super::super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
 use super::super::ui_kit;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
@@ -142,7 +142,7 @@ fn record_singleline_input(
     buf: &mut String,
     width: f32,
 ) -> egui::Response {
-    let resp = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(buf).desired_width(width));
+    let resp = ui_kit::input_border_scope(ui, tokens, |ui| ui.add(ui_kit::singleline_text_edit(buf).desired_width(width)));
     FormCtx::modal(ui, tokens, meta).record_input(&resp, widget_id, label, buf, true);
     resp
 }
@@ -345,7 +345,10 @@ pub(crate) fn render_shell_action_modal(
     let locale = normalize_locale(&app.locale);
     let close_lbl = tr(locale, "btn.close");
     let cancel_lbl = tr(locale, "btn.cancel");
-    let apply_lbl = tr(locale, "btn.apply");
+    let commit_lbl = match &dialog {
+        ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
+        _ => tr(locale, "btn.apply"),
+    };
 
     let (widget_id, title_owned, preferred_w) = match &dialog {
         ShellActionModal::ReorderSheets { .. } => ("dialog.sheet.reorder", String::from("Reorder Sheets"), 440.0),
@@ -397,8 +400,8 @@ pub(crate) fn render_shell_action_modal(
                     ShellActionModal::ReorderSheets { section, items, selected_idx } => {
                         render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
                     }
-                    ShellActionModal::RenameSheet { sheet_id, title: edit_title, .. } => {
-                        let (valid, submitted) = render_rename_body(ui, tokens, meta, sheet_id, edit_title);
+                    ShellActionModal::RenameSheet { title: edit_title, .. } => {
+                        let (valid, submitted) = render_rename_body(ui, tokens, meta, edit_title);
                         enter_submitted = submitted;
                         valid
                     }
@@ -444,7 +447,7 @@ pub(crate) fn render_shell_action_modal(
 
         ui.add_space(8.0);
         let leading: &[&str] = &[];
-        let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, apply_lbl] };
+        let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, commit_lbl] };
         let mut footer_ctx = (&mut keep_open, &dialog, &mut close_now);
         render_trailing_modal_footer(
             ui,
@@ -484,7 +487,7 @@ pub(crate) fn render_shell_action_modal(
                     meta,
                     AppBtn {
                         widget_id: "modal.ok",
-                        label: apply_lbl,
+                        label: commit_lbl,
                         command_id: None,
                         selected: true,
                         enabled: can_commit,
@@ -624,9 +627,7 @@ fn render_reorder_body(
     items.len() >= 2
 }
 
-fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sheet_id: &SheetId, title: &mut String) -> (bool, bool) {
-    ui.label(egui::RichText::new(format!("Sheet ID: {}", sheet_id.as_str())).small().color(tokens.text_muted));
-    ui.add_space(4.0);
+fn render_rename_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, title: &mut String) -> (bool, bool) {
     ui.label("Sheet name:");
     let input_resp = record_singleline_input(ui, tokens, meta, "dialog.sheet.rename.input", "Sheet name", title, 280.0);
     let enter_submitted = input_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -678,12 +679,17 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             }
             if !*automatic {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Decimals (0-15):");
-                    let mut val = u32::from(*decimals);
-                    ui.add(egui::DragValue::new(&mut val).range(0..=15));
-                    *decimals = u8::try_from(val).unwrap_or(3).min(15);
-                });
+                let dec_text = decimals.to_string();
+                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                    "dialog.table.decimal_format.decimals",
+                    "Decimals (0-15)",
+                    &dec_text,
+                ));
+                if step < 0 {
+                    *decimals = decimals.saturating_sub(1);
+                } else if step > 0 {
+                    *decimals = decimals.saturating_add(1).min(15);
+                }
             }
             true
         }
@@ -699,12 +705,17 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                     *automatic_sig = next_auto;
                 }
                 if !*automatic_sig {
-                    ui.horizontal(|ui| {
-                        ui.label("Digits (1-15):");
-                        let mut val = u32::from(*sig_digits);
-                        ui.add(egui::DragValue::new(&mut val).range(1..=15));
-                        *sig_digits = bound_u8(u8::try_from(val).unwrap_or(4), 1, 15);
-                    });
+                    let sig_text = sig_digits.to_string();
+                    let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                        "dialog.table.decimal_format.sig_digits",
+                        "Digits (1-15)",
+                        &sig_text,
+                    ));
+                    if step < 0 {
+                        *sig_digits = bound_u8(sig_digits.saturating_sub(1), 1, 15);
+                    } else if step > 0 {
+                        *sig_digits = bound_u8(sig_digits.saturating_add(1), 1, 15);
+                    }
                 }
                 ui.add_space(6.0);
             }
@@ -737,12 +748,17 @@ fn render_decimal_format_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
                 };
             }
             if let PValueFormat::Custom { decimals, .. } = p_value_format {
-                ui.horizontal(|ui| {
-                    ui.label("P-value decimals (1-15):");
-                    let mut val = u32::from(*decimals);
-                    ui.add(egui::DragValue::new(&mut val).range(1..=15));
-                    *decimals = bound_u8(u8::try_from(val).unwrap_or(4), 1, 15);
-                });
+                let p_text = decimals.to_string();
+                let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+                    "dialog.table.decimal_format.p_decimals",
+                    "P-value decimals (1-15)",
+                    &p_text,
+                ));
+                if step < 0 {
+                    *decimals = bound_u8(decimals.saturating_sub(1), 1, 15);
+                } else if step > 0 {
+                    *decimals = bound_u8(decimals.saturating_add(1), 1, 15);
+                }
             }
             true
         }
@@ -821,12 +837,17 @@ fn render_insert_body(
     ui.add_space(6.0);
 
     if !*insert_column {
-        ui.horizontal(|ui| {
-            ui.label("Number of blank rows:");
-            let mut val = u32::try_from(*row_count).unwrap_or(1).max(1);
-            ui.add(egui::DragValue::new(&mut val).range(1..=500));
-            *row_count = bound_usize(val as usize, 1, 500);
-        });
+        let count_text = row_count.to_string();
+        let step = FormCtx::modal(ui, tokens, meta).stepper_row(StepperRowSpec::new(
+            "dialog.table.insert.row_count",
+            "Number of blank rows",
+            &count_text,
+        ));
+        if step < 0 {
+            *row_count = bound_usize(row_count.saturating_sub(1), 1, 500);
+        } else if step > 0 {
+            *row_count = bound_usize(row_count.saturating_add(1), 1, 500);
+        }
         if let Some(sel_r) = at_row {
             let label = format!("Insert above selected row {}", sel_r + 1);
             if FormCtx::modal(ui, tokens, meta).modal_checkbox(
