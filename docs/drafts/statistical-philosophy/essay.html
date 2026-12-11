@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Learning from small, noisy experiments, honestly — Essay (draft)</title>
+  <link rel="stylesheet" href="../../site.css">
+  <style>
+    .draft-ribbon {
+      margin-top: 1rem;
+      padding: .5rem 1rem;
+      background: var(--desktop);
+      border: 1px dashed var(--accent);
+      border-radius: 2px;
+      font-size: .82rem;
+      color: var(--muted);
+    }
+    .essay-sheet {
+      margin-top: 1rem;
+      background: var(--paper);
+      border: 1.5px solid var(--title);
+      border-radius: 2px;
+      padding: clamp(1.75rem, 4vw, 3.5rem) clamp(1.25rem, 4vw, 3.5rem);
+    }
+    .essay-inner {
+      max-width: 64ch;
+      margin-inline: auto;
+    }
+    .essay-header {
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .essay-kicker {
+      font-family: var(--font-mono);
+      font-size: .78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .1em;
+      color: var(--accent);
+      margin: 0 0 .65rem;
+    }
+    .essay-header h1 {
+      font-size: clamp(1.85rem, 3.5vw, 2.5rem);
+      line-height: 1.15;
+      margin: 0 0 .9rem;
+    }
+    .essay-subtitle {
+      font-family: var(--font-serif);
+      font-size: 1.15rem;
+      line-height: 1.6;
+      color: var(--muted);
+      margin: 0;
+    }
+    .essay-body {
+      font-family: var(--font-serif);
+      font-size: 1.0625rem;
+      line-height: 1.78;
+    }
+    .essay-body p { margin: 0 0 1.25rem; }
+    .essay-body h2 {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 1.28rem;
+      margin: 2.5rem 0 .8rem;
+      color: var(--title);
+    }
+    .essay-dropcap::first-letter {
+      float: left;
+      font-size: 3.1rem;
+      line-height: .86;
+      padding-right: .45rem;
+      padding-top: .2rem;
+      font-weight: 600;
+      color: var(--title);
+    }
+    .essay-figure {
+      margin: 2rem 0;
+      padding: 1.25rem;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+    }
+    .essay-figure-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 1.25rem;
+      align-items: center;
+    }
+    .essay-figure-label {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: .75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      margin: 0 0 .4rem;
+      color: var(--muted);
+    }
+    .essay-figure figcaption {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: .82rem;
+      line-height: 1.55;
+      color: var(--muted);
+      margin-top: .85rem;
+      padding-top: .7rem;
+      border-top: 1px solid var(--border);
+    }
+    .essay-pullquote {
+      border-left: 2.5px solid var(--accent);
+      padding: .25rem 0 .25rem 1.25rem;
+      margin: 2rem 0;
+      font-style: italic;
+      color: var(--title);
+      font-size: 1.12rem;
+      line-height: 1.65;
+    }
+    .essay-postscript {
+      margin-top: 2.5rem;
+      padding-top: 1.4rem;
+      border-top: 1px solid var(--border);
+      font-size: .85rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="site-shell">
+    <p class="draft-ribbon"><strong>Unpublished draft</strong> — Long-form statistical philosophy essay mockup (zero JS).</p>
+
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="wordmark" href="../../index.html">
+          <img src="../../images/curvebook.png" width="28" height="28" alt="">
+          <span>CurveBook</span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a href="../../index.html">Home</a>
+          <a href="../../statistical-methods.html">Statistical methods</a>
+          <a href="#" aria-current="page">Philosophy</a>
+          <a href="../../verification.html">Verification</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <article class="essay-sheet">
+        <div class="essay-inner">
+
+          <header class="essay-header">
+            <p class="essay-kicker">Essay · Statistical Philosophy</p>
+            <h1>Learning from small, noisy experiments, honestly</h1>
+            <p class="essay-subtitle">Why software defaults quietly shape everyday science—and the principles behind how CurveBook approaches data, uncertainty, and analysis.</p>
+          </header>
+
+          <div class="essay-body">
+            <p class="essay-dropcap">Every day in thousands of laboratories, someone finishes a week at the bench, pastes eighteen numbers into a spreadsheet, and asks a piece of software what they mean. What happens in the next thirty seconds rarely comes from a statistics textbook. It comes from whatever the software puts on the first screen: bars or points, equal variances or unequal, asterisks or intervals, dishes or wells.</p>
+
+            <p>Most statistics in the experimental sciences are not done by statisticians, and scientists should not have to become statisticians to run an honest analysis. In practice, everyday data analysis is largely a science of defaults. A one-click default feels neutral, as though a single objective procedure exists for the data in front of you. Yet even a simple comparison rests on quiet choices—what counts as an independent observation, how day-to-day drift is handled, whether unusual points are kept or dropped—that can move confidence intervals and <em>P</em> values a long way.</p>
+
+            <p>CurveBook starts from a simpler premise: statistical software cannot be neutral, so it ought to be honest. Instead of hiding choices behind convention, it should make its defaults deliberate, state the reasons behind them, keep familiar alternatives one choice away, and leave scientific judgment where it belongs—with the person who ran the experiment.</p>
+
+            <h2>Small experiments are not small clinical trials</h2>
+
+            <p>Much of the modern literature on statistical reform is written for large observational cohorts or clinical trials with hundreds or thousands of subjects. Handed down untouched to a biologist with four animals per group or six independent cell-culture days, that advice often misfires. What matters at <em>n</em> = 4 is not what matters at <em>n</em> = 4,000.</p>
+
+            <p>At small sample sizes, a preliminary normality test has almost no power to reassure you that a distribution is bell-shaped, yet failing to reject is routinely misread as a green light. A single outlying measurement can double a mean or halve a slope. A bar chart of mean ± SEM hides skew, bimodality, and tiny sample sizes behind tidy rectangles that exaggerate separation. And when a small, noisy study does clear <em>P</em> &lt; 0.05, the observed effect systematically overstates the true difference—making it a treacherous number to take at face value or to feed into the next power calculation.</p>
+
+            <p>Taking small experiments seriously does not mean giving up on inference, nor does it mean drowning every result sheet in statistical jargon. It means building tools that stay truthful when <em>n</em> is small: drawing every observation first, reporting uncertainty alongside every estimate, refusing to automate data-dependent switches, and saying plainly what a single experiment can and cannot establish.</p>
+
+            <h2>The design decides the analysis</h2>
+
+            <p>Before any formula is run, two questions matter more than the choice of test: <em>what carries independent information here</em>—the experimental unit assigned to a treatment—and <em>what effect are we actually trying to estimate</em>?</p>
+
+            <p>Consider a familiar pharmacology assay (Lew, 2007): six independent days, each testing Control, Drug 1, and Drug 2 in three separate dishes. A widespread habit is to divide each day’s readings by that day’s Control, plot three bars showing “% of Control”, and run a one-way ANOVA. In one step, that habit pins Control to 100% with zero variance, breaks the equal-variance assumption of the test, drops Control’s own uncertainty, and hides the day-to-day drift behind summary bars.</p>
+
+            <figure class="essay-figure">
+              <div class="essay-figure-grid">
+                <div>
+                  <p class="essay-figure-label">Collapsed to % of Control</p>
+                  <svg viewBox="0 0 240 165" style="width:100%;height:auto;" role="img" aria-label="Bar chart normalised to Control at 100 percent with zero spread on Control and individual days hidden behind bars.">
+                    <line x1="38" y1="18" x2="38" y2="136" stroke="#100F0F" stroke-opacity="0.55" stroke-width="1"/>
+                    <line x1="38" y1="136" x2="226" y2="136" stroke="#100F0F" stroke-opacity="0.55" stroke-width="1"/>
+                    <line x1="38" y1="73" x2="226" y2="73" stroke="#100F0F" stroke-opacity="0.16" stroke-dasharray="3,3"/>
+                    <text x="33" y="77" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" fill="#575653">100</text>
+                    <text x="33" y="140" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" fill="#575653">0</text>
+                    <rect x="56" y="73" width="36" height="63" fill="#c2bdb3" fill-opacity="0.65" stroke="#575653" stroke-width="1"/>
+                    <text x="74" y="66" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#AF3029">SD = 0</text>
+                    <rect x="114" y="55" width="36" height="81" fill="#8aa4c2" fill-opacity="0.7" stroke="#243752" stroke-width="1"/>
+                    <line x1="132" y1="55" x2="132" y2="49" stroke="#100F0F" stroke-width="1.2"/>
+                    <line x1="126" y1="49" x2="138" y2="49" stroke="#100F0F" stroke-width="1.2"/>
+                    <rect x="172" y="37" width="36" height="99" fill="#58789e" fill-opacity="0.75" stroke="#243752" stroke-width="1"/>
+                    <line x1="190" y1="37" x2="190" y2="33" stroke="#100F0F" stroke-width="1.2"/>
+                    <line x1="184" y1="33" x2="196" y2="33" stroke="#100F0F" stroke-width="1.2"/>
+                    <text x="74" y="153" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#100F0F">Ctrl</text>
+                    <text x="132" y="153" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#100F0F">Drug 1</text>
+                    <text x="190" y="153" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#100F0F">Drug 2</text>
+                  </svg>
+                </div>
+                <div>
+                  <p class="essay-figure-label" style="color: var(--title);">Raw values linked by day</p>
+                  <svg viewBox="0 0 240 165" style="width:100%;height:auto;" role="img" aria-label="Six connected day trajectories showing Control, Drug 1, and Drug 2 rising consistently on every experimental day despite baseline variation from 30 to 67.">
+                    <line x1="38" y1="18" x2="38" y2="136" stroke="#100F0F" stroke-opacity="0.55" stroke-width="1"/>
+                    <line x1="38" y1="136" x2="226" y2="136" stroke="#100F0F" stroke-opacity="0.55" stroke-width="1"/>
+                    <line x1="38" y1="26" x2="226" y2="26" stroke="#100F0F" stroke-opacity="0.16" stroke-dasharray="3,3"/>
+                    <line x1="38" y1="81" x2="226" y2="81" stroke="#100F0F" stroke-opacity="0.16" stroke-dasharray="3,3"/>
+                    <text x="33" y="30" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" fill="#575653">100</text>
+                    <text x="33" y="85" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" fill="#575653">60</text>
+                    <text x="33" y="140" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" fill="#575653">20</text>
+                    <polyline points="74,107 132,87 190,71" fill="none" stroke="#205EA6" stroke-width="1.6" opacity="0.85"/>
+                    <polyline points="74,82 132,74 190,44" fill="none" stroke="#1C6C66" stroke-width="1.6" opacity="0.85"/>
+                    <polyline points="74,122 132,98 190,92" fill="none" stroke="#AF3029" stroke-width="1.6" opacity="0.85"/>
+                    <polyline points="74,71 132,62 190,32" fill="none" stroke="#8B5E00" stroke-width="1.6" opacity="0.85"/>
+                    <polyline points="74,98 132,76 190,67" fill="none" stroke="#5E409D" stroke-width="1.6" opacity="0.85"/>
+                    <polyline points="74,110 132,99 190,71" fill="none" stroke="#4A607A" stroke-width="1.6" opacity="0.85"/>
+                    <g fill="#205EA6"><circle cx="74" cy="107" r="3"/><circle cx="132" cy="87" r="3"/><circle cx="190" cy="71" r="3"/></g>
+                    <g fill="#1C6C66"><circle cx="74" cy="82" r="3"/><circle cx="132" cy="74" r="3"/><circle cx="190" cy="44" r="3"/></g>
+                    <g fill="#AF3029"><circle cx="74" cy="122" r="3"/><circle cx="132" cy="98" r="3"/><circle cx="190" cy="92" r="3"/></g>
+                    <g fill="#8B5E00"><circle cx="74" cy="71" r="3"/><circle cx="132" cy="62" r="3"/><circle cx="190" cy="32" r="3"/></g>
+                    <g fill="#5E409D"><circle cx="74" cy="98" r="3"/><circle cx="132" cy="76" r="3"/><circle cx="190" cy="67" r="3"/></g>
+                    <g fill="#4A607A"><circle cx="74" cy="110" r="3"/><circle cx="132" cy="99" r="3"/><circle cx="190" cy="71" r="3"/></g>
+                    <text x="74" y="153" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#100F0F">Ctrl</text>
+                    <text x="132" y="153" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#100F0F">Drug 1</text>
+                    <text x="190" y="153" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#100F0F">Drug 2</text>
+                  </svg>
+                </div>
+              </div>
+              <figcaption>The same six experimental days. Left: normalising to Control pins Control’s spread to zero and conceals every day’s trajectory. Right: keeping raw values linked by day reveals wide baseline variation across days alongside a consistent drug effect within every run—the exact structure a randomized block model estimates directly.</figcaption>
+            </figure>
+
+            <p>The same design-first thinking applies everywhere in the lab. Technical wells inside a treated dish improve the precision of that dish’s reading, but they never turn one dish into six independent experiments. Serial measurements on the same animal over time are correlated trajectories, not a row of independent <em>t</em> tests. And choosing a test after peeking at the data—whether switching from Student to Welch after a variance check, trimming an inconvenient point, or scanning thresholds until a cutpoint looks best—quietly bends the error rates of the test that follows. Your design should pick the analysis, not the quirks of one sample.</p>
+
+            <h2>Estimates first, and models that mean something</h2>
+
+            <p>A scientific result is more than whether <em>P</em> crossed 0.05. The difference between “significant” and “not significant” is often not itself significant, and a bare asterisk hides the one thing a reader actually needs: how big the effect was, and how precisely it was measured.</p>
+
+            <p>That is why CurveBook puts estimation first—leading with the difference, ratio, slope, or fitted potency and its confidence interval in the units you measured, followed by exact <em>P</em> values read as continuous numbers rather than pass/fail stamps. It refuses to label effect sizes “small”, “medium”, or “large”, because whether a 10% shift matters depends on the biology, not a universal lookup table.</p>
+
+            <p>The same honesty applies to curve fitting. A fitted dose–response or binding curve is a model of how a system behaves, not a smooth line drawn over dots. Lognormal parameters such as <code>logEC50</code> belong on the log scale where their sampling distribution is nearly symmetric; zero concentration stays at exact zero rather than being nudged by a hidden fudge factor; and when a curve lacks plateau data to define an asymptote, honest software flags the parameter as ambiguous and omits the fabricated interval instead of printing misleading precision.</p>
+
+            <blockquote class="essay-pullquote">Software does not know whether an extreme point is a dropped pipette tip or the most interesting responder in the dish. Its job is to surface what happened clearly, never to decide in secret.</blockquote>
+
+            <h2>Opinionated on purpose, never covertly</h2>
+
+            <p>Instead of pretending to be objective by sticking to fifty-year-old defaults, CurveBook tries to practice what Andrew Gelman and Christian Hennig call transparency, consensus, and stability. Its core is frequentist—no hidden priors and no black-box tuning—with deterministic complements where they answer a question a <em>P</em> value cannot.</p>
+
+            <p>When CurveBook recommends a default—Welch’s tests that do not assume equal variances, family-wise control for follow-up comparisons read together, individual data points with confidence intervals over bars, or REML mixed models with small-sample degrees of freedom for nested designs—it states <em>why</em>, admits where the supporting evidence is thin, and keeps familiar methods one choice away, labelled for what they assume.</p>
+
+            <p>Equally important is what CurveBook will not do. It will never silently delete an outlier, silently switch tests after an assumption check, hide non-significant pairwise comparisons, or invent equivalence bounds on your behalf. If you choose to exclude a value, normalise to control, or explore a data-driven cutpoint, CurveBook carries out your decision, records it in the methods report, and keeps the unselected comparison close at hand.</p>
+
+            <h2>Explain once, then get out of the way</h2>
+
+            <p>Nothing makes scientists ignore statistical guidance faster than software that lectures them. A warning banner printed on every result sheet is read on none. CurveBook’s aim is quieter: say something briefly when it might genuinely change what you do, keep routine caveats in the details and methods report, and never block you from preparing the figure or table a journal requires.</p>
+
+            <p>Every analysis in CurveBook is built around four modest acts: describe the data honestly, fit the model your design calls for, record every choice so the work can be reproduced and scrutinised, and stop there. Judging what an estimate means for the science—and how far one study generalises beyond the bench where it was run—is your job, not the software’s.</p>
+          </div>
+
+          <footer class="essay-postscript">
+            <p><strong style="color: var(--title);">Grounded in the literature.</strong> These principles draw on Gelman &amp; Hennig (2017), Gelman &amp; Stern (2006), Gelman &amp; Loken (2013), Lew (2007), Lazic et al. (2018), Weissgerber et al. (2015), Delacre et al. (2017, 2019), Bender &amp; Lange (2001), Matthews et al. (1990), Ritz et al. (2015), and Lakens et al. (2018).</p>
+            <p><a href="../../verification.html">Verification &amp; NIST benchmarks →</a> · <a href="../../statistical-methods.html">Statistical methods matrix →</a></p>
+          </footer>
+
+        </div>
+      </article>
+    </main>
+  </div>
+</body>
+</html>
