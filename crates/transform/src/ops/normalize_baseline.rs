@@ -162,12 +162,11 @@ pub fn execute_remove_baseline_with_options(
         _ => &[],
     };
     let mut processed_cols = Vec::with_capacity(selected.len());
-    for (idx_pos, &col) in selected.iter().enumerate() {
+    for (&col, base_rows) in selected.iter().zip(per_col_baselines.iter()) {
         if (is_paired && col.is_multiple_of(2)) || explicit_baseline_cols.contains(&col) {
             continue;
         }
         processed_cols.push(col);
-        let base_rows = &per_col_baselines[idx_pos];
         let swapped = apply_baseline_to_column(&mut out.archetype, col, base_rows, operation, &mut warnings);
         all_swapped.extend(swapped.iter().copied().map(|r| (r, col)));
         crate::randomize::remap_swapped_error_origins(&mut out.plate_well_origins, &swapped, col);
@@ -417,17 +416,23 @@ fn normalize_mean_cv_row(
     map_spread: &impl Fn(f64) -> f64,
     warnings: &mut Vec<String>,
 ) {
-    let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) else {
+    let Some((first, rest)) = row_cells.split_first_mut() else {
+        return;
+    };
+    let Some(m) = first.value.finite_f64() else {
         return;
     };
     let m_out = map_val(m);
-    assign_norm_cell(&mut row_cells[0], m_out, r, col_title, "mean", warnings);
-    let Some(cv) = row_cells.get(1).and_then(|c| c.value.finite_f64()) else {
+    assign_norm_cell(first, m_out, r, col_title, "mean", warnings);
+    let Some(cv_cell) = rest.first_mut() else {
+        return;
+    };
+    let Some(cv) = cv_cell.value.finite_f64() else {
         return;
     };
     if m == 0.0 {
-        row_cells[1].value = CellValue::Empty;
-        if !row_cells[1].excluded {
+        cv_cell.value = CellValue::Empty;
+        if !cv_cell.excluded {
             warnings.push(crate::ops::format_cell_warning(r, col_title, "input mean is zero; CV% spread is undefined and blanked"));
         }
         return;
@@ -437,16 +442,16 @@ fn normalize_mean_cv_row(
         let sd_out = map_spread(sd_in);
         let cv_out = (sd_out / m_out.abs()) * 100.0;
         if cv_out.is_finite() {
-            row_cells[1].value = CellValue::Number(cv_out);
+            cv_cell.value = CellValue::Number(cv_out);
         } else {
-            row_cells[1].value = CellValue::Empty;
-            if !row_cells[1].excluded {
+            cv_cell.value = CellValue::Empty;
+            if !cv_cell.excluded {
                 warnings.push(crate::ops::format_cell_warning(r, col_title, "normalized CV% overflowed; spread blanked"));
             }
         }
     } else {
-        row_cells[1].value = CellValue::Empty;
-        if !row_cells[1].excluded {
+        cv_cell.value = CellValue::Empty;
+        if !cv_cell.excluded {
             let reason = if m_out == 0.0 { "normalized mean is zero" } else { "normalized mean overflowed" };
             warnings.push(crate::ops::format_cell_warning(r, col_title, &format!("{reason}; CV% spread blanked")));
         }
@@ -476,26 +481,32 @@ fn normalize_dataset_col(
                 }
             }
             SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanSd | SubcolumnMode::MeanSem => {
-                if let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col_title, "mean", warnings);
+                if let Some(cell) = row_cells.first_mut()
+                    && let Some(m) = cell.value.finite_f64()
+                {
+                    assign_norm_cell(cell, map_val(m), r, col_title, "mean", warnings);
                 }
-                if let Some(s) = row_cells.get(1).and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[1], map_spread(s), r, col_title, "spread", warnings);
+                if let Some(cell) = row_cells.get_mut(1)
+                    && let Some(s) = cell.value.finite_f64()
+                {
+                    assign_norm_cell(cell, map_spread(s), r, col_title, "spread", warnings);
                 }
             }
             SubcolumnMode::MeanCvN => {
                 normalize_mean_cv_row(row_cells, r, col_title, &map_val, &map_spread, warnings);
             }
             SubcolumnMode::MeanLowHigh => {
-                if let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col_title, "mean", warnings);
+                if let Some(cell) = row_cells.first_mut()
+                    && let Some(m) = cell.value.finite_f64()
+                {
+                    assign_norm_cell(cell, map_val(m), r, col_title, "mean", warnings);
                 }
-                if row_cells.len() >= 3 {
-                    if let Some(lo) = row_cells[1].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[1], map_spread(lo), r, col_title, "lower bound", warnings);
+                if let [_, lo_cell, hi_cell, ..] = row_cells.as_mut_slice() {
+                    if let Some(lo) = lo_cell.value.finite_f64() {
+                        assign_norm_cell(lo_cell, map_spread(lo), r, col_title, "lower bound", warnings);
                     }
-                    if let Some(hi) = row_cells[2].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[2], map_spread(hi), r, col_title, "upper bound", warnings);
+                    if let Some(hi) = hi_cell.value.finite_f64() {
+                        assign_norm_cell(hi_cell, map_spread(hi), r, col_title, "upper bound", warnings);
                     }
                     // Decreasing linear normalization (zero > hundred) reverses -Error and +Error.
                     if reverses && swap_error_bound_cells(row_cells) {
@@ -504,17 +515,19 @@ fn normalize_dataset_col(
                 }
             }
             SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
-                if let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col_title, "center", warnings);
+                if let Some(cell) = row_cells.first_mut()
+                    && let Some(m) = cell.value.finite_f64()
+                {
+                    assign_norm_cell(cell, map_val(m), r, col_title, "center", warnings);
                 }
-                if row_cells.len() >= 3 {
-                    if let Some(v1) = row_cells[1].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[1], map_val(v1), r, col_title, "lower limit", warnings);
+                if let [_, lo_cell, hi_cell, ..] = row_cells.as_mut_slice() {
+                    if let Some(v1) = lo_cell.value.finite_f64() {
+                        assign_norm_cell(lo_cell, map_val(v1), r, col_title, "lower limit", warnings);
                     }
-                    if let Some(v2) = row_cells[2].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[2], map_val(v2), r, col_title, "upper limit", warnings);
+                    if let Some(v2) = hi_cell.value.finite_f64() {
+                        assign_norm_cell(hi_cell, map_val(v2), r, col_title, "upper limit", warnings);
                     }
-                    let should_swap = match (row_cells[1].value.finite_f64(), row_cells[2].value.finite_f64()) {
+                    let should_swap = match (lo_cell.value.finite_f64(), hi_cell.value.finite_f64()) {
                         (Some(a), Some(b)) => a > b || (a == b && reverses),
                         _ => reverses,
                     };

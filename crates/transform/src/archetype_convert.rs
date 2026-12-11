@@ -151,9 +151,11 @@ impl ConversionAcc {
     fn drop_mv_columns(&mut self, mv: &MultipleVariablesTable, cols: impl IntoIterator<Item = usize>, rows: usize) -> bool {
         let mut any = false;
         for col in cols {
-            self.dropped += count_var_occupied(&mv.variables[col], rows);
-            self.schema_lossy = true;
-            any = true;
+            if let Some(var) = mv.variables.get(col) {
+                self.dropped += count_var_occupied(var, rows);
+                self.schema_lossy = true;
+                any = true;
+            }
         }
         any
     }
@@ -197,8 +199,10 @@ impl<'a> DataSetSubcolumnUnpacker<'a> {
         for (i, src_ds) in src.iter().enumerate() {
             let src_c = src_col_offset + i;
             let dst_c = dst_col_offset + i;
-            dst[dst_c].title = src_ds.title.clone();
-            dst[dst_c].display_decimals = src_ds.display_decimals;
+            if let Some(dst_ds) = dst.get_mut(dst_c) {
+                dst_ds.title = src_ds.title.clone();
+                dst_ds.display_decimals = src_ds.display_decimals;
+            }
             for (r, row_cells) in src_ds.cells.iter().enumerate().take(self.rows) {
                 for s in 0..subs {
                     if let Some(cell) = row_cells.get(s) {
@@ -215,8 +219,10 @@ impl<'a> DataSetSubcolumnUnpacker<'a> {
         let mut had_extra_subcols = false;
         for (c, src_ds) in src.iter().enumerate() {
             let dst_c = dst_col_offset + c;
-            dst[dst_c].title = src_ds.title.clone();
-            dst[dst_c].display_decimals = src_ds.display_decimals;
+            if let Some(dst_ds) = dst.get_mut(dst_c) {
+                dst_ds.title = src_ds.title.clone();
+                dst_ds.display_decimals = src_ds.display_decimals;
+            }
             for (r, row_cells) in src_ds.cells.iter().enumerate().take(self.rows) {
                 for (s, cell) in row_cells.iter().enumerate() {
                     if s == 0 {
@@ -237,7 +243,9 @@ impl<'a> DataSetSubcolumnUnpacker<'a> {
         for (c, src_ds) in src.iter().enumerate() {
             for s in 0..subs {
                 let dst_c = dst_col_offset + c * subs + s;
-                mv.variables[dst_c].display_decimals = src_ds.display_decimals;
+                if let Some(var) = mv.variables.get_mut(dst_c) {
+                    var.display_decimals = src_ds.display_decimals;
+                }
                 for (r, row_cells) in src_ds.cells.iter().enumerate().take(self.rows) {
                     if let Some(cell) = row_cells.get(s) {
                         set_mv_cell(mv, dst_c, r, cell.clone());
@@ -251,9 +259,11 @@ impl<'a> DataSetSubcolumnUnpacker<'a> {
 
     fn copy_mv_vars_to_datasets(&mut self, mv: &MultipleVariablesTable, src_indices: &[usize], dst: &mut [DataSetColumn]) {
         for (dst_c, &src_c) in src_indices.iter().enumerate() {
-            let var = &mv.variables[src_c];
-            dst[dst_c].title = var.title.clone();
-            dst[dst_c].display_decimals = var.display_decimals;
+            let Some(var) = mv.variables.get(src_c) else { continue };
+            if let Some(dst_ds) = dst.get_mut(dst_c) {
+                dst_ds.title = var.title.clone();
+                dst_ds.display_decimals = var.display_decimals;
+            }
             if matches!(var.source, VariableSource::Calculated { .. }) {
                 self.acc.warn(format!("Calculated variable `{}` evaluated/frozen to static cells", var.title));
             }
@@ -550,8 +560,10 @@ fn convert_grouped_multi_rep_to_column(grp: &GroupedTable, cols: usize, rows: us
     if rows <= 1 {
         let mut out = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, cols, n)?;
         for (c, src_ds) in grp.data_sets.iter().enumerate() {
-            out.data_sets[c].title = src_ds.title.clone();
-            out.data_sets[c].display_decimals = src_ds.display_decimals;
+            if let Some(dst_ds) = out.data_sets.get_mut(c) {
+                dst_ds.title = src_ds.title.clone();
+                dst_ds.display_decimals = src_ds.display_decimals;
+            }
             if let Some(row_cells) = src_ds.cells.first() {
                 stack_replicates_into_column(&mut out.data_sets, row_cells, c, (0, c), n, &mut acc);
             }
@@ -580,10 +592,12 @@ fn convert_grouped_multi_rep_to_column(grp: &GroupedTable, cols: usize, rows: us
         for (c, src_ds) in grp.data_sets.iter().enumerate() {
             for r in 0..rows {
                 let dst_col = c * rows + r;
-                if let Some(title) = expanded_titles.get(dst_col) {
-                    out.data_sets[dst_col].title = title.clone();
+                if let Some(dst_ds) = out.data_sets.get_mut(dst_col) {
+                    if let Some(title) = expanded_titles.get(dst_col) {
+                        dst_ds.title = title.clone();
+                    }
+                    dst_ds.display_decimals = src_ds.display_decimals;
                 }
-                out.data_sets[dst_col].display_decimals = src_ds.display_decimals;
                 if let Some(row_cells) = src_ds.cells.get(r) {
                     stack_replicates_into_column(&mut out.data_sets, row_cells, dst_col, (r, c), n, &mut acc);
                 }
@@ -632,20 +646,23 @@ fn convert_column_to_xy(col: &ColumnTable) -> Result<BuiltArchetype, TransformEr
         xy.row_titles = resized_titles(&col.row_titles, rows);
         xy.row_titles_expanded = col.row_titles_expanded;
         populate_generated_or_titled_x(&mut xy, &col.row_titles, rows);
-        DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&col.data_sets[..1], &mut xy.data_sets, 0, 0, subs);
+        DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(col.data_sets.get(..1).unwrap_or_default(), &mut xy.data_sets, 0, 0, subs);
         acc.warn("Single Column series mapped to Y with sequential/parsed X coordinates");
         return Ok(acc.finish(TableArchetype::Xy(xy)));
     }
 
+    let Some((first_ds, rest_ds)) = col.data_sets.split_first() else {
+        return Err(TransformError::InvalidSpec { message: String::from("Column table has no data columns") });
+    };
     let x_mode = XColumnMode::Numbers { subcolumn_mode: col.subcolumn_mode };
     let mut xy = XyTable::new_with_x_mode(x_mode, col.subcolumn_mode, cols - 1, rows)?;
-    xy.x_title = col.data_sets[0].title.clone();
-    xy.x_display_decimals = col.data_sets[0].display_decimals;
+    xy.x_title = first_ds.title.clone();
+    xy.x_display_decimals = first_ds.display_decimals;
     xy.row_titles = resized_titles(&col.row_titles, rows);
     xy.row_titles_expanded = col.row_titles_expanded;
 
     let mut text_in_x = 0_usize;
-    for (r, row_cells) in col.data_sets[0].cells.iter().enumerate().take(rows) {
+    for (r, row_cells) in first_ds.cells.iter().enumerate().take(rows) {
         for s in 0..subs {
             if let Some(cell) = row_cells.get(s) {
                 match &cell.value {
@@ -666,18 +683,19 @@ fn convert_column_to_xy(col: &ColumnTable) -> Result<BuiltArchetype, TransformEr
         acc.warn_lossy(format!("Column 0 contains {text_in_x} non-numeric text cell(s) incompatible with numeric XY X coordinates"));
     }
 
-    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(&col.data_sets[1..], &mut xy.data_sets, 1, 0, subs);
+    DataSetSubcolumnUnpacker::new(&mut acc, rows).copy_direct(rest_ds, &mut xy.data_sets, 1, 0, subs);
     Ok(acc.finish(TableArchetype::Xy(xy)))
 }
 
 fn populate_generated_or_titled_x(xy: &mut XyTable, row_titles: &[String], rows: usize) {
     let parsed: Vec<Option<f64>> =
         (0..rows).map(|r| row_titles.get(r).and_then(|s| s.trim().parse::<f64>().ok()).filter(|v| v.is_finite())).collect();
-    let all_numeric = has_non_empty_title(row_titles) && row_titles.iter().enumerate().all(|(r, s)| s.trim().is_empty() || parsed[r].is_some());
+    let all_numeric = has_non_empty_title(row_titles)
+        && row_titles.iter().enumerate().all(|(r, s)| s.trim().is_empty() || parsed.get(r).copied().flatten().is_some());
     for (r, row_x) in xy.x_cells.iter_mut().enumerate().take(rows) {
         if let Some(slot) = row_x.first_mut() {
             if all_numeric {
-                *slot = parsed[r].map_or_else(Cell::empty, Cell::number);
+                *slot = parsed.get(r).copied().flatten().map_or_else(Cell::empty, Cell::number);
             } else {
                 #[allow(clippy::cast_precision_loss)]
                 {
@@ -712,8 +730,10 @@ fn init_xy_to_column_table(xy: &XyTable, total_cols: usize, rows: usize, acc: &m
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PairedRepeatedMeasures, SubcolumnMode::Single, total_cols, rows)?;
     col.row_titles = resized_titles(&xy.row_titles, rows);
     col.row_titles_expanded = xy.row_titles_expanded;
-    col.data_sets[0].title = xy.x_title.clone();
-    col.data_sets[0].display_decimals = xy.x_display_decimals;
+    if let Some(first_ds) = col.data_sets.first_mut() {
+        first_ds.title = xy.x_title.clone();
+        first_ds.display_decimals = xy.x_display_decimals;
+    }
     copy_xy_x_into_column0(xy, &mut col, rows, acc);
     Ok(col)
 }
@@ -740,8 +760,10 @@ fn convert_xy_replicates_to_column(xy: &XyTable, rows: usize, y_cols: usize, n: 
         for s in 0..n {
             let title_idx = c * n + s;
             let dst_c = 1 + title_idx;
-            if let Some(title) = expanded_titles.get(title_idx) {
-                col.data_sets[dst_c].title = title.clone();
+            if let Some(title) = expanded_titles.get(title_idx)
+                && let Some(dst_ds) = col.data_sets.get_mut(dst_c)
+            {
+                dst_ds.title = title.clone();
             }
             for (r, row_cells) in src_ds.cells.iter().enumerate().take(rows) {
                 if let Some(cell) = row_cells.get(s) {
@@ -766,8 +788,10 @@ fn convert_xy_parametric_to_column(xy: &XyTable, rows: usize, y_cols: usize) -> 
         let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, xy.y_subcolumn_mode, 1 + y_cols, rows)?;
         col.row_titles = resized_titles(&xy.row_titles, rows);
         col.row_titles_expanded = xy.row_titles_expanded;
-        col.data_sets[0].title = xy.x_title.clone();
-        col.data_sets[0].display_decimals = xy.x_display_decimals;
+        if let Some(first_ds) = col.data_sets.first_mut() {
+            first_ds.title = xy.x_title.clone();
+            first_ds.display_decimals = xy.x_display_decimals;
+        }
 
         for (r, x_row) in xy.x_cells.iter().enumerate().take(rows) {
             for s in 0..y_subs {
@@ -875,12 +899,14 @@ fn init_grouped_factor_mv(
     validate_rows(out_rows)?;
     validate_cell_budget(out_rows, var_count, 1, 0, budget_context)?;
     let mut mv = MultipleVariablesTable::new(var_count, out_rows)?;
-    mv.variables[0].title = row_title;
-    mv.variables[0].lock_role(VariableRole::Categorical);
-    mv.variables[1].title = col_title;
-    mv.variables[1].lock_role(VariableRole::Categorical);
-    for (idx, title) in extra_titles.into_iter().enumerate() {
-        mv.variables[2 + idx].title = title;
+    if let [v0, v1, rest @ ..] = mv.variables.as_mut_slice() {
+        v0.title = row_title;
+        v0.lock_role(VariableRole::Categorical);
+        v1.title = col_title;
+        v1.lock_role(VariableRole::Categorical);
+        for (var, title) in rest.iter_mut().zip(extra_titles) {
+            var.title = title;
+        }
     }
     Ok(mv)
 }
@@ -955,14 +981,14 @@ fn convert_grouped_reps_to_mv(
             if let Some(row_cells) = ds.cells.get(r)
                 && row_cells.iter().take(n).any(is_occupied)
             {
-                let col_cell = Cell::text(col_labels[c].clone());
+                let col_cell = Cell::text(col_labels.get(c).cloned().unwrap_or_default());
                 for s in 0..n {
                     let val = row_cells.get(s).cloned().unwrap_or_default();
                     if n == 1 && !is_occupied(&val) {
                         continue;
                     }
-                    if let Some(title) = grp.row_titles.get(r) {
-                        mv.row_titles[out_r].clone_from(title);
+                    if let (Some(title), Some(dst)) = (grp.row_titles.get(r), mv.row_titles.get_mut(out_r)) {
+                        dst.clone_from(title);
                     }
                     set_mv_cell(&mut mv, 0, out_r, row_cell.clone());
                     set_mv_cell(&mut mv, 1, out_r, col_cell.clone());
@@ -1012,11 +1038,11 @@ fn convert_grouped_summary_to_mv(grp: &GroupedTable, rows: usize, row_title: Str
         for (c, ds) in grp.data_sets.iter().enumerate() {
             let Some(row_cells) = ds.cells.get(r) else { continue };
             if row_cells.iter().take(sub_count).any(is_occupied) {
-                if let Some(title) = grp.row_titles.get(r) {
-                    mv.row_titles[out_r].clone_from(title);
+                if let (Some(title), Some(dst)) = (grp.row_titles.get(r), mv.row_titles.get_mut(out_r)) {
+                    dst.clone_from(title);
                 }
                 set_mv_cell(&mut mv, 0, out_r, row_cell.clone());
-                set_mv_cell(&mut mv, 1, out_r, Cell::text(col_labels[c].clone()));
+                set_mv_cell(&mut mv, 1, out_r, Cell::text(col_labels.get(c).cloned().unwrap_or_default()));
                 for s in 0..sub_count {
                     let val = row_cells.get(s).cloned().unwrap_or_default();
                     acc.record_preserved(&val);
@@ -1092,15 +1118,17 @@ fn build_grouped_shell(
     }
     grouped.row_numeric_spacing = parse_numeric_row_spacing(&row_levels);
     grouped.row_titles = row_levels;
-    for (ci, title) in col_titles.iter().enumerate() {
-        grouped.data_sets[ci].title = title.clone();
+    for (ds, title) in grouped.data_sets.iter_mut().zip(col_titles.iter()) {
+        ds.title = title.clone();
     }
     Ok(grouped)
 }
 
 fn pivot_mv_two_way_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) -> Result<BuiltArchetype, TransformError> {
-    let row_fac_col = part.cat_cols[0];
-    let col_fac_col = part.cat_cols[1];
+    let [row_fac_col, col_fac_col, ..] = part.cat_cols.as_slice() else {
+        return Err(TransformError::InvalidSpec { message: String::from("two-way Grouped pivot requires at least 2 categorical columns") });
+    };
+    let (row_fac_col, col_fac_col) = (*row_fac_col, *col_fac_col);
 
     if let Some((mode, summary_cols)) = detect_mv_summary_triple(mv, &part.num_cols) {
         return pivot_mv_summary_to_grouped(mv, (row_fac_col, col_fac_col), &summary_cols, mode, part);
@@ -1159,13 +1187,15 @@ fn pivot_mv_summary_to_grouped(
     let mut entries: Vec<(usize, usize, usize, [Cell; 3])> = Vec::new();
     let mut seen_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
 
+    let row_fac_var = mv.variables.get(row_fac_col);
+    let col_fac_var = mv.variables.get(col_fac_col);
     for r in 0..part.rows {
-        let r_tok = mv_cell_level_token(mv.variables[row_fac_col].cells.get(r));
-        let c_tok = mv_cell_level_token(mv.variables[col_fac_col].cells.get(r));
+        let r_tok = mv_cell_level_token(row_fac_var.and_then(|v| v.cells.get(r)));
+        let c_tok = mv_cell_level_token(col_fac_var.and_then(|v| v.cells.get(r)));
         let triplet = [
-            mv.variables[summary_cols[0]].cells.get(r).cloned().unwrap_or_default(),
-            mv.variables[summary_cols[1]].cells.get(r).cloned().unwrap_or_default(),
-            mv.variables[summary_cols[2]].cells.get(r).cloned().unwrap_or_default(),
+            mv.variables.get(summary_cols[0]).and_then(|v| v.cells.get(r)).cloned().unwrap_or_default(),
+            mv.variables.get(summary_cols[1]).and_then(|v| v.cells.get(r)).cloned().unwrap_or_default(),
+            mv.variables.get(summary_cols[2]).and_then(|v| v.cells.get(r)).cloned().unwrap_or_default(),
         ];
         let (Some(rk), Some(ck)) = (r_tok, c_tok) else {
             let skipped = count_mv_row_occupied(mv, [row_fac_col, col_fac_col], r) + triplet.iter().filter(|c| is_occupied(c)).count();
@@ -1187,20 +1217,22 @@ fn pivot_mv_summary_to_grouped(
         });
     }
     let col_titles = col_levels.into_levels();
+    let row_fac_title = row_fac_var.map_or("", |v| v.title.as_str());
+    let col_fac_title = col_fac_var.map_or("", |v| v.title.as_str());
     let mut grouped = build_grouped_shell(
         mode,
         row_levels.into_levels(),
         &col_titles,
-        (&mv.variables[row_fac_col].title, Some(&mv.variables[col_fac_col].title)),
+        (row_fac_title, Some(col_fac_title)),
         "MultipleVariables summary Grouped pivot",
     )?;
 
     acc.preserved += entries.len() * 2;
     for (ri, ci, old_r, triplet) in entries {
-        for (s, cell) in triplet.into_iter().enumerate() {
+        for (s, (cell, &src_col)) in triplet.into_iter().zip(summary_cols.iter()).enumerate() {
             acc.record_preserved(&cell);
             set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell);
-            acc.map_coord(CellCoord::new(old_r, summary_cols[s], 0), CellCoord::new(ri, ci, s));
+            acc.map_coord(CellCoord::new(old_r, src_col, 0), CellCoord::new(ri, ci, s));
         }
     }
     if acc.schema_lossy {
@@ -1210,7 +1242,10 @@ fn pivot_mv_summary_to_grouped(
 }
 
 fn pivot_mv_one_factor_to_grouped(mv: &MultipleVariablesTable, part: &MvPartition) -> Result<BuiltArchetype, TransformError> {
-    let row_fac_col = part.cat_cols[0];
+    let Some(&row_fac_col) = part.cat_cols.first() else {
+        return Err(TransformError::InvalidSpec { message: String::from("one-factor Grouped pivot requires at least 1 categorical column") });
+    };
+    let row_fac_var = mv.variables.get(row_fac_col);
     let mut acc = ConversionAcc::default();
     acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows);
 
@@ -1219,19 +1254,19 @@ fn pivot_mv_one_factor_to_grouped(mv: &MultipleVariablesTable, part: &MvPartitio
     let mut buckets: SlottedBucketMap<Cell> = BTreeMap::new();
 
     for r in 0..part.rows {
-        let Some(rk) = mv_cell_level_token(mv.variables[row_fac_col].cells.get(r)) else {
+        let Some(rk) = mv_cell_level_token(row_fac_var.and_then(|v| v.cells.get(r))) else {
             let skipped = count_mv_row_occupied(mv, std::iter::once(row_fac_col).chain(part.num_cols.iter().copied()), r);
             acc.drop_cells(skipped);
             continue;
         };
         acc.preserved += 1;
         let ri = row_levels.intern(rk);
-        if part.num_cols.iter().any(|&nc| mv.variables[nc].cells.get(r).is_some_and(is_occupied)) {
+        if part.num_cols.iter().any(|&nc| mv.variables.get(nc).and_then(|v| v.cells.get(r)).is_some_and(is_occupied)) {
             let slot_entry = row_slot_count.entry(ri).or_insert(0);
             let slot = *slot_entry;
             *slot_entry += 1;
             for (ci, &nc) in part.num_cols.iter().enumerate() {
-                if let Some(cell) = mv.variables[nc].cells.get(r)
+                if let Some(cell) = mv.variables.get(nc).and_then(|v| v.cells.get(r))
                     && is_occupied(cell)
                 {
                     buckets.entry((ri, ci)).or_default().push((slot, r, cell.clone()));
@@ -1241,17 +1276,18 @@ fn pivot_mv_one_factor_to_grouped(mv: &MultipleVariablesTable, part: &MvPartitio
     }
 
     let max_reps = row_slot_count.values().copied().max().unwrap_or(1).max(1);
-    let col_titles: Vec<String> = part.num_cols.iter().map(|&nc| mv.variables[nc].title.clone()).collect();
+    let col_titles: Vec<String> = part.num_cols.iter().filter_map(|&nc| mv.variables.get(nc).map(|v| v.title.clone())).collect();
+    let row_fac_title = row_fac_var.map_or("", |v| v.title.as_str());
     let mut grouped = build_grouped_shell(
         SubcolumnMode::RawReplicates(max_reps),
         row_levels.into_levels(),
         &col_titles,
-        (&mv.variables[row_fac_col].title, None),
+        (row_fac_title, None),
         "MultipleVariables one-factor Grouped pivot",
     )?;
 
     for ((ri, ci), entries) in buckets {
-        let old_col = part.num_cols[ci];
+        let Some(&old_col) = part.num_cols.get(ci) else { continue };
         for (s, old_r, cell) in entries {
             set_dataset_cell(&mut grouped.data_sets, ci, ri, s, cell);
             acc.map_coord(CellCoord::new(old_r, old_col, 0), CellCoord::new(ri, ci, s));
@@ -1265,9 +1301,9 @@ fn pivot_mv_one_factor_to_grouped(mv: &MultipleVariablesTable, part: &MvPartitio
 }
 
 fn detect_mv_summary_triple(mv: &MultipleVariablesTable, num_cols: &[usize]) -> Option<(SubcolumnMode, [usize; 3])> {
-    if num_cols.len() != 3 {
+    let &[c0, c1, c2] = num_cols else {
         return None;
-    }
+    };
     let candidates = [
         SubcolumnMode::MeanSdN,
         SubcolumnMode::MeanSemN,
@@ -1276,10 +1312,13 @@ fn detect_mv_summary_triple(mv: &MultipleVariablesTable, num_cols: &[usize]) -> 
         SubcolumnMode::UpperLowerLimits,
         SubcolumnMode::MedianIqr,
     ];
+    let cols = [c0, c1, c2];
     for mode in candidates {
         let labels = mode.subcolumn_labels();
-        if (0..3).all(|i| mv.variables[num_cols[i]].title.trim().eq_ignore_ascii_case(&labels[i])) {
-            return Some((mode, [num_cols[0], num_cols[1], num_cols[2]]));
+        if labels.len() >= 3
+            && cols.iter().zip(labels.iter()).all(|(&c, lbl)| mv.variables.get(c).is_some_and(|v| v.title.trim().eq_ignore_ascii_case(lbl)))
+        {
+            return Some((mode, cols));
         }
     }
     None
@@ -1287,18 +1326,22 @@ fn detect_mv_summary_triple(mv: &MultipleVariablesTable, num_cols: &[usize]) -> 
 
 fn split_replicate_and_value(mv: &MultipleVariablesTable, num_cols: &[usize]) -> (Option<usize>, usize, Vec<usize>) {
     if num_cols.len() >= 2
-        && let Some(pos) = num_cols.iter().position(|&c| {
-            let t = mv.variables[c].title.trim().to_ascii_lowercase();
-            t == "replicate" || t == "rep"
+        && let Some(&rep_col) = num_cols.iter().find(|&&c| {
+            mv.variables.get(c).is_some_and(|v| {
+                let t = v.title.trim().to_ascii_lowercase();
+                t == "replicate" || t == "rep"
+            })
         })
     {
-        let rep_col = num_cols[pos];
         let others: Vec<usize> = num_cols.iter().copied().filter(|&c| c != rep_col).collect();
         if let Some((&val_col, rest)) = others.split_first() {
             return (Some(rep_col), val_col, rest.to_vec());
         }
     }
-    (None, num_cols[0], num_cols[1..].to_vec())
+    match num_cols.split_first() {
+        Some((&first, rest)) => (None, first, rest.to_vec()),
+        None => (None, 0, Vec::new()),
+    }
 }
 
 // ============================================================================
@@ -1328,10 +1371,12 @@ fn convert_xy_single_to_mv(xy: &XyTable, rows: usize) -> Result<BuiltArchetype, 
     let mut mv = MultipleVariablesTable::new(var_count, rows)?;
     mv.row_titles = resized_titles(&xy.row_titles, rows);
     mv.row_titles_expanded = xy.row_titles_expanded;
-    mv.variables[0].title = non_empty_or(&xy.x_title, "X");
-    mv.variables[0].display_decimals = xy.x_display_decimals;
-    for (c, src_ds) in xy.data_sets.iter().enumerate() {
-        mv.variables[c + 1].title = src_ds.title.clone();
+    if let Some((v0, rest)) = mv.variables.split_first_mut() {
+        v0.title = non_empty_or(&xy.x_title, "X");
+        v0.display_decimals = xy.x_display_decimals;
+        for (var, src_ds) in rest.iter_mut().zip(xy.data_sets.iter()) {
+            var.title = src_ds.title.clone();
+        }
     }
 
     let mut acc = ConversionAcc::default();
@@ -1387,12 +1432,14 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize) -> Result<BuiltArc
     validate_rows(out_rows)?;
     validate_cell_budget(out_rows, 4, 1, 0, "XY-to-MultipleVariables replicate reshape")?;
     let mut mv = MultipleVariablesTable::new(4, out_rows)?;
-    mv.variables[0].title = non_empty_or(&xy.x_title, "X");
-    mv.variables[0].display_decimals = xy.x_display_decimals;
-    mv.variables[1].title = String::from("Group");
-    mv.variables[1].lock_role(VariableRole::Categorical);
-    mv.variables[2].title = String::from("Replicate");
-    mv.variables[3].title = String::from("Value");
+    if let [v0, v1, v2, v3] = mv.variables.as_mut_slice() {
+        v0.title = non_empty_or(&xy.x_title, "X");
+        v0.display_decimals = xy.x_display_decimals;
+        v1.title = String::from("Group");
+        v1.lock_role(VariableRole::Categorical);
+        v2.title = String::from("Replicate");
+        v3.title = String::from("Value");
+    }
 
     let mut acc = ConversionAcc::default();
     if let Some(val_var) = mv.variables.get_mut(3) {
@@ -1425,7 +1472,7 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize) -> Result<BuiltArc
                 && row_cells.iter().take(n).any(is_occupied)
             {
                 paired_y_rows.insert(r);
-                let grp_cell = Cell::text(grp_labels[c].clone());
+                let grp_cell = Cell::text(grp_labels.get(c).cloned().unwrap_or_default());
                 for s in 0..n {
                     let yc = row_cells.get(s).cloned().unwrap_or_default();
                     if is_occupied(&x_cell) && counted_x_rows.insert(r) {
@@ -1579,8 +1626,10 @@ fn convert_mv_to_xy(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, Trans
     acc.drop_mv_columns(mv, part.cat_cols.iter().copied(), part.rows);
 
     let mut row_titles = resized_titles(&mv.row_titles, part.rows);
-    if part.label_cols.len() == 1 && !has_non_empty_title(&row_titles) {
-        fill_mv_label_row_titles(mv, part.label_cols[0], &mut row_titles, &mut acc)?;
+    if let [label_col] = part.label_cols.as_slice()
+        && !has_non_empty_title(&row_titles)
+    {
+        fill_mv_label_row_titles(mv, *label_col, &mut row_titles, &mut acc)?;
     } else {
         acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows);
     }
@@ -1597,49 +1646,61 @@ fn convert_mv_to_xy(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, Trans
     xy.row_titles = row_titles;
     xy.row_titles_expanded = has_non_empty_title(&xy.row_titles);
 
-    if part.num_cols.len() == 1 {
-        let yc = part.num_cols[0];
-        xy.data_sets[0].title = mv.variables[yc].title.clone();
-        xy.data_sets[0].display_decimals = mv.variables[yc].display_decimals;
-        let row_titles_copy = xy.row_titles.clone();
-        populate_generated_or_titled_x(&mut xy, &row_titles_copy, part.rows);
-        for (r, cell) in mv.variables[yc].cells.iter().enumerate().take(part.rows) {
-            if let Some(slot) = xy.data_sets[0].cells.get_mut(r).and_then(|row| row.first_mut()) {
-                *slot = cell.clone();
-                acc.record_preserved(cell);
-            }
-            acc.map_coord(CellCoord::new(r, yc, 0), CellCoord::new(r, 0, 0));
-        }
-        acc.warn("Single numeric variable mapped to Y with sequential X coordinates");
-    } else {
-        let xc = part.num_cols[0];
-        xy.x_title = mv.variables[xc].title.clone();
-        xy.x_display_decimals = mv.variables[xc].display_decimals;
-        let mut text_in_x = 0_usize;
-        for (r, cell) in mv.variables[xc].cells.iter().enumerate().take(part.rows) {
-            if let Some(slot) = xy.x_cells.get_mut(r).and_then(|row| row.first_mut())
-                && copy_mv_cell_to_xy_numeric(slot, cell, &mut acc)
-            {
-                text_in_x += 1;
-            }
-        }
-        if text_in_x > 0 {
-            acc.warn_lossy(format!(
-                "X variable `{}` contains {text_in_x} non-numeric text cell(s) incompatible with numeric XY X coordinates",
-                mv.variables[xc].title
-            ));
-        }
-        for (yi, &yc) in part.num_cols.iter().skip(1).enumerate() {
-            xy.data_sets[yi].title = mv.variables[yc].title.clone();
-            xy.data_sets[yi].display_decimals = mv.variables[yc].display_decimals;
-            for (r, cell) in mv.variables[yc].cells.iter().enumerate().take(part.rows) {
-                if let Some(slot) = xy.data_sets.get_mut(yi).and_then(|d| d.cells.get_mut(r)).and_then(|row| row.first_mut()) {
-                    *slot = cell.clone();
-                    acc.record_preserved(cell);
+    match part.num_cols.as_slice() {
+        &[yc] => {
+            if let Some(y_var) = mv.variables.get(yc) {
+                if let Some(dst_ds) = xy.data_sets.first_mut() {
+                    dst_ds.title = y_var.title.clone();
+                    dst_ds.display_decimals = y_var.display_decimals;
                 }
-                acc.map_coord(CellCoord::new(r, yc, 0), CellCoord::new(r, yi, 0));
+                let row_titles_copy = xy.row_titles.clone();
+                populate_generated_or_titled_x(&mut xy, &row_titles_copy, part.rows);
+                for (r, cell) in y_var.cells.iter().enumerate().take(part.rows) {
+                    if let Some(slot) = xy.data_sets.first_mut().and_then(|d| d.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+                        *slot = cell.clone();
+                        acc.record_preserved(cell);
+                    }
+                    acc.map_coord(CellCoord::new(r, yc, 0), CellCoord::new(r, 0, 0));
+                }
+            }
+            acc.warn("Single numeric variable mapped to Y with sequential X coordinates");
+        }
+        &[xc, ref y_cols @ ..] => {
+            if let Some(x_var) = mv.variables.get(xc) {
+                xy.x_title = x_var.title.clone();
+                xy.x_display_decimals = x_var.display_decimals;
+                let mut text_in_x = 0_usize;
+                for (r, cell) in x_var.cells.iter().enumerate().take(part.rows) {
+                    if let Some(slot) = xy.x_cells.get_mut(r).and_then(|row| row.first_mut())
+                        && copy_mv_cell_to_xy_numeric(slot, cell, &mut acc)
+                    {
+                        text_in_x += 1;
+                    }
+                }
+                if text_in_x > 0 {
+                    acc.warn_lossy(format!(
+                        "X variable `{}` contains {text_in_x} non-numeric text cell(s) incompatible with numeric XY X coordinates",
+                        x_var.title
+                    ));
+                }
+            }
+            for (yi, &yc) in y_cols.iter().enumerate() {
+                if let Some(y_var) = mv.variables.get(yc) {
+                    if let Some(dst_ds) = xy.data_sets.get_mut(yi) {
+                        dst_ds.title = y_var.title.clone();
+                        dst_ds.display_decimals = y_var.display_decimals;
+                    }
+                    for (r, cell) in y_var.cells.iter().enumerate().take(part.rows) {
+                        if let Some(slot) = xy.data_sets.get_mut(yi).and_then(|d| d.cells.get_mut(r)).and_then(|row| row.first_mut()) {
+                            *slot = cell.clone();
+                            acc.record_preserved(cell);
+                        }
+                        acc.map_coord(CellCoord::new(r, yc, 0), CellCoord::new(r, yi, 0));
+                    }
+                }
             }
         }
+        [] => {}
     }
 
     Ok(acc.finish(TableArchetype::Xy(xy)))
@@ -1661,9 +1722,13 @@ fn copy_mv_cell_to_xy_numeric(dst: &mut Cell, src: &Cell, acc: &mut ConversionAc
 }
 
 fn pivot_mv_grouped_xy(mv: &MultipleVariablesTable, part: &MvPartition) -> Result<BuiltArchetype, TransformError> {
-    let group_col = part.cat_cols[0];
-    let x_col = part.num_cols[0];
-    let (rep_col, y_col, extra_nums) = split_replicate_and_value(mv, &part.num_cols[1..]);
+    let Some(&group_col) = part.cat_cols.first() else {
+        return Err(TransformError::InvalidSpec { message: String::from("grouped XY pivot requires a categorical grouping column") });
+    };
+    let Some((&x_col, rest_nums)) = part.num_cols.split_first() else {
+        return Err(TransformError::InvalidSpec { message: String::from("grouped XY pivot requires numeric X and Y columns") });
+    };
+    let (rep_col, y_col, extra_nums) = split_replicate_and_value(mv, rest_nums);
 
     let mut acc = ConversionAcc::default();
     let mut extra_warnings = Vec::new();
@@ -1724,8 +1789,10 @@ fn convert_column_to_mv(col: &ColumnTable) -> Result<BuiltArchetype, TransformEr
 
 fn convert_mv_to_column(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
-    if part.cat_cols.len() == 1 && part.num_cols.len() == 1 && mv.variables.len() == 2 {
-        return unstack_mv_to_column(mv, part.cat_cols[0], part.num_cols[0], part.rows);
+    if let (&[cat_col], &[num_col]) = (part.cat_cols.as_slice(), part.num_cols.as_slice())
+        && mv.variables.len() == 2
+    {
+        return unstack_mv_to_column(mv, cat_col, num_col, part.rows);
     }
 
     let mut col_tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, mv.variables.len(), part.rows)?;
@@ -1928,15 +1995,17 @@ fn convert_xy_to_contingency(xy: &XyTable) -> Result<BuiltArchetype, TransformEr
 
 fn convert_mv_to_contingency(mv: &MultipleVariablesTable) -> Result<BuiltArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
-    if part.cat_cols.len() == 2
-        && mv.variables[part.cat_cols[0]].role == VariableRole::Categorical
-        && mv.variables[part.cat_cols[1]].role == VariableRole::Categorical
+    if let &[cat0, cat1] = part.cat_cols.as_slice()
+        && mv.variables.get(cat0).is_some_and(|v| v.role == VariableRole::Categorical)
+        && mv.variables.get(cat1).is_some_and(|v| v.role == VariableRole::Categorical)
     {
         if part.num_cols.is_empty() {
             return crosstab_mv_to_contingency(mv, &part, None);
         }
-        if part.num_cols.len() == 1 && mv.variables.len() == 3 + part.label_cols.len() {
-            return crosstab_mv_to_contingency(mv, &part, Some(part.num_cols[0]));
+        if let &[count_col] = part.num_cols.as_slice()
+            && mv.variables.len() == 3 + part.label_cols.len()
+        {
+            return crosstab_mv_to_contingency(mv, &part, Some(count_col));
         }
     }
 
@@ -1953,7 +2022,8 @@ fn convert_mv_to_contingency(mv: &MultipleVariablesTable) -> Result<BuiltArchety
     let mut cont = ContingencyTable::new(data_indices.len(), part.rows)?;
     let mut acc = ConversionAcc::default();
     if let Some(lc) = label_col {
-        cont.row_factor_title = non_empty_or(&mv.variables[lc].title, "Outcome / Exposure");
+        let label_title = mv.variables.get(lc).map_or("", |v| v.title.as_str());
+        cont.row_factor_title = non_empty_or(label_title, "Outcome / Exposure");
         fill_mv_label_row_titles(mv, lc, &mut cont.row_titles, &mut acc)?;
     } else {
         cont.row_titles = resized_titles(&mv.row_titles, part.rows);
@@ -1965,8 +2035,10 @@ fn convert_mv_to_contingency(mv: &MultipleVariablesTable) -> Result<BuiltArchety
 }
 
 fn crosstab_mv_to_contingency(mv: &MultipleVariablesTable, part: &MvPartition, count_col: Option<usize>) -> Result<BuiltArchetype, TransformError> {
-    let row_fac_col = part.cat_cols[0];
-    let col_fac_col = part.cat_cols[1];
+    let [row_fac_col, col_fac_col, ..] = part.cat_cols.as_slice() else {
+        return Err(TransformError::InvalidSpec { message: String::from("Contingency cross-tabulation requires 2 categorical columns") });
+    };
+    let (row_fac_col, col_fac_col) = (*row_fac_col, *col_fac_col);
     let mut acc = ConversionAcc::default();
     let mut extra_warnings = Vec::new();
     if acc.drop_mv_columns(mv, part.label_cols.iter().copied(), part.rows) {
@@ -1999,8 +2071,9 @@ fn fill_mv_label_row_titles(
     acc: &mut ConversionAcc,
 ) -> Result<(), TransformError> {
     let mut dropped_labels = 0_usize;
+    let label_var = mv.variables.get(label_col);
     for (r, slot) in row_titles.iter_mut().enumerate() {
-        let cell = mv.variables[label_col].cells.get(r);
+        let cell = label_var.and_then(|v| v.cells.get(r));
         if let Some(tok) = mv_cell_level_token(cell) {
             validate_title(&tok)?;
             *slot = tok;

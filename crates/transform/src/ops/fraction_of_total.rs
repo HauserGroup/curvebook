@@ -191,7 +191,7 @@ fn extract_dataset_matrix(
     row_count: usize,
     selected: &[usize],
 ) -> ExtractedMatrix {
-    let col_titles: Vec<String> = selected.iter().map(|&c| data_sets[c].title.clone()).collect();
+    let col_titles: Vec<String> = selected.iter().filter_map(|&c| data_sets.get(c).map(|ds| ds.title.clone())).collect();
     let labels = fallback_row_labels(row_titles, row_count);
     let mut matrix = Vec::with_capacity(row_count);
     let mut ci_eligible = Vec::with_capacity(row_count);
@@ -199,7 +199,7 @@ fn extract_dataset_matrix(
         let mut row = Vec::with_capacity(selected.len());
         let mut row_ok = Vec::with_capacity(selected.len());
         for &c in selected {
-            let (val, ok) = match data_sets[c].cells.get(r) {
+            let (val, ok) = match data_sets.get(c).and_then(|ds| ds.cells.get(r)) {
                 None => (None, true),
                 Some(subs) if mode.is_pre_summarized() => {
                     let v = subs.first().and_then(Cell::active_number);
@@ -253,7 +253,7 @@ fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<E
         TableArchetype::PartsOfWhole(t) => Ok(extract_dataset_matrix(&t.data_sets, SubcolumnMode::Single, &t.slice_labels, t.row_count(), selected)),
         TableArchetype::MultipleVariables(mv) => {
             let row_count = mv.row_count();
-            let col_titles: Vec<String> = selected.iter().map(|&c| mv.variables[c].title.clone()).collect();
+            let col_titles: Vec<String> = selected.iter().filter_map(|&c| mv.variables.get(c).map(|v| v.title.clone())).collect();
             let labels = fallback_row_labels(&mv.row_titles, row_count);
             let mut matrix = Vec::with_capacity(row_count);
             let mut ci_eligible = Vec::with_capacity(row_count);
@@ -261,7 +261,7 @@ fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<E
                 let mut row = Vec::with_capacity(selected.len());
                 let mut row_ok = Vec::with_capacity(selected.len());
                 for &c in selected {
-                    let v = mv.variables[c].cells.get(r).and_then(Cell::active_number);
+                    let v = mv.variables.get(c).and_then(|var| var.cells.get(r)).and_then(Cell::active_number);
                     row.push(v);
                     row_ok.push(v.is_none_or(is_exact_nonneg_integer));
                 }
@@ -489,9 +489,9 @@ fn build_mv_fraction_archetype(
     for (c, title) in col_titles.iter().enumerate() {
         let mut main_col = VariableColumn::new(title.clone(), n_rows)?;
         main_col.lock_role(VariableRole::Continuous);
-        for (r, row) in grid.iter().enumerate() {
+        for (cell, row) in main_col.cells.iter_mut().zip(grid.iter()) {
             if let Some(v) = row.get(c).and_then(|fc| fc.value) {
-                main_col.cells[r] = Cell::number(v);
+                *cell = Cell::number(v);
             }
         }
         variables.push(main_col);
@@ -501,10 +501,10 @@ fn build_mv_fraction_archetype(
             lo_col.lock_role(VariableRole::Continuous);
             let mut hi_col = VariableColumn::new(format!("{title} (Upper CI)"), n_rows)?;
             hi_col.lock_role(VariableRole::Continuous);
-            for (r, row) in grid.iter().enumerate() {
+            for ((lo_cell, hi_cell), row) in lo_col.cells.iter_mut().zip(hi_col.cells.iter_mut()).zip(grid.iter()) {
                 if let Some((lo, hi)) = row.get(c).and_then(|fc| fc.ci) {
-                    lo_col.cells[r] = Cell::number(lo);
-                    hi_col.cells[r] = Cell::number(hi);
+                    *lo_cell = Cell::number(lo);
+                    *hi_cell = Cell::number(hi);
                 }
             }
             variables.push(lo_col);
